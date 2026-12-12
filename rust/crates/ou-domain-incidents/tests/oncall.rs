@@ -1014,7 +1014,11 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
     w.dispatcher.set_user_undeliverable(MEMBER, true);
     let third = w.start("99999999-9999-4999-8999-999999999992").await?;
     let pages = w.pages(&third.id).await?;
-    assert_eq!(serde_json::to_value(pages[0].status)?, "Error");
+    let failed = pages
+        .iter()
+        .find(|p| p.user_id == MEMBER)
+        .ok_or("no page")?;
+    assert_eq!(serde_json::to_value(failed.status)?, "Error");
     Ok(())
 }
 
@@ -1740,5 +1744,232 @@ async fn an_override_is_ended_by_who_may_change_overrides() -> TestResult {
             .ends_at,
         t0()
     );
+    Ok(())
+}
+
+// ============================================================================
+// How a run moves through its levels (OnCallEscalationAdvance.ts)
+// ============================================================================
+
+/// The run's line statuses for levels (no person), in order.
+async fn level_lines(
+    w: &World,
+    run_id: &str,
+) -> Result<Vec<(Option<String>, String)>, Box<dyn std::error::Error>> {
+    Ok(w.store
+        .list_execution_log_timelines(run_id)
+        .await?
+        .into_iter()
+        .filter(|line| line.alerted_user_id.is_none())
+        .map(|line| (line.escalation_rule_id, line.status_message))
+        .collect())
+}
+
+#[tokio::test]
+async fn a_pass_that_reached_somebody_starts_again_past_empty_levels() -> TestResult {
+    let w = world().await?;
+    w.policy(1).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[]).await?;
+    let run = w.start(INCIDENT).await?;
+    w.clock.advance(Duration::minutes(11));
+    let moved = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert!(moved.claimed);
+    assert_eq!(moved.status, OnCallDutyPolicyStatus::Executing);
+    assert_eq!(moved.skipped_rule_ids, [RULE_2]);
+    assert_eq!(moved.executed_rule_id.as_deref(), Some(RULE_1));
+    let again = w.run(&run.id).await?;
+    assert_eq!(again.executed_policy_repeats, 1);
+    assert_eq!(
+        level_lines(&w, &run.id).await?,
+        [(
+            Some(RULE_2.to_string()),
+            "This level has no responders, so the policy moved on at once.".to_string()
+        )]
+    );
+
+    // The second pass reaches nobody past its first level, and is not started again.
+    w.clock.advance(Duration::minutes(11));
+    let ended = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert_eq!(ended.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    assert_eq!(w.run(&run.id).await?.status_message, "Execution completed.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_that_reached_nobody_ends_saying_who_can_put_it_right() -> TestResult {
+    let w = world().await?;
+    w.policy(2).await?;
+    w.rule(RULE_1, 1, 10, &[]).await?;
+    let run = w.start(INCIDENT).await?;
+    let ended = w.run(&run.id).await?;
+    assert_eq!(
+        ended.status,
+        OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified
+    );
+    assert_eq!(ended.executed_policy_repeats, 0);
+    assert_eq!(
+        ended.status_message,
+        "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_merged_page_counts_as_reaching_its_person() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.start(INCIDENT).await?;
+    let second = w.start(INCIDENT).await?;
+    assert_eq!(
+        line_statuses(&w, &second.id, MEMBER).await?,
+        ["Already Paged"]
+    );
+    w.clock.advance(Duration::minutes(11));
+    let ended = w
+        .state
+        .escalation_engine
+        .advance_execution(&second.id, None, false)
+        .await?;
+    assert_eq!(ended.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    assert_eq!(
+        w.run(&second.id).await?.status_message,
+        "Execution completed."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn everybody_passing_it_on_ends_the_run_saying_so() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let run = w.start(INCIDENT).await?;
+    w.pass_on(Who::Member, json!({})).await?;
+    let ended = w.run(&run.id).await?;
+    assert_eq!(ended.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    assert_eq!(
+        ended.status_message,
+        "Execution completed: everybody it paged escalated it."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_level_whose_pages_could_not_go_out_is_passed_at_once() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    w.dispatcher.set_user_undeliverable(MEMBER, true);
+    let (run, started) = w
+        .state
+        .escalation_engine
+        .start_execution(StartExecutionRequest {
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: POLICY.to_string(),
+            record_kind: TriggeredRecordKind::Incident,
+            record_id: INCIDENT.to_string(),
+            trigger_title: "Checkout is down".to_string(),
+            is_test_page: false,
+        })
+        .await?;
+    assert_eq!(started.skipped_rule_ids, [RULE_1]);
+    assert_eq!(started.executed_rule_id.as_deref(), Some(RULE_2));
+    assert_eq!(started.paged_user_ids, [THIRD]);
+    assert_eq!(line_statuses(&w, &run.id, MEMBER).await?, ["Error"]);
+    assert_eq!(
+        level_lines(&w, &run.id).await?,
+        [(
+            Some(RULE_1.to_string()),
+            "Nobody at this level could be paged, so the policy moved on at once.".to_string()
+        )]
+    );
+    let message = w
+        .messages(&run.id, MEMBER)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("no message")?;
+    assert_eq!(message.status, "Error");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_test_page_walks_the_levels_once_and_never_waits_for_hours() -> TestResult {
+    // Not started again when nobody answers it.
+    let w = world().await?;
+    w.policy(1).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let (status, sent) = w
+        .post(
+            "/on-call-test-page/page-policy",
+            Who::Admin,
+            json!({ "onCallDutyPolicyId": POLICY }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let run_id = sent["executionLogId"].as_str().ok_or("run")?.to_string();
+    w.clock.advance(Duration::minutes(11));
+    let ended = w
+        .state
+        .escalation_engine
+        .advance_execution(&run_id, None, false)
+        .await?;
+    assert_eq!(ended.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    let run = w.run(&run_id).await?;
+    assert_eq!(run.executed_policy_repeats, 0);
+    assert_eq!(
+        run.status_message,
+        "Test ended: it went through every escalation level and nobody acknowledged it."
+    );
+
+    // A schedule in its off hours holds a run of the policy, but never its test.
+    let w = world().await?;
+    w.policy(0).await?;
+    let mut schedule = w.schedule(&[]).await?;
+    schedule.covers_only_active_hours = true;
+    schedule.roster_off_hours_until = Some(t0() + Duration::hours(2));
+    w.store.upsert_schedule(schedule).await?;
+    w.store
+        .upsert_escalation_rule(EscalationRuleRecord {
+            id: RULE_1.to_string(),
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: POLICY.to_string(),
+            name: "Level 1".to_string(),
+            order: 1,
+            escalate_after_in_minutes: 10,
+            user_ids: Vec::new(),
+            team_ids: Vec::new(),
+            schedule_ids: vec![SCHEDULE.to_string()],
+            next_in_rotation_schedule_ids: Vec::new(),
+        })
+        .await?;
+    let held = w.start(INCIDENT).await?;
+    assert_eq!(held.status, OnCallDutyPolicyStatus::Waiting);
+    assert_eq!(held.wait_until, Some(t0() + Duration::hours(2)));
+    let (status, sent) = w
+        .post(
+            "/on-call-test-page/page-policy",
+            Who::Admin,
+            json!({ "onCallDutyPolicyId": POLICY }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let test = w.run(sent["executionLogId"].as_str().ok_or("run")?).await?;
+    assert_eq!(
+        test.status,
+        OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified
+    );
+    assert!(test.wait_until.is_none());
     Ok(())
 }

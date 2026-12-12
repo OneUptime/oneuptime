@@ -151,6 +151,20 @@ impl UserNotificationExecutionStatus {
 /// (`ON_CALL_PAGE_PASSED_ON_STATUS_MESSAGE`, `Types/OnCallDutyPolicy/OnCallPagePassOn.ts`).
 pub const PASSED_ON_STATUS_MESSAGE: &str = "Escalated: could not take this page.";
 
+/// The line of a level that names nobody, passed at once
+/// (`ON_CALL_LEVEL_HAS_NO_RESPONDERS_TIMELINE_MESSAGE`, `OnCallEmptyLevel.ts`).
+pub const LEVEL_HAS_NO_RESPONDERS_MESSAGE: &str =
+    "This level has no responders, so the policy moved on at once.";
+
+/// The line of a level that names somebody but could page nobody, passed at once
+/// (`ON_CALL_LEVEL_PAGED_NOBODY_TIMELINE_MESSAGE`).
+pub const LEVEL_PAGED_NOBODY_MESSAGE: &str =
+    "Nobody at this level could be paged, so the policy moved on at once.";
+
+/// How a run that reached nobody at all ends (`ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE`,
+/// `OnCallDutyPolicyRunEnding.ts`).
+pub const RUN_NOBODY_NOTIFIED_MESSAGE: &str = "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.";
+
 /// The line of a level passed over for a later one picked to page
 /// (`ON_CALL_LEVEL_SKIPPED_BY_ESCALATION_TIMELINE_MESSAGE`).
 pub const LEVEL_SKIPPED_BY_ESCALATION_MESSAGE: &str =
@@ -761,16 +775,19 @@ impl EscalationEngine {
         self.advance_execution(execution_log_id, None, true).await
     }
 
-    /// Atomically advances an `Executing` escalation run to its next dynamic level (or
-    /// explicit `target_rule_id` for pass-on).
+    /// Atomically moves an `Executing` run on from the level it is on, as
+    /// `OnCallEscalationAdvance.advance` does: to its next level - or the later level
+    /// `target_rule_id` picks, the levels before it skipped - past every level that pages
+    /// nobody, to its first level again when its pass reached somebody and its policy repeats,
+    /// and otherwise to its end.
     ///
-    /// - Uses `claim_escalation_advance` CAS so concurrent callers advance at most once.
-    /// - If `immediate == false`, verifies `escalate_after_in_minutes` has elapsed since
-    ///   `last_escalation_rule_executed_at` (unless the previous level was undelivered).
-    /// - Immediately skips empty levels (nobody on call / all away / passed on) in a loop.
-    /// - If a full pass reaches nobody and an off-hours schedule has a future active hour,
-    ///   transitions to `Waiting` with `wait_until`; otherwise terminates as
-    ///   `ExecutionCompletedNoOneNotified`.
+    /// - Claimed with `claim_escalation_advance`, so concurrent callers move it at most once.
+    /// - Unless `immediate`, the wait of the level it is on must have run out.
+    /// - A level pages nobody when nobody is on call, everybody is away or passed the page
+    ///   on, or no page of it could go out; it gets its line and is passed at once.
+    /// - A pass that reached nobody is not repeated: the run waits for the first of its
+    ///   schedules to begin its on-call hours (never a test page, which says what a page does
+    ///   now), or ends - `ExecutionCompletedNoOneNotified` when it reached nobody at all.
     pub async fn advance_execution(
         &self,
         execution_log_id: &str,
@@ -785,16 +802,7 @@ impl EscalationEngine {
             .ok_or_else(|| DomainError::NotFound("Execution log not found.".to_string()))?;
 
         if log.status != OnCallDutyPolicyStatus::Executing {
-            return Ok(AdvanceOutcome {
-                execution_log_id: log.id,
-                claimed: false,
-                status: log.status,
-                executed_rule_id: log.last_executed_escalation_rule_id,
-                paged_user_ids: Vec::new(),
-                merged_user_ids: Vec::new(),
-                skipped_rule_ids: Vec::new(),
-                wait_until: log.wait_until,
-            });
+            return Ok(unclaimed(log));
         }
 
         let policy = self
@@ -804,7 +812,6 @@ impl EscalationEngine {
             .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
         let rules = self.oncall_store.list_escalation_rules(&policy.id).await?;
 
-        // Check timeout unless immediate (first run, pass-on, or undelivered immediate advance).
         if !immediate {
             if let Some(last_at) = log.last_escalation_rule_executed_at {
                 let wait_mins = log
@@ -814,16 +821,7 @@ impl EscalationEngine {
                     .map(|r| r.escalate_after_in_minutes.max(0))
                     .unwrap_or(0);
                 if now < last_at + Duration::minutes(wait_mins) {
-                    return Ok(AdvanceOutcome {
-                        execution_log_id: log.id,
-                        claimed: false,
-                        status: log.status,
-                        executed_rule_id: log.last_executed_escalation_rule_id,
-                        paged_user_ids: Vec::new(),
-                        merged_user_ids: Vec::new(),
-                        skipped_rule_ids: Vec::new(),
-                        wait_until: None,
-                    });
+                    return Ok(unclaimed(log));
                 }
             }
         }
@@ -835,34 +833,16 @@ impl EscalationEngine {
             Some(prev) if now <= prev => prev + Duration::milliseconds(1),
             _ => now,
         };
-        let won = self
+        if !self
             .oncall_store
             .claim_escalation_advance(&log.id, prev_at, claim_at)
-            .await?;
-        if !won {
-            let latest = self
-                .oncall_store
-                .get_execution_log(&log.id)
-                .await?
-                .unwrap_or(log);
-            return Ok(AdvanceOutcome {
-                execution_log_id: latest.id,
-                claimed: false,
-                status: latest.status,
-                executed_rule_id: latest.last_executed_escalation_rule_id,
-                paged_user_ids: Vec::new(),
-                merged_user_ids: Vec::new(),
-                skipped_rule_ids: Vec::new(),
-                wait_until: latest.wait_until,
-            });
-        }
-
-        // Load updated log after winning CAS.
-        let mut cur_log = self
-            .oncall_store
-            .get_execution_log(&log.id)
             .await?
-            .unwrap_or(log);
+        {
+            let latest = self.oncall_store.get_execution_log(&log.id).await?;
+            return Ok(unclaimed(latest.unwrap_or(log)));
+        }
+        let mut cur_log = log;
+        cur_log.last_escalation_rule_executed_at = Some(claim_at);
 
         let overrides: Vec<UserOverrideRecord> = self
             .oncall_store
@@ -879,9 +859,11 @@ impl EscalationEngine {
 
         let mut skipped_rule_ids: Vec<String> = Vec::new();
         let mut earliest_off_hours: Option<DateTime<Utc>> = None;
+        // Whether the pass the run is in has reached anybody (`hasPassReachedAnybody`): the
+        // level it is on did, when it is on one, and every level passed here reached nobody.
+        let mut pass_reached = cur_log.last_executed_escalation_rule_id.is_some();
 
-        // Build candidate rules starting strictly after the current place (`OnCallRunLevel`),
-        // surviving mid-run edits/deletes.
+        // The levels after the run's place (`OnCallRunLevel`), surviving mid-run edits.
         let mut candidates: Vec<EscalationRuleRecord> = next_rules_after(
             &rules,
             cur_log.last_executed_escalation_rule_order,
@@ -896,257 +878,39 @@ impl EscalationEngine {
                 .iter()
                 .position(|r| r.id.eq_ignore_ascii_case(target))
         }) {
-            for skipped in &candidates[..pos] {
-                skipped_rule_ids.push(skipped.id.clone());
-                self.oncall_store
-                    .add_execution_log_timeline(ExecutionLogTimelineRecord {
-                        id: Uuid::new_v4().to_string(),
-                        execution_log_id: cur_log.id.clone(),
-                        project_id: cur_log.project_id.clone(),
-                        on_call_duty_policy_id: policy.id.clone(),
-                        escalation_rule_id: Some(skipped.id.clone()),
-                        escalation_rule_order: Some(skipped.order),
-                        alerted_user_id: None,
-                        status: "Skipped".to_string(),
-                        status_message: LEVEL_SKIPPED_BY_ESCALATION_MESSAGE.to_string(),
-                        is_skipped: true,
-                        created_at: now,
-                    })
+            for skipped in candidates.drain(..pos) {
+                self.add_level_line(&cur_log, &skipped, LEVEL_SKIPPED_BY_ESCALATION_MESSAGE, now)
                     .await?;
+                skipped_rule_ids.push(skipped.id);
             }
-            candidates = candidates.split_off(pos);
         }
 
-        // If no candidates left in this pass, check policy repeat before completing.
-        if candidates.is_empty()
-            && may_repeat(&policy, &cur_log)
-            && !rules.is_empty()
-            && cur_log.user_notification_event_count > 0
-        {
-            cur_log.executed_policy_repeats += 1;
-            cur_log.last_executed_escalation_rule_order = 0;
-            cur_log.last_executed_escalation_rule_id = None;
-            candidates = rules.clone();
-        }
+        loop {
+            for rule in candidates {
+                let (targets, off_hours_end) = self
+                    .resolve_rule_targets(&policy, &rule, &overrides, &passed_on_set, now)
+                    .await?;
+                if let Some(oh) = off_hours_end {
+                    earliest_off_hours = Some(earliest_off_hours.map_or(oh, |cur| cur.min(oh)));
+                }
+                let (paged_user_ids, merged_user_ids) =
+                    self.page_level(&mut cur_log, &rule, targets, now).await?;
 
-        // Iterate candidate rules, immediately skipping empty levels.
-        for rule in candidates {
-            let (targets, off_hours_end) = self
-                .resolve_rule_targets(&policy, &rule, &overrides, &passed_on_set, now)
-                .await?;
-            if let Some(oh) = off_hours_end {
-                earliest_off_hours = Some(match earliest_off_hours {
-                    Some(cur) => cur.min(oh),
-                    None => oh,
-                });
-            }
-
-            if targets.is_empty() {
-                skipped_rule_ids.push(rule.id.clone());
                 cur_log.last_executed_escalation_rule_order = rule.order;
                 cur_log.last_executed_escalation_rule_id = Some(rule.id.clone());
-                self.oncall_store
-                    .add_execution_log_timeline(ExecutionLogTimelineRecord {
-                        id: Uuid::new_v4().to_string(),
-                        execution_log_id: cur_log.id.clone(),
-                        project_id: cur_log.project_id.clone(),
-                        on_call_duty_policy_id: policy.id.clone(),
-                        escalation_rule_id: Some(rule.id.clone()),
-                        escalation_rule_order: Some(rule.order),
-                        alerted_user_id: None,
-                        status: "Skipped".to_string(),
-                        status_message: format!(
-                            "Skipped level '{}': no one is on call or available.",
-                            rule.name
-                        ),
-                        is_skipped: true,
-                        created_at: now,
-                    })
-                    .await?;
-                continue;
-            }
-
-            // Dispatch notifications to each target (with merged-page dedup).
-            let mut paged_user_ids = Vec::new();
-            let mut merged_user_ids = Vec::new();
-            let existing_user_logs = self
-                .oncall_store
-                .list_user_on_call_logs(&cur_log.project_id)
-                .await?;
-
-            for uid in targets {
-                // Check if user already has an active primary page for the exact same record.
-                let active_primary = existing_user_logs.iter().find(|ul| {
-                    ul.user_id.eq_ignore_ascii_case(&uid)
-                        && ul.record_kind == cur_log.record_kind
-                        && ul.record_id.eq_ignore_ascii_case(&cur_log.record_id)
-                        && matches!(
-                            ul.status,
-                            UserNotificationExecutionStatus::Scheduled
-                                | UserNotificationExecutionStatus::Executing
-                        )
-                });
-
-                if let Some(primary) = active_primary {
-                    let merged_log = UserOnCallLogRecord {
-                        id: Uuid::new_v4().to_string(),
-                        project_id: cur_log.project_id.clone(),
-                        user_id: uid.clone(),
-                        execution_log_id: cur_log.id.clone(),
-                        escalation_rule_id: Some(rule.id.clone()),
-                        record_kind: cur_log.record_kind,
-                        record_id: cur_log.record_id.clone(),
-                        status: UserNotificationExecutionStatus::AlreadyPaged,
-                        merged_into_user_on_call_log_id: Some(primary.id.clone()),
-                        seen_at: None,
-                        acknowledged_at: None,
-                        created_at: now,
-                        updated_at: now,
+                if paged_user_ids.is_empty() && merged_user_ids.is_empty() {
+                    // Nobody at this level could be paged: passed at once, with its line.
+                    let message = if names_anybody(&rule) {
+                        LEVEL_PAGED_NOBODY_MESSAGE
+                    } else {
+                        LEVEL_HAS_NO_RESPONDERS_MESSAGE
                     };
-                    self.oncall_store
-                        .upsert_user_on_call_log(merged_log)
-                        .await?;
-                    merged_user_ids.push(uid.clone());
-                    self.oncall_store
-                        .add_execution_log_timeline(ExecutionLogTimelineRecord {
-                            id: Uuid::new_v4().to_string(),
-                            execution_log_id: cur_log.id.clone(),
-                            project_id: cur_log.project_id.clone(),
-                            on_call_duty_policy_id: policy.id.clone(),
-                            escalation_rule_id: Some(rule.id.clone()),
-                            escalation_rule_order: Some(rule.order),
-                            alerted_user_id: Some(uid),
-                            status: "Already Paged".to_string(),
-                            status_message: "User already paged for this record; merged."
-                                .to_string(),
-                            is_skipped: false,
-                            created_at: now,
-                        })
-                        .await?;
+                    self.add_level_line(&cur_log, &rule, message, now).await?;
+                    skipped_rule_ids.push(rule.id);
                     continue;
                 }
 
-                let user_log_id = Uuid::new_v4().to_string();
-                let user_log = UserOnCallLogRecord {
-                    id: user_log_id.clone(),
-                    project_id: cur_log.project_id.clone(),
-                    user_id: uid.clone(),
-                    execution_log_id: cur_log.id.clone(),
-                    escalation_rule_id: Some(rule.id.clone()),
-                    record_kind: cur_log.record_kind,
-                    record_id: cur_log.record_id.clone(),
-                    status: UserNotificationExecutionStatus::Executing,
-                    merged_into_user_on_call_log_id: None,
-                    seen_at: None,
-                    acknowledged_at: None,
-                    created_at: now,
-                    updated_at: now,
-                };
-                self.oncall_store.upsert_user_on_call_log(user_log).await?;
-
-                let timeline_item_id = Uuid::new_v4().to_string();
-                let timeline_item = UserOnCallLogTimelineRecord {
-                    id: timeline_item_id,
-                    project_id: cur_log.project_id.clone(),
-                    user_id: uid.clone(),
-                    execution_log_id: cur_log.id.clone(),
-                    user_on_call_log_id: user_log_id.clone(),
-                    channel: "Push".to_string(),
-                    status: "Sent".to_string(),
-                    status_message: format!("Paged for {}", cur_log.trigger_title),
-                    is_observer: false,
-                    acknowledged_at: None,
-                    created_at: now,
-                };
-                self.oncall_store
-                    .upsert_user_on_call_log_timeline(timeline_item)
-                    .await?;
-
-                let delivered = self
-                    .dispatcher
-                    .dispatch_page(
-                        &cur_log.project_id,
-                        &cur_log.id,
-                        &uid,
-                        &format!("On-Call Page: {}", cur_log.trigger_title),
-                    )
-                    .await?;
-
-                if !delivered {
-                    let mut failed_ul = self
-                        .oncall_store
-                        .get_user_on_call_log(&user_log_id)
-                        .await?
-                        .unwrap_or(UserOnCallLogRecord {
-                            id: user_log_id.clone(),
-                            project_id: cur_log.project_id.clone(),
-                            user_id: uid.clone(),
-                            execution_log_id: cur_log.id.clone(),
-                            escalation_rule_id: Some(rule.id.clone()),
-                            record_kind: cur_log.record_kind,
-                            record_id: cur_log.record_id.clone(),
-                            status: UserNotificationExecutionStatus::Error,
-                            merged_into_user_on_call_log_id: None,
-                            seen_at: None,
-                            acknowledged_at: None,
-                            created_at: now,
-                            updated_at: now,
-                        });
-                    failed_ul.status = UserNotificationExecutionStatus::Error;
-                    failed_ul.updated_at = now;
-                    self.oncall_store.upsert_user_on_call_log(failed_ul).await?;
-                }
-
-                paged_user_ids.push(uid.clone());
-                cur_log.user_notification_event_count += 1;
-
-                self.oncall_store
-                    .add_execution_log_timeline(ExecutionLogTimelineRecord {
-                        id: Uuid::new_v4().to_string(),
-                        execution_log_id: cur_log.id.clone(),
-                        project_id: cur_log.project_id.clone(),
-                        on_call_duty_policy_id: policy.id.clone(),
-                        escalation_rule_id: Some(rule.id.clone()),
-                        escalation_rule_order: Some(rule.order),
-                        alerted_user_id: Some(uid),
-                        status: "Notification Sent".to_string(),
-                        status_message: format!("Notification sent on level '{}'.", rule.name),
-                        is_skipped: false,
-                        created_at: now,
-                    })
-                    .await?;
-            }
-
-            cur_log.last_executed_escalation_rule_order = rule.order;
-            cur_log.last_executed_escalation_rule_id = Some(rule.id.clone());
-            cur_log.last_escalation_rule_executed_at = Some(claim_at);
-            cur_log.status = OnCallDutyPolicyStatus::Executing;
-            cur_log.status_message = format!("Executed level '{}'.", rule.name);
-            self.oncall_store
-                .upsert_execution_log(cur_log.clone())
-                .await?;
-
-            return Ok(AdvanceOutcome {
-                execution_log_id: cur_log.id,
-                claimed: true,
-                status: cur_log.status,
-                executed_rule_id: Some(rule.id),
-                paged_user_ids,
-                merged_user_ids,
-                skipped_rule_ids,
-                wait_until: None,
-            });
-        }
-
-        // Reached end of pass without paging anyone on remaining levels.
-        if cur_log.user_notification_event_count == 0 {
-            if let Some(hold_until) = earliest_off_hours {
-                cur_log.status = OnCallDutyPolicyStatus::Waiting;
-                cur_log.wait_until = Some(hold_until);
-                cur_log.last_executed_escalation_rule_order = 0;
-                cur_log.last_executed_escalation_rule_id = None;
-                cur_log.status_message =
-                    "Targeted schedule is in off-hours; holding until active hours.".to_string();
+                cur_log.status_message = format!("Executed level '{}'.", rule.name);
                 self.oncall_store
                     .upsert_execution_log(cur_log.clone())
                     .await?;
@@ -1154,20 +918,37 @@ impl EscalationEngine {
                     execution_log_id: cur_log.id,
                     claimed: true,
                     status: cur_log.status,
-                    executed_rule_id: None,
-                    paged_user_ids: Vec::new(),
-                    merged_user_ids: Vec::new(),
+                    executed_rule_id: Some(rule.id),
+                    paged_user_ids,
+                    merged_user_ids,
                     skipped_rule_ids,
-                    wait_until: Some(hold_until),
+                    wait_until: None,
                 });
             }
-            cur_log.status = OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified;
+            // The end of the pass: one that reached somebody starts again, while the policy
+            // repeats; one that reached nobody is not repeated.
+            if !pass_reached || rules.is_empty() || !may_repeat(&policy, &cur_log) {
+                break;
+            }
+            cur_log.executed_policy_repeats += 1;
+            pass_reached = false;
+            candidates = rules.clone();
+        }
+
+        // A pass that reached nobody waits for the on-call hours of its schedules to begin.
+        if let Some(hold_until) =
+            earliest_off_hours.filter(|_| !pass_reached && !cur_log.is_test_page)
+        {
+            cur_log.status = OnCallDutyPolicyStatus::Waiting;
+            cur_log.wait_until = Some(hold_until);
+            cur_log.last_executed_escalation_rule_order = 0;
+            cur_log.last_executed_escalation_rule_id = None;
             cur_log.status_message =
-                "Execution completed: no one was on call or available across the policy."
-                    .to_string();
+                "Targeted schedule is in off-hours; holding until active hours.".to_string();
         } else {
-            cur_log.status = OnCallDutyPolicyStatus::ExecutionCompleted;
-            cur_log.status_message = "Execution completed across all escalation rules.".to_string();
+            let (status, message) = self.ending_of(&cur_log).await?;
+            cur_log.status = status;
+            cur_log.status_message = message.to_string();
         }
         self.oncall_store
             .upsert_execution_log(cur_log.clone())
@@ -1181,8 +962,201 @@ impl EscalationEngine {
             paged_user_ids: Vec::new(),
             merged_user_ids: Vec::new(),
             skipped_rule_ids,
-            wait_until: None,
+            wait_until: cur_log.wait_until,
         })
+    }
+
+    /// Pages each of a level's `targets`, and answers who was paged and whose page was merged.
+    ///
+    /// A person's open page about the same record stands for this one: the page here is
+    /// merged into it. A page that could not go out reached nobody: it is written as an error.
+    async fn page_level(
+        &self,
+        log: &mut ExecutionLogRecord,
+        rule: &EscalationRuleRecord,
+        targets: Vec<String>,
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<String>, Vec<String>), DomainError> {
+        let mut paged_user_ids = Vec::new();
+        let mut merged_user_ids = Vec::new();
+        let existing_user_logs = self
+            .oncall_store
+            .list_user_on_call_logs(&log.project_id)
+            .await?;
+        for uid in targets {
+            let cover = existing_user_logs.iter().find(|ul| {
+                ul.user_id.eq_ignore_ascii_case(&uid)
+                    && ul.record_kind == log.record_kind
+                    && ul.record_id.eq_ignore_ascii_case(&log.record_id)
+                    && matches!(
+                        ul.status,
+                        UserNotificationExecutionStatus::Scheduled
+                            | UserNotificationExecutionStatus::Executing
+                    )
+            });
+            let delivered = match cover {
+                Some(_) => true,
+                None => {
+                    self.dispatcher
+                        .dispatch_page(
+                            &log.project_id,
+                            &log.id,
+                            &uid,
+                            &format!("On-Call Page: {}", log.trigger_title),
+                        )
+                        .await?
+                }
+            };
+            let (status, line_status, line_message) = match (cover, delivered) {
+                (Some(_), _) => (
+                    UserNotificationExecutionStatus::AlreadyPaged,
+                    "Already Paged",
+                    "User already paged for this record; merged.".to_string(),
+                ),
+                (None, true) => (
+                    UserNotificationExecutionStatus::Executing,
+                    "Notification Sent",
+                    format!("Notification sent on level '{}'.", rule.name),
+                ),
+                (None, false) => (
+                    UserNotificationExecutionStatus::Error,
+                    "Error",
+                    format!(
+                        "The page to this person on level '{}' could not go out.",
+                        rule.name
+                    ),
+                ),
+            };
+            let user_log_id = Uuid::new_v4().to_string();
+            self.oncall_store
+                .upsert_user_on_call_log(UserOnCallLogRecord {
+                    id: user_log_id.clone(),
+                    project_id: log.project_id.clone(),
+                    user_id: uid.clone(),
+                    execution_log_id: log.id.clone(),
+                    escalation_rule_id: Some(rule.id.clone()),
+                    record_kind: log.record_kind,
+                    record_id: log.record_id.clone(),
+                    status,
+                    merged_into_user_on_call_log_id: cover.map(|primary| primary.id.clone()),
+                    seen_at: None,
+                    acknowledged_at: None,
+                    created_at: now,
+                    updated_at: now,
+                })
+                .await?;
+            if cover.is_none() {
+                self.oncall_store
+                    .upsert_user_on_call_log_timeline(UserOnCallLogTimelineRecord {
+                        id: Uuid::new_v4().to_string(),
+                        project_id: log.project_id.clone(),
+                        user_id: uid.clone(),
+                        execution_log_id: log.id.clone(),
+                        user_on_call_log_id: user_log_id,
+                        channel: "Push".to_string(),
+                        status: if delivered { "Sent" } else { "Error" }.to_string(),
+                        status_message: format!("Paged for {}", log.trigger_title),
+                        is_observer: false,
+                        acknowledged_at: None,
+                        created_at: now,
+                    })
+                    .await?;
+            }
+            self.oncall_store
+                .add_execution_log_timeline(ExecutionLogTimelineRecord {
+                    id: Uuid::new_v4().to_string(),
+                    execution_log_id: log.id.clone(),
+                    project_id: log.project_id.clone(),
+                    on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),
+                    escalation_rule_id: Some(rule.id.clone()),
+                    escalation_rule_order: Some(rule.order),
+                    alerted_user_id: Some(uid.clone()),
+                    status: line_status.to_string(),
+                    status_message: line_message,
+                    is_skipped: false,
+                    created_at: now,
+                })
+                .await?;
+            match (cover, delivered) {
+                (Some(_), _) => merged_user_ids.push(uid),
+                (None, true) => {
+                    log.user_notification_event_count += 1;
+                    paged_user_ids.push(uid);
+                }
+                (None, false) => {}
+            }
+        }
+        Ok((paged_user_ids, merged_user_ids))
+    }
+
+    /// Writes the line of a level the run passed without paging it.
+    async fn add_level_line(
+        &self,
+        log: &ExecutionLogRecord,
+        rule: &EscalationRuleRecord,
+        message: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        self.oncall_store
+            .add_execution_log_timeline(ExecutionLogTimelineRecord {
+                id: Uuid::new_v4().to_string(),
+                execution_log_id: log.id.clone(),
+                project_id: log.project_id.clone(),
+                on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),
+                escalation_rule_id: Some(rule.id.clone()),
+                escalation_rule_order: Some(rule.order),
+                alerted_user_id: None,
+                status: "Skipped".to_string(),
+                status_message: message.to_string(),
+                is_skipped: true,
+                created_at: now,
+            })
+            .await
+    }
+
+    /// How a run that went through every level ends (`OnCallEscalationAdvance.endAfterEveryRule`):
+    /// as one that reached nobody when no line of it reached anybody, else completed - in a
+    /// test's words for a test page, and saying so when everybody it reached passed it on.
+    async fn ending_of(
+        &self,
+        log: &ExecutionLogRecord,
+    ) -> Result<(OnCallDutyPolicyStatus, &'static str), DomainError> {
+        let lines = self
+            .oncall_store
+            .list_execution_log_timelines(&log.id)
+            .await?;
+        let reached: Vec<(String, &str)> = lines
+            .iter()
+            .filter(|line| line.status != "Skipped" && line.status != "Error")
+            .filter_map(|line| {
+                Some((
+                    line.alerted_user_id.as_deref()?.to_lowercase(),
+                    line.status.as_str(),
+                ))
+            })
+            .collect();
+        if reached.is_empty() {
+            return Ok((
+                OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified,
+                RUN_NOBODY_NOTIFIED_MESSAGE,
+            ));
+        }
+        let passed_on: HashSet<&str> = reached
+            .iter()
+            .filter(|(_, status)| *status == "Passed On")
+            .map(|(user, _)| user.as_str())
+            .collect();
+        let message = if reached
+            .iter()
+            .all(|(user, _)| passed_on.contains(user.as_str()))
+        {
+            "Execution completed: everybody it paged escalated it."
+        } else if log.is_test_page {
+            "Test ended: it went through every escalation level and nobody acknowledged it."
+        } else {
+            "Execution completed."
+        };
+        Ok((OnCallDutyPolicyStatus::ExecutionCompleted, message))
     }
 
     /// Marks all notifications at the current level as undelivered.
@@ -1732,10 +1706,35 @@ fn is_still_on_page(status: &str) -> bool {
 }
 
 /// Whether a run's policy starts again once the run has gone through every level: what its
-/// Repeat Policy says (`getOnCallPolicyRepeatsAllowed`).
+/// Repeat Policy says - and never for a test page, which walks the levels once
+/// (`OnCallEscalationAdvance.getRepeatsAllowed`).
 fn may_repeat(policy: &OnCallPolicyRecord, log: &ExecutionLogRecord) -> bool {
-    policy.repeat_policy_if_no_one_acknowledges
+    !log.is_test_page
+        && policy.repeat_policy_if_no_one_acknowledges
         && log.executed_policy_repeats < policy.repeat_policy_if_no_one_acknowledges_no_of_times
+}
+
+/// Whether a level names anybody to page: a person, a team or a schedule
+/// (`getOnCallEmptyLevelTimelineMessage`'s `namesAnybody`).
+fn names_anybody(rule: &EscalationRuleRecord) -> bool {
+    !(rule.user_ids.is_empty()
+        && rule.team_ids.is_empty()
+        && rule.schedule_ids.is_empty()
+        && rule.next_in_rotation_schedule_ids.is_empty())
+}
+
+/// An advance that did not move the run: where it stands.
+fn unclaimed(log: ExecutionLogRecord) -> AdvanceOutcome {
+    AdvanceOutcome {
+        execution_log_id: log.id,
+        claimed: false,
+        status: log.status,
+        executed_rule_id: log.last_executed_escalation_rule_id,
+        paged_user_ids: Vec::new(),
+        merged_user_ids: Vec::new(),
+        skipped_rule_ids: Vec::new(),
+        wait_until: log.wait_until,
+    }
 }
 
 /// Resolves escalation rules strictly after the run's current place `(last_order, last_id)`,
