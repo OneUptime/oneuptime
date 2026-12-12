@@ -1424,13 +1424,19 @@ async fn admin_update_notification_method(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        // A new address has to be proved on its own: the code sent to the old
+        // one must not verify it, so the row gets a fresh code - sent to the
+        // new address, as Node's replace sends one - in place of the old.
         channel.address = addr.to_string();
         channel.is_verified = false;
+        channel.verification_code_sent_at_ms = None;
+        channel = issue_channel_verification_code(&state, channel).await?.0;
+    } else {
+        state
+            .store
+            .upsert_notification_channel(channel.clone())
+            .await?;
     }
-    state
-        .store
-        .upsert_notification_channel(channel.clone())
-        .await?;
     Ok(Json(json!({
         "id": channel.id,
         "address": channel.address,

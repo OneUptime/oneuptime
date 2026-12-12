@@ -1151,3 +1151,48 @@ async fn an_administrators_list_shows_masked_identifiers_only() -> TestResult {
     assert!(!reply.json.to_string().contains("verificationCodeDigest"));
     Ok(())
 }
+
+/// Changing a method's address unverifies it and replaces its code: a code
+/// sent to the old address cannot prove the new one.
+#[tokio::test]
+async fn a_new_address_cannot_be_verified_with_the_old_addresses_code() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Sms;
+    let mut verified = live_row(&fx, kind, ROW, MEMBER, CODE);
+    verified.is_verified = true;
+    fx.store.insert_notification_channel(verified);
+    fx.store
+        .insert_notification_channel(live_row(&fx, kind, OTHER_ROW, MEMBER, CODE));
+
+    for id in [ROW, OTHER_ROW] {
+        let reply = fx
+            .put(&admin_method(MEMBER, "sms", id))
+            .as_owner()
+            .json(json!({ "address": " +15559990000 " }))
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "id": id, "address": "+15559990000", "isVerified": false })
+        );
+        let changed = row(&fx, kind, id).await?;
+        assert!(!changed.is_verified);
+        assert_eq!(changed.verification_code_sent_at_ms, Some(fx.now_ms()));
+        assert_ne!(
+            changed.verification_code_digest,
+            live_row(&fx, kind, id, MEMBER, CODE).verification_code_digest
+        );
+
+        fx.post("/api/user-sms/verify")
+            .as_member()
+            .json(json!({ "itemId": id, "code": CODE }))
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                ou_domain_core::users::CHANNEL_INCORRECT_CODE_MESSAGE,
+            );
+    }
+    Ok(())
+}
