@@ -3822,3 +3822,52 @@ async fn a_page_refused_a_project_is_told_so_though_it_left_the_rooms_meanwhile(
     handle.abort();
     Ok(())
 }
+
+const TENANT_3: &str = "33333333-3333-3333-3333-333333333333";
+
+#[tokio::test]
+async fn a_recheck_asks_no_further_once_the_socket_s_session_ended(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let provider = MockAuthProvider::new(Arc::new(SystemRealtimeClock));
+    let srv = RealtimeServer::new(provider.clone());
+    let (port, handle) = spawn_server(srv.clone()).await?;
+    let (mut ws, _) = usage_listener(port, &[TENANT_1, TENANT_3]).await?;
+
+    // Both projects are taken away; while the first is asked about, the session ends.
+    provider
+        .blocked_projects
+        .lock()
+        .insert(TENANT_1.to_string());
+    provider
+        .blocked_projects
+        .lock()
+        .insert(TENANT_3.to_string());
+    provider.auth_delay_ms.store(300, Ordering::SeqCst);
+    let recheck = tokio::spawn({
+        let srv = srv.clone();
+        async move {
+            srv.apply_access_change(AccessChange::SignInRulesChanged { project_id: None })
+                .await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    srv.apply_access_change(AccessChange::SessionsEnded {
+        user_id: Some(USER_1.to_string()),
+        session_ids: None,
+    })
+    .await;
+    recheck.await?;
+
+    // recheckSocket: "Ended while it was asked: it holds no rooms to ask about any more."
+    let heard = heard_until_quiet(&mut ws, 300).await;
+    let rooms_left = heard
+        .iter()
+        .filter(|text| text.contains(server_events::PROJECT_ROOMS_LEFT))
+        .count();
+    assert_eq!(rooms_left, 1, "{heard:?}");
+    assert!(heard
+        .first()
+        .is_some_and(|text| text.contains(server_events::AUTHENTICATION_REQUIRED)));
+    handle.abort();
+    Ok(())
+}

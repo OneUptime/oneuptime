@@ -636,7 +636,6 @@ impl RealtimeServer {
                         if self.sessions.end_socket(&sid) {
                             self.evict_socket_session(&sid);
                         }
-                        break;
                     }
                     Ok(HandshakeAuthResult::NotAuthorized) => {
                         self.rooms.leave_project_rooms(&sid, &pid);
@@ -646,6 +645,10 @@ impl RealtimeServer {
                         );
                     }
                     Err(_) => {}
+                }
+                // Ended while it was asked: it holds no rooms to ask about any more.
+                if self.sessions.has_ended(&sid) {
+                    break;
                 }
             }
         }
