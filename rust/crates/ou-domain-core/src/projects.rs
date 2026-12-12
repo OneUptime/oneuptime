@@ -883,10 +883,7 @@ async fn list_project_sso(
 ) -> Result<Json<Value>, DomainError> {
     let project_id = parse_uuid(&project_id_raw, "Invalid project ID.")?;
     let project = require_project(&state, &project_id).await?;
-    Ok(Json(json!({
-        "data": project.sso_providers,
-        "count": project.sso_providers.len(),
-    })))
+    Ok(Json(sign_in_provider_listing(&project.sso_providers)))
 }
 
 async fn list_project_oidc(
@@ -895,10 +892,30 @@ async fn list_project_oidc(
 ) -> Result<Json<Value>, DomainError> {
     let project_id = parse_uuid(&project_id_raw, "Invalid project ID.")?;
     let project = require_project(&state, &project_id).await?;
-    Ok(Json(json!({
-        "data": project.oidc_providers,
-        "count": project.oidc_providers.len(),
-    })))
+    Ok(Json(sign_in_provider_listing(&project.oidc_providers)))
+}
+
+/// What the sign-in page may know of a project's SSO or OIDC providers,
+/// asked before anyone has signed in: the enabled ones, each by its id, name
+/// and description only (Node's ProjectSsoAPI / ProjectOidcAPI select those
+/// three where `isEnabled`), never the rest of the configuration - an OIDC
+/// provider's client secret, say.
+fn sign_in_provider_listing(providers: &[Value]) -> Value {
+    let listed: Vec<Value> = providers
+        .iter()
+        .filter(|p| p.get("isEnabled").and_then(Value::as_bool) == Some(true))
+        .map(|p| {
+            json!({
+                "_id": p.get("_id").or_else(|| p.get("id")).cloned().unwrap_or(Value::Null),
+                "name": p.get("name").cloned().unwrap_or(Value::Null),
+                "description": p.get("description").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    json!({
+        "data": listed,
+        "count": listed.len(),
+    })
 }
 
 async fn get_member_onboarding(

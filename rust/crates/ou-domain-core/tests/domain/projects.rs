@@ -1426,3 +1426,60 @@ async fn a_member_leaves_their_own_membership_unless_a_team_needs_them() -> Test
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
     Ok(())
 }
+
+/// The sign-in page asks for a project's SSO and OIDC providers before
+/// anyone has signed in, so it is told only of the enabled ones, by id,
+/// name and description - never a client secret or certificate.
+#[tokio::test]
+async fn the_sign_in_page_learns_only_the_enabled_providers_names() -> TestResult {
+    let fx = Fixture::new()?;
+    let providers = vec![
+        json!({
+            "_id": "50000000-0000-4000-8000-000000000001",
+            "name": "Okta",
+            "description": "Company sign-in",
+            "isEnabled": true,
+            "clientId": "okta-client",
+            "clientSecret": "okta-secret",
+            "publicCertificate": "-----BEGIN CERTIFICATE-----",
+        }),
+        json!({ "id": "50000000-0000-4000-8000-000000000002", "name": "Azure", "isEnabled": true }),
+        json!({ "_id": "50000000-0000-4000-8000-000000000003", "name": "Old", "isEnabled": false }),
+        json!({ "_id": "50000000-0000-4000-8000-000000000004", "name": "Unset" }),
+    ];
+    edit_project(&fx, PROJECT, "Acme Prod", |p| {
+        p.sso_providers = providers.clone();
+        p.oidc_providers = providers.clone();
+    });
+    for uri in [
+        format!("/api/project-sso/{PROJECT}/sso-list"),
+        format!("/api/project-oidc/{PROJECT}/oidc-list"),
+    ] {
+        let reply = fx.post(&uri).send().await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({
+                "data": [
+                    {
+                        "_id": "50000000-0000-4000-8000-000000000001",
+                        "name": "Okta",
+                        "description": "Company sign-in",
+                    },
+                    {
+                        "_id": "50000000-0000-4000-8000-000000000002",
+                        "name": "Azure",
+                        "description": null,
+                    },
+                ],
+                "count": 2,
+            }),
+            "{uri}"
+        );
+        fx.post(&uri.replace(PROJECT, "nope"))
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "Invalid project ID.");
+    }
+    Ok(())
+}
