@@ -298,6 +298,12 @@ fn file_response(file: crate::state::FileRecord) -> Response {
     resp
 }
 
+/// What a project that switched AI off is told (`AIService.AI_DISABLED_MESSAGE`).
+const AI_DISABLED_MESSAGE: &str =
+    "AI features are disabled for this project. Enable them in Project Settings → AI → AI Features.";
+
+/// The project AI kill switch (`AIService.assertProjectAIEnabled`): both refusals are
+/// `BadDataException`s, a project with no row included.
 async fn assert_project_ai_enabled(
     state: &IncidentsDomainState,
     project_id: &str,
@@ -306,11 +312,9 @@ async fn assert_project_ai_enabled(
         .incidents_store
         .get_project(project_id)
         .await?
-        .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
+        .ok_or_else(|| DomainError::BadData("Project not found.".to_string()))?;
     if !proj.enable_ai {
-        return Err(DomainError::BadData(
-            "AI features are disabled for this project.".to_string(),
-        ));
+        return Err(DomainError::BadData(AI_DISABLED_MESSAGE.to_string()));
     }
     Ok(())
 }
