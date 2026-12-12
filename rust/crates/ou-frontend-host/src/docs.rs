@@ -3110,13 +3110,13 @@ async fn docs_post_found_nothing(
     let Some(query_str) = val.get("query").and_then(|v| v.as_str()) else {
         return empty_json(StatusCode::BAD_REQUEST);
     };
-    let trimmed: String = query_str
-        .chars()
-        .take(500)
-        .collect::<String>()
-        .trim()
+    // DocsSearchReport.read: `query.slice(0, 500).trim()`, at least 2 long, measured in
+    // UTF-16 units as JavaScript measures text.
+    let trimmed = js_prefix(query_str, 500)
+        .trim_matches(is_js_space)
         .to_string();
-    if trimmed.chars().count() < 2 {
+    let query_length = trimmed.encode_utf16().count();
+    if query_length < 2 {
         return empty_json(StatusCode::BAD_REQUEST);
     }
     let language = val
@@ -3133,7 +3133,7 @@ async fn docs_post_found_nothing(
             .write()
             .push(DocsSearchFoundNothing {
                 scrubbed_query,
-                query_length: trimmed.chars().count(),
+                query_length,
                 language,
             });
     }

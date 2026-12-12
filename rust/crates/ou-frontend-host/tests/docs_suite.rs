@@ -1546,3 +1546,26 @@ async fn a_markdown_page_that_is_not_there_is_an_empty_html_404() -> TestResult 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_search_report_is_measured_as_javascript_measures_text() -> TestResult {
+    // DocsSearchReport.read: query.slice(0, 500).trim(), at least 2 long, in UTF-16
+    // units: "😀" is 2 long, and 300 of them are cut to 250.
+    let mut engine = engine_with(nav(), &monitor_pages());
+    engine.analytics_configured = true;
+    let engine = Arc::new(engine);
+    let app = Arc::clone(&engine).into_router();
+    let emoji = post_json(&app, "/docs/search/found-nothing", r#"{"query":"😀"}"#).await?;
+    assert_eq!(emoji.status, StatusCode::NO_CONTENT);
+    let many = format!(r#"{{"query":"{}"}}"#, "😀".repeat(300));
+    let cut = post_json(&app, "/docs/search/found-nothing", &many).await?;
+    assert_eq!(cut.status, StatusCode::NO_CONTENT);
+    let lengths: Vec<usize> = engine
+        .recorded_found_nothing
+        .read()
+        .iter()
+        .map(|report| report.query_length)
+        .collect();
+    assert_eq!(lengths, vec![2, 500]);
+    Ok(())
+}
