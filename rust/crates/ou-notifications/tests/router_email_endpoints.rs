@@ -16,10 +16,18 @@ use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
-use router_support::{router, send, Reply, TestResult};
+use router_support::{post_json, router, send, RecordingMailTransport, Reply, TestResult};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::collections::HashMap;
+use std::sync::Arc;
+
+fn state_with_mail(transport: &Arc<RecordingMailTransport>) -> NotificationRouterState {
+    NotificationRouterState {
+        mail_transport: Some(Arc::clone(transport) as _),
+        ..NotificationRouterState::default()
+    }
+}
 
 async fn post_event(
     secrets: EmailEventSecrets,
@@ -38,6 +46,239 @@ async fn post_event(
         request = request.header(*name, *value);
     }
     send(&app, request.body(Body::from(body.to_owned()))?).await
+}
+
+#[tokio::test]
+async fn email_send_delivers_the_given_html_over_the_markdown() -> TestResult {
+    let transport = Arc::new(RecordingMailTransport::default());
+    let app = router(state_with_mail(&transport));
+
+    let reply = post_json(
+        &app,
+        "/email/send",
+        &json!({
+            "to": "oncall@example.com",
+            "from_email": "alerts@oneuptime.local",
+            "from_name": "OneUptime Alerts",
+            "subject": "Monitor is down",
+            "html": "<p>Checkout API is down</p>",
+            "markdown": "**not this one**"
+        }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    let answer = reply.json()?;
+    assert_eq!(answer["message_id"], "message-1");
+    assert_eq!(answer["sent_without_images"], false);
+    let sent = transport.sent();
+    let [email] = sent.as_slice() else {
+        return Err("expected exactly one email".into());
+    };
+    assert_eq!(email.to, "oncall@example.com");
+    assert_eq!(email.from_email, "alerts@oneuptime.local");
+    assert_eq!(email.from_name.as_deref(), Some("OneUptime Alerts"));
+    assert_eq!(email.subject, "Monitor is down");
+    assert!(email.html.contains("<p>Checkout API is down</p>"));
+    assert!(!email.html.contains("not this one"));
+    assert!(email
+        .text
+        .as_deref()
+        .is_some_and(|text| text.contains("Checkout API is down")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn email_send_renders_markdown_when_no_html_is_given() -> TestResult {
+    let transport = Arc::new(RecordingMailTransport::default());
+    let app = router(state_with_mail(&transport));
+
+    let reply = post_json(
+        &app,
+        "/api/notification/email/send",
+        &json!({
+            "to": "oncall@example.com",
+            "from_email": "alerts@oneuptime.local",
+            "subject": "Incident",
+            "markdown": "**Checkout** is degraded"
+        }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    let sent = transport.sent();
+    let email = sent.first().ok_or("no email was sent")?;
+    assert!(email.html.contains("<strong>Checkout</strong>"));
+    assert!(!email.html.contains("**"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn email_send_without_html_or_markdown_is_refused_unsent() -> TestResult {
+    let transport = Arc::new(RecordingMailTransport::default());
+    let app = router(state_with_mail(&transport));
+
+    let reply = post_json(
+        &app,
+        "/email/send",
+        &json!({ "to": "a@example.com", "from_email": "f@example.com", "subject": "s" }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error()?, "html or markdown is required");
+    assert!(transport.sent().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn email_send_answers_502_with_the_transport_failure() -> TestResult {
+    let transport = Arc::new(RecordingMailTransport::failing_for(&["gone@example.com"]));
+    let app = router(state_with_mail(&transport));
+
+    let reply = post_json(
+        &app,
+        "/email/send",
+        &json!({
+            "to": "gone@example.com",
+            "from_email": "f@example.com",
+            "subject": "s",
+            "html": "<p>h</p>"
+        }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        reply.error()?,
+        "email transport error: mailbox gone@example.com is unavailable"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn smtp_config_test_sends_through_the_smtp_test_transport() -> TestResult {
+    let smtp = Arc::new(RecordingMailTransport::default());
+    let mail = Arc::new(RecordingMailTransport::default());
+    let app = router(NotificationRouterState {
+        smtp_test_transport: Some(Arc::clone(&smtp) as _),
+        mail_transport: Some(Arc::clone(&mail) as _),
+        ..NotificationRouterState::default()
+    });
+
+    let reply = post_json(
+        &app,
+        "/smtp-config/test",
+        &json!({ "to": "admin@example.com", "from_email": "smtp@example.com", "subject": "SMTP test" }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    let answer = reply.json()?;
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["result"]["message_id"], "message-1");
+    assert!(mail.sent().is_empty());
+    let sent = smtp.sent();
+    let email = sent.first().ok_or("the SMTP test transport sent nothing")?;
+    assert_eq!(email.to, "admin@example.com");
+    assert!(email.html.contains("<p>OneUptime SMTP test</p>"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn smtp_config_test_falls_back_to_the_mail_transport_and_reports_its_failure() -> TestResult {
+    let mail = Arc::new(RecordingMailTransport::failing_for(&["admin@example.com"]));
+    let app = router(state_with_mail(&mail));
+
+    let reply = post_json(
+        &app,
+        "/smtp-config/test",
+        &json!({ "to": "admin@example.com", "from_email": "smtp@example.com", "subject": "SMTP test", "html": "<p>custom</p>" }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        reply.error()?,
+        "email transport error: mailbox admin@example.com is unavailable"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn broadcast_email_reports_each_recipient_it_could_not_reach() -> TestResult {
+    let transport = Arc::new(RecordingMailTransport::failing_for(&["b@example.com"]));
+    let app = router(state_with_mail(&transport));
+
+    let reply = post_json(
+        &app,
+        "/broadcast-email/send",
+        &json!({
+            "from_email": "news@oneuptime.local",
+            "subject": "Maintenance tonight",
+            "html": "<p>We will be down for 5 minutes.</p>",
+            "recipients": ["a@example.com", "b@example.com", "c@example.com"]
+        }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.json()?,
+        json!({
+            "total": 3,
+            "batches": 1,
+            "delivered": 2,
+            "failures": [["b@example.com", "email transport error: mailbox b@example.com is unavailable"]]
+        })
+    );
+    let recipients: Vec<String> = transport.sent().into_iter().map(|e| e.to).collect();
+    assert_eq!(recipients, ["a@example.com", "c@example.com"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn subscriber_preview_refuses_a_template_that_does_not_parse() -> TestResult {
+    let app = router(NotificationRouterState::default());
+
+    let reply = post_json(
+        &app,
+        "/subscriber-notification-preview/render",
+        &json!({
+            "subject_template": "Status: {{ status",
+            "body_template": "<p>{{ msg }}</p>",
+            "variables": { "status": "Up", "msg": "ok" }
+        }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(reply.error()?.starts_with("email template error"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn subscriber_preview_renders_subject_and_body_with_the_variables() -> TestResult {
+    let app = router(NotificationRouterState::default());
+
+    let reply = post_json(
+        &app,
+        "/subscriber-notification-preview/render",
+        &json!({
+            "subject_template": "Status: {{ status }}",
+            "body_template": "<p>{{ msg }}</p>",
+            "variables": { "status": "Degraded", "msg": "Checkout is slow" }
+        }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    let answer = reply.json()?;
+    assert_eq!(answer["subject"], "Status: Degraded");
+    assert!(answer["html"]
+        .as_str()
+        .is_some_and(|html| html.contains("<p>Checkout is slow</p>")));
+    Ok(())
 }
 
 // ----------------------------------------------------------------------------
