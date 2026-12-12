@@ -540,3 +540,17 @@ async fn basic_cron_non_overlap_coalesced_rerun_and_server_alerts_standby(
 
     Ok(())
 }
+
+/// Node hashes `charCodeAt`, UTF-16 code units, not UTF-8 bytes: a job name
+/// outside ASCII must stagger to the same second on a Rust and a Node worker.
+/// The expected values are what `hashCronJobName` in `Cron.ts` returns.
+#[test]
+fn hash_of_a_name_outside_ascii_is_nodes() {
+    assert_eq!(hash_cron_job_name("Jöb:Ünïcode"), 0xccc1_ed81);
+    // An astral character is two UTF-16 code units.
+    assert_eq!(hash_cron_job_name("Job:🚀"), 0xfa8d_c2a7);
+    assert_eq!(
+        stagger_cron_schedule("Job:🚀", cron_time::EVERY_HOUR),
+        "50 30 * * * *"
+    );
+}

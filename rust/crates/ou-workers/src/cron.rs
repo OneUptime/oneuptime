@@ -135,11 +135,13 @@ pub fn resolve_cron_queue_name(job_name: &str, explicit: Option<QueueName>) -> Q
 /// Deterministic 32-bit FNV-1a hash of a cron job name (`hashCronJobName` in `Cron.ts`).
 ///
 /// Every worker pod computes the exact same hash and staggered schedule without
-/// coordination, preserving schedule idempotency during rolling upgrades.
+/// coordination, preserving schedule idempotency during rolling upgrades. It
+/// hashes UTF-16 code units, as Node's `charCodeAt` does, so a name outside
+/// ASCII staggers alike on Rust and Node workers.
 pub fn hash_cron_job_name(job_name: &str) -> u32 {
     let mut hash = FNV1A_OFFSET_BASIS;
-    for byte in job_name.as_bytes() {
-        hash ^= u32::from(*byte);
+    for unit in job_name.encode_utf16() {
+        hash ^= u32::from(unit);
         hash = hash.wrapping_mul(FNV1A_PRIME);
     }
     hash
