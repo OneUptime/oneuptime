@@ -210,10 +210,10 @@ impl IncidentSlaEngine {
         let mut status = IncidentSlaStatus::OnTrack;
 
         if let Some(resolved) = resolved_at {
+            // Never responded to: the response deadline is not held against it.
             let response_met = match (response_deadline, responded_at) {
                 (Some(rd), Some(resp)) => resp < rd,
-                (Some(rd), None) => resolved < rd,
-                (None, _) => true,
+                _ => true,
             };
             let resolution_met = match resolution_deadline {
                 Some(res_d) => resolved < res_d,

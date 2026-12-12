@@ -205,6 +205,18 @@ fn a_resolved_incident_starts_its_sla_met_or_breached() -> TestResult {
 }
 
 #[test]
+fn an_incident_resolved_without_a_response_meets_its_response_deadline() -> TestResult {
+    // IncidentSlaStartUtil.compute: responseMet = !responseDeadline || !respondedAt || ...
+    let t0 = at(2026, 4, 1, 9, 0)?;
+    let m = Duration::minutes;
+    let start = Sla::compute_start(Some(t0), t0, Some(15), Some(60), None, Some(t0 + m(30)), t0);
+    assert_eq!(start.status, Status::Met);
+    let late = Sla::compute_start(Some(t0), t0, Some(15), Some(60), None, Some(t0 + m(61)), t0);
+    assert_eq!(late.status, Status::ResolutionBreached);
+    Ok(())
+}
+
+#[test]
 fn a_responded_open_incident_starts_its_sla_breached_at_risk_or_on_track() -> TestResult {
     let t0 = at(2026, 4, 1, 9, 0)?;
     let m = Duration::minutes;
