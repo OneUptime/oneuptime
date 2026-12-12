@@ -11,6 +11,7 @@ use axum::Router;
 use flate2::read::GzDecoder;
 use http_body_util::BodyExt;
 use ou_config::EnvSource;
+use ou_frontend_host::api_reference::REFERENCE_DATA_TYPES;
 use ou_frontend_host::api_reference::{
     generate_model_code_examples, ApiReferenceEngine, ReferenceCatalog, ReferenceColumnDoc,
     ReferenceResource, REFERENCE_SEARCH_INDEX_CACHE_CONTROL, REFERENCE_STATIC_CACHE_CONTROL,
@@ -1372,5 +1373,98 @@ async fn the_search_index_is_not_modified_only_when_express_finds_it_fresh() -> 
             assert_eq!(response.status(), StatusCode::OK, "{headers:?}");
         }
     }
+    Ok(())
+}
+
+/// DataTypes.ts's 51 data types, in its order, each a page at its own path. Domain's is
+/// domain-name, the Domain model's own page being domain; JSON is none of them.
+#[tokio::test]
+async fn data_types_are_data_types_ts_own() -> TestResult {
+    let paths: Vec<&str> = REFERENCE_DATA_TYPES.iter().map(|d| d.path).collect();
+    assert_eq!(
+        paths,
+        [
+            "object-id",
+            "decimal",
+            "name",
+            "equal-to",
+            "equal-to-or-null",
+            "monitor-steps",
+            "monitor-step",
+            "recurring",
+            "restriction-times",
+            "monitor-criteria",
+            "positive-number",
+            "monitor-criteria-instance",
+            "not-equal",
+            "email",
+            "phone",
+            "color",
+            "domain-name",
+            "version",
+            "ip",
+            "route",
+            "url",
+            "permission",
+            "search",
+            "greater-than",
+            "greater-than-or-equal",
+            "greater-than-or-null",
+            "less-than-or-null",
+            "less-than",
+            "less-than-or-equal",
+            "port",
+            "hostname",
+            "hashed-string",
+            "date-time",
+            "buffer",
+            "in-between",
+            "not-null",
+            "is-null",
+            "includes",
+            "owned-by",
+            "dashboard-component",
+            "dashboard-view-config",
+            "criteria-filter",
+            "criteria-incident",
+            "criteria-alert",
+            "check-on",
+            "filter-type",
+            "filter-condition",
+            "monitor-step-log-monitor",
+            "monitor-step-trace-monitor",
+            "monitor-step-metric-monitor",
+            "monitor-step-snmp-monitor",
+        ]
+    );
+    let of = |path: &str| REFERENCE_DATA_TYPES.iter().find(|d| d.path == path);
+    let domain = of("domain-name").ok_or("no domain-name")?;
+    assert_eq!(
+        (domain.name, domain.description, domain.category),
+        ("Domain", "A domain name type (e.g., example.com).", None)
+    );
+    let steps = of("monitor-steps").ok_or("no monitor-steps")?;
+    assert_eq!(
+        (steps.name, steps.description, steps.category),
+        (
+            "MonitorSteps",
+            "Complex nested object describing monitor check configuration including steps and default status.",
+            Some("Monitor")
+        )
+    );
+
+    let engine = reference(true);
+    let data_type = engine
+        .render_page_html("en", "domain-name")
+        .await
+        .ok_or("no domain-name page")?;
+    assert!(data_type.contains("<h1>Domain</h1>\n<p>A domain name type (e.g., example.com).</p>"));
+    let model = engine
+        .render_page_html("en", "domain")
+        .await
+        .ok_or("no domain page")?;
+    assert!(model
+        .contains("<h1>Domain</h1>\n<p>Database resource `Domain` served at `/api/domain`.</p>"));
+    assert_eq!(engine.render_page_html("en", "json").await, None);
     Ok(())
 }
