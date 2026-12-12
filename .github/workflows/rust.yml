@@ -170,7 +170,11 @@ jobs:
       # release's migrate job makes of one (rust/crates/ou-db-pg/baseline), so
       # either release can run on a database the other set up. The binary is
       # the one the tests above built (cli_integration runs it).
+      #
+      # It runs when a test has failed too, as it checks something else: the
+      # binary the step above built, against databases of its own.
       - name: oneuptime migrate gives a new database the Node release's schema
+        if: ${{ !cancelled() }}
         working-directory: rust
         env:
           DATABASE_HOST: 127.0.0.1
