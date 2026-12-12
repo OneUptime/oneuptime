@@ -146,6 +146,7 @@ const READING: AnalyticsModelDescriptor<Reading, "time" | "value"> = {
   enableDocumentation: false,
   enableMcp: false,
   isOperationalResource: false,
+  access: ACCESS,
   columns: { time: TIME, value: VALUE },
 };
 

@@ -1168,6 +1168,27 @@ fn relation_type(
     (ts, import, uses_json)
 }
 
+/// A descriptor's `access` field, naming the constants `render_table_access` writes.
+const TABLE_ACCESS_FIELD: &str =
+    "  access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },\n";
+
+/// Who may create, read, update and delete a model's records, as the constants its descriptor
+/// (and a Postgres model's columns) name.
+fn render_table_access(out: &mut String, access: &TableAccessSpec) {
+    for (constant, list) in [
+        ("TABLE_CREATE", &access.create),
+        ("TABLE_READ", &access.read),
+        ("TABLE_UPDATE", &access.update),
+        ("TABLE_DELETE", &access.delete),
+    ] {
+        let _ = writeln!(
+            out,
+            "const {constant}: PermissionList = {};",
+            list_literal(list)
+        );
+    }
+}
+
 fn render_database_model(
     model: &DatabaseModelSpec,
     names: &ModelNames,
@@ -1267,19 +1288,7 @@ fn render_database_model(
         &relation_names,
     );
 
-    let tables = [
-        ("TABLE_CREATE", &model.access.create),
-        ("TABLE_READ", &model.access.read),
-        ("TABLE_UPDATE", &model.access.update),
-        ("TABLE_DELETE", &model.access.delete),
-    ];
-    for (constant, list) in tables {
-        let _ = writeln!(
-            out,
-            "const {constant}: PermissionList = {};",
-            list_literal(list)
-        );
-    }
+    render_table_access(&mut out, &model.access);
 
     let flags = &model.flags;
     let _ = write!(
@@ -1346,10 +1355,7 @@ fn render_database_model(
         "  enableWorkflow: {{ create: {}, read: {}, update: {}, delete: {} }},",
         flags.workflow_create, flags.workflow_read, flags.workflow_update, flags.workflow_delete
     );
-    let _ = writeln!(
-        out,
-        "  access: {{ create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE }},"
-    );
+    out.push_str(TABLE_ACCESS_FIELD);
 
     out.push_str("  columns: {\n");
     for column in &columns {
@@ -1474,7 +1480,7 @@ fn render_analytics_model(model: &AnalyticsModelSpec, names: &ModelNames) -> Str
     let _ = writeln!(out, "{GENERATED_HEADER}\n");
     render_imports(
         &mut out,
-        &["AnalyticsModelDescriptor"],
+        &["AnalyticsModelDescriptor", "PermissionList"],
         &json_imports,
         &BTreeSet::new(),
     );
@@ -1503,9 +1509,10 @@ fn render_analytics_model(model: &AnalyticsModelSpec, names: &ModelNames) -> Str
         .iter()
         .find(|c| c.is_tenant_id)
         .map(|c| c.key.as_str());
+    render_table_access(&mut out, &model.access);
     let _ = write!(
         out,
-        "/** How the `{}` table is read. */\nexport const {}: AnalyticsModelDescriptor<\n  {},\n  {}\n> = {{\n",
+        "\n/** How the `{}` table is read. */\nexport const {}: AnalyticsModelDescriptor<\n  {},\n  {}\n> = {{\n",
         comment_text(&model.table_name),
         names.descriptor(),
         names.type_name,
@@ -1535,6 +1542,7 @@ fn render_analytics_model(model: &AnalyticsModelSpec, names: &ModelNames) -> Str
     ] {
         let _ = writeln!(out, "  {key}: {value},");
     }
+    out.push_str(TABLE_ACCESS_FIELD);
     out.push_str("  columns: {\n");
     for column in &model.columns {
         let _ = writeln!(
@@ -2126,6 +2134,12 @@ mod tests {
         assert!(
             log.contains("    projectId: { type: \"Object ID\", tsType: \"string\", required: true, tenantId: true },")
         );
+        // Who may use its records, as a Postgres model's descriptor says it.
+        assert!(log.contains(
+            "import type { AnalyticsModelDescriptor, PermissionList } from \"../../runtime/Descriptor\";"
+        ));
+        assert!(log.contains("  | \"attributes\";\n\nconst TABLE_CREATE: PermissionList = [];\nconst TABLE_READ: PermissionList = [\"ProjectMember\"];\nconst TABLE_UPDATE: PermissionList = [];\nconst TABLE_DELETE: PermissionList = [];\n\n/** How the `LogItemV3` table is read. */"));
+        assert!(log.contains("  isOperationalResource: false,\n  access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },\n  columns: {\n"));
 
         let index = files.get_text("src/generated/Index.ts").ok_or("Index.ts")?;
         assert!(index.contains(" * Postgres: none.\n *\n * ClickHouse: none.\n */\n"));

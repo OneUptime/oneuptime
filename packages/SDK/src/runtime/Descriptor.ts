@@ -231,6 +231,8 @@ export interface AnyAnalyticsModelDescriptor {
   readonly enableDocumentation: boolean;
   readonly enableMcp: boolean;
   readonly isOperationalResource: boolean;
+  // Who may create, read, change and delete its records (its accessControl).
+  readonly access: TableAccess;
   readonly columns: Readonly<Record<string, AnalyticsColumnDescriptor>>;
 }
 

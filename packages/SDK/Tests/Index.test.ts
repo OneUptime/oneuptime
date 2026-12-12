@@ -168,6 +168,24 @@ describe("@oneuptime/sdk", () => {
     );
   });
 
+  test("says who may use each ClickHouse model, as it says it of each Postgres model", () => {
+    // The SDK describes only the models some permission may use.
+    const closed: Array<string> = Sdk.ANALYTICS_MODEL_DESCRIPTORS.filter(
+      (descriptor: Sdk.AnyAnalyticsModelDescriptor): boolean => {
+        return Object.values(descriptor.access).every(
+          (list: Sdk.PermissionList): boolean => {
+            return list.length === 0;
+          },
+        );
+      },
+    ).map((descriptor: Sdk.AnyAnalyticsModelDescriptor): string => {
+      return descriptor.className;
+    });
+
+    expect(closed).toEqual([]);
+    expect(Sdk.LogDescriptor.access.read).toContain("ReadTelemetryServiceLog");
+  });
+
   test("every relation leads to a model it exports or one it leaves out, and every API is under its own path", () => {
     const registry: Sdk.ModelRegistry = Sdk.createModelRegistry(
       Sdk.DATABASE_MODEL_DESCRIPTORS,
