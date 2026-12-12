@@ -174,6 +174,20 @@ test("nginx.conf sets proxy_connect_timeout 10s so dead backend pods fail fast",
   ]);
 });
 
+test("run.sh bounds the graceful stop at 10s in term_handler, not with worker_shutdown_timeout, which would also cut connections during reloads", () => {
+  // SIGQUIT waits for every open connection; without a bound, websockets and
+  // long-polls hold the ingress's ports until SIGKILL. nginx.conf must not set
+  // worker_shutdown_timeout, since that also applies to `nginx -s reload`.
+  assert.deepEqual(getDirectives(nginxConf, "worker_shutdown_timeout"), []);
+  const runScript = fs.readFileSync(RUN_SCRIPT_PATH, "utf8");
+  const termHandler = runScript.match(/term_handler\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(termHandler, "term_handler missing in run.sh");
+  const stopTimer = termHandler[1].match(
+    /\(\s*sleep (\d+)\s*\n\s*kill -TERM "\$NGINX_PID"/,
+  );
+  assert.deepEqual(stopTimer ? stopTimer[1] : null, "10");
+});
+
 test("nginx.conf enriches log_format main with host, length, and upstream timing fields", () => {
   const logFormatMatch = stripComments(nginxConf).match(
     /log_format\s+main\s+([\s\S]*?);/,
