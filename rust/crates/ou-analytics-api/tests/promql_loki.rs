@@ -1255,3 +1255,341 @@ async fn compatible_reads_run_on_clickhouse_within_the_callers_services(
     );
     Ok(())
 }
+
+#[test]
+fn promql_and_logql_parsers_read_and_refuse_their_edges() -> Result<(), Box<dyn std::error::Error>>
+{
+    // A malformed number, and one too long for any unit.
+    assert!(parse_duration_ms("1.2.3").is_err());
+    assert!(parse_duration_ms(&"9".repeat(400)).is_err());
+
+    for query in [
+        "up )",
+        "rate(up[5m] up)",
+        "up[5m",
+        "sum up",
+        "sum(up",
+        "sum by job (up)",
+        "sum by (job job) (up)",
+        "up{a=\"b\" c=\"d\"}",
+        "up{a=",
+        "up{a=b}",
+        "up{a=\"x\\",
+        "1e",
+        // No set operators: `and` is read as trailing input.
+        "up and down",
+    ] {
+        assert!(parse_promql(query).is_err(), "{query}");
+    }
+    assert!(matches!(parse_promql("time()")?, PromExpr::Call { ref args, .. } if args.is_empty()));
+    assert!(matches!(
+        parse_promql("up offset 5m + 1")?,
+        PromExpr::Binary {
+            op: BinaryOp::Add,
+            ..
+        }
+    ));
+    assert!(matches!(
+        parse_promql("1+2")?,
+        PromExpr::Binary {
+            op: BinaryOp::Add,
+            ..
+        }
+    ));
+    assert!(matches!(
+        parse_promql("sum(up)")?,
+        PromExpr::Aggregation { grouping: None, .. }
+    ));
+    for query in ["sum by (job,) (up)", "sum by () (up)"] {
+        assert!(
+            matches!(
+                parse_promql(query)?,
+                PromExpr::Aggregation {
+                    grouping: Some(Grouping::By(_)),
+                    ..
+                }
+            ),
+            "{query}"
+        );
+    }
+    let PromExpr::VectorSelector(any) = parse_promql("{}")? else {
+        return Err("{} is a selector".into());
+    };
+    assert!(any.metric_name.is_none() && any.matchers.is_empty());
+    let PromExpr::VectorSelector(by_job) = parse_promql("{job=\"a\"}")? else {
+        return Err("a selector".into());
+    };
+    assert!(by_job.metric_name.is_none() && by_job.matchers.len() == 1);
+    // A name and a __name__ matcher: both are asked of ClickHouse.
+    let PromExpr::VectorSelector(twice) = parse_promql("up{__name__=\"x\"}")? else {
+        return Err("a selector".into());
+    };
+    let instant = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
+        .single()
+        .ok_or("a time")?;
+    let sql = build_promql_selector_sql(
+        "oneuptime",
+        TEST_TENANT_ID,
+        &TelemetryServiceFilter::default(),
+        &twice,
+        instant,
+        instant,
+    );
+    assert_eq!(sql.sql.matches(" AND name = ").count(), 2, "{}", sql.sql);
+    let PromExpr::VectorSelector(escaped) = parse_promql("up{a=\"x\\ry\"}")? else {
+        return Err("a selector".into());
+    };
+    assert_eq!(escaped.matchers[0].value, "x\ry");
+
+    for query in [
+        "{job=\"a\"} x",
+        "rate(x[1m])",
+        "sum rate({a=\"b\"}[1m])",
+        "sum(rate({a=\"b\"}[1m])",
+        "sum(rate({a=\"b\"}[1m])) x",
+        "rate({a=\"b\"}[1m]) x",
+        "rate {a=\"b\"}",
+        "rate({a=\"b\"})",
+        "rate({a=\"b\"}[1m",
+        "rate({a=\"b\"}[1m]",
+    ] {
+        assert!(parse_logql(query).is_err(), "{query}");
+    }
+    Ok(())
+}
+
+#[test]
+fn histogram_quantiles_at_their_edges() {
+    let bucket = |le: &str, count: f64| EvalSeries {
+        labels: BTreeMap::from([("le".to_string(), le.to_string())]),
+        samples: vec![SamplePoint {
+            ts_ms: 1,
+            value: count,
+        }],
+    };
+    // A bound that is no number is no bucket, and one bucket no histogram.
+    assert!(compute_histogram_quantile(0.5, vec![bucket("abc", 1.0), bucket("1", 1.0)]).is_empty());
+    // No buckets filled: no quantile.
+    assert!(
+        compute_histogram_quantile(0.5, vec![bucket("1", 0.0), bucket("+Inf", 0.0)]).is_empty()
+    );
+    let first = |phi: f64, buckets: Vec<EvalSeries>| {
+        compute_histogram_quantile(phi, buckets)
+            .first()
+            .and_then(|s| s.samples.first())
+            .map(|p| p.value)
+    };
+    assert!(first(f64::NAN, vec![bucket("1", 1.0), bucket("+Inf", 2.0)]).is_some_and(f64::is_nan));
+    // The lowest quantile of an empty first bucket is its lower bound.
+    assert!(first(
+        0.0,
+        vec![bucket("1", 0.0), bucket("2", 0.0), bucket("+Inf", 10.0)]
+    )
+    .is_some_and(|q| q.abs() < f64::EPSILON));
+    // Counts that are no number reach no rank: the highest bound.
+    assert_eq!(
+        first(0.5, vec![bucket("1", f64::NAN), bucket("+Inf", f64::NAN)]),
+        Some(f64::INFINITY)
+    );
+}
+
+/// A project owner's GET of `path`, its answer as JSON.
+async fn get_json(
+    router: &axum::Router,
+    path: &str,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let (status, body) = send_json(router, Method::GET, path, &owner_headers(), None).await?;
+    Ok((
+        status,
+        serde_json::from_str(&body).unwrap_or(Value::String(body)),
+    ))
+}
+
+#[tokio::test]
+async fn compatible_reads_take_what_their_rows_and_parameters_hold(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Rows as ClickHouse may send them: a quoted value and count, a numeric
+    // nanosecond time, a label that is no string, an empty level; and a row
+    // holding nothing.
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[
+                json!({
+                    "name": "up", "time": "2020-01-01 00:00:00", "value": "2.5",
+                    "attributes": {"job": "api", "n": 5},
+                    "label": "job", "val": "api", "pointType": "Summary",
+                    "severityText": "", "timeUnixNano": 1_577_836_800_000_000_000u64,
+                    "body": "line", "cnt": "3", "detected_level": ""
+                }),
+                json!({}),
+            ]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let up = |result: &Value| {
+        result["data"]["result"].as_array().and_then(|all| {
+            all.iter()
+                .find(|s| s["metric"]["__name__"] == "up")
+                .cloned()
+        })
+    };
+
+    // A quoted value, and labels that are strings only.
+    let (status, answer) =
+        get_json(&router, "/prometheus/api/v1/query?query=up&time=1577836800").await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let series = up(&answer).ok_or("up is answered")?;
+    assert_eq!(
+        (&series["metric"], &series["value"][1]),
+        (&json!({"__name__": "up", "job": "api"}), &json!("2.5"))
+    );
+    // A sample older than the lookback is no sample.
+    let (_, later) = get_json(&router, "/prometheus/api/v1/query?query=up&time=1577840000").await?;
+    assert!(up(&later).is_none(), "{later}");
+    // A range selector asked for an instant answers each series' latest
+    // sample, as a vector (Node answers a matrix: documented).
+    let (_, range) = get_json(
+        &router,
+        "/prometheus/api/v1/query?query=up%5B5m%5D&time=1577836800",
+    )
+    .await?;
+    assert_eq!(range["data"]["resultType"], "vector", "{range}");
+    assert_eq!(
+        up(&range).map(|s| s["value"][1].clone()),
+        Some(json!("2.5")),
+        "{range}"
+    );
+    // Grouping without a label drops it and the name, and keeps the rest.
+    for (without, kept) in [("job", json!({})), ("env", json!({"job": "api"}))] {
+        let (_, answer) = get_json(
+            &router,
+            &format!(
+                "/prometheus/api/v1/query?query=sum%20without%20({without})%20(up)&time=1577836800"
+            ),
+        )
+        .await?;
+        assert!(
+            answer["data"]["result"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|s| s["metric"] == kept)),
+            "{without}: {answer}"
+        );
+    }
+    // A time that is no time.
+    let (status, _) = get_json(&router, "/prometheus/api/v1/query?query=up&time=inf").await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A form keeps what it cannot decode and skips empty pairs; JSON reads
+    // flags as text and skips lists; a body that is no JSON adds nothing.
+    for (body, expect) in [
+        ("query=up&&time=1577836800&x=%zz", StatusCode::OK),
+        (
+            "{\"query\": \"up\", \"time\": 1577836800, \"dedup\": true, \"list\": [1]}",
+            StatusCode::OK,
+        ),
+        ("{bad", StatusCode::OK),
+    ] {
+        let (status, answer) = send_raw(
+            &router,
+            Method::POST,
+            "/prometheus/api/v1/query?query=up&time=1577836800",
+            &owner_headers(),
+            body,
+        )
+        .await?;
+        assert_eq!(status, expect, "{body}: {answer}");
+    }
+
+    // Label and metadata rows that name nothing are skipped.
+    let (_, labels) = get_json(&router, "/prometheus/api/v1/labels").await?;
+    assert_eq!(labels["data"], json!(["__name__", "job"]));
+    let (_, metadata) = get_json(&router, "/prometheus/api/v1/metadata").await?;
+    assert_eq!(
+        metadata["data"],
+        json!({"up": [{"type": "summary", "help": "", "unit": ""}]})
+    );
+
+    // Loki: nanosecond times, an empty level, labels that are strings only.
+    let (status, streams) = get_json(
+        &router,
+        "/loki/loki/api/v1/query_range?query=%7Bjob%3D%22api%22%7D&start=1577836800000000000&end=1577836900000000000",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{streams}");
+    assert!(
+        streams["data"]["result"].as_array().is_some_and(|all| all
+            .iter()
+            .any(|s| s["stream"] == json!({"job": "api"})
+                && s["values"][0] == json!(["1577836800000000000", "line"]))),
+        "{streams}"
+    );
+    let (status, _) = get_json(
+        &router,
+        "/loki/loki/api/v1/query_range?query=%7Bjob%3D%22api%22%7D&start=inf",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, loki_labels) = get_json(&router, "/loki/loki/api/v1/labels").await?;
+    assert_eq!(loki_labels["data"], json!(["detected_level", "job"]));
+    let (_, series) = get_json(
+        &router,
+        "/loki/loki/api/v1/series?match[]=%7Bjob%3D%22api%22%7D",
+    )
+    .await?;
+    assert_eq!(series["data"], json!([{"job": "api"}, {}]));
+
+    // A ClickHouse failure reading lines is a server error, in Loki's text.
+    mock.set_responder(|_| (500, "Code: 62. DB::Exception: Syntax error".to_string()));
+    let (status, failed) = send_json(
+        &router,
+        Method::GET,
+        "/loki/loki/api/v1/query_range?query=%7Bjob%3D%22api%22%7D",
+        &owner_headers(),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(failed.contains("Syntax error"), "{failed}");
+
+    // A count ClickHouse quotes, in a bucket it does not name, of no level.
+    mock.set_responder(|_| (200, ndjson(&[json!({"cnt": "3", "detected_level": ""})])));
+    let (_, counted) = get_json(
+        &router,
+        "/loki/loki/api/v1/query?query=count_over_time(%7Bjob%3D%22api%22%7D%5B5m%5D)",
+    )
+    .await?;
+    assert!(
+        counted["data"]["result"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|s| s["value"][1] == "3")),
+        "{counted}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn irate_reads_the_last_two_samples_of_a_rising_counter(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[
+                json!({"name": "up", "time": "2020-01-01 00:00:00", "value": 1}),
+                json!({"name": "up", "time": "2020-01-01 00:01:00", "value": 4}),
+            ]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let (status, answer) = get_json(
+        &router,
+        "/prometheus/api/v1/query?query=irate(up%5B5m%5D)&time=1577836860",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["data"]["result"][0]["value"][1], "0.05", "{answer}");
+    Ok(())
+}

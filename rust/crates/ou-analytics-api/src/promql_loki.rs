@@ -1,6 +1,19 @@
 //! Recursive-descent PromQL (`/prometheus/api/v1/*`) and LogQL
 //! (`/loki/loki/api/v1/*`) query parsers, parameterized ClickHouse translators,
 //! evaluators, and Axum HTTP routers (`PrometheusAPI.ts`, `LokiAPI.ts`).
+//!
+//! The routes, and the refusals of a caller, are Node's. The engine is this
+//! port's own, not a port of Node's (`Utils/PromQL`, `Utils/LogQL`):
+//! - its grammar is a subset (no set operators, subqueries or `@`);
+//! - its parse errors are worded its own way;
+//! - a query it cannot evaluate, or a ClickHouse failure, is answered 500 in
+//!   the API's envelope, where Node answers its `execution` errors 422 and
+//!   passes other failures to its error handler;
+//! - an instant query always answers a vector, where Node answers a range
+//!   selector with a matrix;
+//! - only one `match[]` selector is read.
+//!
+//! Porting Node's engine is follow-up work.
 
 use crate::scope::TelemetryServiceFilter;
 use crate::telemetry_api::authorize_guarded_read;
@@ -422,12 +435,7 @@ impl<'a> PromParser<'a> {
         }
         if ch == '{' {
             let matchers = self.parse_label_matchers()?;
-            let sel = VectorSelector {
-                metric_name: None,
-                matchers,
-                offset_ms: 0,
-            };
-            return self.parse_selector_suffix(sel.take_name_from_matchers());
+            return self.parse_selector_suffix(VectorSelector::named_by_matchers(matchers));
         }
 
         let ident = self.parse_ident()?;
@@ -683,18 +691,18 @@ impl<'a> PromParser<'a> {
 }
 
 impl VectorSelector {
-    fn take_name_from_matchers(mut self) -> Self {
-        if self.metric_name.is_none() {
-            if let Some(pos) = self
-                .matchers
-                .iter()
-                .position(|m| m.name == "__name__" && m.op == MatchOp::Eq)
-            {
-                let m = self.matchers.remove(pos);
-                self.metric_name = Some(m.value);
-            }
+    /// A selector written with no name before its braces, named by its first
+    /// `__name__="..."` matcher, if it has one.
+    fn named_by_matchers(mut matchers: Vec<LabelMatcher>) -> Self {
+        let metric_name = matchers
+            .iter()
+            .position(|m| m.name == "__name__" && m.op == MatchOp::Eq)
+            .map(|pos| matchers.remove(pos).value);
+        Self {
+            metric_name,
+            matchers,
+            offset_ms: 0,
         }
-        self
     }
 }
 
@@ -1240,7 +1248,8 @@ fn compute_range_fn(func: &str, window: &[&SamplePoint], range_ms: i64) -> Optio
             };
             Some(dv / dt)
         }
-        "rate" | "increase" => {
+        // "rate" and "increase": the call site passes no other name.
+        _ => {
             if window.len() < 2 {
                 return None;
             }
@@ -1267,7 +1276,6 @@ fn compute_range_fn(func: &str, window: &[&SamplePoint], range_ms: i64) -> Optio
                 Some(total_delta / dt_secs)
             }
         }
-        _ => None,
     }
 }
 
