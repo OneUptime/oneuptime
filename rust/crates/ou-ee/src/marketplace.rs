@@ -243,7 +243,7 @@ pub enum SelfHostedMarketplaceKind {
 }
 
 /// Validated self-hosted Kubernetes marketplace configuration (`IsBillingEnabled == false`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum SelfHostedMarketplaceConfig {
     /// AWS EKS configuration.
     Aws {
@@ -274,6 +274,45 @@ pub enum SelfHostedMarketplaceConfig {
         /// Entitlement ID.
         entitlement_id: String,
     },
+}
+
+/// Never prints the Google reporting key: it holds a service account's private key.
+impl fmt::Debug for SelfHostedMarketplaceConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Aws {
+                product_code,
+                region,
+                web_identity_token_file,
+            } => f
+                .debug_struct("Aws")
+                .field("product_code", product_code)
+                .field("region", region)
+                .field("web_identity_token_file", web_identity_token_file)
+                .finish(),
+            Self::Azure {
+                resource_id,
+                plan_id,
+                client_id,
+            } => f
+                .debug_struct("Azure")
+                .field("resource_id", resource_id)
+                .field("plan_id", plan_id)
+                .field("client_id", client_id)
+                .finish(),
+            Self::GoogleCloud {
+                service_name,
+                consumer_id,
+                entitlement_id,
+                ..
+            } => f
+                .debug_struct("GoogleCloud")
+                .field("service_name", service_name)
+                .field("consumer_id", consumer_id)
+                .field("entitlement_id", entitlement_id)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl SelfHostedMarketplaceConfig {

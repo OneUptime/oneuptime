@@ -5,10 +5,11 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use ou_config::EnvSource;
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, constant_time_secret_eq, sign_vercel_webhook_payload,
     verify_vercel_webhook_signature, CloudMarketplaceKind, CloudMarketplaceState,
-    PendingMarketplaceClaim, MARKETPLACE_CLAIM_COOKIE,
+    PendingMarketplaceClaim, SelfHostedMarketplaceConfig, MARKETPLACE_CLAIM_COOKIE,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -333,4 +334,87 @@ fn a_marketplace_secret_matches_only_itself() {
     // With no secret configured nothing matches, not even nothing.
     assert!(!constant_time_secret_eq("", ""));
     assert!(!constant_time_secret_eq("anything", ""));
+}
+
+// ---------------------------------------------------------------------------
+// Self-hosted marketplace configuration (SelfHostedMarketplaceConfig.ts)
+// ---------------------------------------------------------------------------
+
+/// A Google service account key as the reporting secret holds it (not a real key).
+const GCP_REPORTING_KEY: &str = r#"{"type":"service_account","client_email":"reporter@acme-prod.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC-not-a-real-key\n-----END PRIVATE KEY-----\n","token_uri":"https://oauth2.googleapis.com/token"}"#;
+
+/// The environment of a GKE deployment, with `overrides` set over it
+/// (an empty value removes the variable).
+fn gcp_env(overrides: &[(&str, &str)]) -> EnvSource {
+    env_with(
+        &[
+            ("ENTERPRISE_MARKETPLACE", "google-cloud"),
+            (
+                "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME",
+                "oneuptime.endpoints.acme-prod.cloud.goog",
+            ),
+            (
+                "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID",
+                "project:acme-prod",
+            ),
+            (
+                "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY",
+                GCP_REPORTING_KEY,
+            ),
+            (
+                "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID",
+                "ent-1",
+            ),
+        ],
+        overrides,
+    )
+}
+
+fn env_with(base: &[(&str, &str)], overrides: &[(&str, &str)]) -> EnvSource {
+    let mut pairs: std::collections::BTreeMap<&str, &str> = base.iter().copied().collect();
+    for (key, value) in overrides {
+        if value.is_empty() {
+            pairs.remove(key);
+        } else {
+            pairs.insert(key, value);
+        }
+    }
+    EnvSource::from_pairs(pairs)
+}
+
+#[test]
+fn the_self_hosted_config_never_prints_the_google_reporting_key() -> TestResult {
+    let config = SelfHostedMarketplaceConfig::from_env(&gcp_env(&[]))?.ok_or("configured")?;
+    let printed = format!("{config:?}");
+    assert!(!printed.contains("PRIVATE KEY"), "{printed}");
+    assert!(!printed.contains("reporter@acme-prod"), "{printed}");
+    // What it prints is what an admin needs to tell deployments apart.
+    assert!(
+        printed.contains("oneuptime.endpoints.acme-prod.cloud.goog"),
+        "{printed}"
+    );
+    assert!(printed.contains("project:acme-prod"), "{printed}");
+    // The other marketplaces hold no secret, and print every setting.
+    let aws = SelfHostedMarketplaceConfig::Aws {
+        product_code: "c8qvytt92i74r7bhzi6nxunsi".to_string(),
+        region: "us-east-1".to_string(),
+        web_identity_token_file: "/var/run/secrets/eks.amazonaws.com/serviceaccount/token"
+            .to_string(),
+    };
+    assert_eq!(
+        format!("{aws:?}"),
+        "Aws { product_code: \"c8qvytt92i74r7bhzi6nxunsi\", region: \"us-east-1\", \
+         web_identity_token_file: \"/var/run/secrets/eks.amazonaws.com/serviceaccount/token\" }"
+    );
+    let azure = SelfHostedMarketplaceConfig::Azure {
+        resource_id: "/subscriptions/s1/resourceGroups/rg/providers/x/app".to_string(),
+        plan_id: "enterprise".to_string(),
+        client_id: "cid".to_string(),
+    };
+    assert_eq!(
+        format!("{azure:?}"),
+        "Azure { resource_id: \"/subscriptions/s1/resourceGroups/rg/providers/x/app\", \
+         plan_id: \"enterprise\", client_id: \"cid\" }"
+    );
+    Ok(())
 }
