@@ -7,9 +7,11 @@ use axum::{
     http::{header, HeaderMap, Method, Request, StatusCode},
     Router,
 };
+use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_runbook::{
-    build_router, RunbookExecutionEngine, RunbookServerState, RunnerConnectionStatus,
+    build_router, AiCommandQuotaKind, RunbookExecutionEngine, RunbookServerState, RunbookStepType,
+    RunnerConnectionStatus, RunnerJobOrigin, RunnerJobStatus,
 };
 use serde_json::{json, Value};
 use std::error::Error;
@@ -24,16 +26,22 @@ const KEY: &str = "ingest-key-1";
 struct Ingress {
     app: Router,
     state: Arc<RunbookServerState>,
+    engine: Arc<RunbookExecutionEngine>,
+    project_id: Uuid,
 }
 
 impl Ingress {
     fn new() -> Self {
         let (engine, _queue) = RunbookExecutionEngine::in_memory();
-        let state = Arc::new(RunbookServerState::new(Arc::new(engine)));
-        state.add_telemetry_ingest_key(KEY, Uuid::new_v4());
+        let engine = Arc::new(engine);
+        let state = Arc::new(RunbookServerState::new(engine.clone()));
+        let project_id = Uuid::new_v4();
+        state.add_telemetry_ingest_key(KEY, project_id);
         Self {
             app: build_router(state.clone()),
             state,
+            engine,
+            project_id,
         }
     }
 
@@ -239,5 +247,71 @@ async fn a_kubernetes_ai_agent_without_a_usable_cluster_name_is_refused() -> Tes
         )
         .await?;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+const CREDENTIAL_REFUSAL: &str = "This command carries a credential, and a resource AI agent runs commands only with the credentials of its own environment. It was not run.";
+
+#[tokio::test]
+async fn a_resource_command_carrying_a_credential_is_failed_not_served() -> TestResult {
+    let ingress = Ingress::new();
+    let prefix = "/resource-ai-agent-ingest";
+    let (agent_id, agent_key) = ingress
+        .register(
+            prefix,
+            json!({ "resourceType": "Host", "resourceIdentifier": "web-01" }),
+        )
+        .await?;
+    let auth = json!({ "agentId": agent_id.to_string(), "agentKey": agent_key });
+
+    for (payload, refused) in [
+        // A field left empty carries nothing.
+        (
+            json!({ "argv": ["uptime"], "password": "", "token": null }),
+            false,
+        ),
+        (json!({ "argv": ["uptime"], "apiKey": "k-123" }), true),
+        (
+            json!({ "argv": ["uptime"], "kubeconfig": { "clusters": [] } }),
+            true,
+        ),
+        (json!({ "argv": ["uptime"], "secret": 0 }), true),
+        // No fields at all to carry one.
+        (json!("uptime"), false),
+    ] {
+        let job = ingress.engine.enqueue_ai_job(
+            ingress.project_id,
+            RunnerJobOrigin::AiInvestigation,
+            RunbookStepType::ResourceCommand,
+            AiCommandQuotaKind::AiInvestigationResourceCommand,
+            "s1".to_string(),
+            String::new(),
+            payload.clone(),
+            None,
+            None,
+            Some(agent_id),
+            None,
+            Some("web-01".to_string()),
+            30_000,
+            Utc::now(),
+        )?;
+        let (status, _, answer) = ingress
+            .post(&format!("{prefix}/claim-next-job"), auth.clone())
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let stored = ingress.engine.get_job(job.job_id).ok_or("job gone")?;
+        if refused {
+            assert_eq!(answer, json!({ "job": null }), "{payload}");
+            assert_eq!(stored.status, RunnerJobStatus::Failed, "{payload}");
+            assert_eq!(
+                stored.result.and_then(|r| r.error_message).as_deref(),
+                Some(CREDENTIAL_REFUSAL)
+            );
+        } else {
+            assert_eq!(answer["job"]["jobId"], json!(job.job_id), "{payload}");
+            assert_eq!(answer["job"]["payload"], payload);
+            assert_eq!(stored.status, RunnerJobStatus::Claimed, "{payload}");
+        }
+    }
     Ok(())
 }

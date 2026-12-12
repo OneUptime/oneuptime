@@ -2445,10 +2445,7 @@ async fn handle_resource_ai_claim_next_job(
                     success: false,
                     output: String::new(),
                     exit_code: None,
-                    error_message: Some(
-                        "This command carries a credential, and a resource AI agent runs commands only with its own local credentials."
-                            .to_string(),
-                    ),
+                    error_message: Some(RESOURCE_AGENT_CREDENTIAL_REFUSAL.to_string()),
                 },
                 now,
             )
@@ -2572,11 +2569,20 @@ fn parse_job_result_payload(body: &Value) -> RunnerJobResult {
     }
 }
 
+/// Why a resource command carrying a credential is failed instead of served
+/// (Node's `ResourceAiAgentIngressAPI.CREDENTIAL_REFUSAL`).
+const RESOURCE_AGENT_CREDENTIAL_REFUSAL: &str = "This command carries a credential, and a resource AI agent runs commands only with the credentials of its own environment. It was not run.";
+
+/// Node's `getClaimRefusal`: a credential field carries one unless it is
+/// absent, `null` or the empty string.
 fn payload_carries_credential_field(payload: &Value) -> bool {
     let Some(obj) = payload.as_object() else {
         return false;
     };
     RESOURCE_AGENT_CREDENTIAL_PAYLOAD_FIELDS
         .iter()
-        .any(|field| obj.get(*field).is_some_and(|v| !v.is_null()))
+        .any(|field| {
+            obj.get(*field)
+                .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+        })
 }
