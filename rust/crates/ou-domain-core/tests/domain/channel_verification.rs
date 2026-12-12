@@ -560,3 +560,27 @@ async fn a_code_posted_as_a_number_is_heard() -> TestResult {
     assert!(row(&fx, kind, ROW).await?.is_verified);
     Ok(())
 }
+
+/// An administrator's resend for somebody who has left the project says
+/// nothing about their row - not even that it is verified - as Node's
+/// assertOwnerIsProjectMember runs before the verified check.
+#[tokio::test]
+async fn a_resend_for_a_former_member_says_nothing_about_the_row() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Email;
+    let mut verified = channel(kind, ROW, MEMBER);
+    verified.is_verified = true;
+    fx.store.insert_notification_channel(verified);
+    let mut left = membership(MEMBER_MEMBERSHIP, OWNERS_TEAM, MEMBER, "member@acme.test");
+    left.has_accepted_invitation = false;
+    fx.store.insert_team_member(left);
+
+    fx.post(&format!(
+        "/api/user-notification-method-admin/user/{MEMBER}/email/{ROW}/resend-verification-code"
+    ))
+    .as_owner()
+    .send()
+    .await?
+    .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
+    Ok(())
+}

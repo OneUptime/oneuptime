@@ -270,17 +270,19 @@ pub async fn issue_channel_verification_code(
     state: &CoreDomainState,
     mut channel: NotificationChannelRecord,
 ) -> Result<(NotificationChannelRecord, String), DomainError> {
-    if channel.is_verified {
-        return Err(DomainError::BadData(
-            CHANNEL_ALREADY_VERIFIED_MESSAGE.to_string(),
-        ));
-    }
+    // Membership first: a row whose owner left the project is answered like a
+    // missing row, saying nothing about it - not even that it is verified.
     if !state
         .store
         .is_active_project_member(&channel.project_id, &channel.user_id)
         .await?
     {
         return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
+    if channel.is_verified {
+        return Err(DomainError::BadData(
+            CHANNEL_ALREADY_VERIFIED_MESSAGE.to_string(),
+        ));
     }
 
     let now_ms = state.now_ms();
