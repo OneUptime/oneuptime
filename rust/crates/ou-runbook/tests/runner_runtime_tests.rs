@@ -1055,3 +1055,78 @@ async fn runner_runtime_edge_paths_mid_run_stop_system_ssh_http_mcp_and_metrics_
     mcp_srv.abort();
     Ok(())
 }
+
+/// A POST route that counts its calls and answers `reply`.
+fn counting_route(counter: &Arc<AtomicUsize>, reply: Value) -> axum::routing::MethodRouter {
+    let counter = Arc::clone(counter);
+    post(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        let reply = reply.clone();
+        async move { Json(reply) }
+    })
+}
+
+/// A runner told to stop while a heartbeat is under way claims no job after it, though a poll
+/// fell due meanwhile: the stop wins over the poll interval's tick.
+#[tokio::test]
+async fn a_runner_stopped_during_a_heartbeat_claims_nothing_after_the_stop(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let claims = Arc::new(AtomicUsize::new(0));
+    let disconnects = Arc::new(AtomicUsize::new(0));
+    // Each heartbeat says it has started, then takes long enough for polls to fall due.
+    let (heartbeat_started, mut heartbeats) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let capabilities = json!({ "capabilities": {
+        "canRunRunbooks": true,
+        "canRunCodeFixTasks": false,
+        "canRunAiCommands": false,
+    } });
+    let slow_heartbeat = post(move || {
+        let _ = heartbeat_started.send(());
+        let reply = capabilities.clone();
+        async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Json(reply)
+        }
+    });
+    let app = Router::new()
+        .route("/runner-ingest/heartbeat", slow_heartbeat)
+        .route(
+            "/runner-ingest/claim-next-job",
+            counting_route(&claims, json!({ "job": null })),
+        )
+        .route(
+            "/runner-ingest/disconnect",
+            counting_route(&disconnects, json!({})),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut env = EnvSource::new();
+    env.set("ONEUPTIME_URL", format!("http://{addr}"));
+    env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
+    env.set("ONEUPTIME_RUNNER_KEY", "stopped-runner-key");
+    env.set("ONEUPTIME_RUNNER_POLL_INTERVAL_MS", "10");
+    env.set("PORT", "0");
+    let cfg = RunnerConfig::from_env(&env)?;
+    // Unbiased, the stop lost to the due poll once in two runs.
+    const RUNS: usize = 20;
+    for _ in 0..RUNS {
+        let runtime = RunnerRuntime::from_config(cfg.clone())?;
+        let (stop, stopped) = watch::channel(false);
+        let run = tokio::spawn(runtime.run_until(stopped));
+        tokio::time::timeout(Duration::from_secs(10), heartbeats.recv())
+            .await?
+            .ok_or("the heartbeat route is gone")?;
+        // The loop waits on the heartbeat, so nothing is claimed until it has answered.
+        let claimed_before_the_stop = claims.load(Ordering::SeqCst);
+        stop.send(true)?;
+        tokio::time::timeout(Duration::from_secs(10), run).await???;
+        assert_eq!(claims.load(Ordering::SeqCst), claimed_before_the_stop);
+    }
+    server.abort();
+    assert_eq!(disconnects.load(Ordering::SeqCst), RUNS);
+    Ok(())
+}

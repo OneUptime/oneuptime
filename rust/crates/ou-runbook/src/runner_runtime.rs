@@ -2405,6 +2405,9 @@ impl RunnerRuntime {
 
         loop {
             tokio::select! {
+                // A stop that has come wins over the intervals' ticks (both ready at once on
+                // the first pass), so no job is claimed after it.
+                biased;
                 _ = wait_for_shutdown(&mut shutdown_rx) => {
                     break;
                 }
