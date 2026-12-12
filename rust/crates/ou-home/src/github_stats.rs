@@ -163,14 +163,8 @@ impl GitHubStatsStore {
         // 1. Contributors walk (bounded to 10 pages of 100)
         let mut collected = Vec::new();
         let mut complete = false;
-        let mut next_url = Some(format!(
-            "{base}/repos/oneuptime/oneuptime/contributors?per_page=100&page=1"
-        ));
+        let mut url = format!("{base}/repos/oneuptime/oneuptime/contributors?per_page=100&page=1");
         for _ in 0..10 {
-            let url = match next_url.take() {
-                Some(u) => u,
-                None => break,
-            };
             let Ok(resp) = client.get(&url).send().await else {
                 break;
             };
@@ -191,10 +185,12 @@ impl GitHubStatsStore {
                 complete = true;
                 break;
             }
-            next_url = link_header_rel_url(link_hdr.as_deref(), "next");
-            if next_url.is_none() {
-                complete = true;
-                break;
+            match link_header_rel_url(link_hdr.as_deref(), "next") {
+                Some(next) => url = next,
+                None => {
+                    complete = true;
+                    break;
+                }
             }
         }
         self.keep_contributors(GitHubContributorsWalk {
@@ -429,8 +425,9 @@ mod tests {
         // Multi-page contributors pagination (page 1 -> page 2), commits without Link, missing stargazers_count
         let l2 = TcpListener::bind("127.0.0.1:0").await?;
         let a2 = l2.local_addr()?;
-        let page2_link =
-            format!("<http://{a2}/repos/oneuptime/oneuptime/contributors?page=2>; rel=\"next\"");
+        let page2_link = HeaderValue::from_str(&format!(
+            "<http://{a2}/repos/oneuptime/oneuptime/contributors?page=2>; rel=\"next\""
+        ))?;
         let err_app = Router::new()
             .route(
                 "/repos/oneuptime/oneuptime",
@@ -451,9 +448,7 @@ mod tests {
                                 )
                             } else {
                                 let mut h = axum::http::HeaderMap::new();
-                                if let Ok(v) = HeaderValue::from_str(&next_hdr) {
-                                    h.insert("link", v);
-                                }
+                                h.insert("link", next_hdr);
                                 (
                                     h,
                                     Json(vec![GitHubContributor {
