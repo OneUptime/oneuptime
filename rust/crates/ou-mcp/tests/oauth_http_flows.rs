@@ -3170,6 +3170,51 @@ async fn with_oauth_off_the_authorization_server_is_not_there() -> TestResult {
 }
 
 #[tokio::test]
+async fn with_oauth_off_the_host_answers_for_the_authorization_servers_routes() -> TestResult {
+    let mut cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "k");
+    cfg.disabled = true;
+    let mcp = build_router(Arc::new(McpState::new(cfg, WritePolicy::default())));
+    // The host's not-found answer: Node's App sends this one (StartServer's addDefaultRoutes).
+    let app = Router::new()
+        .merge(mcp)
+        .fallback(|uri: axum::http::Uri| async move {
+            (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({"message": format!("Page not found - {uri}")})),
+            )
+        });
+    for (method, path) in [
+        (Method::GET, "/mcp/.well-known/oauth-protected-resource"),
+        (Method::GET, "/.well-known/oauth-protected-resource/mcp"),
+        (Method::GET, "/.well-known/oauth-protected-resource"),
+        (Method::GET, "/.well-known/oauth-authorization-server/mcp"),
+        (Method::GET, "/mcp/.well-known/oauth-authorization-server"),
+        (Method::GET, "/.well-known/oauth-authorization-server"),
+        (Method::GET, "/mcp/oauth/authorize?client_id=c"),
+        (Method::POST, "/mcp/oauth/authorize"),
+        (Method::POST, "/mcp/oauth/token"),
+        (Method::POST, "/mcp/oauth/register"),
+        (Method::POST, "/mcp/oauth/revoke"),
+        (Method::POST, "/mcp/oauth/consent/details"),
+        (Method::POST, "/mcp/oauth/consent/approve"),
+        (Method::POST, "/mcp/oauth/consent/deny"),
+    ] {
+        let (status, headers, body) =
+            send(&app, method, path, &json_headers(), Some("{}".to_string())).await?;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::NOT_FOUND,
+                json!({"message": format!("Page not found - {path}")})
+            ),
+            "{path}"
+        );
+        assert!(headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestResult {
     let h = harness();
     // Refused as Node's StartServer refuses a body on any route, before the endpoint runs.

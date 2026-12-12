@@ -640,6 +640,12 @@ impl McpState {
 /// Cross-origin access follows Node: the discovery documents and the back channel are open to
 /// any origin (`OAuthHttp.setCorsHeaders`), and the MCP and events routes add the headers a
 /// browser-based client needs (`mcpCorsMiddleware`) to whatever the host's own CORS layer sends.
+///
+/// With OAuth off the authorization server's routes - discovery, authorize, token, register,
+/// revoke and consent - are not mounted, as Node's step aside (`requireOAuthEnabled` calls
+/// `next("route")`): a request for one gets the host's not-found answer, which in Node is the
+/// App's `404 {"message": "Page not found - <url>"}`. This router has no fallback of its own -
+/// two routers that both have one cannot be merged - so served alone it answers axum's `404`.
 pub fn build_mcp_router(state: Arc<McpState>) -> Router {
     let mcp_routes = Router::new()
         // Core MCP Streamable HTTP & discovery endpoints
@@ -670,6 +676,19 @@ pub fn build_mcp_router(state: Arc<McpState>) -> Router {
             with_mcp_cors,
         ));
 
+    let router = Router::new()
+        .merge(mcp_routes)
+        .route("/mcp/tools", get(mcp_tools_rest_handler))
+        .route("/mcp/health", get(mcp_health_handler));
+    if state.oauth.config.disabled {
+        router.with_state(state)
+    } else {
+        router.merge(oauth_routes()).with_state(state)
+    }
+}
+
+/// The authorization server's routes, mounted only while OAuth is on.
+fn oauth_routes() -> Router<Arc<McpState>> {
     let open_routes = Router::new()
         // RFC 9728 Protected Resource Metadata (all 3 paths)
         .route(
@@ -710,16 +729,9 @@ pub fn build_mcp_router(state: Arc<McpState>) -> Router {
             "/mcp/oauth/revoke",
             post(oauth_revoke_post).options(oauth_preflight),
         )
-        .layer(middleware::map_response_with_state(
-            Arc::clone(&state),
-            with_oauth_cors,
-        ));
+        .layer(middleware::map_response(with_oauth_cors));
 
-    Router::new()
-        .merge(mcp_routes)
-        .merge(open_routes)
-        .route("/mcp/tools", get(mcp_tools_rest_handler))
-        .route("/mcp/health", get(mcp_health_handler))
+    open_routes
         // OAuth 2.1 front channel and the consent screen's calls (same origin only, no CORS)
         .route(
             "/mcp/oauth/authorize",
@@ -734,38 +746,30 @@ pub fn build_mcp_router(state: Arc<McpState>) -> Router {
             post(oauth_consent_approve_post),
         )
         .route("/mcp/oauth/consent/deny", post(oauth_consent_deny_post))
-        .with_state(state)
 }
 
 /// `OAuthHttp.setCorsHeaders`: these endpoints take no ambient credential, so a page on another
-/// origin calling them can do nothing its own server could not. Not sent while OAuth is off,
-/// when Node's routes step aside.
-async fn with_oauth_cors(State(state): State<Arc<McpState>>, mut resp: Response) -> Response {
-    if !state.oauth.config.disabled {
-        let headers = resp.headers_mut();
-        headers.insert(
-            header::ACCESS_CONTROL_ALLOW_ORIGIN,
-            HeaderValue::from_static("*"),
-        );
-        headers.insert(
-            header::ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET, POST, OPTIONS"),
-        );
-        headers.insert(
-            header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("Content-Type, Accept, Authorization, mcp-protocol-version"),
-        );
-    }
+/// origin calling them can do nothing its own server could not.
+async fn with_oauth_cors(mut resp: Response) -> Response {
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("Content-Type, Accept, Authorization, mcp-protocol-version"),
+    );
     resp
 }
 
-/// A preflight for the discovery documents and the back channel: `204`, or `404` with OAuth off.
-async fn oauth_preflight(State(state): State<Arc<McpState>>) -> StatusCode {
-    if state.oauth.config.disabled {
-        StatusCode::NOT_FOUND
-    } else {
-        StatusCode::NO_CONTENT
-    }
+/// A preflight for the discovery documents and the back channel: `204` with no body.
+async fn oauth_preflight() -> StatusCode {
+    StatusCode::NO_CONTENT
 }
 
 /// `mcpCorsMiddleware`: the request headers an MCP client sends, and - with OAuth on - the
@@ -1962,9 +1966,6 @@ async fn mcp_webhook_delete(
 // ============================================================================
 
 async fn well_known_protected_resource(State(state): State<Arc<McpState>>) -> Response {
-    if state.oauth.config.disabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let mut resp = Json(state.oauth.config.protected_resource_metadata()).into_response();
     resp.headers_mut().insert(
         header::CACHE_CONTROL,
@@ -1974,9 +1975,6 @@ async fn well_known_protected_resource(State(state): State<Arc<McpState>>) -> Re
 }
 
 async fn well_known_authorization_server(State(state): State<Arc<McpState>>) -> Response {
-    if state.oauth.config.disabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let mut resp = Json(state.oauth.config.authorization_server_metadata()).into_response();
     resp.headers_mut().insert(
         header::CACHE_CONTROL,
