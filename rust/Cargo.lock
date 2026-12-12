@@ -1923,6 +1923,7 @@ dependencies = [
  "ou-http-kit",
  "ou-wire",
  "parking_lot",
+ "regex-automata",
  "serde",
  "serde_json",
  "thiserror",

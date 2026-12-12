@@ -12,6 +12,7 @@ use crate::llm::{
     LLMToolCall, LLMToolDefinition, LlmError,
 };
 use async_trait::async_trait;
+use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -284,9 +285,8 @@ pub fn parse_output_json_schema(schema: &Value) -> Result<Value, String> {
 /// Node's `validateSchemaNode`. A non-string `type` entry is shown as JSON
 /// where Node shows JavaScript's `String()` of it (they differ only for
 /// objects and arrays). `pattern` is checked to be a string within
-/// `MAX_PATTERN_LENGTH`; Node also refuses nested quantifiers and patterns
-/// its linear regex engine cannot compile, which needs a regex engine this
-/// crate does not have.
+/// `MAX_PATTERN_LENGTH`, without a nested quantifier, and compiled as it will run
+/// (`schema_pattern`).
 fn validate_schema_node(
     node: &Value,
     path: &str,
@@ -406,6 +406,12 @@ fn validate_schema_node(
                 "{path}.pattern: exceeds maximum length of {MAX_PATTERN_LENGTH} characters."
             ));
         }
+        if has_nested_quantifier(pattern) {
+            return Err(format!(
+                "{path}.pattern: unsafe nested quantifier regex is not allowed."
+            ));
+        }
+        schema_pattern(pattern).map_err(|problem| format!("{path}.pattern: {problem}"))?;
     }
     for count_key in [
         "minLength",
@@ -778,6 +784,184 @@ pub fn validate_against_json_schema(
     errors
 }
 
+/// Node's `NESTED_QUANTIFIER_PATTERN`, `/\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*?{]/`:
+/// a group, from any `(` - escaped or not, as the expression finds one - holding an unescaped
+/// `+` or `*` and no other parenthesis, quantified again.
+fn has_nested_quantifier(pattern: &str) -> bool {
+    let chars: Vec<char> = pattern.chars().collect();
+    (0..chars.len())
+        .filter(|&open| chars[open] == '(')
+        .any(|open| {
+            let mut i = open + 1;
+            let mut quantified = false;
+            while let Some(&c) = chars.get(i) {
+                match c {
+                    // `\\.`: an escape and the character after it, which `.` reads unless it ends
+                    // a line.
+                    '\\' => match chars.get(i + 1) {
+                        Some('\n' | '\r' | '\u{2028}' | '\u{2029}') | None => return false,
+                        Some(_) => i += 2,
+                    },
+                    '(' => return false,
+                    ')' => {
+                        return quantified
+                            && matches!(chars.get(i + 1), Some('+' | '*' | '?' | '{'))
+                    }
+                    other => {
+                        quantified |= matches!(other, '+' | '*');
+                        i += 1;
+                    }
+                }
+            }
+            false
+        })
+}
+
+/// Node's `MAX_PATTERN_LENGTH` for the linear-time matcher (`LinearRegExp`): a longer pattern is
+/// too large to run, refused before it is read.
+const LINEAR_PATTERN_MAX_LENGTH: usize = 20_000;
+
+/// What Node's `describePatternProblemReason` says of a pattern too large to run.
+const PATTERN_TOO_LARGE: &str = "is too large to run. Shorten it, or repeat its parts fewer times.";
+
+/// A schema's `pattern`, compiled as it will run (`getLinearRegExp`), or what Node says is wrong
+/// with it (`describePatternProblem`, else "invalid regular expression.").
+///
+/// Node runs a project's pattern on its own linear-time matcher, which reads JavaScript's syntax.
+/// This runs it on `regex-automata`'s, as the rest of the workspace runs a project's patterns:
+/// linear-time too, but reading Rust's syntax. So `\d`, `\w`, `\b` and case-insensitivity take in
+/// Unicode, `.` stops only at `\n`, and the two disagree on what is a pattern at all: a
+/// look-ahead or look-behind, `\0`, an octal or identity escape (`\01`, `\8`, `\z`, `\cA`), `[]`
+/// or `[^]` run in Node and are refused here; inline flags (`(?i)`), `(?P<name>...)` and stacked
+/// quantifiers (`a**`, `a{1}{2}`) run here and are refused by Node. Where each refuses, the words
+/// are Node's: a back-reference and a pattern too large to run are named as Node names them.
+fn schema_pattern(pattern: &str) -> Result<Regex, &'static str> {
+    if pattern.encode_utf16().count() > LINEAR_PATTERN_MAX_LENGTH {
+        return Err(PATTERN_TOO_LARGE);
+    }
+    Regex::new(pattern).map_err(|error| {
+        let back_reference = error
+            .syntax_error()
+            .is_some_and(|syntax| syntax.to_string().contains("backreferences are not supported"));
+        if error.size_limit().is_some() {
+            PATTERN_TOO_LARGE
+        } else if back_reference {
+            "refers back to what an earlier group matched (\\1 or \\k<name>). Patterns are run in time that grows only in line with the text they read, which a back-reference cannot do. Write the pattern without it."
+        } else {
+            "invalid regular expression."
+        }
+    })
+}
+
+/// Node's `validateStringFormat`: the formats it knows, each as it checks it; any other is only
+/// an annotation, and holds.
+fn matches_string_format(value: &str, format: &str) -> bool {
+    match format {
+        "uuid" => is_uuid(value),
+        "email" => is_email(value),
+        "date-time" => is_date_time(value),
+        // `new URL(value)` parses, and so has a protocol.
+        "uri" => url::Url::parse(value).is_ok(),
+        _ => true,
+    }
+}
+
+/// `/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i`.
+fn is_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, byte)| match i {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+/// `` /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/ ``.
+fn is_email(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    let local_ok = !local.is_empty()
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&b));
+    let labels: Vec<&str> = domain.split('.').collect();
+    local_ok
+        && labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+/// `/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i`, read as V8's
+/// `Date.parse` reads it: a month of 1 to 12 and a day of 1 to 31 (whatever the month), an hour
+/// to 24 - which only `24:00:00`, with no fraction but zeros, is - minutes and seconds to 59, and
+/// an offset of hours to 23.
+fn is_date_time(value: &str) -> bool {
+    let digits = |text: &str| -> Option<u32> {
+        text.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| text.parse().ok())
+            .flatten()
+    };
+    let Some(date_and_time) = value.get(..19) else {
+        return false;
+    };
+    let rest = &value[19..];
+    let b = date_and_time.as_bytes();
+    let separators = b[4] == b'-'
+        && b[7] == b'-'
+        && matches!(b[10], b'T' | b't')
+        && b[13] == b':'
+        && b[16] == b':';
+    let field = |range: std::ops::Range<usize>| date_and_time.get(range).and_then(digits);
+    let (Some(_year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        field(0..4),
+        field(5..7),
+        field(8..10),
+        field(11..13),
+        field(14..16),
+        field(17..19),
+    ) else {
+        return false;
+    };
+    let (fraction, zone) = match rest.strip_prefix('.') {
+        Some(after) => {
+            let end = after
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(after.len());
+            (Some(&after[..end]), &after[end..])
+        }
+        None => (None, rest),
+    };
+    let zone_ok = match zone.as_bytes() {
+        [b'Z' | b'z'] => true,
+        [b'+' | b'-', h1, h2, b':', m1, m2] => {
+            let number = |a: u8, b: u8| u32::from(a - b'0') * 10 + u32::from(b - b'0');
+            [h1, h2, m1, m2].iter().all(|d| d.is_ascii_digit())
+                && number(*h1, *h2) <= 23
+                && number(*m1, *m2) <= 59
+        }
+        _ => false,
+    };
+    let fraction_ok = fraction.is_none_or(|digits| !digits.is_empty());
+    let end_of_day = hour == 24
+        && minute == 0
+        && second == 0
+        && fraction.is_none_or(|digits| digits.bytes().all(|d| d == b'0'));
+    separators
+        && zone_ok
+        && fraction_ok
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && (hour <= 23 || end_of_day)
+        && minute <= 59
+        && second <= 59
+}
+
 fn push_validation_error(
     errors: &mut Vec<JsonSchemaValidationError>,
     path: impl Into<String>,
@@ -914,6 +1098,25 @@ fn validate_value_recursive(
                     path,
                     format!("string length {length} exceeds maximum {}", js_number(max)),
                 );
+            }
+            if let Some(pattern) = obj.get("pattern").and_then(Value::as_str) {
+                let refusal = match schema_pattern(pattern) {
+                    Ok(regex) if regex.is_match(text.as_str()) => None,
+                    Ok(_) => Some(format!("string does not match pattern /{pattern}/")),
+                    Err(_) => Some("invalid regex pattern in schema".to_string()),
+                };
+                if let Some(refusal) = refusal {
+                    push_validation_error(errors, path, refusal);
+                }
+            }
+            if let Some(format) = obj.get("format").and_then(Value::as_str) {
+                if !matches_string_format(text, format) {
+                    push_validation_error(
+                        errors,
+                        path,
+                        format!("string does not match format \"{format}\""),
+                    );
+                }
             }
         }
         Value::Number(number) => {
