@@ -3232,6 +3232,9 @@ async fn ai_activity_logs(
     // `IncidentAlertAiLogsReader.assertCanReadSubjects`.
     ai_subject_read_access(subject_kind).assert_held(&props, &project_id, "read")?;
 
+    // `parseLogsRequest` reads it with JavaScript's `new Date(text)`; it is read here as
+    // RFC 3339 (what `Date.toISOString` writes), so a form only JavaScript reads - a date
+    // alone, a date in words - is refused.
     let before: Option<DateTime<Utc>> = match body_map.get("before") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.is_empty() => None,
@@ -3408,6 +3411,8 @@ async fn ai_activity_outcomes_records(
             ))
         })?;
 
+    // Read as RFC 3339, where `parseRecordsRequest` reads JavaScript's `new Date(text)` (see
+    // `before` in `ai_activity_logs`).
     let window_end: Option<DateTime<Utc>> = match body_map.get("windowEnd") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.is_empty() => None,

@@ -4184,3 +4184,77 @@ async fn who_was_told_lists_what_the_caller_may_read() -> TestResult {
     assert_eq!(body["hiddenCount"], 0);
     Ok(())
 }
+
+/// `parseLogsRequest` and `parseRecordsRequest` read `before` and `windowEnd` as dates (text,
+/// none when empty) and `kinds` as a list; the logs are those before `before`, the records
+/// those at or before `windowEnd`.
+#[tokio::test]
+async fn ai_activity_reads_its_dates_and_kinds() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    for (id, minutes) in [("ai-1", 0), ("ai-2", 60)] {
+        let at = t0() - chrono::Duration::minutes(minutes);
+        w.store
+            .add_ai_activity_log(ai_log(
+                id,
+                ("incident", INC_1),
+                "Investigation",
+                "confirmed",
+                at,
+            ))
+            .await?;
+    }
+    let owner = w.owner()?;
+    let logs = "/ai-activity/incident/logs";
+    let records = "/ai-activity/outcomes/records";
+    let ask = |extra: (&str, Value)| {
+        let mut body = json!({ "part": "rootCauses", "outcome": "confirmed" });
+        body[extra.0] = extra.1;
+        body
+    };
+
+    for before in [
+        json!("yesterday"),
+        json!(5),
+        json!(["2026-01-01T00:00:00Z"]),
+    ] {
+        let answer = w.post(logs, &owner, json!({ "before": before })).await?;
+        assert_refused(
+            &answer,
+            StatusCode::BAD_REQUEST,
+            "before must be an ISO date.",
+        );
+        let answer = w.post(records, &owner, ask(("windowEnd", before))).await?;
+        assert_refused(
+            &answer,
+            StatusCode::BAD_REQUEST,
+            "The windowEnd field must be an ISO date.",
+        );
+    }
+    let answer = w
+        .post(logs, &owner, json!({ "kinds": "Investigation" }))
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "kinds must be a list of: Investigation, Fix, FixTask, Command.",
+    );
+
+    let at_t0 = t0().to_rfc3339();
+    let (_, body) = w
+        .post(logs, &owner, json!({ "before": at_t0, "kinds": null }))
+        .await?;
+    assert_eq!(ids_of(&body["logs"]), vec!["ai-2"]);
+    let (_, body) = w.post(logs, &owner, json!({ "before": "" })).await?;
+    assert_eq!(ids_of(&body["logs"]).len(), 2);
+    let an_hour_ago = (t0() - chrono::Duration::minutes(60)).to_rfc3339();
+    let (_, body) = w
+        .post(records, &owner, ask(("windowEnd", json!(an_hour_ago))))
+        .await?;
+    assert_eq!(ids_of(&body["records"]), vec!["ai-2"]);
+    let (_, body) = w
+        .post(records, &owner, ask(("windowEnd", json!(""))))
+        .await?;
+    assert_eq!(ids_of(&body["records"]).len(), 2);
+    Ok(())
+}
