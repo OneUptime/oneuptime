@@ -5,12 +5,14 @@
 
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
 use ou_domain_incidents::schedule_math::{
-    DailyRestriction, LayerConfig, LayerInput, RestrictionTimes, RestrictionType, RotationInterval,
-    RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil, ScheduleLayersState,
-    ScheduleLayersStateLayer, ScheduleLayersStateLayerUser, ScheduleResolution, SimulationCaps,
-    TimeLogStint, UserOverrideRecord, WallClockTime,
+    apply_restrictions, parse_timezone, step_rotation, subtract_holidays, DailyRestriction,
+    DayOfWeek, HolidayDates, LayerConfig, LayerInput, LayerUtil, RestrictionTimes, RestrictionType,
+    RotationCheckpoint, RotationInterval, RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil,
+    ScheduleLayersState, ScheduleLayersStateLayer, ScheduleLayersStateLayerUser,
+    ScheduleResolution, SimulationCaps, TimeLogStint, UserOverrideRecord, WallClockTime,
+    WeeklyRestriction,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type AnyError = Box<dyn std::error::Error>;
@@ -916,5 +918,578 @@ fn a_time_the_clocks_skip_is_read_an_hour_later_as_moment_reads_it() -> TestResu
             (A, "2026-03-08T05:00:00.000Z", "2026-03-08T07:30:00.000Z"),
         ])
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Turns of every length, and the clocks they keep
+// ---------------------------------------------------------------------------
+
+#[test]
+fn days_of_the_week_count_from_monday() {
+    let days = [
+        DayOfWeek::Monday,
+        DayOfWeek::Tuesday,
+        DayOfWeek::Wednesday,
+        DayOfWeek::Thursday,
+        DayOfWeek::Friday,
+        DayOfWeek::Saturday,
+        DayOfWeek::Sunday,
+    ];
+    let offsets: Vec<i64> = days.iter().map(|day| day.days_from_monday()).collect();
+    assert_eq!(offsets, [0, 1, 2, 3, 4, 5, 6]);
+}
+
+fn each(users: &[&str]) -> Vec<Option<String>> {
+    people(users)
+}
+
+#[test]
+fn turns_by_the_hour_month_and_year_hand_off_when_node_hands_them_off() -> TestResult {
+    let hours = rotating(
+        "L1",
+        1,
+        &[A, B, C],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Hour,
+        8,
+    )?;
+    assert_eq!(
+        on_call_at(
+            &[hours],
+            &[
+                "2026-06-01T07:59:59Z",
+                "2026-06-01T08:00:00Z",
+                "2026-06-01T15:00:00Z",
+                "2026-06-01T16:00:30Z",
+                "2026-06-02T00:00:30Z",
+            ]
+        )?,
+        each(&[A, B, B, C, A])
+    );
+
+    // From January 31: February 28, then March 28 - a month from the last
+    // hand-off, as moment adds them.
+    let months = rotating(
+        "L1",
+        1,
+        &[A, B, C],
+        "2026-01-31T00:00:00Z",
+        RotationUnit::Month,
+        1,
+    )?;
+    assert_eq!(
+        on_call_at(
+            &[months],
+            &[
+                "2026-02-27T12:00:00Z",
+                "2026-02-28T12:00:00Z",
+                "2026-03-27T12:00:00Z",
+                "2026-03-28T12:00:00Z",
+                "2026-04-28T12:00:00Z",
+            ]
+        )?,
+        each(&[A, B, B, C, A])
+    );
+
+    // From February 29, 2024: February 28 in the years with no 29th.
+    let years = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2024-02-29T00:00:00Z",
+        RotationUnit::Year,
+        1,
+    )?;
+    assert_eq!(
+        on_call_at(
+            &[years],
+            &[
+                "2025-02-27T12:00:00Z",
+                "2025-02-28T12:00:00Z",
+                "2026-02-27T12:00:00Z",
+                "2026-02-28T12:00:00Z",
+            ]
+        )?,
+        each(&[A, B, B, A])
+    );
+    Ok(())
+}
+
+#[test]
+fn daily_turns_hand_off_at_the_same_local_hour_across_a_clock_change() -> TestResult {
+    // Noon in New York each day: the day the clocks go back is 25 hours
+    // long, the day they go forward 23.
+    let mut autumn = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-10-31T16:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    autumn.config.timezone = Some("America/New_York".to_string());
+    assert_eq!(
+        on_call_at(&[autumn], &["2026-11-01T16:30:00Z", "2026-11-01T17:00:30Z"])?,
+        each(&[A, B])
+    );
+
+    let mut spring = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-03-07T17:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    spring.config.timezone = Some("America/New_York".to_string());
+    assert_eq!(
+        on_call_at(&[spring], &["2026-03-08T15:59:59Z", "2026-03-08T16:00:30Z"])?,
+        each(&[A, B])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rotation_steps_months_as_moment_adds_them() -> TestResult {
+    let utc_clock = parse_timezone(Some("UTC"));
+    let month = RotationInterval::new(RotationUnit::Month, 1);
+    let step = |from: &str, sign: i32| -> Result<String, AnyError> {
+        Ok(iso(step_rotation(t(from)?, month, utc_clock, sign)))
+    };
+    assert_eq!(step("2028-01-31T00:00:00Z", 1)?, "2028-02-29T00:00:00.000Z");
+    assert_eq!(step("2026-01-31T00:00:00Z", 1)?, "2026-02-28T00:00:00.000Z");
+    assert_eq!(step("2026-03-31T00:00:00Z", 1)?, "2026-04-30T00:00:00.000Z");
+    assert_eq!(step("2026-11-30T00:00:00Z", 1)?, "2026-12-30T00:00:00.000Z");
+    assert_eq!(step("2026-12-31T00:00:00Z", 1)?, "2027-01-31T00:00:00.000Z");
+    assert_eq!(
+        step("2026-03-31T00:00:00Z", -1)?,
+        "2026-02-28T00:00:00.000Z"
+    );
+    // No step at all leaves the time as it is.
+    assert_eq!(step("2026-03-31T09:00:00Z", 0)?, "2026-03-31T09:00:00.000Z");
+
+    let fortnight = RotationInterval::new(RotationUnit::Week, 2);
+    assert_eq!(
+        iso(step_rotation(
+            t("2026-06-01T09:00:00Z")?,
+            fortnight,
+            utc_clock,
+            1
+        )),
+        "2026-06-15T09:00:00.000Z"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_time_the_clocks_repeat_is_its_first_occurrence() -> TestResult {
+    // New York's clocks go back from 02:00 to 01:00 on November 1, 2026:
+    // 01:00 to 01:30 is the first time round, in daylight time.
+    let mut layer = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-10-31T04:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    layer.config.timezone = Some("America/New_York".to_string());
+    layer.config.restriction_times = daily((1, 0, 0), (1, 30, 0));
+    assert_eq!(
+        resolve(&[layer], "2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z")?,
+        rows(&[(A, "2026-11-01T05:00:00.000Z", "2026-11-01T05:30:00.000Z")])
+    );
+    Ok(())
+}
+
+/// A time of day, `(hour, minute, second)`.
+type Clock = (u32, u32, u32);
+
+/// On call each week from one day and time to another, on the layer's clock.
+fn weekly(windows: &[(DayOfWeek, Clock, DayOfWeek, Clock)]) -> RestrictionTimes {
+    RestrictionTimes {
+        restriction_type: RestrictionType::Weekly,
+        day_restriction_times: None,
+        weekly_restriction_times: windows
+            .iter()
+            .map(|(start_day, from, end_day, to)| WeeklyRestriction {
+                start_day: *start_day,
+                start_time: WallClockTime::new(from.0, from.1, from.2),
+                end_day: *end_day,
+                end_time: WallClockTime::new(to.0, to.1, to.2),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn a_weekly_restriction_keeps_the_layer_to_its_windows() -> TestResult {
+    // Monday 09:00 to Friday 17:00 in New York.
+    let mut working_week = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-06-01T04:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    working_week.config.timezone = Some("America/New_York".to_string());
+    working_week.config.restriction_times =
+        weekly(&[(DayOfWeek::Monday, (9, 0, 0), DayOfWeek::Friday, (17, 0, 0))]);
+    assert_eq!(
+        resolve(
+            &[working_week],
+            "2026-06-01T00:00:00Z",
+            "2026-06-08T00:00:00Z"
+        )?,
+        rows(&[(A, "2026-06-01T13:00:00.000Z", "2026-06-05T21:00:00.000Z")])
+    );
+
+    // Wednesday's working day, and Saturday 10:00 to Sunday 10:00.
+    let mut two = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    two.config.restriction_times = weekly(&[
+        (
+            DayOfWeek::Wednesday,
+            (9, 0, 0),
+            DayOfWeek::Wednesday,
+            (17, 0, 0),
+        ),
+        (
+            DayOfWeek::Saturday,
+            (10, 0, 0),
+            DayOfWeek::Sunday,
+            (10, 0, 0),
+        ),
+    ]);
+    assert_eq!(
+        resolve(&[two], "2026-06-01T00:00:00Z", "2026-06-08T00:00:00Z")?,
+        rows(&[
+            (A, "2026-06-03T09:00:00.000Z", "2026-06-03T17:00:00.000Z"),
+            (A, "2026-06-06T10:00:00.000Z", "2026-06-07T10:00:00.000Z"),
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn working_hours_read_a_restriction_with_no_window_as_open() -> TestResult {
+    let utc_clock = parse_timezone(Some("UTC"));
+    let (from, to) = (jun1(8, 0, 0)?, jun1(18, 0, 0)?);
+    let whole = vec![(from, to)];
+
+    // Nothing to read in no time at all.
+    assert_eq!(
+        apply_restrictions(from, from, &daily((9, 0, 0), (17, 0, 0)), utc_clock),
+        []
+    );
+    // No restriction, a Daily one with no window, a Weekly one with no
+    // windows: open all along.
+    assert_eq!(
+        apply_restrictions(from, to, &RestrictionTimes::default(), utc_clock),
+        whole
+    );
+    let daily_without_window = RestrictionTimes {
+        restriction_type: RestrictionType::Daily,
+        day_restriction_times: None,
+        weekly_restriction_times: Vec::new(),
+    };
+    assert_eq!(
+        apply_restrictions(from, to, &daily_without_window, utc_clock),
+        whole
+    );
+    assert_eq!(apply_restrictions(from, to, &weekly(&[]), utc_clock), whole);
+    Ok(())
+}
+
+#[test]
+fn holidays_are_cut_out_of_the_time_on_call() -> TestResult {
+    let holiday = |from: u32, until: u32| -> Result<HolidayDates, AnyError> {
+        Ok(HolidayDates {
+            name: None,
+            starts_at: jun1(from, 0, 0)?,
+            ends_at: jun1(until, 0, 0)?,
+        })
+    };
+    let stretch = |from: u32, until: u32| -> Result<(DateTime<Utc>, DateTime<Utc>), AnyError> {
+        Ok((jun1(from, 0, 0)?, jun1(until, 0, 0)?))
+    };
+    let on_call = vec![stretch(8, 10)?, stretch(12, 14)?, stretch(16, 18)?];
+    // 09:00 to 13:00 off, 20:00 to 22:00 off, and one that ends before it
+    // starts, which is no time off.
+    let holidays = [holiday(9, 13)?, holiday(20, 22)?, holiday(15, 11)?];
+    assert_eq!(
+        subtract_holidays(on_call.clone(), &holidays),
+        [stretch(8, 9)?, stretch(13, 14)?, stretch(16, 18)?]
+    );
+    assert_eq!(subtract_holidays(Vec::new(), &holidays), []);
+    assert_eq!(subtract_holidays(on_call.clone(), &[]), on_call);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The layer engine's limits (Layer.ts getLayerEventsWithMeta)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_layer_with_nobody_or_no_time_in_the_window_has_no_turns() -> TestResult {
+    let caps = SimulationCaps::default();
+    let mut nobody = week_of_a()?;
+    nobody.users.clear();
+    assert_eq!(
+        LayerUtil::get_layer_events_with_meta(&nobody, jun1(8, 0, 0)?, jun1(18, 0, 0)?, caps),
+        (Vec::new(), false, Vec::new())
+    );
+
+    let layer = week_of_a()?;
+    assert_eq!(
+        LayerUtil::get_layer_events_with_meta(&layer, jun1(18, 0, 0)?, jun1(8, 0, 0)?, caps),
+        (Vec::new(), false, Vec::new())
+    );
+    // A window that ends before the layer starts.
+    assert_eq!(
+        LayerUtil::get_layer_events_with_meta(
+            &layer,
+            t("2026-05-01T00:00:00Z")?,
+            t("2026-05-31T00:00:00Z")?,
+            caps
+        ),
+        (Vec::new(), false, Vec::new())
+    );
+    Ok(())
+}
+
+#[test]
+fn a_layer_stops_at_its_cap_of_turns_in_the_window_and_says_so() -> TestResult {
+    let caps = SimulationCaps {
+        pre_window_cap: 10,
+        in_window_cap: 2,
+    };
+    let (from, to) = (t("2026-06-01T00:00:00Z")?, t("2026-06-06T00:00:00Z")?);
+
+    let daily_turns = rotating(
+        "L1",
+        1,
+        &[A, B, C],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    let (events, truncated, _) =
+        LayerUtil::get_layer_events_with_meta(&daily_turns, from, to, caps);
+    assert!(truncated);
+    assert_eq!(
+        shifts(&events),
+        rows(&[
+            (A, "2026-06-01T00:00:00.000Z", "2026-06-02T00:00:00.000Z"),
+            (B, "2026-06-02T00:00:00.000Z", "2026-06-03T00:00:00.000Z"),
+        ])
+    );
+
+    let mut office_hours = daily_turns;
+    office_hours.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
+    let (events, truncated, _) =
+        LayerUtil::get_layer_events_with_meta(&office_hours, from, to, caps);
+    assert!(truncated);
+    assert_eq!(
+        shifts(&events),
+        rows(&[
+            (A, "2026-06-01T09:00:00.000Z", "2026-06-01T17:00:00.000Z"),
+            (B, "2026-06-02T09:00:00.000Z", "2026-06-02T17:00:00.000Z"),
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_restricted_layer_checkpoints_its_turn_every_256_turns() -> TestResult {
+    // Office hours with a daily turn from January 1: the 256th turn ends as
+    // September 14 starts, with B next.
+    let mut layer = rotating(
+        "L1",
+        1,
+        &[A, B, C],
+        "2026-01-01T00:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    layer.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
+    let (events, truncated, checkpoints) = LayerUtil::get_layer_events_with_meta(
+        &layer,
+        t("2026-09-14T12:00:00Z")?,
+        t("2026-09-14T13:00:00Z")?,
+        SimulationCaps::default(),
+    );
+    assert!(!truncated);
+    assert_eq!(
+        shifts(&events),
+        rows(&[(B, "2026-09-14T12:00:00.000Z", "2026-09-14T13:00:00.000Z")])
+    );
+    assert_eq!(
+        checkpoints,
+        [RotationCheckpoint {
+            period_start: t("2026-09-14T00:00:00Z")?,
+            user_index: 1,
+        }]
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Layers merged by priority (Layer.ts removeOverlappingEvents)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_higher_layer_carves_the_lower_one_with_a_second_either_side() -> TestResult {
+    // The higher layer starts a second into the lower one's turn: nothing of
+    // the lower one is left before it.
+    let mut high = rotating("L1", 1, &[A], "2026-06-01T00:00:00Z", RotationUnit::Week, 1)?;
+    high.config.restriction_times = daily((9, 0, 1), (17, 0, 0));
+    let low = rotating("L2", 2, &[C], "2026-06-01T00:00:00Z", RotationUnit::Week, 1)?;
+    assert_eq!(
+        resolve(
+            &[high.clone(), low],
+            "2026-06-01T09:00:00Z",
+            "2026-06-01T18:00:00Z"
+        )?,
+        rows(&[
+            (A, "2026-06-01T09:00:01.000Z", "2026-06-01T17:00:00.000Z"),
+            (C, "2026-06-01T17:00:01.000Z", "2026-06-01T18:00:00.000Z"),
+        ])
+    );
+
+    // A lower turn that starts inside the higher layer's time resumes a
+    // second after it; one that ends inside it is cut a second before it.
+    high.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
+    let mut handing_off_at_noon = rotating(
+        "L2",
+        2,
+        &[C, D],
+        "2026-05-31T12:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    handing_off_at_noon.config.hand_off_time = t("2026-05-31T12:00:00Z")?;
+    assert_eq!(
+        resolve(
+            &[high, handing_off_at_noon],
+            "2026-06-01T00:00:00Z",
+            "2026-06-02T00:00:00Z"
+        )?,
+        rows(&[
+            (C, "2026-06-01T00:00:00.000Z", "2026-06-01T08:59:59.000Z"),
+            (A, "2026-06-01T09:00:00.000Z", "2026-06-01T17:00:00.000Z"),
+            (D, "2026-06-01T17:00:01.000Z", "2026-06-02T00:00:00.000Z"),
+        ])
+    );
+
+    // A lower layer wholly inside the higher one's time is not on call at all.
+    let always = rotating("L1", 1, &[A], "2026-06-01T00:00:00Z", RotationUnit::Week, 1)?;
+    let mut late_morning = rotating("L2", 2, &[C], "2026-06-01T00:00:00Z", RotationUnit::Week, 1)?;
+    late_morning.config.restriction_times = daily((10, 0, 0), (12, 0, 0));
+    assert_eq!(
+        resolve(
+            &[always, late_morning],
+            "2026-06-01T08:00:00Z",
+            "2026-06-01T18:00:00Z"
+        )?,
+        rows(&[(A, "2026-06-01T08:00:00.000Z", "2026-06-01T18:00:00.000Z")])
+    );
+    Ok(())
+}
+
+#[test]
+fn the_merge_drops_a_turn_with_no_time_in_it() -> TestResult {
+    let mut events = LayerUtil::get_layer_events_with_meta(
+        &week_of_a()?,
+        jun1(8, 0, 0)?,
+        jun1(18, 0, 0)?,
+        SimulationCaps::default(),
+    )
+    .0;
+    let mut empty = events.clone();
+    for event in &mut empty {
+        event.ends_at = event.starts_at;
+    }
+    events.extend(empty);
+    assert_eq!(
+        shifts(&LayerUtil::merge_layer_events(vec![events])),
+        rows(&[(A, "2026-06-01T08:00:00.000Z", "2026-06-01T18:00:00.000Z")])
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// What the escalation engine asks of a schedule
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_cover_takes_its_stretch_of_the_turn() -> TestResult {
+    assert_eq!(
+        day(&[week_of_a()?], &[away(A, Some(D), 10, 12, None)?])?,
+        [
+            "A 08:00-10:00",
+            "D 10:00-12:00 covers A (2)",
+            "A 12:00-18:00"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn the_next_time_somebody_is_on_call_is_now_or_the_next_shift() -> TestResult {
+    let mut office_hours = week_of_a()?;
+    office_hours.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
+    let layers = [office_hours];
+    let next = |at: DateTime<Utc>, lookahead: Duration| {
+        ScheduleResolution::next_active_start_after(&layers, &[], None, at, lookahead)
+    };
+    assert_eq!(
+        next(jun1(10, 0, 0)?, Duration::days(1)),
+        Some(jun1(10, 0, 0)?)
+    );
+    assert_eq!(
+        next(jun1(18, 0, 0)?, Duration::days(1)),
+        Some(t("2026-06-02T09:00:00Z")?)
+    );
+    assert_eq!(next(jun1(18, 0, 0)?, Duration::hours(1)), None);
+
+    // It looks as far as a calendar feed does.
+    assert_eq!(
+        SimulationCaps::calendar_feed(),
+        SimulationCaps {
+            pre_window_cap: 200_000,
+            in_window_cap: 200_000,
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn everyone_on_call_in_a_window_is_counted_once() -> TestResult {
+    let layers = [rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?];
+    let users = ScheduleResolution::distinct_users_in_window(
+        &layers,
+        &[away(A, Some(D), 10, 12, None)?],
+        None,
+        t("2026-06-01T00:00:00Z")?,
+        t("2026-06-04T00:00:00Z")?,
+    );
+    let expected: HashSet<String> = [A, B, D].iter().map(|user| (*user).to_string()).collect();
+    assert_eq!(users, expected);
     Ok(())
 }
