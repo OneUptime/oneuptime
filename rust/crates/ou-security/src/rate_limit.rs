@@ -5,6 +5,7 @@
 use crate::client_ip::{
     get_ipv6_network_rate_limit, is_private_network_address, ClientIpResolver, RateLimitClient,
 };
+use crate::node_env::{parse_int, parse_whole_number, Least};
 use crate::node_text::{is_hyphenated_uuid, js_trim};
 use async_trait::async_trait;
 use axum::body::Body;
@@ -943,16 +944,9 @@ pub fn build_rate_limit_response(
     resp
 }
 
+/// A limiter's setting, read as Node's limiters read theirs, with `parseIntEnvVar`.
 fn parse_pos_u64(env: &EnvSource, key: &str, default: u64) -> u64 {
-    let mut warnings = Vec::new();
-    let parsed = env.parse_int(
-        key,
-        i64::try_from(default).unwrap_or(i64::MAX),
-        Some(1),
-        None,
-        &mut warnings,
-    );
-    u64::try_from(parsed).unwrap_or(default)
+    parse_int(env, key, default)
 }
 
 fn parse_pos_u64_fallback(env: &EnvSource, primary: &str, fallback_key: &str, default: u64) -> u64 {
@@ -1989,24 +1983,16 @@ impl Default for OnCallCalendarFeedRateLimitConfig {
 }
 
 impl OnCallCalendarFeedRateLimitConfig {
-    /// Parses `ON_CALL_CALENDAR_FEED_RATE_LIMIT_*` overrides from `env`.
+    /// Parses `ON_CALL_CALENDAR_FEED_RATE_LIMIT_*` overrides from `env`, as
+    /// `EnvironmentConfig` reads them with `parsePositiveIntegerFromEnv`: a whole
+    /// number above 0, as `Number()` reads it, so `1e2` is 100.
     pub fn from_env(env: &EnvSource) -> Self {
+        let read =
+            |key: &str, default: u64| parse_whole_number(env, key, default, Least::MoreThanZero);
         Self {
-            window_seconds: parse_pos_u64(
-                env,
-                "ON_CALL_CALENDAR_FEED_RATE_LIMIT_WINDOW_SECONDS",
-                60,
-            ),
-            per_token_limit: parse_pos_u64(
-                env,
-                "ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW",
-                60,
-            ),
-            per_ip_limit: parse_pos_u64(
-                env,
-                "ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_IP_PER_WINDOW",
-                3000,
-            ),
+            window_seconds: read("ON_CALL_CALENDAR_FEED_RATE_LIMIT_WINDOW_SECONDS", 60),
+            per_token_limit: read("ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW", 60),
+            per_ip_limit: read("ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_IP_PER_WINDOW", 3000),
         }
     }
 }

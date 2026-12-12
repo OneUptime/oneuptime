@@ -1,7 +1,7 @@
 //! Settings read from the environment as Node's `EnvParse` and `EnvironmentConfig`
 //! read them, and refused, when they cannot be read, in Node's words.
 
-use crate::node_text::{js_safe_integer, js_trim};
+use crate::node_text::{js_safe_integer, js_trim, MAX_SAFE_INTEGER};
 use ou_config::EnvSource;
 use std::fmt::Display;
 use std::sync::{Mutex, PoisonError};
@@ -57,6 +57,32 @@ pub(crate) fn parse_whole_number(env: &EnvSource, name: &str, default: u64, leas
         Some(value) if least == Least::MoreThanZero && value <= 0 => "must be more than 0",
         Some(value) if value < 0 => "must be at least 0",
         Some(value) => return value.unsigned_abs(),
+    };
+    refuse(name, raw, &default, reason, None);
+    default
+}
+
+/// `parseIntEnvVar(name, default)`: plain decimal digits, with an optional `-` and
+/// JavaScript's spaces around them, for a whole number from 1 to
+/// `Number.MAX_SAFE_INTEGER`. Anything else keeps `default`, with Node's warning.
+pub(crate) fn parse_int(env: &EnvSource, name: &str, default: u64) -> u64 {
+    let Some(raw) = read_set(env, name) else {
+        return default;
+    };
+    let trimmed = js_trim(raw);
+    let digits = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    let reason = if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        "expected an integer >= 1"
+    } else {
+        let safe = trimmed
+            .parse::<i64>()
+            .ok()
+            .filter(|value| value.unsigned_abs() <= MAX_SAFE_INTEGER);
+        match safe {
+            None => "integer is out of safe range",
+            Some(value) if value < 1 => "must be at least 1",
+            Some(value) => return value.unsigned_abs(),
+        }
     };
     refuse(name, raw, &default, reason, None);
     default

@@ -1355,3 +1355,122 @@ fn the_ordinary_body_limit_takes_nodes_request_body_overrides() -> TestResult {
     );
     Ok(())
 }
+
+/// Node's limiters read their settings with `parseIntEnvVar`: plain decimal
+/// digits after JavaScript's trim, from 1 to `Number.MAX_SAFE_INTEGER`, and the
+/// default, with Node's warning, for anything else.
+#[test]
+fn a_limiter_setting_is_read_as_node_reads_it() -> TestResult {
+    let mut config = McpOAuthRateLimitConfig::default();
+    let read = |window: &'static str, per_ip: &'static str, per_key: &'static str| {
+        McpOAuthRateLimitConfig::from_env(&EnvSource::from_pairs([
+            ("MCP_REQUEST_RATE_LIMIT_WINDOW_SECONDS", window),
+            ("MCP_REQUEST_RATE_LIMIT_PER_IP_PER_WINDOW", per_ip),
+            ("MCP_REQUEST_RATE_LIMIT_PER_KEY_PER_WINDOW", per_key),
+        ]))
+    };
+    // JavaScript's trim takes off a byte-order mark; leading zeros are read.
+    let lines = logged_while(|| config = read("\u{feff}120", " 007 ", "1500"))?;
+    assert_eq!(
+        (
+            config.mcp_request_window_seconds,
+            config.mcp_request_per_ip,
+            config.mcp_request_per_key
+        ),
+        (120, 7, 1500)
+    );
+    assert!(lines.is_empty());
+
+    let lines = logged_while(|| config = read("9007199254740993", "-4", "2.0"))?;
+    assert_eq!(
+        (
+            config.mcp_request_window_seconds,
+            config.mcp_request_per_ip,
+            config.mcp_request_per_key
+        ),
+        (900, 3000, 1500)
+    );
+    assert_eq!(
+        lines,
+        [
+            "WARN Invalid environment variable MCP_REQUEST_RATE_LIMIT_WINDOW_SECONDS=\
+             \"9007199254740993\" (integer is out of safe range). Falling back to default 900.",
+            "WARN Invalid environment variable MCP_REQUEST_RATE_LIMIT_PER_IP_PER_WINDOW=\"-4\" \
+             (must be at least 1). Falling back to default 3000.",
+            "WARN Invalid environment variable MCP_REQUEST_RATE_LIMIT_PER_KEY_PER_WINDOW=\"2.0\" \
+             (expected an integer >= 1). Falling back to default 1500.",
+        ]
+    );
+    let lines = logged_while(|| config = read("99999999999999999999", "+5", "-"))?;
+    assert_eq!(
+        (
+            config.mcp_request_window_seconds,
+            config.mcp_request_per_ip,
+            config.mcp_request_per_key
+        ),
+        (900, 3000, 1500)
+    );
+    assert_eq!(
+        lines,
+        [
+            "WARN Invalid environment variable MCP_REQUEST_RATE_LIMIT_WINDOW_SECONDS=\
+             \"99999999999999999999\" (integer is out of safe range). Falling back to default 900.",
+            "WARN Invalid environment variable MCP_REQUEST_RATE_LIMIT_PER_IP_PER_WINDOW=\"+5\" \
+             (expected an integer >= 1). Falling back to default 3000.",
+            "WARN Invalid environment variable MCP_REQUEST_RATE_LIMIT_PER_KEY_PER_WINDOW=\"-\" \
+             (expected an integer >= 1). Falling back to default 1500.",
+        ]
+    );
+    Ok(())
+}
+
+/// The calendar feed's limits are `parsePositiveIntegerFromEnv` settings: a whole
+/// number above 0 as `Number()` reads it, and the default, with Node's warning,
+/// for anything else.
+#[test]
+fn the_calendar_feed_limits_are_read_as_node_reads_them() -> TestResult {
+    let mut config = OnCallCalendarFeedRateLimitConfig::default();
+    let read = |window: &'static str, per_token: &'static str, per_ip: &'static str| {
+        OnCallCalendarFeedRateLimitConfig::from_env(&EnvSource::from_pairs([
+            ("ON_CALL_CALENDAR_FEED_RATE_LIMIT_WINDOW_SECONDS", window),
+            (
+                "ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW",
+                per_token,
+            ),
+            ("ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_IP_PER_WINDOW", per_ip),
+        ]))
+    };
+    let lines = logged_while(|| config = read("1e2", "2.0", "0x10"))?;
+    assert_eq!(
+        (
+            config.window_seconds,
+            config.per_token_limit,
+            config.per_ip_limit
+        ),
+        (100, 2, 16)
+    );
+    assert!(lines.is_empty());
+
+    let lines = logged_while(|| config = read("0", "1.5", "lots"))?;
+    assert_eq!(
+        (
+            config.window_seconds,
+            config.per_token_limit,
+            config.per_ip_limit
+        ),
+        (60, 60, 3000)
+    );
+    assert_eq!(
+        lines,
+        [
+            "WARN Invalid environment variable ON_CALL_CALENDAR_FEED_RATE_LIMIT_WINDOW_SECONDS=\
+             \"0\" (must be more than 0). Falling back to default 60.",
+            "WARN Invalid environment variable \
+             ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW=\"1.5\" \
+             (expected a whole number). Falling back to default 60.",
+            "WARN Invalid environment variable ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_IP_PER_WINDOW=\
+             \"lots\" (expected a whole number). Falling back to default 3000.",
+        ]
+    );
+    Ok(())
+}
