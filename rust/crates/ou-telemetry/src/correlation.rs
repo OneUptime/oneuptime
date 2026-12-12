@@ -406,16 +406,24 @@ const CURATED_MESSAGING_METRIC_PREFIXES: &[&str] = &[
     "rocketmq.",
 ];
 
+/// A messaging system's name as Node's `normalizeMessagingSystem`
+/// (`MessagingSystem.ts`) gives it: an alias maps to its descriptor's system,
+/// and a name no descriptor knows is kept, lowercased.
 fn normalize_messaging_system(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "aws_sqs" | "aws.sqs" | "sqs" => "aws_sqs".to_string(),
-        "aws_sns" | "aws.sns" | "sns" => "aws_sns".to_string(),
-        "gcp_pubsub" | "gcp.pubsub" | "pubsub" => "gcp_pubsub".to_string(),
-        "azure_servicebus" | "servicebus" | "microsoft.servicebus" => "servicebus".to_string(),
-        "azure_eventhubs" | "eventhubs" | "microsoft.eventhub" => "eventhubs".to_string(),
-        "rabbitmq" | "amqp" => "rabbitmq".to_string(),
-        other => other.to_string(),
-    }
+    let lower = raw.trim().to_ascii_lowercase();
+    let system = match lower.as_str() {
+        "aws.sqs" | "amazonsqs" | "sqs" => "aws_sqs",
+        "aws_sns" | "amazonsns" | "sns" => "aws.sns",
+        "gcp.pubsub" | "pubsub" | "google_pubsub" => "gcp_pubsub",
+        "azure_servicebus" | "azure.servicebus" | "microsoft.servicebus" => "servicebus",
+        "azure_eventhubs" | "azure.eventhubs" | "microsoft.eventhub" => "eventhubs",
+        "azure_eventgrid" | "azure.eventgrid" | "microsoft.eventgrid" => "eventgrid",
+        "artemis" | "activemq_artemis" => "activemq",
+        "apache_pulsar" => "pulsar",
+        "jetstream" => "nats",
+        _ => return lower,
+    };
+    system.to_string()
 }
 
 /// Per-request memoized message queue entity key resolver for non-`SERVER`
