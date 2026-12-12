@@ -530,6 +530,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn healthy_agent_answers_ok_on_root_and_healthz() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let app = health_router(Arc::new(HealthState::new("test-agent")));
+        for uri in ["/", "/healthz"] {
+            let (st, body) = call_route(&app, Method::GET, uri).await?;
+            assert_eq!(st, StatusCode::OK, "{uri}");
+            assert!(body.contains("\"status\":\"ok\""), "{uri}: {body}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn json_bodies_are_compact_and_uncacheable() -> Result<(), Box<dyn std::error::Error>> {
         let resp = json_response(StatusCode::OK, &json!({ "a": [1, 2], "b": "x" }), false);
         assert_eq!(

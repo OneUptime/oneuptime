@@ -504,6 +504,15 @@ mod tests {
     }
 
     #[test]
+    fn server_addresses_are_http_or_https_urls_with_a_host() -> Result<(), url::ParseError> {
+        assert!(is_server_address(&Url::parse("http://oneuptime.com")?));
+        assert!(is_server_address(&Url::parse("HTTPS://10.0.0.1:8443/x")?));
+        assert!(!is_server_address(&Url::parse("ftp://oneuptime.com")?));
+        assert!(!is_server_address(&Url::parse("mailto:ops@oneuptime.com")?));
+        Ok(())
+    }
+
+    #[test]
     fn same_server_redirect_rules_match_go_agent() -> Result<(), Box<dyn std::error::Error>> {
         let http_root = Url::parse("http://ou.example.com/a?secret=1")?;
         let http_same = Url::parse("http://OU.EXAMPLE.COM:80/b")?;

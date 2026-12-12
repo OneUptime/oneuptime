@@ -409,15 +409,24 @@ mod tests {
     }
 
     #[test]
-    fn replace_all_with_leaves_input_untouched_without_a_regex() {
+    fn replace_all_with_counts_replacements_and_skips_a_missing_regex(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let re = Regex::new("b")?;
         let mut calls = 0;
-        let (out, count) = replace_all_with("token=abc", None, &mut |_, _| {
+        let mut mask = |_: &regex_automata::util::captures::Captures, _: &str| {
             calls += 1;
-            Some(String::new())
-        });
-        assert_eq!(out, "token=abc");
-        assert_eq!(count, 0);
-        assert_eq!(calls, 0);
+            Some("*".to_string())
+        };
+        assert_eq!(
+            replace_all_with("abcb", Some(&re), &mut mask),
+            ("a*c*".to_string(), 2)
+        );
+        assert_eq!(
+            replace_all_with("abcb", None, &mut mask),
+            ("abcb".to_string(), 0)
+        );
+        assert_eq!(calls, 2);
+        Ok(())
     }
 
     #[test]
