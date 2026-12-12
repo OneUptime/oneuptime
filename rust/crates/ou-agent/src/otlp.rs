@@ -1,6 +1,6 @@
 //! Shared gzipped OTLP-HTTP exporter with bounded in-memory queue, optional
-//! disk-backed retry WAL (`ou-db-ch::LocalDiskWal`), `Retry-After` `[1s, 300s]`
-//! honoring, and permanent-4xx drop semantics.
+//! disk-backed retry WAL (`ou-db-ch::LocalDiskWal`, replayed once a batch gets through
+//! again), `Retry-After` `[1s, 300s]` honoring, and permanent-4xx drop semantics.
 
 use crate::framework::{
     build_http_client, parse_retry_after, AgentError, AgentResult, MAX_RETRY_AFTER_SECS,
@@ -9,7 +9,7 @@ use crate::framework::{
 use chrono::{DateTime, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use ou_db_ch::{IngestBuffer, LocalDiskWal, WalConfig, WalRecord};
+use ou_db_ch::{ClickHouseError, IngestBuffer, LocalDiskWal, WalConfig, WalRecord};
 use parking_lot::Mutex;
 use rand::Rng;
 use reqwest::{Client, StatusCode};
@@ -199,6 +199,16 @@ pub struct OtlpExporter {
     client: Client,
     state: Mutex<QueueState>,
     wal: Option<Arc<LocalDiskWal>>,
+    /// Held while the WAL is appended to or replayed, so that a replay never compacts away
+    /// a batch spilled while it ran.
+    wal_lock: tokio::sync::Mutex<()>,
+}
+
+const WAL_REPLAY_FAILED: &str = "OTLP retry WAL replay failed";
+
+/// Turns a WAL error into an [`AgentError`] saying what was being done.
+fn wal_failure(doing: &'static str) -> impl FnOnce(ClickHouseError) -> AgentError {
+    move |e| AgentError::Other(format!("failed to {doing} OTLP WAL: {e}"))
 }
 
 impl std::fmt::Debug for OtlpExporter {
@@ -229,6 +239,7 @@ impl OtlpExporter {
             client,
             state: Mutex::new(QueueState::default()),
             wal,
+            wal_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -264,7 +275,8 @@ impl OtlpExporter {
     }
 
     /// Exports an OTLP logs payload immediately (`POST <url>/otlp/v1/logs`),
-    /// spilling to the optional disk WAL if retries are exhausted.
+    /// spilling to the optional disk WAL if retries are exhausted. A batch that gets
+    /// through replays whatever was spilled before it.
     pub async fn export_logs(&self, payload: &Value, record_count: u64) -> AgentResult<()> {
         let raw_json = serde_json::to_vec(payload)?;
         self.send_raw(OtlpSignal::Logs, &raw_json, record_count)
@@ -272,7 +284,8 @@ impl OtlpExporter {
     }
 
     /// Exports an OTLP metrics payload immediately (`POST <url>/otlp/v1/metrics`),
-    /// spilling to the optional disk WAL if retries are exhausted.
+    /// spilling to the optional disk WAL if retries are exhausted. A batch that gets
+    /// through replays whatever was spilled before it.
     pub async fn export_metrics(&self, payload: &Value, record_count: u64) -> AgentResult<()> {
         let raw_json = serde_json::to_vec(payload)?;
         self.send_raw(OtlpSignal::Metrics, &raw_json, record_count)
@@ -301,35 +314,61 @@ impl OtlpExporter {
         Ok(())
     }
 
-    /// Replays persisted retry records from the disk WAL if present.
+    /// Replays persisted retry records from the disk WAL if present (see
+    /// [`Self::replay_wal`]), waiting for a replay already running to finish.
     pub async fn drain_wal(&self) -> AgentResult<()> {
         let Some(wal) = &self.wal else {
             return Ok(());
         };
-        let pending = wal
-            .read_all_sync()
-            .map_err(|e| AgentError::Other(format!("failed to read OTLP WAL: {e}")))?;
-        if pending.is_empty() {
+        let _replaying = self.wal_lock.lock().await;
+        self.replay_wal(wal).await
+    }
+
+    /// Replays the WAL after a batch got through, unless it is empty or being replayed.
+    async fn replay_spilled(&self) {
+        let Some(wal) = self.wal.as_deref().filter(|wal| wal.total_bytes() > 0) else {
+            return;
+        };
+        let Ok(_replaying) = self.wal_lock.try_lock() else {
+            return;
+        };
+        if let Err(error) = self.replay_wal(wal).await {
+            warn!(error = %error, "{WAL_REPLAY_FAILED}");
+        }
+    }
+
+    /// Sends the spilled batches, oldest first, until one fails. Those sent (and those of a
+    /// signal this build does not know) leave the WAL; the rest stay, in order, so a replay
+    /// cut short never sends a batch twice. The caller holds `wal_lock`.
+    async fn replay_wal(&self, wal: &LocalDiskWal) -> AgentResult<()> {
+        let pending = wal.read_all_sync().map_err(wal_failure("read"))?;
+        let Some(&(last_segment, _)) = pending.last() else {
+            return Ok(());
+        };
+        let total = pending.len();
+        let mut unsent = Vec::new();
+        for (_, record) in pending {
+            if unsent.is_empty() {
+                let Some(signal) = OtlpSignal::from_wal_key(&record.table) else {
+                    continue;
+                };
+                if self
+                    .send_raw_no_wal(signal, &record.payload, 1)
+                    .await
+                    .is_ok()
+                {
+                    continue;
+                }
+            }
+            unsent.push(record);
+        }
+        if unsent.len() == total {
             return Ok(());
         }
-        let mut max_seg_id = 0u64;
-        let mut all_ok = true;
-        for (seg_id, record) in pending {
-            max_seg_id = max_seg_id.max(seg_id);
-            let Some(signal) = OtlpSignal::from_wal_key(&record.table) else {
-                continue;
-            };
-            if self
-                .send_raw_no_wal(signal, &record.payload, 1)
-                .await
-                .is_err()
-            {
-                all_ok = false;
-                break;
-            }
-        }
-        if all_ok && max_seg_id > 0 {
-            let _ = wal.compact_through(max_seg_id);
+        wal.compact_through(last_segment)
+            .map_err(wal_failure("compact"))?;
+        for record in &unsent {
+            wal.append_sync(record).map_err(wal_failure("rewrite"))?;
         }
         Ok(())
     }
@@ -375,13 +414,17 @@ impl OtlpExporter {
         record_count: u64,
     ) -> AgentResult<()> {
         match self.send_raw_no_wal(signal, raw_json, record_count).await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.replay_spilled().await;
+                Ok(())
+            }
             Err(err) => {
                 if let Some(wal) = &self.wal {
                     let record = WalRecord {
                         table: signal.wal_key().to_string(),
                         payload: raw_json.to_vec(),
                     };
+                    let _spilling = self.wal_lock.lock().await;
                     if let Err(wal_err) = wal.append(&record).await {
                         warn!(error = %wal_err, "OTLP retry WAL full or unwritable; dropping batch");
                     }
@@ -812,6 +855,122 @@ mod tests {
             .err()
             .ok_or("a missing WAL dir cannot be read")?;
         assert!(err.to_string().contains("failed to read OTLP WAL"), "{err}");
+        Ok(())
+    }
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A fake OTLP logs endpoint answering each request with the next status of `answers`
+    /// (200 once they run out), and keeping the JSON body of every request it accepted.
+    async fn scripted_otlp(
+        answers: &[u16],
+    ) -> Result<(String, Arc<Mutex<Vec<Value>>>), Box<dyn std::error::Error>> {
+        let answers = Arc::new(Mutex::new(answers.iter().copied().collect::<VecDeque<_>>()));
+        let accepted = Arc::new(Mutex::new(Vec::new()));
+        let sink = accepted.clone();
+        let app = Router::new().route(
+            "/otlp/v1/logs",
+            post(move |body: Bytes| {
+                let (answers, sink) = (answers.clone(), sink.clone());
+                async move {
+                    let status = answers.lock().pop_front().unwrap_or(200);
+                    if status == 200 {
+                        let mut text = String::new();
+                        let _ = GzDecoder::new(&body[..]).read_to_string(&mut text);
+                        sink.lock()
+                            .push(serde_json::from_str(&text).unwrap_or_default());
+                    }
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::OK)
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok((format!("http://{addr}"), accepted))
+    }
+
+    /// An exporter with a WAL in `dir` that gives a batch up after one attempt.
+    fn wal_exporter(base_url: &str, dir: &std::path::Path) -> AgentResult<OtlpExporter> {
+        let mut cfg = OtlpExporterConfig::new(base_url, "tok");
+        cfg.wal_dir = Some(dir.to_path_buf());
+        cfg.max_retries = 0;
+        OtlpExporter::new(cfg)
+    }
+
+    #[tokio::test]
+    async fn a_batch_spilled_while_ingest_was_down_is_sent_once_another_gets_through() -> TestResult
+    {
+        let (base_url, accepted) = scripted_otlp(&[503]).await?;
+        let dir = tempdir()?;
+        let exporter = wal_exporter(&base_url, dir.path())?;
+
+        assert!(exporter.export_logs(&json!({"n": 1}), 1).await.is_err());
+        assert!(exporter.wal_buffered_bytes() > 0);
+        exporter.export_logs(&json!({"n": 2}), 1).await?;
+        assert_eq!(*accepted.lock(), [json!({"n": 2}), json!({"n": 1})]);
+        assert_eq!(exporter.wal_buffered_bytes(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_replay_cut_short_sends_nothing_twice() -> TestResult {
+        let dir = tempdir()?;
+        let wal = LocalDiskWal::open(WalConfig::new(dir.path()))?;
+        for n in 1..=3 {
+            wal.append_sync(&WalRecord {
+                table: OtlpSignal::Logs.wal_key().to_string(),
+                payload: serde_json::to_vec(&json!({"n": n}))?,
+            })?;
+        }
+        drop(wal);
+        // The first batch gets through, the second does not.
+        let (base_url, accepted) = scripted_otlp(&[200, 503]).await?;
+        let exporter = wal_exporter(&base_url, dir.path())?;
+
+        exporter.drain_wal().await?;
+        assert_eq!(*accepted.lock(), [json!({"n": 1})]);
+        let left: Vec<Vec<u8>> = LocalDiskWal::open(WalConfig::new(dir.path()))?
+            .read_all_sync()?
+            .into_iter()
+            .map(|(_, record)| record.payload)
+            .collect();
+        assert_eq!(
+            left,
+            [
+                serde_json::to_vec(&json!({"n": 2}))?,
+                serde_json::to_vec(&json!({"n": 3}))?
+            ]
+        );
+
+        exporter.drain_wal().await?;
+        assert_eq!(
+            *accepted.lock(),
+            [json!({"n": 1}), json!({"n": 2}), json!({"n": 3})]
+        );
+        assert_eq!(exporter.wal_buffered_bytes(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_replay_that_fails_is_logged_and_leaves_the_export_that_got_through_ok() -> TestResult
+    {
+        let logs = LogCapture::start()?;
+        let (base_url, accepted) = scripted_otlp(&[503]).await?;
+        let dir = tempdir()?;
+        let wal_dir = dir.path().join("wal");
+        let exporter = wal_exporter(&base_url, &wal_dir)?;
+        assert!(exporter.export_logs(&json!({"n": 1}), 1).await.is_err());
+        std::fs::remove_dir_all(&wal_dir)?;
+
+        exporter.export_logs(&json!({"n": 2}), 1).await?;
+        assert_eq!(*accepted.lock(), [json!({"n": 2})]);
+        let text = logs.text()?;
+        assert!(
+            text.contains("OTLP retry WAL replay failed")
+                && text.contains("failed to read OTLP WAL"),
+            "{text}"
+        );
         Ok(())
     }
 
