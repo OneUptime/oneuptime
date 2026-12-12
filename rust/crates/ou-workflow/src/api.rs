@@ -1,0 +1,1500 @@
+//! HTTP API router (`/workflow/*` and `/api/huntress/webhook/{secretkey}`) enforcing
+//! cluster-key auth, POST-only CSRF protection, 50 MiB public webhook body caps,
+//! cluster-key header stripping, all 5 webhook verification handshakes, Huntress raw-body
+//! HMAC verification, BaseModel `on-create-or-update` fanout, `listen-on` filtering,
+//! and private incident/alert/episode refusal.
+
+use crate::components::{
+    pascal_case_to_dashes, workflow_private_record_refusal, BaseModelStore, InMemoryBaseModelStore,
+    PRIVATE_RECORD_TABLES,
+};
+use crate::engine::{
+    InMemoryWorkflowQueue, InMemoryWorkflowStore, QueuedWorkflowJob, WorkflowEngine, WorkflowQueue,
+    WorkflowStore,
+};
+use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
+use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition};
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use chrono::Utc;
+use ou_http_kit::{
+    encode_cluster_key_header_value, is_shipped_secret_value, verify_sha256_signature,
+    verify_standard_webhook, CLUSTER_KEY_HEADER, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
+};
+use ou_schema_ir::{find_pg_table, pg_tables, PgTableDescriptor};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
+
+/// Maximum body size on `GET|POST|OPTIONS /workflow/trigger/{secretkey}` (`50 MiB`).
+pub const PUBLIC_WEBHOOK_MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
+/// Maximum body size on Huntress signed webhook routes (`5 MiB`).
+pub const HUNTRESS_MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
+/// Maximum verification challenge token length (`512` chars).
+pub const MAX_VERIFICATION_TOKEN_LENGTH: usize = 512;
+/// Maximum CloudEvents verification origin hostname length (`253` chars).
+pub const MAX_VERIFICATION_ORIGIN_LENGTH: usize = 253;
+
+/// Trigger IDs that require a signed webhook endpoint and are refused on the unsigned
+/// `/workflow/trigger/{secretkey}` route.
+pub const SIGNED_WEBHOOK_TRIGGER_IDS: &[&str] = &["huntress-incident-report"];
+
+/// Authenticated member identity resolved from request headers for operator routes.
+#[derive(Debug, Clone)]
+pub struct AuthenticatedMember {
+    /// Authenticated user ID.
+    pub user_id: String,
+    /// Project ID named in the tenant header.
+    pub project_id: String,
+    /// Whether this member holds `WorkflowRunAccess` permissions for running workflows.
+    pub can_run_workflows: bool,
+    /// Whether this member can read `WorkflowLog` records.
+    pub can_read_logs: bool,
+}
+
+/// Shared state powering `build_router(state: Arc<WorkflowState>)`.
+#[derive(Debug)]
+pub struct WorkflowState {
+    /// Expected internal cluster key secret (validated via `encode_cluster_key_header_value`).
+    pub cluster_key: String,
+    /// Whether `ProductKey.Workflows` is enabled on this installation.
+    pub workflows_product_enabled: bool,
+    /// Workflow & log persistence store.
+    pub store: Arc<dyn WorkflowStore>,
+    /// Workflow job queue.
+    pub queue: Arc<dyn WorkflowQueue>,
+    /// BaseModel record store (for private-record checks & `/run-records`).
+    pub model_store: Arc<dyn BaseModelStore>,
+    /// Workflow execution engine.
+    pub engine: Arc<WorkflowEngine>,
+    /// Optional in-memory store handle for schedule reconciliation bookkeeping.
+    pub schedule_reconciler: Mutex<BTreeMap<String, Option<String>>>,
+    /// Seen Huntress delivery message IDs (`workflowId:svix-id`) for replay deduplication.
+    pub seen_huntress_deliveries: Mutex<BTreeSet<String>>,
+    /// Authorized member tokens -> [`AuthenticatedMember`] (for operator routes).
+    pub member_tokens: Mutex<BTreeMap<String, AuthenticatedMember>>,
+}
+
+impl WorkflowState {
+    /// Creates an in-memory `WorkflowState` configured with `cluster_key`.
+    pub fn in_memory(
+        cluster_key: impl Into<String>,
+        store: Arc<InMemoryWorkflowStore>,
+        queue: Arc<InMemoryWorkflowQueue>,
+        model_store: Arc<InMemoryBaseModelStore>,
+    ) -> Self {
+        let store_dyn: Arc<dyn WorkflowStore> = store;
+        let queue_dyn: Arc<dyn WorkflowQueue> = queue;
+        let model_dyn: Arc<dyn BaseModelStore> = model_store;
+        let mut engine = WorkflowEngine::in_memory(Arc::clone(&store_dyn), Arc::clone(&queue_dyn));
+        engine.model_store = Arc::clone(&model_dyn);
+        Self {
+            cluster_key: cluster_key.into(),
+            workflows_product_enabled: true,
+            store: store_dyn,
+            queue: queue_dyn,
+            model_store: model_dyn,
+            engine: Arc::new(engine),
+            schedule_reconciler: Mutex::new(BTreeMap::new()),
+            seen_huntress_deliveries: Mutex::new(BTreeSet::new()),
+            member_tokens: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Registers a bearer token representing an authenticated project member (for tests/adapters).
+    pub fn register_member_token(&self, token: impl Into<String>, member: AuthenticatedMember) {
+        self.member_tokens.lock().insert(token.into(), member);
+    }
+
+    /// Reads the reconciled cron schedule recorded for `workflow_id`.
+    pub fn reconciled_schedule(&self, workflow_id: &str) -> Option<Option<String>> {
+        self.schedule_reconciler.lock().get(workflow_id).cloned()
+    }
+}
+
+/// Builds the complete Axum 0.8 router mounting all `/workflow/*` and legacy
+/// `/api/huntress/webhook/{secretkey}` routes.
+pub fn build_router(state: Arc<WorkflowState>) -> Router {
+    let public_trigger_router = Router::new()
+        .route(
+            "/workflow/trigger/{secretkey}",
+            get(handle_public_webhook_trigger)
+                .post(handle_public_webhook_trigger)
+                .options(handle_public_webhook_trigger),
+        )
+        .layer(DefaultBodyLimit::max(PUBLIC_WEBHOOK_MAX_BODY_BYTES));
+
+    let huntress_router = Router::new()
+        .route(
+            "/workflow/huntress-webhook/{secretkey}",
+            post(handle_huntress_webhook),
+        )
+        .route(
+            "/workflow/huntress/{secretkey}",
+            post(handle_huntress_webhook),
+        )
+        .route(
+            "/api/huntress/webhook/{secretkey}",
+            post(handle_huntress_webhook),
+        )
+        .layer(DefaultBodyLimit::max(HUNTRESS_MAX_BODY_BYTES));
+
+    Router::new()
+        .route(
+            "/workflow/update/{workflowId}",
+            post(handle_update_workflow),
+        )
+        // POST-only CSRF guard: GET returns 405 Method Not Allowed automatically.
+        .route("/workflow/manual/run/{workflowId}", post(handle_manual_run))
+        .route(
+            "/workflow/manual/run-again/{workflowLogId}",
+            post(handle_manual_run_again),
+        )
+        .route("/workflow/run-step/{workflowId}", post(handle_run_step))
+        .route(
+            "/workflow/step-samples/{workflowId}",
+            post(handle_step_samples),
+        )
+        .route(
+            "/workflow/run-records/{workflowId}",
+            post(handle_run_records),
+        )
+        .route(
+            "/workflow/model-schema/{tableName}",
+            get(handle_model_schema),
+        )
+        .route(
+            "/workflow/incoming-email/trigger",
+            post(handle_incoming_email_trigger),
+        )
+        .route(
+            "/workflow/incoming-email/deliver",
+            post(handle_incoming_email_trigger),
+        )
+        .route(
+            "/workflow/model/{projectId}/{modelId}/{eventType}",
+            post(handle_model_trigger),
+        )
+        .merge(public_trigger_router)
+        .merge(huntress_router)
+        .with_state(state)
+}
+
+// ============================================================================
+// Security Helpers: Cluster-Key Auth, Header Stripping, Member Auth
+// ============================================================================
+
+/// Returns `HeaderMap` stripped of `CLUSTER_KEY_HEADER` and `x-{CLUSTER_KEY_HEADER}`
+/// so public webhook requests can never pass internal service credentials into workflow runs.
+pub fn strip_cluster_key_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
+    let prefixed = format!("x-{CLUSTER_KEY_HEADER}");
+    let mut out = BTreeMap::new();
+    for (name, value) in headers {
+        let lower = name.as_str().to_ascii_lowercase();
+        if lower == CLUSTER_KEY_HEADER || lower == prefixed {
+            continue;
+        }
+        if let Ok(text) = value.to_str() {
+            out.insert(lower, text.to_string());
+        }
+    }
+    out
+}
+
+fn verify_cluster_key(state: &WorkflowState, headers: &HeaderMap) -> Result<(), Response> {
+    if is_shipped_secret_value(Some(&state.cluster_key)) {
+        return Err(json_err(
+            StatusCode::UNAUTHORIZED,
+            "Cluster key is not configured.",
+        ));
+    }
+    let expected = encode_cluster_key_header_value(&state.cluster_key)
+        .map_err(|_| json_err(StatusCode::UNAUTHORIZED, "Cluster key is not configured."))?;
+    let prefixed = format!("x-{CLUSTER_KEY_HEADER}");
+
+    let presented = headers
+        .get(CLUSTER_KEY_HEADER)
+        .or_else(|| headers.get(prefixed.as_str()))
+        .and_then(|v| v.to_str().ok());
+
+    let Some(val) = presented else {
+        return Err(json_err(
+            StatusCode::UNAUTHORIZED,
+            &format!("Missing required \"{CLUSTER_KEY_HEADER}\" header."),
+        ));
+    };
+
+    let eq = val.len() == expected.len() && bool::from(val.as_bytes().ct_eq(expected.as_bytes()));
+    if !eq {
+        return Err(json_err(StatusCode::UNAUTHORIZED, "Invalid cluster key."));
+    }
+    Ok(())
+}
+
+fn authenticate_member(
+    state: &WorkflowState,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedMember, Response> {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(str::trim)
+        .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, "Authentication required."))?;
+
+    let member = state
+        .member_tokens
+        .lock()
+        .get(token)
+        .cloned()
+        .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, "Invalid session token."))?;
+
+    if let Some(tenant) = headers.get("tenantid").and_then(|v| v.to_str().ok()) {
+        if tenant.trim() != member.project_id {
+            return Err(json_err(
+                StatusCode::FORBIDDEN,
+                "Tenant header does not match authenticated project.",
+            ));
+        }
+    }
+    Ok(member)
+}
+
+fn assert_workflows_product_enabled(state: &WorkflowState) -> Result<(), Response> {
+    if !state.workflows_product_enabled {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "Workflows product is disabled for this installation.",
+        ));
+    }
+    Ok(())
+}
+
+fn json_err(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "message": message }))).into_response()
+}
+
+// ============================================================================
+// 1. POST /workflow/update/{workflowId} [cluster-key]
+// ============================================================================
+
+async fn handle_update_workflow(
+    State(state): State<Arc<WorkflowState>>,
+    Path(workflow_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = verify_cluster_key(&state, &headers) {
+        return resp;
+    }
+
+    let workflow = match state.store.get_workflow(&workflow_id).await {
+        Ok(wf) => wf,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    let Some(wf) = workflow else {
+        state.schedule_reconciler.lock().remove(&workflow_id);
+        return (
+            StatusCode::OK,
+            Json(json!({ "status": "Workflow not found" })),
+        )
+            .into_response();
+    };
+
+    // Reconcile `schedule` trigger cron (removes stale schedule if workflow is off/archived/changed).
+    let active_cron =
+        if wf.is_enabled && !wf.is_archived && wf.trigger_id.as_deref() == Some("schedule") {
+            wf.trigger_arguments
+                .get("schedule")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+    state
+        .schedule_reconciler
+        .lock()
+        .insert(wf.id.clone(), active_cron.clone());
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "Updated",
+            "workflowId": wf.id,
+            "schedule": active_cron
+        })),
+    )
+        .into_response()
+}
+
+// ============================================================================
+// 2. POST /workflow/manual/run/{workflowId} & /run-again/{workflowLogId}
+// ============================================================================
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ManualRunPayload {
+    #[serde(default)]
+    data: Value,
+    #[serde(default)]
+    is_dry_run: bool,
+}
+
+async fn handle_manual_run(
+    State(state): State<Arc<WorkflowState>>,
+    Path(workflow_id): Path<String>,
+    headers: HeaderMap,
+    Json(payload): Json<ManualRunPayload>,
+) -> Response {
+    if let Err(resp) = assert_workflows_product_enabled(&state) {
+        return resp;
+    }
+    let member = match authenticate_member(&state, &headers) {
+        Ok(m) => m,
+        Err(resp) => return resp,
+    };
+    if !member.can_run_workflows {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "You do not have permission to run this workflow.",
+        );
+    }
+
+    let wf = match state.store.get_workflow(&workflow_id).await {
+        Ok(Some(w)) if w.project_id == member.project_id => w,
+        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow not found."),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    if wf.is_archived {
+        return json_err(StatusCode::BAD_REQUEST, "Archived workflows cannot run.");
+    }
+
+    if let Err(e) = state
+        .queue
+        .enqueue(QueuedWorkflowJob {
+            request: ExecuteWorkflowRequest {
+                workflow_id: wf.id,
+                workflow_log_id: None,
+                data: payload.data,
+                is_test_run: true,
+                is_dry_run: payload.is_dry_run,
+                call_chain: Vec::new(),
+                run_only_component_id: None,
+                pinned_step_outputs: BTreeMap::new(),
+                resume_state: None,
+                started_by_user_id: Some(member.user_id),
+                caller_run_as: None,
+                timeout_ms: None,
+            },
+            delay_ms: 0,
+            idempotency_key: None,
+        })
+        .await
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+
+    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+}
+
+async fn handle_manual_run_again(
+    State(state): State<Arc<WorkflowState>>,
+    Path(workflow_log_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = assert_workflows_product_enabled(&state) {
+        return resp;
+    }
+    let member = match authenticate_member(&state, &headers) {
+        Ok(m) => m,
+        Err(resp) => return resp,
+    };
+    if !member.can_run_workflows {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "You do not have permission to run this workflow.",
+        );
+    }
+
+    let run = match state.store.get_log(&workflow_log_id).await {
+        Ok(Some(l)) if l.project_id == member.project_id => l,
+        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow log not found."),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    if let Err(e) = state
+        .queue
+        .enqueue(QueuedWorkflowJob {
+            request: ExecuteWorkflowRequest {
+                workflow_id: run.workflow_id,
+                workflow_log_id: None,
+                data: run.trigger_values,
+                is_test_run: true,
+                is_dry_run: false,
+                call_chain: Vec::new(),
+                run_only_component_id: None,
+                pinned_step_outputs: BTreeMap::new(),
+                resume_state: None,
+                started_by_user_id: Some(member.user_id),
+                caller_run_as: None,
+                timeout_ms: None,
+            },
+            delay_ms: 0,
+            idempotency_key: None,
+        })
+        .await
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+
+    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+}
+
+// ============================================================================
+// 3. POST /workflow/run-step/{workflowId}, /step-samples, /run-records, GET /model-schema
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RunStepPayload {
+    component_id: String,
+    #[serde(default)]
+    pinned_step_outputs: BTreeMap<String, Value>,
+}
+
+async fn handle_run_step(
+    State(state): State<Arc<WorkflowState>>,
+    Path(workflow_id): Path<String>,
+    headers: HeaderMap,
+    Json(payload): Json<RunStepPayload>,
+) -> Response {
+    if let Err(resp) = assert_workflows_product_enabled(&state) {
+        return resp;
+    }
+    let member = match authenticate_member(&state, &headers) {
+        Ok(m) => m,
+        Err(resp) => return resp,
+    };
+    if !member.can_run_workflows {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "You do not have permission to run workflow steps.",
+        );
+    }
+    if payload.component_id.trim().is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "componentId is required.");
+    }
+    let wf = match state.store.get_workflow(&workflow_id).await {
+        Ok(Some(w)) if w.project_id == member.project_id => w,
+        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow not found."),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    if let Err(e) = state
+        .queue
+        .enqueue(QueuedWorkflowJob {
+            request: ExecuteWorkflowRequest {
+                workflow_id: wf.id,
+                workflow_log_id: None,
+                data: json!({}),
+                is_test_run: true,
+                is_dry_run: false,
+                call_chain: Vec::new(),
+                run_only_component_id: Some(payload.component_id),
+                pinned_step_outputs: payload.pinned_step_outputs,
+                resume_state: None,
+                started_by_user_id: Some(member.user_id),
+                caller_run_as: None,
+                timeout_ms: None,
+            },
+            delay_ms: 0,
+            idempotency_key: None,
+        })
+        .await
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+
+    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct StepSamplesPayload {
+    #[serde(default)]
+    component_ids: Vec<String>,
+}
+
+async fn handle_step_samples(
+    State(state): State<Arc<WorkflowState>>,
+    Path(workflow_id): Path<String>,
+    headers: HeaderMap,
+    Json(payload): Json<StepSamplesPayload>,
+) -> Response {
+    let member = match authenticate_member(&state, &headers) {
+        Ok(m) => m,
+        Err(resp) => return resp,
+    };
+    if !member.can_read_logs {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "You do not have permission to read workflow logs.",
+        );
+    }
+    let wf = match state.store.get_workflow(&workflow_id).await {
+        Ok(Some(w)) if w.project_id == member.project_id => w,
+        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow not found."),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    let logs = match state.store.list_logs_for_workflow(&wf.id, 10).await {
+        Ok(l) => l,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    let wanted: BTreeSet<String> = payload.component_ids.into_iter().collect();
+    let mut samples: BTreeMap<String, Value> = BTreeMap::new();
+    for log in &logs {
+        for entry in &log.step_trace {
+            if !wanted.is_empty() && !wanted.contains(&entry.node_id) {
+                continue;
+            }
+            samples
+                .entry(entry.node_id.clone())
+                .or_insert_with(|| redact_preview_secret_keys(&entry.return_values));
+        }
+    }
+
+    (StatusCode::OK, Json(json!({ "samples": samples }))).into_response()
+}
+
+fn redact_preview_secret_keys(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (k, v) in map {
+                let lower = k.to_ascii_lowercase();
+                if lower.contains("secret")
+                    || lower.contains("token")
+                    || lower.contains("password")
+                    || lower.contains("authorization")
+                {
+                    out.insert(
+                        k.clone(),
+                        Value::String(WORKFLOW_LOG_REDACTED_VALUE.to_string()),
+                    );
+                } else {
+                    out.insert(k.clone(), redact_preview_secret_keys(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(redact_preview_secret_keys).collect()),
+        other => other.clone(),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RunRecordsPayload {
+    #[serde(default)]
+    search: String,
+}
+
+async fn handle_run_records(
+    State(state): State<Arc<WorkflowState>>,
+    Path(workflow_id): Path<String>,
+    headers: HeaderMap,
+    Json(payload): Json<RunRecordsPayload>,
+) -> Response {
+    if let Err(resp) = assert_workflows_product_enabled(&state) {
+        return resp;
+    }
+    let member = match authenticate_member(&state, &headers) {
+        Ok(m) => m,
+        Err(resp) => return resp,
+    };
+    if !member.can_run_workflows {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "You do not have permission to run this workflow.",
+        );
+    }
+    let wf = match state.store.get_workflow(&workflow_id).await {
+        Ok(Some(w)) if w.project_id == member.project_id => w,
+        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow not found."),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    let trigger_id = wf.trigger_id.as_deref().unwrap_or("");
+    let Some(table) = resolve_table_for_trigger_id(trigger_id) else {
+        return (StatusCode::OK, Json(json!({ "records": [] }))).into_response();
+    };
+
+    let all = match state
+        .model_store
+        .find_many(table.table_name, &member.project_id, &Map::new(), 50)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    let q = payload.search.trim().to_ascii_lowercase();
+    let filtered: Vec<Value> = all
+        .into_iter()
+        .filter(|rec| {
+            if q.is_empty() {
+                return true;
+            }
+            rec.to_string().to_ascii_lowercase().contains(&q)
+        })
+        .collect();
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "tableName": table.table_name,
+            "records": filtered
+        })),
+    )
+        .into_response()
+}
+
+fn resolve_table_for_trigger_id(trigger_id: &str) -> Option<&'static PgTableDescriptor> {
+    let model_prefix = trigger_id
+        .strip_suffix("-on-create-or-update")
+        .or_else(|| trigger_id.strip_suffix("-on-create"))
+        .or_else(|| trigger_id.strip_suffix("-on-update"))
+        .or_else(|| trigger_id.strip_suffix("-on-delete"))?;
+    pg_tables()
+        .iter()
+        .find(|t| pascal_case_to_dashes(t.table_name) == model_prefix)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelSchemaColumnDto {
+    id: &'static str,
+    sql_type: &'static str,
+    column_type: Option<&'static str>,
+    required: bool,
+    nullable: bool,
+    is_tenant_column: bool,
+    is_system_column: bool,
+    can_create: bool,
+    can_update: bool,
+    can_read: bool,
+}
+
+async fn handle_model_schema(
+    State(state): State<Arc<WorkflowState>>,
+    Path(table_name): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authenticate_member(&state, &headers) {
+        return resp;
+    }
+    let Some(table) = find_pg_table(&table_name) else {
+        return json_err(
+            StatusCode::NOT_FOUND,
+            &format!("Model schema not found for table '{table_name}'."),
+        );
+    };
+
+    let access = query.get("access").map(String::as_str).unwrap_or("read");
+    let cols: Vec<ModelSchemaColumnDto> = table
+        .columns()
+        .iter()
+        .filter(|c| {
+            if access == "write" {
+                !c.create_permissions().is_empty() || !c.update_permissions().is_empty()
+            } else {
+                !c.read_permissions().is_empty()
+            }
+        })
+        .map(|c| ModelSchemaColumnDto {
+            id: c.name,
+            sql_type: c.sql_type,
+            column_type: c.column_type,
+            required: c.required,
+            nullable: c.nullable,
+            is_tenant_column: table.tenant_column == Some(c.name),
+            is_system_column: matches!(
+                c.name,
+                "_id" | "createdAt" | "updatedAt" | "deletedAt" | "version" | "createdByUserId"
+            ) || c.computed,
+            can_create: !c.create_permissions().is_empty(),
+            can_update: !c.update_permissions().is_empty(),
+            can_read: !c.read_permissions().is_empty(),
+        })
+        .collect();
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "tableName": table.table_name,
+            "singularName": table.singular_name,
+            "pluralName": table.plural_name,
+            "columns": cols
+        })),
+    )
+        .into_response()
+}
+
+// ============================================================================
+// 4. GET|POST|OPTIONS /workflow/trigger/{secretkey} [Public, 50 MiB, 5 Handshakes]
+// ============================================================================
+
+/// Recognized verification handshake response (`WebhookVerification.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebhookHandshakeAnswer {
+    /// JSON response body (Event Grid, Slack, Okta).
+    Json(Value),
+    /// Plain text response body (Microsoft Graph).
+    Text(String),
+    /// Empty body with CloudEvents response headers (`OPTIONS`).
+    CloudEvents {
+        /// Echoed validated origin hostname.
+        allowed_origin: String,
+    },
+}
+
+/// Recognizes all 5 webhook verification handshakes (Azure Event Grid, Slack,
+/// Microsoft Graph, Okta, and CloudEvents `OPTIONS`) with strict token/hostname validation.
+pub fn recognize_webhook_handshake(
+    method: &Method,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    body: &Value,
+    raw_body_empty: bool,
+) -> Option<WebhookHandshakeAnswer> {
+    match *method {
+        Method::POST => {
+            // 1. Azure Event Grid SubscriptionValidation
+            if header_str(headers, "aeg-event-type") == Some("SubscriptionValidation") {
+                if let Some(arr) = body.as_array() {
+                    if arr.len() == 1 {
+                        let ev = &arr[0];
+                        if ev.get("eventType").and_then(Value::as_str)
+                            == Some("Microsoft.EventGrid.SubscriptionValidationEvent")
+                        {
+                            if let Some(code) = ev
+                                .get("data")
+                                .and_then(|d| d.get("validationCode"))
+                                .and_then(Value::as_str)
+                            {
+                                if is_opaque_verification_token(code) {
+                                    return Some(WebhookHandshakeAnswer::Json(
+                                        json!({ "validationResponse": code }),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Slack Events API url_verification
+            if let Some(obj) = body.as_object() {
+                if obj.get("type").and_then(Value::as_str) == Some("url_verification") {
+                    if let Some(challenge) = obj.get("challenge").and_then(Value::as_str) {
+                        if is_opaque_verification_token(challenge) {
+                            return Some(WebhookHandshakeAnswer::Json(
+                                json!({ "challenge": challenge }),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            // 3. Microsoft Graph ?validationToken=... with empty body
+            if raw_body_empty {
+                if let Some(token) = query.get("validationToken") {
+                    if is_text_verification_token(token) {
+                        return Some(WebhookHandshakeAnswer::Text(token.clone()));
+                    }
+                }
+            }
+            None
+        }
+        Method::GET => {
+            // 4. Okta event hook verification
+            let challenge = header_str(headers, "x-okta-verification-challenge")?;
+            if is_opaque_verification_token(challenge) {
+                Some(WebhookHandshakeAnswer::Json(
+                    json!({ "verification": challenge }),
+                ))
+            } else {
+                None
+            }
+        }
+        Method::OPTIONS => {
+            // 5. CloudEvents webhook abuse protection (must NOT be a CORS preflight)
+            if header_str(headers, "access-control-request-method").is_some() {
+                return None;
+            }
+            let origin = header_str(headers, "webhook-request-origin")?;
+            if is_valid_hostname(origin) {
+                Some(WebhookHandshakeAnswer::CloudEvents {
+                    allowed_origin: origin.to_string(),
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name)?.to_str().ok().map(str::trim)
+}
+
+fn is_opaque_verification_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_VERIFICATION_TOKEN_LENGTH
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
+        })
+}
+
+fn is_text_verification_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_VERIFICATION_TOKEN_LENGTH
+        && s.trim() == s
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b' ' | b'.'
+                        | b'_'
+                        | b'~'
+                        | b'+'
+                        | b'/'
+                        | b'='
+                        | b':'
+                        | b';'
+                        | b','
+                        | b'('
+                        | b')'
+                        | b'@'
+                        | b'!'
+                        | b'?'
+                        | b'#'
+                        | b'*'
+                        | b'$'
+                        | b'%'
+                        | b'['
+                        | b']'
+                        | b'{'
+                        | b'}'
+                        | b'|'
+                        | b'^'
+                        | b'-'
+                )
+        })
+}
+
+fn is_valid_hostname(s: &str) -> bool {
+    if s.is_empty() || s.len() > MAX_VERIFICATION_ORIGIN_LENGTH {
+        return false;
+    }
+    s.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    })
+}
+
+async fn handle_public_webhook_trigger(
+    State(state): State<Arc<WorkflowState>>,
+    Path(secretkey): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    raw_body: Bytes,
+) -> Response {
+    if secretkey.trim().is_empty() {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "Secret key is required to trigger workflow.",
+        );
+    }
+
+    let wf = match state.store.find_workflow_by_webhook_key(&secretkey).await {
+        Ok(Some(w)) => w,
+        Ok(None) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "Workflow not found for the provided secret key.",
+            );
+        }
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    // Refuse signed-webhook triggers (such as Huntress) on the unsigned webhook route!
+    if wf
+        .trigger_id
+        .as_deref()
+        .is_some_and(|tid| SIGNED_WEBHOOK_TRIGGER_IDS.contains(&tid))
+    {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "This workflow uses a signed webhook trigger and must be called on its signed endpoint.",
+        );
+    }
+
+    let raw_body_empty = raw_body.is_empty() || raw_body.iter().all(u8::is_ascii_whitespace);
+    let parsed_body: Value = if raw_body_empty {
+        json!({})
+    } else if let Ok(v) = serde_json::from_slice::<Value>(&raw_body) {
+        v
+    } else {
+        Value::String(String::from_utf8_lossy(&raw_body).into_owned())
+    };
+
+    if let Some(handshake) =
+        recognize_webhook_handshake(&method, &headers, &query, &parsed_body, raw_body_empty)
+    {
+        if wf.is_archived {
+            return json_err(StatusCode::BAD_REQUEST, "Workflow is archived.");
+        }
+        if !wf.is_enabled {
+            return json_err(StatusCode::BAD_REQUEST, "Workflow is turned off.");
+        }
+        return build_handshake_response(handshake);
+    }
+
+    // Plain OPTIONS that is not CloudEvents validation starts nothing.
+    if method == Method::OPTIONS {
+        return StatusCode::OK.into_response();
+    }
+
+    if wf.is_archived {
+        return json_err(StatusCode::BAD_REQUEST, "Workflow is archived.");
+    }
+    if !wf.is_enabled {
+        return json_err(StatusCode::BAD_REQUEST, "Workflow is turned off.");
+    }
+
+    // CRITICAL SECURITY INVARIANT: strip cluster-key headers before passing into workflow data!
+    let safe_headers = strip_cluster_key_headers(&headers);
+    let return_values = json!({
+        "request-headers": safe_headers,
+        "request-params": query,
+        "request-body": parsed_body
+    });
+
+    if let Err(e) = state
+        .queue
+        .enqueue(QueuedWorkflowJob {
+            request: ExecuteWorkflowRequest {
+                workflow_id: wf.id,
+                workflow_log_id: None,
+                data: return_values,
+                is_test_run: false,
+                is_dry_run: false,
+                call_chain: Vec::new(),
+                run_only_component_id: None,
+                pinned_step_outputs: BTreeMap::new(),
+                resume_state: None,
+                started_by_user_id: None,
+                caller_run_as: None,
+                timeout_ms: None,
+            },
+            delay_ms: 0,
+            idempotency_key: None,
+        })
+        .await
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+
+    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+}
+
+fn build_handshake_response(answer: WebhookHandshakeAnswer) -> Response {
+    let mut resp = match answer {
+        WebhookHandshakeAnswer::Json(v) => (StatusCode::OK, Json(v)).into_response(),
+        WebhookHandshakeAnswer::Text(t) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            t,
+        )
+            .into_response(),
+        WebhookHandshakeAnswer::CloudEvents { allowed_origin } => {
+            let mut r = StatusCode::OK.into_response();
+            if let Ok(v) = HeaderValue::from_str(&allowed_origin) {
+                r.headers_mut().insert("webhook-allowed-origin", v);
+            }
+            r.headers_mut()
+                .insert("webhook-allowed-rate", HeaderValue::from_static("*"));
+            r.headers_mut().insert(
+                header::ALLOW,
+                HeaderValue::from_static("GET, POST, OPTIONS"),
+            );
+            r
+        }
+    };
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
+}
+
+// ============================================================================
+// 5. POST /workflow/huntress-webhook/{secretkey} & /api/huntress/webhook/{secretkey}
+// ============================================================================
+
+async fn handle_huntress_webhook(
+    State(state): State<Arc<WorkflowState>>,
+    Path(secretkey): Path<String>,
+    headers: HeaderMap,
+    raw_body: Bytes,
+) -> Response {
+    let wf = match state.store.find_workflow_by_webhook_key(&secretkey).await {
+        Ok(Some(w))
+            if !w.is_archived && w.trigger_id.as_deref() == Some("huntress-incident-report") =>
+        {
+            w
+        }
+        Ok(_) => {
+            return json_err(
+                StatusCode::NOT_FOUND,
+                "No Huntress workflow has this address.",
+            )
+        }
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    let Some(signing_secret) = wf
+        .webhook_signing_secret
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    else {
+        return json_err(
+            StatusCode::UNAUTHORIZED,
+            "No signing secret is saved for this workflow.",
+        );
+    };
+
+    if raw_body.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "The request has no JSON body.");
+    }
+    if raw_body.len() > HUNTRESS_MAX_BODY_BYTES {
+        return json_err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The request body is larger than any Huntress event.",
+        );
+    }
+
+    // Verify raw body HMAC before parsing JSON! Supports Standard Webhooks / Svix
+    // (`webhook-id`/`svix-id`, `webhook-timestamp`/`svix-timestamp`, `webhook-signature`/`svix-signature`)
+    // AND direct `x-huntress-signature: sha256=<hex>`.
+    let now_secs = Utc::now().timestamp();
+    let svix_id = header_str(&headers, "webhook-id").or_else(|| header_str(&headers, "svix-id"));
+    let svix_ts = header_str(&headers, "webhook-timestamp")
+        .or_else(|| header_str(&headers, "svix-timestamp"));
+    let svix_sig = header_str(&headers, "webhook-signature")
+        .or_else(|| header_str(&headers, "svix-signature"));
+
+    let (verified, message_id) = match (svix_id, svix_ts, svix_sig) {
+        (Some(id), Some(ts), Some(sig)) => (
+            verify_standard_webhook(
+                signing_secret,
+                id,
+                ts,
+                sig,
+                &raw_body,
+                now_secs,
+                DEFAULT_TIMESTAMP_TOLERANCE_SECS,
+            ),
+            Some(id.to_string()),
+        ),
+        _ => {
+            let direct_sig = header_str(&headers, "x-huntress-signature")
+                .or_else(|| header_str(&headers, "x-hub-signature-256"))
+                .unwrap_or("");
+            (
+                verify_sha256_signature(signing_secret, &raw_body, direct_sig),
+                None,
+            )
+        }
+    };
+
+    if !verified {
+        return json_err(
+            StatusCode::UNAUTHORIZED,
+            "Huntress webhook signature verification failed.",
+        );
+    }
+
+    // Parse strictly from the verified raw bytes.
+    let body: Value = match serde_json::from_slice(&raw_body) {
+        Ok(v) => v,
+        Err(_) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "The request body is not valid JSON.",
+            );
+        }
+    };
+
+    if !wf.is_enabled {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Workflow is off; Huntress will retry once enabled.",
+        );
+    }
+
+    // Deduplicate Svix retries by message ID.
+    if let Some(msg_id) = message_id {
+        let dedup_key = format!("{}:{msg_id}", wf.id);
+        let is_first = state.seen_huntress_deliveries.lock().insert(dedup_key);
+        if !is_first {
+            return (
+                StatusCode::OK,
+                Json(json!({ "received": true, "duplicate": true })),
+            )
+                .into_response();
+        }
+    }
+
+    if let Err(e) = state
+        .queue
+        .enqueue(QueuedWorkflowJob {
+            request: ExecuteWorkflowRequest {
+                workflow_id: wf.id,
+                workflow_log_id: None,
+                data: body,
+                is_test_run: false,
+                is_dry_run: false,
+                call_chain: Vec::new(),
+                run_only_component_id: None,
+                pinned_step_outputs: BTreeMap::new(),
+                resume_state: None,
+                started_by_user_id: None,
+                caller_run_as: None,
+                timeout_ms: None,
+            },
+            delay_ms: 0,
+            idempotency_key: None,
+        })
+        .await
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({ "received": true, "status": "Scheduled" })),
+    )
+        .into_response()
+}
+
+// ============================================================================
+// 6. POST /workflow/incoming-email/trigger [cluster-key]
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IncomingEmailPayload {
+    secret_key: String,
+    email: Value,
+}
+
+async fn handle_incoming_email_trigger(
+    State(state): State<Arc<WorkflowState>>,
+    headers: HeaderMap,
+    Json(payload): Json<IncomingEmailPayload>,
+) -> Response {
+    if let Err(resp) = verify_cluster_key(&state, &headers) {
+        return resp;
+    }
+
+    let key = payload.secret_key.trim().to_ascii_lowercase();
+    let wf = match state.store.find_workflow_by_incoming_email_key(&key).await {
+        Ok(Some(w)) => w,
+        Ok(None) => {
+            return (StatusCode::OK, Json(json!({ "status": "NoWorkflow" }))).into_response()
+        }
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    if wf.trigger_id.as_deref() != Some("incoming-email") {
+        return (
+            StatusCode::OK,
+            Json(json!({ "status": "NotIncomingEmailTrigger" })),
+        )
+            .into_response();
+    }
+    if wf.is_archived {
+        return (
+            StatusCode::OK,
+            Json(json!({ "status": "WorkflowArchived" })),
+        )
+            .into_response();
+    }
+    if !wf.is_enabled {
+        return (
+            StatusCode::OK,
+            Json(json!({ "status": "WorkflowDisabled" })),
+        )
+            .into_response();
+    }
+
+    // Mask the bearer email secret key everywhere inside the delivered payload.
+    let masked = crate::redaction::redact_secrets_from_json(&payload.email, &[key]);
+
+    if let Err(e) = state
+        .queue
+        .enqueue(QueuedWorkflowJob {
+            request: ExecuteWorkflowRequest {
+                workflow_id: wf.id,
+                workflow_log_id: None,
+                data: masked,
+                is_test_run: false,
+                is_dry_run: false,
+                call_chain: Vec::new(),
+                run_only_component_id: None,
+                pinned_step_outputs: BTreeMap::new(),
+                resume_state: None,
+                started_by_user_id: None,
+                caller_run_as: None,
+                timeout_ms: None,
+            },
+            delay_ms: 0,
+            idempotency_key: None,
+        })
+        .await
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+
+    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+}
+
+// ============================================================================
+// 7. POST /workflow/model/{projectId}/{modelId}/{type} [cluster-key]
+// ============================================================================
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ModelTriggerPayload {
+    #[serde(default)]
+    data: Map<String, Value>,
+    #[serde(default)]
+    is_part_of_create: bool,
+}
+
+async fn handle_model_trigger(
+    State(state): State<Arc<WorkflowState>>,
+    Path((project_id, model_id, event_type)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(payload): Json<ModelTriggerPayload>,
+) -> Response {
+    if let Err(resp) = verify_cluster_key(&state, &headers) {
+        return resp;
+    }
+
+    if !matches!(event_type.as_str(), "on-create" | "on-update" | "on-delete") {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            &format!("Unsupported model event type '{event_type}'."),
+        );
+    }
+
+    let Some(table) = pg_tables()
+        .iter()
+        .find(|t| pascal_case_to_dashes(t.table_name) == model_id)
+    else {
+        return json_err(
+            StatusCode::NOT_FOUND,
+            &format!("Unknown model '{model_id}'."),
+        );
+    };
+
+    // CRITICAL SECURITY INVARIANT (#8914): Refuse private incidents, alerts, episodes,
+    // and anything belonging to one BEFORE fanning out to project-admin workflows!
+    let record_is_private_flag = payload
+        .data
+        .get("isPrivate")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let record_id = payload.data.get("_id").and_then(Value::as_str);
+    let record_is_private_in_store = match record_id {
+        Some(id) => {
+            state
+                .model_store
+                .is_private_record(table.table_name, id)
+                .await
+        }
+        None => false,
+    };
+    if (record_is_private_flag && PRIVATE_RECORD_TABLES.contains(&table.table_name))
+        || record_is_private_in_store
+    {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            &workflow_private_record_refusal(table.singular_name),
+        );
+    }
+
+    // Fan out to both the specific trigger AND `{modelId}-on-create-or-update` on create/update.
+    let primary_trigger = format!("{model_id}-{event_type}");
+    let create_or_update_trigger = format!("{model_id}-on-create-or-update");
+    let mut trigger_ids = vec![primary_trigger];
+    let supports_cou = table.workflow_create
+        && table.workflow_update
+        && matches!(event_type.as_str(), "on-create" | "on-update");
+    if supports_cou {
+        trigger_ids.push(create_or_update_trigger.clone());
+    }
+
+    let workflows = match state
+        .store
+        .find_workflows_by_triggers(&project_id, &trigger_ids)
+        .await
+    {
+        Ok(w) => w,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    let mut triggered_count = 0usize;
+    for wf in workflows {
+        let is_cou =
+            supports_cou && wf.trigger_id.as_deref() == Some(create_or_update_trigger.as_str());
+        // Skip internal create-side updates for `on-create-or-update`.
+        if is_cou && event_type == "on-update" && payload.is_part_of_create {
+            continue;
+        }
+        // Filter `on-update` by watched `listen-on` columns & custom fields.
+        if event_type == "on-update" && !is_update_watched(&wf, &payload.data) {
+            continue;
+        }
+
+        let mut rv = Map::new();
+        rv.insert("data".to_string(), Value::Object(payload.data.clone()));
+        if is_cou {
+            rv.insert(
+                "what-happened".to_string(),
+                Value::String(if event_type == "on-create" {
+                    "created".to_string()
+                } else {
+                    "updated".to_string()
+                }),
+            );
+        }
+
+        if let Err(e) = state
+            .queue
+            .enqueue(QueuedWorkflowJob {
+                request: ExecuteWorkflowRequest {
+                    workflow_id: wf.id,
+                    workflow_log_id: None,
+                    data: Value::Object(rv),
+                    is_test_run: false,
+                    is_dry_run: false,
+                    call_chain: Vec::new(),
+                    run_only_component_id: None,
+                    pinned_step_outputs: BTreeMap::new(),
+                    resume_state: None,
+                    started_by_user_id: None,
+                    caller_run_as: None,
+                    timeout_ms: None,
+                },
+                delay_ms: 0,
+                idempotency_key: None,
+            })
+            .await
+        {
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+        }
+        triggered_count += 1;
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "Triggered",
+            "triggeredCount": triggered_count
+        })),
+    )
+        .into_response()
+}
+
+fn is_update_watched(wf: &WorkflowDefinition, request_data: &Map<String, Value>) -> bool {
+    let misc = request_data.get("miscData").and_then(Value::as_object);
+    let heard_unwatched = misc
+        .and_then(|m| m.get("heardOnlyWhereWatched"))
+        .and_then(Value::as_bool)
+        != Some(true);
+
+    let Some(listen_on_val) = wf.trigger_arguments.get("listen-on") else {
+        return heard_unwatched;
+    };
+    let listen_on_map = match listen_on_val {
+        Value::Object(m) => m.clone(),
+        Value::String(s) => match serde_json::from_str::<Map<String, Value>>(s) {
+            Ok(m) => m,
+            Err(_) => return false,
+        },
+        _ => return heard_unwatched,
+    };
+
+    let watched_keys: Vec<&str> = listen_on_map
+        .iter()
+        .filter(|(_, v)| v == &&Value::Bool(true) || v.as_str() == Some("true"))
+        .map(|(k, _)| k.as_str())
+        .collect();
+    if watched_keys.is_empty() {
+        return heard_unwatched;
+    }
+
+    let Some(updated_fields) = misc
+        .and_then(|m| m.get("updatedFields"))
+        .and_then(Value::as_object)
+    else {
+        return heard_unwatched;
+    };
+    if updated_fields.is_empty() {
+        return heard_unwatched;
+    }
+
+    for key in watched_keys {
+        if updated_fields.contains_key(key) {
+            return true;
+        }
+        // Custom fields watched as `customFields.<name>`
+        if let Some(cf_name) = key.strip_prefix("customFields.") {
+            if updated_fields.contains_key("customFields") {
+                let changed_cf = misc
+                    .and_then(|m| m.get("updatedCustomFields"))
+                    .and_then(Value::as_array);
+                if changed_cf.is_none_or(|arr| arr.iter().any(|v| v.as_str() == Some(cf_name))) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}

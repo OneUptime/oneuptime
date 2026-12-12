@@ -1,0 +1,367 @@
+//! Per-execution host runtime state: console logs, metrics, memory accounting,
+//! instruction fuel metering, wall-clock deadline, and timer lifecycle management.
+
+use crate::crypto_host::{DefaultTotpProvider, TotpProvider};
+use crate::error::SandboxError;
+use crate::http_bridge::{HttpBridge, HttpBudgetTracker, PinnedHttpBridge};
+use ou_http_kit::SsrfPolicy;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Maximum console log messages captured per execution (`1,000`).
+pub const MAX_LOG_MESSAGES: usize = 1_000;
+/// Maximum cumulative UTF-8 bytes of console logs captured per execution (`1 MiB`).
+pub const MAX_LOG_BYTES: usize = 1024 * 1024;
+/// Maximum custom metrics captured via `oneuptime.captureMetric` per execution (`100`).
+pub const MAX_CAPTURED_METRICS: usize = 100;
+/// Maximum metric name length.
+pub const MAX_METRIC_NAME_LEN: usize = 200;
+/// Maximum concurrent timers (`setTimeout` + `sleep`) per execution (`100`).
+pub const MAX_CONCURRENT_TIMERS: usize = 100;
+
+/// Metric recorded by sandboxed scripts via `oneuptime.captureMetric`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CapturedMetric {
+    /// Metric name (truncated to `MAX_METRIC_NAME_LEN`).
+    pub name: String,
+    /// Finite numeric value.
+    pub value: f64,
+    /// Optional structured attributes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<Map<String, Value>>,
+}
+
+/// Bounded console log accumulator enforcing both message count (`1,000`) and cumulative
+/// byte (`1 MiB`) ceilings.
+#[derive(Debug)]
+pub struct LogBuffer {
+    max_messages: usize,
+    max_bytes: usize,
+    bytes_used: usize,
+    messages: Vec<String>,
+}
+
+impl Default for LogBuffer {
+    fn default() -> Self {
+        Self::new(MAX_LOG_MESSAGES, MAX_LOG_BYTES)
+    }
+}
+
+impl LogBuffer {
+    /// Constructs a log buffer with explicit message and byte ceilings.
+    pub fn new(max_messages: usize, max_bytes: usize) -> Self {
+        Self {
+            max_messages,
+            max_bytes,
+            bytes_used: 0,
+            messages: Vec::new(),
+        }
+    }
+
+    /// Appends a formatted console message if both count and byte budgets permit.
+    /// Returns `true` if stored, `false` if silently dropped at the cap.
+    pub fn push(&mut self, message: String) -> bool {
+        if self.messages.len() >= self.max_messages {
+            return false;
+        }
+        let len = message.len();
+        if self.bytes_used.saturating_add(len) > self.max_bytes {
+            return false;
+        }
+        self.bytes_used = self.bytes_used.saturating_add(len);
+        self.messages.push(message);
+        true
+    }
+
+    /// Returns a snapshot of captured messages.
+    pub fn messages(&self) -> Vec<String> {
+        self.messages.clone()
+    }
+
+    /// Total UTF-8 bytes currently retained.
+    pub fn bytes_used(&self) -> usize {
+        self.bytes_used
+    }
+}
+
+/// Per-execution memory budget tracker enforcing ADR-004 linear heap ceilings.
+#[derive(Debug)]
+pub struct MemoryTracker {
+    limit_bytes: usize,
+    current_bytes: AtomicUsize,
+    peak_bytes: AtomicUsize,
+}
+
+impl MemoryTracker {
+    /// Constructs a tracker bounded at `limit_bytes`.
+    pub fn new(limit_bytes: usize) -> Self {
+        Self {
+            limit_bytes,
+            current_bytes: AtomicUsize::new(0),
+            peak_bytes: AtomicUsize::new(0),
+        }
+    }
+
+    /// Accounts for an allocation of `bytes`, returning `MemoryLimitExceeded` if it would
+    /// exceed `limit_bytes`.
+    pub fn allocate(&self, bytes: usize) -> Result<(), SandboxError> {
+        let next = self
+            .current_bytes
+            .fetch_add(bytes, Ordering::SeqCst)
+            .saturating_add(bytes);
+        if next > self.limit_bytes {
+            self.current_bytes.fetch_sub(bytes, Ordering::SeqCst);
+            return Err(SandboxError::MemoryLimitExceeded {
+                limit_bytes: self.limit_bytes,
+                attempted_bytes: next,
+            });
+        }
+        let mut peak = self.peak_bytes.load(Ordering::SeqCst);
+        while next > peak {
+            match self.peak_bytes.compare_exchange_weak(
+                peak,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break,
+                Err(actual) => peak = actual,
+            }
+        }
+        Ok(())
+    }
+
+    /// Peak accounted bytes observed during execution.
+    pub fn peak_bytes(&self) -> usize {
+        self.peak_bytes.load(Ordering::SeqCst)
+    }
+
+    /// Configured memory limit in bytes.
+    pub fn limit_bytes(&self) -> usize {
+        self.limit_bytes
+    }
+}
+
+/// Per-execution instruction/step fuel meter.
+#[derive(Debug)]
+pub struct FuelTracker {
+    limit: u64,
+    consumed: AtomicU64,
+}
+
+impl FuelTracker {
+    /// Constructs a fuel meter with `limit` steps.
+    pub fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            consumed: AtomicU64::new(0),
+        }
+    }
+
+    /// Consumes `cost` fuel units, returning `FuelExhausted` when the budget runs out.
+    pub fn consume(&self, cost: u64) -> Result<(), SandboxError> {
+        let next = self
+            .consumed
+            .fetch_add(cost, Ordering::SeqCst)
+            .saturating_add(cost);
+        if next > self.limit {
+            return Err(SandboxError::FuelExhausted { limit: self.limit });
+        }
+        Ok(())
+    }
+
+    /// Total fuel units consumed so far.
+    pub fn consumed(&self) -> u64 {
+        self.consumed.load(Ordering::SeqCst).min(self.limit)
+    }
+}
+
+/// Tracked timer entry registered via `setTimeout` or `sleep`.
+#[derive(Debug)]
+pub struct ActiveTimer {
+    /// Target fire instant.
+    pub fire_at: Instant,
+    /// Optional cancellation flag (`true` once cleared or aborted).
+    pub cancelled: bool,
+}
+
+/// Tracks concurrent timers up to `MAX_CONCURRENT_TIMERS` and cancels all on deadline.
+#[derive(Debug)]
+pub struct TimerManager {
+    max_timers: usize,
+    next_id: AtomicU64,
+    active: Mutex<BTreeMap<u64, ActiveTimer>>,
+}
+
+impl Default for TimerManager {
+    fn default() -> Self {
+        Self::new(MAX_CONCURRENT_TIMERS)
+    }
+}
+
+impl TimerManager {
+    /// Creates a timer manager capped at `max_timers` concurrent entries.
+    pub fn new(max_timers: usize) -> Self {
+        Self {
+            max_timers,
+            next_id: AtomicU64::new(1),
+            active: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Registers a timer firing after `delay`, failing if `max_timers` are already active.
+    pub fn register(&self, delay: Duration) -> Result<u64, SandboxError> {
+        let mut map = self.active.lock();
+        if map.len() >= self.max_timers {
+            return Err(SandboxError::RuntimeError(format!(
+                "Too many concurrent timers (maximum {})",
+                self.max_timers
+            )));
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        map.insert(
+            id,
+            ActiveTimer {
+                fire_at: Instant::now() + delay,
+                cancelled: false,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Marks timer `id` cancelled and removes it from the active set.
+    pub fn clear(&self, id: u64) -> bool {
+        self.active.lock().remove(&id).is_some()
+    }
+
+    /// Checks whether timer `id` is still active and uncancelled.
+    pub fn is_active(&self, id: u64) -> bool {
+        self.active
+            .lock()
+            .get(&id)
+            .is_some_and(|timer| !timer.cancelled)
+    }
+
+    /// Completes/removes timer `id` after it fires.
+    pub fn finish(&self, id: u64) {
+        self.active.lock().remove(&id);
+    }
+
+    /// Cancels and clears all pending timers (invoked on timeout, error, or completion).
+    pub fn cancel_all(&self) -> usize {
+        let mut map = self.active.lock();
+        let count = map.len();
+        map.clear();
+        count
+    }
+
+    /// Current active timer count.
+    pub fn active_count(&self) -> usize {
+        self.active.lock().len()
+    }
+}
+
+/// Complete host capability bundle attached to a single sandbox run.
+#[derive(Debug)]
+pub struct HostRuntime {
+    /// Effective wall-clock timeout in milliseconds.
+    pub timeout_ms: u64,
+    /// Wall-clock start instant.
+    pub started_at: Instant,
+    /// Hard wall-clock deadline.
+    pub deadline: Instant,
+    /// Console log buffer (`1,000` messages / `1 MiB` bytes).
+    pub logs: Mutex<LogBuffer>,
+    /// Captured metrics (`100` cap).
+    pub metrics: Mutex<Vec<CapturedMetric>>,
+    /// Memory accounting tracker.
+    pub memory: Arc<MemoryTracker>,
+    /// Instruction fuel tracker.
+    pub fuel: Arc<FuelTracker>,
+    /// HTTP budget tracker (`10 MiB` req/resp, `256 KiB` cfg, `16 KiB` URL, `100` concurrent).
+    pub http_budget: Arc<HttpBudgetTracker>,
+    /// SSRF-guarded HTTP transport implementation.
+    pub http_bridge: Arc<dyn HttpBridge>,
+    /// RFC 6238 TOTP provider.
+    pub totp_provider: Arc<dyn TotpProvider>,
+    /// Concurrent timer tracker (`100` cap).
+    pub timers: Arc<TimerManager>,
+}
+
+impl HostRuntime {
+    /// Constructs a fresh `HostRuntime` for one sandbox invocation.
+    pub fn new(
+        timeout_ms: u64,
+        fuel_limit: u64,
+        memory_limit_bytes: usize,
+        http_policy: SsrfPolicy,
+        http_bridge: Option<Arc<dyn HttpBridge>>,
+        totp_provider: Option<Arc<dyn TotpProvider>>,
+    ) -> Self {
+        let started_at = Instant::now();
+        let deadline = started_at + Duration::from_millis(timeout_ms.max(1));
+        Self {
+            timeout_ms,
+            started_at,
+            deadline,
+            logs: Mutex::new(LogBuffer::default()),
+            metrics: Mutex::new(Vec::new()),
+            memory: Arc::new(MemoryTracker::new(memory_limit_bytes)),
+            fuel: Arc::new(FuelTracker::new(fuel_limit)),
+            http_budget: Arc::new(HttpBudgetTracker::default()),
+            http_bridge: http_bridge
+                .unwrap_or_else(|| Arc::new(PinnedHttpBridge::new(http_policy))),
+            totp_provider: totp_provider.unwrap_or_else(|| Arc::new(DefaultTotpProvider)),
+            timers: Arc::new(TimerManager::default()),
+        }
+    }
+
+    /// Checks wall-clock deadline and consumes `cost` fuel units.
+    pub fn check_budget(&self, cost: u64) -> Result<(), SandboxError> {
+        if Instant::now() >= self.deadline {
+            self.timers.cancel_all();
+            return Err(SandboxError::Timeout {
+                timeout_ms: self.timeout_ms,
+            });
+        }
+        self.fuel.consume(cost)
+    }
+
+    /// Remaining wall-clock duration until the deadline (`Duration::ZERO` if expired).
+    pub fn remaining_duration(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    /// Records a console message under the `1,000` message and `1 MiB` caps.
+    pub fn record_log(&self, message: String) {
+        self.logs.lock().push(message);
+    }
+
+    /// Records a metric under the `100` metric cap.
+    pub fn record_metric(
+        &self,
+        name: &str,
+        value: f64,
+        attributes: Option<Map<String, Value>>,
+    ) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        let mut metrics = self.metrics.lock();
+        if metrics.len() >= MAX_CAPTURED_METRICS {
+            return false;
+        }
+        let truncated_name: String = name.chars().take(MAX_METRIC_NAME_LEN).collect();
+        metrics.push(CapturedMetric {
+            name: truncated_name,
+            value,
+            attributes,
+        });
+        true
+    }
+}

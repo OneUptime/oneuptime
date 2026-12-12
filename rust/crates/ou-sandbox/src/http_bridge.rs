@@ -1,0 +1,531 @@
+//! SSRF-guarded, DNS-pinned, budget-bounded HTTP bridge (`axios` host backend)
+//! matching `VMHttpBridge.ts` and ADR-004 invariants.
+
+use crate::error::SandboxError;
+use async_trait::async_trait;
+use bytes::Bytes;
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use url::Url;
+
+/// Maximum cumulative HTTP request bytes per sandbox execution (`10 MiB`).
+pub const MAX_HTTP_REQUEST_BYTES: usize = 10 * 1024 * 1024;
+/// Maximum cumulative HTTP response bytes per sandbox execution (`10 MiB`).
+pub const MAX_HTTP_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
+/// Maximum JSON config size per HTTP call (`256 KiB`).
+pub const MAX_HTTP_CONFIG_BYTES: usize = 256 * 1024;
+/// Maximum URL byte length per HTTP call (`16 KiB`).
+pub const MAX_HTTP_URL_BYTES: usize = 16 * 1024;
+/// Maximum concurrent in-flight HTTP calls per sandbox execution.
+pub const MAX_PENDING_HTTP_REQUESTS: usize = 100;
+
+/// Config keys that represent JS callback hooks or unsafe socket steering options
+/// and must never cross the host boundary.
+const FORBIDDEN_CONFIG_KEYS: &[&str] = &[
+    "adapter",
+    "transformRequest",
+    "transformResponse",
+    "validateStatus",
+    "paramsSerializer",
+    "onUploadProgress",
+    "onDownloadProgress",
+    "socketPath",
+    "httpAgent",
+    "transport",
+    "lookup",
+    "proxy",
+    "cancelToken",
+];
+
+/// Validated outbound HTTP request sent across the sandbox `HttpBridge` trait.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpBridgeRequest {
+    /// Uppercase HTTP verb (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`).
+    pub method: String,
+    /// Effective absolute `http://` or `https://` URL.
+    pub url: String,
+    /// Request headers.
+    pub headers: BTreeMap<String, String>,
+    /// Optional serialized request body bytes.
+    pub body: Option<Vec<u8>>,
+    /// Per-request timeout in milliseconds (clamped to remaining script budget).
+    pub timeout_ms: u64,
+    /// Maximum remaining response bytes allowed for this call.
+    pub max_response_bytes: usize,
+    /// Optional TLS verification flag from `httpsAgent` (`true` by default).
+    pub reject_unauthorized: bool,
+}
+
+/// Bounded HTTP response returned to sandboxed code.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpBridgeResponse {
+    /// HTTP status code.
+    pub status: u16,
+    /// HTTP status reason phrase.
+    pub status_text: String,
+    /// Lowercase response headers.
+    pub headers: BTreeMap<String, String>,
+    /// Parsed JSON or UTF-8 string body.
+    pub data: Value,
+    /// Raw byte length counted against the execution's cumulative response budget.
+    pub raw_bytes: usize,
+}
+
+/// Host-side HTTP transport trait backing `axios` inside `ou-sandbox`.
+#[async_trait]
+pub trait HttpBridge: Send + Sync + Debug {
+    /// Executes a validated HTTP request under the host's SSRF and network policy.
+    async fn execute(&self, request: HttpBridgeRequest)
+        -> Result<HttpBridgeResponse, SandboxError>;
+}
+
+/// DNS lookup abstraction for `PinnedHttpBridge` so unit tests can inject deterministic IPs.
+#[async_trait]
+pub trait DnsLookup: Send + Sync + Debug {
+    /// Resolves `host` to its IP addresses.
+    async fn lookup(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, SandboxError>;
+}
+
+/// Default system DNS lookup using Tokio's async resolver.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TokioDnsLookup;
+
+#[async_trait]
+impl DnsLookup for TokioDnsLookup {
+    async fn lookup(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, SandboxError> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(vec![ip]);
+        }
+        let addrs = tokio::net::lookup_host((host, port)).await.map_err(|e| {
+            SandboxError::HttpError(format!("DNS resolution failed for {host}: {e}"))
+        })?;
+        Ok(addrs.map(|sa| sa.ip()).collect())
+    }
+}
+
+/// Default production `HttpBridge` backed by `ou-http-kit::send_pinned_request`:
+/// validates SSRF policy, pins resolved IPs, blocks redirects, and caps response bytes.
+#[derive(Debug, Clone)]
+pub struct PinnedHttpBridge {
+    policy: SsrfPolicy,
+    dns: Arc<dyn DnsLookup>,
+}
+
+impl PinnedHttpBridge {
+    /// Creates a new SSRF-guarded DNS-pinned bridge using `policy` and system DNS.
+    pub fn new(policy: SsrfPolicy) -> Self {
+        Self {
+            policy,
+            dns: Arc::new(TokioDnsLookup),
+        }
+    }
+
+    /// Creates a bridge with a custom `DnsLookup` (useful for deterministic testing).
+    pub fn with_dns(policy: SsrfPolicy, dns: Arc<dyn DnsLookup>) -> Self {
+        Self { policy, dns }
+    }
+}
+
+#[async_trait]
+impl HttpBridge for PinnedHttpBridge {
+    async fn execute(
+        &self,
+        request: HttpBridgeRequest,
+    ) -> Result<HttpBridgeResponse, SandboxError> {
+        let method = Method::from_bytes(request.method.as_bytes())
+            .map_err(|e| SandboxError::HttpError(format!("Invalid HTTP method: {e}")))?;
+        let parsed = Url::parse(&request.url)
+            .map_err(|e| SandboxError::HttpError(format!("Invalid request URL: {e}")))?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| SandboxError::HttpError("Request URL missing host".to_string()))?
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        let resolved_ips = self.dns.lookup(host, port).await?;
+
+        let mut headers = HeaderMap::new();
+        for (k, v) in &request.headers {
+            if let (Ok(name), Ok(val)) = (
+                HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
+                headers.insert(name, val);
+            }
+        }
+
+        let retry = RetryConfig {
+            max_attempts: 1,
+            base_delay: Duration::from_millis(0),
+            max_delay: Duration::from_millis(0),
+            request_timeout: Duration::from_millis(request.timeout_ms.max(1)),
+            max_response_bytes: request.max_response_bytes,
+        };
+
+        let resp = send_pinned_request(
+            &self.policy,
+            &retry,
+            method,
+            &request.url,
+            resolved_ips,
+            headers,
+            request.body.map(Bytes::from),
+        )
+        .await
+        .map_err(|e| SandboxError::HttpError(e.to_string()))?;
+
+        let raw_bytes = resp.body.len();
+        let mut resp_headers = BTreeMap::new();
+        for (name, value) in &resp.headers {
+            if let Ok(text) = value.to_str() {
+                resp_headers.insert(name.as_str().to_ascii_lowercase(), text.to_string());
+            }
+        }
+
+        let data = serde_json::from_slice::<Value>(&resp.body)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&resp.body).into_owned()));
+
+        Ok(HttpBridgeResponse {
+            status: resp.status.as_u16(),
+            status_text: resp.status.canonical_reason().unwrap_or("").to_string(),
+            headers: resp_headers,
+            data,
+            raw_bytes,
+        })
+    }
+}
+
+/// Resolves the effective absolute `http://` or `https://` URL for an `axios` call,
+/// matching `VMHttpBridge.resolveEffectiveRequestUrl` semantics.
+pub fn resolve_effective_request_url(
+    method: &str,
+    positional_url: Option<&str>,
+    config: Option<&Map<String, Value>>,
+) -> Result<String, SandboxError> {
+    let base_url = config.and_then(|c| c.get("baseURL"));
+    let requested_url = if method.eq_ignore_ascii_case("request") {
+        config.and_then(|c| c.get("url")).and_then(Value::as_str)
+    } else {
+        positional_url
+    };
+    let allow_absolute = config
+        .and_then(|c| c.get("allowAbsoluteUrls"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let is_axios_abs = requested_url.is_some_and(is_axios_absolute_url);
+
+    let effective = if let Some(base_val) = base_url.filter(|v| !v.is_null()) {
+        if !is_axios_abs || !allow_absolute {
+            let base = base_val.as_str().ok_or_else(|| {
+                SandboxError::HttpError(
+                    "Request URL must be an absolute http or https URL.".to_string(),
+                )
+            })?;
+            match requested_url {
+                Some(rel) if !rel.is_empty() => {
+                    let b = base.trim_end_matches('/');
+                    let r = rel.trim_start_matches('/');
+                    format!("{b}/{r}")
+                }
+                _ => base.to_string(),
+            }
+        } else {
+            requested_url.unwrap_or("").to_string()
+        }
+    } else {
+        requested_url.unwrap_or("").to_string()
+    };
+
+    let lower = effective.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err(SandboxError::HttpError(
+            "Request URL must be an absolute http or https URL.".to_string(),
+        ));
+    }
+
+    // Validate URL syntax cleanly
+    let parsed = Url::parse(&effective).map_err(|_| {
+        SandboxError::HttpError("Request URL must be an absolute http or https URL.".to_string())
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(SandboxError::HttpError(
+            "Request URL must be an absolute http or https URL.".to_string(),
+        ));
+    }
+    Ok(effective)
+}
+
+fn is_axios_absolute_url(url: &str) -> bool {
+    if url.starts_with("//") {
+        return true;
+    }
+    if let Some(colon_pos) = url.find("://") {
+        let scheme = &url[..colon_pos];
+        let mut chars = scheme.chars();
+        if let Some(first) = chars.next() {
+            return first.is_ascii_alphabetic()
+                && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        }
+    }
+    false
+}
+
+/// Validates and sanitizes an `axios` config JSON object: strips/rejects callback keys,
+/// checks `maxRedirects`, extracts headers, params, timeout, and TLS agent options.
+pub fn validate_and_strip_config(
+    raw: Option<&Map<String, Value>>,
+    reject_callbacks: bool,
+) -> Result<SanitizedAxiosConfig, SandboxError> {
+    let mut sanitized = SanitizedAxiosConfig {
+        headers: BTreeMap::new(),
+        query_params: Vec::new(),
+        timeout_ms: None,
+        reject_unauthorized: true,
+        clean_config: Map::new(),
+    };
+    let Some(map) = raw else {
+        return Ok(sanitized);
+    };
+
+    for (key, val) in map {
+        if FORBIDDEN_CONFIG_KEYS.contains(&key.as_str()) {
+            if reject_callbacks
+                && matches!(
+                    key.as_str(),
+                    "adapter"
+                        | "transformRequest"
+                        | "transformResponse"
+                        | "validateStatus"
+                        | "paramsSerializer"
+                        | "onUploadProgress"
+                        | "onDownloadProgress"
+                )
+            {
+                return Err(SandboxError::HttpError(format!(
+                    "Callback option '{key}' is not permitted in sandbox HTTP requests."
+                )));
+            }
+            continue;
+        }
+        sanitized.clean_config.insert(key.clone(), val.clone());
+    }
+
+    if let Some(max_redir) = map.get("maxRedirects").and_then(Value::as_i64) {
+        if max_redir > 0 {
+            return Err(SandboxError::HttpError(
+                "HTTP redirects are disabled in sandbox requests (maxRedirects must be 0)."
+                    .to_string(),
+            ));
+        }
+    }
+
+    if let Some(hdrs) = map.get("headers").and_then(Value::as_object) {
+        for (k, v) in hdrs {
+            if let Some(s) = value_to_header_string(v) {
+                sanitized.headers.insert(k.clone(), s);
+            }
+        }
+    }
+
+    if let Some(params) = map.get("params").and_then(Value::as_object) {
+        for (k, v) in params {
+            if let Some(s) = value_to_header_string(v) {
+                sanitized.query_params.push((k.clone(), s));
+            }
+        }
+    }
+
+    if let Some(t) = map.get("timeout").and_then(Value::as_u64) {
+        if t > 0 {
+            sanitized.timeout_ms = Some(t);
+        }
+    }
+
+    if let Some(agent) = map.get("httpsAgent").and_then(Value::as_object) {
+        let opts = agent
+            .get("options")
+            .and_then(Value::as_object)
+            .unwrap_or(agent);
+        if let Some(ru) = opts.get("rejectUnauthorized").and_then(Value::as_bool) {
+            sanitized.reject_unauthorized = ru;
+        }
+    }
+
+    Ok(sanitized)
+}
+
+fn value_to_header_string(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Sanitized subset of Axios configuration safe to hand to the host `HttpBridge`.
+#[derive(Debug, Clone)]
+pub struct SanitizedAxiosConfig {
+    /// Request headers.
+    pub headers: BTreeMap<String, String>,
+    /// Query parameters appended to the effective URL.
+    pub query_params: Vec<(String, String)>,
+    /// Optional request timeout in milliseconds.
+    pub timeout_ms: Option<u64>,
+    /// Whether TLS certificate verification is enforced.
+    pub reject_unauthorized: bool,
+    /// Cleaned config map (stripped of forbidden keys).
+    pub clean_config: Map<String, Value>,
+}
+
+/// Per-execution monotonic HTTP resource budget tracker enforcing `VMHttpBridge.ts` limits.
+#[derive(Debug)]
+pub struct HttpBudgetTracker {
+    max_request_bytes: usize,
+    max_response_bytes: usize,
+    max_config_bytes: usize,
+    max_url_bytes: usize,
+    max_pending_requests: usize,
+    used_request_bytes: Mutex<usize>,
+    used_response_bytes: Mutex<usize>,
+    in_flight: AtomicUsize,
+}
+
+impl Default for HttpBudgetTracker {
+    fn default() -> Self {
+        Self::new(
+            MAX_HTTP_REQUEST_BYTES,
+            MAX_HTTP_RESPONSE_BYTES,
+            MAX_HTTP_CONFIG_BYTES,
+            MAX_HTTP_URL_BYTES,
+            MAX_PENDING_HTTP_REQUESTS,
+        )
+    }
+}
+
+impl HttpBudgetTracker {
+    /// Constructs a budget tracker with custom limits.
+    pub fn new(
+        max_request_bytes: usize,
+        max_response_bytes: usize,
+        max_config_bytes: usize,
+        max_url_bytes: usize,
+        max_pending_requests: usize,
+    ) -> Self {
+        Self {
+            max_request_bytes,
+            max_response_bytes,
+            max_config_bytes,
+            max_url_bytes,
+            max_pending_requests,
+            used_request_bytes: Mutex::new(0),
+            used_response_bytes: Mutex::new(0),
+            in_flight: AtomicUsize::new(0),
+        }
+    }
+
+    /// Acquires an in-flight slot (enforcing `max_pending_requests`) and reserves
+    /// URL + body + config bytes monotonically against `max_request_bytes`.
+    pub fn reserve_request(
+        self: &Arc<Self>,
+        url_bytes: usize,
+        body_bytes: usize,
+        config_bytes: usize,
+    ) -> Result<InFlightHttpGuard, SandboxError> {
+        if url_bytes > self.max_url_bytes {
+            return Err(SandboxError::HttpError(
+                "HTTP request URL exceeded the allowed size.".to_string(),
+            ));
+        }
+        if body_bytes > self.max_request_bytes {
+            return Err(SandboxError::HttpError(
+                "HTTP request body exceeded the allowed size.".to_string(),
+            ));
+        }
+        if config_bytes > self.max_config_bytes {
+            return Err(SandboxError::HttpError(
+                "HTTP request config exceeded the allowed size.".to_string(),
+            ));
+        }
+
+        // Concurrency slot check (atomic compare-exchange loop).
+        loop {
+            let current = self.in_flight.load(Ordering::SeqCst);
+            if current >= self.max_pending_requests {
+                return Err(SandboxError::HttpError(
+                    "Too many pending HTTP requests".to_string(),
+                ));
+            }
+            if self
+                .in_flight
+                .compare_exchange(current, current + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                break;
+            }
+        }
+
+        let guard = InFlightHttpGuard {
+            tracker: Arc::clone(self),
+        };
+
+        let op_bytes = url_bytes
+            .saturating_add(body_bytes)
+            .saturating_add(config_bytes);
+        let mut used = self.used_request_bytes.lock();
+        if used.saturating_add(op_bytes) > self.max_request_bytes {
+            return Err(SandboxError::HttpError(
+                "Sandbox HTTP requests exceeded the allowed cumulative request size.".to_string(),
+            ));
+        }
+        *used = used.saturating_add(op_bytes);
+        Ok(guard)
+    }
+
+    /// Returns the remaining response byte budget before issuing a call.
+    pub fn remaining_response_bytes(&self) -> usize {
+        let used = *self.used_response_bytes.lock();
+        self.max_response_bytes.saturating_sub(used)
+    }
+
+    /// Charges `bytes` against the cumulative monotonic response byte budget.
+    pub fn charge_response_bytes(&self, bytes: usize) -> Result<(), SandboxError> {
+        let mut used = self.used_response_bytes.lock();
+        if used.saturating_add(bytes) > self.max_response_bytes {
+            return Err(SandboxError::HttpError(
+                "Sandbox HTTP responses exceeded the allowed cumulative response size.".to_string(),
+            ));
+        }
+        *used = used.saturating_add(bytes);
+        Ok(())
+    }
+
+    /// Current number of active in-flight HTTP requests.
+    pub fn active_requests(&self) -> usize {
+        self.in_flight.load(Ordering::SeqCst)
+    }
+}
+
+/// RAII guard that releases an in-flight HTTP concurrency slot on drop.
+#[derive(Debug)]
+pub struct InFlightHttpGuard {
+    tracker: Arc<HttpBudgetTracker>,
+}
+
+impl Drop for InFlightHttpGuard {
+    fn drop(&mut self) {
+        self.tracker.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
