@@ -10,11 +10,10 @@ use crate::postmortem::{
 use crate::state::{
     apply_no_cache_headers, assert_authenticated_project_member,
     assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
-    assert_credentials_present, assert_tenant_scoped, authenticate_http, get_openable_project_ids,
-    holds_any_permission, json_no_cache, parse_uuid, AiActivityLogEntry, CallSummaryStatus,
-    DomainError, EpisodeKind, EpisodeMemberRecord, IncidentsDomainState, NoteKind,
-    PostmortemActionItemRecord, ProviderTranscriptResult, RootCauseSuggestionStatus,
-    StateTimelineRecordKind,
+    assert_credentials_present, assert_tenant_scoped, authenticate_http, holds_any_permission,
+    json_no_cache, parse_uuid, AiActivityLogEntry, CallSummaryStatus, DomainError, EpisodeKind,
+    EpisodeMemberRecord, IncidentsDomainState, NoteKind, PostmortemActionItemRecord,
+    ProviderTranscriptResult, RootCauseSuggestionStatus, StateTimelineRecordKind,
 };
 use crate::state_timeline::can_access_related_record;
 use axum::extract::{Path, Query, State};
@@ -1076,16 +1075,35 @@ fn parse_public_note_event_id(body: &Map<String, Value>) -> Result<String, Domai
     parse_uuid(raw, NO_EVENT)
 }
 
+/// The projects a caller belongs to, as a read across projects goes through them
+/// (`ActiveIncidentsQuery.getProjectIdsOfRead`, `TenantPermission`):
+/// `userGlobalAccessPermission.projectIds`, lower-cased, each once. Whether the caller may
+/// read anything in one is asked of that project's own permissions.
+fn member_project_ids(props: &InteractionProps) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let listed = props
+        .user_global_access_permission
+        .iter()
+        .flat_map(|global| global.project_ids.iter());
+    for id in listed.filter_map(|raw| parse_uuid(raw, "").ok()) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
 async fn collect_active_incidents(
     state: &IncidentsDomainState,
     props: &InteractionProps,
 ) -> Result<Vec<crate::state::IncidentRecord>, DomainError> {
     // Read as get-list and count read (`BaseAPI` with `ActiveIncidentsQuery`): a caller
     // needs credentials, one project is read only by a caller who may read its incidents,
-    // and across projects only those where the caller may read incidents are read.
+    // and across projects (`TenantPermission`, over every project the caller belongs to)
+    // only those where the caller may read incidents are read.
     assert_credentials_present(props)?;
     let project_ids: Vec<String> = if props.is_multi_tenant_request {
-        get_openable_project_ids(props)
+        member_project_ids(props)
             .into_iter()
             .filter(|pid| INCIDENT_READ.is_held(props, pid))
             .collect()

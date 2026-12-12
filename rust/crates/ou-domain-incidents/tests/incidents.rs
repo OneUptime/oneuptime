@@ -3354,3 +3354,26 @@ async fn active_incident_pages_are_read_as_node_reads_them() -> TestResult {
     assert_eq!(answer.0, StatusCode::UNAUTHORIZED);
     Ok(())
 }
+
+/// Across projects, `TenantPermission` goes through every project the caller belongs to
+/// (`userGlobalAccessPermission.projectIds`) and reads each where that project's own
+/// permissions let the caller read incidents, whichever role gives them that.
+#[tokio::test]
+async fn active_incidents_across_projects_read_each_project_the_caller_belongs_to() -> TestResult {
+    let w = World::new().await?;
+    let mut open = incident(INC_1);
+    open.current_incident_state_id = incident_states(&w, PROJ).await?;
+    w.store.upsert_incident(open).await?;
+    let across = w
+        .sign_in_to(LIMITED, PROJ, allow(&["IncidentViewer"]), &[])?
+        .multi_tenant();
+
+    let (status, body) = w.post("/incident/active/count", &across, json!({})).await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "count": 1 })));
+    let (status, body) = w
+        .post("/incident/active/get-list", &across, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids_of(&body["data"]), vec![INC_1.to_string()]);
+    Ok(())
+}
