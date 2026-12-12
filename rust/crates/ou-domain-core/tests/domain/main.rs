@@ -2,5 +2,6 @@
 //! caller reaches it, or through the public store, engine and provider APIs.
 //! Where a route ports a Node route, the test pins what Node does.
 
+mod channel_verification;
 mod errors_and_guards;
 mod support;

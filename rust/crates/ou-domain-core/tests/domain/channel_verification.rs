@@ -1,0 +1,401 @@
+//! The verify, resend and status routes every channel with a code shares
+//! (Node's ChannelVerification): email, SMS, call, WhatsApp and the
+//! incoming-call number. A code lives fifteen minutes, five wrong guesses
+//! burn it, a resend waits sixty seconds, and a row that is not the
+//! caller's - or whose owner left the project - is answered like one that
+//! does not exist.
+
+use crate::support::*;
+use axum::http::StatusCode;
+use ou_domain_core::users::{
+    compute_verification_code_digest, issue_channel_verification_code,
+    CHANNEL_ALREADY_VERIFIED_MESSAGE, CHANNEL_EXPIRED_MESSAGE, CHANNEL_INCORRECT_CODE_MESSAGE,
+    CHANNEL_NOT_FOUND_MESSAGE, CHANNEL_NO_CODE_MESSAGE, CHANNEL_NO_ITEM_MESSAGE,
+    CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE,
+};
+use ou_domain_core::{CoreStore, NotificationChannelRecord, VerificationChannelKind};
+use serde_json::json;
+
+pub const KINDS: [VerificationChannelKind; 5] = [
+    VerificationChannelKind::Email,
+    VerificationChannelKind::Sms,
+    VerificationChannelKind::Call,
+    VerificationChannelKind::WhatsApp,
+    VerificationChannelKind::IncomingCallNumber,
+];
+
+pub const ROW: &str = "5e000000-0000-4000-8000-000000000001";
+pub const OTHER_ROW: &str = "5e000000-0000-4000-8000-000000000002";
+pub const CODE: &str = "123456";
+const FIFTEEN_MINUTES_MS: i64 = 15 * 60_000;
+
+/// `user`'s row of `kind` with `code` issued on it just now.
+pub fn live_row(
+    fx: &Fixture,
+    kind: VerificationChannelKind,
+    id: &str,
+    user: &str,
+    code: &str,
+) -> NotificationChannelRecord {
+    let mut row = channel(kind, id, user);
+    row.verification_code_digest = Some(compute_verification_code_digest(
+        &fx.state.config.encryption_secret,
+        kind,
+        id,
+        code,
+    ));
+    row.verification_code_expires_at_ms = Some(fx.now_ms() + FIFTEEN_MINUTES_MS);
+    row.verification_code_sent_at_ms = Some(fx.now_ms());
+    row
+}
+
+pub async fn row(
+    fx: &Fixture,
+    kind: VerificationChannelKind,
+    id: &str,
+) -> Res<NotificationChannelRecord> {
+    fx.store
+        .get_notification_channel(kind, id)
+        .await?
+        .ok_or_else(|| "the row is gone".into())
+}
+
+pub async fn verify(
+    fx: &Fixture,
+    kind: VerificationChannelKind,
+    id: &str,
+    code: &str,
+) -> Res<Reply> {
+    fx.post(&format!("{}/verify", api(kind)))
+        .as_owner()
+        .json(json!({ "itemId": id, "code": code }))
+        .send()
+        .await
+}
+
+pub async fn resend(fx: &Fixture, kind: VerificationChannelKind, id: &str) -> Res<Reply> {
+    fx.post(&format!("{}/resend-verification-code", api(kind)))
+        .as_owner()
+        .json(json!({ "itemId": id }))
+        .send()
+        .await
+}
+
+pub fn api(kind: VerificationChannelKind) -> String {
+    format!("/api{}", kind.route_prefix())
+}
+
+#[tokio::test]
+async fn the_right_code_verifies_the_row_once_and_leaves_no_code_behind() -> TestResult {
+    for kind in KINDS {
+        let fx = Fixture::new()?;
+        let mut issued = live_row(&fx, kind, ROW, OWNER, CODE);
+        issued.verification_failed_attempts = 2;
+        fx.store.insert_notification_channel(issued);
+
+        verify(&fx, kind, ROW, CODE).await?.assert_ok();
+
+        let verified = row(&fx, kind, ROW).await?;
+        assert!(verified.is_verified, "{kind:?}");
+        assert_eq!(verified.verification_code_digest, None);
+        assert_eq!(verified.verification_code_expires_at_ms, None);
+        assert_eq!(verified.verification_failed_attempts, 0);
+
+        verify(&fx, kind, ROW, CODE)
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, CHANNEL_ALREADY_VERIFIED_MESSAGE);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn verify_says_what_the_request_is_missing() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Sms;
+    fx.store
+        .insert_notification_channel(live_row(&fx, kind, ROW, OWNER, CODE));
+    let uri = format!("{}/verify", api(kind));
+
+    fx.post(&uri)
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_ITEM_MESSAGE);
+    fx.post(&uri)
+        .as_owner()
+        .json(json!({ "itemId": "   ", "code": CODE }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_ITEM_MESSAGE);
+    fx.post(&uri)
+        .as_owner()
+        .json(json!({ "itemId": ROW }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_CODE_MESSAGE);
+    fx.post(&uri)
+        .as_owner()
+        .json(json!({ "itemId": ROW, "code": " " }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_CODE_MESSAGE);
+
+    // Nobody, a key, and a grant that cannot write are refused before the row is read.
+    fx.post(&uri)
+        .json(json!({ "itemId": ROW, "code": CODE }))
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    fx.post(&uri)
+        .as_api_key()
+        .json(json!({ "itemId": ROW, "code": CODE }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This endpoint requires a signed-in user session and cannot be called with an API key.",
+        );
+    fx.post(&uri)
+        .as_read_only_mcp()
+        .json(json!({ "itemId": ROW, "code": CODE }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This credential is read-only and cannot perform write operations.",
+        );
+    assert!(!row(&fx, kind, ROW).await?.is_verified);
+    Ok(())
+}
+
+/// Somebody else's row, a row that does not exist, a malformed id and a
+/// row of a project its owner is no longer in are all answered alike, and
+/// none of them spends an attempt.
+#[tokio::test]
+async fn a_row_that_is_not_the_callers_is_answered_like_a_missing_one() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Email;
+    fx.store
+        .insert_notification_channel(live_row(&fx, kind, ROW, MEMBER, CODE));
+
+    for id in [ROW, OTHER_ROW, "not-a-row"] {
+        verify(&fx, kind, id, CODE)
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
+        resend(&fx, kind, id)
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
+    }
+    assert_eq!(row(&fx, kind, ROW).await?.verification_failed_attempts, 0);
+
+    // The owner's own row, once the owner has left the project.
+    fx.store
+        .insert_notification_channel(live_row(&fx, kind, OTHER_ROW, OWNER, CODE));
+    let mut left = membership(OWNER_MEMBERSHIP, OWNERS_TEAM, OWNER, "owner@acme.test");
+    left.has_accepted_invitation = false;
+    fx.store.insert_team_member(left);
+    verify(&fx, kind, OTHER_ROW, CODE)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
+    resend(&fx, kind, OTHER_ROW)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
+    let untouched = row(&fx, kind, OTHER_ROW).await?;
+    assert!(!untouched.is_verified);
+    assert_eq!(untouched.verification_failed_attempts, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_code_whose_attempts_are_spent_refuses_even_the_right_code() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Call;
+    let mut spent = live_row(&fx, kind, ROW, OWNER, CODE);
+    spent.verification_failed_attempts = 5;
+    fx.store.insert_notification_channel(spent);
+
+    verify(&fx, kind, ROW, CODE)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE);
+    let after = row(&fx, kind, ROW).await?;
+    assert!(!after.is_verified);
+    assert_eq!(after.verification_failed_attempts, 5);
+    Ok(())
+}
+
+/// A row with no expiry recorded is expired, not never-expiring; neither it
+/// nor a code past its expiry spends an attempt.
+#[tokio::test]
+async fn an_expired_code_is_refused_without_spending_an_attempt() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::WhatsApp;
+    let mut no_expiry = live_row(&fx, kind, ROW, OWNER, CODE);
+    no_expiry.verification_code_expires_at_ms = None;
+    fx.store.insert_notification_channel(no_expiry);
+    fx.store
+        .insert_notification_channel(live_row(&fx, kind, OTHER_ROW, OWNER, CODE));
+    fx.advance_ms(15 * 60_000 + 1);
+
+    for id in [ROW, OTHER_ROW] {
+        verify(&fx, kind, id, CODE)
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, CHANNEL_EXPIRED_MESSAGE);
+        let after = row(&fx, kind, id).await?;
+        assert!(!after.is_verified);
+        assert_eq!(after.verification_failed_attempts, 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_code_issued_for_another_row_or_the_stored_digest_is_a_wrong_code() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::IncomingCallNumber;
+    let mut issued_elsewhere = live_row(&fx, kind, ROW, OWNER, CODE);
+    issued_elsewhere.verification_code_digest =
+        live_row(&fx, kind, OTHER_ROW, OWNER, CODE).verification_code_digest;
+    fx.store.insert_notification_channel(issued_elsewhere);
+
+    verify(&fx, kind, ROW, CODE)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_INCORRECT_CODE_MESSAGE);
+    let digest = row(&fx, kind, ROW)
+        .await?
+        .verification_code_digest
+        .unwrap_or_default();
+    verify(&fx, kind, ROW, &digest)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_INCORRECT_CODE_MESSAGE);
+    assert_eq!(row(&fx, kind, ROW).await?.verification_failed_attempts, 2);
+    Ok(())
+}
+
+/// A resend writes a fresh code: a new digest, fifteen minutes to use it, a
+/// zeroed attempt counter and the send time the cooldown counts from.
+#[tokio::test]
+async fn a_resend_issues_a_fresh_code_that_then_verifies() -> TestResult {
+    for kind in KINDS {
+        let fx = Fixture::new()?;
+        let mut used_up = live_row(&fx, kind, ROW, OWNER, "000000");
+        used_up.verification_failed_attempts = 5;
+        used_up.verification_code_sent_at_ms = Some(fx.now_ms() - 61_000);
+        fx.store.insert_notification_channel(used_up);
+
+        resend(&fx, kind, ROW).await?.assert_ok();
+
+        let fresh = row(&fx, kind, ROW).await?;
+        assert_eq!(fresh.verification_failed_attempts, 0, "{kind:?}");
+        assert_eq!(fresh.verification_code_sent_at_ms, Some(fx.now_ms()));
+        assert_eq!(
+            fresh.verification_code_expires_at_ms,
+            Some(fx.now_ms() + FIFTEEN_MINUTES_MS)
+        );
+        assert_ne!(
+            fresh.verification_code_digest,
+            live_row(&fx, kind, ROW, OWNER, "000000").verification_code_digest
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_issued_code_is_the_one_the_digest_on_the_row_accepts() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Email;
+    let (issued, code) =
+        issue_channel_verification_code(&fx.state, channel(kind, ROW, OWNER)).await?;
+    assert_eq!(code.len(), 6);
+    assert!(code.chars().all(|c| c.is_ascii_digit()));
+    assert_eq!(
+        row(&fx, kind, ROW).await?.verification_code_digest,
+        issued.verification_code_digest
+    );
+
+    verify(&fx, kind, ROW, &code).await?.assert_ok();
+    assert!(row(&fx, kind, ROW).await?.is_verified);
+    Ok(())
+}
+
+/// The function a channel's add flow sends its first code with refuses a
+/// row whose owner is no longer a member, and a row that is already verified.
+#[tokio::test]
+async fn issuing_a_code_refuses_verified_rows_and_rows_of_former_members() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Sms;
+    let mut verified = channel(kind, ROW, OWNER);
+    verified.is_verified = true;
+    let refused = issue_channel_verification_code(&fx.state, verified).await;
+    assert!(
+        matches!(&refused, Err(e) if e.to_string() == CHANNEL_ALREADY_VERIFIED_MESSAGE),
+        "{refused:?}"
+    );
+
+    let refused = issue_channel_verification_code(&fx.state, channel(kind, ROW, OUTSIDER)).await;
+    assert!(
+        matches!(&refused, Err(e) if e.to_string() == CHANNEL_NOT_FOUND_MESSAGE),
+        "{refused:?}"
+    );
+    assert!(fx
+        .store
+        .get_notification_channel(kind, ROW)
+        .await?
+        .is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_resend_is_refused_until_the_cooldown_has_passed() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Sms;
+    fx.store
+        .insert_notification_channel(channel(kind, ROW, OWNER));
+
+    resend(&fx, kind, ROW).await?.assert_ok();
+    let first = row(&fx, kind, ROW).await?;
+
+    fx.advance_ms(30_000);
+    let refused = resend(&fx, kind, ROW).await?;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        row(&fx, kind, ROW).await?.verification_code_digest,
+        first.verification_code_digest
+    );
+
+    fx.advance_ms(30_000);
+    resend(&fx, kind, ROW).await?.assert_ok();
+    assert_eq!(
+        row(&fx, kind, ROW).await?.verification_code_sent_at_ms,
+        Some(fx.now_ms())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn resend_says_what_the_request_is_missing() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = format!(
+        "{}/resend-verification-code",
+        api(VerificationChannelKind::Call)
+    );
+    fx.post(&uri)
+        .as_owner()
+        .json(json!({}))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_ITEM_MESSAGE);
+    fx.post(&uri)
+        .as_read_only_mcp()
+        .json(json!({ "itemId": ROW }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This credential is read-only and cannot perform write operations.",
+        );
+    fx.post(&uri)
+        .json(json!({ "itemId": ROW }))
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    Ok(())
+}
