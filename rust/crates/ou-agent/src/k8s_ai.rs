@@ -50,6 +50,12 @@ pub const STDERR_MAX_BYTES: usize = 8_000;
 /// Minimum adaptive long-poll wait seconds before dropping to 0 (short polling).
 pub const MIN_CLAIM_WAIT_SECONDS: u64 = 5;
 
+/// A claim's long-poll wait when `ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS` is unset or not a
+/// whole number, and the most it may be: under the 60-second read timeout of OneUptime's
+/// nginx and the usual load balancers, and the longest OneUptime holds a claim.
+const DEFAULT_CLAIM_WAIT_SECONDS: u64 = 25;
+const MAX_CLAIM_WAIT_SECONDS: u64 = 25;
+
 /// Upper bound on server-requested `pollAfterSeconds`.
 pub const MAX_POLL_AFTER_SECONDS: u64 = 30;
 
@@ -955,6 +961,20 @@ impl K8sAiIngestClient {
     }
 }
 
+/// `ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS`, as the TypeScript agent reads it: whole seconds
+/// written in digits, at most [`MAX_CLAIM_WAIT_SECONDS`]; `0` turns the wait off; anything
+/// else (unset, blank, signed, fractional, words) is [`DEFAULT_CLAIM_WAIT_SECONDS`].
+fn parse_claim_wait_seconds(raw: Option<&str>) -> u64 {
+    let raw = raw.unwrap_or_default().trim();
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return DEFAULT_CLAIM_WAIT_SECONDS;
+    }
+    // Digits too many for a u64 are still more than the ceiling.
+    raw.parse::<u64>()
+        .unwrap_or(u64::MAX)
+        .min(MAX_CLAIM_WAIT_SECONDS)
+}
+
 /// Adaptive long-poll wait controller (halves wait on mid-wait proxy timeout down to 5s then 0).
 #[derive(Debug, Clone)]
 pub struct AdaptiveClaimWait {
@@ -1096,11 +1116,8 @@ impl Collector for K8sAiCollector {
             })
             .unwrap_or_default();
         let pod_namespace = Self::resolve_pod_namespace(&ctx.env, &sa);
-        let claim_wait_secs = ctx
-            .env
-            .get_non_empty("ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS")
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0);
+        let claim_wait_secs =
+            parse_claim_wait_seconds(ctx.env.get("ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS"));
 
         let posture = K8sAgentPosture {
             cluster_identifier: cluster_name.clone(),
@@ -1628,6 +1645,107 @@ mod tests {
         let claim = claimed.lock().first().cloned().ok_or("claim body")?;
         assert_eq!(claim["waitSeconds"], 7);
         Ok(())
+    }
+
+    /// Runs the collector against a fake ingest API, with `ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS`
+    /// set to `claim_wait` (unset for `None`), and returns the body of its first claim.
+    async fn first_claim_body(
+        claim_wait: Option<&str>,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
+        let claimed = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let claim_sink = claimed.clone();
+        let app = Router::new()
+            .route(
+                "/kubernetes-ai-agent-ingest/register",
+                post(|| async { axum::Json(json!({"agentId": "a1", "agentKey": "k1"})) }),
+            )
+            .route(
+                "/kubernetes-ai-agent-ingest/claim-next-job",
+                post(move |axum::Json(body): axum::Json<Value>| {
+                    let sink = claim_sink.clone();
+                    async move {
+                        sink.lock().push(body);
+                        axum::Json(json!({"job": null}))
+                    }
+                }),
+            );
+        let base_url = format!("http://{}", serve(app).await?);
+        let mut pairs = vec![
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c1"),
+        ];
+        pairs.extend(claim_wait.map(|raw| ("ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS", raw)));
+        let env = Arc::new(EnvSource::from_pairs(pairs));
+        let ctx = CollectorContext {
+            config: Arc::new(AgentRuntimeConfig::from_env(
+                vec![CollectorKind::K8sAi],
+                &env,
+            )?),
+            env,
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(&base_url, "k"))?),
+            health: Arc::new(HealthState::new("test")),
+            http: build_http_client(None, Duration::from_secs(2), true)?,
+        };
+        let sa_dir = tempdir()?;
+        let col = K8sAiCollector::new().with_test_overrides(
+            Duration::from_millis(20),
+            Duration::from_secs(60),
+            ServiceAccountPaths {
+                token: sa_dir.path().join("token"),
+                ca: sa_dir.path().join("ca.crt"),
+                namespace: sa_dir.path().join("namespace"),
+            },
+            "kubectl",
+        );
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(async move { col.run(ctx, rx).await });
+        for _ in 0..500 {
+            if !claimed.lock().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tx.send(true)?;
+        run.await??;
+        let first = claimed.lock().first().cloned();
+        Ok(first.ok_or("the collector never claimed a job")?)
+    }
+
+    #[tokio::test]
+    async fn claims_wait_25_seconds_unless_configured_otherwise() -> TestResult {
+        // Unset or unreadable: the TypeScript agent's default.
+        assert_eq!(first_claim_body(None).await?["waitSeconds"], 25);
+        assert_eq!(first_claim_body(Some("soon")).await?["waitSeconds"], 25);
+        // More than OneUptime holds a claim: capped.
+        assert_eq!(first_claim_body(Some("90")).await?["waitSeconds"], 25);
+        // Zero turns the wait off, so the claim carries none.
+        let no_wait = first_claim_body(Some("0")).await?;
+        assert_eq!(no_wait.get("waitSeconds"), None, "{no_wait}");
+        Ok(())
+    }
+
+    #[test]
+    fn claim_wait_is_whole_seconds_up_to_25() {
+        for (raw, secs) in [
+            (None, 25),
+            (Some(""), 25),
+            (Some("   "), 25),
+            (Some("0"), 0),
+            (Some("7"), 7),
+            (Some(" 7 "), 7),
+            (Some("007"), 7),
+            (Some("25"), 25),
+            (Some("26"), 25),
+            (Some("99999999999999999999999"), 25),
+            (Some("-1"), 25),
+            (Some("+5"), 25),
+            (Some("1.5"), 25),
+            (Some("5s"), 25),
+            (Some("\u{0663}"), 25),
+        ] {
+            assert_eq!(parse_claim_wait_seconds(raw), secs, "{raw:?}");
+        }
     }
 
     #[test]
