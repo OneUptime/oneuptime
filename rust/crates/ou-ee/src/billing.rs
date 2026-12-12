@@ -527,26 +527,45 @@ impl BillingProvider for StripeBillingProvider {
         current_items: &[SubscriptionItemSpec],
         new_plan_price_id: &str,
     ) -> Result<BillingSubscription, BillingError> {
-        // Strip retired licensed metered price IDs without proration first.
-        let mut form: Vec<(&str, String)> = Vec::new();
-        let mut idx = 0usize;
+        // Strip retired licensed metered price IDs without proration. Every item
+        // sent gets an index of its own: `items[n][...]`, n counting the items.
+        let mut items: Vec<[(String, String); 2]> = Vec::new();
+        let mut strips_retired = false;
         let mut replaced_primary = false;
         for item in current_items {
+            let idx = items.len();
             if RETIRED_LICENSED_METERED_PRICE_IDS.contains(&item.price_id.as_str()) {
-                form.push((leak_item_key(idx, "id"), item.item_id.clone()));
-                form.push((leak_item_key(idx, "deleted"), "true".to_string()));
-                form.push(("proration_behavior", "none".to_string()));
-                idx += 1;
+                items.push([
+                    (format!("items[{idx}][id]"), item.item_id.clone()),
+                    (format!("items[{idx}][deleted]"), "true".to_string()),
+                ]);
+                strips_retired = true;
             } else if !replaced_primary {
-                form.push((leak_item_key(idx, "id"), item.item_id.clone()));
-                form.push((leak_item_key(idx, "price"), new_plan_price_id.to_string()));
+                items.push([
+                    (format!("items[{idx}][id]"), item.item_id.clone()),
+                    (
+                        format!("items[{idx}][price]"),
+                        new_plan_price_id.to_string(),
+                    ),
+                ]);
                 replaced_primary = true;
-                idx += 1;
             }
         }
+        let mut fields: Vec<(String, String)> = items.into_iter().flatten().collect();
         if !replaced_primary {
-            form.push(("items[0][price]", new_plan_price_id.to_string()));
+            let idx = fields.len() / 2;
+            fields.push((
+                format!("items[{idx}][price]"),
+                new_plan_price_id.to_string(),
+            ));
         }
+        if strips_retired {
+            fields.push(("proration_behavior".to_string(), "none".to_string()));
+        }
+        let form: Vec<(&str, String)> = fields
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.clone()))
+            .collect();
         let path = format!("/subscriptions/{subscription_id}");
         let val = self
             .post_form_with_retries(&path, &form, None, STRIPE_MAX_NETWORK_RETRIES)
@@ -674,21 +693,6 @@ impl BillingProvider for StripeBillingProvider {
         let path = format!("/customers/{customer_id}");
         let val = self.get_with_429_retry(&path).await?;
         Ok(val["balance"].as_i64().unwrap_or(0))
-    }
-}
-
-fn leak_item_key(idx: usize, field: &str) -> &'static str {
-    match (idx, field) {
-        (0, "id") => "items[0][id]",
-        (0, "price") => "items[0][price]",
-        (0, "deleted") => "items[0][deleted]",
-        (1, "id") => "items[1][id]",
-        (1, "price") => "items[1][price]",
-        (1, "deleted") => "items[1][deleted]",
-        (2, "id") => "items[2][id]",
-        (2, "price") => "items[2][price]",
-        (2, "deleted") => "items[2][deleted]",
-        _ => "items[3][id]",
     }
 }
 

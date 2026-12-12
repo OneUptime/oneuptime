@@ -13,8 +13,8 @@ use ou_ee::billing::{
     build_billing_router, sign_stripe_webhook_payload, verify_stripe_webhook_signature,
     BillingApiState, BillingError, BillingProvider, BillingSubscription, InvoicePaymentResult,
     StripeBillingProvider, StripeWebhookEvent, SubscriptionItemSpec, MAX_TRIAL_LENGTH_IN_DAYS,
-    PINNED_STRIPE_VERSION, STRIPE_MAX_NETWORK_RETRIES, STRIPE_READ_429_MAX_RETRIES,
-    STRIPE_WEBHOOK_TOLERANCE_SECS,
+    PINNED_STRIPE_VERSION, RETIRED_LICENSED_METERED_PRICE_IDS, STRIPE_MAX_NETWORK_RETRIES,
+    STRIPE_READ_429_MAX_RETRIES, STRIPE_WEBHOOK_TOLERANCE_SECS,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
@@ -625,6 +625,84 @@ async fn a_plan_change_swaps_the_first_plan_item_only() -> TestResult {
         mock.calls()[1].form(),
         vec![("items[0][price]".to_string(), "price_scale".to_string())]
     );
+    Ok(())
+}
+
+fn item(item_id: &str, price_id: &str) -> SubscriptionItemSpec {
+    SubscriptionItemSpec {
+        item_id: item_id.to_string(),
+        price_id: price_id.to_string(),
+        quantity: None,
+    }
+}
+
+fn pairs(fields: &[(&str, &str)]) -> Vec<(String, String)> {
+    fields
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_plan_change_gives_every_item_an_index_of_its_own() -> TestResult {
+    let mock = MockStripe::default();
+    let stripe = stripe_with(&mock).await?;
+    let [retired_a, retired_b] = [
+        RETIRED_LICENSED_METERED_PRICE_IDS[0],
+        RETIRED_LICENSED_METERED_PRICE_IDS[1],
+    ];
+
+    // Retired items around the plan item: each keeps its index, and the
+    // update asks once for no proration.
+    let mixed = [
+        item("si_r0", retired_a),
+        item("si_plan", "price_growth"),
+        item("si_r1", retired_b),
+    ];
+    let _ = stripe.change_plan("sub_1", &mixed, "price_scale").await?;
+    assert_eq!(
+        mock.take_calls()[0].form(),
+        pairs(&[
+            ("items[0][id]", "si_r0"),
+            ("items[0][deleted]", "true"),
+            ("items[1][id]", "si_plan"),
+            ("items[1][price]", "price_scale"),
+            ("items[2][id]", "si_r1"),
+            ("items[2][deleted]", "true"),
+            ("proration_behavior", "none"),
+        ])
+    );
+
+    // Only retired items: the new price is a new item after them, not a
+    // price set on an item being deleted.
+    let only_retired = [item("si_r0", retired_a), item("si_r1", retired_b)];
+    let _ = stripe
+        .change_plan("sub_1", &only_retired, "price_scale")
+        .await?;
+    assert_eq!(
+        mock.take_calls()[0].form(),
+        pairs(&[
+            ("items[0][id]", "si_r0"),
+            ("items[0][deleted]", "true"),
+            ("items[1][id]", "si_r1"),
+            ("items[1][deleted]", "true"),
+            ("items[2][price]", "price_scale"),
+            ("proration_behavior", "none"),
+        ])
+    );
+
+    // A fourth item is items[3], whatever field it carries.
+    let long = [
+        item("si_r0", retired_a),
+        item("si_r1", retired_b),
+        item("si_r2", retired_a),
+        item("si_plan", "price_growth"),
+    ];
+    let _ = stripe.change_plan("sub_1", &long, "price_scale").await?;
+    let form = mock.take_calls()[0].form();
+    assert_eq!(form_value(&form, "items[2][deleted]"), Some("true"));
+    assert_eq!(form_value(&form, "items[3][id]"), Some("si_plan"));
+    assert_eq!(form_value(&form, "items[3][price]"), Some("price_scale"));
     Ok(())
 }
 
