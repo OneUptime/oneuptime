@@ -2096,3 +2096,112 @@ async fn an_import_its_caller_may_create_nothing_for_is_refused_in_nodes_words()
     }
     Ok(())
 }
+
+/// A member who may create one kind of what a tool brings over may read it
+/// (assertCanImportAnything), and a run's view leaves out what it does not
+/// have: no creator name, no progress, no preview (toToolImportRunView).
+#[tokio::test]
+async fn a_member_who_may_create_one_kind_reads_and_sees_only_what_a_run_has() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(Arc::clone(&state));
+    // No x-user-name: the run has no creator name.
+    let dana = vec![
+        ("x-user-id", "dana"),
+        ("tenantid", project_id.as_str()),
+        ("x-permissions", "ReadStatusPage"),
+        ("x-creatable-kinds", "statusPageSubscriber"),
+    ];
+    let read = send_json(
+        &router,
+        Method::POST,
+        "/api/tool-import/read",
+        &dana,
+        &json!({ "source": "AtlassianStatuspage", "apiKey": "atl-key" }),
+    )
+    .await?;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.text()?);
+    let view = read.json()?;
+    assert_eq!(view["status"], "ReadyToReview");
+    assert_eq!(view["isMine"], true);
+    assert!(view.get("createdByUserName").is_none());
+    assert!(view.get("progress").is_some());
+
+    // Someone who may create only what on-call tools bring over may not.
+    let mut on_call_only = dana.clone();
+    on_call_only[3] = ("x-creatable-kinds", "onCallSchedule");
+    let refused = send_json(
+        &router,
+        Method::POST,
+        "/api/tool-import/read",
+        &on_call_only,
+        &json!({ "source": "AtlassianStatuspage", "apiKey": "atl-key" }),
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let run_id = Uuid::new_v4().to_string();
+    state
+        .store
+        .upsert_tool_import_run(ou_domain_platform::state::ToolImportRunRecord {
+            id: run_id.clone(),
+            project_id: project_id.clone(),
+            created_by_user_id: "dana".to_string(),
+            created_by_user_name: None,
+            source: ToolImportSource::AtlassianStatuspage,
+            region: None,
+            transient_api_key: None,
+            status: ou_domain_platform::state::ToolImportRunStatus::ReadyToReview,
+            account_name: None,
+            progress: None,
+            preview: None,
+            report: None,
+            counts: None,
+            error: None,
+            created_at: Utc::now(),
+            completed_at: None,
+        })
+        .await;
+    let bare = send(
+        &router,
+        Method::GET,
+        &format!("/api/tool-import/run/{run_id}"),
+        &dana,
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(bare["id"], run_id.as_str());
+    for absent in ["progress", "preview", "createdByUserName", "accountName"] {
+        assert!(bare.get(absent).is_none(), "{absent}");
+    }
+
+    // A run that is not there, to start or to cancel.
+    let nobody = Uuid::new_v4();
+    for action in ["start", "cancel"] {
+        let resp = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/tool-import/run/{nobody}/{action}"),
+            &dana,
+            &json!({ "selectedKeys": ["statusPage:1"] }),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{action}");
+        assert_eq!(
+            resp.json()?["message"],
+            "This import was not found.",
+            "{action}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn request_slis_are_the_ones_counted_from_traces() {
+    use ou_domain_platform::state::SliType;
+    assert!(SliType::RequestSuccess.is_request_sli());
+    assert!(SliType::RequestLatency.is_request_sli());
+    assert!(!SliType::Metric.is_request_sli());
+    assert!(!SliType::MonitorUptime.is_request_sli());
+}
