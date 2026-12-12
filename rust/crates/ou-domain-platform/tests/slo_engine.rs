@@ -9,12 +9,13 @@ use ou_domain_platform::slo::{
     calendar_month_window, compute_burn_rate, compute_counter_metric_sli, compute_error_budget,
     compute_event_sli, compute_histogram_metric_sli, compute_slo_policy_tier, compute_slo_status,
     compute_time_sli, decide_release_check, evaluate_deploy_gate, floor_to_request_step,
-    is_entry_span, is_good_request_span, merge_intervals, missing_recommended_burn_rate_rules,
-    missing_recommended_policy_tiers, parse_release_check_options, plan_request_counting,
-    policy_tier_exit_percentage, recommended_burn_rate_rules, recommended_policy_tiers,
-    rolling_compliance_window, round_for_display, settled_request_step_end,
-    validate_metric_query_config, validate_target_percentage, CounterSeriesSample, HistogramBucket,
-    ReleaseCheckMeasurement, ReleaseCheckOptions, ReleaseCheckVerdict, TimeInterval, TimeSliInput,
+    is_entry_span, is_good_request_span, matches_metric_filter, merge_intervals,
+    missing_recommended_burn_rate_rules, missing_recommended_policy_tiers,
+    parse_release_check_options, plan_request_counting, policy_tier_exit_percentage,
+    recommended_burn_rate_rules, recommended_policy_tiers, rolling_compliance_window,
+    round_for_display, settled_request_step_end, validate_metric_query_config,
+    validate_target_percentage, CounterSeriesSample, HistogramBucket, ReleaseCheckMeasurement,
+    ReleaseCheckOptions, ReleaseCheckVerdict, TimeInterval, TimeSliInput,
 };
 use ou_domain_platform::state::{
     MonitorTimelineEntry, PlatformDomainState, SliType, SloBurnRateRuleRecord,
@@ -1690,4 +1691,81 @@ fn a_budget_enters_a_more_severe_tier_at_once() {
         compute_slo_policy_tier(20.0, &tiers, Some("t-20")).map(|t| t.id.as_str()),
         Some("t-20")
     );
+}
+
+/// mergeIntervals keeps intervals that do not touch apart; a rolling window
+/// of no days is the default 30; a release check whose SLI is not known
+/// gives its reason without one; a metric search term that is not
+/// `@key:pred` matches nothing.
+#[test]
+fn intervals_windows_release_reasons_and_metric_terms_at_their_edges() -> TestResult {
+    let at = |hour: u32| dt(2026, 3, 2, hour, 0, 0);
+    let merged = merge_intervals(&[
+        TimeInterval {
+            start: at(10)?,
+            end: at(12)?,
+        },
+        TimeInterval {
+            start: at(1)?,
+            end: at(2)?,
+        },
+    ]);
+    assert_eq!(
+        merged,
+        vec![
+            TimeInterval {
+                start: at(1)?,
+                end: at(2)?
+            },
+            TimeInterval {
+                start: at(10)?,
+                end: at(12)?
+            },
+        ]
+    );
+
+    let now = at(12)?;
+    assert_eq!(
+        rolling_compliance_window(Some(7), now),
+        (now - Duration::days(7), now)
+    );
+    assert_eq!(
+        rolling_compliance_window(Some(0), now),
+        (now - Duration::days(30), now)
+    );
+
+    let decision = decide_release_check(
+        SliType::MonitorUptime,
+        99.9,
+        &ReleaseCheckOptions {
+            window_in_minutes: 60,
+            max_burn_rate: 1.0,
+            minimum_request_count: 0,
+            service_version: None,
+            include_deployment_gate: false,
+            fail_with_status_code: false,
+        },
+        &ReleaseCheckMeasurement {
+            burn_rate: 2.0,
+            sli_percentage: None,
+            good_request_count: None,
+            total_request_count: None,
+            measured_seconds: Some(3600.0),
+        },
+        true,
+        None,
+    );
+    assert_eq!(decision.verdict, ReleaseCheckVerdict::Fail);
+    assert!(
+        decision.reason.ends_with("this check allows."),
+        "{}",
+        decision.reason
+    );
+
+    let attributes: BTreeMap<String, String> =
+        [("http.route".to_string(), "/checkout".to_string())].into();
+    assert!(matches_metric_filter(&attributes, "@http.route:/checkout"));
+    assert!(!matches_metric_filter(&attributes, "checkout"));
+    assert!(!matches_metric_filter(&attributes, "@http.route"));
+    Ok(())
 }

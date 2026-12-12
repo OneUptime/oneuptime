@@ -712,7 +712,10 @@ fn validate_metric_filter(filter: &str) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// Evaluates whether a series' attributes match a simple `@key:pred` metric search filter.
+/// Evaluates whether a series' attributes match a simple `@key:pred` metric
+/// search filter. A term that is not `@key:pred` - which
+/// `validate_metric_filter` refuses, as Node's parseSloMetricSearch refuses
+/// free text, so no saved filter has one - matches nothing.
 pub fn matches_metric_filter(attributes: &BTreeMap<String, String>, filter: &str) -> bool {
     for raw_term in filter.split_whitespace() {
         let (negated, term) = match raw_term.strip_prefix('-') {
@@ -1587,22 +1590,12 @@ async fn release_check_handler(
         "checkedAt": now.to_rfc3339(),
     });
 
+    // `payload` is an object literal, so indexing it inserts.
     if slo.sli_type.is_event_sli() {
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert(
-                "goodRequestCount".to_string(),
-                json!(measurement.good_request_count.unwrap_or(0)),
-            );
-            obj.insert(
-                "totalRequestCount".to_string(),
-                json!(measurement.total_request_count.unwrap_or(0)),
-            );
-            obj.insert(
-                "minimumRequestCount".to_string(),
-                json!(options.minimum_request_count),
-            );
-            obj.insert("serviceVersion".to_string(), json!(options.service_version));
-        }
+        payload["goodRequestCount"] = json!(measurement.good_request_count.unwrap_or(0));
+        payload["totalRequestCount"] = json!(measurement.total_request_count.unwrap_or(0));
+        payload["minimumRequestCount"] = json!(options.minimum_request_count);
+        payload["serviceVersion"] = json!(options.service_version);
     }
 
     if options.fail_with_status_code && !decision.is_safe_to_continue {
