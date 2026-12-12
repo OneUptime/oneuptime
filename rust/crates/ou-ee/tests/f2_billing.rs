@@ -1345,6 +1345,49 @@ async fn the_customer_balance_needs_billing_permission_and_a_project() -> TestRe
 }
 
 #[tokio::test]
+async fn the_balance_is_read_by_owners_billing_managers_and_billing_roles() -> TestResult {
+    // PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS in Common/Utils/Project/ProjectBilling.ts.
+    let app = build_billing_router(billing_state(true, Ok(0)));
+    for permission in [
+        "ProjectOwner",
+        "ManageProjectBilling",
+        "BillingAdmin",
+        "BillingMember",
+        "BillingViewer",
+        "ProjectMember, BillingViewer",
+    ] {
+        let (status, _) = send(
+            &app,
+            get(
+                "/billing/customer-balance",
+                &[
+                    ("x-project-permissions", permission),
+                    ("projectid", "proj-payg"),
+                ],
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{permission}");
+    }
+    // Not a project admin or member, and not a permission OneUptime has.
+    for permission in ["ProjectAdmin", "ProjectMember", "ReadProjectBilling", ""] {
+        let (status, _) = send(
+            &app,
+            get(
+                "/billing/customer-balance",
+                &[
+                    ("x-project-permissions", permission),
+                    ("projectid", "proj-payg"),
+                ],
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{permission}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_stripe_failure_reading_the_balance_is_a_bad_gateway() -> TestResult {
     let app = build_billing_router(billing_state(
         true,

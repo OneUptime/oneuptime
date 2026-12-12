@@ -69,6 +69,25 @@ pub const BILLING_WORKER_JOBS: &[(&str, &str)] = &[
     ("ReportActiveMonitorUsage", "event"),
 ];
 
+/// Who reads the project's Stripe customer balance: Project Owner, Manage Billing and the
+/// three billing roles (`PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS`, `ProjectBilling.ts`).
+pub const PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ManageProjectBilling",
+    "BillingAdmin",
+    "BillingMember",
+    "BillingViewer",
+];
+
+/// Whether the caller holds one of `permissions` in the request's project
+/// (`x-project-permissions`: the caller's permissions there, comma-separated).
+pub(crate) fn holds_any_of(headers: &HeaderMap, permissions: &[&str]) -> bool {
+    headers
+        .get("x-project-permissions")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|held| held.split(',').any(|p| permissions.contains(&p.trim())))
+}
+
 /// Billing error taxonomy.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum BillingError {
@@ -878,10 +897,7 @@ async fn customer_balance_handler(
         .get("x-master-admin")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v == "true");
-    let has_balance_perm = headers
-        .get("x-project-permissions")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|p| p.split(',').any(|tok| tok.trim() == "ReadProjectBilling"));
+    let has_balance_perm = holds_any_of(&headers, PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS);
     if !is_master && !has_balance_perm {
         return StatusCode::FORBIDDEN.into_response();
     }

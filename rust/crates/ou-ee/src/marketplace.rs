@@ -2,6 +2,7 @@
 //! and Self-Hosted Kubernetes Marketplaces (EKS, AKS, GKE) with crash-safe
 //! claim-before-send hourly usage reporting and 72h+30d license classification (`#13754`).
 
+use crate::billing::holds_any_of;
 use crate::license::{
     EnterpriseFeature, LicenseSnapshot, LicenseStatus, LicenseTokenSource, LicenseVerification,
     GRACE_PERIOD_DAYS, LICENSE_SNAPSHOT_REUSE_MS,
@@ -55,6 +56,17 @@ pub const CLOUD_MARKETPLACE_JOBS: &[(&str, &str)] = &[
 
 /// Self-hosted marketplace worker job.
 pub const SELF_HOSTED_MARKETPLACE_JOB: (&str, &str) = ("EnterpriseMarketplace:ReportUsage", "cron");
+
+/// Who reads a project's marketplace usage: Project Owner, Project Admin, Manage Billing
+/// and the three billing roles (`PROJECT_USAGE_READ_PERMISSIONS`, `ProjectBilling.ts`).
+pub const PROJECT_USAGE_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ManageProjectBilling",
+    "BillingAdmin",
+    "BillingMember",
+    "BillingViewer",
+];
 
 /// Errors raised by Cloud or Self-Hosted marketplace adapters and endpoints.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -1067,10 +1079,7 @@ async fn project_usage_handler(
         .get("x-master-admin")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v == "true");
-    let has_perm = headers
-        .get("x-project-permissions")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|p| p.split(',').any(|tok| tok.trim() == "ReadProjectBilling"));
+    let has_perm = holds_any_of(&headers, PROJECT_USAGE_READ_PERMISSIONS);
     if !is_master && !has_perm {
         return StatusCode::FORBIDDEN.into_response();
     }

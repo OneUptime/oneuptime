@@ -926,7 +926,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
             .oneshot(
                 Request::builder()
                     .uri("/billing/customer-balance")
-                    .header("x-project-permissions", "ReadProjectBilling")
+                    .header("x-project-permissions", "BillingViewer")
                     .header("projectid", "proj-1")
                     .body(Body::empty())?
             )
