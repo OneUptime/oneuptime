@@ -152,3 +152,30 @@ async fn requests_go_under_the_path_of_the_oneuptime_address() -> TestResult {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn only_a_200_answer_is_a_success() -> TestResult {
+    // Node's BackendAPI reads an answer only when it is a 200 (HTTPResponse.isSuccess).
+    let app = Router::new()
+        .route(
+            "/api/ai-agent/alive",
+            post(|| async { (StatusCode::CREATED, Json(json!({ "alive": true }))) }),
+        )
+        .route(
+            "/api/ai-agent-task/get-pending-task",
+            post(|| async { (StatusCode::OK, Json(json!({ "task": null }))) }),
+        );
+    let addr = serve(app).await?;
+    let client = CodeFixBackendClient::new(&format!("http://{addr}"), "agent-1", "key-1")?;
+    let error = client
+        .alive()
+        .await
+        .err()
+        .ok_or("a 201 was read as success")?;
+    assert_eq!(
+        error.to_string(),
+        r#"backend API error: POST /api/ai-agent/alive returned HTTP 201: {"alive":true}"#
+    );
+    assert_eq!(client.get_pending_task().await?, json!({ "task": null }));
+    Ok(())
+}

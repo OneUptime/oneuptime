@@ -294,7 +294,8 @@ impl CodeFixBackendClient {
             CodeAgentError::BackendError(format!("reading response from {route}: {e}"))
         })?;
 
-        if !status.is_success() {
+        // Node's BackendAPI reads an answer only when it is a 200 (HTTPResponse.isSuccess).
+        if status != reqwest::StatusCode::OK {
             let msg = redact_secrets(&String::from_utf8_lossy(&bytes), &[], Some(&self.agent_key));
             return Err(CodeAgentError::BackendError(format!(
                 "POST {route} returned HTTP {}: {msg}",
