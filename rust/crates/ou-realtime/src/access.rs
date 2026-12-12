@@ -1172,11 +1172,16 @@ impl RealtimeJoinAccess {
             }
         }
 
-        if self.sessions.was_ended(
-            &session.user_id,
-            session.session_id.as_deref(),
-            session.issued_at_ms,
-        ) {
+        // The socket's session may have ended while the join was decided, or every session of
+        // the person since its token was issued: read right before the session is kept, with
+        // nothing awaited in between (`Realtime.admitToRoom`).
+        if self.sessions.has_ended(socket_id)
+            || self.sessions.was_ended(
+                &session.user_id,
+                session.session_id.as_deref(),
+                session.issued_at_ms,
+            )
+        {
             return Err(JoinRefusal::AuthenticationRequired);
         }
 

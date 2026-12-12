@@ -2943,6 +2943,9 @@ fn with_no_session_lengths_a_session_still_ends_thirty_days_after_its_last_use()
 struct FixedSessionProvider {
     session: RealtimeSocketSession,
     lengths: Option<SessionLengths>,
+    /// Ends socket "s" while a join is decided, as the session watcher or an access change
+    /// may.
+    ends_meanwhile: Option<Arc<RealtimeSessions>>,
 }
 
 #[async_trait]
@@ -2953,6 +2956,9 @@ impl RealtimeAuthProvider for FixedSessionProvider {
         _tenant_id: &str,
         _model_name: Option<&str>,
     ) -> Result<HandshakeAuthResult, AuthProviderError> {
+        if let Some(sessions) = &self.ends_meanwhile {
+            sessions.end_socket("s");
+        }
         Ok(HandshakeAuthResult::Allowed {
             session: self.session.clone(),
             can_read_model: true,
@@ -2997,7 +3003,11 @@ async fn a_join_is_held_to_node_s_session_length_rules() -> Result<(), Box<dyn s
             clock.clone(),
         ));
         let access = RealtimeJoinAccess::new(
-            Arc::new(FixedSessionProvider { session, lengths }),
+            Arc::new(FixedSessionProvider {
+                session,
+                lengths,
+                ends_meanwhile: None,
+            }),
             sessions.clone(),
         );
         async move {
@@ -3193,5 +3203,108 @@ fn a_handshake_is_read_as_the_api_reads_a_request() -> Result<(), Box<dyn std::e
     assert_eq!(creds.sso_tokens.len(), 2);
     let not_json = handshake(&[("x-sso-tokens", format!("{TENANT_1}=token").as_bytes())])?;
     assert!(not_json.sso_tokens.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_join_whose_socket_ends_while_it_is_decided_is_refused(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Realtime.admitToRoom: hasEnded is read again right before the session is kept.
+    let clock = Arc::new(ManualRealtimeClock::new(100 * DAY_MS));
+    let now = clock.now_ms();
+    let sessions = Arc::new(RealtimeSessions::with_config(60_000, 3_600_000, 10, clock));
+    let access = RealtimeJoinAccess::new(
+        Arc::new(FixedSessionProvider {
+            session: session_with_facts(now, None),
+            lengths: None,
+            ends_meanwhile: Some(sessions.clone()),
+        }),
+        sessions.clone(),
+    );
+    let outcome = access
+        .authorize_join("s", &HandshakeCredentials::default(), TENANT_1, None)
+        .await;
+    assert_eq!(outcome, JoinOutcome::AuthenticationRequired);
+    assert!(sessions.get_active_session("s").is_none());
+    assert_eq!(sessions.live_count(), 0);
+    Ok(())
+}
+
+/// A document whose reading outlasts the reader's session: every session of `USER_1` ends
+/// while it is read.
+#[derive(Debug)]
+struct EndsTheSessionWhileOpening {
+    sessions: Arc<RealtimeSessions>,
+}
+
+#[async_trait]
+impl PostmortemDocumentStore for EndsTheSessionWhileOpening {
+    async fn open_document(
+        &self,
+        _tenant_id: &str,
+        _incident_id: &str,
+        _client_state_vector: &[u8],
+    ) -> Result<(String, String), PostmortemDocumentRefusal> {
+        self.sessions.end_where(Some(USER_1), &[]);
+        Ok((STANDARD.encode(b"the postmortem"), STANDARD.encode(b"sv")))
+    }
+
+    async fn apply_update(
+        &self,
+        _tenant_id: &str,
+        _incident_id: &str,
+        _update_b64: &str,
+    ) -> Result<(), PostmortemDocumentRefusal> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_postmortem_whose_reader_s_session_ends_while_it_is_read_is_not_handed_over(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let clock = Arc::new(ManualRealtimeClock::new(1_700_000_000_000));
+    let sessions = Arc::new(RealtimeSessions::with_config(
+        60_000,
+        3_600_000,
+        100,
+        clock.clone(),
+    ));
+    let srv = RealtimeServer::with_components(
+        MockAuthProvider::new(clock.clone()),
+        RealtimeBus::in_memory(),
+        Arc::new(RealtimeReaders::with_config(30_000, 100, clock)),
+        sessions.clone(),
+        Arc::new(EndsTheSessionWhileOpening { sessions }),
+    );
+    let (port, handle) = spawn_server(srv.clone()).await?;
+    let mut ws = connect_ws(
+        port,
+        "EIO=4&transport=websocket",
+        Some("user-token=tok-user-1"),
+        None,
+    )
+    .await?;
+    let sid = handshake_socketio_ws(&mut ws).await?;
+    ws.send(ClientWsMessage::Text(
+        SocketPacket::Event {
+            namespace: "/".to_string(),
+            ack_id: Some(1),
+            event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
+            args: vec![json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "stateVector": ""})],
+        }
+        .encode_engine_frame()
+        .into(),
+    ))
+    .await?;
+    // "Ended as the page joined, or while the document was read: never kept."
+    let answer = recv_text(&mut ws).await?;
+    assert!(answer.contains("AuthenticationRequired"), "{answer}");
+    assert!(
+        !answer.contains(&STANDARD.encode(b"the postmortem")),
+        "{answer}"
+    );
+    let room = postmortem_document_room_id(TENANT_1, INCIDENT_1);
+    assert!(!srv.rooms().is_in_room(&sid, &room));
+    handle.abort();
     Ok(())
 }

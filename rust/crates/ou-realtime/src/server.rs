@@ -963,6 +963,10 @@ impl RealtimeServer {
             .open_document(&tenant_id, &incident_id, &state_vec)
             .await
         {
+            // Ended while the document was read: never kept, and not handed the document.
+            Ok(_) if self.sessions.has_ended(&sock.socket_id) => {
+                join_refused(PostmortemDocumentRefusal::AuthenticationRequired)
+            }
             Ok((update, state_vector)) => {
                 let room = postmortem_document_room_id(&tenant_id, &incident_id);
                 self.rooms.join(&sock.socket_id, &room);
