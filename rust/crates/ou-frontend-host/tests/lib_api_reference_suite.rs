@@ -1621,3 +1621,25 @@ async fn the_sitemap_lists_the_navigation_as_sitemap_ts_does() -> TestResult {
     ));
     Ok(())
 }
+
+/// The self-hosted reference lists its Master Admin APIs guide in the search index too.
+#[test]
+fn the_self_hosted_search_index_lists_the_master_admin_guide() -> TestResult {
+    let cloud: serde_json::Value =
+        serde_json::from_slice(&reference(true).get_search_index_payload("en").body)?;
+    let self_hosted: serde_json::Value =
+        serde_json::from_slice(&reference(false).get_search_index_payload("ko").body)?;
+    let guide = json!({
+        "title": "Master Admin APIs",
+        "section": "Guides",
+        "path": "master-admin-apis",
+        "url": "/reference/ko/master-admin-apis"
+    });
+    let entries = |index: &serde_json::Value| index.as_array().cloned().unwrap_or_default();
+    assert!(entries(&self_hosted).contains(&guide));
+    assert!(!entries(&cloud)
+        .iter()
+        .any(|entry| entry["path"] == "master-admin-apis"));
+    assert_eq!(entries(&self_hosted).len(), entries(&cloud).len() + 6);
+    Ok(())
+}
