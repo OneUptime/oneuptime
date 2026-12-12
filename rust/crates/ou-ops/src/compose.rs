@@ -6,6 +6,11 @@
 use std::path::Path;
 
 use crate::runner::Command;
+
+/// Words, as a command's arguments.
+pub fn words(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| word.to_string()).collect()
+}
 use crate::settings::Environment;
 
 /// The override files Compose reads after the others, in WithConfig.sh's order.
@@ -65,13 +70,9 @@ pub fn compose_file_of(env: &Environment, folder: &Path) -> Option<String> {
 }
 
 /// `docker compose <args>` in `folder`, as WithConfig.sh runs it.
-pub fn compose<I, S>(folder: &Path, env: &Environment, args: I) -> Command
-where
-    I: IntoIterator<Item = S>,
-    S: Into<String>,
-{
+pub fn compose(folder: &Path, env: &Environment, args: &[String]) -> Command {
     let mut all = vec!["compose".to_string()];
-    all.extend(args.into_iter().map(Into::into));
+    all.extend(args.iter().cloned());
     let mut command = Command::new("docker", all)
         .envs(&env.exported())
         .cwd(folder.to_path_buf());

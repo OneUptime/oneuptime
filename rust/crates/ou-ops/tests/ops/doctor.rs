@@ -1111,6 +1111,15 @@ fn server_words_cover_every_answer() {
 #[test]
 fn config_findings_say_what_doctor_js_says() {
     let p = placeholder();
+    let valkey = config_findings(&Settings::parse(&format!(
+        "VALKEY_HOST=valkey\nVALKEY_PASSWORD={p}\n"
+    )));
+    assert!(
+        valkey.iter().any(|finding| finding
+            .message
+            .starts_with("VALKEY_PASSWORD in config.env is still")),
+        "{valkey:?}"
+    );
     let settings = Settings::parse(&format!("PROVISION_SSL=true\nLETS_ENCRYPT_ACCOUNT_KEY=bm90IGEga2V5\nVALKEY_HOST=elsewhere\nVALKEY_PASSWORD={p}\nCLICKHOUSE_HOST=clickhouse\nCLICKHOUSE_PASSWORD={p}\nENCRYPTION_SECRET={p}\nHOST=localhost:8080\nHTTP_PROTOCOL=HTTPS\nPROBE_MONITORING_WORKERS=11\nPROBE_MONITOR_FETCH_LIMIT=x\nGLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS=5s\nGLOBAL_PROBE_X_MONITORING_WORKERS=1\nDATABASE_BACKUP_PASSWORD={p}\nDATABASE_RESTORE_PASSWORD=$DATABASE_PASSWORD\nSTATUS_PAGE_CNAME_RECORD=oneuptime.yourcompany.com\n"));
     let findings = config_findings(&settings);
     let ids: Vec<&str> = findings.iter().filter_map(|f| f.id.as_deref()).collect();
@@ -1221,4 +1230,15 @@ fn safe_fixes_never_touch_what_they_must_not() {
     );
     let shifted = apply_safe_config_fixes(&format!("#\nONEUPTIME_SECRET={p}"), &mut make);
     assert_eq!(shifted.contents, format!("#\nONEUPTIME_SECRET={p}"));
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_json_is_said_unreadable() -> TestResult {
+    let router = Router::new()
+        .route("/status/ready", get(|| async { "{}" }))
+        .route("/api/admin/health/doctor", post(|| async { "not json" }));
+    let (ran, _install) = doctor_asking(router, "", |a| a).await?;
+    assert_eq!(ran.code, 1);
+    assert!(ran.said.contains("  ! OneUptime could not say how its databases, migrations, queues and setup are (HTTP 200).\n"), "{}", ran.said);
+    Ok(())
 }

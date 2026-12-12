@@ -14,7 +14,7 @@ use crate::clickhouse::{
     databases_there, drop_database, export_holds_tables, is_name, restore_export, switch,
     switch_back, ClickHouse, Switched,
 };
-use crate::compose::compose;
+use crate::compose::{compose, words};
 use crate::console::Console;
 use crate::dumps::{
     clickhouse_folder, describe, dump_name, have_room, newest_first, stamp_of, version_is_newer,
@@ -205,7 +205,7 @@ impl Restore<'_, '_> {
         let said = self.context.runner.run(&compose(
             &self.install.folder,
             &self.install.env,
-            ["ps", "--services", "--status", "running"],
+            &words(&["ps", "--services", "--status", "running"]),
         ));
         let listed = if said.succeeded() {
             said.stdout
@@ -229,7 +229,7 @@ impl Restore<'_, '_> {
         if !self
             .context
             .runner
-            .run(&compose(&self.install.folder, &self.install.env, args).stdout(Output::Inherit))
+            .run(&compose(&self.install.folder, &self.install.env, &args).stdout(Output::Inherit))
             .succeeded()
         {
             console.warn(&format!(
@@ -698,7 +698,7 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
             let stopped = r.stopped.join(" ");
             if !context
                 .runner
-                .run(&compose(&install.folder, env, stop).stdout(Output::Inherit))
+                .run(&compose(&install.folder, env, &stop).stdout(Output::Inherit))
                 .succeeded()
             {
                 return r
@@ -838,9 +838,7 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
             Switched::Undone => "restoring",
             Switched::Stuck => "stuck",
         };
-        if let Some(part) = r.clickhouse.as_mut() {
-            part.state = state;
-        }
+        r.clickhouse.iter_mut().for_each(|part| part.state = state);
         match switched {
             Switched::Stuck => return r.fail(&format!("ClickHouse did not rename the databases, and did not put its {ch_db} back as it was."), 1, console).await,
             Switched::Undone => return r.fail("ClickHouse did not rename the databases: its error is above.", 1, console).await,
@@ -856,7 +854,7 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
         let migrate = compose(
             &install.folder,
             env,
-            [
+            &words(&[
                 "run",
                 "--rm",
                 "-T",
@@ -866,7 +864,7 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
                 "npm",
                 "run",
                 "migrate",
-            ],
+            ]),
         )
         .stdout(Output::Inherit);
         if !context.runner.run(&migrate).succeeded() {
@@ -923,7 +921,7 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
             &compose(
                 &install.folder,
                 env,
-                ["up", "--remove-orphans", "-d", "--wait"],
+                &words(&["up", "--remove-orphans", "-d", "--wait"]),
             )
             .stdout(Output::Inherit),
         );
@@ -1023,7 +1021,7 @@ fn clear_caches(r: &Restore<'_, '_>, console: &mut Console<'_>) {
         &compose(
             &r.install.folder,
             env,
-            [
+            &words(&[
                 "exec",
                 "-T",
                 "-e",
@@ -1031,7 +1029,7 @@ fn clear_caches(r: &Restore<'_, '_>, console: &mut Console<'_>) {
                 "valkey",
                 "sh",
                 "-s",
-            ],
+            ]),
         )
         .stdin(Input::Bytes(CLEAR_PERMISSION_CACHES.as_bytes().to_vec())),
     );
@@ -1071,7 +1069,7 @@ async fn not_started(
         let _ = r
             .context
             .runner
-            .run(&compose(&r.install.folder, &r.install.env, stop).stdout(Output::Inherit));
+            .run(&compose(&r.install.folder, &r.install.env, &stop).stdout(Output::Inherit));
     }
     if !r.switch(&live, aside, restored) {
         console.warn(&format!("The database from before the restore could not be put back: it is kept as {aside}, and {live} is the restored one. Run npm run doctor."));

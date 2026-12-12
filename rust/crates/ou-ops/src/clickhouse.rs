@@ -128,132 +128,144 @@ impl ClickHouse {
             }),
         }
     }
+}
 
-    fn client(&self, args: Vec<String>) -> Command {
+/// `backup_clickhouse_client`: clickhouse-client in the install's clickhouse container.
+fn client(
+    folder: &Path,
+    env: &[(String, String)],
+    user: &str,
+    password: &str,
+    args: Vec<String>,
+) -> Command {
+    let mut all: Vec<String> = [
+        "compose",
+        "exec",
+        "-T",
+        "-e",
+        "CLICKHOUSE_PASSWORD",
+        "clickhouse",
+        "clickhouse-client",
+        "--host=127.0.0.1",
+    ]
+    .iter()
+    .map(|word| word.to_string())
+    .collect();
+    all.push(format!("--user={user}"));
+    all.extend(args);
+    Command::new("docker", all)
+        .envs(env)
+        .env("CLICKHOUSE_PASSWORD", password)
+        .cwd(folder.to_path_buf())
+}
+
+/// What went wrong with a request, as text.
+fn said_http(error: reqwest::Error) -> String {
+    error.to_string()
+}
+
+/// What went wrong with a file, as text.
+fn said_io(error: std::io::Error) -> String {
+    error.to_string()
+}
+
+/// A request of ClickHouse's HTTP interface: its answer, or written to `into`.
+async fn http(
+    url: &str,
+    user: &str,
+    password: &str,
+    sql: Option<&str>,
+    body: Vec<u8>,
+    into: Option<&Path>,
+) -> Result<String, String> {
+    let mut query: Vec<(&str, &str)> = Vec::new();
+    if let Some(sql) = sql {
+        query.extend(INSERT_SETTINGS);
+        query.push(("query", sql));
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .map_err(said_http)?;
+    let request = client
+        .post(format!("{url}/"))
+        .query(&query)
+        .header("X-ClickHouse-User", user)
+        .header("X-ClickHouse-Key", password);
+    let mut response = request.body(body).send().await.map_err(said_http)?;
+    let status = response.status();
+    let mut file = match into.filter(|_| status.is_success()) {
+        Some(path) => Some(fs::File::create(path).map_err(said_io)?),
+        None => None,
+    };
+    let mut text = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(said_http)? {
+        match file.as_mut() {
+            Some(file) => std::io::Write::write_all(file, &chunk).map_err(said_io)?,
+            None => text.extend_from_slice(&chunk),
+        }
+    }
+    let text = String::from_utf8_lossy(&text).into_owned();
+    if status.is_success() {
+        Ok(text)
+    } else {
+        Err(text.trim().to_string())
+    }
+}
+
+/// What a command said when it failed.
+fn ran(runner: &dyn Runner, command: &Command) -> Result<String, String> {
+    let finished = runner.run(command);
+    if finished.succeeded() {
+        return Ok(finished.stdout);
+    }
+    let why = finished
+        .error
+        .map(|error| format!(" ({error})"))
+        .unwrap_or_default();
+    Err(format!("{}{why}", finished.stderr.trim()))
+}
+
+impl ClickHouse {
+    /// The answer to `sql`, as text.
+    pub async fn query(&self, runner: &dyn Runner, sql: &str) -> Result<String, String> {
         match self {
             Self::Compose {
                 folder,
                 env,
                 user,
                 password,
-            } => {
-                let mut all = vec![
-                    "compose",
-                    "exec",
-                    "-T",
-                    "-e",
-                    "CLICKHOUSE_PASSWORD",
-                    "clickhouse",
-                    "clickhouse-client",
-                    "--host=127.0.0.1",
-                ]
-                .into_iter()
-                .map(str::to_string)
-                .collect::<Vec<_>>();
-                all.push(format!("--user={user}"));
-                all.extend(args);
-                Command::new("docker", all)
-                    .envs(env)
-                    .env("CLICKHOUSE_PASSWORD", password)
-                    .cwd(folder.clone())
-            }
-            Self::Http { .. } => Command::new("true", Vec::<String>::new()),
-        }
-    }
-
-    async fn http(
-        &self,
-        sql: Option<&str>,
-        settings: &[(&str, &str)],
-        body: Vec<u8>,
-        into: Option<&Path>,
-    ) -> Result<String, String> {
-        let Self::Http {
-            url,
-            user,
-            password,
-        } = self
-        else {
-            return Err("not over HTTP".to_string());
-        };
-        let mut query: Vec<(String, String)> = settings
-            .iter()
-            .map(|(name, value)| (name.to_string(), value.to_string()))
-            .collect();
-        if let Some(sql) = sql {
-            query.push(("query".to_string(), sql.to_string()));
-        }
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|error| error.to_string())?;
-        let mut response = client
-            .post(format!("{url}/"))
-            .query(&query)
-            .header("X-ClickHouse-User", user.as_str())
-            .header("X-ClickHouse-Key", password.as_str())
-            .body(body)
-            .send()
-            .await
-            .map_err(|error| error.to_string())?;
-        let status = response.status();
-        let mut file = match into.filter(|_| status.is_success()) {
-            Some(path) => Some(fs::File::create(path).map_err(|error| error.to_string())?),
-            None => None,
-        };
-        let mut text = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-            match file.as_mut() {
-                Some(file) => {
-                    std::io::Write::write_all(file, &chunk).map_err(|error| error.to_string())?
-                }
-                None => text.extend_from_slice(&chunk),
-            }
-        }
-        let text = String::from_utf8_lossy(&text).into_owned();
-        if status.is_success() {
-            Ok(text)
-        } else {
-            Err(text.trim().to_string())
-        }
-    }
-
-    fn ran(runner: &dyn Runner, command: &Command) -> Result<String, String> {
-        let finished = runner.run(command);
-        if finished.succeeded() {
-            Ok(finished.stdout)
-        } else {
-            Err(format!(
-                "{}{}",
-                finished.stderr.trim(),
-                finished
-                    .error
-                    .map(|error| format!(" ({error})"))
-                    .unwrap_or_default()
-            ))
-        }
-    }
-
-    /// The answer to `sql`, as text.
-    pub async fn query(&self, runner: &dyn Runner, sql: &str) -> Result<String, String> {
-        match self {
-            Self::Compose { .. } => Self::ran(runner, &self.client(vec![format!("--query={sql}")])),
-            Self::Http { .. } => self.http(None, &[], sql.as_bytes().to_vec(), None).await,
+            } => ran(
+                runner,
+                &client(folder, env, user, password, vec![format!("--query={sql}")]),
+            ),
+            Self::Http {
+                url,
+                user,
+                password,
+            } => http(url, user, password, None, sql.as_bytes().to_vec(), None).await,
         }
     }
 
     /// One statement, read from standard input as the scripts pipe it.
     pub async fn statement(&self, runner: &dyn Runner, sql: &str) -> Result<(), String> {
         match self {
-            Self::Compose { .. } => Self::ran(
+            Self::Compose {
+                folder,
+                env,
+                user,
+                password,
+            } => ran(
                 runner,
-                &self
-                    .client(Vec::new())
+                &client(folder, env, user, password, Vec::new())
                     .stdin(Input::Bytes(sql.as_bytes().to_vec())),
             )
             .map(drop),
-            Self::Http { .. } => self
-                .http(None, &[], sql.as_bytes().to_vec(), None)
+            Self::Http {
+                url,
+                user,
+                password,
+            } => http(url, user, password, None, sql.as_bytes().to_vec(), None)
                 .await
                 .map(drop),
         }
@@ -267,38 +279,62 @@ impl ClickHouse {
         path: &Path,
     ) -> Result<(), String> {
         match self {
-            Self::Compose { .. } => Self::ran(
+            Self::Compose {
+                folder,
+                env,
+                user,
+                password,
+            } => ran(
                 runner,
-                &self
-                    .client(vec![format!("--query={sql}")])
+                &client(folder, env, user, password, vec![format!("--query={sql}")])
                     .stdout(Output::File(path.to_path_buf())),
             )
             .map(drop),
-            Self::Http { .. } => self
-                .http(None, &[], sql.as_bytes().to_vec(), Some(path))
-                .await
-                .map(drop),
+            Self::Http {
+                url,
+                user,
+                password,
+            } => http(
+                url,
+                user,
+                password,
+                None,
+                sql.as_bytes().to_vec(),
+                Some(path),
+            )
+            .await
+            .map(drop),
         }
     }
 
     /// `sql`, an INSERT, given the rows in `path`.
     pub async fn insert(&self, runner: &dyn Runner, sql: &str, path: &Path) -> Result<(), String> {
         match self {
-            Self::Compose { .. } => {
+            Self::Compose {
+                folder,
+                env,
+                user,
+                password,
+            } => {
                 let mut args: Vec<String> = INSERT_SETTINGS
                     .iter()
                     .map(|(name, value)| format!("--{name}={value}"))
                     .collect();
                 args.push(format!("--query={sql}"));
-                Self::ran(
+                ran(
                     runner,
-                    &self.client(args).stdin(Input::File(path.to_path_buf())),
+                    &client(folder, env, user, password, args)
+                        .stdin(Input::File(path.to_path_buf())),
                 )
                 .map(drop)
             }
-            Self::Http { .. } => {
-                let rows = fs::read(path).map_err(|error| error.to_string())?;
-                self.http(Some(sql), &INSERT_SETTINGS, rows, None)
+            Self::Http {
+                url,
+                user,
+                password,
+            } => {
+                let rows = fs::read(path).map_err(said_io)?;
+                http(url, user, password, Some(sql), rows, None)
                     .await
                     .map(drop)
             }

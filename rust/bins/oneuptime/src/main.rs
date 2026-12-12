@@ -55,12 +55,9 @@ pub enum Command {
     /// Generate (or `--check`) the OpenAPI spec, Terraform & Crossplane providers, MCP tool
     /// schemas and TypeScript SDK from ou-schema-ir (`ou_codegen::generate`).
     Generate(ou_codegen::GenerateArgs),
-    /// Check this Docker Compose install, as `npm run doctor` does.
-    Doctor(ou_ops::doctor::DoctorArgs),
-    /// Back this Docker Compose install up, as `npm run backup` (backup.sh) does.
-    Backup(ou_ops::backup::BackupArgs),
-    /// Restore a backup into this Docker Compose install, as `npm run restore` (restore.sh) does.
-    Restore(ou_ops::restore::RestoreArgs),
+    /// `oneuptime doctor`, `backup` and `restore`: what a self-hoster runs on a Docker Compose install.
+    #[command(flatten)]
+    Ops(ou_ops::OpsCommand),
 }
 
 /// Builds the Axum router for the configured `oneuptime` server role.

@@ -334,14 +334,12 @@ fn fix_config(
     let fixed = apply_safe_config_fixes(&raw, context.make_secret);
     let made_private = make_private(path, context.uid);
     if let Some(made) = &made_private {
+        let changed = usize::from(made.changed);
         said.push(format!(
-            "  {} {}",
-            if made.changed { OK } else { WARN },
-            if made.changed {
-                format!("Fixed: {}", made.line)
-            } else {
-                made.line.clone()
-            }
+            "  {} {}{}",
+            [WARN, OK][changed],
+            ["", "Fixed: "][changed],
+            made.line
         ));
     }
     if fixed.fixes.is_empty() {
@@ -389,11 +387,8 @@ pub fn public_url_of(settings: &Settings) -> Option<String> {
     if host.is_empty() {
         return None;
     }
-    let protocol = if settings.trimmed("HTTP_PROTOCOL") == "https" {
-        "https"
-    } else {
-        "http"
-    };
+    let https = settings.trimmed("HTTP_PROTOCOL") == "https";
+    let protocol = if https { "https" } else { "http" };
     Some(format!("{protocol}://{host}"))
 }
 

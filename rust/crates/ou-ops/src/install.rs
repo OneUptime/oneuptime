@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use crate::compose::compose;
+use crate::compose::{compose, words};
 use crate::dumps::{clean_version, package_version};
 use crate::postgres::PgTarget;
 use crate::runner::Runner;
@@ -60,7 +60,7 @@ pub struct Install {
 impl Install {
     /// The install in `folder`; a folder without config.env has the environment's settings.
     pub fn load(folder: &Path, process: HashMap<String, String>) -> Self {
-        let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let folder = std::path::absolute(folder).unwrap_or(folder.to_path_buf());
         let config = fs::read_to_string(folder.join(CONFIG_FILE)).unwrap_or_default();
         Self {
             env: Environment::new(Settings::parse(&config), process),
@@ -86,7 +86,7 @@ impl Install {
         let said = runner.run(&compose(
             &self.folder,
             &self.env,
-            ["exec", "-T", "app", "printenv", "APP_VERSION"],
+            &words(&["exec", "-T", "app", "printenv", "APP_VERSION"]),
         ));
         let version = clean_version(if said.succeeded() { &said.stdout } else { "" });
         if !version.is_empty() {

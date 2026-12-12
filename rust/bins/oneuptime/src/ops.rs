@@ -10,22 +10,15 @@ use crate::{Cli, Command};
 
 /// Whether `command` is one of ou-ops'.
 pub fn is_ops_command(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::Doctor(_) | Command::Backup(_) | Command::Restore(_)
-    )
+    matches!(command, Command::Ops(_))
 }
 
 /// Runs the ou-ops command `args` name, if they name one: its exit code.
 pub async fn run_ops_command(args: Vec<OsString>) -> Option<u8> {
-    let command = Cli::try_parse_from(args).ok()?.command?;
-    let code = match command {
-        Command::Doctor(args) => ou_ops::doctor::main(&args).await,
-        Command::Backup(args) => ou_ops::backup::main(&args).await,
-        Command::Restore(args) => ou_ops::restore::main(&args).await,
-        Command::Migrate { .. } => return None,
+    let Command::Ops(command) = Cli::try_parse_from(args).ok()?.command? else {
+        return None;
     };
-    Some(u8::try_from(code).unwrap_or(1))
+    Some(u8::try_from(ou_ops::run(command).await).unwrap_or(1))
 }
 
 /// What `run_cli` says of an ou-ops command, which `main` runs first.
@@ -38,7 +31,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn only_ou_ops_commands_run_here() {
+    async fn only_ou_ops_commands_run_here() -> std::io::Result<()> {
         assert_eq!(
             run_ops_command(vec![
                 "oneuptime".into(),
@@ -58,6 +51,19 @@ mod tests {
             allow_major_skip: false
         }));
         assert!(refused().contains("doctor"));
+        let folder = tempfile::tempdir()?;
+        let invalid = run_ops_command(vec![
+            "oneuptime".into(),
+            "doctor".into(),
+            "--fix".into(),
+            "--json".into(),
+            "--folder".into(),
+            folder.path().into(),
+        ])
+        .await;
+        assert_eq!(invalid, Some(2));
+        assert_eq!(std::fs::read_dir(folder.path())?.count(), 0);
+        Ok(())
     }
 
     #[tokio::test]

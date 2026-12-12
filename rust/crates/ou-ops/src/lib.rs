@@ -23,6 +23,26 @@ pub mod secrets;
 pub mod settings;
 pub mod verify;
 
+/// `oneuptime init`, `doctor`, `backup` and `restore`.
+#[derive(Debug, clap::Subcommand)]
+pub enum OpsCommand {
+    /// Check this Docker Compose install, as `npm run doctor` does.
+    Doctor(doctor::DoctorArgs),
+    /// Back this Docker Compose install up, as `npm run backup` (backup.sh) does.
+    Backup(backup::BackupArgs),
+    /// Restore a backup into this Docker Compose install, as `npm run restore` (restore.sh) does.
+    Restore(restore::RestoreArgs),
+}
+
+/// Runs `command` on this server's terminal: its exit code.
+pub async fn run(command: OpsCommand) -> i32 {
+    match command {
+        OpsCommand::Doctor(args) => doctor::main(&args).await,
+        OpsCommand::Backup(args) => backup::main(&args).await,
+        OpsCommand::Restore(args) => restore::main(&args).await,
+    }
+}
+
 /// The file every command reads its settings from, in the install's folder.
 pub const CONFIG_FILE: &str = "config.env";
 

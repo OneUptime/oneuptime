@@ -23,3 +23,37 @@ fn doctor_runs_and_exits_as_npm_run_doctor() -> Result<(), Box<dyn std::error::E
     assert_eq!(report["findings"][0]["id"], "doctor-option-invalid");
     Ok(())
 }
+
+#[test]
+fn backup_and_restore_run_and_exit_as_the_scripts() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = env!("CARGO_BIN_EXE_oneuptime");
+    let folder = tempfile::tempdir()?;
+    let fake_bin = folder.path().join("bin");
+    std::fs::create_dir(&fake_bin)?;
+    std::fs::write(fake_bin.join("docker"), "#!/bin/sh\nexit 1\n")?;
+    std::fs::set_permissions(
+        fake_bin.join("docker"),
+        std::fs::Permissions::from_mode(0o755),
+    )?;
+    std::fs::write(folder.path().join("config.env"), "")?;
+    let backup = Command::new(bin)
+        .args(["backup", "--folder"])
+        .arg(folder.path())
+        .env("PATH", &fake_bin)
+        .output()?;
+    assert_eq!(backup.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&backup.stdout).contains("Backup failed: pg_dump exited with 1.")
+    );
+    let restore = Command::new(bin)
+        .args(["restore", "--folder"])
+        .arg(folder.path())
+        .env("PATH", &fake_bin)
+        .output()?;
+    assert_eq!(restore.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&restore.stderr)
+        .starts_with("Restore failed: there is no backup in "));
+    Ok(())
+}
