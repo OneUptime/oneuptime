@@ -262,7 +262,7 @@ pub struct LLMProviderConfig {
     /// Operator-configured unowned global provider (allows RFC1918 ClusterIP, still blocks loopback/metadata).
     #[serde(default)]
     pub is_global_provider: bool,
-    /// Optional per-provider timeout override in seconds (clamped `10..=3600`).
+    /// Optional per-provider timeout override in seconds (clamped `10..=3600`; `0` is none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_timeout_in_seconds: Option<u64>,
     /// Optional Azure API version override.
@@ -271,21 +271,20 @@ pub struct LLMProviderConfig {
 }
 
 impl LLMProviderConfig {
-    /// Computes the effective per-attempt HTTP timeout clamped to `10s..=3600s`.
+    /// The per-attempt HTTP timeout, as Node's `buildRequestPolicy` picks it:
+    /// the request's own timeout as it is, else the provider's (none when 0,
+    /// else clamped to `10s..=3600s`), else the provider kind's default.
     pub fn effective_timeout(&self, request_override_ms: Option<u64>) -> Duration {
-        let base_secs = self
-            .request_timeout_in_seconds
-            .unwrap_or_else(|| self.llm_type.default_timeout_secs())
-            .clamp(MIN_PROVIDER_TIMEOUT_SECS, MAX_PROVIDER_TIMEOUT_SECS);
-        let base = Duration::from_secs(base_secs);
-        match request_override_ms {
-            Some(ms) => {
-                let min_ms = MIN_PROVIDER_TIMEOUT_SECS * 1_000;
-                let max_ms = MAX_PROVIDER_TIMEOUT_SECS * 1_000;
-                Duration::from_millis(ms.clamp(min_ms, max_ms))
-            }
-            None => base,
+        if let Some(ms) = request_override_ms {
+            return Duration::from_millis(ms);
         }
+        let seconds = match self.request_timeout_in_seconds {
+            Some(seconds) if seconds > 0 => {
+                seconds.clamp(MIN_PROVIDER_TIMEOUT_SECS, MAX_PROVIDER_TIMEOUT_SECS)
+            }
+            _ => self.llm_type.default_timeout_secs(),
+        };
+        Duration::from_secs(seconds)
     }
 
     /// Resolves the model name, falling back to the provider's default model.

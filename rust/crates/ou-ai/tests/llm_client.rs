@@ -148,7 +148,7 @@ fn invalid_config(result: Result<LLMCompletionResponse, LlmError>) -> String {
     }
 }
 
-const ALL_TYPES: [LlmType; 7] = [
+pub const ALL_TYPES: [LlmType; 7] = [
     LlmType::OpenAI,
     LlmType::AzureOpenAI,
     LlmType::Anthropic,
@@ -399,4 +399,34 @@ fn endpoint_urls_are_worked_out_as_node_works_them_out() -> TestResult {
         "http://ollama:11434/api/chat"
     );
     Ok(())
+}
+
+#[test]
+fn a_requests_own_timeout_wins_as_it_is_and_a_provider_timeout_is_clamped() {
+    use std::time::Duration;
+    // LLMService.buildRequestPolicy: request.requestTimeoutInMs, else the
+    // provider's timeout (getProviderTimeoutInMs: none when <= 0, else
+    // 10s..=3600s), else the default (Ollama 300s, the rest 120s).
+    let mut provider = config(LlmType::OpenAI);
+    assert_eq!(provider.effective_timeout(None), Duration::from_secs(120));
+    assert_eq!(
+        config(LlmType::Ollama).effective_timeout(None),
+        Duration::from_secs(300)
+    );
+    for (seconds, expected) in [(0, 120), (5, 10), (30, 30), (7_200, 3_600)] {
+        provider.request_timeout_in_seconds = Some(seconds);
+        assert_eq!(
+            provider.effective_timeout(None),
+            Duration::from_secs(expected),
+            "{seconds}"
+        );
+    }
+    assert_eq!(
+        provider.effective_timeout(Some(5_000)),
+        Duration::from_millis(5_000)
+    );
+    assert_eq!(
+        provider.effective_timeout(Some(7_200_000)),
+        Duration::from_millis(7_200_000)
+    );
 }

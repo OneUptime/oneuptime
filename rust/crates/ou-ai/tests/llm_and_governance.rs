@@ -508,12 +508,13 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
             .as_secs(),
         MAX_PROVIDER_TIMEOUT_SECS
     );
+    // A request's own timeout wins as it is (Node's buildRequestPolicy).
     assert_eq!(
         compat_req
             .llm_provider_config
             .effective_timeout(Some(100))
-            .as_secs(),
-        MIN_PROVIDER_TIMEOUT_SECS
+            .as_millis(),
+        100
     );
     let compat_resp = client.complete(&compat_req).await?;
     assert_eq!(compat_resp.content, "stream-answer");
