@@ -196,7 +196,7 @@ async fn backup_codes_node_issued_sign_in_once() -> TestResult {
     let attempt = json!({ "data": {
         "email": "backup@example.com",
         "password": "Backup-Password-1",
-        "code": "7kq2m-z9xa4",
+        "backupCode": "7kq2m-z9xa4",
     }});
     let (status, _, body) = app
         .post("/api/identity/verify-backup-code", attempt.clone(), &[])
@@ -302,7 +302,7 @@ async fn authenticator_codes_are_taken_as_node_takes_them() -> TestResult {
         let (status, _, body) = app
             .post(
                 "/api/identity/verify-totp-auth",
-                json!({ "data": { "email": "totp@example.com", "password": "Totp-Password-1", "token": code } }),
+                json!({ "data": { "email": "totp@example.com", "password": "Totp-Password-1", "code": code } }),
                 &[],
             )
             .await?;

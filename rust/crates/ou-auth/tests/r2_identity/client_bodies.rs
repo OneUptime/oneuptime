@@ -11,8 +11,11 @@
 
 use crate::common::{user, App, TestResult, SECRET};
 use axum::http::StatusCode;
+use chrono::Utc;
 use ou_auth::account_mail::AccountMailKind;
-use ou_auth::crypto_tokens::PasswordHash;
+use ou_auth::crypto_tokens::{
+    generate_backup_codes, generate_totp_code, generate_totp_secret, PasswordHash,
+};
 use ou_auth::router::{
     IdentityStore, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord,
 };
@@ -336,5 +339,92 @@ async fn a_dashboard_or_form_sign_in_reads_text_alone() -> TestResult {
             "{login}"
         );
     }
+    Ok(())
+}
+
+/// The account at `email`, whose second step is the authenticator app
+/// `secret`.
+async fn seed_two_factor_account(app: &App, email: &str, secret: &str) -> TestResult {
+    let mut account = user(email, &password())?;
+    account.enable_two_factor_auth = true;
+    account.totp_secret = Some(secret.to_string());
+    app.store.upsert_user(account).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn second_steps_read_their_codes_by_the_names_the_clients_send() -> TestResult {
+    let app = App::new()?;
+    let password = password();
+    let now = u64::try_from(Utc::now().timestamp())?;
+    let grace = "grace@example.com";
+
+    // The accounts app's authenticator step: the sign-in form's values
+    // (`User.toJSON`, as Node writes it) and the code.
+    let secret = generate_totp_secret();
+    seed_two_factor_account(&app, ADA, &secret).await?;
+    let web = json!({ "data": {
+        "email": ADA,
+        "password": hashed(&password),
+        "code": generate_totp_code(&secret, now)?,
+        "twoFactorAuthId": TOKEN,
+    } });
+    let (status, _, answer) = app.post("/api/identity/verify-totp-auth", web).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&answer), "{answer}");
+
+    // The mobile app's `verifyTotpAuth`.
+    let secret = generate_totp_secret();
+    seed_two_factor_account(&app, grace, &secret).await?;
+    let mut mobile = mobile_credentials(grace, &password);
+    mobile["code"] = json!(generate_totp_code(&secret, now)?);
+    mobile["twoFactorAuthId"] = json!(TOKEN);
+    let (status, _, answer) = app
+        .post("/api/identity/verify-totp-auth", json!({ "data": mobile }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // The accounts app's and the mobile app's recovery code steps.
+    let mut account = app.account(ADA).await?;
+    let codes = generate_backup_codes(&account.id, SECRET);
+    account.backup_code_hashes = codes.iter().map(|(_, hash)| hash.clone()).collect();
+    app.store.upsert_user(account).await?;
+    let web = json!({ "data": { "email": ADA, "password": hashed(&password), "backupCode": codes[0].0 } });
+    let (status, _, answer) = app.post("/api/identity/verify-backup-code", web).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let mut mobile = mobile_credentials(ADA, &password);
+    mobile["backupCode"] = json!(codes[1].0);
+    let (status, _, answer) = app
+        .post(
+            "/api/identity/verify-backup-code",
+            json!({ "data": mobile }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_enrolment_reads_its_code_by_the_name_the_clients_send() -> TestResult {
+    let app = App::new()?;
+    let password = password();
+    let secret = generate_totp_secret();
+    let mut account = user(ADA, &password)?;
+    account.pending_totp_secret = Some(secret.clone());
+    app.store.upsert_user(account).await?;
+
+    // The mobile app's `verifyTotpEnrolment`.
+    let now = u64::try_from(Utc::now().timestamp())?;
+    let mut mobile = mobile_credentials(ADA, &password);
+    mobile["code"] = json!(generate_totp_code(&secret, now)?);
+    mobile["twoFactorAuthId"] = json!(TOKEN);
+    let (status, _, answer) = app
+        .post(
+            "/api/identity/verify-totp-enrolment",
+            json!({ "data": mobile }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(app.account(ADA).await?.totp_secret, Some(secret));
     Ok(())
 }

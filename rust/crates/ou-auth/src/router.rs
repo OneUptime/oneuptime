@@ -1537,11 +1537,7 @@ async fn handle_verify_totp_auth(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data).await?;
-    let code = CredentialGuard::assert_present(
-        field_str(data, "token").or_else(|| field_str(data, "totpCode")),
-        "TOTP Code",
-        None,
-    )?;
+    let code = CredentialGuard::assert_present(field_str(data, "code"), "TOTP Code", None)?;
     let secret = user
         .totp_secret
         .as_deref()
@@ -1566,11 +1562,7 @@ async fn handle_verify_totp_enrolment(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data).await?;
-    let code = CredentialGuard::assert_present(
-        field_str(data, "token").or_else(|| field_str(data, "totpCode")),
-        "TOTP Code",
-        None,
-    )?;
+    let code = CredentialGuard::assert_present(field_str(data, "code"), "TOTP Code", None)?;
     let pending = user
         .pending_totp_secret
         .clone()
@@ -1610,11 +1602,7 @@ async fn handle_verify_backup_code(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data).await?;
-    let code = CredentialGuard::assert_present(
-        field_str(data, "code").or_else(|| field_str(data, "backupCode")),
-        "Backup Code",
-        None,
-    )?;
+    let code = CredentialGuard::assert_present(field_str(data, "backupCode"), "Backup code", None)?;
     let presented_hash = hash_backup_code(code, &user.id, &state.config.encryption_secret);
     let idx = user
         .backup_code_hashes

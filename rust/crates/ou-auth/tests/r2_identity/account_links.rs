@@ -278,7 +278,7 @@ async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResul
         .is_some());
 
     let step = "/api/identity/verify-totp-auth";
-    let wrong = json!({ "data": { "magicLinkToken": token, "totpCode": "000000" } });
+    let wrong = json!({ "data": { "magicLinkToken": token, "code": "000000" } });
     assert_eq!(app.post(step, wrong).await?.0, StatusCode::BAD_REQUEST);
     assert!(app
         .account("ada@example.com")
@@ -288,7 +288,7 @@ async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResul
 
     let now = u64::try_from(Utc::now().timestamp())?;
     let code = generate_totp_code(&secret, now)?;
-    let right = json!({ "data": { "magicLinkToken": token, "totpCode": code } });
+    let right = json!({ "data": { "magicLinkToken": token, "code": code } });
     let (status, _, body) = app.post(step, right.clone()).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(app.account("ada@example.com").await?.magic_link_token, None);

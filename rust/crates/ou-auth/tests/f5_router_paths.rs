@@ -109,7 +109,7 @@ async fn every_token_route_refuses_a_missing_token_and_reads_its_other_name() ->
 }
 
 #[tokio::test]
-async fn second_factor_routes_refuse_a_missing_code_and_read_its_other_name() -> TestResult {
+async fn second_factor_routes_refuse_a_missing_code_and_read_it_by_its_node_name() -> TestResult {
     let app = App::new()?;
     app.store
         .upsert_user(user("two@example.com", "Two-Password-1")?)
@@ -121,14 +121,14 @@ async fn second_factor_routes_refuse_a_missing_code_and_read_its_other_name() ->
         }
         json!({ "data": data })
     };
-    for (route, other_name) in [
-        ("/api/identity/verify-totp-auth", "totpCode"),
-        ("/api/identity/verify-totp-enrolment", "totpCode"),
+    for (route, name) in [
+        ("/api/identity/verify-totp-auth", "code"),
+        ("/api/identity/verify-totp-enrolment", "code"),
         ("/api/identity/verify-backup-code", "backupCode"),
     ] {
         let missing = status(&app, route, credentials(json!({})), &[]).await;
         assert_eq!(missing, StatusCode::BAD_REQUEST, "{route}");
-        let named = credentials(json!({ other_name: "000000" }));
+        let named = credentials(json!({ name: "000000" }));
         assert_eq!(
             status(&app, route, named, &[]).await,
             StatusCode::BAD_REQUEST
