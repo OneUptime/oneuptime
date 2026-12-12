@@ -935,7 +935,10 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
         backup_runs: RwLock::new(Vec::new()),
         custom_channel_sends: RwLock::new(Vec::new()),
     });
-    let gov_app = build_governance_api_router(Arc::clone(&gov));
+    let gov_app = build_governance_api_router(Arc::clone(&gov), ids.auth());
+    let audited = ids.project();
+    let member = ids.member(audited, &[])?;
+    let admin = ids.master_admin()?;
     for (method, uri, admin, pid) in [
         (Method::POST, "/audit-log-export/test", false, true),
         (
@@ -954,13 +957,15 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
         (Method::GET, "/global-config/help-and-support", true, false),
         (Method::POST, "/backup/test", true, false),
         (Method::POST, "/backup/find", true, false),
-    ] {
+    ]
+    .map(|(method, uri, is_admin, pid)| (method, uri, is_admin.then_some(admin), pid))
+    {
         let mut req = Request::builder().method(method).uri(uri);
-        if admin {
-            req = req.header("x-master-admin", "true");
+        if let Some((name, value)) = admin {
+            req = req.header(name, value);
         }
         if pid {
-            req = req.header("projectid", "p1");
+            req = req.header(member.0, member.1).header("tenantid", audited);
         }
         assert_eq!(
             gov_app
@@ -972,20 +977,20 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
             "governance {uri} failed"
         );
     }
-    let ah = build_admin_health_router(Arc::clone(&gov));
+    let ah = build_admin_health_router(Arc::clone(&gov), ids.auth());
     assert_eq!(
         ah.clone()
             .oneshot(Request::builder().uri("/overview").body(Body::empty())?)
             .await?
             .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
     assert_eq!(
         ah.oneshot(
             Request::builder()
                 .method(Method::POST)
                 .uri("/query/mysql")
-                .header("x-master-admin", "true")
+                .header(admin.0, admin.1)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"query":"SELECT 1"}"#))?
         )

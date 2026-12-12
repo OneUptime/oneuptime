@@ -28,9 +28,10 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use ou_base_api::{
-    authenticate_request, extract_user_access_token, AuthRequestInput, AuthResolver,
+    authenticate_request, extract_user_access_token, AuthRequestInput, AuthResolver, ResolvedApiKey,
 };
 use ou_db_pg::{InteractionProps, UserTenantAccessPermission};
+use uuid::Uuid;
 
 /// The headers ou-ee once read as its caller. Client-sent copies never reach a handler.
 const RETIRED_IDENTITY_HEADERS: [&str; 3] =
@@ -49,8 +50,16 @@ const ONLY_MASTER_ADMINS: &str = "Unauthorized: Only master admins can perform t
 const AUTHENTICATION_REQUIRED: &str =
     "Authentication required. Please sign in to access this resource.";
 
+/// `CommonAPI.assertAuthenticatedProjectMember`: the request names no project.
+const PROJECT_ID_REQUIRED: &str = "Project ID is required";
+/// `CommonAPI`: the caller does not belong to the project the request names.
+pub(crate) const NOT_YOUR_PROJECTS_DATA: &str =
+    "You are not authorized to access this project's data.";
+
 /// The field a middleware's refusal carries its text in (`Response.sendErrorResponse`).
 const MESSAGE: &str = "message";
+/// The field Node's `expressErrorHandler` answers a refusal a route throws in.
+const ERROR: &str = "error";
 
 /// What ou-ee needs to tell who is calling: the resolver behind Node's session,
 /// API-key and project checks. Every router constructor with a route that
@@ -140,7 +149,8 @@ impl Caller {
 
     /// `MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware`: a signed-in
     /// master admin (`UserMiddleware.readRequestSession`), refused as Node refuses.
-    pub(crate) async fn master_admin(&self) -> Result<(), Response> {
+    /// Answers the master admin's user id.
+    pub(crate) async fn master_admin(&self) -> Result<String, Response> {
         let Some(token) = extract_user_access_token(&self.input.headers) else {
             return Err(refusal(MESSAGE, 401, ACCESS_TOKEN_REQUIRED));
         };
@@ -159,7 +169,42 @@ impl Caller {
         if !session.is_master_admin {
             return Err(refusal(MESSAGE, 422, ONLY_MASTER_ADMINS));
         }
-        Ok(())
+        Ok(session.user_id)
+    }
+
+    /// The routes Node guards with `isAuthorizedMasterAdminMiddleware` followed by
+    /// `UserMiddleware.getUserMiddleware`: a signed-in master admin, whose request
+    /// the second middleware then reads as it reads any.
+    pub(crate) async fn master_admin_session(&self) -> Result<Session, Response> {
+        self.master_admin().await?;
+        self.session().await
+    }
+
+    /// `MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware`: the
+    /// instance's master API key in `apikey`, else a signed-in master admin.
+    pub(crate) async fn master_admin_or_master_api_key(&self) -> Result<(), Response> {
+        if self.presents_the_master_api_key().await {
+            return Ok(());
+        }
+        self.master_admin().await.map(drop)
+    }
+
+    /// `ProjectMiddleware.getApiKey` and `isMasterApiKey`: the request's `apikey` is
+    /// a UUID, and the master API key. Node joins repeated `apikey` lines, which makes
+    /// no UUID; and a key it cannot check is no key: it goes on to the session.
+    async fn presents_the_master_api_key(&self) -> bool {
+        let mut lines = self.input.headers.get_all("apikey").iter();
+        let (Some(line), None) = (lines.next(), lines.next()) else {
+            return false;
+        };
+        let key = line.to_str().unwrap_or_default().trim();
+        let Some(key) = Uuid::try_parse(key).ok().filter(|_| key.len() == 36) else {
+            return false;
+        };
+        matches!(
+            self.auth.resolver.resolve_api_key(key).await,
+            Ok(Some(ResolvedApiKey::Master { .. }))
+        )
     }
 }
 
@@ -215,6 +260,41 @@ impl Session {
         Ok(())
     }
 
+    /// `CommonAPI.assertCredentialsPresent`, which a route throws: anonymous
+    /// requests are refused.
+    fn assert_credentials_present(&self) -> Result<(), Response> {
+        if self.props.is_anonymous() {
+            return Err(thrown(StatusCode::UNAUTHORIZED, AUTHENTICATION_REQUIRED));
+        }
+        Ok(())
+    }
+
+    /// `CommonAPI.assertAuthenticatedUser`: a person, not an API key, refused with
+    /// `not_a_user` otherwise.
+    pub(crate) fn assert_authenticated_user(&self, not_a_user: &str) -> Result<(), Response> {
+        self.assert_credentials_present()?;
+        if self.props.user_id.is_none() {
+            return Err(thrown(StatusCode::UNPROCESSABLE_ENTITY, not_a_user));
+        }
+        Ok(())
+    }
+
+    /// `CommonAPI.assertAuthenticatedProjectMember`: a person who belongs to the
+    /// project the request names. Answers that project.
+    pub(crate) fn assert_authenticated_project_member(&self) -> Result<&str, Response> {
+        self.assert_credentials_present()?;
+        let Some(project) = self.project_id.as_deref() else {
+            return Err(thrown(StatusCode::BAD_REQUEST, PROJECT_ID_REQUIRED));
+        };
+        if self.props.user_id.is_none() || self.project_access().is_none() {
+            return Err(thrown(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                NOT_YOUR_PROJECTS_DATA,
+            ));
+        }
+        Ok(project)
+    }
+
     /// The caller's access to the request's project (`userTenantAccessPermission[tenantId]`).
     fn project_access(&self) -> Option<&UserTenantAccessPermission> {
         self.project_id
@@ -252,6 +332,13 @@ impl Session {
             .any(|row| row.is_allow_row() && is_accepted(&row.permission))
             || globals.iter().any(|permission| is_accepted(permission))
     }
+}
+
+/// A refusal a Node route throws (`next(err)`), as its `expressErrorHandler` answers
+/// it: `status` and `{ "error": message }`. A middleware's refusal, sent with
+/// `Response.sendErrorResponse`, says `message` instead.
+pub(crate) fn thrown(status: StatusCode, message: &str) -> Response {
+    refusal(ERROR, status.as_u16(), message)
 }
 
 /// Node's refusal: `status` and `{ <field>: message }`.
@@ -392,7 +479,9 @@ mod tests {
 
     async fn whoami(Extension(caller): Extension<Caller>) -> Response {
         let admin = caller.master_admin().await;
-        admin.map(|()| "a master admin").into_response()
+        admin
+            .map(|user_id| format!("master admin {user_id}"))
+            .into_response()
     }
 
     #[tokio::test]
@@ -421,7 +510,7 @@ mod tests {
         let response = layered.oneshot(request()?).await?;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
-        assert_eq!(&bytes[..], b"a master admin");
+        assert_eq!(&bytes[..], b"master admin admin-1");
         Ok(())
     }
 }

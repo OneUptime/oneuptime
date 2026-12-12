@@ -3,6 +3,9 @@
 //! `ee/Server/SessionLength`, `ee/Server/HelpAndSupport`, `ee/Server/Backup`,
 //! `ee/Server/CustomNotificationChannels`, `ee/Server/AdminHealth`).
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
@@ -10,6 +13,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
+use identity::{tenant, Header, Identities};
 use ou_ee::governance::{
     build_admin_health_router, build_governance_api_router, is_safe_svg, redact_audit_json,
     run_audit_export_tick, select_exportable_audit_batch, validate_branding_image_data_url,
@@ -127,42 +131,59 @@ fn svgs_that_declare_entities_or_stylesheets_are_refused() -> TestResult {
     Ok(())
 }
 
+/// `getUserMiddleware`, `requireUserAuthentication` and
+/// `UserMiddleware.AUTHENTICATION_REQUIRED_MESSAGE`: the refusal of nobody.
+const AUTHENTICATION_REQUIRED: &str =
+    "Authentication required. Please sign in to access this resource.";
+/// `CommonAPI`: the refusal of someone who is no member of the project named.
+const NOT_YOUR_PROJECTS_DATA: &str = "You are not authorized to access this project's data.";
+/// `isAuthorizedMasterAdminMiddleware`'s refusals.
+const ACCESS_TOKEN_REQUIRED: &str = "Unauthorized: Access token is required.";
+const ONLY_MASTER_ADMINS: &str = "Unauthorized: Only master admins can perform this action.";
+/// `getUserMiddleware`'s refusal of a session token it cannot use.
+const INVALID_ACCESS_TOKEN: &str = "AccessToken is invalid or expired. Please refresh your token.";
+/// A bearer token that is no session of anyone's.
+const STALE_SESSION: Header = ("authorization", "Bearer no-longer-a-session");
+
+/// The headers ou-ee once read as its caller, all claiming the most they can.
+fn forged(project: &'static str) -> [Header; 4] {
+    [
+        ("x-master-admin", "true"),
+        ("x-user-id", "a-user"),
+        ("x-project-permissions", "ProjectOwner"),
+        ("projectid", project),
+    ]
+}
+
 /// Node reads a project export's `entriesLostAt` from that project's export
-/// alone (`AuditLogExportEntriesLostAt.readProjectExport`): a project never
-/// learns anything of another project's audit log. The instance route, for
-/// master admins, covers every entry.
+/// alone (`AuditLogExportEntriesLostAt.readProjectExport`), for a signed-in
+/// member of it (`requireUserAuthentication`, `assertAuthenticatedProjectMember`):
+/// a project never learns anything of another project's audit log, and nobody
+/// learns anything. The instance route, for master admins, covers every entry.
 #[tokio::test]
 async fn entries_lost_at_reads_only_the_callers_project() -> TestResult {
     let state = gov_state(trial_license(), false);
+    let ids = Identities::new();
+    let (project_a, project_b, project_c) = (ids.project(), ids.project(), ids.project());
     let recorder = &state.audit_recorder;
     let now = Utc::now();
-    recorder.set_project_retention_days("project-a", 30);
-    recorder.set_project_retention_days("project-b", 1);
-    let a = recorder.record(
-        Some("project-a".into()),
-        "create",
-        "Monitor",
-        &json!({}),
-        now,
-    );
-    let b = recorder.record(
-        Some("project-b".into()),
-        "create",
-        "Monitor",
-        &json!({}),
-        now,
-    );
+    recorder.set_project_retention_days(project_a, 30);
+    recorder.set_project_retention_days(project_b, 1);
+    let a = recorder.record(Some(project_a.into()), "create", "Monitor", &json!({}), now);
+    let b = recorder.record(Some(project_b.into()), "create", "Monitor", &json!({}), now);
     recorder.record(None, "update", "GlobalConfig", &json!({}), now);
-    let router = build_governance_api_router(Arc::clone(&state));
+    let router = build_governance_api_router(Arc::clone(&state), ids.auth());
+    let lost_at = "/audit-log-export/entries-lost-at";
+    let member_of_a = ids.member(project_a, &[])?;
+    let member_of_c = ids.member(project_c, &["ProjectOwner"])?;
 
-    let lost_at = |headers: &'static [(&'static str, &'static str)], uri: &'static str| {
-        request(Method::POST, uri, headers, "{}")
-    };
     let (status, _, body) = send(
         &router,
-        lost_at(
-            &[("projectid", "project-a")],
-            "/audit-log-export/entries-lost-at",
+        request(
+            Method::POST,
+            lost_at,
+            &[member_of_a, tenant(project_a)],
+            "{}",
         )?,
     )
     .await?;
@@ -172,9 +193,11 @@ async fn entries_lost_at_reads_only_the_callers_project() -> TestResult {
     );
     let (status, _, body) = send(
         &router,
-        lost_at(
-            &[("projectid", "project-c")],
-            "/audit-log-export/entries-lost-at",
+        request(
+            Method::POST,
+            lost_at,
+            &[member_of_c, tenant(project_c)],
+            "{}",
         )?,
     )
     .await?;
@@ -182,23 +205,79 @@ async fn entries_lost_at_reads_only_the_callers_project() -> TestResult {
         (status, &body["entriesLostAt"]),
         (StatusCode::OK, &Value::Null)
     );
-    let (status, _, _) = send(
-        &router,
-        lost_at(&[("projectid", "  ")], "/audit-log-export/entries-lost-at")?,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // Nobody is told anything, whatever headers they write.
+    for headers in [&[tenant(project_a)][..], &forged(project_a)[..]] {
+        let (status, _, body) =
+            send(&router, request(Method::POST, lost_at, headers, "{}")?).await?;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::UNAUTHORIZED,
+                json!({ "message": AUTHENTICATION_REQUIRED })
+            ),
+            "{headers:?}"
+        );
+    }
+    // A member of one project asks of another's in vain.
     let (status, _, body) = send(
         &router,
-        lost_at(
-            &[("x-master-admin", "true")],
-            "/audit-log-export/instance/entries-lost-at",
+        request(
+            Method::POST,
+            lost_at,
+            &[member_of_a, tenant(project_b)],
+            "{}",
         )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({ "error": NOT_YOUR_PROJECTS_DATA })
+        )
+    );
+    // A project's API key is no member: the route is a person's.
+    let key = ids.project_api_key(project_a, &["ProjectOwner"])?;
+    let (status, _, _) = send(
+        &router,
+        request(Method::POST, lost_at, &[key, tenant(project_a)], "{}")?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _, body) = send(
+        &router,
+        request(Method::POST, lost_at, &[member_of_a], "{}")?,
+    )
+    .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Project ID is required" })
+        )
+    );
+
+    let instance = "/audit-log-export/instance/entries-lost-at";
+    let (status, _, body) = send(
+        &router,
+        request(Method::POST, instance, &[ids.master_admin()?], "{}")?,
     )
     .await?;
     assert_eq!(
         (status, &body["entriesLostAt"]),
         (StatusCode::OK, &json!(b.retention_date))
+    );
+    let (status, _, body) = send(
+        &router,
+        request(Method::POST, instance, &forged(project_a), "{}")?,
+    )
+    .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": ACCESS_TOKEN_REQUIRED })
+        )
     );
     Ok(())
 }
@@ -323,8 +402,6 @@ fn white_label_license() -> Result<Arc<LicenseProvider>, Box<dyn std::error::Err
     )))
 }
 
-const ADMIN: (&str, &str) = ("x-master-admin", "true");
-
 fn image_data_url(mime: &str, bytes: &[u8]) -> String {
     format!("data:{mime};base64,{}", BASE64_STD.encode(bytes))
 }
@@ -363,13 +440,15 @@ async fn branding_routes_hide_check_and_serve() -> TestResult {
     }
 
     // Without a white-label license every branding route is a plain 404.
-    let hidden = build_governance_api_router(gov_state(trial_license(), false));
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let hidden = build_governance_api_router(gov_state(trial_license(), false), ids.auth());
     for (method, uri) in [
         (Method::GET, "/branding/settings"),
         (Method::PUT, "/branding/settings"),
         (Method::GET, "/branding/logo"),
     ] {
-        let (status, _, body) = send(&hidden, request(method, uri, &[ADMIN], "{}")?).await?;
+        let (status, _, body) = send(&hidden, request(method, uri, &[admin], "{}")?).await?;
         assert_eq!(
             (status, body),
             (StatusCode::NOT_FOUND, json!("Not Found")),
@@ -378,17 +457,36 @@ async fn branding_routes_hide_check_and_serve() -> TestResult {
     }
 
     let state = gov_state(white_label_license()?, false);
-    let router = build_governance_api_router(Arc::clone(&state));
+    let router = build_governance_api_router(Arc::clone(&state), ids.auth());
     let (status, _, _) = send(&router, request(Method::GET, "/branding/logo", &[], "")?).await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    // The settings are a signed-in master admin's (`isAuthorizedMasterAdminMiddleware`).
+    let user = ids.user()?;
     for method in [Method::GET, Method::PUT] {
-        let (status, _, _) =
-            send(&router, request(method, "/branding/settings", &[], "{}")?).await?;
-        assert_eq!(status, StatusCode::FORBIDDEN);
+        for (headers, status, message) in [
+            (&[][..], StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED),
+            (
+                &forged("a")[..],
+                StatusCode::UNAUTHORIZED,
+                ACCESS_TOKEN_REQUIRED,
+            ),
+            (
+                &[user][..],
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ONLY_MASTER_ADMINS,
+            ),
+        ] {
+            let (got, _, body) = send(
+                &router,
+                request(method.clone(), "/branding/settings", headers, "{}")?,
+            )
+            .await?;
+            assert_eq!((got, body), (status, json!({ "message": message })));
+        }
     }
     let (status, _, body) = send(
         &router,
-        request(Method::PUT, "/branding/settings", &[ADMIN], "not json")?,
+        request(Method::PUT, "/branding/settings", &[admin], "not json")?,
     )
     .await?;
     assert_eq!(
@@ -402,7 +500,7 @@ async fn branding_routes_hide_check_and_serve() -> TestResult {
         let body = json!({ field: "data:image/png;base64,AAAA" }).to_string();
         let (status, _, answer) = send(
             &router,
-            request(Method::PUT, "/branding/settings", &[ADMIN], &body)?,
+            request(Method::PUT, "/branding/settings", &[admin], &body)?,
         )
         .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{field}");
@@ -417,7 +515,7 @@ async fn branding_routes_hide_check_and_serve() -> TestResult {
         request(
             Method::PUT,
             "/branding/settings",
-            &[ADMIN],
+            &[admin],
             &json!({ "productName": "Acme" }).to_string(),
         )?,
     )
@@ -441,7 +539,7 @@ async fn branding_routes_hide_check_and_serve() -> TestResult {
         request(
             Method::PUT,
             "/branding/settings",
-            &[ADMIN],
+            &[admin],
             &settings.to_string(),
         )?,
     )
@@ -449,7 +547,7 @@ async fn branding_routes_hide_check_and_serve() -> TestResult {
     assert_eq!(status, StatusCode::OK);
     let (status, _, read) = send(
         &router,
-        request(Method::GET, "/branding/settings", &[ADMIN], "")?,
+        request(Method::GET, "/branding/settings", &[admin], "")?,
     )
     .await?;
     assert_eq!((status, read), (StatusCode::OK, settings));
@@ -483,18 +581,24 @@ async fn branding_routes_hide_check_and_serve() -> TestResult {
     Ok(())
 }
 
-/// The audit export routes: project routes need the Audit Logs feature and a
-/// project; instance routes need a master admin (and, to test, the feature).
+/// The audit export routes: project routes need a signed-in member of the project
+/// and, the Audit Logs feature; instance routes need a signed-in master admin (and,
+/// to test, the feature).
 #[tokio::test]
 async fn audit_export_routes_check_feature_project_and_admin() -> TestResult {
-    let router = build_governance_api_router(gov_state(trial_license(), false));
-    let lapsed = build_governance_api_router(gov_state(lapsed_license(), false));
-    let project = ("projectid", "project-a");
+    let ids = Identities::new();
+    let router = build_governance_api_router(gov_state(trial_license(), false), ids.auth());
+    let lapsed = build_governance_api_router(gov_state(lapsed_license(), false), ids.auth());
+    let project = ids.project();
+    let member = ids.member(project, &[])?;
+    let admin = ids.master_admin()?;
+    let user = ids.user()?;
+    let forged = forged(project);
     for (router, uri, headers, status) in [
         (
             &lapsed,
             "/audit-log-export/test",
-            &[project][..],
+            &[member, tenant(project)][..],
             StatusCode::FORBIDDEN,
         ),
         (
@@ -506,38 +610,69 @@ async fn audit_export_routes_check_feature_project_and_admin() -> TestResult {
         (
             &router,
             "/audit-log-export/test",
-            &[project],
+            &forged,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            "/audit-log-export/test",
+            &[user, tenant(project)],
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            &router,
+            "/audit-log-export/test",
+            &[member, tenant(project)],
             StatusCode::OK,
         ),
         (
             &lapsed,
             "/audit-log-export/entries-lost-at",
-            &[project],
+            &[member, tenant(project)],
             StatusCode::FORBIDDEN,
         ),
         (
             &router,
             "/audit-log-export/instance/test",
             &[],
-            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            "/audit-log-export/instance/test",
+            &forged,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            "/audit-log-export/instance/test",
+            &[user],
+            StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
             &lapsed,
             "/audit-log-export/instance/test",
-            &[ADMIN],
+            &[admin],
             StatusCode::FORBIDDEN,
         ),
         (
             &router,
             "/audit-log-export/instance/test",
-            &[ADMIN],
+            &[admin],
             StatusCode::OK,
         ),
         (
             &router,
             "/audit-log-export/instance/entries-lost-at",
             &[],
-            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
+        ),
+        // The admin's request is then read as any request is (`getUserMiddleware`).
+        (
+            &router,
+            "/audit-log-export/instance/entries-lost-at",
+            &[admin, ("tenantid", "not-a-project")],
+            StatusCode::BAD_REQUEST,
         ),
     ] {
         let (got, _, _) = send(router, request(Method::POST, uri, headers, "{}")?).await?;
@@ -546,66 +681,118 @@ async fn audit_export_routes_check_feature_project_and_admin() -> TestResult {
     Ok(())
 }
 
-/// Team compliance answers only the caller's own project's teams, to a
-/// signed-in user, and only while the feature is licensed.
+/// Team compliance answers only the caller's own project's teams, to a signed-in
+/// member of the project (`getUserMiddleware`, `assertAuthenticatedProjectMember`),
+/// whatever the license says: reading it is runtime behaviour, not configuration.
 #[tokio::test]
 async fn team_compliance_answers_only_the_callers_team() -> TestResult {
-    let state = gov_state(trial_license(), false);
+    let ids = Identities::new();
+    let (project_a, project_b) = (ids.project(), ids.project());
     let team = uuid::Uuid::new_v4();
-    state.teams.write().insert(
-        team,
-        TeamComplianceRecord {
-            team_id: team,
-            project_id: "project-a".to_string(),
-            compliant: false,
-            non_compliant_members: 2,
-        },
-    );
-    let router = build_governance_api_router(state);
-    let lapsed = build_governance_api_router(gov_state(lapsed_license(), false));
+    let record = TeamComplianceRecord {
+        team_id: team,
+        project_id: project_a.to_string(),
+        compliant: false,
+        non_compliant_members: 2,
+    };
+    let state = gov_state(trial_license(), false);
+    state.teams.write().insert(team, record.clone());
+    let lapsed_state = gov_state(lapsed_license(), false);
+    lapsed_state.teams.write().insert(team, record);
+    let router = build_governance_api_router(state, ids.auth());
+    let lapsed = build_governance_api_router(lapsed_state, ids.auth());
     let uri = format!("/team/compliance-status/{team}");
-    let user = ("x-user-id", "user-1");
-    for (router, uri, headers, status) in [
+    let member_of_a = ids.member(project_a, &[])?;
+    let member_of_b = ids.member(project_b, &["ProjectOwner"])?;
+    let expected =
+        json!({ "teamId": team.to_string(), "compliant": false, "nonCompliantMembers": 2 });
+    for router in [&router, &lapsed] {
+        let (status, _, body) = send(
+            router,
+            request(Method::GET, &uri, &[member_of_a, tenant(project_a)], "")?,
+        )
+        .await?;
+        assert_eq!((status, body), (StatusCode::OK, expected.clone()));
+    }
+    let long = "x".repeat(79) + "\u{1F600}" + "tail";
+    let unknown = format!("/team/compliance-status/{}", uuid::Uuid::new_v4());
+    for (uri, headers, status, body) in [
         (
-            &lapsed,
             uri.as_str(),
-            &[("projectid", "project-a"), user][..],
-            StatusCode::FORBIDDEN,
-        ),
-        (&router, uri.as_str(), &[user], StatusCode::UNAUTHORIZED),
-        (
-            &router,
-            uri.as_str(),
-            &[("projectid", "project-a")],
+            &[tenant(project_a)][..],
             StatusCode::UNAUTHORIZED,
+            json!({ "error": AUTHENTICATION_REQUIRED }),
         ),
         (
-            &router,
-            "/team/compliance-status/not-a-uuid",
-            &[("projectid", "project-a"), user],
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            &router,
             uri.as_str(),
-            &[("projectid", "project-b"), user],
-            StatusCode::NOT_FOUND,
+            &forged(project_a)[..],
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": AUTHENTICATION_REQUIRED }),
+        ),
+        // A session token that no longer works is refused as the middleware refuses it.
+        (
+            uri.as_str(),
+            &[STALE_SESSION, tenant(project_a)],
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": INVALID_ACCESS_TOKEN }),
+        ),
+        (
+            uri.as_str(),
+            &[member_of_a],
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Project ID is required" }),
+        ),
+        (
+            "/team/compliance-status/not-a-uuid",
+            &[member_of_a, tenant(project_a)],
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Invalid ID format: \"not-a-uuid\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\")." }),
+        ),
+        (
+            &format!("/team/compliance-status/{long}"),
+            &[member_of_a, tenant(project_a)],
+            StatusCode::BAD_REQUEST,
+            json!({ "error": format!("Invalid ID format: \"{}…\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").", "x".repeat(79)) }),
+        ),
+        // Another project's team and a team that does not exist are refused alike.
+        (
+            uri.as_str(),
+            &[member_of_b, tenant(project_b)],
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({ "error": NOT_YOUR_PROJECTS_DATA }),
+        ),
+        (
+            unknown.as_str(),
+            &[member_of_a, tenant(project_a)],
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({ "error": NOT_YOUR_PROJECTS_DATA }),
+        ),
+        // A member of B who names A is no member of A.
+        (
+            uri.as_str(),
+            &[member_of_b, tenant(project_a)],
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({ "error": NOT_YOUR_PROJECTS_DATA }),
         ),
     ] {
-        let (got, _, _) = send(router, request(Method::GET, uri, headers, "")?).await?;
-        assert_eq!(got, status, "{uri} {headers:?}");
+        let (got, _, answer) = send(&router, request(Method::GET, uri, headers, "")?).await?;
+        assert_eq!((got, answer), (status, body), "{uri} {headers:?}");
     }
-    let (status, _, body) = send(
+    // A value of 80 units or fewer is repeated whole.
+    let eighty = "y".repeat(80);
+    let (_, _, answer) = send(
         &router,
-        request(Method::GET, &uri, &[("projectid", "project-a"), user], "")?,
+        request(
+            Method::GET,
+            &format!("/team/compliance-status/{eighty}"),
+            &[member_of_a, tenant(project_a)],
+            "",
+        )?,
     )
     .await?;
     assert_eq!(
-        (status, body),
-        (
-            StatusCode::OK,
-            json!({ "teamId": team.to_string(), "compliant": false, "nonCompliantMembers": 2 })
-        )
+        answer["error"],
+        json!(format!("Invalid ID format: \"{eighty}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\")."))
     );
     Ok(())
 }
@@ -614,15 +801,23 @@ async fn team_compliance_answers_only_the_callers_team() -> TestResult {
 /// channel: each refuses who may not use it and answers who may.
 #[tokio::test]
 async fn admin_routes_refuse_and_answer() -> TestResult {
+    let ids = Identities::new();
+    let me = uuid::Uuid::new_v4().to_string();
+    let admin = ids.session_of(&me, true)?;
+    let user = ids.user()?;
+    let master_key = ids.master_api_key();
+    let project = ids.project();
+    let project_key = ids.project_api_key(project, &["ProjectOwner"])?;
     let state = gov_state(trial_license(), false);
     state.active_sessions.write().extend([
-        ("me".to_string(), 600),
+        (me.clone(), 600),
         ("other".to_string(), 900),
         ("new".to_string(), 5),
     ]);
-    let router = build_governance_api_router(Arc::clone(&state));
-    let lapsed = build_governance_api_router(gov_state(lapsed_license(), false));
+    let router = build_governance_api_router(Arc::clone(&state), ids.auth());
+    let lapsed = build_governance_api_router(gov_state(lapsed_license(), false), ids.auth());
     let preview = json!({ "sessionLengthInMinutes": 60 }).to_string();
+    let forged = forged(project);
     for (router, method, uri, headers, body, status) in [
         (
             &router,
@@ -630,13 +825,29 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
             "/session-length/preview",
             &[][..],
             preview.as_str(),
-            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            Method::POST,
+            "/session-length/preview",
+            &forged,
+            preview.as_str(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            Method::POST,
+            "/session-length/preview",
+            &[user],
+            preview.as_str(),
+            StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
             &lapsed,
             Method::POST,
             "/session-length/preview",
-            &[ADMIN],
+            &[admin],
             preview.as_str(),
             StatusCode::FORBIDDEN,
         ),
@@ -651,10 +862,59 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
         (
             &router,
             Method::GET,
+            "/global-config/help-and-support/links",
+            &forged,
+            "",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            Method::GET,
             "/global-config/help-and-support",
             &[],
             "",
-            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            Method::GET,
+            "/global-config/help-and-support",
+            &forged,
+            "",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            Method::GET,
+            "/global-config/help-and-support",
+            &[user],
+            "",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        // The master API key reads the settings; a project's key is no master key.
+        (
+            &router,
+            Method::GET,
+            "/global-config/help-and-support",
+            &[master_key],
+            "",
+            StatusCode::OK,
+        ),
+        (
+            &router,
+            Method::GET,
+            "/global-config/help-and-support",
+            &[project_key],
+            "",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            Method::GET,
+            "/global-config/help-and-support",
+            &[admin],
+            "",
+            StatusCode::OK,
         ),
         (
             &router,
@@ -662,13 +922,30 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
             "/global-config/help-and-support",
             &[],
             "{}",
-            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
+        ),
+        // Changing them takes a master admin's session: never the key.
+        (
+            &router,
+            Method::POST,
+            "/global-config/help-and-support",
+            &[master_key],
+            "{}",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            Method::POST,
+            "/global-config/help-and-support",
+            &forged,
+            "{}",
+            StatusCode::UNAUTHORIZED,
         ),
         (
             &lapsed,
             Method::POST,
             "/global-config/help-and-support",
-            &[ADMIN],
+            &[admin],
             "{}",
             StatusCode::FORBIDDEN,
         ),
@@ -678,21 +955,45 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
             "/backup/overview",
             &[],
             "",
-            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            Method::GET,
+            "/backup/overview",
+            &forged,
+            "",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            Method::GET,
+            "/backup/overview",
+            &[user],
+            "",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            &router,
+            Method::GET,
+            "/backup/overview",
+            &[admin],
+            "",
+            StatusCode::OK,
         ),
         (
             &router,
             Method::POST,
             "/backup/run-now",
-            &[],
+            &forged,
             "",
-            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
         ),
         (
             &lapsed,
             Method::POST,
             "/backup/run-now",
-            &[ADMIN],
+            &[admin],
             "",
             StatusCode::FORBIDDEN,
         ),
@@ -700,15 +1001,23 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
             &router,
             Method::POST,
             "/backup/test",
-            &[],
+            &forged,
             "",
-            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            &router,
+            Method::POST,
+            "/backup/test",
+            &[admin],
+            "",
+            StatusCode::OK,
         ),
         (
             &lapsed,
             Method::POST,
             "/backup/restore",
-            &[ADMIN],
+            &[admin],
             "",
             StatusCode::FORBIDDEN,
         ),
@@ -716,9 +1025,9 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
             &router,
             Method::POST,
             "/backup/find",
-            &[],
+            &forged,
             "",
-            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
         ),
         (
             &router,
@@ -729,17 +1038,14 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
             StatusCode::UNAUTHORIZED,
         ),
     ] {
-        let mut all: Vec<(&str, &str)> = headers.to_vec();
+        let mut all: Vec<Header> = headers.to_vec();
         all.push(("content-type", "application/json"));
         let (got, _, _) = send(router, request(method.clone(), uri, &all, body)?).await?;
         assert_eq!(got, status, "{method} {uri} {headers:?}");
     }
 
-    let json_admin = [
-        ADMIN,
-        ("content-type", "application/json"),
-        ("x-user-id", "me"),
-    ];
+    // The preview counts the admin's own session among those it would end.
+    let json_admin = [admin, ("content-type", "application/json")];
     let (_, _, previewed) = send(
         &router,
         request(
@@ -754,12 +1060,95 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
         previewed,
         json!({ "peopleSignedOut": 2, "includesYou": true })
     );
+    let (_, _, previewed) = send(
+        &router,
+        request(
+            Method::POST,
+            "/session-length/preview",
+            &[ids.master_admin()?, ("content-type", "application/json")],
+            &preview,
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        previewed,
+        json!({ "peopleSignedOut": 2, "includesYou": false })
+    );
+    // The help links are a person's: never an API key's, and nobody's.
+    let (status, _, body) = send(
+        &router,
+        request(
+            Method::GET,
+            "/global-config/help-and-support/links",
+            &[project_key, tenant(project)],
+            "",
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({ "error": "Sign in to OneUptime as yourself to see where to get help." })
+        )
+    );
+    let (status, _, body) = send(
+        &router,
+        request(
+            Method::GET,
+            "/global-config/help-and-support/links",
+            &[],
+            "",
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": AUTHENTICATION_REQUIRED })
+        )
+    );
+    let (status, _, body) = send(
+        &router,
+        request(
+            Method::GET,
+            "/global-config/help-and-support/links",
+            &[STALE_SESSION],
+            "",
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": INVALID_ACCESS_TOKEN })
+        )
+    );
+    let (status, _, links) = send(
+        &router,
+        request(
+            Method::GET,
+            "/global-config/help-and-support/links",
+            &[user],
+            "",
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, links),
+        (
+            StatusCode::OK,
+            json!({ "docsUrl": null, "supportUrl": null, "supportEmail": null })
+        )
+    );
     let (_, _, links) = send(
         &lapsed,
         request(
             Method::GET,
             "/global-config/help-and-support/links",
-            &[("x-user-id", "me")],
+            &[user],
             "",
         )?,
     )
@@ -783,7 +1172,7 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
         s.internal_service_secret = "please-change-this-secret".to_string();
     }
     let (status, _, _) = send(
-        &build_governance_api_router(shipped),
+        &build_governance_api_router(shipped, ids.auth()),
         request(
             Method::POST,
             "/custom-channel/send",
@@ -799,33 +1188,73 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
     Ok(())
 }
 
-/// Every AdminHealth route answers master admins while Instance Health is
-/// licensed, and nobody else.
+/// Every AdminHealth dashboard answers master admins and the master API key while
+/// Instance Health is licensed, and nobody else; the query console answers a
+/// master admin's session only.
 #[tokio::test]
 async fn admin_health_routes_need_an_admin_and_the_feature() -> TestResult {
-    let router = build_admin_health_router(gov_state(trial_license(), false));
-    let lapsed = build_admin_health_router(gov_state(lapsed_license(), false));
-    for (method, uri) in [
-        (Method::GET, "/overview"),
-        (Method::GET, "/queues"),
-        (Method::GET, "/redis"),
-        (Method::GET, "/queues/email/failed-jobs"),
-        (Method::GET, "/clickhouse-cluster"),
-        (Method::GET, "/clickhouse-telemetry-ingestion"),
-        (Method::GET, "/clickhouse-telemetry-ingestion-by-project"),
-        (Method::GET, "/postgres-cluster"),
-        (Method::POST, "/query/postgres"),
+    let ids = Identities::new();
+    let router = build_admin_health_router(gov_state(trial_license(), false), ids.auth());
+    let lapsed = build_admin_health_router(gov_state(lapsed_license(), false), ids.auth());
+    let admin = ids.master_admin()?;
+    let user = ids.user()?;
+    let master_key = ids.master_api_key();
+    let project = ids.project();
+    let project_key = ids.project_api_key(project, &["ProjectOwner"])?;
+    let json = ("content-type", "application/json");
+    let query = json!({ "query": "SELECT 1" }).to_string();
+    for (method, uri, takes_the_key) in [
+        (Method::GET, "/overview", true),
+        (Method::GET, "/queues", true),
+        (Method::GET, "/redis", true),
+        (Method::GET, "/queues/email/failed-jobs", true),
+        (Method::GET, "/clickhouse-cluster", true),
+        (Method::GET, "/clickhouse-telemetry-ingestion", true),
+        (
+            Method::GET,
+            "/clickhouse-telemetry-ingestion-by-project",
+            true,
+        ),
+        (Method::GET, "/postgres-cluster", true),
+        (Method::POST, "/query/postgres", false),
     ] {
-        let json = ("content-type", "application/json");
-        let query = json!({ "query": "SELECT 1" }).to_string();
-        let (status, _, _) = send(&router, request(method.clone(), uri, &[json], &query)?).await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
-        let (status, _, _) = send(
-            &lapsed,
-            request(method.clone(), uri, &[ADMIN, json], &query)?,
-        )
-        .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        let key_answer = if takes_the_key {
+            StatusCode::OK
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        for (router, headers, status) in [
+            (&router, &[json][..], StatusCode::UNAUTHORIZED),
+            (
+                &router,
+                &[forged(project).as_slice(), &[json]].concat(),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (&router, &[user, json], StatusCode::UNPROCESSABLE_ENTITY),
+            (&router, &[project_key, json], StatusCode::UNAUTHORIZED),
+            // Repeated `apikey` lines name no key at all.
+            (
+                &router,
+                &[master_key, master_key, json],
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                &router,
+                &[("apikey", "not-a-key"), json],
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                &router,
+                &[("apikey", "5a4e3c2b1d0f4e9a8b7c6d5e4f3a2b1c"), json],
+                StatusCode::UNAUTHORIZED,
+            ),
+            (&router, &[master_key, json], key_answer),
+            (&lapsed, &[admin, json], StatusCode::FORBIDDEN),
+            (&router, &[admin, json], StatusCode::OK),
+        ] {
+            let (got, _, _) = send(router, request(method.clone(), uri, headers, &query)?).await?;
+            assert_eq!(got, status, "{uri} {headers:?}");
+        }
     }
     Ok(())
 }

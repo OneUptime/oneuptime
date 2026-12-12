@@ -19,7 +19,7 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
-use crate::caller::{with_callers, Caller, EeAuth};
+use crate::caller::{thrown, with_callers, Caller, EeAuth};
 
 /// Pinned Stripe API version (`Stripe-Version` header).
 pub const PINNED_STRIPE_VERSION: &str = "2022-08-01";
@@ -856,14 +856,6 @@ async fn billing_webhook_handler(
         .into_response()
 }
 
-/// A refusal a Node billing route throws, as Node's `expressErrorHandler` answers what
-/// a route hands to `next(err)`: `status` and `{ "error": ... }`. (A middleware's
-/// refusal, sent with `Response.sendErrorResponse`, says `message` instead: the
-/// caller layer's.)
-fn refused(status: StatusCode, message: &str) -> Response {
-    (status, Json(serde_json::json!({ "error": message }))).into_response()
-}
-
 /// `GET /billing/pay-as-you-go-status` (`BillingAPI`): whether the project may run
 /// pay-as-you-go work, for a signed-in member of it or a master admin.
 async fn pay_as_you_go_status_handler(
@@ -875,12 +867,12 @@ async fn pay_as_you_go_status_handler(
         Err(refusal) => return refusal,
     };
     let Some(pid) = session.project_id() else {
-        return refused(StatusCode::BAD_REQUEST, "Project ID is required");
+        return thrown(StatusCode::BAD_REQUEST, "Project ID is required");
     };
     // Members read the feature gate, never card or invoice details (Node:
     // `CallerPermission.isProjectMember`), and so do master admins.
     if !session.is_project_member() && !session.is_master_admin() {
-        return refused(
+        return thrown(
             StatusCode::BAD_REQUEST,
             "You do not have access to this project",
         );
@@ -906,7 +898,7 @@ async fn customer_balance_handler(
         Err(refusal) => return refusal,
     };
     if !state.is_billing_enabled {
-        return refused(
+        return thrown(
             StatusCode::BAD_REQUEST,
             "Billing is not enabled for this server",
         );
@@ -914,7 +906,7 @@ async fn customer_balance_handler(
     if !session.holds_any_of(PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS)
         && !session.is_master_admin()
     {
-        return refused(
+        return thrown(
             StatusCode::BAD_REQUEST,
             "You need Project Owner, Manage Billing or a billing role to view the billing balance.",
         );
@@ -922,11 +914,11 @@ async fn customer_balance_handler(
     // Node looks the project up by the one the request names (`getTenantId`), and
     // `findOneById` refuses a lookup with no id.
     let Some(pid) = session.project_id() else {
-        return refused(StatusCode::BAD_REQUEST, "findOneById.id is required");
+        return thrown(StatusCode::BAD_REQUEST, "findOneById.id is required");
     };
     let customer_id = state.project_customers.read().get(pid).cloned();
     let Some(cid) = customer_id else {
-        return refused(
+        return thrown(
             StatusCode::BAD_REQUEST,
             "Payment Provider customer not found",
         );

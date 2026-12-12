@@ -1,6 +1,9 @@
 //! Exhaustive integration, security & guard tests for `ou_ee::marketplace`, `ou_ee::scim`,
 //! `ou_ee::governance`, and `ou_ee::lib` (`#13754`, `#13755`).
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use async_trait::async_trait;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -10,6 +13,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
+use identity::Identities;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_ee::governance::{
@@ -1187,7 +1191,12 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         custom_channel_sends: RwLock::new(Vec::new()),
     });
     // Without MasterAdmin AND with invalid JSON, disallowed installation MUST still return 404 (indistinguishable)!
-    let dis_app = build_governance_api_router(dis_gov);
+    let ids = Identities::new();
+    let proj_a = ids.project();
+    let proj_b = ids.project();
+    let (admin_header, admin_token) = ids.session_of("admin-1", true)?;
+    let (member_header, member_token) = ids.member(proj_a, &[])?;
+    let dis_app = build_governance_api_router(dis_gov, ids.auth());
     assert_eq!(
         dis_app
             .oneshot(
@@ -1216,7 +1225,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 team_a,
                 TeamComplianceRecord {
                     team_id: team_a,
-                    project_id: "proj-a".to_string(),
+                    project_id: proj_a.to_string(),
                     compliant: true,
                     non_compliant_members: 0,
                 },
@@ -1225,7 +1234,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 team_b,
                 TeamComplianceRecord {
                     team_id: team_b,
-                    project_id: "proj-b".to_string(),
+                    project_id: proj_b.to_string(),
                     compliant: false,
                     non_compliant_members: 2,
                 },
@@ -1239,7 +1248,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         backup_runs: RwLock::new(Vec::new()),
         custom_channel_sends: RwLock::new(Vec::new()),
     });
-    let gov_app = build_governance_api_router(Arc::clone(&gov_state));
+    let gov_app = build_governance_api_router(Arc::clone(&gov_state), ids.auth());
     let png_url = format!("data:image/png;base64,{}", BASE64_STD.encode(png_bytes));
     let svg_url = format!("data:image/svg+xml;base64,{}", BASE64_STD.encode(safe_svg));
     assert_eq!(
@@ -1249,7 +1258,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 Request::builder()
                     .method(Method::PUT)
                     .uri("/branding/settings")
-                    .header("x-master-admin", "true")
+                    .header(admin_header, admin_token)
                     .body(Body::from(
                         json!({
                             "productName": "AcmeOps",
@@ -1303,15 +1312,15 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         Some("attachment") // SVG MUST be attachment!
     );
 
-    // TeamCompliance: own team -> 200; foreign-project team & nonexistent team -> IDENTICAL 404 body!
+    // TeamCompliance: own team -> 200; foreign-project team & nonexistent team -> IDENTICAL 422 body!
     assert_eq!(
         gov_app
             .clone()
             .oneshot(
                 Request::builder()
                     .uri(format!("/team/compliance-status/{team_a}"))
-                    .header("projectid", "proj-a")
-                    .header("x-user-id", "u1")
+                    .header(member_header, member_token)
+                    .header("tenantid", proj_a)
                     .body(Body::empty())?
             )
             .await?
@@ -1323,8 +1332,8 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         .oneshot(
             Request::builder()
                 .uri(format!("/team/compliance-status/{team_b}"))
-                .header("projectid", "proj-a")
-                .header("x-user-id", "u1")
+                .header(member_header, member_token)
+                .header("tenantid", proj_a)
                 .body(Body::empty())?,
         )
         .await?;
@@ -1333,13 +1342,13 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         .oneshot(
             Request::builder()
                 .uri(format!("/team/compliance-status/{}", Uuid::new_v4()))
-                .header("projectid", "proj-a")
-                .header("x-user-id", "u1")
+                .header(member_header, member_token)
+                .header("tenantid", proj_a)
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(foreign_resp.status(), StatusCode::NOT_FOUND);
-    assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(foreign_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(missing_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         foreign_resp.into_body().collect().await?.to_bytes(),
         missing_resp.into_body().collect().await?.to_bytes()
@@ -1352,8 +1361,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
             Request::builder()
                 .method(Method::POST)
                 .uri("/session-length/preview")
-                .header("x-master-admin", "true")
-                .header("x-user-id", "admin-1")
+                .header(admin_header, admin_token)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"sessionLengthInMinutes":60}"#))?,
         )
@@ -1370,7 +1378,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 Request::builder()
                     .method(Method::POST)
                     .uri("/global-config/help-and-support")
-                    .header("x-master-admin", "true")
+                    .header(admin_header, admin_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"docsUrl":"https://docs.acme.test"}"#))?
             )
@@ -1384,7 +1392,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
             .oneshot(
                 Request::builder()
                     .uri("/global-config/help-and-support/links")
-                    .header("x-user-id", "u1")
+                    .header(member_header, member_token)
                     .body(Body::empty())?
             )
             .await?
@@ -1398,7 +1406,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 Request::builder()
                     .method(Method::POST)
                     .uri("/backup/run-now")
-                    .header("x-master-admin", "true")
+                    .header(admin_header, admin_token)
                     .body(Body::empty())?
             )
             .await?
@@ -1411,7 +1419,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
             .oneshot(
                 Request::builder()
                     .uri("/backup/overview")
-                    .header("x-master-admin", "true")
+                    .header(admin_header, admin_token)
                     .body(Body::empty())?
             )
             .await?
@@ -1436,7 +1444,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
     );
 
     // AdminHealth console routes + read-only query guard
-    let health_app = build_admin_health_router(Arc::clone(&gov_state));
+    let health_app = build_admin_health_router(Arc::clone(&gov_state), ids.auth());
     for path in [
         "/overview",
         "/queues",
@@ -1453,7 +1461,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 .oneshot(
                     Request::builder()
                         .uri(path)
-                        .header("x-master-admin", "true")
+                        .header(admin_header, admin_token)
                         .body(Body::empty())?
                 )
                 .await?
@@ -1468,7 +1476,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 Request::builder()
                     .method(Method::POST)
                     .uri("/query/postgres")
-                    .header("x-master-admin", "true")
+                    .header(admin_header, admin_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"query":"DELETE FROM users"}"#))?
             )
@@ -1482,7 +1490,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 Request::builder()
                     .method(Method::POST)
                     .uri("/query/postgres")
-                    .header("x-master-admin", "true")
+                    .header(admin_header, admin_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"query":"SELECT 1"}"#))?
             )

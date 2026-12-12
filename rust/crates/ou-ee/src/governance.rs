@@ -3,12 +3,13 @@
 //! cross-tenant isolation, session-length preview, help & support links, backup management,
 //! custom notification channels, and admin instance health console (`#13755`).
 
+use crate::caller::{thrown, with_callers, Caller, EeAuth, NOT_YOUR_PROJECTS_DATA};
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -673,16 +674,11 @@ impl fmt::Debug for GovernanceApiState {
     }
 }
 
-fn is_master_admin(headers: &HeaderMap) -> bool {
-    headers
-        .get("x-master-admin")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true")
-}
-
-/// Builds the Governance `/api` router (per-route auth/stealth-gate ONLY, never blanket `.layer`).
-pub fn build_governance_api_router(state: Arc<GovernanceApiState>) -> Router {
-    Router::new()
+/// Builds the Governance `/api` router (per-route auth/stealth-gate ONLY, never blanket
+/// `.layer`): each route asks the caller layer `auth` backs for its caller, as its Node
+/// route's middleware does.
+pub fn build_governance_api_router(state: Arc<GovernanceApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
         // Stealth Branding routes: entitlement gate runs FIRST before auth/parsing!
         .route(
             "/branding/settings",
@@ -735,12 +731,14 @@ pub fn build_governance_api_router(state: Arc<GovernanceApiState>) -> Router {
         .route("/backup/find", post(backup_find_handler))
         // CustomNotificationChannels (internal service auth only)
         .route("/custom-channel/send", post(custom_channel_send_handler))
-        .with_state(state)
+        .with_state(state);
+    with_callers(router, auth)
 }
 
-/// Builds the AdminHealth router mounted under `/admin-health` (MasterAdmin per route).
-pub fn build_admin_health_router(state: Arc<GovernanceApiState>) -> Router {
-    Router::new()
+/// Builds the AdminHealth router mounted under `/admin-health` (MasterAdmin per route,
+/// from the session the caller layer `auth` backs reads).
+pub fn build_admin_health_router(state: Arc<GovernanceApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
         .route("/overview", get(admin_health_overview))
         .route("/queues", get(admin_health_queues))
         .route("/redis", get(admin_health_redis))
@@ -759,7 +757,8 @@ pub fn build_admin_health_router(state: Arc<GovernanceApiState>) -> Router {
         )
         .route("/postgres-cluster", get(admin_health_postgres_cluster))
         .route("/query/{engine}", post(admin_health_query_engine))
-        .with_state(state)
+        .with_state(state);
+    with_callers(router, auth)
 }
 
 async fn stealth_branding_allowed(state: &GovernanceApiState) -> bool {
@@ -775,14 +774,14 @@ fn stealth_not_found() -> Response {
 
 async fn branding_get_settings(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
     // Stealth 404 gate runs FIRST — before auth or anything else!
     if !stealth_branding_allowed(&state).await {
         return stealth_not_found();
     }
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refusal) = caller.master_admin().await {
+        return refusal;
     }
     let cfg = state.branding.read().clone();
     (StatusCode::OK, Json(cfg)).into_response()
@@ -790,15 +789,15 @@ async fn branding_get_settings(
 
 async fn branding_put_settings(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
     raw_body: axum::body::Bytes,
 ) -> Response {
     // Stealth 404 gate runs FIRST — before auth OR body parsing!
     if !stealth_branding_allowed(&state).await {
         return stealth_not_found();
     }
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refusal) = caller.master_admin().await {
+        return refusal;
     }
     let Ok(body) = serde_json::from_slice::<BrandingSettings>(&raw_body) else {
         return (
@@ -907,10 +906,20 @@ where
     (StatusCode::OK, headers, img.bytes).into_response()
 }
 
+/// `POST /audit-log-export/test` (`AuditLogExportAPI`): a signed-in member of the
+/// project the request names (`requireUserAuthentication`,
+/// `assertAuthenticatedProjectMember`), while the license lets audit exports be set up.
 async fn audit_export_project_test(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
+    let session = match caller.signed_in().await {
+        Ok(session) => session,
+        Err(refusal) => return refusal,
+    };
+    if let Err(refusal) = session.assert_authenticated_project_member() {
+        return refusal;
+    }
     if !state
         .license
         .can_configure_feature(EnterpriseFeature::AuditLogs, Utc::now())
@@ -918,16 +927,25 @@ async fn audit_export_project_test(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if !headers.contains_key("projectid") {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
+/// `POST /audit-log-export/entries-lost-at` (`AuditLogExportEntriesLostAt.readProjectExport`):
+/// as the test route, a signed-in member of the project the request names, and only of
+/// that project's entries. Node reads them for one export of the project, named by
+/// `exportId`; this state keeps no exports, so the project's entries stand for its export.
 async fn audit_export_project_lost_at(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
+    let session = match caller.signed_in().await {
+        Ok(session) => session,
+        Err(refusal) => return refusal,
+    };
+    let project_id = match session.assert_authenticated_project_member() {
+        Ok(project_id) => project_id,
+        Err(refusal) => return refusal,
+    };
     if !state
         .license
         .is_feature_active(EnterpriseFeature::AuditLogs, Utc::now())
@@ -935,21 +953,17 @@ async fn audit_export_project_lost_at(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(project_id) = headers
-        .get("projectid")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
     // Only the caller's project's entries: a project learns nothing of
     // another's audit log (Node reads the project's own export).
     let oldest = state
         .audit_recorder
         .entries()
         .into_iter()
-        .filter(|e| e.project_id.as_deref() == Some(project_id))
+        .filter(|e| {
+            e.project_id
+                .as_deref()
+                .is_some_and(|project| project.eq_ignore_ascii_case(project_id))
+        })
         .map(|e| e.retention_date)
         .min();
     (
@@ -961,10 +975,10 @@ async fn audit_export_project_lost_at(
 
 async fn audit_export_instance_test(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refusal) = caller.master_admin_session().await {
+        return refusal;
     }
     if !state
         .license
@@ -978,10 +992,10 @@ async fn audit_export_instance_test(
 
 async fn audit_export_instance_lost_at(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refusal) = caller.master_admin_session().await {
+        return refusal;
     }
     let oldest = state
         .audit_recorder
@@ -996,40 +1010,39 @@ async fn audit_export_instance_lost_at(
         .into_response()
 }
 
+/// `GET /team/compliance-status/{teamId}` (`TeamComplianceAPI`): for a signed-in member
+/// of the project the request names (`getUserMiddleware`,
+/// `assertAuthenticatedProjectMember`), about a team of that project. Reading it is
+/// runtime behaviour, not configuration: it answers whatever the license says.
 async fn team_compliance_status_handler(
     State(state): State<Arc<GovernanceApiState>>,
     AxumPath(team_id_raw): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if !state
-        .license
-        .is_feature_active(EnterpriseFeature::TeamCompliance, Utc::now())
-        .await
-    {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(caller_project_id) = headers
-        .get("projectid")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let session = match caller.session().await {
+        Ok(session) => session,
+        Err(refusal) => return refusal,
+    };
+    let caller_project_id = match session.assert_authenticated_project_member() {
+        Ok(project_id) => project_id,
+        Err(refusal) => return refusal,
+    };
+    // `ObjectID.validateUUID`.
+    let Some(team_id) = Uuid::try_parse(&team_id_raw)
+        .ok()
+        .filter(|_| team_id_raw.len() == 36)
     else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    if !headers.contains_key("x-user-id") {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Ok(team_id) = Uuid::parse_str(&team_id_raw) else {
-        return (
+        let refused = refused_value(&team_id_raw);
+        return thrown(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Invalid teamId UUID" })),
-        )
-            .into_response();
+            &format!("Invalid ID format: \"{refused}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\")."),
+        );
     };
-    // Identical 404 wording for nonexistent vs foreign-project teams (prevents responder enumeration!).
+    // A team of another project and a missing one are refused alike
+    // (`CommonAPI.assertResourceBelongsToProject`): nobody learns which teams exist.
     let guard = state.teams.read();
     match guard.get(&team_id) {
-        Some(rec) if rec.project_id == caller_project_id => (
+        Some(rec) if rec.project_id.eq_ignore_ascii_case(caller_project_id) => (
             StatusCode::OK,
             Json(serde_json::json!({
                 "teamId": rec.team_id.to_string(),
@@ -1038,12 +1051,26 @@ async fn team_compliance_status_handler(
             })),
         )
             .into_response(),
-        _ => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Team not found" })),
-        )
-            .into_response(),
+        _ => thrown(StatusCode::UNPROCESSABLE_ENTITY, NOT_YOUR_PROJECTS_DATA),
     }
+}
+
+/// As much of a refused value as Node's messages repeat (`refusedValue`): its first 80
+/// UTF-16 units and "…", never half a character; a shorter value whole.
+fn refused_value(value: &str) -> String {
+    const MAX_REFUSED_VALUE_LENGTH: usize = 80;
+    if value.encode_utf16().count() <= MAX_REFUSED_VALUE_LENGTH {
+        return value.to_string();
+    }
+    let mut used = 0;
+    let kept: String = value
+        .chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= MAX_REFUSED_VALUE_LENGTH
+        })
+        .collect();
+    format!("{kept}…")
 }
 
 #[derive(Debug, Deserialize)]
@@ -1052,14 +1079,18 @@ struct SessionLengthPreviewBody {
     session_length_in_minutes: u64,
 }
 
+/// `POST /session-length/preview` (`SessionLengthAPI`): for a signed-in master admin,
+/// how many people a session length would sign out, and whether the admin is one.
+/// Node asks that of the admin's own session; the sessions here are kept by person.
 async fn session_length_preview_handler(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
     Json(body): Json<SessionLengthPreviewBody>,
 ) -> Response {
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+    let caller_id = match caller.master_admin().await {
+        Ok(user_id) => user_id,
+        Err(refusal) => return refusal,
+    };
     if !state
         .license
         .can_configure_feature(EnterpriseFeature::SessionLength, Utc::now())
@@ -1067,17 +1098,13 @@ async fn session_length_preview_handler(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let caller_id = headers
-        .get("x-user-id")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
     let sessions = state.active_sessions.read();
     let mut people_signed_out = 0usize;
     let mut includes_you = false;
     for (uid, &age_mins) in sessions.iter() {
         if age_mins >= body.session_length_in_minutes {
             people_signed_out += 1;
-            if uid == caller_id {
+            if uid.eq_ignore_ascii_case(&caller_id) {
                 includes_you = true;
             }
         }
@@ -1092,12 +1119,21 @@ async fn session_length_preview_handler(
         .into_response()
 }
 
+/// `HelpAndSupportAPI`: the links route is a person's, never an API key's.
+const HELP_LINKS_NEED_A_PERSON: &str = "Sign in to OneUptime as yourself to see where to get help.";
+
+/// `GET /global-config/help-and-support/links`: for a signed-in person
+/// (`getUserMiddleware`, `assertAuthenticatedUser`).
 async fn help_and_support_links_handler(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if !headers.contains_key("x-user-id") && !is_master_admin(&headers) {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let session = match caller.session().await {
+        Ok(session) => session,
+        Err(refusal) => return refusal,
+    };
+    if let Err(refusal) = session.assert_authenticated_user(HELP_LINKS_NEED_A_PERSON) {
+        return refusal;
     }
     if !state
         .license
@@ -1110,24 +1146,26 @@ async fn help_and_support_links_handler(
     (StatusCode::OK, Json(cfg)).into_response()
 }
 
+/// `GET /global-config/help-and-support`: a master admin, or the master API key (read-only).
 async fn help_and_support_get_handler(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refusal) = caller.master_admin_or_master_api_key().await {
+        return refusal;
     }
     let cfg = state.help_and_support.read().clone();
     (StatusCode::OK, Json(cfg)).into_response()
 }
 
+/// `POST /global-config/help-and-support`: a signed-in master admin, never the key.
 async fn help_and_support_post_handler(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
     Json(body): Json<HelpAndSupportSettings>,
 ) -> Response {
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refusal) = caller.master_admin().await {
+        return refusal;
     }
     if !state
         .license
@@ -1142,10 +1180,10 @@ async fn help_and_support_post_handler(
 
 async fn backup_overview_handler(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refusal) = caller.master_admin_session().await {
+        return refusal;
     }
     let runs = state.backup_runs.read().clone();
     (
@@ -1157,10 +1195,10 @@ async fn backup_overview_handler(
 
 async fn backup_run_now_handler(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refusal) = caller.master_admin_session().await {
+        return refusal;
     }
     if !state
         .license
@@ -1180,10 +1218,10 @@ async fn backup_run_now_handler(
 
 async fn backup_action_handler(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refusal) = caller.master_admin_session().await {
+        return refusal;
     }
     if !state
         .license
@@ -1197,10 +1235,10 @@ async fn backup_action_handler(
 
 async fn backup_find_handler(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refusal) = caller.master_admin_session().await {
+        return refusal;
     }
     let runs = state.backup_runs.read().clone();
     (StatusCode::OK, Json(serde_json::json!({ "backups": runs }))).into_response()
@@ -1239,13 +1277,18 @@ async fn custom_channel_send_handler(
 // AdminHealth Console Routes (/admin-health/*)
 // ============================================================================
 
+/// The AdminHealth dashboards (`HealthDashboards`): a master admin or the master API
+/// key (`isAuthorizedMasterAdminOrMasterApiKeyMiddleware`), then the license.
 async fn require_admin_health_access(
     state: &GovernanceApiState,
-    headers: &HeaderMap,
+    caller: &Caller,
 ) -> Result<(), Response> {
-    if !is_master_admin(headers) {
-        return Err(StatusCode::FORBIDDEN.into_response());
-    }
+    caller.master_admin_or_master_api_key().await?;
+    require_instance_health(state).await
+}
+
+/// `EnterpriseEdition.assertFeatureAvailable(InstanceHealth)`.
+async fn require_instance_health(state: &GovernanceApiState) -> Result<(), Response> {
     if !state
         .license
         .is_feature_active(EnterpriseFeature::InstanceHealth, Utc::now())
@@ -1258,9 +1301,9 @@ async fn require_admin_health_access(
 
 async fn admin_health_overview(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+    if let Err(resp) = require_admin_health_access(&state, &caller).await {
         return resp;
     }
     (
@@ -1272,9 +1315,9 @@ async fn admin_health_overview(
 
 async fn admin_health_queues(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+    if let Err(resp) = require_admin_health_access(&state, &caller).await {
         return resp;
     }
     (StatusCode::OK, Json(serde_json::json!({ "queues": [] }))).into_response()
@@ -1282,9 +1325,9 @@ async fn admin_health_queues(
 
 async fn admin_health_redis(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+    if let Err(resp) = require_admin_health_access(&state, &caller).await {
         return resp;
     }
     (
@@ -1297,9 +1340,9 @@ async fn admin_health_redis(
 async fn admin_health_failed_jobs(
     State(state): State<Arc<GovernanceApiState>>,
     AxumPath(queue_name): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+    if let Err(resp) = require_admin_health_access(&state, &caller).await {
         return resp;
     }
     (
@@ -1311,9 +1354,9 @@ async fn admin_health_failed_jobs(
 
 async fn admin_health_clickhouse_cluster(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+    if let Err(resp) = require_admin_health_access(&state, &caller).await {
         return resp;
     }
     (StatusCode::OK, Json(serde_json::json!({ "nodes": [] }))).into_response()
@@ -1321,9 +1364,9 @@ async fn admin_health_clickhouse_cluster(
 
 async fn admin_health_clickhouse_ingestion(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+    if let Err(resp) = require_admin_health_access(&state, &caller).await {
         return resp;
     }
     (StatusCode::OK, Json(serde_json::json!({ "series": [] }))).into_response()
@@ -1331,9 +1374,9 @@ async fn admin_health_clickhouse_ingestion(
 
 async fn admin_health_clickhouse_ingestion_by_project(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+    if let Err(resp) = require_admin_health_access(&state, &caller).await {
         return resp;
     }
     (StatusCode::OK, Json(serde_json::json!({ "projects": [] }))).into_response()
@@ -1341,9 +1384,9 @@ async fn admin_health_clickhouse_ingestion_by_project(
 
 async fn admin_health_postgres_cluster(
     State(state): State<Arc<GovernanceApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+    if let Err(resp) = require_admin_health_access(&state, &caller).await {
         return resp;
     }
     (
@@ -1358,13 +1401,18 @@ struct AdminHealthQueryBody {
     query: String,
 }
 
+/// `POST /query/{engine}` (`QueryConsole`): a signed-in master admin only, never the
+/// master API key, so a leaked key runs no query.
 async fn admin_health_query_engine(
     State(state): State<Arc<GovernanceApiState>>,
     AxumPath(engine): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
     Json(body): Json<AdminHealthQueryBody>,
 ) -> Response {
-    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+    if let Err(refusal) = caller.master_admin().await {
+        return refusal;
+    }
+    if let Err(resp) = require_instance_health(&state).await {
         return resp;
     }
     if !matches!(engine.as_str(), "postgres" | "clickhouse") {
