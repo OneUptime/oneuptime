@@ -2,8 +2,8 @@
 //! memory budgets, recursion limits, and host capability bridges.
 
 use crate::crypto_host::{
-    compute_hash, compute_hmac, random_bytes, random_int, random_uuid, DigestEncoding,
-    HashAlgorithm,
+    compute_hash, compute_hmac, random_bytes, random_bytes_size_error, random_int, random_uuid,
+    DigestEncoding, HashAlgorithm, MAX_RANDOM_BYTES,
 };
 use crate::error::SandboxError;
 use crate::host::{HostRuntime, MAX_LOG_MESSAGE_CHARACTERS};
@@ -1501,14 +1501,11 @@ impl Evaluator {
                     }))
                 }
                 "randomBytes" => {
-                    let size_f = args.first().map(JsValue::to_number).unwrap_or(-1.0);
-                    if !size_f.is_finite() || size_f < 0.0 || size_f.fract() != 0.0 {
-                        return Err(SandboxError::RuntimeError(
-                            "crypto.randomBytes requires a non-negative integer size".to_string(),
-                        ));
+                    let size = args.first().map_or(f64::NAN, JsValue::to_number);
+                    if size.fract() != 0.0 || !(0.0..=MAX_RANDOM_BYTES as f64).contains(&size) {
+                        return Err(random_bytes_size_error());
                     }
-                    let size = size_f as usize;
-                    let bytes = random_bytes(size)?;
+                    let bytes = random_bytes(size as usize)?;
                     self.host.memory.ensure_room(bytes.len())?;
                     Ok(JsValue::bytes(bytes))
                 }

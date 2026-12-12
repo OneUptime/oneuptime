@@ -14,8 +14,9 @@ use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::fmt::Debug;
 use uuid::Uuid;
 
-/// Hard cap on a single `crypto.randomBytes(size)` request (`1 MiB`).
-pub const MAX_RANDOM_BYTES: usize = 1024 * 1024;
+/// Hard cap on a single `crypto.randomBytes(size)` request (`1,000,000`,
+/// `VMRunner`'s `MAX_SANDBOX_RANDOM_BYTES`).
+pub const MAX_RANDOM_BYTES: usize = 1_000_000;
 
 /// Maximum span supported by `crypto.randomInt(min, max)` (`2^48 - 1`, matching Node.js).
 pub const MAX_RANDOM_INT_RANGE: u64 = (1u64 << 48) - 1;
@@ -141,16 +142,22 @@ pub fn compute_hmac(
     Ok(encoding.encode(&compute_hmac_bytes(algorithm, key, data)?))
 }
 
-/// Generates `size` CSPRNG bytes, enforcing `size <= MAX_RANDOM_BYTES` (`1 MiB`).
+/// Generates `size` CSPRNG bytes, enforcing `size <= MAX_RANDOM_BYTES`.
 pub fn random_bytes(size: usize) -> Result<Vec<u8>, SandboxError> {
     if size > MAX_RANDOM_BYTES {
-        return Err(SandboxError::RuntimeError(format!(
-            "crypto.randomBytes size ({size}) exceeds maximum allowed ({MAX_RANDOM_BYTES} bytes)"
-        )));
+        return Err(random_bytes_size_error());
     }
     let mut buf = vec![0u8; size];
     rand::rngs::OsRng.fill_bytes(&mut buf);
     Ok(buf)
+}
+
+/// What `crypto.randomBytes(size)` fails with unless `size` is an integer
+/// from 0 to `MAX_RANDOM_BYTES` (`VMRunner`'s message).
+pub fn random_bytes_size_error() -> SandboxError {
+    SandboxError::RuntimeError(format!(
+        "crypto.randomBytes size must be an integer between 0 and {MAX_RANDOM_BYTES}."
+    ))
 }
 
 /// Generates a random RFC 4122 UUIDv4 string.

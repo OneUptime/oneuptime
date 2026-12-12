@@ -11,8 +11,8 @@ pub mod js;
 
 pub use crypto_host::{
     compute_hash, compute_hash_bytes, compute_hmac, compute_hmac_bytes, generate_totp_code,
-    random_bytes, random_int, random_uuid, DefaultTotpProvider, DigestEncoding, HashAlgorithm,
-    TotpProvider, MAX_RANDOM_BYTES, MAX_RANDOM_INT_RANGE,
+    random_bytes, random_bytes_size_error, random_int, random_uuid, DefaultTotpProvider,
+    DigestEncoding, HashAlgorithm, TotpProvider, MAX_RANDOM_BYTES, MAX_RANDOM_INT_RANGE,
 };
 pub use error::{sanitize_error_message, SandboxError, MAX_SCRIPT_ERROR_MESSAGE_LEN};
 pub use host::{

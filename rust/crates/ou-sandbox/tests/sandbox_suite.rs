@@ -613,17 +613,17 @@ async fn sandbox_crypto_helpers_and_rfc6238_totp() -> Result<(), Box<dyn std::er
     assert_eq!(res.return_value["ri2Ok"], json!(true));
     assert_eq!(res.return_value["totpLen"], json!(6));
 
-    // Reject crypto.randomBytes > 1 MiB inside JS
+    // Reject crypto.randomBytes > 1,000,000 inside JS (VMRunner's limit)
     let big_rb = runner
         .run_code(
-            "return crypto.randomBytes(1048577);",
+            "return crypto.randomBytes(1000001);",
             SandboxOptions::default(),
         )
         .await;
-    assert!(big_rb
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.contains("exceeds maximum")));
+    assert_eq!(
+        big_rb.script_error.as_deref(),
+        Some("crypto.randomBytes size must be an integer between 0 and 1000000.")
+    );
 
     // Custom TotpProvider
     let custom_totp = runner
