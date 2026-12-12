@@ -54,6 +54,9 @@ pub const WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE: &str =
 /// archived (`WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE`).
 pub const WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE: &str =
     "Workflow was archived while it was waiting. Cancelling the run.";
+/// Written into the log of a waiting run whose resume state is gone (Node's
+/// refusal to resume it).
+pub const RESUME_STATE_NOT_FOUND_MESSAGE: &str = "Cannot resume workflow run: execution state not found. The run may have already completed or been cleaned up.";
 /// Written into the log of a run that was waiting when its workflow was turned off.
 pub const WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE: &str =
     "Workflow was disabled while it was waiting. Cancelling the run.";
@@ -590,16 +593,32 @@ impl WorkflowEngine {
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         let existing_log = self.store.get_log(&log_id).await?;
 
-        // An archived workflow never runs, and a waiting run of one turned
-        // off is cancelled: the run's log says so, as Node's runner writes it.
-        let is_resume = req.resume_state.is_some()
+        // A resume job names a run that already started: a log that is no
+        // longer Scheduled, where a fresh run names none or the one queued
+        // for it. (Node's resume job says `isResume`; this queue's say it so.)
+        let has_resume_state = req.resume_state.is_some()
             || existing_log
                 .as_ref()
                 .is_some_and(|log| log.resume_data.is_some());
+        let started_log = existing_log
+            .as_ref()
+            .filter(|log| log.workflow_status != WorkflowStatus::Scheduled);
+        let is_resume = has_resume_state || started_log.is_some();
+        if let Some(log) = started_log
+            .filter(|log| !has_resume_state && log.workflow_status != WorkflowStatus::Waiting)
+        {
+            // A stale resume job: the run went on without it, and is left be.
+            return Ok(log.clone());
+        }
+
+        // An archived workflow never runs, and a waiting run of one turned
+        // off is cancelled: the run's log says so, as Node's runner writes it.
         let was_test_run = existing_log
             .as_ref()
             .map_or(req.is_test_run, |log| log.is_test_run);
-        let cancellation = if workflow.is_archived {
+        let cancellation = if is_resume && !has_resume_state {
+            Some(RESUME_STATE_NOT_FOUND_MESSAGE)
+        } else if workflow.is_archived {
             Some(if is_resume {
                 WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE
             } else {

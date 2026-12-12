@@ -4,8 +4,9 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_workflow::engine::{
-    WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE, WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE,
-    WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
+    RESUME_STATE_NOT_FOUND_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
+    WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE, WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE,
+    WORKFLOW_TURNED_OFF_MESSAGE,
 };
 use ou_workflow::{
     default_dns_lookup, ApprovalStore, ChildWorkflowInvoker, ComponentRegistry,
@@ -690,5 +691,78 @@ async fn stuck_runs_end_as_node_ends_them() -> TestResult {
             .await?,
     ];
     assert_eq!(missed, [false, false]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stale_resume_job_leaves_the_run_alone_as_node_does() -> TestResult {
+    let steps_of = |id: &str| {
+        workflow(
+            id,
+            vec![
+                node("t", "manual", json!({})),
+                node("l", "log", json!({ "text": "ran" })),
+            ],
+            vec![edge("t", "out", "l")],
+        )
+    };
+    let mut archived = steps_of("archived");
+    archived.is_archived = true;
+    let (engine, store) = engine_with(vec![steps_of("wf"), archived]);
+    let ended = |id: &str, workflow_id: &str, status: WorkflowStatus| {
+        let mut log = log_record(id, workflow_id, status);
+        log.logs = "Earlier line".to_string();
+        log
+    };
+    let runs = [
+        ended("finished", "wf", WorkflowStatus::Success),
+        ended("failed", "wf", WorkflowStatus::Error),
+        ended("timed-out", "wf", WorkflowStatus::Timeout),
+        ended("running", "wf", WorkflowStatus::Running),
+        ended("archived-finished", "archived", WorkflowStatus::Success),
+    ];
+    for run in &runs {
+        store.save_log(run.clone()).await?;
+    }
+    // Each resume job finds its run already gone on, and leaves it be.
+    for run in &runs {
+        let mut resume = request(&run.workflow_id);
+        resume.workflow_log_id = Some(run.id.clone());
+        let log = engine.execute(resume).await?;
+        let kept = store.get_log(&run.id).await?.ok_or("log missing")?;
+        assert_eq!(
+            [
+                (log.workflow_status, log.logs, log.step_trace.len()),
+                (kept.workflow_status, kept.logs, kept.step_trace.len()),
+            ],
+            [
+                (run.workflow_status, run.logs.clone(), 0),
+                (run.workflow_status, run.logs.clone(), 0),
+            ],
+            "{}",
+            run.id
+        );
+    }
+
+    // A run still waiting whose state is gone cannot go on: it fails, saying so.
+    store
+        .save_log(ended("lost", "wf", WorkflowStatus::Waiting))
+        .await?;
+    let mut resume = request("wf");
+    resume.workflow_log_id = Some("lost".to_string());
+    let log = engine.execute(resume).await?;
+    assert_eq!(
+        (log.workflow_status, log.logs.as_str(), log.step_trace.len()),
+        (
+            WorkflowStatus::Error,
+            format!("Earlier line\n{RESUME_STATE_NOT_FOUND_MESSAGE}").as_str(),
+            0
+        )
+    );
+    assert!(log.completed_at.is_some());
+    assert_eq!(
+        store.get_log("lost").await?.map(|kept| kept.logs),
+        Some(log.logs)
+    );
     Ok(())
 }
