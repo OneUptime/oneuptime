@@ -11,10 +11,11 @@ use crate::oauth::{
     strip_auth_scheme, AccessTokenRefusal, AuthenticatedOAuthPrincipal, AuthorizeParams,
     BearerChallenge, CimdResolver, ClientMetadata, InMemoryLiveAccessChecker, LiveAccessChecker,
     McpOAuthConfig, McpOAuthScope, McpOAuthSecret, McpOAuthServer, McpRateLimitBucket,
-    McpRateLimiter, OAuthError, RateLimitRefusal, RevocationParams, TokenEndpointParams,
-    AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, OAUTH_MAX_BODY_BYTES,
+    McpRateLimiter, OAuthError, OAuthParameters, RateLimitRefusal, RevocationParams,
+    TokenEndpointParams, AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, OAUTH_MAX_BODY_BYTES,
     PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX, TOO_MANY_REQUESTS_DESCRIPTION,
 };
+use crate::qs::{self, FormRefusal};
 use crate::sdk_schema;
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
@@ -258,15 +259,27 @@ pub enum BodyRefusal {
     /// Not JSON, or JSON whose top level is neither an object nor an array
     /// (`entity.parse.failed`: body-parser's strict mode).
     InvalidJson,
+    /// A form of more fields than body-parser reads (`parameters.too.many`).
+    TooManyFields,
+    /// A form whose keys nest deeper than body-parser reads (`querystring.parse.rangeError`).
+    TooDeep,
+    /// A JSON or form body in a character set other than UTF-8 (`charset.unsupported`).
+    CharsetUnsupported,
 }
 
 impl BodyRefusal {
     /// The status Node answers with.
     pub fn status(self) -> StatusCode {
         match self {
-            Self::TooLarge { .. } | Self::TooManyJsonValues { .. } => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::EncodingUnsupported => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            Self::CutOff | Self::NotInflated | Self::InvalidJson => StatusCode::BAD_REQUEST,
+            Self::TooLarge { .. } | Self::TooManyJsonValues { .. } | Self::TooManyFields => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
+            Self::EncodingUnsupported | Self::CharsetUnsupported => {
+                StatusCode::UNSUPPORTED_MEDIA_TYPE
+            }
+            Self::CutOff | Self::NotInflated | Self::InvalidJson | Self::TooDeep => {
+                StatusCode::BAD_REQUEST
+            }
         }
     }
 
@@ -281,6 +294,18 @@ impl BodyRefusal {
             Self::CutOff => "The request body did not arrive in full, so this did not finish. Send the request again.".to_string(),
             Self::EncodingUnsupported => "The request body is compressed in a way OneUptime does not read, so this did not finish. Send it uncompressed, or with a Content-Encoding of gzip or deflate.".to_string(),
             Self::InvalidJson => "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.".to_string(),
+            Self::TooManyFields => "The form sent has more fields than OneUptime reads in one request, so this did not finish. Send fewer fields at once, or send the body as JSON.".to_string(),
+            Self::TooDeep => "The form sent nests its fields deeper than OneUptime reads, so this did not finish. Send it with fewer levels of nesting.".to_string(),
+            Self::CharsetUnsupported => "The request body is in a character set OneUptime does not read, so this did not finish. Send it in UTF-8.".to_string(),
+        }
+    }
+}
+
+impl From<FormRefusal> for BodyRefusal {
+    fn from(refusal: FormRefusal) -> Self {
+        match refusal {
+            FormRefusal::TooManyFields => Self::TooManyFields,
+            FormRefusal::TooDeep => Self::TooDeep,
         }
     }
 }
@@ -1525,10 +1550,21 @@ fn set_no_store(headers: &mut HeaderMap) {
 /// parameter repeated, or written `toolsets[]`, makes an array of its values. qs's other forms
 /// (`toolsets[0]`, `toolsets[name]`) are not read, as no client writes them.
 fn toolsets_query_values(query: Option<&str>) -> Vec<String> {
-    url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
-        .filter(|(key, _)| key == "toolsets" || key == "toolsets[]")
-        .map(|(_, value)| value.into_owned())
-        .collect()
+    // `parseToolsetsQuery(req.query.toolsets)`: a string, or the strings in an array.
+    match qs::parse_query(query.unwrap_or_default())
+        .get_mut("toolsets")
+        .map(Value::take)
+    {
+        Some(Value::String(toolsets)) => vec![toolsets],
+        Some(Value::Array(entries)) => entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Value::String(toolsets) => Some(toolsets),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The toolsets a request asked for, or Node's refusal of those it does not know.
@@ -2342,7 +2378,7 @@ async fn oauth_register_post(
     extensions: Extensions,
     body: Body,
 ) -> Response {
-    let raw = match read_oauth_body(&headers, body).await {
+    let body = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
@@ -2351,10 +2387,7 @@ async fn oauth_register_post(
     {
         return oauth_rate_limit_refusal(refusal);
     }
-    let body = match parse_json_body(&raw) {
-        Ok(body) => body,
-        Err(refusal) => return refusal.into_response(),
-    };
+    // `ClientMetadata.parseRegistrationRequest(req.body)`: the body itself, whatever it is.
     let registered = ClientMetadata::parse_registration_request(&body)
         .and_then(|metadata| state.oauth.register_client(metadata, Utc::now()));
     match registered {
@@ -2374,8 +2407,8 @@ async fn oauth_authorize_get(
     {
         return authorize_rate_limit_refusal(refusal);
     }
-    let params = parse_form(query.unwrap_or_default().as_bytes());
-    start_authorization(&state, params).await
+    let query = qs::parse_query(query.as_deref().unwrap_or_default());
+    start_authorization(&state, &OAuthParameters::from_value(query)).await
 }
 
 /// RFC 6749 section 3.1 lets a client POST the authorization parameters as a form.
@@ -2385,7 +2418,7 @@ async fn oauth_authorize_post(
     extensions: Extensions,
     body: Body,
 ) -> Response {
-    let raw = match read_oauth_body(&headers, body).await {
+    let body = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
@@ -2394,24 +2427,14 @@ async fn oauth_authorize_post(
     {
         return authorize_rate_limit_refusal(refusal);
     }
-    let params = match parse_json_or_form(&headers, &raw) {
-        Ok(params) => params,
-        Err(refusal) => return refusal.into_response(),
-    };
-    start_authorization(&state, params).await
+    start_authorization(&state, &OAuthParameters::from_value(body)).await
 }
 
 /// Answers an authorization request whose parameters were read after it was counted, as Node
 /// counts it before its handler reads anything (`OAuthRoutes`).
-async fn start_authorization(
-    state: &McpState,
-    params: Result<AuthorizeParams, OAuthError>,
-) -> Response {
-    let started = match params {
-        Ok(params) => state.oauth.start_authorization(params, Utc::now()).await,
-        Err(err) => Err(err),
-    };
-    match started {
+async fn start_authorization(state: &McpState, parameters: &OAuthParameters) -> Response {
+    let params = AuthorizeParams::from_parameters(parameters);
+    match state.oauth.start_authorization(params, Utc::now()).await {
         Ok(pending) => oauth_json(StatusCode::OK, json!({ "authorizationRequest": pending })),
         Err(err) => oauth_err_to_response(err),
     }
@@ -2515,7 +2538,7 @@ async fn oauth_token_post(
     extensions: Extensions,
     body: Body,
 ) -> Response {
-    let raw = match read_oauth_body(&headers, body).await {
+    let body = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
@@ -2524,11 +2547,7 @@ async fn oauth_token_post(
     {
         return oauth_rate_limit_refusal(refusal);
     }
-    let params: TokenEndpointParams = match parse_json_or_form(&headers, &raw) {
-        Ok(Ok(p)) => p,
-        Ok(Err(err)) => return oauth_err_to_response(err),
-        Err(refusal) => return refusal.into_response(),
-    };
+    let params = TokenEndpointParams::from_parameters(&OAuthParameters::from_value(body));
     let authorization = authorization_header(&headers);
     match state
         .oauth
@@ -2546,7 +2565,7 @@ async fn oauth_revoke_post(
     extensions: Extensions,
     body: Body,
 ) -> Response {
-    let raw = match read_oauth_body(&headers, body).await {
+    let body = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
@@ -2555,11 +2574,7 @@ async fn oauth_revoke_post(
     {
         return oauth_rate_limit_refusal(refusal);
     }
-    let params: RevocationParams = match parse_json_or_form(&headers, &raw) {
-        Ok(Ok(p)) => p,
-        Ok(Err(err)) => return oauth_err_to_response(err),
-        Err(refusal) => return refusal.into_response(),
-    };
+    let params = RevocationParams::from_parameters(&OAuthParameters::from_value(body));
     let authorization = authorization_header(&headers);
     match state
         .oauth
@@ -2571,78 +2586,79 @@ async fn oauth_revoke_post(
     }
 }
 
-/// An OAuth endpoint's body, read and inflated under `OAUTH_REQUEST_BODY_LIMIT`, its values
-/// counted when it is labelled JSON, as Node's App reads it before routing.
-async fn read_oauth_body(headers: &HeaderMap, body: Body) -> Result<Vec<u8>, BodyRefusal> {
-    let raw = read_bounded_body(body, OAUTH_REQUEST_BODY_LIMIT.bytes).await?;
+/// What an OAuth endpoint finds in `req.body`, read and refused as Node's App reads a body before
+/// any route (`AppBodyParsers`), under `OAUTH_REQUEST_BODY_LIMIT`:
+///
+/// - `application/json`: parsed, its values counted, in UTF-8 only (`express.json` and its
+///   `verify`);
+/// - a form: parsed as body-parser's extended reader parses one (`qs`), in UTF-8 only;
+/// - a body whose `Content-Encoding` names gzip in lower case: inflated, a JSON one's values
+///   counted, and handed to the route as its bytes (`GzipRequestBody`), which hold no parameters
+///   when an endpoint reads them as an object - so a gzipped OAuth request reads as an empty one,
+///   as it does in Node;
+/// - anything else: not read, and `{}`.
+async fn read_oauth_body(headers: &HeaderMap, body: Body) -> Result<Value, BodyRefusal> {
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
-    decode_bounded_body(
-        headers,
-        &raw,
-        OAUTH_REQUEST_BODY_LIMIT,
-        is_json_body_content_type(content_type),
-    )
-}
-
-/// An OAuth endpoint's parameters, from a form or - as Node's StartServer parses JSON before
-/// any route - a JSON body. A body that is no JSON is refused as any route refuses it. JSON whose
-/// values do not fit the parameters is an `invalid_request` in serde's words, where Node reads
-/// each value as it is typed (one that is no string is missing for most parameters, and refused
-/// in words of their own for `state` and `scope`); a repeated form key is read here as its last
-/// value, where Node's form parser makes it an array (follow-up: read the parameters untyped).
-fn parse_json_or_form<T: for<'de> Deserialize<'de>>(
-    headers: &HeaderMap,
-    raw: &[u8],
-) -> Result<Result<T, OAuthError>, BodyRefusal> {
-    let ct = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if ct.contains("application/x-www-form-urlencoded") {
-        return Ok(parse_form(raw));
+    let media_type = content_type.map(|value| {
+        let media = value.split(';').next().unwrap_or_default();
+        media.trim().to_ascii_lowercase()
+    });
+    let charset = content_type.and_then(charset_of);
+    let gzip = headers
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .any(|value| String::from_utf8_lossy(value.as_bytes()).contains("gzip"));
+    let is_json = media_type.as_deref() == Some("application/json");
+    let is_form = media_type.as_deref() == Some("application/x-www-form-urlencoded");
+    if !gzip && !is_json && !is_form {
+        return Ok(Value::Object(Map::new()));
     }
-    let json = parse_json_body(raw)?;
-    Ok(serde_json::from_value(json).map_err(|e| {
-        OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            format!("Invalid JSON body: {e}"),
-        )
-    }))
+    // body-parser refuses a charset it cannot decode before it reads a byte: JSON in no
+    // `utf-*`, a form in anything but UTF-8. The App's JSON `verify` then refuses the other
+    // `utf-*`s, before it counts the values.
+    let utf8 = charset.as_deref().is_none_or(|charset| charset == "utf-8");
+    let unreadable = match charset.as_deref() {
+        Some(charset) if is_json => !charset.starts_with("utf-"),
+        _ => is_form && !utf8,
+    };
+    if !gzip && unreadable {
+        return Err(BodyRefusal::CharsetUnsupported);
+    }
+    let raw = read_bounded_body(body, OAUTH_REQUEST_BODY_LIMIT.bytes).await?;
+    let count_json_values = is_json_body_content_type(content_type) && (gzip || utf8);
+    let decoded = decode_bounded_body(headers, &raw, OAUTH_REQUEST_BODY_LIMIT, count_json_values)?;
+    if gzip {
+        return Ok(Value::Object(Map::new()));
+    }
+    if is_form {
+        return Ok(qs::parse_form(&String::from_utf8_lossy(&decoded))?);
+    }
+    if !utf8 {
+        return Err(BodyRefusal::CharsetUnsupported);
+    }
+    parse_json_body(&decoded)
 }
 
-/// Reads `application/x-www-form-urlencoded` parameters: a form body, or a query string.
-fn parse_form<T: for<'de> Deserialize<'de>>(raw: &[u8]) -> Result<T, OAuthError> {
-    let map: Map<String, Value> = url::form_urlencoded::parse(raw)
-        .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
-        .collect();
-    serde_json::from_value(Value::Object(map)).map_err(|e| {
-        OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            format!("Invalid parameters: {e}"),
-        )
+/// The `charset` a `Content-Type` names, lowercased (body-parser's `getCharset`).
+fn charset_of(content_type: &str) -> Option<String> {
+    content_type.split(';').skip(1).find_map(|parameter| {
+        let (name, value) = parameter.split_once('=')?;
+        name.trim().eq_ignore_ascii_case("charset").then(|| {
+            let value = value.trim();
+            let unquoted = value
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(value);
+            unquoted.to_ascii_lowercase()
+        })
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A form whose fields do not fit the target type is an OAuth `invalid_request`. No parameter
-    /// type the endpoints read can fail this way - every field is an optional string - so only a
-    /// stricter type shows it.
-    #[test]
-    fn a_form_that_does_not_fit_is_an_invalid_request() {
-        let refused = parse_form::<u32>(b"count=many").err();
-        assert_eq!(
-            refused.map(|e| (e.status, e.code.to_string())),
-            Some((StatusCode::BAD_REQUEST, "invalid_request".to_string()))
-        );
-    }
 
     /// The refusal names the ceiling a body passed: the objects, arrays and strings it holds,
     /// when a route reads fewer of those than values (none of this crate's routes does).

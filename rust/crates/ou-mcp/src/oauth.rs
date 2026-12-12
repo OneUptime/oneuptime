@@ -1682,10 +1682,59 @@ pub struct RegisterClientResponse {
     pub client_secret_expires_at: Option<i64>,
 }
 
+/// A request's parameters as Node's OAuth endpoints read them (`OAuthHttp.getParameters`): the
+/// members of a JSON or form body, or of a query. A body that is no object - a JSON array, or
+/// one no parser read - has none.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OAuthParameters(Map<String, Value>);
+
+impl OAuthParameters {
+    /// The parameters in a body or query as Node holds it (`req.body`, `req.query`).
+    pub fn from_value(value: Value) -> Self {
+        match value {
+            Value::Object(members) => Self(members),
+            _ => Self::default(),
+        }
+    }
+
+    /// `OAuthHttp.getString` and `AuthorizationRequest.single`: a parameter sent once, as a
+    /// string that is not empty. One sent twice - which a form makes an array - or as anything
+    /// else is not sent, so "which of the two was used" is never a question.
+    pub fn string(&self, name: &str) -> Option<String> {
+        self.0
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    }
+
+    /// A parameter as it was sent, for those whose other shapes are refused, not ignored.
+    pub fn value(&self, name: &str) -> ParamValue {
+        match self.0.get(name) {
+            None => ParamValue::Absent,
+            Some(Value::String(text)) => ParamValue::Text(text.clone()),
+            Some(_) => ParamValue::NotText,
+        }
+    }
+}
+
+/// A parameter Node reads as it came rather than as one string or none (`readState`,
+/// `readScopes`, `assertScopeNotWidened`): a value that is no string is refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ParamValue {
+    /// Not sent.
+    #[default]
+    Absent,
+    /// Sent once, as a string, which may be empty.
+    Text(String),
+    /// Sent as something else: twice or with brackets in a form, or as a JSON number, array,
+    /// object or `null`.
+    NotText,
+}
+
 /// Parameters for `GET|POST /mcp/oauth/authorize`. A parameter that is absent reads as empty,
 /// and an empty one counts as not sent (`AuthorizationRequest.single`).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 pub struct AuthorizeParams {
     /// Must be `"code"`.
     pub response_type: String,
@@ -1698,62 +1747,92 @@ pub struct AuthorizeParams {
     /// Mandatory `"S256"` (`"plain"` rejected).
     pub code_challenge_method: String,
     /// Requested space-delimited scopes (default `"mcp:read"`).
-    #[serde(default)]
-    pub scope: Option<String>,
-    /// Optional client CSRF `state`.
-    #[serde(default)]
-    pub state: Option<String>,
+    pub scope: ParamValue,
+    /// Optional client CSRF `state`, kept even when empty.
+    pub state: ParamValue,
     /// Optional RFC 8707 `resource` (must match canonical issuer when provided).
-    #[serde(default)]
     pub resource: Option<String>,
+}
+
+impl AuthorizeParams {
+    /// The authorization request in a query or form, read as `AuthorizationRequest` reads it.
+    pub fn from_parameters(parameters: &OAuthParameters) -> Self {
+        let single = |name: &str| parameters.string(name).unwrap_or_default();
+        Self {
+            response_type: single("response_type"),
+            client_id: single("client_id"),
+            redirect_uri: single("redirect_uri"),
+            code_challenge: single("code_challenge"),
+            code_challenge_method: single("code_challenge_method"),
+            scope: parameters.value("scope"),
+            state: parameters.value("state"),
+            resource: parameters.string("resource"),
+        }
+    }
 }
 
 /// Parameters for `POST /mcp/oauth/token`. A parameter sent empty counts as not sent
 /// (`OAuthHttp.getString`).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct TokenEndpointParams {
     /// `"authorization_code"` or `"refresh_token"`.
-    #[serde(default)]
     pub grant_type: String,
     /// Authorization code (`oumcp_ac_*`).
-    #[serde(default)]
     pub code: Option<String>,
     /// Optional (OAuth 2.1); when sent, must be the `redirect_uri` the code was delivered to.
-    #[serde(default)]
     pub redirect_uri: Option<String>,
     /// PKCE code verifier.
-    #[serde(default)]
     pub code_verifier: Option<String>,
     /// Refresh token (`oumcp_rt_*`).
-    #[serde(default)]
     pub refresh_token: Option<String>,
     /// Client ID (may also arrive via HTTP Basic auth).
-    #[serde(default)]
     pub client_id: Option<String>,
     /// Client secret (may also arrive via HTTP Basic auth).
-    #[serde(default)]
     pub client_secret: Option<String>,
     /// Optional RFC 8707 resource check.
-    #[serde(default)]
     pub resource: Option<String>,
     /// Refresh only: the scopes wanted, which may narrow but never widen the grant's.
-    #[serde(default)]
-    pub scope: Option<String>,
+    pub scope: ParamValue,
+}
+
+impl TokenEndpointParams {
+    /// A token request's parameters, read as `TokenEndpoint` and `ClientAuthentication` read them.
+    pub fn from_parameters(parameters: &OAuthParameters) -> Self {
+        Self {
+            grant_type: parameters.string("grant_type").unwrap_or_default(),
+            code: parameters.string("code"),
+            redirect_uri: parameters.string("redirect_uri"),
+            code_verifier: parameters.string("code_verifier"),
+            refresh_token: parameters.string("refresh_token"),
+            client_id: parameters.string("client_id"),
+            client_secret: parameters.string("client_secret"),
+            resource: parameters.string("resource"),
+            scope: parameters.value("scope"),
+        }
+    }
 }
 
 /// Parameters for `POST /mcp/oauth/revoke` (RFC 7009). `token_type_hint` is only a hint, and
 /// both kinds of token are simply tried, so it is not read.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct RevocationParams {
     /// The access or refresh token to revoke.
-    #[serde(default)]
     pub token: Option<String>,
     /// Client ID (may also arrive via HTTP Basic auth).
-    #[serde(default)]
     pub client_id: Option<String>,
     /// Client secret (may also arrive via HTTP Basic auth).
-    #[serde(default)]
     pub client_secret: Option<String>,
+}
+
+impl RevocationParams {
+    /// A revocation's parameters, read as `RevocationEndpoint` reads them.
+    pub fn from_parameters(parameters: &OAuthParameters) -> Self {
+        Self {
+            token: parameters.string("token"),
+            client_id: parameters.string("client_id"),
+            client_secret: parameters.string("client_secret"),
+        }
+    }
 }
 
 /// Response returned by `POST /mcp/oauth/token`.
@@ -2002,15 +2081,17 @@ impl McpOAuthServer {
 
         // Stage two (AuthorizationRequest.parse), in Node's order and words. Node sends these to
         // the now-verified redirect URI; the Rust front channel answers them as JSON.
-        if params
-            .state
-            .as_deref()
-            .is_some_and(|state| js_length(state) > MAX_STATE_LENGTH)
-        {
-            return Err(invalid_request(format!(
-                "state must be a single value of at most {MAX_STATE_LENGTH} characters."
-            )));
-        }
+        // `readState`: read first, and kept even when empty; anything but one short string is
+        // refused.
+        let state = match params.state {
+            ParamValue::Absent => None,
+            ParamValue::Text(state) if js_length(&state) <= MAX_STATE_LENGTH => Some(state),
+            _ => {
+                return Err(invalid_request(format!(
+                    "state must be a single value of at most {MAX_STATE_LENGTH} characters."
+                )))
+            }
+        };
         if params.response_type != "code" {
             let code = if params.response_type.is_empty() {
                 "invalid_request"
@@ -2043,7 +2124,7 @@ impl McpOAuthServer {
                 return Err(invalid_target(&canonical_resource));
             }
         }
-        let scopes = read_requested_scopes(params.scope.as_deref())?;
+        let scopes = read_requested_scopes(&params.scope)?;
 
         let req = PendingAuthRequest {
             request_id: Uuid::new_v4().to_string(),
@@ -2052,7 +2133,7 @@ impl McpOAuthServer {
             redirect_uri: params.redirect_uri,
             scopes,
             code_challenge: params.code_challenge,
-            state: params.state,
+            state,
             resource: canonical_resource,
             expires_at: now + ChronoDuration::seconds(AUTH_REQUEST_TTL_SECS),
             settled: false,
@@ -2371,7 +2452,7 @@ impl McpOAuthServer {
                 }
                 return Err(invalid());
             }
-            assert_scope_not_widened(params.scope.as_deref(), &grant.scopes)?;
+            assert_scope_not_widened(&params.scope, &grant.scopes)?;
             // Rotated out a while ago and presented again: somebody holds a copy, so the grant
             // goes and both holders are signed out. Inside the grace period it is a retry of a
             // refresh whose answer was lost, or a second worker of the same client, and it gets
@@ -2653,19 +2734,15 @@ fn find_live_token(
 /// A refresh may narrow the access it was issued with or keep it, never widen it
 /// (RFC 6749 section 6); asking for more goes through the consent screen again.
 fn assert_scope_not_widened(
-    scope: Option<&str>,
+    scope: &ParamValue,
     granted: &[McpOAuthScope],
 ) -> Result<(), OAuthError> {
-    let Some(scope) = present(scope) else {
-        return Ok(());
+    let scope = match scope {
+        ParamValue::Absent => return Ok(()),
+        ParamValue::Text(scope) if scope.is_empty() => return Ok(()),
+        ParamValue::Text(scope) if McpOAuthScope::is_well_formed(scope) => scope,
+        _ => return Err(malformed_scope()),
     };
-    if !McpOAuthScope::is_well_formed(scope) {
-        return Err(OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_scope",
-            "scope must be a space-delimited list of scope names.",
-        ));
-    }
     let (requested, _unknown) = McpOAuthScope::parse_list(scope);
     if !McpOAuthScope::satisfies(granted, &requested) {
         return Err(OAuthError::new(
@@ -2799,23 +2876,27 @@ fn invalid_target(resource: &str) -> OAuthError {
 /// Scopes this server does not issue are ignored, as RFC 6749 section 3.3 allows - clients
 /// habitually append `openid`, `profile` or `email`. A request naming no access scope gets the
 /// least there is, read-only, and write is spelled out as read and write.
-fn read_requested_scopes(scope: Option<&str>) -> Result<Vec<McpOAuthScope>, OAuthError> {
-    let scope = scope.unwrap_or_default();
-    if scope.is_empty() {
-        return Ok(vec![McpOAuthScope::Read]);
-    }
-    if !McpOAuthScope::is_well_formed(scope) {
-        return Err(OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_scope",
-            "scope must be a space-delimited list of scope names.",
-        ));
-    }
+fn read_requested_scopes(scope: &ParamValue) -> Result<Vec<McpOAuthScope>, OAuthError> {
+    let scope = match scope {
+        ParamValue::Absent => return Ok(vec![McpOAuthScope::Read]),
+        ParamValue::Text(scope) if scope.is_empty() => return Ok(vec![McpOAuthScope::Read]),
+        ParamValue::Text(scope) if McpOAuthScope::is_well_formed(scope) => scope,
+        _ => return Err(malformed_scope()),
+    };
     let (mut scopes, _ignored) = McpOAuthScope::parse_list(scope);
     if !scopes.contains(&McpOAuthScope::Read) {
         scopes.insert(0, McpOAuthScope::Read);
     }
     Ok(scopes)
+}
+
+/// A `scope` that is not one space-delimited list of scope names - or not one string at all.
+fn malformed_scope() -> OAuthError {
+    OAuthError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_scope",
+        "scope must be a space-delimited list of scope names.",
+    )
 }
 
 /// A consent call that failed for a reason nobody chose the words of - a lookup that could not

@@ -1346,6 +1346,29 @@ async fn an_unknown_toolset_is_refused_naming_it() -> TestResult {
         .all(|t| t.as_object().is_some_and(|t| t.len() == 2) && t["name"].is_string()));
     let reply = call(&app, Method::GET, "/mcp/tools", &[], Body::empty()).await?;
     assert_eq!(reply.json()["activeToolsets"], json!(["core"]));
+    // The query is read as Express reads it (qs): indices make an array, whose strings are
+    // read and whose objects are not; an object is no toolsets at all.
+    for (query, active) in [
+        (
+            "toolsets[1]=monitors&toolsets[0]=alerts",
+            json!(["alerts", "monitors"]),
+        ),
+        (
+            "toolsets[0][x]=alerts&toolsets[1]=monitors",
+            json!(["monitors"]),
+        ),
+        ("toolsets[x]=alerts", json!(["core"])),
+    ] {
+        let reply = call(
+            &app,
+            Method::GET,
+            &format!("/mcp/tools?{query}"),
+            &[],
+            Body::empty(),
+        )
+        .await?;
+        assert_eq!(reply.json()["activeToolsets"], active, "{query}");
+    }
 
     let reply = call(&app, Method::GET, "/mcp/health", &[], Body::empty()).await?;
     let health = reply.json();

@@ -13,6 +13,7 @@ use ou_mcp::*;
 use ou_security::{InMemoryRateLimitStore, ManualClock, McpOAuthRateLimitConfig};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::io::Write as _;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -185,8 +186,8 @@ async fn open_request(
                 redirect_uri: REDIRECT_URI.to_string(),
                 code_challenge: Pkce::compute_challenge(&verifier),
                 code_challenge_method: "S256".to_string(),
-                scope: Some(scope.to_string()),
-                state: Some("st".to_string()),
+                scope: ParamValue::Text(scope.to_string()),
+                state: ParamValue::Text("st".to_string()),
                 resource: None,
             },
             Utc::now(),
@@ -281,13 +282,13 @@ async fn consent_is_given_only_by_the_signed_in_member_never_by_the_request_body
         .state
         .oauth
         .exchange_token(
-            serde_json::from_value(json!({
+            TokenEndpointParams::from_parameters(&OAuthParameters::from_value(json!({
                 "grant_type": "authorization_code",
                 "code": code,
                 "redirect_uri": REDIRECT_URI,
                 "code_verifier": verifier,
                 "client_id": client_id,
-            }))?,
+            }))),
             None,
             Utc::now(),
         )
@@ -615,8 +616,8 @@ async fn issue_code(
                 redirect_uri: REDIRECT_URI.to_string(),
                 code_challenge: Pkce::compute_challenge(&verifier),
                 code_challenge_method: "S256".to_string(),
-                scope: Some(scope.to_string()),
-                state: None,
+                scope: ParamValue::Text(scope.to_string()),
+                state: ParamValue::Absent,
                 resource: None,
             },
             Utc::now(),
@@ -1124,12 +1125,12 @@ async fn an_authorization_code_is_spent_once_and_only_by_its_own_client() -> Tes
         .state
         .oauth
         .exchange_token(
-            serde_json::from_value(json!({
+            TokenEndpointParams::from_parameters(&OAuthParameters::from_value(json!({
                 "grant_type": "authorization_code",
                 "code": code,
                 "code_verifier": verifier,
                 "client_id": mine,
-            }))?,
+            }))),
             None,
             Utc::now() + chrono::Duration::seconds(AUTH_CODE_TTL_SECS + 1),
         )
@@ -1171,7 +1172,7 @@ impl LiveAccessChecker for ScriptedLiveAccess {
         let server = self.server.get().and_then(std::sync::Weak::upgrade);
         if let (Some(params), Some(server)) = (replay, server) {
             let params: TokenEndpointParams =
-                serde_json::from_value(params).map_err(|e| e.to_string())?;
+                TokenEndpointParams::from_parameters(&OAuthParameters::from_value(params));
             let replayed = server.exchange_token(params, None, Utc::now()).await;
             assert!(replayed.is_err(), "the replay itself is refused");
         }
@@ -1218,7 +1219,7 @@ async fn a_member_who_lost_access_before_the_exchange_gets_no_tokens() -> TestRe
     let exchange = |params: Value| {
         let oauth = Arc::clone(&h.state.oauth);
         async move {
-            let params: TokenEndpointParams = serde_json::from_value(params)?;
+            let params = TokenEndpointParams::from_parameters(&OAuthParameters::from_value(params));
             Ok::<_, Box<dyn std::error::Error>>(
                 oauth.exchange_token(params, None, Utc::now()).await,
             )
@@ -1296,7 +1297,7 @@ async fn a_refresh_inside_the_grace_period_gets_its_own_pair_and_a_late_replay_e
     let at = |params: Value, when: chrono::DateTime<Utc>| {
         let oauth = Arc::clone(&h.state.oauth);
         async move {
-            let params: TokenEndpointParams = serde_json::from_value(params)?;
+            let params = TokenEndpointParams::from_parameters(&OAuthParameters::from_value(params));
             Ok::<_, Box<dyn std::error::Error>>(oauth.exchange_token(params, None, when).await)
         }
     };
@@ -1400,6 +1401,20 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
             "scope must be a space-delimited list of scope names.",
         );
     }
+    // A scope sent twice is no one list (`assertScopeNotWidened` reads it as it came).
+    let twice = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", rt.as_str()),
+        ("client_id", client.as_str()),
+        ("scope", "mcp:read"),
+        ("scope", "mcp:read"),
+    ];
+    assert_oauth_error(
+        &token(&h.app, &twice).await?,
+        StatusCode::BAD_REQUEST,
+        "invalid_scope",
+        "scope must be a space-delimited list of scope names.",
+    );
     // Another client's request is refused without spending it.
     assert_oauth_error(
         &refresh(None, &other).await?,
@@ -1448,7 +1463,9 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
         .state
         .oauth
         .exchange_token(
-            serde_json::from_value(code_params(&code, &verifier, &client))?,
+            TokenEndpointParams::from_parameters(&OAuthParameters::from_value(code_params(
+                &code, &verifier, &client,
+            ))),
             None,
             Utc::now(),
         )
@@ -1458,7 +1475,9 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
     h.state
         .oauth
         .exchange_token(
-            serde_json::from_value(refresh_params(&rt1, &client))?,
+            TokenEndpointParams::from_parameters(&OAuthParameters::from_value(refresh_params(
+                &rt1, &client,
+            ))),
             None,
             rotated_at,
         )
@@ -1468,7 +1487,9 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
         .state
         .oauth
         .exchange_token(
-            serde_json::from_value(refresh_params(&rt1, &client))?,
+            TokenEndpointParams::from_parameters(&OAuthParameters::from_value(refresh_params(
+                &rt1, &client,
+            ))),
             None,
             rotated_at + chrono::Duration::seconds(10),
         )
@@ -1481,21 +1502,25 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
         .state
         .oauth
         .exchange_token(
-            serde_json::from_value(code_params(&code, &verifier, &client))?,
+            TokenEndpointParams::from_parameters(&OAuthParameters::from_value(code_params(
+                &code, &verifier, &client,
+            ))),
             None,
             Utc::now(),
         )
         .await?;
     for days_later in [31, 32, 33] {
-        let expired = h
-            .state
-            .oauth
-            .exchange_token(
-                serde_json::from_value(refresh_params(&json!(fresh.refresh_token), &client))?,
-                None,
-                Utc::now() + chrono::Duration::days(days_later),
-            )
-            .await;
+        let expired =
+            h.state
+                .oauth
+                .exchange_token(
+                    TokenEndpointParams::from_parameters(&OAuthParameters::from_value(
+                        refresh_params(&json!(fresh.refresh_token), &client),
+                    )),
+                    None,
+                    Utc::now() + chrono::Duration::days(days_later),
+                )
+                .await;
         assert_eq!(
             expired.err().map(|e| e.description),
             Some(INVALID_REFRESH_TOKEN_DESCRIPTION.to_string())
@@ -2035,8 +2060,8 @@ fn authorize_params(
         redirect_uri: redirect_uri.to_string(),
         code_challenge: Pkce::compute_challenge(&"v".repeat(50)),
         code_challenge_method: "S256".to_string(),
-        scope: Some("mcp:read".to_string()),
-        state: None,
+        scope: ParamValue::Text("mcp:read".to_string()),
+        state: ParamValue::Absent,
         resource: resource.map(str::to_string),
     }
 }
@@ -3229,7 +3254,7 @@ async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResu
     assert_eq!(
         refusal(
             start(&|p| {
-                p.state = Some(long_state.clone());
+                p.state = ParamValue::Text(long_state.clone());
                 p.response_type = String::new();
             })
             .await
@@ -3239,9 +3264,11 @@ async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResu
             "state must be a single value of at most 1024 characters."
         )
     );
-    assert!(start(&|p| p.state = Some("\u{e9}".repeat(1024)))
-        .await
-        .is_ok());
+    assert!(
+        start(&|p| p.state = ParamValue::Text("\u{e9}".repeat(1024)))
+            .await
+            .is_ok()
+    );
     assert_eq!(
         refusal(start(&|p| p.response_type = String::new()).await),
         says("invalid_request", "response_type must be \"code\".")
@@ -3295,7 +3322,10 @@ async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResu
         ),
         (Some("email"), vec![McpOAuthScope::Read]),
     ] {
-        let pending = start(&|p| p.scope = asked.map(str::to_string)).await?;
+        let pending = start(&|p| {
+            p.scope = asked.map_or(ParamValue::Absent, |a| ParamValue::Text(a.to_string()))
+        })
+        .await?;
         assert_eq!(pending.scopes, granted, "{asked:?}");
     }
     for malformed in [
@@ -3305,7 +3335,7 @@ async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResu
         "caf\u{e9}",
     ] {
         assert_eq!(
-            refusal(start(&|p| p.scope = Some(malformed.to_string())).await),
+            refusal(start(&|p| p.scope = ParamValue::Text(malformed.to_string())).await),
             says(
                 "invalid_scope",
                 "scope must be a space-delimited list of scope names."
@@ -3559,25 +3589,25 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
             );
         }
     }
-    // A gzipped body is read as the same body sent as it is.
-    let mut gzipped = json_headers();
-    gzipped.push(("content-encoding", "gzip".to_string()));
-    let registration =
-        json!({"redirect_uris": [REDIRECT_URI], "token_endpoint_auth_method": "none"});
-    let (status, _, body) = send_bytes(
-        &h.app,
-        "/mcp/oauth/register",
-        &gzipped,
-        gzip(registration.to_string().as_bytes())?,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    // Values that are no strings are refused as an invalid request (Node reads most of them as
-    // missing, which it refuses as invalid_request too; the description is the port's own).
-    for (path, body) in [
-        ("/mcp/oauth/authorize", json!({"client_id": 5})),
-        ("/mcp/oauth/token", json!({"grant_type": 5})),
-        ("/mcp/oauth/revoke", json!({"token": ["a", "b"]})),
+    // A value that is no string is not sent (`OAuthHttp.getString`), and refused as Node refuses
+    // a parameter that is missing.
+    let client = register_public(&h.app).await?;
+    for (path, body, description) in [
+        (
+            "/mcp/oauth/authorize",
+            json!({"client_id": 5}),
+            "client_id is required.",
+        ),
+        (
+            "/mcp/oauth/token",
+            json!({"grant_type": 5}),
+            "grant_type is required.",
+        ),
+        (
+            "/mcp/oauth/revoke",
+            json!({"token": ["a", "b"], "client_id": client}),
+            "token is required.",
+        ),
     ] {
         let (status, _, reply) = send(
             &h.app,
@@ -3588,8 +3618,11 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
         )
         .await?;
         assert_eq!(
-            (status, reply["error"].clone()),
-            (StatusCode::BAD_REQUEST, json!("invalid_request")),
+            (status, reply),
+            (
+                StatusCode::BAD_REQUEST,
+                json!({"error": "invalid_request", "error_description": description})
+            ),
             "{path}"
         );
     }
@@ -3607,7 +3640,6 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
         (StatusCode::BAD_REQUEST, json!("invalid_request"))
     );
     // An authorization request may be POSTed as a form (RFC 6749 section 3.1), and is counted.
-    let client = register_public(&h.app).await?;
     let challenge = Pkce::compute_challenge(&"v".repeat(50));
     let body = form(&[
         ("response_type", "code"),
@@ -3735,7 +3767,6 @@ async fn a_consent_request_is_settled_once_by_a_member_allowed_to_settle_it() ->
 }
 
 fn gzip(bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    use std::io::Write as _;
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     encoder.write_all(bytes)?;
     Ok(encoder.finish()?)
@@ -3760,4 +3791,281 @@ async fn send_bytes(
         headers,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     ))
+}
+
+/// The parameters each endpoint reads are those Node's endpoints find in `req.body` and
+/// `req.query` (`OAuthHttp.getParameters`, `getString`, `AuthorizationRequest`), as Node's App
+/// parsed them: a form as qs reads one, JSON only when it is labelled JSON, and nothing from a
+/// body the App hands on as bytes.
+#[tokio::test]
+async fn parameters_are_read_as_nodes_endpoints_read_them() -> TestResult {
+    let h = harness();
+    let token_refusal = |reply: (StatusCode, HeaderMap, Value)| (reply.0, reply.2);
+    let grant_type_missing = (
+        StatusCode::BAD_REQUEST,
+        json!({"error": "invalid_request", "error_description": "grant_type is required."}),
+    );
+
+    // A form parameter sent twice, or with brackets, is an array or an object: not sent.
+    for body in [
+        "grant_type=refresh_token&grant_type=refresh_token",
+        "grant_type[]=refresh_token",
+        "grant_type[x]=refresh_token",
+        "grant_type=&grant_type=refresh_token",
+    ] {
+        let reply = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/token",
+            &form_headers(&[]),
+            Some(body.to_string()),
+        )
+        .await?;
+        assert_eq!(token_refusal(reply), grant_type_missing, "{body}");
+    }
+    // ...and one qs reads as a single string is read, however it was spelled: the request goes
+    // on to who is asking.
+    for body in [
+        "[grant_type]=refresh_token",
+        "grant_type=refresh_token&[grant_type]=",
+    ] {
+        let (_, _, reply) = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/token",
+            &form_headers(&[]),
+            Some(body.to_string()),
+        )
+        .await?;
+        assert_eq!(
+            reply["error_description"],
+            json!("client_id is required."),
+            "{body}"
+        );
+    }
+
+    // A body no parser reads is `{}`, unread: JSON labelled as text is not JSON, and a text
+    // body larger than the limit is not refused for it.
+    for body in [
+        json!({"grant_type": "refresh_token"}).to_string(),
+        "x".repeat(3 << 20),
+    ] {
+        let reply = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/token",
+            &[("content-type", "text/plain".to_string())],
+            Some(body),
+        )
+        .await?;
+        assert_eq!(token_refusal(reply), grant_type_missing);
+    }
+    // A JSON array is a body, but no parameters.
+    let reply = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/token",
+        &json_headers(),
+        Some("[1]".to_string()),
+    )
+    .await?;
+    assert_eq!(token_refusal(reply), grant_type_missing);
+
+    // A body gzipped as the App reads gzip reaches the endpoint as its bytes, which hold no
+    // parameters: the request reads as an empty one, in Node as here. Spelled otherwise, the
+    // encoding is body-parser's, which inflates and parses it.
+    let registration =
+        json!({"redirect_uris": [REDIRECT_URI], "token_endpoint_auth_method": "none"});
+    for (encoding, status) in [
+        ("gzip", StatusCode::BAD_REQUEST),
+        ("x-gzip", StatusCode::BAD_REQUEST),
+        ("GZIP", StatusCode::CREATED),
+    ] {
+        let mut gzipped = json_headers();
+        gzipped.push(("content-encoding", encoding.to_string()));
+        let (got, _, body) = send_bytes(
+            &h.app,
+            "/mcp/oauth/register",
+            &gzipped,
+            gzip(registration.to_string().as_bytes())?,
+        )
+        .await?;
+        assert_eq!(got, status, "{encoding}: {body}");
+    }
+    let mut gzipped = json_headers();
+    gzipped.push(("content-encoding", "gzip".to_string()));
+    let reply = send_bytes(
+        &h.app,
+        "/mcp/oauth/token",
+        &gzipped,
+        gzip(
+            json!({"grant_type": "refresh_token"})
+                .to_string()
+                .as_bytes(),
+        )?,
+    )
+    .await?;
+    assert_eq!(token_refusal(reply), grant_type_missing);
+
+    // A registration is its body, whatever it is: a form's arrays are arrays, and anything but
+    // an object is no metadata.
+    let (status, _, body) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &form_headers(&[]),
+        Some(format!(
+            "redirect_uris[]={}&token_endpoint_auth_method=none&client_name=Form",
+            urlencoding(REDIRECT_URI)
+        )),
+    )
+    .await?;
+    assert_eq!(
+        (status, body["client_name"].clone()),
+        (StatusCode::CREATED, json!("Form"))
+    );
+    let (status, _, body) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &json_headers(),
+        Some("[]".to_string()),
+    )
+    .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"error": "invalid_client_metadata", "error_description": "Client metadata must be a JSON object."})
+        )
+    );
+
+    // Bodies body-parser refuses, in the App's words.
+    let refused = |reply: (StatusCode, HeaderMap, Value)| (reply.0, reply.2["error"].clone());
+    for (content_type, body, refusal) in [
+        (
+            "application/x-www-form-urlencoded",
+            vec!["a=1"; 1001].join("&"),
+            BodyRefusal::TooManyFields,
+        ),
+        (
+            "application/x-www-form-urlencoded",
+            format!("a{}=1", "[b]".repeat(33)),
+            BodyRefusal::TooDeep,
+        ),
+        (
+            "application/x-www-form-urlencoded; charset=utf8",
+            "a=1".to_string(),
+            BodyRefusal::CharsetUnsupported,
+        ),
+        (
+            "application/json; charset=latin1",
+            "{}".to_string(),
+            BodyRefusal::CharsetUnsupported,
+        ),
+        (
+            "application/json; charset=utf-16",
+            "{}".to_string(),
+            BodyRefusal::CharsetUnsupported,
+        ),
+    ] {
+        let reply = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/token",
+            &[("content-type", content_type.to_string())],
+            Some(body),
+        )
+        .await?;
+        assert_eq!(
+            refused(reply),
+            (refusal.status(), json!(refusal.message())),
+            "{content_type}"
+        );
+    }
+    // UTF-8, however it is written, is read, and the request goes on to who is asking.
+    for content_type in [
+        "application/json; charset=\"UTF-8\"",
+        "application/x-www-form-urlencoded; Charset=utf-8",
+    ] {
+        let body = if content_type.contains("json") {
+            json!({"grant_type": "refresh_token"}).to_string()
+        } else {
+            "grant_type=refresh_token".to_string()
+        };
+        let (_, _, reply) = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/token",
+            &[("content-type", content_type.to_string())],
+            Some(body),
+        )
+        .await?;
+        assert_eq!(
+            reply["error_description"],
+            json!("client_id is required."),
+            "{content_type}"
+        );
+    }
+
+    // `state` and `scope` are read as they came: anything but one string is refused, in
+    // AuthorizationRequest's order, after who the client is and where its answer goes. An empty
+    // state is kept, and an empty resource is not sent.
+    let client = register_public(&h.app).await?;
+    let challenge = Pkce::compute_challenge(&"v".repeat(50));
+    let authorize = |extra: &str| {
+        format!(
+            "/mcp/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={challenge}&code_challenge_method=S256{extra}",
+            urlencoding(&client),
+            urlencoding(REDIRECT_URI),
+        )
+    };
+    let state_refusal = json!({
+        "error": "invalid_request",
+        "error_description": "state must be a single value of at most 1024 characters."
+    });
+    let scope_refusal = json!({
+        "error": "invalid_scope",
+        "error_description": "scope must be a space-delimited list of scope names."
+    });
+    for (extra, refusal) in [
+        ("&state=a&state=b", &state_refusal),
+        ("&state[x]=a", &state_refusal),
+        ("&scope=mcp:read&scope=mcp:write", &scope_refusal),
+        ("&scope[]=mcp:read", &scope_refusal),
+    ] {
+        let (status, _, reply) = send(&h.app, Method::GET, &authorize(extra), &[], None).await?;
+        assert_eq!(
+            (status, &reply),
+            (StatusCode::BAD_REQUEST, refusal),
+            "{extra}"
+        );
+    }
+    let (status, _, reply) = send(
+        &h.app,
+        Method::GET,
+        &authorize("&state=&resource=&scope="),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["authorizationRequest"]["state"], json!(""));
+    assert_eq!(reply["authorizationRequest"]["scopes"], json!(["mcp:read"]));
+    // Who the client is comes first: a request without one is refused for that alone.
+    let (_, _, reply) = send(
+        &h.app,
+        Method::GET,
+        "/mcp/oauth/authorize?state=a&state=b",
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(reply["error_description"], json!("client_id is required."));
+    Ok(())
+}
+
+/// A value as a form or query carries it.
+fn urlencoding(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }

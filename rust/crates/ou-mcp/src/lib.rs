@@ -16,6 +16,7 @@
 
 pub mod catalog;
 pub mod oauth;
+mod qs;
 mod sdk_schema;
 pub mod server;
 
@@ -37,12 +38,13 @@ pub use oauth::{
     CimdDnsLookup, CimdResolver, ClientAuthMethod, ClientMetadata, InMemoryLiveAccessChecker,
     LiveAccessChecker, LiveUserAccess, McpDelegationTokenPayload, McpOAuthConfig, McpOAuthScope,
     McpOAuthSecret, McpOAuthServer, McpOAuthTokenType, McpRateLimitBucket, McpRateLimiter,
-    OAuthError, PendingAuthRequest, Pkce, RateLimitRefusal, RegisterClientResponse,
-    RegisteredOAuthClient, RevocationParams, SystemCimdDnsLookup, TokenEndpointParams,
-    TokenEndpointResponse, ACCESS_TOKEN_TTL_SECS, AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX,
-    AUTH_CODE_TTL_SECS, AUTH_REQUEST_TTL_SECS, BASIC_CLIENT_CHALLENGE, CIMD_DEFAULT_CACHE_TTL_SECS,
-    CIMD_FAILURE_CACHE_TTL_SECS, CIMD_FETCH_TIMEOUT_SECS, CIMD_MAX_CACHE_ENTRIES,
-    CIMD_MAX_CACHE_TTL_SECS, CIMD_MAX_DOCUMENT_BYTES, CIMD_MIN_CACHE_TTL_SECS, DEFAULT_CLIENT_NAME,
+    OAuthError, OAuthParameters, ParamValue, PendingAuthRequest, Pkce, RateLimitRefusal,
+    RegisterClientResponse, RegisteredOAuthClient, RevocationParams, SystemCimdDnsLookup,
+    TokenEndpointParams, TokenEndpointResponse, ACCESS_TOKEN_TTL_SECS,
+    AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, AUTH_CODE_TTL_SECS, AUTH_REQUEST_TTL_SECS,
+    BASIC_CLIENT_CHALLENGE, CIMD_DEFAULT_CACHE_TTL_SECS, CIMD_FAILURE_CACHE_TTL_SECS,
+    CIMD_FETCH_TIMEOUT_SECS, CIMD_MAX_CACHE_ENTRIES, CIMD_MAX_CACHE_TTL_SECS,
+    CIMD_MAX_DOCUMENT_BYTES, CIMD_MIN_CACHE_TTL_SECS, DEFAULT_CLIENT_NAME,
     DELEGATION_TOKEN_TTL_SECS, EXPIRED_TOKEN_RETENTION_SECS, INVALID_CODE_DESCRIPTION,
     INVALID_REFRESH_TOKEN_DESCRIPTION, INVALID_TOKEN_DESCRIPTION, MAX_CLIENT_ID_URL_LENGTH,
     MAX_CLIENT_NAME_LENGTH, MAX_CLIENT_URI_LENGTH, MAX_REDIRECT_URIS, MAX_REDIRECT_URI_LENGTH,
