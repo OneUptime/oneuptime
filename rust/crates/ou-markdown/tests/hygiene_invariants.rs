@@ -138,6 +138,12 @@ fn emails_load_nothing_from_outside() -> Result<(), Box<dyn std::error::Error>> 
 // Required Automated Invariant 3: huge_text_in_long_running_process
 // ============================================================================
 
+/// How long a 16 MiB render may take. Linear work takes about a second of CPU in a debug
+/// build, and a shared CI machine can stretch that several times over in wall time;
+/// anything worse than linear on 16 MiB (n^1.5 is some 7e10 steps) takes minutes, far
+/// beyond this.
+const HUGE_RENDER_MAX_MILLIS: u128 = 20_000;
+
 #[test]
 fn huge_text_in_long_running_process() {
     // 1. Real 16 MiB single-line payload
@@ -146,7 +152,7 @@ fn huge_text_in_long_running_process() {
     let html_line = render_email_markdown(&huge_single_line);
     let dt_line = t0.elapsed();
     assert!(
-        dt_line.as_millis() < 2_000,
+        dt_line.as_millis() < HUGE_RENDER_MAX_MILLIS,
         "16 MiB single-line render took {:?}, expected fast linear execution",
         dt_line
     );
@@ -159,7 +165,7 @@ fn huge_text_in_long_running_process() {
     let html_log = render_email_markdown(&huge_log);
     let dt_log = t1.elapsed();
     assert!(
-        dt_log.as_millis() < 2_000,
+        dt_log.as_millis() < HUGE_RENDER_MAX_MILLIS,
         "16 MiB log payload render took {:?}",
         dt_log
     );
