@@ -1146,7 +1146,7 @@ async fn a_dry_run_skips_side_effects_as_node_does() -> TestResult {
             node(
                 "post",
                 "api-post",
-                json!({ "url": "https://example.com/hook", "headers": "{\"Authorization\": \"Bearer x\"}" }),
+                json!({ "url": "https://example.com/hook", "request-headers": "{\"Authorization\": \"Bearer x\"}" }),
             ),
             node(
                 "said",
@@ -1204,7 +1204,7 @@ async fn a_dry_run_skips_side_effects_as_node_does() -> TestResult {
         json!({
             "dryRun": true,
             "simulatedMessage": "[Dry run] Would execute API Post (JSON) (post)",
-            "resolvedArguments": { "url": "https://example.com/hook", "headers": "[REDACTED]" },
+            "resolvedArguments": { "url": "https://example.com/hook", "request-headers": "[REDACTED]" },
         })
     );
     Ok(())
