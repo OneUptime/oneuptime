@@ -241,7 +241,12 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
             ],
             vec![edge("t", "out", "l")],
         ),
-        workflow("missing", vec![trigger()], vec![edge("t", "out", "ghost")]),
+        // An edge to a step that is not there leads nowhere.
+        workflow(
+            "dangling",
+            vec![trigger(), node("l", "log", json!({ "value": "ran" }))],
+            vec![edge("t", "out", "ghost"), edge("t", "out", "l")],
+        ),
         workflow(
             "cycle",
             vec![
@@ -257,13 +262,28 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
         ),
     ]);
     let mut ended = Vec::new();
-    for id in ["unknown", "missing", "cycle"] {
+    for id in ["unknown", "dangling", "cycle"] {
         let log = engine.execute(request(id)).await?;
         ended.push((
             log.workflow_status,
             log.logs.lines().last().map(str::to_string),
         ));
     }
+    // A run waking up to a step that was taken out while it slept.
+    let mut waiting = log_record("slept", "dangling", WorkflowStatus::Waiting);
+    waiting.resume_data = serde_json::to_value(ResumeState {
+        pending_stack: VecDeque::from(["ghost".to_string()]),
+        ..ResumeState::default()
+    })
+    .ok();
+    store.save_log(waiting).await?;
+    let mut resume = request("dangling");
+    resume.workflow_log_id = Some("slept".to_string());
+    let log = engine.execute(resume).await?;
+    ended.push((
+        log.workflow_status,
+        log.logs.lines().last().map(str::to_string),
+    ));
     let unknown = engine.execute(request("unknown")).await?;
     assert_eq!(
         (unknown.logs.as_str(), steps(&unknown).len()),
@@ -298,8 +318,9 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
         ended,
         [
             line("Metadata not found for no-such-step"),
-            line("Component with ID ghost not found."),
+            (WorkflowStatus::Success, Some("ran".to_string())),
             line("Cyclic Workflow Detected. Cannot execute a when it has already been executed."),
+            line("Component with ID ghost not found."),
         ]
     );
 

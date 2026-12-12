@@ -323,10 +323,13 @@ impl WorkflowGraph {
     }
 
     /// Returns target node IDs connected to `(source_node_id, source_port_id)`.
+    /// An edge to a node the graph does not have leads nowhere, as in Node's
+    /// `makeRunStack`.
     pub fn outgoing_targets(&self, source_node_id: &str, source_port_id: &str) -> Vec<String> {
         self.edges
             .iter()
             .filter(|e| e.source_node_id == source_node_id && e.source_port_id == source_port_id)
+            .filter(|e| self.find_node(&e.target_node_id).is_some())
             .map(|e| e.target_node_id.clone())
             .collect()
     }
