@@ -865,6 +865,21 @@ mod tests {
             Some("the check could not be read back after it was written")
         );
         assert!(unread.wrote_check);
+
+        // Another process, with another key, wrote its check first: theirs
+        // is the one read back, and this key does not read it.
+        let theirs = encrypt(ENCRYPTION_KEY_CHECK_TEXT, "key-two");
+        sqlx::query(&format!(
+            "CREATE OR REPLACE FUNCTION ou_test_blank() RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN NEW.\"keyCheck\" := '{theirs}'; RETURN NEW; END $body$",
+        ))
+        .execute(&pool)
+        .await?;
+        sqlx::query("DELETE FROM \"InstanceEncryptionKeyCheck\"")
+            .execute(&pool)
+            .await?;
+        let (raced, wrote) = check(&pool, &key, false).await;
+        assert_eq!(raced.verdict, Verdict::DoesNotMatch);
+        assert!(wrote);
         pool.close().await;
         Ok(())
     }

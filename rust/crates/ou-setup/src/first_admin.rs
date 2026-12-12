@@ -6,7 +6,7 @@
 //! email verified, its password hashed as `PasswordHash.hash` hashes it,
 //! elected under the lock the Node release's sign-ups take.
 
-use crate::db_error;
+use crate::error_text;
 use crate::password_rule::password_validation_error;
 use ou_cache::{DistributedLock, LockLease};
 use ou_config::setup::FirstAdminSettings;
@@ -142,7 +142,7 @@ pub async fn plan_first_admin(
         return Ok(FirstAdminOutcome::NotSelfHosted);
     }
     let awaiting = match pool {
-        Some(pool) => is_awaiting_first_account(pool).await.map_err(db_error)?,
+        Some(pool) => is_awaiting_first_account(pool).await.map_err(error_text)?,
         None => true,
     };
     if !awaiting {
@@ -165,7 +165,7 @@ pub async fn create_first_admin_from_configuration(
     if settings.billing_enabled {
         return Ok(FirstAdminOutcome::NotSelfHosted);
     }
-    if !is_awaiting_first_account(pool).await.map_err(db_error)? {
+    if !is_awaiting_first_account(pool).await.map_err(error_text)? {
         return Ok(FirstAdminOutcome::HasAccount);
     }
     match read_configuration(settings) {
@@ -234,7 +234,7 @@ async fn create_first_admin(pool: &PgPool, step: &FirstAdminStep<'_>) -> Result<
     // Hashed before the lock is taken: scrypt takes a while.
     let salt = ou_crypto::generate_password_salt();
     let hashed = ou_crypto::hash_password(&step.settings.password, &salt, step.secret);
-    let password = hashed.map_err(|err| err.to_string())?;
+    let password = hashed.map_err(error_text)?;
     let lease = match take_election_lock(step.election).await {
         Ok(lease) => lease,
         Err(err) => {
@@ -263,10 +263,10 @@ async fn elect(
     password: &str,
     salt: &str,
 ) -> Result<bool, String> {
-    if count(pool, "User").await.map_err(db_error)? != 0 {
+    if count(pool, "User").await.map_err(error_text)? != 0 {
         return Ok(false);
     }
-    if count(pool, "Project").await.map_err(db_error)? != 0 {
+    if count(pool, "Project").await.map_err(error_text)? != 0 {
         tracing::warn!("Refusing to grant Master Admin to a new signup: the User table is empty but this instance already has projects. Grant Master Admin explicitly instead.");
         return Ok(false);
     }
@@ -284,7 +284,7 @@ async fn elect(
     .bind(salt)
     .execute(pool)
     .await
-    .map_err(db_error)?;
+    .map_err(error_text)?;
     Ok(true)
 }
 

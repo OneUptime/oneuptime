@@ -77,8 +77,8 @@ pub(crate) fn quote_identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// What a database error says, for a report or a record.
-pub(crate) fn db_error(err: sqlx::Error) -> String {
+/// What an error says, for a report or a record.
+pub(crate) fn error_text(err: impl std::fmt::Display) -> String {
     err.to_string()
 }
 

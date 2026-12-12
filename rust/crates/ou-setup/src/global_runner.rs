@@ -3,7 +3,7 @@
 //! Runner that runs with the server, kept with the key `GLOBAL_RUNNER_KEY`
 //! says at every start, and removed when the server runs none.
 
-use crate::{db_error, decrypt_stored, encrypt_column};
+use crate::{decrypt_stored, encrypt_column, error_text};
 use ou_config::setup::{is_shipped_secret_value, EncryptionSettings, GlobalRunnerSettings};
 use ou_db_pg::Slug;
 use serde::Serialize;
@@ -146,7 +146,7 @@ pub async fn plan_bundled_global_runner(
     encryption: &EncryptionSettings,
 ) -> Result<GlobalRunnerAction, String> {
     let existing = match pool {
-        Some(pool) => find_bundled(pool, encryption).await.map_err(db_error)?,
+        Some(pool) => find_bundled(pool, encryption).await.map_err(error_text)?,
         None => None,
     };
     Ok(decide(settings, existing.as_ref()))
@@ -162,7 +162,7 @@ pub async fn seed_bundled_global_runner(
     if !settings.key.is_empty() && is_shipped_secret_value(Some(&settings.key)) {
         tracing::warn!("{SHIPPED_KEY_MESSAGE}");
     }
-    let existing = find_bundled(pool, encryption).await.map_err(db_error)?;
+    let existing = find_bundled(pool, encryption).await.map_err(error_text)?;
     let action = decide(settings, existing.as_ref());
     match action {
         GlobalRunnerAction::Off | GlobalRunnerAction::Unchanged => {}
@@ -172,7 +172,7 @@ pub async fn seed_bundled_global_runner(
                 .bind(BUNDLED_GLOBAL_RUNNER_ID)
                 .execute(pool)
                 .await
-                .map_err(db_error)?;
+                .map_err(error_text)?;
             tracing::info!("The bundled global Runner is off (GLOBAL_RUNNER_KEY is not set, or GLOBAL_RUNNER_REPLICAS is 0): removed it. Global Runners a master admin added keep running.");
         }
         GlobalRunnerAction::Update => {
@@ -184,7 +184,7 @@ pub async fn seed_bundled_global_runner(
             .bind(key)
             .execute(pool)
             .await
-            .map_err(db_error)?;
+            .map_err(error_text)?;
             tracing::info!("The bundled global Runner's key changed with GLOBAL_RUNNER_KEY: it connects with the new key from now on.");
         }
         GlobalRunnerAction::Create => {
@@ -202,7 +202,7 @@ pub async fn seed_bundled_global_runner(
             .bind(key)
             .execute(pool)
             .await
-            .map_err(db_error)?;
+            .map_err(error_text)?;
             tracing::info!("Set up the bundled global Runner \"{BUNDLED_GLOBAL_RUNNER_NAME}\": it runs JavaScript steps for every project that uses global Runners.");
         }
     }

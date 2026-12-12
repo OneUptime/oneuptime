@@ -13,9 +13,9 @@ use crate::failure_log::{record_migration_failure, MigrationFailureType};
 use crate::global_config::{
     update_global_config_from_env, CapacitySeed, UPDATE_GLOBAL_CONFIG_FROM_ENV,
 };
-use crate::lock_error_message;
 use crate::migrated_version::record_migrated_version;
 use crate::run_record::RunRecorder;
+use crate::{error_text, lock_error_message};
 use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
 use ou_db_pg::{AdvisoryLockPolicy, DATA_MIGRATION_ADVISORY_LOCK_ID};
 use serde::Serialize;
@@ -300,7 +300,7 @@ async fn run_pending(
         let place = format!("({} of {})", index + 1, pending.len());
         let outcome: Result<Option<Duration>, String> = async {
             // Asked again under the lock: another process may have run it.
-            let executed = executed_names(pool).await.map_err(|err| err.to_string())?;
+            let executed = executed_names(pool).await.map_err(error_text)?;
             if executed.contains(*name) {
                 return Ok(None);
             }

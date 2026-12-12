@@ -3,7 +3,7 @@
 //! global LLM provider of `GLOBAL_LLM_PROVIDER_*`, kept as the
 //! configuration says at every start, and removed when it says none.
 
-use crate::{db_error, decrypt_stored, encrypt_column};
+use crate::{decrypt_stored, encrypt_column, error_text};
 use ou_config::js;
 use ou_config::setup::{EncryptionSettings, GlobalLlmProviderSettings};
 use ou_db_pg::Slug;
@@ -179,7 +179,7 @@ pub async fn plan_global_llm_provider(
     encryption: &EncryptionSettings,
 ) -> Result<LlmProviderAction, String> {
     let existing = match pool {
-        Some(pool) => find_seeded(pool, encryption).await.map_err(db_error)?,
+        Some(pool) => find_seeded(pool, encryption).await.map_err(error_text)?,
         None => None,
     };
     Ok(decide(settings, existing.as_ref()).action)
@@ -192,7 +192,7 @@ pub async fn seed_global_llm_provider(
     settings: &GlobalLlmProviderSettings,
     encryption: &EncryptionSettings,
 ) -> Result<LlmProviderAction, String> {
-    let existing = find_seeded(pool, encryption).await.map_err(db_error)?;
+    let existing = find_seeded(pool, encryption).await.map_err(error_text)?;
     let decision = decide(settings, existing.as_ref());
     for error in &decision.errors {
         tracing::error!("{error}");
@@ -206,7 +206,7 @@ pub async fn seed_global_llm_provider(
                 .bind(SEEDED_GLOBAL_LLM_PROVIDER_ID)
                 .execute(pool)
                 .await
-                .map_err(db_error)?;
+                .map_err(error_text)?;
             tracing::info!(
                 "GLOBAL_LLM_PROVIDER_TYPE is unset: removed the env-seeded global LLM provider."
             );
@@ -234,7 +234,7 @@ pub async fn seed_global_llm_provider(
             .bind(api_key)
             .execute(pool)
             .await
-            .map_err(db_error)?;
+            .map_err(error_text)?;
             tracing::info!("Updated the env-seeded global LLM provider \"{name}\" ({llm_type}).");
         }
         LlmProviderAction::Create => {
@@ -262,7 +262,7 @@ pub async fn seed_global_llm_provider(
             .bind(set(&api_key))
             .execute(pool)
             .await
-            .map_err(db_error)?;
+            .map_err(error_text)?;
             tracing::info!("Created the env-seeded global LLM provider \"{name}\" ({llm_type}).");
         }
     }
