@@ -3148,15 +3148,13 @@ impl<'a> StatementGenerator<'a> {
             .collect::<Vec<_>>()
             .join(", ");
 
+        // A top series is read only by a group (see to_aggregate_statement),
+        // so there is always a column to pass on.
         let mut pass_cols: Vec<String> = req.group_by.clone();
         if has_attr_keys {
             pass_cols.push("attributes".to_string());
         }
-        let pass_clause = if pass_cols.is_empty() {
-            String::new()
-        } else {
-            format!(", {}", pass_cols.join(", "))
-        };
+        let pass_clause = format!(", {}", pass_cols.join(", "));
 
         let mut stmt = Statement::new();
         if !bucket_by_time {
