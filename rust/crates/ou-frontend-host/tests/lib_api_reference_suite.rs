@@ -1539,3 +1539,85 @@ async fn featured_resources_are_listed_by_name() -> TestResult {
     )));
     Ok(())
 }
+
+/// The `<loc>`s of a sitemap, in order.
+fn locs_of(xml: &str) -> Vec<&str> {
+    xml.split("<loc>")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("</loc>").map(|(loc, _)| loc))
+        .collect()
+}
+
+/// Sitemap.ts's sitemap (buildSitemapXml): one indented `<url>` a line for every page the
+/// navigation lists once, in the order a reader meets them - the guides as Navigation.ts lists
+/// them, the resources by ApiResourceCategories.ts's category and by name in each, then the
+/// data types, the uncategorised first. The status page is a page, but none the navigation
+/// lists.
+#[tokio::test]
+async fn the_sitemap_lists_the_navigation_as_sitemap_ts_does() -> TestResult {
+    let engine = reference(true);
+    let xml = engine.generate_sitemap_xml();
+    assert!(xml.starts_with(&format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n  <url>\n    <loc>{ORIGIN}/reference/en/introduction</loc>\n  </url>\n  <url>\n"
+    )));
+    assert!(xml.ends_with("</loc>\n  </url>\n</urlset>\n"));
+    let pages: Vec<String> = locs_of(&xml)
+        .into_iter()
+        .map(|loc| loc.replace(&format!("{ORIGIN}/reference/en/"), ""))
+        .collect();
+    let guides = [
+        "introduction",
+        "authentication",
+        "pagination",
+        "permissions",
+        "data-types",
+        "errors",
+        "openapi",
+    ];
+    assert_eq!(pages[..7], guides);
+    let resources = engine.catalog.resources.len();
+    assert_eq!(pages.len(), 7 + resources + REFERENCE_DATA_TYPES.len());
+    assert!(!pages.iter().any(|page| page == "status"));
+    let at = |page: &str| pages.iter().position(|p| p == page);
+    let by_category = [
+        "label",
+        "incident",
+        "alert",
+        "monitor",
+        "on-call-duty-policy",
+        "status-page",
+        "logs",
+        "api-key",
+        "team",
+    ];
+    let positions: Vec<Option<usize>> = by_category.iter().map(|page| at(page)).collect();
+    assert!(positions
+        .iter()
+        .all(|p| p.is_some_and(|i| (7..7 + resources).contains(&i))));
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{positions:?}"
+    );
+    assert_eq!(pages[7 + resources], "object-id");
+    assert_eq!(
+        at("monitor-steps"),
+        at("dashboard-view-config").map(|i| i + 1)
+    );
+    assert_eq!(
+        pages.last().map(String::as_str),
+        Some("monitor-step-snmp-monitor")
+    );
+
+    let self_hosted = reference(false).generate_sitemap_xml();
+    assert_eq!(
+        locs_of(&self_hosted)[7],
+        format!("{ORIGIN}/reference/en/master-admin-apis")
+    );
+
+    // An address is XML text: all five of its special characters are escaped.
+    let odd = ApiReferenceEngine::new("https://a.test/x&y'z\"<>", true, None);
+    assert!(odd.generate_sitemap_xml().contains(
+        "    <loc>https://a.test/x&amp;y&apos;z&quot;&lt;&gt;/reference/en/introduction</loc>\n"
+    ));
+    Ok(())
+}

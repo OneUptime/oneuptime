@@ -75,6 +75,214 @@ pub const STATIC_GUIDE_PAGES: &[(&str, &str)] = &[
 /// Self-hosted-only static guide slug (omitted when `is_billing_enabled = true`).
 pub const MASTER_ADMIN_GUIDE_PAGE: (&str, &str) = ("master-admin-apis", "Master Admin APIs");
 
+/// Navigation.ts's GUIDE_PAGES: the guides the navigation lists, in its order. The status page
+/// is a page of the reference's, but none the navigation lists.
+const NAVIGATION_GUIDE_PAGES: &[&str] = &[
+    "introduction",
+    "authentication",
+    "pagination",
+    "permissions",
+    "data-types",
+    "errors",
+    "openapi",
+];
+
+/// API_RESOURCE_CATEGORIES (Common/Utils/ApiResourceCategories.ts): the order the reference's
+/// navigation groups its resources in.
+const API_RESOURCE_CATEGORY_ORDER: &[&str] = &[
+    "project",
+    "incidents",
+    "alerts",
+    "monitors",
+    "on-call",
+    "status-pages",
+    "telemetry",
+    "slos",
+    "services",
+    "infrastructure",
+    "kubernetes",
+    "cloud",
+    "cloud-costs",
+    "workflows",
+    "security",
+    "data-security",
+    "data-observability",
+    "ai",
+    "teams",
+    "billing",
+];
+
+/// ApiResourceCategories.ts's PREFIX_RULES, in order: the first prefix a table's name starts
+/// with gives its category.
+const API_RESOURCE_CATEGORY_RULES: &[(&[&str], &str)] = &[
+    (&["servicelevelobjective", "slohistory", "slo"], "slos"),
+    (&["kubernetescostallocation"], "cloud-costs"),
+    (
+        &[
+            "cloudbudget",
+            "cloudcommitment",
+            "cloudcost",
+            "cloudoffhours",
+            "cloudrequiredtag",
+            "cloudsavings",
+            "cloudtag",
+        ],
+        "cloud-costs",
+    ),
+    (&["datasecurity", "datastore"], "data-security"),
+    (
+        &[
+            "dataalert",
+            "dataasset",
+            "databi",
+            "datacheck",
+            "datadashboard",
+            "dataissue",
+            "dataobservability",
+            "datapipeline",
+            "dataproduct",
+            "datareconciliation",
+            "datasource",
+            "datawarehouse",
+        ],
+        "data-observability",
+    ),
+    (&["databaseserver"], "infrastructure"),
+    (&["datamigration"], "billing"),
+    (&["incident"], "incidents"),
+    (&["alert"], "alerts"),
+    (
+        &["monitor", "probe", "globalprobe", "incomingemail"],
+        "monitors",
+    ),
+    (&["oncall", "incomingcall", "useroncall"], "on-call"),
+    (&["statuspage", "scheduledmaintenance"], "status-pages"),
+    (
+        &[
+            "log",
+            "span",
+            "trace",
+            "metric",
+            "mutablemetric",
+            "telemetry",
+            "exception",
+            "profile",
+            "rum",
+            "scrubrule",
+        ],
+        "telemetry",
+    ),
+    (&["dashboard"], "slos"),
+    (&["service", "coderepository", "changeevent"], "services"),
+    (&["kubernetes", "k8s"], "kubernetes"),
+    (&["cloud", "serverless", "vercelmarketplace"], "cloud"),
+    (&["workflow", "runbook", "runner"], "workflows"),
+    (
+        &[
+            "security",
+            "detectionrule",
+            "threatintel",
+            "autoremediation",
+        ],
+        "security",
+    ),
+    (&["ai", "llm", "externalmcp", "mcp"], "ai"),
+    (
+        &[
+            "host",
+            "docker",
+            "ceph",
+            "proxmox",
+            "vmware",
+            "xcpng",
+            "storagearray",
+            "network",
+            "iot",
+            "baremetal",
+            "queue",
+            "openstack",
+            "devicemanagement",
+        ],
+        "infrastructure",
+    ),
+    (
+        &[
+            "team",
+            "user",
+            "apikey",
+            "customrole",
+            "customnotification",
+            "projectsso",
+            "projectscim",
+            "projectoidc",
+            "projectsmtp",
+            "projectcallsms",
+            "projectmerge",
+            "globalsso",
+            "globaloidc",
+            "workspace",
+            "calllog",
+            "smslog",
+            "emaillog",
+            "serveremaillog",
+            "pushnotification",
+            "whatsapplog",
+            "telegramlog",
+            "webhooklog",
+            "videocall",
+            "emailverification",
+        ],
+        "teams",
+    ),
+    (
+        &[
+            "billing",
+            "enterpriselicense",
+            "backup",
+            "globalconfig",
+            "acme",
+            "deletedproject",
+            "reseller",
+            "promocode",
+            "usagebilling",
+            "toolimport",
+            "greenlock",
+        ],
+        "billing",
+    ),
+];
+
+/// categorizeApiResource (ApiResourceCategories.ts): a table's category, by the first rule a
+/// prefix of which its name (lower case, letters and digits alone) starts with; "project" when
+/// none does.
+pub fn api_resource_category(table_name: &str) -> &'static str {
+    let normalized: String = table_name
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .collect();
+    API_RESOURCE_CATEGORY_RULES
+        .iter()
+        .find(|(prefixes, _)| prefixes.iter().any(|prefix| normalized.starts_with(prefix)))
+        .map_or("project", |&(_, category)| category)
+}
+
+/// Text as an XML element holds it (escapeSitemapText): all five special characters escaped.
+fn escape_sitemap_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 /// A table's name as its page's path, as `Text.pascalCaseToDashes` gives it: a dash before
 /// every capital (A to Z) and a dash for every space, then the first dash at either end turned
 /// into a space, lower case, and JavaScript's trim ("StatusPageDomain" is
@@ -745,6 +953,43 @@ impl ReferenceCatalog {
         self.data_types_by_path.contains_key(page) || self.resources_by_path.contains_key(page)
     }
 
+    /// The pages Navigation.ts lists, in the order a reader meets them (flattenNavigation), each
+    /// once: the guides; the resources, by category in API_RESOURCE_CATEGORIES's order and by
+    /// name in each; then the data types, the uncategorised first, then each category as first
+    /// met.
+    pub fn navigation_pages(&self) -> Vec<&str> {
+        let mut pages: Vec<&str> = NAVIGATION_GUIDE_PAGES.to_vec();
+        if !self.is_billing_enabled {
+            pages.push(MASTER_ADMIN_GUIDE_PAGE.0);
+        }
+        for category in API_RESOURCE_CATEGORY_ORDER {
+            pages.extend(
+                self.resources
+                    .iter()
+                    .filter(|r| api_resource_category(&r.table_name) == *category)
+                    .map(|r| r.path.as_str()),
+            );
+        }
+        let mut data_type_categories: Vec<Option<&str>> = vec![None];
+        for data_type in REFERENCE_DATA_TYPES {
+            if !data_type_categories.contains(&data_type.category) {
+                data_type_categories.push(data_type.category);
+            }
+        }
+        for category in data_type_categories {
+            pages.extend(
+                REFERENCE_DATA_TYPES
+                    .iter()
+                    .filter(|d| d.category == category)
+                    .map(|d| d.path),
+            );
+        }
+        // "A page the navigation lists twice is one page" (Sitemap.ts).
+        let mut listed = std::collections::HashSet::new();
+        pages.retain(|page| listed.insert(*page));
+        pages
+    }
+
     /// Looks up a documented model by slug `path`.
     pub fn find_resource(&self, path: &str) -> Option<&ReferenceResource> {
         self.resources_by_path
@@ -920,34 +1165,19 @@ impl ApiReferenceEngine {
 
     /// Generates `/reference/sitemap.xml`.
     pub fn generate_sitemap_xml(&self) -> String {
+        // Sitemap.ts's sitemap, as buildSitemapXml writes one: every page the navigation lists,
+        // at its English address, a line for each element.
         let mut xml = String::from(
-            r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
         );
-        for &(slug, _) in STATIC_GUIDE_PAGES {
-            xml.push_str(&format!(
-                "<url><loc>{}/reference/en/{slug}</loc></url>",
+        for page in self.catalog.navigation_pages() {
+            let loc = escape_sitemap_text(&format!(
+                "{}/reference/{DEFAULT_DOCS_LANGUAGE}/{page}",
                 self.public_origin
             ));
+            xml.push_str(&format!("  <url>\n    <loc>{loc}</loc>\n  </url>\n"));
         }
-        if !self.catalog.is_billing_enabled {
-            xml.push_str(&format!(
-                "<url><loc>{}/reference/en/{}</loc></url>",
-                self.public_origin, MASTER_ADMIN_GUIDE_PAGE.0
-            ));
-        }
-        for dt in REFERENCE_DATA_TYPES {
-            xml.push_str(&format!(
-                "<url><loc>{}/reference/en/{}</loc></url>",
-                self.public_origin, dt.path
-            ));
-        }
-        for res in &self.catalog.resources {
-            xml.push_str(&format!(
-                "<url><loc>{}/reference/en/{}</loc></url>",
-                self.public_origin, res.path
-            ));
-        }
-        xml.push_str("</urlset>");
+        xml.push_str("</urlset>\n");
         xml
     }
 
