@@ -519,64 +519,77 @@ struct TagAttrSpan {
     value_end: usize,
 }
 
-/// Finds the first HTML attribute named `target_name` (ASCII case-insensitive)
-/// inside an `<img ...>` tag slice without regexes.
-fn find_img_attribute(tag: &str, target_name: &str) -> Option<TagAttrSpan> {
-    let bytes = tag.as_bytes();
-    let mut i = 4usize; // past "<img"
-    while i < bytes.len() && bytes[i] != b'>' {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] == b'>' {
-            break;
-        }
-        let name_start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && !matches!(bytes[i], b'=' | b'/' | b'>')
-        {
-            i += 1;
-        }
-        let name = &tag[name_start..i];
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let (val_start, val_end) = if bytes.get(i) == Some(&b'=') {
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            match bytes.get(i).copied() {
-                Some(q @ (b'"' | b'\'')) => {
-                    let vs = i + 1;
-                    let mut ve = vs;
-                    while ve < bytes.len() && bytes[ve] != q {
-                        ve += 1;
-                    }
-                    i = (ve + 1).min(bytes.len());
-                    (vs, ve)
-                }
-                _ => {
-                    let vs = i;
-                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
-                        i += 1;
-                    }
-                    (vs, i)
-                }
-            }
-        } else {
-            (i, i)
-        };
+/// Whether an attribute's name may hold `c`: Node's `[^\s"'<>/=]`.
+const fn is_attribute_name_char(c: char) -> bool {
+    !is_js_whitespace(c) && !matches!(c, '"' | '\'' | '<' | '>' | '/' | '=')
+}
 
-        if name.eq_ignore_ascii_case(target_name) {
-            return Some(TagAttrSpan {
-                value_start: val_start,
-                value_end: val_end,
-            });
+/// The first attribute named `target_name` (in any ASCII case) in an `<img ...>` tag, read
+/// as Node's `findAttribute` reads one with `ATTRIBUTE_PATTERN` (EmailInlineImages.ts):
+/// `\s([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?`, searched from past
+/// "<img". A name starts only after a whitespace character, so `<img/src=x>` has no src; a
+/// quote never closed starts an unquoted value; and `src= >` is a src with no value, at the
+/// end of its name.
+fn find_img_attribute(tag: &str, target_name: &str) -> Option<TagAttrSpan> {
+    let mut from = "<img".len();
+    loop {
+        let name_start = attribute_name_start(tag, from)?;
+        let name_end = tag[name_start..]
+            .find(|c: char| !is_attribute_name_char(c))
+            .map_or(tag.len(), |length| name_start + length);
+        let (value, end) = attribute_value(tag, name_end).unwrap_or((
+            TagAttrSpan {
+                value_start: name_end,
+                value_end: name_end,
+            },
+            name_end,
+        ));
+        if tag[name_start..name_end].eq_ignore_ascii_case(target_name) {
+            return Some(value);
         }
+        from = end;
+    }
+}
+
+/// Where the next attribute's name starts: just after a whitespace character at or after
+/// `from`.
+fn attribute_name_start(tag: &str, from: usize) -> Option<usize> {
+    let mut after_space = false;
+    for (at, c) in tag[from..].char_indices() {
+        if after_space && is_attribute_name_char(c) {
+            return Some(from + at);
+        }
+        after_space = is_js_whitespace(c);
     }
     None
+}
+
+/// The value written after an attribute's name, which ends at `name_end`, and where what
+/// was read for it ends - or None when the name has no `=` and a value after it.
+fn attribute_value(tag: &str, name_end: usize) -> Option<(TagAttrSpan, usize)> {
+    let value = tag[name_end..]
+        .trim_start_matches(is_js_whitespace)
+        .strip_prefix('=')?
+        .trim_start_matches(is_js_whitespace);
+    let start = tag.len() - value.len();
+    if let Some(quote @ ('"' | '\'')) = value.chars().next() {
+        if let Some(length) = value[1..].find(quote) {
+            let span = TagAttrSpan {
+                value_start: start + 1,
+                value_end: start + 1 + length,
+            };
+            return Some((span, span.value_end + 1));
+        }
+    }
+    // Unquoted - and so is one whose quote never closes, the quote its first character.
+    let length = value
+        .find(|c: char| is_js_whitespace(c) || c == '>')
+        .unwrap_or(value.len());
+    let span = TagAttrSpan {
+        value_start: start,
+        value_end: start + length,
+    };
+    (length > 0).then_some((span, span.value_end))
 }
 
 /// Iterates over every `<img ...>` tag in `html` (linear, no nested `<` inside tag)
