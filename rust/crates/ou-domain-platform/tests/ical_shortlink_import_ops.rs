@@ -1948,3 +1948,57 @@ async fn readiness_passing_after_shutdown_began_is_unavailable_and_not_cached() 
         .is_none());
     Ok(())
 }
+
+async fn redirect_of(link: &str) -> TestResult<common::HttpResponse> {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let mut record = new_short_link_record(link, Utc::now());
+    record.short_id = "Lnk12345".to_string();
+    state.store.upsert_short_link(record).await;
+    let router = build_router(state);
+    send(
+        &router,
+        Method::GET,
+        "/api/short-link/redirect-to-shortlink/Lnk12345",
+        &[],
+        None,
+    )
+    .await
+}
+
+/// Express's res.redirect writes the link through encodeurl: what may not
+/// stand in a URL is percent-encoded, escapes already there are kept.
+#[tokio::test]
+async fn a_short_link_redirects_to_its_link_encoded_as_express_does() -> TestResult {
+    for (link, location) in [
+        (
+            "https://oneuptime.com/status page?q=ü&x=%zz&y=%41",
+            "https://oneuptime.com/status%20page?q=%C3%BC&x=%25zz&y=%41",
+        ),
+        (
+            "https://a.example/<\"{x}\">`",
+            "https://a.example/%3C%22%7Bx%7D%22%3E%60",
+        ),
+        ("https://a.example/%%41", "https://a.example/%25%2541"),
+        ("https://a.example/%4g", "https://a.example/%254g"),
+        ("https://a.example/%[", "https://a.example/%25%5B"),
+        ("https://a.example/end%", "https://a.example/end%25"),
+        ("https://a.example/end%4", "https://a.example/end%4"),
+        (
+            "https://a.example/tab\there",
+            "https://a.example/tab%09here",
+        ),
+        (
+            "https://例え.jp/パス",
+            "https://%E4%BE%8B%E3%81%88.jp/%E3%83%91%E3%82%B9",
+        ),
+        (
+            "https://a.example/[ok]|~!$&'()*+,;=:@?#frag",
+            "https://a.example/[ok]|~!$&'()*+,;=:@?#frag",
+        ),
+    ] {
+        let resp = redirect_of(link).await?;
+        assert_eq!(resp.status, StatusCode::FOUND, "{link}");
+        assert_eq!(resp.header("location"), Some(location), "{link}");
+    }
+    Ok(())
+}

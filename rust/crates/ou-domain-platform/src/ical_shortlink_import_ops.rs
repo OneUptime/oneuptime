@@ -1466,9 +1466,60 @@ async fn short_link_redirect(
         ));
     }
 
-    let location = HeaderValue::from_str(target)
-        .map_err(|_| PlatformError::BadData("This URL is invalid or expired".to_string()))?;
-    Ok((StatusCode::FOUND, [(header::LOCATION, location)]).into_response())
+    // Response.redirect: Express's 302, its Location written through encodeurl.
+    // (The "Found. Redirecting to ..." body Express adds is left out: clients
+    // follow the Location.)
+    Ok((StatusCode::FOUND, [(header::LOCATION, encode_url(target))]).into_response())
+}
+
+/// encodeurl 2 (Express's `res.location`): percent-encodes, as `encodeURI`
+/// would, every character that may not stand in a URL and every `%` that
+/// does not start an escape, keeping the escapes already there.
+fn encode_url(url: &str) -> String {
+    let chars: Vec<char> = url.chars().collect();
+    let mut out = String::with_capacity(url.len());
+    let mut at = 0;
+    while let Some(&c) = chars.get(at) {
+        // How many characters from here encodeurl encodes: a `%` takes the
+        // characters showing it starts no escape with it.
+        let encoded = if c == '%' {
+            match (chars.get(at + 1), chars.get(at + 2)) {
+                (None, _) => 1,
+                (Some(first), _) if !first.is_ascii_hexdigit() => 2,
+                (Some(_), Some(second)) if !second.is_ascii_hexdigit() => 3,
+                _ => 0,
+            }
+        } else {
+            usize::from(!is_url_char(c))
+        };
+        if encoded == 0 {
+            out.push(c);
+            at += 1;
+        } else {
+            for &e in chars.iter().skip(at).take(encoded) {
+                push_encode_uri(&mut out, e);
+            }
+            at += encoded;
+        }
+    }
+    out
+}
+
+/// What encodeurl leaves as it is: `!`, `#` to `;`, `=`, `?` to `_`, `a` to `z`, `|`, `~`.
+fn is_url_char(c: char) -> bool {
+    matches!(c, '\x21' | '\x23'..='\x3B' | '\x3D' | '\x3F'..='\x5F' | '\x61'..='\x7A' | '\x7C' | '\x7E')
+}
+
+/// `encodeURI` of one character.
+fn push_encode_uri(out: &mut String, c: char) {
+    if c.is_ascii_alphanumeric() || "-_.!~*'();,/?:@&=+$#".contains(c) {
+        out.push(c);
+    } else {
+        let mut utf8 = [0u8; 4];
+        for byte in c.encode_utf8(&mut utf8).bytes() {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
 }
 
 // ============================================================================
