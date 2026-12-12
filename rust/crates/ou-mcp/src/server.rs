@@ -184,23 +184,23 @@ pub fn negotiate_response_format(accept_header: Option<&str>) -> ResponseFormat 
     }
 }
 
-/// Validates and normalizes `Content-Type` on `POST /mcp`:
-/// accepts `application/json`, plus relabels `text/plain`, `application/octet-stream`, or missing
-/// `Content-Type` to JSON; rejects other media types (e.g., XML, form, multipart) with `415`.
-pub fn is_acceptable_mcp_content_type(content_type: Option<&str>) -> bool {
-    let Some(raw) = content_type.map(str::trim).filter(|s| !s.is_empty()) else {
-        return true;
-    };
-    let media = raw
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    matches!(
-        media.as_str(),
-        "application/json" | "text/plain" | "application/octet-stream"
-    ) || media.ends_with("+json")
+/// Whether `POST /mcp` reads its body as JSON, as Node's route does: labelled
+/// `application/json` (in any case, with any parameters), or - when there is a body - labelled
+/// `text/plain` or `application/octet-stream`, or not labelled at all, as some clients send
+/// JSON-RPC (`negotiateRequestContentType`). Any other label, `+json` types among them, the
+/// SDK's transport refuses (`isJsonContentType`).
+pub fn reads_mcp_body_as_json(content_type: Option<&str>, has_body: bool) -> bool {
+    // A blank header is no label; a label's media type is what comes before its parameters.
+    let label = content_type.map(str::trim).filter(|ct| !ct.is_empty());
+    let media_type = label.map(|ct| {
+        let essence = ct.split(';').next().unwrap_or_default();
+        essence.trim().to_ascii_lowercase()
+    });
+    match media_type.as_deref() {
+        Some("application/json") => true,
+        None | Some("text/plain" | "application/octet-stream") => has_body,
+        Some(_) => false,
+    }
 }
 
 /// A request body refused before it is used, answered as Node's StartServer answers one on any
@@ -1226,35 +1226,27 @@ async fn mcp_post_handler(
         return mcp_rate_limit_refusal(refusal);
     }
 
-    // 1. Accept header negotiation
-    let format =
-        negotiate_response_format(headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()));
-    if format == ResponseFormat::Unacceptable {
-        return (
-            StatusCode::NOT_ACCEPTABLE,
-            Json(json!({
-                "error": "Not Acceptable: client must accept application/json or text/event-stream"
-            })),
-        )
-            .into_response();
-    }
+    // 1. The body, bounded, and read as JSON when it is labelled JSON or - with a body - labelled
+    //    as plain text or bytes, or not at all (labelJsonRpcBodyAsJson). Under any other label
+    //    it is not read, and the transport refuses it below, once the caller is known.
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    let read_as_json = reads_mcp_body_as_json(content_type, !raw_body.is_empty());
+    let read = match read_as_json {
+        true => decode_bounded_body(&headers, &raw_body, MAX_MCP_BODY_BYTES)
+            .and_then(|decoded| parse_json_body(&decoded)),
+        false if raw_body.len() > MAX_MCP_BODY_BYTES => Err(BodyRefusal::TooLarge {
+            limit: MAX_MCP_BODY_BYTES,
+        }),
+        false => Ok(Value::Null),
+    };
+    let parsed = match read {
+        Ok(v) => v,
+        Err(refusal) => return refusal.into_response(),
+    };
 
-    // 2. Content-Type negotiation (accepts application/json, text/plain, application/octet-stream, or missing)
-    if !raw_body.is_empty()
-        && !is_acceptable_mcp_content_type(
-            headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok()),
-        )
-    {
-        return (
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            Json(json!({ "error": "Unsupported Media Type: expected application/json" })),
-        )
-            .into_response();
-    }
-
-    // 3. Toolsets query validation
+    // 2. Toolsets query validation
     let explicit_toolsets = match parse_toolsets_param(query.toolsets.as_deref()) {
         Ok(ts) => ts,
         Err(msg) => {
@@ -1262,15 +1254,18 @@ async fn mcp_post_handler(
         }
     };
 
-    // 5. The body, bounded and inflated, read as Node's StartServer and body parser read it
-    let parsed = match decode_bounded_body(&headers, &raw_body, MAX_MCP_BODY_BYTES)
-        .and_then(|decoded| parse_json_body(&decoded))
-    {
-        Ok(v) => v,
-        Err(refusal) => return refusal.into_response(),
+    // 3. Resolve the credential
+    let cred = match resolve_request_credential(&state, &headers).await {
+        Ok(c) => c,
+        Err(ch) => return challenge_to_response(ch),
     };
 
-    // 6. MCP-Protocol-Version negotiation (dropped on `initialize`!)
+    // 4. Lazy RequestGate BEFORE JSON-RPC dispatch
+    if let Err(ch) = check_lazy_request_gate(&state, &parsed, &cred) {
+        return challenge_to_response(ch);
+    }
+
+    // 5. MCP-Protocol-Version negotiation (an unusable header is dropped on `initialize`)
     let proto_hdr = headers
         .get(HEADER_MCP_PROTOCOL_VERSION)
         .and_then(|v| v.to_str().ok());
@@ -1278,33 +1273,40 @@ async fn mcp_post_handler(
         ProtocolNegotiationOutcome::NotRequested => LATEST_PROTOCOL_VERSION.to_string(),
         ProtocolNegotiationOutcome::Supported(v) => v,
         ProtocolNegotiationOutcome::DowngradedToSupported { negotiated, .. } => negotiated,
-        ProtocolNegotiationOutcome::Unsupported(bad) => {
-            if is_initialize_body(&parsed) {
-                LATEST_PROTOCOL_VERSION.to_string()
-            } else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "error": format!("Unsupported MCP-Protocol-Version '{bad}'. Supported: {}", SUPPORTED_PROTOCOL_VERSIONS.join(", "))
-                    })),
-                )
-                    .into_response();
-            }
+        ProtocolNegotiationOutcome::Unsupported(_) if is_initialize_body(&parsed) => {
+            LATEST_PROTOCOL_VERSION.to_string()
+        }
+        ProtocolNegotiationOutcome::Unsupported(requested) => {
+            let supported = SUPPORTED_PROTOCOL_VERSIONS.join(", ");
+            let message = format!("Bad Request: Unsupported MCP protocol version: {requested}. This server supports {supported}. Send an MCP-Protocol-Version header with one of those versions, or omit the header to use the version agreed during initialize.");
+            let data = json!({
+                "requestedProtocolVersion": requested,
+                "supportedProtocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
+            });
+            return transport_refusal_with(StatusCode::BAD_REQUEST, -32000, &message, data);
         }
     };
 
-    // 7. Resolve the credential
-    let cred = match resolve_request_credential(&state, &headers).await {
-        Ok(c) => c,
-        Err(ch) => return challenge_to_response(ch),
-    };
-
-    // 8. Lazy RequestGate BEFORE JSON-RPC dispatch
-    if let Err(ch) = check_lazy_request_gate(&state, &parsed, &cred) {
-        return challenge_to_response(ch);
+    // 6. Accept header negotiation (Node reads repeated headers as one, joined with ", ")
+    let accept = joined_header(&headers, header::ACCEPT);
+    let format = negotiate_response_format(accept.as_deref());
+    if format == ResponseFormat::Unacceptable {
+        let requested = accept.as_deref().map(str::trim).unwrap_or_default();
+        let message = format!("Not Acceptable: This endpoint responds with application/json or text/event-stream, but the request's Accept header (\"{requested}\") allows neither.");
+        let data = json!({
+            "requestedAccept": requested,
+            "supportedContentTypes": ["application/json", "text/event-stream"],
+        });
+        return transport_refusal_with(StatusCode::NOT_ACCEPTABLE, -32000, &message, data);
     }
 
-    // 9. The messages, read and refused as the MCP SDK's transport reads and refuses them
+    // 7. A body under a label the route does not read, refused as the SDK's transport refuses it
+    if !read_as_json {
+        let message = "Unsupported Media Type: Content-Type must be application/json";
+        return transport_refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, -32000, message);
+    }
+
+    // 8. The messages, read and refused as the MCP SDK's transport reads and refuses them
     let (is_batch, items) = match parsed {
         Value::Array(items) => (true, items),
         single => (false, vec![single]),
@@ -1327,7 +1329,7 @@ async fn mcp_post_handler(
         return transport_refusal(StatusCode::BAD_REQUEST, JSONRPC_INVALID_REQUEST, message);
     }
 
-    // 10. Each request answered in turn; notifications and responses are answered with nothing
+    // 9. Each request answered in turn; notifications and responses are answered with nothing
     let mut created_session_id: Option<String> = None;
     let mut responses = Vec::new();
     for message in &messages {
@@ -1501,6 +1503,24 @@ fn is_initialize_request(message: &Value) -> bool {
 /// (`createJsonErrorResponse`): a JSON-RPC error with no id.
 fn transport_refusal(status: StatusCode, code: i64, message: &str) -> Response {
     (status, Json(jsonrpc_error(Value::Null, code, message))).into_response()
+}
+
+/// A refusal of Node's own negotiation (`RouteHandler`), shaped as the SDK's, with `data`.
+fn transport_refusal_with(status: StatusCode, code: i64, message: &str, data: Value) -> Response {
+    let mut refusal = jsonrpc_error(Value::Null, code, message);
+    refusal["error"]["data"] = data;
+    (status, Json(refusal)).into_response()
+}
+
+/// A header as Node reads it: its values joined with ", " (as Node's HTTP parser joins repeated
+/// headers), or nothing when there is none.
+fn joined_header(headers: &HeaderMap, name: HeaderName) -> Option<String> {
+    let values: Vec<&str> = headers
+        .get_all(name)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    (!values.is_empty()).then(|| values.join(", "))
 }
 
 /// Answers one request. The transport around it reads and refuses messages as the MCP SDK's

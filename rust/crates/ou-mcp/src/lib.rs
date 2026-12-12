@@ -51,15 +51,15 @@ pub use oauth::{
     TOO_MANY_REQUESTS_DESCRIPTION,
 };
 pub use server::{
-    build_mcp_router, decode_bounded_body, is_acceptable_mcp_content_type,
-    negotiate_protocol_version, negotiate_response_format, parse_json_body, resolve_client_ip,
-    ApiKeyIdentity, ApiKeyVerifier, BodyRefusal, InMemoryApiKeyVerifier, McpAuditEntry,
-    McpClosedLoopEvent, McpCredential, McpState, McpWebhookSubscription,
-    ProtocolNegotiationOutcome, ResponseFormat, DEFAULT_TRUSTED_PROXY_HOPS,
-    HEADER_MCP_PROTOCOL_VERSION, HEADER_MCP_SESSION_ID, HEADER_X_API_KEY, JSONRPC_INTERNAL_ERROR,
-    JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST, JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR,
-    LATEST_PROTOCOL_VERSION, MAX_JSONRPC_BATCH_SIZE, MAX_MCP_BODY_BYTES, MCP_EVENTS_HEARTBEAT_SECS,
-    MCP_EVENTS_RETRY_MS, SUPPORTED_PROTOCOL_VERSIONS,
+    build_mcp_router, decode_bounded_body, negotiate_protocol_version, negotiate_response_format,
+    parse_json_body, reads_mcp_body_as_json, resolve_client_ip, ApiKeyIdentity, ApiKeyVerifier,
+    BodyRefusal, InMemoryApiKeyVerifier, McpAuditEntry, McpClosedLoopEvent, McpCredential,
+    McpState, McpWebhookSubscription, ProtocolNegotiationOutcome, ResponseFormat,
+    DEFAULT_TRUSTED_PROXY_HOPS, HEADER_MCP_PROTOCOL_VERSION, HEADER_MCP_SESSION_ID,
+    HEADER_X_API_KEY, JSONRPC_INTERNAL_ERROR, JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST,
+    JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR, LATEST_PROTOCOL_VERSION, MAX_JSONRPC_BATCH_SIZE,
+    MAX_MCP_BODY_BYTES, MCP_EVENTS_HEARTBEAT_SECS, MCP_EVENTS_RETRY_MS,
+    SUPPORTED_PROTOCOL_VERSIONS,
 };
 
 /// Builds the complete `ou-mcp` Axum router combining Streamable HTTP JSON-RPC 2.0,

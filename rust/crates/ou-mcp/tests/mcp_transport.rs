@@ -836,3 +836,114 @@ fn state_and_servers_describe_themselves_without_secrets() {
     assert!(described.contains("window_secs: 900"));
     assert!(format!("{:?}", CimdResolver::default()).contains("entry_count: 0"));
 }
+
+#[tokio::test]
+async fn refusals_come_in_nodes_order_and_words() -> TestResult {
+    let (_, app) = app();
+    let refusal = |reply: &Reply| (reply.status, reply.json());
+    let ping = rpc("ping", json!({}));
+    let call_tool = rpc(
+        "tools/call",
+        json!({"name": "list_incidents", "arguments": {}}),
+    );
+
+    // Accept: neither JSON nor an event stream, repeated headers read as one.
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &[
+            ("content-type", "application/json"),
+            ("accept", "text/html"),
+            ("accept", "image/png"),
+        ],
+        ping.clone(),
+    )
+    .await?;
+    assert_eq!(
+        refusal(&reply),
+        (
+            StatusCode::NOT_ACCEPTABLE,
+            json!({"jsonrpc": "2.0", "id": null, "error": {
+                "code": -32000,
+                "message": "Not Acceptable: This endpoint responds with application/json or text/event-stream, but the request's Accept header (\"text/html, image/png\") allows neither.",
+                "data": {"requestedAccept": "text/html, image/png", "supportedContentTypes": ["application/json", "text/event-stream"]}
+            }})
+        )
+    );
+
+    // A protocol version this server cannot speak.
+    let bad_version = [
+        ("content-type", "application/json"),
+        ("accept", "text/html"),
+        ("mcp-protocol-version", "latest"),
+    ];
+    let reply = call(&app, Method::POST, "/mcp", &bad_version, ping.clone()).await?;
+    assert_eq!(
+        refusal(&reply),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"jsonrpc": "2.0", "id": null, "error": {
+                "code": -32000,
+                "message": "Bad Request: Unsupported MCP protocol version: latest. This server supports 2024-10-07, 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25. Send an MCP-Protocol-Version header with one of those versions, or omit the header to use the version agreed during initialize.",
+                "data": {"requestedProtocolVersion": "latest", "supportedProtocolVersions": SUPPORTED_PROTOCOL_VERSIONS}
+            }})
+        ),
+        "the version is settled before the response format"
+    );
+    // ...but only once the caller is known and allowed: those refusals come first.
+    let reply = call(&app, Method::POST, "/mcp", &bad_version, call_tool.clone()).await?;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+
+    // Content-Type: JSON, or a body labelled as text, bytes or nothing, is read as JSON-RPC.
+    for label in [
+        Some("APPLICATION/JSON; charset=utf-8"),
+        Some("text/plain"),
+        Some("application/octet-stream; x=y"),
+        Some(" "),
+        None,
+    ] {
+        let mut headers = vec![("accept", "application/json")];
+        headers.extend(label.map(|l| ("content-type", l)));
+        let reply = call(&app, Method::POST, "/mcp", &headers, ping.clone()).await?;
+        assert_eq!(reply.json()["result"], json!({}), "{label:?}");
+    }
+    // Under any other label - or no label and no body - the body is not read, and the
+    // transport refuses the request once everything above has passed.
+    let unsupported = (
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": "Unsupported Media Type: Content-Type must be application/json"}}),
+    );
+    for (label, body) in [
+        (Some("application/xml"), "{not even json"),
+        (Some("application/vnd.api+json"), ping.as_str()),
+        (Some("; charset=utf-8"), ping.as_str()),
+        (None, ""),
+    ] {
+        let mut headers = vec![("accept", "application/json")];
+        headers.extend(label.map(|l| ("content-type", l)));
+        let reply = call(&app, Method::POST, "/mcp", &headers, body.to_string()).await?;
+        assert_eq!(refusal(&reply), unsupported, "{label:?}");
+    }
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &[("content-type", "application/xml"), ("accept", "text/html")],
+        ping.clone(),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::NOT_ACCEPTABLE);
+    // Unread, but still held to the limit.
+    let big = vec![b' '; MAX_MCP_BODY_BYTES + 1];
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &[("content-type", "application/xml")],
+        big,
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+    Ok(())
+}
