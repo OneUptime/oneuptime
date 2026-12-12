@@ -832,7 +832,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             &["success", "error"],
             &["request-body"],
-            &["headers"],
+            &["request-headers"],
             &[],
         ),
         desc(
@@ -843,7 +843,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             &["success", "error"],
             &[],
-            &["headers"],
+            &["request-headers"],
             &[],
         ),
         desc(
@@ -854,7 +854,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             &["success", "error"],
             &["request-body"],
-            &["headers"],
+            &["request-headers"],
             &[],
         ),
         desc(
@@ -865,7 +865,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             &["success", "error"],
             &["request-body"],
-            &["headers"],
+            &["request-headers"],
             &[],
         ),
         desc(
@@ -876,7 +876,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             &["success", "error"],
             &["request-body"],
-            &["headers"],
+            &["request-headers"],
             &[],
         ),
         desc(
@@ -887,7 +887,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             &["success", "error"],
             &["request-body"],
-            &["headers"],
+            &["request-headers"],
             &[],
         ),
         // 2 Custom JS
@@ -922,7 +922,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             &["success", "error"],
             &["attachments"],
-            &[],
+            &["smtp-password"],
             &[],
         ),
         desc(
@@ -977,7 +977,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             &["success", "error"],
             &[],
-            &["password"],
+            &["channel-key", "server-password", "sasl-password"],
             &[],
         ),
         desc(
@@ -1088,8 +1088,8 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             &["success", "error"],
             &[],
-            &[],
-            &[],
+            &["system-prompt", "prompt", "context"],
+            &["response", "structured-output"],
         ),
         desc(
             "verify-production-health",
@@ -1122,7 +1122,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             &["success", "error"],
             &[],
             &[],
-            &["attachments"],
+            &["files"],
         ),
         desc(
             "incident-from-another-tool",
@@ -1165,7 +1165,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             &["success", "error"],
             &[],
-            &[],
+            &["api-token"],
             &[],
         ),
     ]
