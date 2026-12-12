@@ -55,12 +55,20 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-lint-
 
+      # cargo-deny at a pinned release, verified against the digest pinned
+      # here (the release's own cargo-deny-0.22.3-x86_64-unknown-linux-musl
+      # .tar.gz.sha256). Asking the GitHub API for the latest release, with
+      # no token, failed the job with a 403 whenever the runner's address had
+      # spent its hourly allowance. ~/.cargo/bin is cached, so the version
+      # found there is checked, not only the name.
       - name: Install cargo-deny
         run: |
           mkdir -p "$HOME/.cargo/bin"
-          if ! command -v cargo-deny >/dev/null 2>&1; then
-            LATEST_DENY=$(curl -sSf https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/latest | jq -r '.assets[] | select(.name | test("x86_64-unknown-linux-musl.tar.gz$")) | .browser_download_url')
-            curl -LsSf "$LATEST_DENY" | tar -xz --strip-components=1 -C "$HOME/.cargo/bin" --wildcards '*/cargo-deny'
+          if [ "$("$HOME/.cargo/bin/cargo-deny" --version 2>/dev/null)" != "cargo-deny 0.22.3" ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-deny.tar.gz" \
+              https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+            echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" --strip-components=1 -C "$HOME/.cargo/bin" --wildcards '*/cargo-deny'
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
@@ -135,14 +143,25 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-test-
 
+      # cargo-nextest and cargo-llvm-cov at pinned releases, verified against
+      # the digests pinned here (nextest's own .sha256 of the archive, and the
+      # digest GitHub records for cargo-llvm-cov's). "latest" changed under
+      # the job with no change here. ~/.cargo/bin is cached, so the versions
+      # found there are checked, not only the names.
       - name: Install cargo-nextest and cargo-llvm-cov
         run: |
           mkdir -p "$HOME/.cargo/bin"
-          if ! command -v cargo-nextest >/dev/null 2>&1; then
-            curl -LsSf https://get.nexte.st/latest/linux | tar -xz -C "$HOME/.cargo/bin"
+          if [ "$("$HOME/.cargo/bin/cargo-nextest" nextest --version 2>/dev/null | head -n 1 | cut -d ' ' -f 1-2)" != "cargo-nextest 0.9.152" ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-nextest.tar.gz" \
+              https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+            echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $RUNNER_TEMP/cargo-nextest.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/cargo-nextest.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
           fi
-          if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
-            curl -LsSf https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$HOME/.cargo/bin"
+          if [ "$("$HOME/.cargo/bin/cargo-llvm-cov" llvm-cov --version 2>/dev/null)" != "cargo-llvm-cov 0.9.4" ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-llvm-cov.tar.gz" \
+              https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+            echo "d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482  $RUNNER_TEMP/cargo-llvm-cov.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/cargo-llvm-cov.tar.gz" -C "$HOME/.cargo/bin" cargo-llvm-cov
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
