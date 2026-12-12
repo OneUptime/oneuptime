@@ -136,6 +136,7 @@ ou-db-ch = { version = "18.7.0", path = "crates/ou-db-ch" }
 ou-db-pg = { version = "18.7.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.7.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.7.0", path = "crates/ou-http-kit" }
+ou-i18n = { version = "18.7.0", path = "crates/ou-i18n" }
 ou-jobs = { version = "18.7.0", path = "crates/ou-jobs" }
 ou-markdown = { version = "18.7.0", path = "crates/ou-markdown" }
 ou-mcp = { version = "18.7.0", path = "crates/ou-mcp" }

@@ -23,21 +23,22 @@
 //!   - `GET|POST /on-call-test-page/acknowledge/:userOnCallLogTimelineId`
 //!   - `GET /on-call-test-page/result/:executionLogId`
 //! - `UserOnCallLogTimelineAPI` (`/user-notification-log-timeline`):
-//!   - `POST .../call/gather-input/:itemId` (Twilio's keypad callback: it cannot tell that
-//!     Twilio signed a press, so it takes none)
+//!   - `POST .../call/gather-input/:itemId` (Twilio's keypad callback, signed by Twilio with
+//!     an account of the project's or the server's: `call_keypad`)
 //!   - `GET .../acknowledge-page/:itemId` and `GET .../acknowledge/:itemId` (the page, which
 //!     acknowledges nothing), `POST .../acknowledge/:itemId` (with the page's own token)
 //!   - `GET .../pass-on-page/:itemId`, `POST .../pass-on/:itemId` (with the page's own token)
 //! - `PagingLadderAPI`: `POST /paging-ladder/{apply-default,apply}`
 //! - `HolidayCalendarAPI`: `POST /holiday-calendar/:id/read-now`
 
+use crate::call_keypad::{answer_keypad_press, KeypadPress};
 use crate::escalation::{
     ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcome, PassOnRefusal,
     StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
 use crate::incidents_api::{TableAccess, MONITOR_READ};
-use crate::page_links::{decode_signed_claims, is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
+use crate::page_links::{is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use crate::schedule_math::{
     ScheduleLayersSaveUtil, ScheduleResolution, SimulationCaps, UserOverrideRecord,
 };
@@ -48,7 +49,7 @@ use crate::state::{
     OnCallPolicyRecord, PagingLadderStep, StoredScheduleLayer,
 };
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -1831,10 +1832,6 @@ async fn test_page_result(
 // 9. UserOnCallLogTimelineAPI (DTMF keypad ack/escalate + web pages)
 // ============================================================================
 
-/// `ON_CALL_LINK_PAGE_NOT_AVAILABLE_MESSAGE`: what a call's key is answered when the
-/// notification it names is not there (`getOnCallLinkRefusalWords(NotAvailable)`).
-const PAGE_NOT_AVAILABLE: &str = "This page is not available: it was removed, or the link is not right. Use the link in the newest message you were paged with, or open OneUptime to see what is paging you.";
-
 /// `getOnCallAcknowledgeLinkRefusedSentence`: a link without the page's own token.
 const ACKNOWLEDGE_LINK_REFUSED: &str = "This link cannot acknowledge the page: it is not valid, or it has expired. Use the link in the newest message you were paged with.";
 
@@ -1842,9 +1839,9 @@ const ACKNOWLEDGE_LINK_REFUSED: &str = "This link cannot acknowledge the page: i
 const PASS_ON_LINK_REFUSED: &str = "This link cannot escalate the page: it is not valid, or it has expired. Use the link in the newest message you were paged with.";
 
 /// What a key press and a link's button post, as Express reads either body: a form - as
-/// Twilio and a page's button send it - or JSON. Only text values count; any other body is
-/// no fields at all.
-fn posted_fields(headers: &HeaderMap, body: &[u8]) -> HashMap<String, String> {
+/// Twilio and a page's button send it, each value as posted - or JSON. Only text values
+/// count; any other body is no fields at all.
+fn posted_params(headers: &HeaderMap, body: &[u8]) -> Vec<(String, String)> {
     let is_form = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -1855,16 +1852,12 @@ fn posted_fields(headers: &HeaderMap, body: &[u8]) -> HashMap<String, String> {
                 .starts_with("application/x-www-form-urlencoded")
         });
     if is_form {
-        let mut fields = HashMap::new();
-        for (name, value) in url::form_urlencoded::parse(body) {
-            fields
-                .entry(name.into_owned())
-                .or_insert_with(|| value.into_owned());
-        }
-        return fields;
+        return url::form_urlencoded::parse(body)
+            .map(|(name, value)| (name.into_owned(), value.into_owned()))
+            .collect();
     }
     let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(body) else {
-        return HashMap::new();
+        return Vec::new();
     };
     object
         .into_iter()
@@ -1875,51 +1868,38 @@ fn posted_fields(headers: &HeaderMap, body: &[u8]) -> HashMap<String, String> {
         .collect()
 }
 
+/// The fields a page's form or a JSON body posted, the first value of each.
+fn posted_fields(headers: &HeaderMap, body: &[u8]) -> HashMap<String, String> {
+    let mut fields = HashMap::new();
+    for (name, value) in posted_params(headers, body) {
+        fields.entry(name).or_insert(value);
+    }
+    fields
+}
+
 /// `POST /user-notification-log-timeline/call/gather-input/:itemId`: the key a person
 /// pressed on an on-call call, as Twilio posts it.
 ///
-/// Node takes a key only with a call token this server signed (`token`,
-/// `NotificationMiddleware.isValidCallNotificationRequest`: `Invalid input`, `Invalid
-/// token`), on a request Twilio signed with the auth token of the account that placed the
-/// call - the project's own Twilio config, or the server's (`findTwilioAccountThatSigned`) -
-/// and only when that call token names this notification (`OnCallKeypadToken.read`). This
-/// crate is given neither the projects' Twilio configs nor the public address Twilio signs,
-/// so it cannot tell a request Twilio signed: it refuses every key press as Node refuses an
-/// unsigned one (`403 Forbidden`), and acknowledges and escalates nothing.
+/// It takes a key only with a call token this server signed, on a request Twilio signed with
+/// the auth token of the account that placed the call, and only when that call token names
+/// this notification (`call_keypad::answer_keypad_press`).
 async fn timeline_call_gather_input(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
-    Query(query): Query<HashMap<String, String>>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, DomainError> {
-    let fields = posted_fields(&headers, &body);
-    if fields.get("Digits").is_none_or(String::is_empty) {
-        return Err(DomainError::BadData("Invalid input".to_string()));
-    }
-    let now = state.clock.now();
-    let call_token_verifies = query
-        .get("token")
-        .zip(state.token_signing_key())
-        .is_some_and(|(token, key)| decode_signed_claims(token, key, now).is_some());
-    if !call_token_verifies {
-        return Err(DomainError::BadData("Invalid token".to_string()));
-    }
-    let tid = parse_uuid(&item_id, PAGE_NOT_AVAILABLE)?;
-    if state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .is_none()
-    {
-        return Err(DomainError::BadData(PAGE_NOT_AVAILABLE.to_string()));
-    }
-    // Why, for the server's log (`TwilioCallbackRefusalLog`): never a token.
-    let refusal = format!(
-        "On-call keypad press refused: the keypad callback for on-call notification {tid}. This server does not check Twilio's signature, so it cannot tell that Twilio sent it. Nothing was acknowledged or escalated."
-    );
-    tracing::warn!("{refusal}");
-    Ok((StatusCode::FORBIDDEN, "Forbidden").into_response())
+    let press = KeypadPress {
+        item_id,
+        original_url: uri
+            .path_and_query()
+            .map_or("", |path| path.as_str())
+            .to_string(),
+        params: posted_params(&headers, &body),
+        headers,
+    };
+    Ok(answer_keypad_press(&state, &press).await?.into_response())
 }
 
 /// The notification a page link names (`UserOnCallLogTimelineAPI.readNotification`).

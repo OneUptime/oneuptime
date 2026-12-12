@@ -1,0 +1,335 @@
+//! A key pressed on the call that pages a person (`call_keypad.rs`): its keypad token, the
+//! keys it offers, the voices it speaks with and the TwiML it answers with, pinned to what
+//! Node's `OnCallKeypadToken`, `CallKeypad`, `CallVoice`, `CallTwimlSpeech`,
+//! `NotificationMiddleware` and `OnCallPageCallAnswers` gave (`fixtures/golden_call_keypad.json`).
+
+use crate::common::{at, AnyError, TestResult};
+use crate::twilio::golden;
+use ou_domain_incidents::call_keypad::{
+    ask_again_twiml, call_answer_escalated, call_answer_not_acknowledged,
+    call_answer_not_escalated, call_answer_wrong_key_sentence, key_answer, keypad_refusal_line,
+    read_call_keypad_prompt, read_keypad_token, read_wrong_key_count, say_twiml,
+    should_ask_again_after_wrong_key, sign_keypad_token, spoken_call_voice, CallKeypadPrompt,
+    CallVoice, KeypadTokenRefusal, KEYPAD_TOKEN_EXPIRES_IN_SECONDS,
+};
+use ou_domain_incidents::escalation::{PassOnOutcomeKind, PassOnRefusal, PassOnResult};
+use ou_domain_incidents::page_links::{decode_signed_claims, sign_page_link_token};
+use serde_json::{json, Map, Value};
+
+const ITEM: &str = "0e5c8f2a-1b3c-4d5e-8f90-123456789abc";
+const OTHER_ITEM: &str = "11111111-1b3c-4d5e-8f90-123456789abc";
+const KEY: &str = "keypad-test-signing-key";
+
+fn list<'a>(golden: &'a Value, name: &str) -> Result<&'a Vec<Value>, AnyError> {
+    golden[name]
+        .as_array()
+        .ok_or_else(|| format!("no {name} in the fixture").into())
+}
+
+fn text<'a>(value: &'a Value, name: &str) -> Result<&'a str, AnyError> {
+    value[name]
+        .as_str()
+        .ok_or_else(|| format!("no text {name} in {value}").into())
+}
+
+fn object(value: &Value) -> Result<Map<String, Value>, AnyError> {
+    value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| format!("{value} is no object").into())
+}
+
+/// The voice a fixture names, as the call speaks with it.
+fn voice_of(case: &Value) -> Option<CallVoice> {
+    spoken_call_voice(case["voice"].as_str())
+}
+
+#[test]
+fn a_call_speaks_with_a_listed_voice_only() -> TestResult {
+    let golden = golden()?;
+    let voices = list(&golden, "voices")?;
+    assert_eq!(voices.len(), 38);
+    for listed in voices {
+        let value = listed[0].as_str().ok_or("no value")?;
+        let voice = spoken_call_voice(Some(value)).ok_or("not listed")?;
+        assert_eq!(
+            (voice.value, voice.language, voice.reader_language),
+            (
+                value,
+                listed[1].as_str().ok_or("no language")?,
+                listed[2].as_str().ok_or("no reader language")?
+            )
+        );
+        assert_eq!(
+            spoken_call_voice(Some(&format!(" {value}\u{feff}"))),
+            Some(voice)
+        );
+        assert_eq!(spoken_call_voice(Some(&value.to_lowercase())), None);
+    }
+    assert_eq!(spoken_call_voice(None), None);
+    assert_eq!(spoken_call_voice(Some("Polly.Nobody-Neural")), None);
+    Ok(())
+}
+
+#[test]
+fn an_answer_is_said_in_the_call_s_voice_as_twiml_carries_it() -> TestResult {
+    let golden = golden()?;
+    for case in list(&golden, "say")? {
+        assert_eq!(
+            say_twiml(text(case, "message")?, voice_of(case)),
+            text(case, "twiml")?,
+            "{case}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wrong_key_is_asked_again_in_the_call_s_voice() -> TestResult {
+    let golden = golden()?;
+    for case in list(&golden, "askAgain")? {
+        let prompt: CallKeypadPrompt = serde_json::from_value(case["prompt"].clone())?;
+        assert_eq!(
+            ask_again_twiml(&prompt, voice_of(case), text(case, "action")?),
+            text(case, "twiml")?,
+            "{case}"
+        );
+    }
+    // The address it posts the next key to is an attribute: escaped as one.
+    let escape = &golden["attributeEscape"];
+    let attribute = |twiml: &str| -> Option<String> {
+        let start = twiml.find("action=\"")? + "action=\"".len();
+        let end = start + twiml[start..].find("\" method")?;
+        Some(twiml[start..end].to_string())
+    };
+    let prompt = CallKeypadPrompt {
+        say_message: "x".to_string(),
+        no_input_message: String::new(),
+        timeout_in_seconds: 5,
+    };
+    assert_eq!(
+        attribute(&ask_again_twiml(&prompt, None, text(escape, "action")?)),
+        attribute(text(escape, "twiml")?)
+    );
+    Ok(())
+}
+
+#[test]
+fn the_call_answers_in_the_language_of_its_voice() -> TestResult {
+    let golden = golden()?;
+    let answers = &golden["callAnswers"];
+    for case in list(answers, "escalated")? {
+        let outcome: PassOnOutcomeKind = serde_json::from_value(case["outcome"].clone())?;
+        let voice = voice_of(case);
+        // Node names whoever is still paged; with no names to give it, a language other than
+        // English says nobody ("  wird weiterhin alarmiert"). This says "Someone" (below).
+        if outcome == PassOnOutcomeKind::OthersStillPaged
+            && voice.is_some_and(|voice| voice.reader_language != "en")
+        {
+            continue;
+        }
+        let result = PassOnResult {
+            outcome,
+            is_preview: false,
+            level_choices: Vec::new(),
+        };
+        assert_eq!(
+            call_answer_escalated(voice, text(case, "noun")?, &result),
+            text(case, "sentence")?,
+            "{case}"
+        );
+    }
+    let still_paged = PassOnResult {
+        outcome: PassOnOutcomeKind::OthersStillPaged,
+        is_preview: false,
+        level_choices: Vec::new(),
+    };
+    assert_eq!(
+        call_answer_escalated(
+            spoken_call_voice(Some("Polly.Vicki-Neural")),
+            "incident",
+            &still_paged
+        ),
+        "Sie haben diesen Vorfall eskaliert. Jemand wird weiterhin alarmiert. Auf Wiederhören."
+    );
+    assert_eq!(
+        call_answer_escalated(
+            spoken_call_voice(Some("Polly.Kazuha-Neural")),
+            "incident",
+            &still_paged
+        ),
+        "このインシデントをエスカレーションしました。 誰か は引き続き呼び出されています。 失礼いたします。"
+    );
+    for case in list(answers, "notEscalated")? {
+        let refusal: PassOnRefusal = serde_json::from_value(case["refusal"].clone())?;
+        assert_eq!(
+            call_answer_not_escalated(voice_of(case), refusal, text(case, "noun")?),
+            text(case, "sentence")?,
+            "{case}"
+        );
+    }
+    for case in list(answers, "wrongKey")? {
+        assert_eq!(
+            call_answer_wrong_key_sentence(voice_of(case)),
+            text(case, "sentence")?
+        );
+    }
+    for case in list(answers, "notAcknowledged")? {
+        assert_eq!(
+            call_answer_not_acknowledged(voice_of(case)),
+            text(case, "sentence")?
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_keypad_token_carries_what_each_key_answers_and_how_the_call_speaks() -> TestResult {
+    let golden = golden()?;
+    let now = at(2026, 6, 1, 10, 0)?;
+    let signed = sign_keypad_token(
+        KEY,
+        Some(ITEM),
+        &object(&json!({
+            "1": { "sayMessage": "Acknowledged. Good bye." },
+            "2": { "sayMessage": "Escalating." },
+            "default": { "sayMessage": "Invalid input. Good bye." },
+        }))?,
+        Some(&CallKeypadPrompt {
+            say_message: "Press 1.".to_string(),
+            no_input_message: "Nothing. Good bye.".to_string(),
+            timeout_in_seconds: 99,
+        }),
+        Some(" Polly.Vicki-Neural "),
+        now,
+    )
+    .ok_or("not signed")?;
+    let bare = sign_keypad_token(
+        KEY,
+        None,
+        &object(&json!({ "default": { "sayMessage": "x" } }))?,
+        Some(&CallKeypadPrompt {
+            say_message: "  ".to_string(),
+            no_input_message: String::new(),
+            timeout_in_seconds: 0,
+        }),
+        Some("nope"),
+        now,
+    )
+    .ok_or("not signed")?;
+    for (token, expected) in [
+        (signed, &golden["keypadClaims"]),
+        (bare, &golden["keypadClaimsBare"]),
+    ] {
+        let mut claims = decode_signed_claims(&token, KEY, now).ok_or("not decoded")?;
+        let issued_at = claims.remove("iat").and_then(|at| at.as_i64());
+        let expires_at = claims.remove("exp").and_then(|at| at.as_i64());
+        assert_eq!(issued_at, Some(now.timestamp()));
+        assert_eq!(
+            expires_at.zip(issued_at).map(|(exp, iat)| exp - iat),
+            expected["lifetime"].as_i64()
+        );
+        assert_eq!(
+            Some(KEYPAD_TOKEN_EXPIRES_IN_SECONDS),
+            expected["lifetime"].as_i64()
+        );
+        assert_eq!(Value::Object(claims), expected["claims"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_keypad_token_is_read_as_node_reads_it() -> TestResult {
+    let golden = golden()?;
+    let now = at(2026, 6, 1, 10, 0)?;
+    let page_token = sign_page_link_token(KEY, ITEM, now).ok_or("not signed")?;
+    let other_page_token = sign_page_link_token(KEY, OTHER_ITEM, now).ok_or("not signed")?;
+    for case in list(&golden, "reads")? {
+        let claims = object(&case["claims"])?;
+        // A page token sent twice is no text: none.
+        let token = match text(case, "pageToken")? {
+            "valid" => Some(page_token.as_str()),
+            "other" => Some(other_page_token.as_str()),
+            _ => None,
+        };
+        let reading = read_keypad_token(&claims, ITEM, token, Some(KEY), now);
+        let expected = &case["reading"];
+        match reading {
+            Ok(reading) => {
+                assert_eq!(expected["isAccepted"], true, "{case}");
+                assert_eq!(
+                    Value::Object(reading.answers),
+                    expected["answers"],
+                    "{case}"
+                );
+                assert_eq!(json!(reading.is_earlier_call), expected["isEarlierCall"]);
+                assert_eq!(json!(reading.prompt), expected["prompt"], "{case}");
+                assert_eq!(
+                    reading.voice.map(|voice| voice.value),
+                    expected["voice"].as_str(),
+                    "{case}"
+                );
+            }
+            Err(refusal) => {
+                assert_eq!(expected["isAccepted"], false, "{case}");
+                assert_eq!(format!("{refusal:?}"), text(expected, "refusal")?, "{case}");
+                assert_eq!(
+                    refusal.sentence(),
+                    text(&golden["refusalSentences"], &format!("{refusal:?}"))?
+                );
+            }
+        }
+    }
+    assert_eq!(
+        keypad_refusal_line(ITEM, KeypadTokenRefusal::OtherNotification),
+        format!("On-call keypad press refused: the keypad callback for on-call notification {ITEM}. Its call token was signed for another notification. Nothing was acknowledged or escalated.")
+    );
+    Ok(())
+}
+
+#[test]
+fn the_keys_a_call_offers_and_the_wrong_keys_it_asks_again_for() -> TestResult {
+    let golden = golden()?;
+    for case in list(&golden, "wrongKeyCounts")? {
+        let values: Vec<&str> = list(case, "values")?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            u64::from(read_wrong_key_count(&values)),
+            case["count"].as_u64().ok_or("no count")?,
+            "{case}"
+        );
+    }
+    for case in &golden["shouldAskAgain"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        let asked = u32::try_from(case[0].as_u64().ok_or("no count")?)?;
+        assert_eq!(
+            json!(should_ask_again_after_wrong_key(asked)),
+            case[1],
+            "{case}"
+        );
+    }
+    for case in list(&golden, "prompts")? {
+        assert_eq!(
+            json!(read_call_keypad_prompt(Some(&case["value"]))),
+            case["prompt"],
+            "{case}"
+        );
+    }
+    assert_eq!(read_call_keypad_prompt(None), None);
+    let key_answers = &golden["keyAnswers"];
+    let answers = object(&key_answers["answers"])?;
+    for case in list(key_answers, "keys")? {
+        assert_eq!(
+            key_answer(&answers, Some(text(case, "key")?)),
+            case["answer"]["sayMessage"].as_str(),
+            "{case}"
+        );
+    }
+    assert_eq!(key_answer(&answers, None), None);
+    Ok(())
+}

@@ -32,6 +32,7 @@ use ou_domain_incidents::state::{
     StateTimelineRecordKind as Kind, StateTimelineRow, StoredUserOverride, SystemClock, TeamRecord,
     TranscriptProvider, AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
 };
+use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -1364,10 +1365,22 @@ fn the_domain_state_debug_names_its_clock_and_no_secret() -> TestResult {
         "a-very-secret-key",
         Arc::new(ManualClock::new(t0)),
     );
+    let accounts = InMemoryTwilioAccounts::new();
+    let account = TwilioAccount {
+        account_sid: concat!("AC", "0123456789abcdef", "0123456789abcdef").to_string(),
+        auth_token: "a-very-secret-auth-token".to_string(),
+    };
+    accounts.add_project_account(PROJ, account.clone());
+    accounts.set_server_account(Some(account));
+    domain.set_twilio_accounts(Arc::new(accounts));
+    domain.set_public_base_url("https://oneuptime.example.com/");
     let debug = format!("{domain:?}");
     assert!(debug.starts_with("IncidentsDomainState { clock: ManualClock"));
-    assert!(debug.ends_with("has_twilio_auth_token: false }"));
+    assert!(debug.contains("Twilio account AC…cdef"));
+    assert!(debug.ends_with("public_base_url: Some(\"https://oneuptime.example.com\"), .. }"));
     assert!(!debug.contains("a-very-secret-key"));
+    assert!(!debug.contains("a-very-secret-auth-token"));
+    assert!(!debug.contains("0123456789abcdef0123456789abcdef"));
     Ok(())
 }
 

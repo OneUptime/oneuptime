@@ -3454,8 +3454,13 @@ pub struct IncidentsDomainState {
     pub notification_dispatcher: Arc<dyn NotificationDispatcher>,
     /// `ENCRYPTION_SECRET` used for private title HMAC grouping keys and link/keypad tokens.
     pub encryption_secret: String,
-    /// Optional Twilio webhook auth token for DTMF `call/gather-input` verification.
-    pub twilio_auth_token: Option<String>,
+    /// The Twilio accounts a key press on a page's call may be signed with: the projects'
+    /// Twilio configs and the server's own account (`set_twilio_accounts`).
+    twilio_accounts: RwLock<Arc<dyn crate::twilio::TwilioAccountSource>>,
+    /// Where this server is reached, `HTTP_PROTOCOL` and `HOST` (`set_public_base_url`).
+    public_base_url: RwLock<Option<String>>,
+    /// The Twilio callbacks this server refused, logged at most once a minute for each kind.
+    pub twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog,
     /// UTC clock.
     pub clock: Arc<dyn DomainClock>,
     /// State timeline engine (per-record mutex + monotonicity + privacy + numbering).
@@ -3479,8 +3484,9 @@ impl fmt::Debug for IncidentsDomainState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IncidentsDomainState")
             .field("clock", &self.clock)
-            .field("has_twilio_auth_token", &self.twilio_auth_token.is_some())
-            .finish()
+            .field("twilio_accounts", &self.twilio_accounts.read())
+            .field("public_base_url", &self.public_base_url.read())
+            .finish_non_exhaustive()
     }
 }
 
@@ -3539,7 +3545,9 @@ impl IncidentsDomainState {
             transcript_provider,
             notification_dispatcher,
             encryption_secret: secret,
-            twilio_auth_token: None,
+            twilio_accounts: RwLock::new(Arc::new(crate::twilio::InMemoryTwilioAccounts::new())),
+            public_base_url: RwLock::new(None),
+            twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog::default(),
             clock,
             timeline_engine,
             grouping_engine,
@@ -3588,6 +3596,29 @@ impl IncidentsDomainState {
     pub fn token_signing_key(&self) -> Option<&str> {
         (!ou_crypto::is_encryption_secret_insecure(Some(&self.encryption_secret)))
             .then_some(self.encryption_secret.as_str())
+    }
+
+    /// Where the Twilio accounts a request Twilio posted may be signed with are read from:
+    /// the projects' Twilio configs and the server's own account. None until it is set.
+    pub fn set_twilio_accounts(&self, accounts: Arc<dyn crate::twilio::TwilioAccountSource>) {
+        *self.twilio_accounts.write() = accounts;
+    }
+
+    /// The Twilio accounts a request Twilio posted may be signed with.
+    pub fn twilio_accounts(&self) -> Arc<dyn crate::twilio::TwilioAccountSource> {
+        Arc::clone(&self.twilio_accounts.read())
+    }
+
+    /// Where this server is reached - `HTTP_PROTOCOL` and `HOST`, `https://oneuptime.example.com`
+    /// - the address it gives Twilio, which Twilio signs its requests at. "" for none.
+    pub fn set_public_base_url(&self, url: &str) {
+        let url = url.trim().trim_end_matches('/');
+        *self.public_base_url.write() = (!url.is_empty()).then(|| url.to_string());
+    }
+
+    /// Where this server is reached, when it is set.
+    pub fn public_base_url(&self) -> Option<String> {
+        self.public_base_url.read().clone()
     }
 
     /// Refuses what cannot be done while `product` (`"Incidents"`, `"Alerts"`, `"OnCall"`,

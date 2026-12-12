@@ -2,6 +2,7 @@
 //! and Wave 4 (`#13742` — On-Call Duty Policies, Schedules, DST Rotations, Restrictions,
 //! Skip/Cover Overrides, Escalation Chain Execution, Mobile App On-Call Contract).
 
+pub mod call_keypad;
 pub mod escalation;
 pub mod grouping;
 pub mod incidents_api;
@@ -12,6 +13,7 @@ pub mod schedule_math;
 pub mod sla;
 pub mod state;
 pub mod state_timeline;
+pub mod twilio;
 
 use axum::Router;
 use state::IncidentsDomainState;
