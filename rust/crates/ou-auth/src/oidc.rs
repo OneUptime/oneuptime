@@ -919,21 +919,74 @@ fn extract_oidc_name(claims: &Map<String, Value>) -> Option<String> {
     }
 }
 
-/// Basic RFC-compliant email syntax check.
+/// Whether `raw` (whitespace around it aside) is one email address, as
+/// Node's `Email.isValid` reads one (`ONE_EMAIL_ADDRESS`, Email.ts): an RFC
+/// 5322 dot-atom or quoted local part, `@`, and dotted labels or a bracketed
+/// literal, at most 254 characters, all ASCII. A list, a display name with
+/// an address, or text around one is not read as whichever address sits
+/// inside it.
 pub fn is_valid_email(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 254 || trimmed.contains(char::is_whitespace) {
+    let value = raw.trim();
+    if value.is_empty() || value.len() > 254 {
         return false;
     }
-    let Some((local, domain)) = trimmed.split_once('@') else {
+    // A quoted local part may hold an "@"; the domain never does.
+    let Some((local, domain)) = value.rsplit_once('@') else {
         return false;
     };
-    !local.is_empty()
-        && !domain.is_empty()
-        && !domain.contains('@')
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
+    is_email_local_part(local) && is_email_domain(domain)
+}
+
+fn is_email_local_part(local: &str) -> bool {
+    let Some(quoted) = local.strip_prefix('"') else {
+        return local.split('.').all(|atom| {
+            !atom.is_empty()
+                && atom
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+/=?^_`{|}~-".contains(&b))
+        });
+    };
+    let Some(inner) = quoted.strip_suffix('"') else {
+        return false;
+    };
+    let mut bytes = inner.bytes();
+    while let Some(b) = bytes.next() {
+        let allowed = match b {
+            b'\\' => matches!(bytes.next(), Some(0x01..=0x09 | 0x0b | 0x0c | 0x0e..=0x7f)),
+            _ => {
+                matches!(b, 0x01..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f | 0x21 | 0x23..=0x5b | 0x5d..=0x7f)
+            }
+        };
+        if !allowed {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_email_domain(domain: &str) -> bool {
+    if let Some(literal) = domain.strip_prefix('[') {
+        return literal.strip_suffix(']').is_some_and(|inner| {
+            (1..=64).contains(&inner.len())
+                && inner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b))
+        });
+    }
+    domain.contains('.')
+        && domain.split('.').all(|label| {
+            label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && label
+                    .bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_alphanumeric())
+                && label
+                    .bytes()
+                    .last()
+                    .is_some_and(|b| b.is_ascii_alphanumeric())
+        })
 }
 
 // ============================================================================
