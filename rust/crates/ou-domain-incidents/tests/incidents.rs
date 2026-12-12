@@ -2941,3 +2941,71 @@ async fn ai_drafts_answer_who_may_ask_and_what_is_missing() -> TestResult {
     }
     Ok(())
 }
+
+// ============================================================================
+// `POST /incident/subscriber-audience`: the request
+// ============================================================================
+
+/// `IncidentAPI.parseObjectID`: an ID is a string or a serialized `ObjectID`
+/// (`{"_type": "ObjectID", "value": ...}`); an object that is not one holds no ID.
+#[tokio::test]
+async fn subscriber_audience_reads_ids_as_node_does() -> TestResult {
+    let w = World::new().await?;
+    w.store
+        .upsert_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
+        .await?;
+    w.store
+        .upsert_monitor(monitor(MON_1, PROJ, &[SP_1]))
+        .await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let owner = w.owner()?;
+    let uri = "/incident/subscriber-audience";
+
+    let answer = w
+        .post(uri, &owner, json!({ "incidentId": { "value": INC_1 } }))
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "incidentId must be a valid ID.",
+    );
+    let answer = w
+        .post(uri, &owner, json!({ "monitorIds": [{ "value": MON_1 }] }))
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "monitorIds must be a valid ID.",
+    );
+    let answer = w
+        .post(
+            uri,
+            &owner,
+            json!({ "statusPageIds": [{ "_type": "Name", "value": SP_1 }] }),
+        )
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "statusPageIds must be a valid ID.",
+    );
+
+    let (status, _) = w
+        .post(
+            uri,
+            &owner,
+            json!({ "incidentId": { "_type": "ObjectID", "value": INC_1 } }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = w
+        .post(
+            uri,
+            &owner,
+            json!({ "monitorIds": [{ "_type": "ObjectID", "value": MON_1 }] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["totalSubscribers"], 6);
+    Ok(())
+}

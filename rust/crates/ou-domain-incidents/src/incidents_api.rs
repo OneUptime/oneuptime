@@ -336,6 +336,18 @@ fn parse_body_obj(body: Option<Json<Value>>) -> Map<String, Value> {
     }
 }
 
+/// The text of an ID as `IncidentAPI.parseObjectID` reads one: a string, or a serialized
+/// `ObjectID` (`{"_type": "ObjectID", "value": ...}`). Any other value is no ID.
+fn id_text(value: &Value) -> Option<&str> {
+    if let Some(text) = value.as_str() {
+        return Some(text);
+    }
+    if value.get("_type").and_then(Value::as_str) != Some("ObjectID") {
+        return None;
+    }
+    value.get("value").and_then(Value::as_str)
+}
+
 fn parse_uuid_list(
     val: Option<&Value>,
     field_name: &str,
@@ -357,9 +369,7 @@ fn parse_uuid_list(
     }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
-        let raw = item
-            .as_str()
-            .or_else(|| item.get("value").and_then(Value::as_str))
+        let raw = id_text(item)
             .ok_or_else(|| DomainError::BadData(format!("{field_name} must be a valid ID.")))?;
         out.push(parse_uuid(
             raw,
@@ -852,10 +862,7 @@ async fn get_subscriber_audience(
     if has_incident_id {
         let raw_id = body_map
             .get("incidentId")
-            .and_then(|v| {
-                v.as_str()
-                    .or_else(|| v.get("value").and_then(Value::as_str))
-            })
+            .and_then(id_text)
             .ok_or_else(|| DomainError::BadData("incidentId must be a valid ID.".to_string()))?;
         let inc_id = parse_uuid(raw_id, "incidentId must be a valid ID.")?;
         let incident = state
