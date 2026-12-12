@@ -1,4 +1,4 @@
-//! Shared harness of the `r2_accounts` suites: an Identity router over the
+//! Shared harness of the `r2_identity` suites: an Identity router over the
 //! in-memory stores, whose account email lands in an outbox the tests read
 //! the way the mailbox's owner would.
 
@@ -266,6 +266,16 @@ impl Idp {
         sp: &SamlServiceProvider,
         email: &str,
     ) -> Result<String, Box<dyn std::error::Error>> {
+        self.response_from(sp, email, ISSUER)
+    }
+
+    /// A signed response naming `email`, whose assertion says `issuer` made it.
+    pub fn response_from(
+        &self,
+        sp: &SamlServiceProvider,
+        email: &str,
+        issuer: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
         let now = Utc::now();
         let (nb, noa, at) = (
             (now - Duration::seconds(30)).to_rfc3339(),
@@ -274,7 +284,7 @@ impl Idp {
         );
         let assertion_id = format!("_a_{}", Uuid::new_v4().simple());
         let assertion = format!(
-            r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="{assertion_id}" Version="2.0" IssueInstant="{at}"><saml:Issuer>{ISSUER}</saml:Issuer><saml:Subject><saml:NameID>{email}</saml:NameID><saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData Recipient="{}" NotOnOrAfter="{noa}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{nb}" NotOnOrAfter="{noa}"><saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="{at}" SessionIndex="_si_1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement></saml:Assertion>"#,
+            r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="{assertion_id}" Version="2.0" IssueInstant="{at}"><saml:Issuer>{issuer}</saml:Issuer><saml:Subject><saml:NameID>{email}</saml:NameID><saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData Recipient="{}" NotOnOrAfter="{noa}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{nb}" NotOnOrAfter="{noa}"><saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="{at}" SessionIndex="_si_1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement></saml:Assertion>"#,
             sp.reply_url, sp.entity_id
         );
         let signature = build_enveloped_rsa_sha256_signature_xml(
@@ -285,7 +295,7 @@ impl Idp {
         )?;
         let assertion = assertion.replace("</saml:Issuer>", &format!("</saml:Issuer>{signature}"));
         Ok(format!(
-            r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}" ID="_r_{assertion_id}" Version="2.0" IssueInstant="{at}" Destination="{}"><saml:Issuer xmlns:saml="{SAML2_ASSERTION_NS}">{ISSUER}</saml:Issuer><samlp:Status><samlp:StatusCode Value="{SAML_STATUS_SUCCESS}"/></samlp:Status>{assertion}</samlp:Response>"#,
+            r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}" ID="_r_{assertion_id}" Version="2.0" IssueInstant="{at}" Destination="{}"><saml:Issuer xmlns:saml="{SAML2_ASSERTION_NS}">{issuer}</saml:Issuer><samlp:Status><samlp:StatusCode Value="{SAML_STATUS_SUCCESS}"/></samlp:Status>{assertion}</samlp:Response>"#,
             sp.reply_url
         ))
     }

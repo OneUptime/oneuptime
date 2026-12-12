@@ -2379,6 +2379,7 @@ async fn handle_project_saml_acs(
     let xml = decode_saml_response_b64(&form.saml_response)?;
     let now = Utc::now();
     let verified = verify_saml_response(&xml, &provider.public_certificate_pem, &sp, now)?;
+    assert_saml_issuer(&provider.issuer_url, &verified, SAML_ISSUER_MISMATCH, true)?;
     SamlAssertionOneTimeUse::claim(
         state.challenges.as_ref(),
         SamlProviderKind::ProjectSso,
@@ -2471,6 +2472,7 @@ async fn handle_global_saml_acs(
     let xml = decode_saml_response_b64(&form.saml_response)?;
     let now = Utc::now();
     let verified = verify_saml_response(&xml, &provider.public_certificate_pem, &sp, now)?;
+    assert_saml_issuer(&provider.issuer_url, &verified, SAML_ISSUER_MISMATCH, true)?;
     SamlAssertionOneTimeUse::claim(
         state.challenges.as_ref(),
         SamlProviderKind::GlobalSso,
@@ -2892,6 +2894,12 @@ async fn complete_private_saml_acs(
     let xml = decode_saml_response_b64(saml_response_b64)?;
     let now = Utc::now();
     let verified = verify_saml_response(&xml, &provider.public_certificate_pem, sp, now)?;
+    let mismatch = match res_kind {
+        PrivateResourceKind::StatusPage => SAML_ISSUER_MISMATCH,
+        PrivateResourceKind::Dashboard => DASHBOARD_SAML_ISSUER_MISMATCH,
+        PrivateResourceKind::Form => FORM_SAML_ISSUER_MISMATCH,
+    };
+    assert_saml_issuer(&provider.issuer_url, &verified, mismatch, false)?;
     SamlAssertionOneTimeUse::claim(
         state.challenges.as_ref(),
         saml_kind,
@@ -2901,6 +2909,36 @@ async fn complete_private_saml_acs(
     )
     .await?;
     issue_private_sso_login_code_redirect(state, res_kind, resource_id, &verified.email).await
+}
+
+/// What a project, global or status page SAML sign-in answers when the
+/// assertion's Issuer is not the provider's (Node's `SSO.ts`, `GlobalSSO.ts`
+/// and `StatusPageSSO.ts`).
+const SAML_ISSUER_MISMATCH: &str = "Issuer URL does not match";
+/// `DashboardSSO.ts`'s words for the same.
+const DASHBOARD_SAML_ISSUER_MISMATCH: &str = "The identity provider that signed this response is not the one this dashboard trusts. Ask the dashboard's team to check the provider's Issuer URL.";
+/// `FormSSO.ts`'s words for the same.
+const FORM_SAML_ISSUER_MISMATCH: &str = "The identity provider that signed this response is not the one this form trusts. Ask the form's team to check the provider's Issuer URL.";
+
+/// Refuses a verified assertion whose Issuer is not, character for
+/// character, the provider's configured Issuer URL (Node's
+/// `issuerURL.toString() !== issuerUrl`), before it is claimed or anyone is
+/// looked up; the project and global routes log both, as Node does.
+fn assert_saml_issuer(
+    configured: &str,
+    verified: &crate::saml::VerifiedSamlResponse,
+    mismatch: &str,
+    is_logged: bool,
+) -> Result<(), AuthError> {
+    let asserted = verified.issuer_url.as_str();
+    if configured == asserted {
+        return Ok(());
+    }
+    if is_logged {
+        let said = format!("It should be {configured} but it is {asserted}");
+        tracing::error!("Issuer URL does not match. {said}");
+    }
+    Err(AuthError::BadData(mismatch.to_string()))
 }
 
 fn decode_saml_response_b64(b64: &str) -> Result<String, AuthError> {
