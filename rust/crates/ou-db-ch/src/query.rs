@@ -221,15 +221,22 @@ impl AggregationInterval {
     }
 }
 
+/// The refusal of a `timezone` that names no zone, in Node's words
+/// (`INVALID_TIMEZONE_MESSAGE` in `Server/Types/AnalyticsDatabase/AggregateBy.ts`).
+fn invalid_timezone() -> ClickHouseError {
+    ClickHouseError::BadQuery(
+        "timezone must be a time zone name from the list OneUptime supports, such as America/New_York."
+            .to_string(),
+    )
+}
+
 /// Validates and canonicalizes an IANA timezone name (supporting common legacy
 /// aliases like `US/Pacific-New` -> `America/Los_Angeles`, `Asia/Calcutta` ->
 /// `Asia/Kolkata`, `Etc/UTC` -> `UTC`), refusing malformed/SQL-like inputs.
 pub fn validate_and_canonicalize_timezone(raw: &str) -> Result<String, ClickHouseError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 64 {
-        return Err(ClickHouseError::BadQuery(
-            "timezone must be a valid IANA time zone name, such as America/New_York.".to_string(),
-        ));
+        return Err(invalid_timezone());
     }
 
     // Check legacy aliases first
@@ -258,9 +265,7 @@ pub fn validate_and_canonicalize_timezone(raw: &str) -> Result<String, ClickHous
     // Strict IANA `Area/Location[/Sublocation]` check: letters, digits, `_`, `-`, `+`, `/`
     let segments: Vec<&str> = canonical.split('/').collect();
     if segments.len() < 2 || segments.len() > 3 {
-        return Err(ClickHouseError::BadQuery(format!(
-            "Invalid timezone {raw:?}: timezone must be a valid IANA time zone name, such as America/New_York."
-        )));
+        return Err(invalid_timezone());
     }
     const VALID_AREAS: &[&str] = &[
         "Africa",
@@ -276,9 +281,7 @@ pub fn validate_and_canonicalize_timezone(raw: &str) -> Result<String, ClickHous
         "Pacific",
     ];
     if !VALID_AREAS.contains(&segments[0]) {
-        return Err(ClickHouseError::BadQuery(format!(
-            "Invalid timezone {raw:?}: unknown region prefix."
-        )));
+        return Err(invalid_timezone());
     }
     for seg in &segments[1..] {
         if seg.is_empty()
@@ -286,9 +289,7 @@ pub fn validate_and_canonicalize_timezone(raw: &str) -> Result<String, ClickHous
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+'))
         {
-            return Err(ClickHouseError::BadQuery(format!(
-                "Invalid timezone {raw:?}: illegal characters in location."
-            )));
+            return Err(invalid_timezone());
         }
     }
     Ok(canonical.to_string())

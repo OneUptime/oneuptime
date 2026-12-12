@@ -1594,3 +1594,28 @@ fn a_sort_by_a_column_the_table_has_not_is_refused_in_node_s_words(
     )?;
     Ok(())
 }
+
+#[test]
+fn a_time_zone_that_names_none_is_refused_in_node_s_words() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Node refuses each of these with INVALID_TIMEZONE_MESSAGE (AggregateBy.ts):
+    // a blank, a name too long to be one, one with no area, an area there is
+    // none of, and locations of the wrong shape.
+    let too_long = "America/".repeat(9);
+    for zone in [
+        "",
+        "  ",
+        too_long.as_str(),
+        "Mars",
+        "Mars/Olympus",
+        "America/New;York",
+        "America//Chicago",
+        "America/Indiana/Knox/Starke",
+    ] {
+        refused_with(
+            validate_and_canonicalize_timezone(zone),
+            "timezone must be a time zone name from the list OneUptime supports, such as America/New_York.",
+        )?;
+    }
+    Ok(())
+}
