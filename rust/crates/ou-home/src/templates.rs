@@ -104,10 +104,11 @@ impl TemplateEngine {
                 AutoEscape::None
             }
         });
-        // Match EJS `escapeXML` (escapes `& < > " '` without rewriting `/` to `&#x2f;`).
+        // Match EJS `escapeXML` (escapes `& < > " '` without rewriting `/` to `&#x2f;`), and
+        // write each value as EJS does: `String(value)`, with null and undefined as nothing.
         env.set_formatter(|out, state, value| {
             if !value.is_safe() && matches!(state.auto_escape(), AutoEscape::Html) {
-                write_ejs_escaped_html(out, &value.to_string())
+                write_ejs_escaped_html(out, &value_to_js_string(value))
             } else {
                 minijinja::escape_formatter(out, state, value)
             }
@@ -757,13 +758,32 @@ fn push_substitution(out: &mut String, template: &str, text: &str, found: Span, 
     out.push_str(rest);
 }
 
+/// A value as JavaScript's `String(value)` writes it, with null and undefined as nothing
+/// (as EJS writes them). minijinja itself writes `True`, `None` and `4.0`.
 fn value_to_js_string(v: &Value) -> String {
-    if v.is_undefined() || v.is_none() {
-        String::new()
-    } else if let Some(s) = v.as_str() {
-        s.to_string()
+    match v.kind() {
+        ValueKind::Undefined | ValueKind::None => String::new(),
+        ValueKind::Bool => String::from(if v.is_true() { "true" } else { "false" }),
+        ValueKind::Number if !v.is_integer() => {
+            js_number_string(f64::try_from(v.clone()).unwrap_or(f64::NAN))
+        }
+        _ => v
+            .as_str()
+            .map_or_else(|| v.to_string(), ToString::to_string),
+    }
+}
+
+/// A non-integer number as JavaScript writes it: whole values without a decimal point, `-0`
+/// as `0`, and the infinities by name. Like JavaScript it writes the shortest digits that
+/// read back as the same number; unlike it, it never switches to exponent notation (which
+/// JavaScript does below 1e-6 and from 1e21 up, sizes no page shows).
+fn js_number_string(n: f64) -> String {
+    if n.is_infinite() {
+        String::from(if n > 0.0 { "Infinity" } else { "-Infinity" })
+    } else if n == 0.0 {
+        String::from("0")
     } else {
-        v.to_string()
+        n.to_string()
     }
 }
 
@@ -1037,6 +1057,36 @@ pub(crate) mod tests {
             "A|MT|C"
         );
         Ok(())
+    }
+
+    #[test]
+    fn templates_write_values_as_ejs_does() -> Result<(), Box<dyn std::error::Error>> {
+        let (static_url, tag_path) = test_resolvers();
+        let engine = TemplateEngine::compile_from_pairs(
+            &[(
+                "values.html.j2",
+                "{{ gap / 16 }}|{{ 10 / 4 }}|{{ -0.0 }}|{{ missing }}|{{ none }}|{{ on }}|{{ not on }}|{{ 7 }}|{{ js_add(1.5, 2.5) }}|{{ js_string(0.5 + 0.5) }}",
+            )],
+            static_url,
+            tag_path,
+        )?;
+        // What `<%= %>` writes for the same values (String(value), null and undefined as nothing).
+        assert_eq!(
+            engine.render(
+                "values.html.j2",
+                &serde_json::json!({ "gap": 64, "on": true })
+            )?,
+            "4|2.5|0|||true|false|7|4|1"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn numbers_that_are_not_finite_are_written_by_name() {
+        assert_eq!(js_number_string(f64::INFINITY), "Infinity");
+        assert_eq!(js_number_string(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(js_number_string(f64::NAN), "NaN");
+        assert_eq!(js_number_string(0.1 + 0.2), "0.30000000000000004");
     }
 
     #[test]

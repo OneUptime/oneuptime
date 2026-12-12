@@ -2695,6 +2695,19 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn the_logo_roll_spaces_logos_in_whole_rems() -> Result<(), Box<dyn std::error::Error>> {
+        let (_, _, html) = get_text(
+            &open_app(HomeState::new(HomeServerConfig::default())?),
+            "/pricing",
+        )
+        .await?;
+        // logo-roll.ejs: `gap: <%= customerLogoGap / 16 %>rem`, with a 64 px gap.
+        assert!(html.contains("gap: 4rem;\n      padding-right: 4rem;"));
+        assert!(!html.contains("4.0rem"));
+        Ok(())
+    }
+
     /// The counts product-compare.ejs works out from a comparison page's locals, as the page
     /// shows them.
     fn node_compare_snippets(locals: &Value) -> Vec<String> {
