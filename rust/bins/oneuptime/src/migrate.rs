@@ -112,7 +112,12 @@ pub fn clickhouse_client(settings: &ClickHouseSettings) -> Result<ClickHouseClie
     config.username = settings.username.clone();
     config.password = settings.password.clone();
     config.request_timeout = Duration::from_secs(600);
-    ClickHouseClient::new(config).map_err(|err| err.to_string())
+    ClickHouseClient::new(config).map_err(say)
+}
+
+/// What an error says, for the report.
+fn say(err: impl std::fmt::Display) -> String {
+    err.to_string()
 }
 
 async fn migrate(
@@ -129,20 +134,20 @@ async fn migrate(
         tracing::warn!("{warning}");
     }
 
-    let baseline = Baseline::embedded().map_err(|err| err.to_string())?;
+    let baseline = Baseline::embedded().map_err(say)?;
     let clickhouse = clickhouse_client(&config.clickhouse)?;
     let target = ClusterTarget::new(
         &config.clickhouse.database,
         &config.clickhouse.cluster,
         config.clickhouse.sharding_key.as_deref(),
     )
-    .map_err(|err| err.to_string())?;
-    let clickhouse_baseline = ClickHouseBaseline::embedded().map_err(|err| err.to_string())?;
+    .map_err(say)?;
+    let clickhouse_baseline = ClickHouseBaseline::embedded().map_err(say)?;
 
     let (postgres, clickhouse) = if dry_run {
         let postgres = plan_schema_migrations(pool, baseline, &[])
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(say)?;
         let clickhouse = plan_clickhouse_baseline(&clickhouse, clickhouse_baseline, &target)
             .await
             .map_err(|err| format!("ClickHouse at {}: {err}", config.clickhouse.url))?;
@@ -150,7 +155,7 @@ async fn migrate(
     } else {
         let postgres = run_schema_migrations_with(pool, baseline, &[], MigrationOptions::default())
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(say)?;
         PgJobQueue::new(pool.clone())
             .ensure_schema()
             .await

@@ -115,6 +115,16 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
+    run_args(args.into_iter().map(Into::into).collect(), env, shutdown).await
+}
+
+/// `run_cli_with_shutdown` once its arguments are collected, so there is one
+/// copy of it however many kinds of argument list call it.
+async fn run_args(
+    args: Vec<std::ffi::OsString>,
+    env: &mut EnvSource,
+    shutdown: Arc<ShutdownController>,
+) -> Result<String, String> {
     let cli = Cli::try_parse_from(args).map_err(|e| e.to_string())?;
     let _ = format!("{cli:?}");
     if let Some(ref env_file) = cli.env_file {
@@ -222,6 +232,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use http_body_util::BodyExt;
+    use std::future::IntoFuture;
     use tempfile::tempdir;
     use tower::ServiceExt;
 
@@ -373,9 +384,7 @@ mod tests {
         );
         let cp_listener = TcpListener::bind("127.0.0.1:0").await?;
         let cp_url = format!("http://{}", cp_listener.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(cp_listener, cp_app).await;
-        });
+        tokio::spawn(axum::serve(cp_listener, cp_app).into_future());
 
         let mut probe_env = EnvSource::from_pairs([
             ("ONEUPTIME_URL", cp_url.as_str()),

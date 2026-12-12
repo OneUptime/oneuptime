@@ -608,6 +608,8 @@ mod tests {
         let shutdown = ShutdownController::default();
         let waiter = shutdown.subscribe();
         let waiter_task = tokio::spawn(waiter.wait());
+        // Let the waiter start waiting before shutdown begins.
+        tokio::task::yield_now().await;
         shutdown.trigger(state.gate());
         waiter_task.await?;
         // Waiting after already triggered returns immediately
@@ -672,5 +674,13 @@ mod tests {
         init_tracing(false);
         init_tracing(true);
         init_tracing_on(false, LogStream::Stderr);
+    }
+
+    #[test]
+    fn the_starting_page_escapes_the_product_name() {
+        assert_eq!(
+            escape_html("A&B <\"c\"> 'd'"),
+            "A&amp;B &lt;&quot;c&quot;&gt; &#39;d&#39;"
+        );
     }
 }

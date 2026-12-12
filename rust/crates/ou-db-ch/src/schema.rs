@@ -82,7 +82,7 @@ impl ClickHouseBaseline {
     pub fn embedded() -> Result<&'static ClickHouseBaseline, ClickHouseError> {
         static EMBEDDED: OnceLock<Result<ClickHouseBaseline, String>> = OnceLock::new();
         EMBEDDED
-            .get_or_init(|| ClickHouseBaseline::parse(BASELINE_SQL).map_err(|e| e.to_string()))
+            .get_or_init(|| ClickHouseBaseline::read(BASELINE_SQL))
             .as_ref()
             .map_err(String::clone)
             .map_err(ClickHouseError::Schema)
@@ -90,6 +90,11 @@ impl ClickHouseBaseline {
 
     /// Reads a baseline written as `baseline/schema.sql` is.
     pub fn parse(text: &str) -> Result<Self, ClickHouseError> {
+        Self::read(text).map_err(ClickHouseError::Schema)
+    }
+
+    /// `parse`, with the reason a baseline is broken as text.
+    fn read(text: &str) -> Result<Self, String> {
         let mut objects: Vec<BaselineObject> = Vec::new();
         let mut names = BTreeSet::new();
         let mut current: Option<(String, Vec<&str>)> = None;
@@ -121,11 +126,11 @@ impl ClickHouseBaseline {
     }
 }
 
-fn invalid(reason: String) -> ClickHouseError {
-    ClickHouseError::Schema(format!("the baseline is broken: {reason}"))
+fn invalid(reason: String) -> String {
+    format!("the baseline is broken: {reason}")
 }
 
-fn object(name: String, lines: &[&str]) -> Result<BaselineObject, ClickHouseError> {
+fn object(name: String, lines: &[&str]) -> Result<BaselineObject, String> {
     let statement = lines.join("\n").trim().to_string();
     let table_head = format!("CREATE TABLE {DATABASE_PLACEHOLDER}.{name}");
     let view_head = format!("CREATE MATERIALIZED VIEW {DATABASE_PLACEHOLDER}.{name} ");

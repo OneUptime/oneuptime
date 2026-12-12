@@ -76,4 +76,17 @@ mod tests {
         assert!(with_baseline(None).await?.is_none());
         Ok(())
     }
+
+    #[tokio::test]
+    async fn a_fresh_database_has_the_baseline() -> Result<(), TestingError> {
+        let (db, client) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+        let tables = client
+            .execute(&format!(
+                "SELECT count() FROM system.tables WHERE database = '{}'",
+                db.database()
+            ))
+            .await?;
+        assert_ne!(tables.trim(), "0", "no tables in {}", db.database());
+        Ok(())
+    }
 }
