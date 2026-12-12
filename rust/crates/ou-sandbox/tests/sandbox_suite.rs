@@ -10,15 +10,15 @@ use axum::{
 };
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{
-    compute_hash, compute_hmac, generate_totp_code, random_bytes, random_int, random_uuid,
-    resolve_effective_request_url, sanitize_error_message, validate_and_strip_config,
-    BoundedJsDriver, DefaultTotpProvider, DigestEncoding, DnsLookup, HashAlgorithm, HttpBridge,
-    HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, PinnedHttpBridge, SandboxError,
-    SandboxOptions, SandboxResult, SandboxRunner, ScriptEngineDriver, TotpProvider,
-    MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
-    MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_LOG_BYTES, MAX_LOG_MESSAGES,
-    MAX_MEMORY_LIMIT_BYTES, MAX_PENDING_HTTP_REQUESTS, MAX_RANDOM_BYTES,
-    MAX_SCRIPT_ERROR_MESSAGE_LEN, MIN_MEMORY_LIMIT_BYTES,
+    compute_hash_bytes, compute_hmac_bytes, generate_totp_code, random_bytes, random_int,
+    random_uuid, resolve_effective_request_url, sanitize_error_message, validate_and_strip_config,
+    BoundedJsDriver, DefaultTotpProvider, DnsLookup, HashAlgorithm, HttpBridge, HttpBridgeRequest,
+    HttpBridgeResponse, HttpBudgetTracker, PinnedHttpBridge, SandboxError, SandboxOptions,
+    SandboxResult, SandboxRunner, ScriptEngineDriver, TotpProvider, MAX_CAPTURED_METRICS,
+    MAX_CONCURRENT_TIMERS, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES, MAX_HTTP_RESPONSE_BYTES,
+    MAX_HTTP_URL_BYTES, MAX_LOG_BYTES, MAX_LOG_MESSAGES, MAX_MEMORY_LIMIT_BYTES,
+    MAX_PENDING_HTTP_REQUESTS, MAX_RANDOM_BYTES, MAX_SCRIPT_ERROR_MESSAGE_LEN,
+    MIN_MEMORY_LIMIT_BYTES,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -536,29 +536,26 @@ async fn sandbox_crypto_helpers_and_rfc6238_totp() -> Result<(), Box<dyn std::er
 
     // Direct crypto helpers
     assert_eq!(
-        compute_hash(HashAlgorithm::Sha256, b"hello", DigestEncoding::Hex),
+        hex::encode(compute_hash_bytes(HashAlgorithm::Sha256, b"hello")),
         "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
     );
     assert_eq!(
-        compute_hash(HashAlgorithm::Md5, b"hello", DigestEncoding::Hex),
+        hex::encode(compute_hash_bytes(HashAlgorithm::Md5, b"hello")),
         "5d41402abc4b2a76b9719d911017c592"
     );
+    assert_eq!(compute_hash_bytes(HashAlgorithm::Sha1, b"hello").len(), 20);
     assert_eq!(
-        compute_hash(HashAlgorithm::Sha1, b"hello", DigestEncoding::Hex).len(),
-        40
+        compute_hash_bytes(HashAlgorithm::Sha384, b"hello").len(),
+        48
     );
     assert_eq!(
-        compute_hash(HashAlgorithm::Sha384, b"hello", DigestEncoding::Base64).len(),
+        compute_hash_bytes(HashAlgorithm::Sha512, b"hello").len(),
         64
-    );
-    assert!(
-        !compute_hash(HashAlgorithm::Sha512, b"hello", DigestEncoding::Base64Url).contains('=')
     );
     assert!(HashAlgorithm::parse("unknown-alg").is_err());
-    assert!(DigestEncoding::parse("ascii").is_err());
     assert_eq!(
-        compute_hmac(HashAlgorithm::Sha256, b"key", b"data", DigestEncoding::Hex)?.len(),
-        64
+        compute_hmac_bytes(HashAlgorithm::Sha256, b"key", b"data")?.len(),
+        32
     );
     assert_eq!(random_bytes(16)?.len(), 16);
     assert!(random_bytes(MAX_RANDOM_BYTES + 1).is_err());

@@ -2,8 +2,8 @@
 //! limits scripts reach through them.
 
 use ou_sandbox::{
-    compute_hash, DigestEncoding, HashAlgorithm, LogBuffer, MemoryTracker, SandboxError,
-    SandboxOptions, SandboxRunner, TimerManager, DEFAULT_SCRIPT_TIMEOUT_MS,
+    compute_hash_bytes, HashAlgorithm, LogBuffer, MemoryTracker, SandboxError, SandboxOptions,
+    SandboxRunner, TimerManager, DEFAULT_SCRIPT_TIMEOUT_MS,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -91,11 +91,10 @@ async fn a_hash_holds_only_what_it_was_last_given() {
     let chunk = "x".repeat(400_000);
     assert_eq!(
         result.return_value,
-        json!(compute_hash(
+        json!(hex::encode(compute_hash_bytes(
             HashAlgorithm::Sha256,
-            chunk.as_bytes(),
-            DigestEncoding::Hex
-        ))
+            chunk.as_bytes()
+        )))
     );
 }
 

@@ -50,14 +50,70 @@ fn random_int_quotes_small_values_plainly() {
     assert_eq!(
         random_int(4_294_967_296, 4_294_967_296),
         Err(SandboxError::RuntimeError(
-            "The value of \"max\" is out of range. It must be greater than the value of \"min\" (4294967296). Received 4294967296".to_string()
+            "RangeError: The value of \"max\" is out of range. It must be greater than the value of \"min\" (4294967296). Received 4294967296".to_string()
         ))
     );
     assert_eq!(
         random_int(4_294_967_298, 4_294_967_297),
         Err(SandboxError::RuntimeError(
-            "The value of \"max\" is out of range. It must be greater than the value of \"min\" (4294967298). Received 4_294_967_297".to_string()
+            "RangeError: The value of \"max\" is out of range. It must be greater than the value of \"min\" (4294967298). Received 4_294_967_297".to_string()
         ))
+    );
+}
+
+/// VMRunner's shim takes one argument as the maximum, and its host reads
+/// each as `parseInt(String(arg))`, refusing what is then no safe integer
+/// with Node's TypeError. Every answer is VMRunner's.
+#[tokio::test]
+async fn random_int_reads_its_arguments_as_vmrunners_shim_does() {
+    let result = run(r#"
+        const tried = (f) => { try { return f(); } catch (e) { return [e.name, e.message]; } };
+        return [
+          crypto.randomInt('0x10', '0x11'), crypto.randomInt(' 7', '8.9'), crypto.randomInt('1e3', 2),
+          crypto.randomInt(-0, 1), crypto.randomInt(1.9, 2.9), crypto.randomInt(1, undefined),
+          tried(() => crypto.randomInt()),
+          tried(() => crypto.randomInt('a')),
+          tried(() => crypto.randomInt(5, 5)),
+          tried(() => crypto.randomInt('9'.repeat(400))),
+          tried(() => crypto.randomInt(0, 2 ** 53)),
+          tried(() => crypto.randomInt(0, '12345678901234567890')),
+          tried(() => crypto.randomInt({}, 5)),
+          tried(() => crypto.randomInt(0, 2 ** 48)),
+        ];"#)
+    .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    let not_safe = |name: &str, received: &str| {
+        json!([
+            "TypeError",
+            format!(
+                "The \"{name}\" argument must be a safe integer. Received type number ({received})"
+            )
+        ])
+    };
+    assert_eq!(
+        result.return_value,
+        json!([
+            16,
+            7,
+            1,
+            0,
+            1,
+            0,
+            not_safe("max", "NaN"),
+            not_safe("max", "NaN"),
+            [
+                "RangeError",
+                "The value of \"max\" is out of range. It must be greater than the value of \"min\" (5). Received 5"
+            ],
+            not_safe("max", "Infinity"),
+            not_safe("max", "9007199254740992"),
+            not_safe("max", "12345678901234567000"),
+            not_safe("min", "NaN"),
+            [
+                "RangeError",
+                "The value of \"max - min\" is out of range. It must be <= 281474976710655. Received 281_474_976_710_656"
+            ]
+        ])
     );
 }
 

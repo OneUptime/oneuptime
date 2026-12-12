@@ -1695,20 +1695,18 @@ impl Evaluator {
                     string_to_number(&args.first().unwrap_or(&JsValue::Undefined).to_js_string()),
                 ))),
                 "randomUUID" => Ok(JsValue::string(random_uuid())),
+                // VMRunner's shim: one argument is the maximum; the host
+                // reads each as `parseInt(String(arg))`.
                 "randomInt" => {
-                    let (min, max) = match (args.first(), args.get(1)) {
-                        (Some(first), Some(second)) => {
-                            (first.to_number() as i64, second.to_number() as i64)
-                        }
-                        (Some(first), None) => (0, first.to_number() as i64),
-                        _ => {
-                            return Err(SandboxError::RuntimeError(
-                                "crypto.randomInt requires at least one argument".to_string(),
-                            ));
-                        }
+                    let mut args = args.into_iter();
+                    let first = args.next().unwrap_or(JsValue::Undefined);
+                    let (min, max) = match args.next().unwrap_or(JsValue::Undefined) {
+                        JsValue::Undefined => (JsValue::Number(0.0), first),
+                        max => (first, max),
                     };
-                    let val = random_int(min, max)?;
-                    Ok(JsValue::Number(val as f64))
+                    let min = safe_integer("min", parse_int(&min.to_js_string(), None))?;
+                    let max = safe_integer("max", parse_int(&max.to_js_string(), None))?;
+                    Ok(JsValue::Number(random_int(min, max)? as f64))
                 }
                 _ => Err(callee.not_a_function()),
             },
@@ -2746,6 +2744,18 @@ fn js_pow(base: f64, exponent: f64) -> f64 {
     } else {
         base.powf(exponent)
     }
+}
+
+/// `number` as the integer Node's `crypto.randomInt` takes for `name`, or
+/// its TypeError (ERR_INVALID_ARG_TYPE) for what is no safe integer.
+fn safe_integer(name: &str, number: f64) -> Result<i64, SandboxError> {
+    if number.fract() == 0.0 && number.abs() <= 9_007_199_254_740_991.0 {
+        return Ok(number as i64);
+    }
+    Err(SandboxError::RuntimeError(format!(
+        "TypeError: The \"{name}\" argument must be a safe integer. Received type number ({})",
+        JsValue::Number(number).to_js_string()
+    )))
 }
 
 /// JavaScript's `parseInt(text, radix)`: the integer the longest run of
