@@ -31,8 +31,16 @@ pub const DEFAULT_CLAIM_TIMEOUT_MS: u64 = 120_000;
 pub const MIN_CLAIM_TIMEOUT_MS: u64 = 1_000;
 /// Maximum allowed Runner claim timeout (1 hour).
 pub const MAX_CLAIM_TIMEOUT_MS: u64 = 3_600_000;
-/// Default Runner step execution timeout (5 minutes).
-pub const DEFAULT_STEP_TIMEOUT_MS: u64 = 300_000;
+/// Default step execution timeout (30 seconds), Node's
+/// `DEFAULT_STEP_EXECUTION_TIMEOUT_IN_MS` (RunbookStepTimeout.ts).
+pub const DEFAULT_STEP_TIMEOUT_MS: u64 = 30_000;
+/// Shortest step execution timeout (1 second).
+pub const MIN_STEP_TIMEOUT_MS: u64 = 1_000;
+/// Longest step execution timeout (1 hour).
+pub const MAX_STEP_TIMEOUT_MS: u64 = 3_600_000;
+/// Longest a global Runner runs a step (5 minutes), Node's
+/// `GLOBAL_RUNNER_MAX_EXECUTION_TIMEOUT_IN_MS` (GlobalRunnerWork.ts).
+pub const GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS: u64 = 300_000;
 /// Default Runner alive window before `Runner:UpdateLiveStatus` marks it disconnected (2 minutes).
 pub const RUNNER_ALIVE_WINDOW_MS: i64 = 120_000;
 /// Grace window before `Runbook:RequeueLostScheduledRuns` requeues an unstarted `Scheduled` run.
@@ -45,6 +53,16 @@ pub fn clamp_claim_timeout_ms(raw_ms: Option<u64>) -> u64 {
     raw_ms
         .unwrap_or(DEFAULT_CLAIM_TIMEOUT_MS)
         .clamp(MIN_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS)
+}
+
+/// The execution timeout a step runs with, as Node's
+/// `resolveStepExecutionTimeoutInMs`: zero is no timeout, so the default
+/// applies; anything else is held to `1s..=1h`.
+pub fn resolve_step_timeout_ms(raw_ms: u64) -> u64 {
+    if raw_ms == 0 {
+        return DEFAULT_STEP_TIMEOUT_MS;
+    }
+    raw_ms.clamp(MIN_STEP_TIMEOUT_MS, MAX_STEP_TIMEOUT_MS)
 }
 
 // ============================================================================
@@ -582,7 +600,7 @@ impl WorkerStepExecutor for DefaultWorkerStepExecutor {
 
         let retry = RetryConfig {
             max_attempts: 1,
-            request_timeout: Duration::from_millis(step.timeout_in_ms.clamp(1_000, 60_000)),
+            request_timeout: Duration::from_millis(resolve_step_timeout_ms(step.timeout_in_ms)),
             ..RetryConfig::default()
         };
 
@@ -1204,6 +1222,17 @@ impl RunbookExecutionEngine {
                     // Park execution non-blockingly (#12161) by creating a Pending RunnerJob
                     // and scheduling a delayed check-back job on the `Runbook` queue.
                     let claim_timeout_ms = clamp_claim_timeout_ms(step.claim_timeout_ms);
+                    // A job no Runner of the project's own is named for goes
+                    // to the global Runners, which run a step for five
+                    // minutes at most (Node's clampGlobalRunnerExecutionTimeoutInMs).
+                    let runs_on_global_runner =
+                        step.runner_id.is_none() && step.step_type.is_global_runner_allowed();
+                    let step_timeout_ms = if runs_on_global_runner {
+                        resolve_step_timeout_ms(step.timeout_in_ms)
+                            .min(GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS)
+                    } else {
+                        resolve_step_timeout_ms(step.timeout_in_ms)
+                    };
                     let job = RunnerJob {
                         job_id: Uuid::new_v4(),
                         project_id: exec.project_id,
@@ -1223,7 +1252,7 @@ impl RunbookExecutionEngine {
                         external_mcp_server_id: step.external_mcp_server_id,
                         inputs: Value::Object(exec.inputs.clone()),
                         trigger: Some(exec.trigger_type.as_str().to_string()),
-                        timeout_in_ms: step.timeout_in_ms,
+                        timeout_in_ms: step_timeout_ms,
                         created_at: now,
                         claimed_at: None,
                         lease_expires_at: None,
@@ -1237,7 +1266,7 @@ impl RunbookExecutionEngine {
                     let stuck_after = now
                         + ChronoDuration::milliseconds(
                             (claim_timeout_ms
-                                .saturating_add(step.timeout_in_ms)
+                                .saturating_add(step_timeout_ms)
                                 .saturating_add(60_000)) as i64,
                         );
 
