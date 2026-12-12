@@ -873,6 +873,45 @@ struct PagerState {
     next_id: u64,
 }
 
+/// A count as JavaScript's `toLocaleString("en-US")` writes it: 12,345.
+fn en_us_count(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A tool argument read as Node's pager reads it: a number floored, text
+/// by `parseInt(text, 10)`, anything else (or no digits) none.
+fn js_integer_argument(value: Option<&Value>) -> Option<i64> {
+    let number = match value? {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(text) => {
+            let text = text.trim_start_matches(|c: char| {
+                c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
+            });
+            let (negative, unsigned) = match text.strip_prefix('-') {
+                Some(rest) => (true, rest),
+                None => (false, text.strip_prefix('+').unwrap_or(text)),
+            };
+            let digits: String = unsigned.chars().take_while(char::is_ascii_digit).collect();
+            let magnitude = digits.parse::<f64>().ok()?;
+            if negative {
+                -magnitude
+            } else {
+                magnitude
+            }
+        }
+        _ => return None,
+    };
+    Some(number.floor() as i64)
+}
+
 impl Default for ToolOutputPager {
     fn default() -> Self {
         Self::new(TOOL_OUTPUT_PAGE_CHARS)
@@ -929,8 +968,10 @@ impl ToolOutputPager {
             .map(|h| format!(" {h}"))
             .unwrap_or_default();
         let continuation_note = format!(
-            "[This output is {total_chars} characters long and nothing was cut: you are seeing the first {}. To read the rest, call {READ_TOOL_OUTPUT_TOOL_NAME} with outputId=\"{output_id}\" and offset={}.{hint_suffix}]",
-            self.page_chars, self.page_chars
+            "[This output is {} characters long and nothing was cut: you are seeing the first {}. To read the rest, call {READ_TOOL_OUTPUT_TOOL_NAME} with outputId=\"{output_id}\" and offset={}.{hint_suffix}]",
+            en_us_count(total_chars),
+            en_us_count(self.page_chars),
+            self.page_chars
         );
         let combined = format!("{first_page}\n{continuation_note}");
         PagedToolOutput {
@@ -990,19 +1031,18 @@ impl ToolOutputPager {
             .ok_or_else(|| {
                 "outputId is required — use the outputId named in the long output's note (e.g. \"out-1\").".to_string()
             })?;
-        let offset = args.get("offset").and_then(|v| {
-            v.as_i64()
-                .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-        });
-        let length = args.get("length").and_then(|v| {
-            v.as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-                .or_else(|| v.as_str().and_then(|s| s.parse::<usize>().ok()))
-        });
+        // Node: a number as it is, text by parseInt, floored; a length is at
+        // least 1.
+        let offset = js_integer_argument(args.get("offset"));
+        let length = js_integer_argument(args.get("length"))
+            .map(|n| usize::try_from(n.max(1)).unwrap_or(usize::MAX));
         let page = self.read(output_id, offset, length)?;
         let header = format!(
             "{} — characters {}–{} of {}",
-            page.label, page.offset, page.end, page.total_chars
+            page.label,
+            en_us_count(page.offset),
+            en_us_count(page.end),
+            en_us_count(page.total_chars)
         );
         let footer = if page.has_more {
             format!(

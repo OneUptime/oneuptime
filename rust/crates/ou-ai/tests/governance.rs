@@ -72,3 +72,38 @@ async fn auto_recharge_runs_only_when_the_balance_falls_below_its_threshold() ->
     );
     Ok(())
 }
+
+#[test]
+fn a_long_output_is_paged_and_read_as_nodes_pager_does() -> TestResult {
+    let pager = ToolOutputPager::with_bounds(2_000, 100_000);
+    let text: String = (0..12_345)
+        .map(|i| char::from(b'a' + (i % 26) as u8))
+        .collect();
+    let paged = pager.paginate("kubectl logs", &text, Some("Narrow it with --since."));
+    let id = paged.output_id.ok_or("not paged")?;
+    assert_eq!(
+        paged.continuation_note,
+        format!("[This output is 12,345 characters long and nothing was cut: you are seeing the first 2,000. To read the rest, call read_tool_output with outputId=\"{id}\" and offset=2000. Narrow it with --since.]")
+    );
+
+    let read = |offset: Value, length: Value| {
+        pager.execute_read(&Map::from_iter([
+            ("outputId".to_string(), json!(id)),
+            ("offset".to_string(), offset),
+            ("length".to_string(), length),
+        ]))
+    };
+    let page = read(json!(10_000), json!(2_000))?;
+    assert!(
+        page.starts_with("kubectl logs — characters 10,000–12,000 of 12,345\n"),
+        "{page}"
+    );
+    assert!(page.contains("offset=12000 to continue."), "{page}");
+    // Numbers are floored; text is read by parseInt; a length is at least 1.
+    assert!(read(json!(10.7), json!(2.9))?.contains("characters 10–12 of"));
+    assert!(read(json!(" +12abc"), json!("3x"))?.contains("characters 12–15 of"));
+    assert!(read(json!("-5"), json!(-4))?.contains("characters 12,340–12,341 of"));
+    assert!(read(json!("abc"), json!(null))?.contains("characters 0–2,000 of"));
+    assert!(read(json!(true), json!("-"))?.contains("characters 0–2,000 of"));
+    Ok(())
+}
