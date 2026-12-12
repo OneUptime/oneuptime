@@ -644,26 +644,54 @@ fn verify_covering_signature(
     }))
 }
 
+/// As `SSOUtil.assertStatusIsSuccess`: one Status in the whole document,
+/// directly under the Response, with one StatusCode whose Value is Success
+/// as sent. The Response's status is not signed, so it is named in the
+/// refusal only when it looks like a status code: anyone could otherwise put
+/// their own words on the error page a victim's browser is sent to.
 fn assert_status_is_success(response: &XmlElement) -> Result<(), AuthError> {
-    let statuses = response.direct_children_ns(SAML_PROTOCOL_NS, "Status");
-    if statuses.len() != 1 {
+    let mut statuses = Vec::new();
+    response.find_all(
+        &|e| e.namespace_uri == SAML_PROTOCOL_NS && e.local_name == "Status",
+        &mut statuses,
+    );
+    let [status] = statuses.as_slice() else {
         return Err(AuthError::BadData(
-            "SAML Response must contain a single top-level <Status> element.".to_string(),
+            "Expected exactly one Status element in SAML Response".to_string(),
+        ));
+    };
+    if !response
+        .child_elements()
+        .any(|c| c.node_id == status.node_id)
+    {
+        return Err(AuthError::BadData(
+            "SAML Status must be a direct child of the SAML Response".to_string(),
         ));
     }
-    let codes = statuses[0].direct_children_ns(SAML_PROTOCOL_NS, "StatusCode");
-    if codes.len() != 1 {
+    let codes = status.direct_children_ns(SAML_PROTOCOL_NS, "StatusCode");
+    let [code] = codes.as_slice() else {
         return Err(AuthError::BadData(
-            "SAML Status must contain a single top-level <StatusCode>.".to_string(),
+            "Expected exactly one StatusCode element in SAML Status".to_string(),
         ));
-    }
-    let value = codes[0].attr("Value").unwrap_or("").trim();
+    };
+    let value = code.attr("Value").unwrap_or("");
     if value != SAML_STATUS_SUCCESS {
-        return Err(AuthError::BadData(format!(
-            "SAML Response StatusCode is not Success (got '{value}')."
-        )));
+        return Err(AuthError::BadData(if looks_like_status_code(value) {
+            format!("SAML Response was not successful. Status: {value}")
+        } else {
+            "SAML Response was not successful".to_string()
+        }));
     }
     Ok(())
+}
+
+/// Whether a status code an identity provider sent may be repeated in an
+/// error: Node's `/^[A-Za-z0-9:._/-]{1,200}$/`.
+fn looks_like_status_code(code: &str) -> bool {
+    (1..=200).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":._/-".contains(&b))
 }
 
 fn extract_verified_assertion_from_signed_bytes(
@@ -2185,12 +2213,7 @@ fn logout_status_code(root: &XmlElement) -> Option<&str> {
 /// message cannot put its own words there (`SamlSingleLogout.describeStatusCode`).
 fn describe_status_code(status_code: Option<&str>) -> &str {
     status_code
-        .filter(|code| {
-            (1..=200).contains(&code.len())
-                && code
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b":._/-".contains(&b))
-        })
+        .filter(|code| looks_like_status_code(code))
         .unwrap_or("no status")
 }
 
