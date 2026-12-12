@@ -227,8 +227,8 @@ impl ClusterKeyAuthorization {
     ///
     /// A name is read as Express's query parser (`qs`) reads it, so that every name
     /// `carriesClusterKeyInUrl` refuses is refused here too: `+` is a space, `%5B`
-    /// and `%5D` are brackets, and `clusterkey[x]` or `[clusterkey]` name
-    /// `clusterkey`. Unlike `qs`, every parameter is read, not only the first 1000.
+    /// and `%5D` are brackets, and the key's name followed by `[x]`, or within brackets,
+    /// names the key. Unlike `qs`, every parameter is read, not only the first 1000.
     /// Node also refuses a route's path parameter named for the key; no Rust route
     /// has one.
     pub fn carries_cluster_key_in_url(uri: &Uri) -> bool {
