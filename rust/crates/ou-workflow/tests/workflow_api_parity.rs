@@ -319,3 +319,116 @@ async fn webhook_reads_its_query_as_express_does() -> TestResult {
     assert_eq!(slack.json()?, serde_json::json!({ "challenge": "c1" }));
     Ok(())
 }
+
+// "request-body" is the body as Node's parsers leave it for the Webhook trigger
+// (StartServer's JSON and form parsers, then WebhookRequestBody for text/plain and
+// application/*+json): strict JSON for application/json, a qs-parsed object for a
+// form, JSON or else the text for text, and `{}` for any other type. A refused body
+// is answered as StartServer's error handler answers it (RequestBodyRefusal).
+// Each expectation was taken from body-parser 1.x as express 4.22 ships it.
+#[tokio::test]
+async fn webhook_reads_its_body_as_nodes_parsers_do() -> TestResult {
+    let f = fixture();
+    f.store.upsert_workflow(make_wf("wh", "webhook"));
+    let many: Vec<String> = (0..150).map(|i| format!("z={i}")).collect();
+    let cases: Vec<(Option<&str>, String, Value)> = vec![
+        (
+            Some("application/json"),
+            "\u{feff}{\"a\":1}".into(),
+            serde_json::json!({"a": 1}),
+        ),
+        (
+            Some("application/json"),
+            String::new(),
+            serde_json::json!({}),
+        ),
+        (
+            Some("APPLICATION/JSON; charset=utf-8"),
+            "[1]".into(),
+            serde_json::json!([1]),
+        ),
+        (
+            Some("application/x-www-form-urlencoded"),
+            "a=1&a=2&b=x+y".into(),
+            serde_json::json!({"a": ["1", "2"], "b": "x y"}),
+        ),
+        (
+            Some("application/x-www-form-urlencoded"),
+            many.join("&"),
+            serde_json::json!({"z": (0..150).map(|i| i.to_string()).collect::<Vec<_>>()}),
+        ),
+        (
+            Some("text/plain"),
+            "\u{feff}{\"t\":1}".into(),
+            serde_json::json!({"t": 1}),
+        ),
+        (Some("text/plain"), "123".into(), Value::from("123")),
+        (Some("text/plain"), " \n ".into(), serde_json::json!({})),
+        (
+            Some("application/cloudevents+json"),
+            "{\"c\":1}".into(),
+            serde_json::json!({"c": 1}),
+        ),
+        (
+            Some("application/xml"),
+            "<a/>".into(),
+            serde_json::json!({}),
+        ),
+        (None, "{\"n\":1}".into(), serde_json::json!({})),
+    ];
+    for (content_type, body, expected) in cases {
+        let mut request = post("/workflow/trigger/sec-wh");
+        if let Some(content_type) = content_type {
+            request = request.header(header::CONTENT_TYPE, content_type);
+        }
+        let answer = send(&f.app, request.body(Body::from(body.clone()))?).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{content_type:?} {body:?}");
+        let job = f.queue.pop_front().ok_or("no run was queued")?;
+        assert_eq!(
+            job.request.data["request-body"], expected,
+            "{content_type:?} {body:?}"
+        );
+    }
+
+    let invalid_json = "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.";
+    for body in ["  ", "\"abc\"", "{bad"] {
+        let answer = send(
+            &f.app,
+            post("/workflow/trigger/sec-wh")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))?,
+        )
+        .await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{body:?}");
+        assert_eq!(answer.json()?, serde_json::json!({ "error": invalid_json }));
+    }
+    let fields: Vec<String> = (0..1001).map(|i| format!("k{i}=1")).collect();
+    let too_many = send(
+        &f.app,
+        post("/workflow/trigger/sec-wh")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(fields.join("&")))?,
+    )
+    .await?;
+    assert_eq!(too_many.status, StatusCode::PAYLOAD_TOO_LARGE);
+    // 1,000 parameters are read.
+    let thousand = send(
+        &f.app,
+        post("/workflow/trigger/sec-wh")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(fields[..1000].join("&")))?,
+    )
+    .await?;
+    assert_eq!(thousand.status, StatusCode::OK);
+    let job = f.queue.pop_front().ok_or("no run was queued")?;
+    assert_eq!(
+        job.request.data["request-body"].as_object().map(Map::len),
+        Some(1000)
+    );
+    assert_eq!(
+        too_many.json()?,
+        serde_json::json!({ "error": "The form sent has more fields than OneUptime reads in one request, so this did not finish. Send fewer fields at once, or send the body as JSON." })
+    );
+    assert!(f.queue.queued_jobs().is_empty());
+    Ok(())
+}

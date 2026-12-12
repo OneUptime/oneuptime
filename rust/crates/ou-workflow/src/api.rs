@@ -1013,13 +1013,19 @@ const QS_PARAMETER_LIMIT: usize = 1000;
 /// A request's query as Express 4's `req.query` holds it, which qs parses (qs 6.17,
 /// `allowPrototypes: true`): a repeated name is the list of its values, or past
 /// [`QS_ARRAY_LIMIT`] an object of them by index; a name with no `=` is `""`; `+` is a
-/// space; and a part that is no percent-encoded UTF-8 is kept as it came.
+/// space; a part that is no percent-encoded UTF-8 is kept as it came; and the parts past
+/// [`QS_PARAMETER_LIMIT`] are not read.
 ///
 /// Not ported: qs's bracket syntax (`a[b]=c`, `a[]=1`), which nests values in objects
 /// and lists. Such a name is kept as it is written.
 fn express_query(raw: Option<&str>) -> Map<String, Value> {
+    qs_parse(raw.unwrap_or_default(), QS_ARRAY_LIMIT)
+}
+
+/// qs's `parse` of `text` (see [`express_query`]) with the `arrayLimit` its caller sets.
+fn qs_parse(text: &str, array_limit: usize) -> Map<String, Value> {
     let mut query = Map::new();
-    for part in raw.unwrap_or_default().split('&').take(QS_PARAMETER_LIMIT) {
+    for part in text.split('&').take(QS_PARAMETER_LIMIT) {
         // qs splits at the first "]=" when there is one, else at the first "=".
         let split_at = part.find("]=").map(|at| at + 1).or_else(|| part.find('='));
         let (name, value) = match split_at {
@@ -1037,7 +1043,7 @@ fn express_query(raw: Option<&str>) -> Map<String, Value> {
             }
             Some(Value::Array(mut values)) => {
                 values.push(Value::String(value));
-                if values.len() > QS_ARRAY_LIMIT {
+                if values.len() > array_limit {
                     let by_index = values
                         .into_iter()
                         .enumerate()
@@ -1079,6 +1085,99 @@ fn qs_decode(text: &str) -> String {
     String::from_utf8(bytes).unwrap_or(spaced)
 }
 
+/// StartServer's answer to JSON that does not parse, or whose top level is no object or
+/// list (`REQUEST_BODY_REFUSAL_MESSAGES.invalidJson`, Server/Utils/RequestBodyRefusal.ts).
+const INVALID_JSON_BODY_MESSAGE: &str = "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.";
+
+/// StartServer's answer to a form with more fields than its parser reads
+/// (`REQUEST_BODY_REFUSAL_MESSAGES.tooManyFields`).
+const TOO_MANY_FORM_FIELDS_MESSAGE: &str = "The form sent has more fields than OneUptime reads in one request, so this did not finish. Send fewer fields at once, or send the body as JSON.";
+
+/// A body a parser refused, answered as StartServer's error handler answers one: its
+/// status and `{ "error": <sentence> }`.
+fn body_refusal(status: StatusCode, sentence: &str) -> Response {
+    (status, Json(json!({ "error": sentence }))).into_response()
+}
+
+/// The request's media type: its `Content-Type` without parameters, lower-cased.
+fn media_type(headers: &HeaderMap) -> String {
+    let content_type = node_header_text(headers, "content-type").unwrap_or_default();
+    let media_type = content_type.split(';').next().unwrap_or_default();
+    media_type.trim().to_ascii_lowercase()
+}
+
+/// A request body as Node's parsers leave `req.body`: body-parser's strict JSON for
+/// `application/json`, its qs-parsed object for a form, and `{}` for any other type - or,
+/// where `reads_text` (the Webhook trigger's `WebhookRequestBody`), the JSON or else the
+/// text of a `text/plain` or `application/*+json` body.
+///
+/// Not ported: body-parser's charsets other than UTF-8 (read here as UTF-8), and the
+/// JSON value counts of `RequestBodyJson`, past which Node refuses JSON or keeps it as text.
+fn parse_request_body(
+    headers: &HeaderMap,
+    raw: &[u8],
+    reads_text: bool,
+) -> Result<Value, Response> {
+    let media_type = media_type(headers);
+    let text = String::from_utf8_lossy(raw);
+    if media_type == "application/json" {
+        return strict_json_body(&text);
+    }
+    if media_type == "application/x-www-form-urlencoded" {
+        return form_body(&text);
+    }
+    let is_text = media_type == "text/plain"
+        || (media_type.starts_with("application/") && media_type.ends_with("+json"));
+    if reads_text && is_text {
+        return Ok(webhook_text_body(&text));
+    }
+    Ok(json!({}))
+}
+
+/// body-parser's JSON in its strict mode: an empty body is `{}`, and anything but an
+/// object or a list at the top level is refused, as JSON that does not parse is.
+fn strict_json_body(text: &str) -> Result<Value, Response> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.is_empty() {
+        return Ok(json!({}));
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(value) if value.is_object() || value.is_array() => Ok(value),
+        _ => Err(body_refusal(
+            StatusCode::BAD_REQUEST,
+            INVALID_JSON_BODY_MESSAGE,
+        )),
+    }
+}
+
+/// body-parser 1.20's extended form parser: refused past [`QS_PARAMETER_LIMIT`]
+/// parameters, and otherwise qs with an `arrayLimit` of the parameter count (at least
+/// 100), which no repeated name passes.
+fn form_body(text: &str) -> Result<Value, Response> {
+    let parameters = text.matches('&').count() + 1;
+    if parameters > QS_PARAMETER_LIMIT {
+        return Err(body_refusal(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            TOO_MANY_FORM_FIELDS_MESSAGE,
+        ));
+    }
+    Ok(Value::Object(qs_parse(text, parameters.max(100))))
+}
+
+/// `WebhookRequestBody.fromText`: the text without its byte order mark, `{}` when blank,
+/// and the JSON it holds when that is an object or a list (how Amazon SNS posts JSON as
+/// text/plain), else the text as it is.
+fn webhook_text_body(text: &str) -> Value {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if crate::js::js_trim(text).is_empty() {
+        return json!({});
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(value) if value.is_object() || value.is_array() => value,
+        _ => Value::String(text.to_string()),
+    }
+}
+
 async fn handle_public_webhook_trigger(
     State(state): State<Arc<WorkflowState>>,
     Path(secretkey): Path<String>,
@@ -1109,13 +1208,9 @@ async fn handle_public_webhook_trigger(
         return json_err(StatusCode::BAD_REQUEST, SIGNED_WEBHOOK_WORKFLOW_MESSAGE);
     }
 
-    let raw_body_empty = raw_body.is_empty() || raw_body.iter().all(u8::is_ascii_whitespace);
-    let parsed_body: Value = if raw_body_empty {
-        json!({})
-    } else if let Ok(v) = serde_json::from_slice::<Value>(&raw_body) {
-        v
-    } else {
-        Value::String(String::from_utf8_lossy(&raw_body).into_owned())
+    let parsed_body = match parse_request_body(&headers, &raw_body, true) {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
     };
 
     let query = express_query(raw_query.as_deref());
