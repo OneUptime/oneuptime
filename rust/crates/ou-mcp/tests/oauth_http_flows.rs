@@ -2637,3 +2637,17 @@ async fn nothing_the_authorization_server_says_is_stored() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_challenge_description_is_quoted_as_node_quotes_it() {
+    let cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "k");
+    let challenge = BearerChallenge::unauthorized(&cfg, "say \"hi\" \\ caf\u{e9} \u{1F600}!");
+    // One ' per UTF-16 unit outside printable ASCII, and for " and \ (BearerChallengeBuilder.quote).
+    assert!(challenge
+        .header_value
+        .ends_with("error_description=\"say 'hi' ' caf' ''!\""));
+    assert_eq!(
+        challenge.error_description,
+        "say \"hi\" \\ caf\u{e9} \u{1F600}!"
+    );
+}

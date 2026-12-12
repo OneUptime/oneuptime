@@ -527,15 +527,14 @@ impl BearerChallenge {
         error: &'static str,
         description: String,
     ) -> Self {
+        // `BearerChallengeBuilder.quote`: anything but printable ASCII other than `"` and `\`
+        // becomes `'` - one per UTF-16 unit, as the JavaScript pattern replaces them.
         let quoted_desc: String = description
             .chars()
-            .map(|c| {
-                let cp = c as u32;
-                if (0x20..=0x7E).contains(&cp) && c != '"' && c != '\\' {
-                    c
-                } else {
-                    '\''
-                }
+            .flat_map(|c| {
+                let keep = matches!(c, ' '..='~') && c != '"' && c != '\\';
+                let replaced = if keep { 0 } else { c.len_utf16() };
+                std::iter::repeat_n('\'', replaced).chain(keep.then_some(c))
             })
             .collect();
         let meta = cfg.protected_resource_metadata_url();
