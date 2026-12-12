@@ -69,14 +69,18 @@ impl LlmType {
         }
     }
 
-    /// Default model name used when a provider row omits one.
+    /// Default model name used when a provider row omits one: Node's
+    /// `defaultModels`, `AZURE_OPENAI_DEFAULT_DEPLOYMENT`,
+    /// `ANTHROPIC_DEFAULT_MODEL` and Ollama's `llama3.1`. (Node asks an
+    /// OpenAI-compatible server which model it serves; that is not ported.)
     pub const fn default_model(self) -> &'static str {
         match self {
-            Self::OpenAI | Self::AzureOpenAI => "gpt-4o-mini",
-            Self::Anthropic => "claude-3-5-sonnet-latest",
+            Self::OpenAI => "gpt-5.1",
+            Self::AzureOpenAI => "gpt-4o",
+            Self::Anthropic => "claude-sonnet-5-5",
             Self::Groq => "llama-3.3-70b-versatile",
             Self::Mistral => "mistral-large-latest",
-            Self::Ollama => "llama3.2",
+            Self::Ollama => "llama3.1",
             Self::OpenAICompatible => "default",
         }
     }
