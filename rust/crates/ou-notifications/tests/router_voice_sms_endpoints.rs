@@ -5,20 +5,278 @@ mod router_support;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use chrono::Utc;
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::voice_sms::{
-    compute_twilio_signature, verify_keypad_token, CallAndSmsGatewayClient,
+    compute_twilio_signature, sign_keypad_token, verify_keypad_token, CallAndSmsGatewayClient,
+    TwilioClient,
 };
-use router_support::{router, send, TestResult};
+use router_support::{post_json, router, send, FakeProvider, Reply, TestResult};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+// concat! keeps GitHub's secret scanning from reading this test value as a real account SID.
+const ACCOUNT_SID: &str = concat!("AC", "0123456789abcdef0123456789abcdef");
 const AUTH_TOKEN: &str = "twilio-auth-token";
 const PUBLIC_BASE: &str = "https://oneuptime.example.com";
+
+fn state_with_twilio(base_url: &str) -> NotificationRouterState {
+    NotificationRouterState {
+        twilio_client: Some(Arc::new(TwilioClient::new(
+            ACCOUNT_SID,
+            AUTH_TOKEN,
+            "+15550001111",
+            Some(base_url.to_owned()),
+        ))),
+        ..NotificationRouterState::default()
+    }
+}
+
+async fn twilio_answering(status: StatusCode, body: &str) -> Result<FakeProvider, std::io::Error> {
+    FakeProvider::start(status, body).await
+}
+
+// ----------------------------------------------------------------------------
+// SMS and calls
+// ----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn sms_send_posts_the_message_to_twilio_and_answers_its_sid() -> TestResult {
+    let twilio = twilio_answering(StatusCode::CREATED, r#"{"sid":"SM42"}"#).await?;
+    let app = router(state_with_twilio(&twilio.base_url));
+
+    let reply = post_json(
+        &app,
+        "/sms/send",
+        &json!({
+            "to": "+15557654321",
+            "body": "Checkout API is down",
+            "status_callback_url": "https://oneuptime.example.com/notification/sms/status-callback/t1"
+        }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()?, json!({ "sid": "SM42" }));
+    let request = twilio.single_request()?;
+    assert_eq!(request.method, "POST");
+    assert_eq!(
+        request.path,
+        format!("/2010-04-01/Accounts/{ACCOUNT_SID}/Messages.json")
+    );
+    let basic = format!(
+        "Basic {}",
+        STANDARD.encode(format!("{ACCOUNT_SID}:{AUTH_TOKEN}"))
+    );
+    assert_eq!(request.header("authorization"), Some(basic.as_str()));
+    assert_eq!(request.form_value("To").as_deref(), Some("+15557654321"));
+    assert_eq!(request.form_value("From").as_deref(), Some("+15550001111"));
+    assert_eq!(
+        request.form_value("Body").as_deref(),
+        Some("Checkout API is down")
+    );
+    assert_eq!(
+        request.form_value("StatusCallback").as_deref(),
+        Some("https://oneuptime.example.com/notification/sms/status-callback/t1#rc=3&rp=ct,5xx")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn sms_send_answers_502_with_twilios_refusal() -> TestResult {
+    let twilio = twilio_answering(
+        StatusCode::BAD_REQUEST,
+        r#"{"code":21211,"message":"The 'To' number is not a valid phone number."}"#,
+    )
+    .await?;
+    let app = router(state_with_twilio(&twilio.base_url));
+
+    let reply = post_json(&app, "/sms/send", &json!({ "to": "+1", "body": "hi" })).await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    let error = reply.error()?;
+    assert!(error.starts_with("Twilio returned HTTP 400"), "{error}");
+    assert!(error.contains("21211"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn twilio_endpoints_answer_503_without_a_twilio_client() -> TestResult {
+    let app = router(NotificationRouterState::default());
+    let requests = [
+        ("/sms/send", json!({ "to": "+1555", "body": "hi" })),
+        (
+            "/call/make-call",
+            json!({ "to": "+1555", "steps": [{ "type": "hangup" }] }),
+        ),
+        ("/phone-number/search", json!({ "country_code": "US" })),
+        ("/phone-number/purchase", json!({ "phone_number": "+1555" })),
+        (
+            "/phone-number/release",
+            json!({ "incoming_number_sid": "PN1" }),
+        ),
+    ];
+    for (path, body) in requests {
+        let reply = post_json(&app, path, &body).await?;
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert_eq!(reply.error()?, "twilio client not configured", "{path}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn make_call_places_the_call_with_answering_machine_detection_by_default() -> TestResult {
+    let twilio = twilio_answering(StatusCode::CREATED, r#"{"sid":"CA7"}"#).await?;
+    let app = router(state_with_twilio(&twilio.base_url));
+
+    let reply = post_json(
+        &app,
+        "/call/make-call",
+        &json!({
+            "to": "+15557654321",
+            "steps": [{ "type": "say", "message": "Checkout API is down" }, { "type": "hangup" }],
+            "status_callback_url": "https://oneuptime.example.com/notification/call/status-callback/t2"
+        }),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()?, json!({ "sid": "CA7" }));
+
+    let without_amd = post_json(
+        &app,
+        "/call/make-call",
+        &json!({ "to": "+15557654321", "steps": [{ "type": "hangup" }], "enable_amd": false }),
+    )
+    .await?;
+    assert_eq!(without_amd.status, StatusCode::OK);
+
+    let requests = twilio.requests();
+    let [with_amd_request, without_amd_request] = requests.as_slice() else {
+        return Err("expected two calls placed".into());
+    };
+    assert_eq!(
+        with_amd_request.path,
+        format!("/2010-04-01/Accounts/{ACCOUNT_SID}/Calls.json")
+    );
+    let twiml = with_amd_request
+        .form_value("Twiml")
+        .ok_or("no Twiml posted")?;
+    assert!(twiml.contains("Checkout API is down"));
+    assert!(twiml.contains("<Hangup/>"));
+    assert_eq!(
+        with_amd_request.form_value("MachineDetection").as_deref(),
+        Some("DetectMessageEnd")
+    );
+    assert_eq!(
+        with_amd_request.form_value("StatusCallback").as_deref(),
+        Some("https://oneuptime.example.com/notification/call/status-callback/t2#rc=3&rp=ct,5xx")
+    );
+    assert_eq!(without_amd_request.form_value("MachineDetection"), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn make_call_answers_502_when_twilio_refuses_the_call() -> TestResult {
+    let twilio = twilio_answering(
+        StatusCode::UNAUTHORIZED,
+        r#"{"code":20003,"message":"Authenticate"}"#,
+    )
+    .await?;
+    let app = router(state_with_twilio(&twilio.base_url));
+
+    let reply = post_json(
+        &app,
+        "/call/make-call",
+        &json!({ "to": "+15557654321", "steps": [{ "type": "hangup" }] }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert!(reply.error()?.starts_with("Twilio returned HTTP 401"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn twiml_endpoint_renders_the_steps_as_xml() -> TestResult {
+    let app = router(NotificationRouterState::default());
+
+    let reply = post_json(
+        &app,
+        "/call/twiml",
+        &json!({ "steps": [{ "type": "say", "message": "Database <primary> is down" }, { "type": "hangup" }] }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.header("content-type"),
+        Some("application/xml; charset=utf-8")
+    );
+    let xml = reply.text();
+    assert!(xml.contains("<Response>"));
+    assert!(xml.contains("Database &lt;primary&gt; is down"));
+    assert!(xml.contains("<Hangup/>"));
+    Ok(())
+}
+
+// ----------------------------------------------------------------------------
+// Keypad input
+// ----------------------------------------------------------------------------
+
+async fn gather(digits: Option<&str>, token: &str) -> Result<Reply, Box<dyn std::error::Error>> {
+    let app = router(NotificationRouterState::default());
+    post_json(
+        &app,
+        "/call/gather-input",
+        &json!({ "token": token, "timeline_id": "timeline-1", "action": "ack", "digits": digits }),
+    )
+    .await
+}
+
+fn keypad_token(timeline_id: &str, expires_at: i64) -> String {
+    // The secret `NotificationRouterState::default()` signs keypad tokens with.
+    sign_keypad_token("test-keypad-secret", timeline_id, "ack", expires_at)
+}
+
+#[tokio::test]
+async fn gather_input_answers_each_key_with_its_spoken_reply() -> TestResult {
+    let token = keypad_token("timeline-1", Utc::now().timestamp() + 300);
+    let cases = [
+        (Some("1"), "Incident acknowledged. Thank you."),
+        (Some("2"), "Escalating to next responder."),
+        (Some("9"), "Input recorded."),
+        (None, "Input recorded."),
+    ];
+    for (digits, spoken) in cases {
+        let reply = gather(digits, &token).await?;
+        assert_eq!(reply.status, StatusCode::OK, "digits {digits:?}");
+        assert_eq!(
+            reply.header("content-type"),
+            Some("application/xml; charset=utf-8")
+        );
+        let xml = reply.text();
+        assert!(xml.contains(spoken), "digits {digits:?}: {xml}");
+        assert!(xml.contains("<Hangup/>"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn gather_input_refuses_a_token_of_another_timeline_or_an_expired_one() -> TestResult {
+    let other_timeline = keypad_token("timeline-2", Utc::now().timestamp() + 300);
+    let expired = keypad_token("timeline-1", Utc::now().timestamp() - 3600);
+    for token in [other_timeline, expired, "not-a-token".to_owned()] {
+        let reply = gather(Some("1"), &token).await?;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.error()?, "invalid or expired keypad token");
+    }
+    Ok(())
+}
 
 // ----------------------------------------------------------------------------
 // Twilio status callbacks
@@ -307,6 +565,108 @@ fn gateway_state(url: &str) -> NotificationRouterState {
     }
 }
 
+#[tokio::test]
+async fn gateway_send_posts_a_signed_payload_and_reports_delivery() -> TestResult {
+    let gateway = FakeProvider::start(StatusCode::OK, "{}").await?;
+    let app = router(gateway_state(&format!("{}/hook", gateway.base_url)));
+
+    let reply = post_json(
+        &app,
+        "/call-and-sms-gateway/send",
+        &json!({
+            "event": "sms",
+            "id": "msg-1",
+            "to": "+15557654321",
+            "message": "Your code is 123456",
+            "is_sensitive": true,
+            "project": ["project-1", "Acme"]
+        }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    let outcome = reply.json()?;
+    assert_eq!(outcome["delivered"], true);
+    assert_eq!(outcome["status_code"], 200);
+    assert_eq!(outcome["attempts"], 1);
+    let request = gateway.single_request()?;
+    assert_eq!(request.path, "/hook");
+    assert_eq!(request.header("x-oneuptime-event"), Some("sms"));
+    let expected_signature = sign_oneuptime_webhook(GATEWAY_SECRET, &request.body);
+    assert_eq!(
+        request.header("x-oneuptime-signature"),
+        Some(expected_signature.as_str())
+    );
+    let payload = request.json()?;
+    assert_eq!(payload["event"], "sms");
+    assert_eq!(payload["id"], "msg-1");
+    assert_eq!(payload["to"], "+15557654321");
+    assert_eq!(payload["message"], "Your code is 123456");
+    assert_eq!(payload["isSensitive"], true);
+    assert_eq!(
+        payload["project"],
+        json!({ "id": "project-1", "name": "Acme" })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn gateway_send_answers_502_when_the_gateway_refuses() -> TestResult {
+    let gateway = FakeProvider::start(StatusCode::BAD_REQUEST, r#"{"error":"bad number"}"#).await?;
+    let app = router(gateway_state(&gateway.base_url));
+
+    let reply = post_json(
+        &app,
+        "/call-and-sms-gateway/send",
+        &json!({ "event": "call", "id": "msg-2", "to": "+1", "message": "Down" }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    let outcome = reply.json()?;
+    assert_eq!(outcome["delivered"], false);
+    assert_eq!(outcome["status_code"], 400);
+    // A 4xx is final: the gateway is not asked again.
+    assert_eq!(outcome["attempts"], 1);
+    assert_eq!(gateway.requests().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn gateway_test_always_sends_a_test_event() -> TestResult {
+    let gateway = FakeProvider::start(StatusCode::NO_CONTENT, "").await?;
+    let app = router(gateway_state(&gateway.base_url));
+
+    let reply = post_json(
+        &app,
+        "/call-and-sms-gateway/test",
+        &json!({ "event": "sms", "id": "test-1", "message": "Test from OneUptime" }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    let request = gateway.single_request()?;
+    assert_eq!(request.header("x-oneuptime-event"), Some("test"));
+    assert_eq!(request.json()?["event"], "test");
+    Ok(())
+}
+
+#[tokio::test]
+async fn gateway_endpoints_answer_503_without_a_gateway() -> TestResult {
+    let app = router(NotificationRouterState::default());
+    for path in ["/call-and-sms-gateway/send", "/call-and-sms-gateway/test"] {
+        let reply = post_json(
+            &app,
+            path,
+            &json!({ "event": "sms", "id": "m", "to": "+1", "message": "hi" }),
+        )
+        .await?;
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert_eq!(reply.error()?, "call and sms gateway not configured");
+    }
+    Ok(())
+}
+
 fn gateway_callback(token: &str, signature: &str) -> Result<Request<Body>, axum::http::Error> {
     Request::builder()
         .method("POST")
@@ -355,5 +715,132 @@ async fn gateway_status_callback_is_refused_while_not_configured() -> TestResult
     let reply = send(&without_gateway, gateway_callback("gw-token", &signature)?).await?;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert_eq!(reply.error()?, "call and sms gateway not configured");
+    Ok(())
+}
+
+// ----------------------------------------------------------------------------
+// Phone numbers
+// ----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn phone_number_search_lists_the_numbers_twilio_offers() -> TestResult {
+    let twilio = twilio_answering(
+        StatusCode::OK,
+        r#"{"available_phone_numbers":[{"phone_number":"+15551230000","friendly_name":"(555) 123-0000","iso_country":"US"}]}"#,
+    )
+    .await?;
+    let app = router(state_with_twilio(&twilio.base_url));
+
+    let reply = post_json(
+        &app,
+        "/phone-number/search",
+        &json!({ "country_code": "us", "area_code": "555" }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.json()?,
+        json!([{ "phone_number": "+15551230000", "friendly_name": "(555) 123-0000", "iso_country": "US" }])
+    );
+    let request = twilio.single_request()?;
+    assert_eq!(request.method, "GET");
+    assert_eq!(
+        request.path,
+        format!("/2010-04-01/Accounts/{ACCOUNT_SID}/AvailablePhoneNumbers/US/Local.json")
+    );
+    assert_eq!(request.query.as_deref(), Some("AreaCode=555"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn phone_number_purchase_buys_the_number_with_its_voice_url() -> TestResult {
+    let twilio = twilio_answering(
+        StatusCode::CREATED,
+        r#"{"sid":"PN77","phone_number":"+15551230000"}"#,
+    )
+    .await?;
+    let app = router(state_with_twilio(&twilio.base_url));
+
+    let reply = post_json(
+        &app,
+        "/phone-number/purchase",
+        &json!({ "phone_number": "+15551230000", "voice_url": "https://oneuptime.example.com/notification/incoming-call/webhook" }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.json()?,
+        json!({ "sid": "PN77", "phone_number": "+15551230000" })
+    );
+    let request = twilio.single_request()?;
+    assert_eq!(
+        request.path,
+        format!("/2010-04-01/Accounts/{ACCOUNT_SID}/IncomingPhoneNumbers.json")
+    );
+    assert_eq!(
+        request.form_value("PhoneNumber").as_deref(),
+        Some("+15551230000")
+    );
+    assert_eq!(
+        request.form_value("VoiceUrl").as_deref(),
+        Some("https://oneuptime.example.com/notification/incoming-call/webhook")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn phone_number_release_deletes_the_number_at_twilio() -> TestResult {
+    let twilio = twilio_answering(StatusCode::NO_CONTENT, "").await?;
+    let app = router(state_with_twilio(&twilio.base_url));
+
+    let reply = post_json(
+        &app,
+        "/phone-number/release",
+        &json!({ "incoming_number_sid": "PN77" }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()?, json!({ "released": true }));
+    let request = twilio.single_request()?;
+    assert_eq!(request.method, "DELETE");
+    assert_eq!(
+        request.path,
+        format!("/2010-04-01/Accounts/{ACCOUNT_SID}/IncomingPhoneNumbers/PN77.json")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn phone_number_endpoints_answer_502_when_twilio_refuses() -> TestResult {
+    let twilio = twilio_answering(
+        StatusCode::FORBIDDEN,
+        r#"{"code":20008,"message":"Resource not accessible with Test Account Credentials"}"#,
+    )
+    .await?;
+    let app = router(state_with_twilio(&twilio.base_url));
+    let requests = [
+        ("/phone-number/search", json!({ "country_code": "US" })),
+        (
+            "/phone-number/purchase",
+            json!({ "phone_number": "+15551230000" }),
+        ),
+        (
+            "/phone-number/release",
+            json!({ "incoming_number_sid": "PN77" }),
+        ),
+    ];
+    for (path, body) in requests {
+        let reply = post_json(&app, path, &body).await?;
+        assert_eq!(reply.status, StatusCode::BAD_GATEWAY, "{path}");
+        let error = reply.error()?;
+        assert!(
+            error.starts_with("Twilio returned HTTP 403"),
+            "{path}: {error}"
+        );
+        assert!(error.contains("20008"), "{path}: {error}");
+    }
     Ok(())
 }
