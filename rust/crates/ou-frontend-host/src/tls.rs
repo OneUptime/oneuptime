@@ -1338,7 +1338,23 @@ pub fn compile_certified_key(cert_pem: &str, key_pem: &str) -> Result<Arc<Certif
     Ok(Arc::new(certified))
 }
 
-/// Validates a PEM certificate chain and private key for `hostname` at timestamp `now`.
+/// `count` and the word for it, as HostCertificate.js says a number: "1 day", "0 days".
+fn plural(count: u64, one: &str, several: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { several })
+}
+
+/// The names a certificate covers, or "no name", as HostCertificate.js lists them.
+fn names_or_none(info: &ParsedX509Info) -> String {
+    let names = info.covered_names();
+    if names.is_empty() {
+        "no name".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// Validates a PEM certificate chain and private key for `hostname` at timestamp `now`,
+/// finding what `HostCertificate.js` finds, in its words.
 pub fn validate_own_cert_pem(
     cert_pem: &str,
     key_pem: &str,
@@ -1377,7 +1393,7 @@ pub fn validate_own_cert_pem(
             id: "own-certificate-no-certificate".to_string(),
             level: CertFindingLevel::Stop,
             message: format!(
-                "{cert_label} (SSL_CERTIFICATE_FILE) holds no certificate in PEM form."
+                "{cert_label} (SSL_CERTIFICATE_FILE) holds no certificate in PEM form (-----BEGIN CERTIFICATE-----)."
             ),
         });
     } else if unreadable > 0 {
@@ -1385,7 +1401,8 @@ pub fn validate_own_cert_pem(
             id: "own-certificate-unreadable".to_string(),
             level: CertFindingLevel::Stop,
             message: format!(
-                "{cert_label} (SSL_CERTIFICATE_FILE) holds {unreadable} unreadable certificate block(s)."
+                "{cert_label} (SSL_CERTIFICATE_FILE) holds {} marked as a certificate that cannot be read as one.",
+                plural(unreadable as u64, "block", "blocks")
             ),
         });
     }
@@ -1402,7 +1419,7 @@ pub fn validate_own_cert_pem(
                 id: "own-certificate-expired".to_string(),
                 level: CertFindingLevel::Stop,
                 message: format!(
-                    "The certificate in {cert_label} expired on {}.",
+                    "The certificate in {cert_label} expired on {}, so browsers refuse it.",
                     info.not_after.format("%Y-%m-%d")
                 ),
             });
@@ -1411,24 +1428,19 @@ pub fn validate_own_cert_pem(
                 id: "own-certificate-not-yet-valid".to_string(),
                 level: CertFindingLevel::Stop,
                 message: format!(
-                    "The certificate in {cert_label} is valid only from {}.",
+                    "The certificate in {cert_label} is valid only from {}, so browsers refuse it until then.",
                     info.not_before.format("%Y-%m-%d")
                 ),
             });
         }
 
         if !normalized_host.is_empty() && !certificate_covers_host(info, &normalized_host) {
-            let names = info.covered_names();
-            let listed = if names.is_empty() {
-                "no name".to_string()
-            } else {
-                names.join(", ")
-            };
+            let listed = names_or_none(info);
             findings.push(CertFinding {
                 id: "own-certificate-wrong-name".to_string(),
                 level: CertFindingLevel::Stop,
                 message: format!(
-                    "The certificate in {cert_label} is for {listed}, which does not cover {normalized_host}."
+                    "The certificate in {cert_label} is for {listed}, which does not cover {normalized_host}, HOST's name, so browsers refuse it."
                 ),
             });
         }
@@ -1451,10 +1463,10 @@ pub fn validate_own_cert_pem(
         Err(code) => {
             let message = match code {
                 "own-certificate-key-passphrase" => format!(
-                    "The private key in {key_label} (SSL_CERTIFICATE_KEY_FILE) requires a passphrase."
+                    "The private key in {key_label} (SSL_CERTIFICATE_KEY_FILE) needs a passphrase, which nginx cannot type."
                 ),
                 "own-certificate-no-key" => format!(
-                    "{key_label} (SSL_CERTIFICATE_KEY_FILE) holds no private key in PEM form."
+                    "{key_label} (SSL_CERTIFICATE_KEY_FILE) holds no private key in PEM form (-----BEGIN PRIVATE KEY-----)."
                 ),
                 _ => format!(
                     "{key_label} (SSL_CERTIFICATE_KEY_FILE) cannot be read as a private key."
@@ -1485,7 +1497,7 @@ pub fn validate_own_cert_pem(
                     id: "own-certificate-not-first".to_string(),
                     level: CertFindingLevel::Stop,
                     message: format!(
-                        "The private key in {key_label} matches a certificate after the first in {cert_label}; put HOST's leaf certificate first."
+                        "The private key in {key_label} belongs to a certificate after the first one in {cert_label}, and nginx serves the first: HOST's certificate has to come first, then its chain."
                     ),
                 });
             } else {
@@ -1493,7 +1505,7 @@ pub fn validate_own_cert_pem(
                     id: "own-certificate-key-mismatch".to_string(),
                     level: CertFindingLevel::Stop,
                     message: format!(
-                        "The private key in {key_label} does not match the certificate in {cert_label}."
+                        "The private key in {key_label} is not the key of the certificate in {cert_label}, so nginx cannot serve them."
                     ),
                 });
             }
@@ -1510,9 +1522,9 @@ pub fn validate_own_cert_pem(
                     id: "own-certificate-expiring".to_string(),
                     level: CertFindingLevel::Warn,
                     message: format!(
-                        "The certificate in {cert_label} expires on {}, in {} day(s).",
+                        "The certificate in {cert_label} expires on {}, in {}.",
                         info.not_after.format("%Y-%m-%d"),
-                        days.max(0)
+                        plural(days.max(0) as u64, "day", "days")
                     ),
                 });
             }
@@ -1520,8 +1532,9 @@ pub fn validate_own_cert_pem(
                 id: "own-certificate-valid".to_string(),
                 level: CertFindingLevel::Ok,
                 message: format!(
-                    "HOST ({normalized_host}) is served with {cert_label}, issued by {}, expiring {}.",
+                    "HOST ({normalized_host}) is served with the certificate in {cert_label}, issued by {} for {}; it expires on {}.",
                     info.issuer_display(),
+                    names_or_none(info),
                     info.not_after.format("%Y-%m-%d")
                 ),
             });
@@ -1535,24 +1548,27 @@ pub fn validate_own_cert_pem(
     }
 }
 
+/// Reads a file `setting` names, as `HostCertificate.js` does, or the finding that says why
+/// it cannot be: what the OS says of an error, where `HostCertificate.js` gives its code
+/// (EACCES), as Rust's `std::io::Error` has the words and not the code.
 fn read_bounded_pem_file(path: &Path, setting: &str) -> Result<String, CertFinding> {
     let meta = fs::metadata(path).map_err(|err| {
         // HostCertificate.js: ENOENT, or ENOTDIR for a path through a file, names nothing.
-        let id = if matches!(
+        let (id, which) = if matches!(
             err.kind(),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
         ) {
-            "own-certificate-file-missing"
+            ("own-certificate-file-missing", "does not exist".to_string())
         } else {
-            "own-certificate-file-unreadable"
+            (
+                "own-certificate-file-unreadable",
+                format!("cannot be read ({err})"),
+            )
         };
         CertFinding {
             id: id.to_string(),
             level: CertFindingLevel::Stop,
-            message: format!(
-                "{setting} names {}, which cannot be opened ({err}).",
-                path.display()
-            ),
+            message: format!("{setting} names {}, which {which}.", path.display()),
         }
     })?;
     if !meta.is_file() {
@@ -1567,7 +1583,7 @@ fn read_bounded_pem_file(path: &Path, setting: &str) -> Result<String, CertFindi
             id: "own-certificate-file-too-large".to_string(),
             level: CertFindingLevel::Stop,
             message: format!(
-                "{setting} names {}, which exceeds the 1 MiB limit.",
+                "{setting} names {}, which is larger than 1 MB: no certificate or key is.",
                 path.display()
             ),
         });

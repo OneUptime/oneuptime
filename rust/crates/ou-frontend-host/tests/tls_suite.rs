@@ -3,11 +3,13 @@
 //! checks it, and the listeners, PROXY protocol and certificates as nginx serves them.
 
 use ou_frontend_host::tls::{
-    parse_ssl_ecdh_curve, parse_x509_der, validate_own_cert_files, KeyExchangeGroup, TlsPolicy,
-    TlsProtocolPolicy,
+    generate_self_signed_with_window, parse_ssl_ecdh_curve, parse_x509_der,
+    validate_own_cert_files, validate_own_cert_pem, CertFindingLevel, CertificatePairPem,
+    KeyExchangeGroup, OwnCertValidation, TlsError, TlsPolicy, TlsProtocolPolicy,
 };
 
-use chrono::Utc;
+use base64::Engine as _;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use tempfile::tempdir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -323,5 +325,296 @@ fn a_path_through_a_file_names_a_missing_file() -> TestResult {
         ]
     );
     assert!(!validation.is_servable());
+    Ok(())
+}
+
+const HOST: &str = "oneuptime.example.com";
+
+/// A self-signed pair (O=OneUptime) for `names`, the first its common name.
+fn pair(
+    names: &[&str],
+    not_before: DateTime<Utc>,
+    not_after: DateTime<Utc>,
+) -> Result<CertificatePairPem, TlsError> {
+    let common_name = names.first().copied().unwrap_or_default();
+    generate_self_signed_with_window(common_name, names, not_before, not_after)
+}
+
+/// A pair for HOST, valid from yesterday until `days` (and an hour) from `now`.
+fn pair_for_days(now: DateTime<Utc>, days: i64) -> Result<CertificatePairPem, TlsError> {
+    pair(
+        &[HOST],
+        now - ChronoDuration::days(1),
+        now + ChronoDuration::days(days) + ChronoDuration::hours(1),
+    )
+}
+
+/// PEM of one block.
+fn pem(label: &str, der: &[u8]) -> String {
+    let body = base64::engine::general_purpose::STANDARD.encode(der);
+    format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
+}
+
+/// What validation found: (id, level, message) of each finding, in order.
+fn findings_of(validation: &OwnCertValidation) -> Vec<(&str, CertFindingLevel, &str)> {
+    validation
+        .findings
+        .iter()
+        .map(|f| (f.id.as_str(), f.level, f.message.as_str()))
+        .collect()
+}
+
+fn day(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d").to_string()
+}
+
+/// Every finding says what HostCertificate.js says of it, word for word.
+#[test]
+fn own_certificate_findings_say_what_host_certificate_js_says() -> TestResult {
+    use CertFindingLevel::{Ok as Fine, Stop, Warn};
+
+    let now = Utc::now();
+    let check = |certificate: &str, key: &str| {
+        validate_own_cert_pem(certificate, key, HOST, "cert.pem", "key.pem", now)
+    };
+
+    let good = pair_for_days(now, 90)?;
+    let expires = now + ChronoDuration::days(90) + ChronoDuration::hours(1);
+    let valid = format!(
+        "HOST ({HOST}) is served with the certificate in cert.pem, issued by OneUptime for {HOST}; it expires on {}.",
+        day(expires)
+    );
+    let validation = check(&good.certificate_pem, &good.private_key_pem);
+    assert_eq!(
+        findings_of(&validation),
+        [("own-certificate-valid", Fine, valid.as_str())]
+    );
+    assert!(validation.is_servable());
+
+    for (days, said) in [(0, "0 days"), (1, "1 day"), (7, "7 days")] {
+        let soon = pair_for_days(now, days)?;
+        let expires = now + ChronoDuration::days(days) + ChronoDuration::hours(1);
+        let expiring = format!(
+            "The certificate in cert.pem expires on {}, in {said}.",
+            day(expires)
+        );
+        let valid = format!(
+            "HOST ({HOST}) is served with the certificate in cert.pem, issued by OneUptime for {HOST}; it expires on {}.",
+            day(expires)
+        );
+        let validation = check(&soon.certificate_pem, &soon.private_key_pem);
+        assert_eq!(
+            findings_of(&validation),
+            [
+                ("own-certificate-expiring", Warn, expiring.as_str()),
+                ("own-certificate-valid", Fine, valid.as_str()),
+            ]
+        );
+        assert!(validation.is_servable());
+    }
+
+    let expired_at = now - ChronoDuration::days(1);
+    let expired = pair(&[HOST], now - ChronoDuration::days(30), expired_at)?;
+    let said = format!(
+        "The certificate in cert.pem expired on {}, so browsers refuse it.",
+        day(expired_at)
+    );
+    assert_eq!(
+        findings_of(&check(&expired.certificate_pem, &expired.private_key_pem)),
+        [("own-certificate-expired", Stop, said.as_str())]
+    );
+
+    let from = now + ChronoDuration::days(2);
+    let early = pair(&[HOST], from, now + ChronoDuration::days(90))?;
+    let said = format!(
+        "The certificate in cert.pem is valid only from {}, so browsers refuse it until then.",
+        day(from)
+    );
+    assert_eq!(
+        findings_of(&check(&early.certificate_pem, &early.private_key_pem)),
+        [("own-certificate-not-yet-valid", Stop, said.as_str())]
+    );
+
+    let elsewhere = pair(
+        &["status.example.org", "203.0.113.10"],
+        now - ChronoDuration::days(1),
+        now + ChronoDuration::days(90),
+    )?;
+    assert_eq!(
+        findings_of(&check(&elsewhere.certificate_pem, &elsewhere.private_key_pem)),
+        [(
+            "own-certificate-wrong-name",
+            Stop,
+            "The certificate in cert.pem is for status.example.org, 203.0.113.10, which does not cover oneuptime.example.com, HOST's name, so browsers refuse it."
+        )]
+    );
+    let nameless = Cert {
+        subject: name(&[(OID_ORGANIZATION, "Acme Corp")]),
+        ..Cert::new()
+    };
+    assert_eq!(
+        findings_of(&check(&pem("CERTIFICATE", &nameless.der()), &good.private_key_pem)),
+        [
+            (
+                "own-certificate-wrong-name",
+                Stop,
+                "The certificate in cert.pem is for no name, which does not cover oneuptime.example.com, HOST's name, so browsers refuse it."
+            ),
+            (
+                "own-certificate-key-mismatch",
+                Stop,
+                "The private key in key.pem is not the key of the certificate in cert.pem, so nginx cannot serve them."
+            ),
+        ]
+    );
+
+    let unreadable = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    assert_eq!(
+        findings_of(&check(unreadable, &good.private_key_pem)),
+        [(
+            "own-certificate-unreadable",
+            Stop,
+            "cert.pem (SSL_CERTIFICATE_FILE) holds 1 block marked as a certificate that cannot be read as one."
+        )]
+    );
+    assert_eq!(
+        findings_of(&check(
+            &format!("{unreadable}{}{unreadable}", good.certificate_pem),
+            &good.private_key_pem
+        )),
+        [(
+            "own-certificate-unreadable",
+            Stop,
+            "cert.pem (SSL_CERTIFICATE_FILE) holds 2 blocks marked as a certificate that cannot be read as one."
+        )]
+    );
+    assert_eq!(
+        findings_of(&check("MIIB binary", &good.private_key_pem)),
+        [(
+            "own-certificate-no-certificate",
+            Stop,
+            "cert.pem (SSL_CERTIFICATE_FILE) holds no certificate in PEM form (-----BEGIN CERTIFICATE-----)."
+        )]
+    );
+
+    for encrypted in [
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n",
+        "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nAAAA\n-----END RSA PRIVATE KEY-----\n",
+    ] {
+        assert_eq!(
+            findings_of(&check(&good.certificate_pem, encrypted)),
+            [(
+                "own-certificate-key-passphrase",
+                Stop,
+                "The private key in key.pem (SSL_CERTIFICATE_KEY_FILE) needs a passphrase, which nginx cannot type."
+            )]
+        );
+    }
+    assert_eq!(
+        findings_of(&check(&good.certificate_pem, "")),
+        [(
+            "own-certificate-no-key",
+            Stop,
+            "key.pem (SSL_CERTIFICATE_KEY_FILE) holds no private key in PEM form (-----BEGIN PRIVATE KEY-----)."
+        )]
+    );
+    assert_eq!(
+        findings_of(&check(
+            &good.certificate_pem,
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
+        )),
+        [(
+            "own-certificate-key-unreadable",
+            Stop,
+            "key.pem (SSL_CERTIFICATE_KEY_FILE) cannot be read as a private key."
+        )]
+    );
+
+    let other = pair_for_days(now, 90)?;
+    assert_eq!(
+        findings_of(&check(
+            &format!("{}{}", other.certificate_pem, good.certificate_pem),
+            &good.private_key_pem
+        )),
+        [(
+            "own-certificate-not-first",
+            Stop,
+            "The private key in key.pem belongs to a certificate after the first one in cert.pem, and nginx serves the first: HOST's certificate has to come first, then its chain."
+        )]
+    );
+    assert_eq!(
+        findings_of(&check(&good.certificate_pem, &other.private_key_pem)),
+        [(
+            "own-certificate-key-mismatch",
+            Stop,
+            "The private key in key.pem is not the key of the certificate in cert.pem, so nginx cannot serve them."
+        )]
+    );
+    Ok(())
+}
+
+/// The files: each said as HostCertificate.js says it, after the setting that names it.
+#[test]
+fn own_certificate_files_are_said_as_host_certificate_js_says_them() -> TestResult {
+    let now = Utc::now();
+    let dir = tempdir()?;
+    let good = pair_for_days(now, 90)?;
+    let certificate = dir.path().join("tls.crt");
+    let key = dir.path().join("tls.key");
+    std::fs::write(&certificate, &good.certificate_pem)?;
+    std::fs::write(&key, &good.private_key_pem)?;
+
+    let missing = dir.path().join("missing.crt");
+    let validation = validate_own_cert_files(&missing, &key, HOST, now);
+    assert_eq!(
+        findings_of(&validation),
+        [(
+            "own-certificate-file-missing",
+            CertFindingLevel::Stop,
+            format!(
+                "SSL_CERTIFICATE_FILE names {}, which does not exist.",
+                missing.display()
+            )
+            .as_str()
+        )]
+    );
+
+    let large = dir.path().join("large.key");
+    std::fs::write(&large, vec![b'A'; 1024 * 1024 + 1])?;
+    let validation = validate_own_cert_files(dir.path(), &large, HOST, now);
+    assert_eq!(
+        findings_of(&validation),
+        [
+            (
+                "own-certificate-not-a-file",
+                CertFindingLevel::Stop,
+                format!("SSL_CERTIFICATE_FILE names {}, which is not a file.", dir.path().display()).as_str()
+            ),
+            (
+                "own-certificate-file-too-large",
+                CertFindingLevel::Stop,
+                format!(
+                    "SSL_CERTIFICATE_KEY_FILE names {}, which is larger than 1 MB: no certificate or key is.",
+                    large.display()
+                )
+                .as_str()
+            ),
+        ]
+    );
+
+    let validation = validate_own_cert_files(&certificate, &key, HOST, now);
+    let valid = format!(
+        "HOST ({HOST}) is served with the certificate in {}, issued by OneUptime for {HOST}; it expires on {}.",
+        certificate.display(),
+        day(now + ChronoDuration::days(90) + ChronoDuration::hours(1))
+    );
+    assert_eq!(
+        findings_of(&validation),
+        [(
+            "own-certificate-valid",
+            CertFindingLevel::Ok,
+            valid.as_str()
+        )]
+    );
     Ok(())
 }
