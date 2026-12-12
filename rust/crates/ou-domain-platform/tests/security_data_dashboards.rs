@@ -2036,3 +2036,56 @@ async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> Test
     }
     Ok(())
 }
+
+fn dashboard(project_id: &str, description: &str) -> DashboardRecord {
+    DashboardRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.to_string(),
+        name: "Ops Board".to_string(),
+        description: description.to_string(),
+        custom_domain: None,
+        is_public: true,
+        is_archived: false,
+        master_password: None,
+        stored_promql_queries: BTreeMap::new(),
+        view_config: json!({}),
+        assets: BTreeMap::new(),
+    }
+}
+
+/// A dashboard no one can see answers PUBLIC_DASHBOARD_NOT_FOUND_MESSAGE,
+/// "Dashboard not found", on every route that looks one up.
+#[tokio::test]
+async fn a_missing_dashboard_is_not_found_in_nodes_words() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let mut archived = dashboard(&project_id, "");
+    archived.is_archived = true;
+    let archived_id = archived.id.clone();
+    state.store.upsert_dashboard(archived).await;
+    let router = build_router(Arc::clone(&state));
+    let nobody = Uuid::new_v4().to_string();
+    for id in [nobody.as_str(), archived_id.as_str()] {
+        let seo = send(
+            &router,
+            Method::GET,
+            &format!("/api/dashboard/seo/{id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(seo.status, StatusCode::NOT_FOUND, "{id}");
+        assert_eq!(seo.json()?["message"], "Dashboard not found", "{id}");
+        let unlock = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/master-password/{id}"),
+            &[],
+            &json!({ "password": "x" }),
+        )
+        .await?;
+        assert_eq!(unlock.status, StatusCode::NOT_FOUND, "{id}");
+        assert_eq!(unlock.json()?["message"], "Dashboard not found", "{id}");
+    }
+    Ok(())
+}

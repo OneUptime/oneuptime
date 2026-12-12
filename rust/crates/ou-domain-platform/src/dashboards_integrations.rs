@@ -245,15 +245,15 @@ async fn resolve_accessible_dashboard(
         .store
         .find_dashboard(id_or_domain)
         .await
-        .ok_or_else(|| PlatformError::NotFound("Dashboard not found.".to_string()))?;
+        .ok_or_else(|| PlatformError::NotFound("Dashboard not found".to_string()))?;
     if dash.is_archived {
-        return Err(PlatformError::NotFound("Dashboard not found.".to_string()));
+        return Err(PlatformError::NotFound("Dashboard not found".to_string()));
     }
     if !dash.is_public {
         let principal = extract_principal(headers)
-            .ok_or_else(|| PlatformError::NotFound("Dashboard not found.".to_string()))?;
+            .ok_or_else(|| PlatformError::NotFound("Dashboard not found".to_string()))?;
         if principal.project_id.as_deref() != Some(dash.project_id.as_str()) {
-            return Err(PlatformError::NotFound("Dashboard not found.".to_string()));
+            return Err(PlatformError::NotFound("Dashboard not found".to_string()));
         }
     }
     Ok(dash)
@@ -490,7 +490,7 @@ async fn dashboard_master_password(
         .find_dashboard(&dashboard_id)
         .await
         .filter(|d| !d.is_archived)
-        .ok_or_else(|| PlatformError::NotFound("Dashboard not found.".to_string()))?;
+        .ok_or_else(|| PlatformError::NotFound("Dashboard not found".to_string()))?;
     let expected = dash.master_password.as_deref().ok_or_else(|| {
         PlatformError::BadData("Master password is not enabled on this dashboard.".to_string())
     })?;
