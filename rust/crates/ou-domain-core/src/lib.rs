@@ -33,7 +33,7 @@ use axum::body::Bytes;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use ou_base_api::{authenticate_request, AuthRequestInput};
+use ou_base_api::{authenticate_request, AuthRequestInput, MASTER_API_KEY_AUDIT_NAME};
 use ou_crypto::derive_purpose_key;
 use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
@@ -278,8 +278,28 @@ pub(crate) fn assert_authenticated_project_principal(
     Ok(())
 }
 
-/// Requires a master admin (or internal root). Anonymous gets 401; non-admin gets 422.
+/// Requires a master admin's own session (or internal root), as Node's
+/// `isAuthorizedMasterAdminMiddleware` does. Anonymous gets 401; non-admin
+/// gets 422; the instance's master API key gets 401 like any request without
+/// an access token: a static key that could set somebody's password or take
+/// them off a project would be a headless account takeover, so Node opens
+/// only a few reads to it (see [`assert_master_admin_or_master_api_key`]).
 pub(crate) fn assert_master_admin(props: &InteractionProps) -> Result<(), DomainError> {
+    assert_master_admin_or_master_api_key(props)?;
+    if props.api_key_name.as_deref() == Some(MASTER_API_KEY_AUDIT_NAME) {
+        return Err(DomainError::NotAuthenticated(
+            "Unauthorized: Access token is required.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Requires a master admin or the instance's master API key (Node's
+/// `isAuthorizedMasterAdminOrMasterApiKeyMiddleware`), for the reads Node
+/// opens to the key.
+pub(crate) fn assert_master_admin_or_master_api_key(
+    props: &InteractionProps,
+) -> Result<(), DomainError> {
     assert_credentials_present(props)?;
     if props.is_root || props.is_master_admin {
         return Ok(());

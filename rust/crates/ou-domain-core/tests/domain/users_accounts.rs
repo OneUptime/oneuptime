@@ -902,3 +902,66 @@ async fn routine_emails_are_reduced_for_the_caller() -> TestResult {
     assert!(!user(&fx, OWNER).await?.reduce_routine_emails);
     Ok(())
 }
+
+/// The instance's master API key may read which projects somebody is in, as
+/// in Node, but changes nobody's sign-in: a static key that could set a
+/// password or take somebody off a project would be a headless account
+/// takeover, so it is answered as a request with no access token.
+#[tokio::test]
+async fn the_master_api_key_reads_memberships_but_takes_over_no_account() -> TestResult {
+    let fx = Fixture::new()?;
+    let reply = fx
+        .post(&format!("/api/user/{MEMBER}/projects"))
+        .as_master_api_key()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["projects"][0]["id"], PROJECT);
+
+    let refused = "Unauthorized: Access token is required.";
+    for (uri, body) in [
+        (
+            format!("/api/user/{MEMBER}/set-password"),
+            json!({ "password": PASSWORD }),
+        ),
+        (format!("/api/user/{MEMBER}/set-password-link"), json!({})),
+        (
+            format!("/api/user/{MEMBER}/send-password-reset-link"),
+            json!({}),
+        ),
+        (
+            format!("/api/user/{MEMBER}/remove-from-project"),
+            json!({ "projectId": PROJECT }),
+        ),
+        (
+            format!("/api/user/{MEMBER}/reset-two-factor-auth"),
+            json!({}),
+        ),
+        (format!("/api/user/{MEMBER}/clear-local-sign-in"), json!({})),
+        (
+            format!("/api/user/{MEMBER}/set-two-factor-auth-required"),
+            json!({ "required": false }),
+        ),
+    ] {
+        fx.post(&uri)
+            .as_master_api_key()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::UNAUTHORIZED, refused);
+    }
+    fx.get(&format!("/api/user/{MEMBER}/authentication-status"))
+        .as_master_api_key()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, refused);
+    fx.put(&format!("/api/project/{PROJECT}/extend-trial"))
+        .as_master_api_key()
+        .json(json!({ "days": 7 }))
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, refused);
+    assert!(fx.store.is_active_project_member(PROJECT, MEMBER).await?);
+    assert_eq!(user(&fx, MEMBER).await?.password_hash, None);
+    Ok(())
+}

@@ -8,9 +8,10 @@ use crate::state::{
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
-    assert_master_admin, assert_permitted_in_project, assert_tenant_scoped, authenticate,
-    generate_random_secret_uuid, holds_any_project_permission, keyed_secret_hash, no_cache_json,
-    no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
+    assert_master_admin, assert_master_admin_or_master_api_key, assert_permitted_in_project,
+    assert_tenant_scoped, authenticate, generate_random_secret_uuid, holds_any_project_permission,
+    keyed_secret_hash, no_cache_json, no_store_json, parse_json_object, parse_uuid, secret_hint,
+    DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -633,7 +634,7 @@ async fn global_config_setup_checklist(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    assert_master_admin(&props)?;
+    assert_master_admin_or_master_api_key(&props)?;
     let cfg = state.store.get_global_config().await?;
     Ok(Json(json!({
         "hidden": cfg.setup_checklist_hidden,

@@ -299,8 +299,19 @@ async fn an_administrator_route_refuses_everybody_but_master_administrators() ->
             StatusCode::UNPROCESSABLE_ENTITY,
             "Master administrator access is required.",
         );
+    // The master API key is no master administrator's session (Node's
+    // isAuthorizedMasterAdminMiddleware reads an access token).
     fx.put(&uri)
         .as_master_api_key()
+        .json(json!({ "days": 7 }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: Access token is required.",
+        );
+    fx.put(&uri)
+        .as_master()
         .json(json!({ "days": 7 }))
         .send()
         .await?

@@ -11,8 +11,9 @@ use crate::state::{
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_master_admin,
-    assert_permitted_in_project, assert_tenant_scoped, authenticate, generate_random_secret_uuid,
-    keyed_secret_hash, no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
+    assert_master_admin_or_master_api_key, assert_permitted_in_project, assert_tenant_scoped,
+    authenticate, generate_random_secret_uuid, keyed_secret_hash, no_store_json, parse_json_object,
+    parse_uuid, secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -820,7 +821,8 @@ async fn admin_user_projects(
 ) -> Result<Json<Value>, DomainError> {
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    assert_master_admin(&props)?;
+    // A read Node opens to the master API key as well (UserAPI).
+    assert_master_admin_or_master_api_key(&props)?;
     let memberships = state.store.list_team_members_for_user(&target_uid).await?;
     let mut project_ids = HashSet::new();
     for m in memberships {
