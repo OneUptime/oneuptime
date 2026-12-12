@@ -2072,12 +2072,13 @@ mod tests {
             "typ": "JWT",
             "kid": kid
         }))?);
-        // Every provider's ID token says when it was issued (OIDC Core 2).
-        let mut claims = claims.clone();
-        if let Some(claims) = claims.as_object_mut() {
-            claims.entry("iat").or_insert(json!(1_780_000_000));
-        }
-        let pay = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?);
+        // Every provider's ID token says when it was issued (OIDC Core 2);
+        // a claim given as null is left out.
+        let mut signed = Map::new();
+        signed.insert("iat".to_string(), json!(1_780_000_000));
+        signed.extend(claims.as_object().cloned().unwrap_or_default());
+        signed.retain(|_, value| !value.is_null());
+        let pay = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&signed)?);
         let input = format!("{hdr}.{pay}");
         let sig = kp.sign(&SystemRandom::new(), input.as_bytes())?;
         Ok(format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref())))
@@ -2812,6 +2813,65 @@ mod tests {
         assert_eq!(ui_out.email, "ui@example.com");
         assert_eq!(ui_out.name.as_deref(), Some("UI User"));
 
+        // 1b. A userinfo answer about anyone else is not read, and a token
+        // that does not say when it was issued is not taken.
+        let no_iat = sign_es256_jwt(
+            &es256_kp,
+            "k1",
+            &json!({
+                "iss": "https://idp.example.com",
+                "aud": "c1",
+                "nonce": "n1",
+                "sub": "u1",
+                "email": "ada@example.com",
+                "exp": now_ts + 300,
+                "iat": null,
+            }),
+        )?;
+        let eve = json!({"sub": "u2", "email": "eve@example.com"});
+        for (id_token, userinfo, words) in [
+            (
+                id_tok_no_email.clone(),
+                eve,
+                "OIDC response did not include a usable 'email' claim",
+            ),
+            (no_iat, json!({}), "missing required JWT property iat"),
+        ] {
+            let mut responses = fetcher.responses.clone();
+            let answer = |body: &Value| -> Result<OidcHttpResponse, serde_json::Error> {
+                Ok(OidcHttpResponse {
+                    status: 200,
+                    body: serde_json::to_vec(body)?,
+                })
+            };
+            let tokens = json!({"id_token": id_token, "access_token": "at"});
+            responses.insert(
+                "https://idp.example.com/token".to_string(),
+                answer(&tokens)?,
+            );
+            responses.insert(
+                "https://idp.example.com/userinfo".to_string(),
+                answer(&userinfo)?,
+            );
+            let refused = complete_oidc_code_exchange(
+                &MockOidcFetcher { responses },
+                "https://idp.example.com/.well-known/openid-configuration",
+                "c1",
+                "s1",
+                "https://app/cb",
+                "code",
+                "ver",
+                "n1",
+                "email",
+                Some(now),
+            )
+            .await;
+            assert!(
+                matches!(&refused, Err(AuthError::BadData(message)) if message == words),
+                "{words}"
+            );
+        }
+
         // 2. SsrfGuardedOidcHttpFetcher blocks loopback synchronously in fetch()
         let ssrf = SsrfGuardedOidcHttpFetcher::default();
         assert!(ssrf
@@ -3040,7 +3100,10 @@ mod tests {
                         claims: &Value|
          -> Result<String, Box<dyn std::error::Error>> {
             let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({"alg": alg, "kid": "r1"}))?);
-            let pl = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
+            let mut signed = Map::new();
+            signed.insert("iat".to_string(), json!(now.timestamp()));
+            signed.extend(claims.as_object().cloned().unwrap_or_default());
+            let pl = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&signed)?);
             let input = format!("{h}.{pl}");
             let mut sb = vec![0u8; rsa_kp.public_modulus_len()];
             rsa_kp.sign(enc, &rng, input.as_bytes(), &mut sb)?;
@@ -3764,6 +3827,7 @@ mod tests {
             check_access_token_hash(&claims(at_hash), alg, Some("at-1"))?;
         }
         assert!(check_access_token_hash(&claims(sha512), "ES384", Some("at-1")).is_err());
+        assert!(check_access_token_hash(&claims(""), "ES256", Some("at-1")).is_err());
         Ok(())
     }
 
