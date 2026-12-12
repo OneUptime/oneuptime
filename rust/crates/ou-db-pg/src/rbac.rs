@@ -829,6 +829,52 @@ impl RbacEngine {
         Ok(())
     }
 
+    /// Node's `BasePermission.isHeldToParentRead`: rows read through a parent record (a note
+    /// through its incident) are reached only by a caller who may read some of the parent's
+    /// records. A permission on the rows alone reaches none of them, and a block with no labels
+    /// on one of the parent's read permissions refuses as reading the parent's table would.
+    /// Every model the parent registry names reads its parent (none of Node's
+    /// `isParentReadOptional` models is in it). The words name permissions as this crate's
+    /// other refusals do: Node's permission titles are not ported.
+    fn check_parent_read(
+        &self,
+        table: &PgTableDescriptor,
+        parent: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        let parent_read = parent.read_permissions();
+        if let Some((blocked, teams)) = held.find_table_wide_block(parent_read) {
+            let team_clause = team_clause(&teams);
+            return Err(self.deny(
+                props,
+                format!(
+                    "You are not authorized to {} {}. It is read through its {}, and permission '{blocked}' to read {} is blocked{team_clause}.",
+                    op.verb(),
+                    table.singular_name,
+                    parent.singular_name,
+                    parent.plural_name
+                ),
+            ));
+        }
+        let wildcard = operational_wildcard_for(parent, DatabaseRequestType::Read);
+        if held.is_granted_any(parent_read, wildcard) {
+            return Ok(());
+        }
+        Err(self.deny(
+            props,
+            format!(
+                "You do not have permissions to {} {}. It is read through its {}, and you need one of these permissions to read {}: {}",
+                op.verb(),
+                table.singular_name,
+                parent.singular_name,
+                parent.plural_name,
+                parent_read.join(", ")
+            ),
+        ))
+    }
+
     /// Builds RBAC record-level `ScopePredicate`s:
     /// - Labelled Blocks (always ANDed)
     /// - Label Grants OR Owned Grants (strictly using grant-row `team_id`s!)
@@ -956,6 +1002,7 @@ impl RbacEngine {
             find_table(&rule.parent_table).map(|parent_table| (rule, parent_table))
         });
         if let Some((parent_rule, parent_table)) = parent {
+            self.check_parent_read(table, parent_table, props, op, held)?;
             let parent_preds = self.build_record_scope_predicates(
                 parent_table,
                 props,
@@ -1941,6 +1988,57 @@ mod tests {
             DbError::NotAuthorized(
                 "A user session is required to create Email for Notifications.".to_string()
             )
+        );
+        Ok(())
+    }
+
+    /// BasePermission.isHeldToParentRead: an internal note is read through its incident. A
+    /// permission on the notes alone reaches none of them, and a block on reading incidents
+    /// refuses them as it refuses the incidents.
+    #[test]
+    fn rows_read_through_a_parent_need_a_read_of_the_parent(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let note = find_table("IncidentInternalNote").ok_or("IncidentInternalNote")?;
+        let check = |perms: Vec<UserPermission>, op| {
+            let props = user_with_perms(P1, perms);
+            rbac.check_query_permissions(note, &Map::new(), None, None, &props, op, None)
+        };
+        let (read, update) = (DatabaseRequestType::Read, DatabaseRequestType::Update);
+        let notes = UserPermission::allow("ReadIncidentInternalNote");
+        let incidents = UserPermission::allow("ReadProjectIncident");
+        let need = "It is read through its Incident, and you need one of these permissions to read Incidents: IncidentAdmin, IncidentMember, IncidentViewer, ProjectAdmin, ProjectMember, ProjectOwner, ReadProjectIncident, Viewer";
+        let refused = check(vec![notes.clone()], read).err().ok_or("refused")?;
+        assert_eq!(
+            refused,
+            DbError::NotAuthorized(format!(
+                "You do not have permissions to read Incident Internal Note. {need}"
+            ))
+        );
+        let edit = UserPermission::allow("EditIncidentInternalNote");
+        let refused = check(vec![notes.clone(), edit], update)
+            .err()
+            .ok_or("refused")?;
+        assert_eq!(
+            refused,
+            DbError::NotAuthorized(format!(
+                "You do not have permissions to update Incident Internal Note. {need}"
+            ))
+        );
+        let block = UserPermission::block("ReadProjectIncident").with_team(T1, Some("Ops"));
+        let blocked = check(vec![notes.clone(), incidents.clone(), block], read)
+            .err()
+            .ok_or("refused")?;
+        assert_eq!(blocked.to_string(), "You are not authorized to read Incident Internal Note. It is read through its Incident, and permission 'ReadProjectIncident' to read Incidents is blocked by team Ops.");
+        // A read of every incident reaches every note; one kept to labels reaches theirs.
+        let both = check(vec![notes.clone(), incidents], read)?;
+        assert!(both.branches[0].scope_predicates.is_empty());
+        let labelled = UserPermission::allow("ReadProjectIncident").with_labels([L1]);
+        let through = check(vec![notes, labelled], read)?;
+        let scope = &through.branches[0].scope_predicates;
+        assert!(
+            matches!(scope.as_slice(), [ScopePredicate::ParentReadable { parent_table, .. }] if parent_table == "Incident"),
+            "{scope:?}"
         );
         Ok(())
     }
