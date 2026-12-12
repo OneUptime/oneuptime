@@ -5,8 +5,7 @@
 //! `WhoIsToldAPI`, `WhoWasToldAPI`, and `IncidentAlertAiActivityAPI`.
 
 use crate::postmortem::{
-    find_project_attachment, PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT,
-    PUBLIC_NOTE_APPROVAL_TEXT_MAX_LENGTH, PUBLIC_NOTE_DECIDER_NOT_A_PERSON,
+    find_project_attachment, PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT, PUBLIC_NOTE_DECIDER_NOT_A_PERSON,
 };
 use crate::state::{
     apply_no_cache_headers, assert_authenticated_project_member,
@@ -482,6 +481,24 @@ pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_READ: TableAccess = TableAccess {
         (
             "ReadIncidentEpisodePublicNote",
             "Read Incident Episode Public Note",
+        ),
+    ],
+};
+
+/// `ScheduledMaintenancePublicNote` read permissions.
+pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ: TableAccess = TableAccess {
+    records: "maintenance event public notes",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("ScheduledMaintenanceAdmin", "Scheduled Maintenance Admin"),
+        ("ScheduledMaintenanceMember", "Scheduled Maintenance Member"),
+        ("ScheduledMaintenanceViewer", "Scheduled Maintenance Viewer"),
+        (
+            "ReadScheduledMaintenancePublicNote",
+            "Read Scheduled Maintenance Status Page Note",
         ),
     ],
 };
@@ -1685,11 +1702,8 @@ async fn handle_public_note_decide(
     let text_key = if approve { "comment" } else { "reason" };
     let text = match body_map.get(text_key) {
         None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s
-            .trim()
-            .chars()
-            .take(PUBLIC_NOTE_APPROVAL_TEXT_MAX_LENGTH)
-            .collect(),
+        // `readText`'s trim and cut is `PublicNoteApproval.cleanText`, which `decide` asks.
+        Some(Value::String(s)) => s.clone(),
         Some(_) => return Err(DomainError::BadData(format!("{text_key} must be text."))),
     };
 

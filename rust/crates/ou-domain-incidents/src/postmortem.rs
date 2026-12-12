@@ -2,13 +2,18 @@
 //! public note approval workflow (`PublicNoteApprovalEngine`), feeds, and `FileOwnership`
 //! attachment checks.
 
+use crate::incidents_api::{
+    TableAccess, INCIDENT_EPISODE_PUBLIC_NOTE_READ, INCIDENT_PUBLIC_NOTE_READ,
+    SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ,
+};
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, holds_any_permission, DomainClock, DomainError, FeedItemRecord,
     FileRecord, IncidentsStore, NoteKind, NoteRecord, PublicNoteApprovalPolicy,
-    PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus, PublicNoteApprovalStepRecord,
-    WriteSource,
+    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
+    PublicNoteApprovalStepRecord, WriteSource,
 };
+use crate::state_timeline::can_access_related_record;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::InteractionProps;
 use parking_lot::{Mutex as SyncMutex, RwLock};
@@ -598,7 +603,9 @@ impl PublicNoteApprovalEngine {
         Self { store, clock }
     }
 
-    /// Approves or rejects a pending public note (human signed-in approvers only).
+    /// `PublicNoteApprovalEngine.decide`: a signed-in person who may read the note, named on
+    /// the step it waits for, approves or rejects it. The last step's approval publishes it
+    /// (with its waiting edit, if any).
     pub async fn decide(
         &self,
         note_kind: NoteKind,
@@ -610,111 +617,115 @@ impl PublicNoteApprovalEngine {
     ) -> Result<PublicNoteApprovalOutcome, DomainError> {
         let user_id = assert_authenticated_user(props, PUBLIC_NOTE_DECIDER_NOT_A_PERSON)?;
         let (project_id, _) = assert_authenticated_project_member(props)?;
-
+        // `readNoteAsReader`: the note is read with the caller's props.
+        public_note_read_access(note_kind)?.assert_held(props, &project_id, "read")?;
         let mut note = self
-            .store
-            .get_note(note_kind, note_id)
+            .readable_note(note_kind, note_id, props, &project_id, caller_team_ids)
             .await?
-            .filter(|n| n.project_id.eq_ignore_ascii_case(&project_id))
             .ok_or_else(|| DomainError::NotFound("Public note not found.".to_string()))?;
 
-        let policy = self
-            .store
-            .get_approval_policy(&project_id, note_kind)
-            .await?
-            .filter(|p| p.is_enabled && !p.steps.is_empty())
-            .ok_or_else(|| {
-                DomainError::BadData(
-                    "Public note approval is not enabled for this project.".to_string(),
-                )
-            })?;
+        let steps = self.steps_of(&project_id, note_kind).await?;
+        let request = self.store.get_approval_request(note_kind, &note.id).await?;
+        let state = PublicNoteApprovalState::of(&note, request.as_ref());
+        let position = decision_position(
+            state,
+            request.as_ref(),
+            &steps,
+            &user_id,
+            caller_team_ids,
+            approve,
+        )
+        .map_err(DomainError::BadData)?;
 
-        let mut request = self
-            .store
-            .get_approval_request(note_kind, note_id)
-            .await?
-            .ok_or_else(|| {
-                DomainError::BadData("This note is not awaiting approval.".to_string())
-            })?;
-
-        if request.status != PublicNoteApprovalStatus::PendingApproval {
-            return Err(DomainError::BadData(
-                "This note is no longer waiting for approval.".to_string(),
-            ));
+        let text = clean_approval_text(text);
+        if !approve && text.is_empty() {
+            return Err(DomainError::BadData(REASON_REQUIRED.to_string()));
         }
 
-        let current_step = policy
-            .steps
-            .iter()
-            .find(|s| s.order == request.current_step_order)
-            .ok_or_else(|| DomainError::BadData("Approval step not found.".to_string()))?;
-
-        let is_named_approver = props.is_master_admin
-            || current_step
-                .approver_user_ids
-                .iter()
-                .any(|u| u.eq_ignore_ascii_case(&user_id))
-            || caller_team_ids.iter().any(|t| {
-                current_step
-                    .approver_team_ids
-                    .iter()
-                    .any(|at| at.eq_ignore_ascii_case(t))
-            });
-
-        if !is_named_approver {
-            return Err(DomainError::NotAuthorized(
-                "You are not an approver for this step.".to_string(),
-            ));
-        }
-
-        let trimmed_text = text
-            .trim()
-            .chars()
-            .take(PUBLIC_NOTE_APPROVAL_TEXT_MAX_LENGTH)
-            .collect::<String>();
-        if !approve && trimmed_text.is_empty() {
-            return Err(DomainError::BadData(
-                "Give a reason when rejecting a public note.".to_string(),
-            ));
-        }
-
-        let now = self.clock.now();
-        let step_record = PublicNoteApprovalStepRecord {
-            order: current_step.order,
+        // A note that waits without a request was never asked about: it starts at the first step.
+        let mut request = request.unwrap_or_else(|| PublicNoteApprovalRequestRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.clone(),
+            note_kind,
+            note_id: note.id.clone(),
+            status: PublicNoteApprovalStatus::PendingApproval,
+            current_step_order: position.step.order,
+            step_records: Vec::new(),
+        });
+        request.step_records.push(PublicNoteApprovalStepRecord {
+            order: position.step.order,
             status: if approve { "Approved" } else { "Rejected" }.to_string(),
             decided_by_user_id: Some(user_id),
-            text: if trimmed_text.is_empty() {
-                None
-            } else {
-                Some(trimmed_text)
-            },
-            decided_at: Some(now),
-        };
-        request.step_records.push(step_record);
-
-        if approve {
-            let next_step = policy
-                .steps
-                .iter()
-                .filter(|s| s.order > current_step.order)
-                .min_by_key(|s| s.order);
-            if let Some(next) = next_step {
+            text: (!text.is_empty()).then_some(text),
+            decided_at: Some(self.clock.now()),
+        });
+        match (approve, position.next) {
+            (false, _) => request.status = PublicNoteApprovalStatus::Rejected,
+            (true, Some(next)) => {
+                request.status = PublicNoteApprovalStatus::PendingApproval;
                 request.current_step_order = next.order;
-            } else {
+            }
+            (true, None) => {
                 request.status = PublicNoteApprovalStatus::Approved;
-                if let Some(pending_edit) = note.pending_edit_note.take() {
-                    note.note = pending_edit;
+                if let Some(edit) = note.pending_edit_note.take() {
+                    note.note = edit;
                 }
                 note.is_published = true;
                 self.store.upsert_note(note.clone()).await?;
             }
-        } else {
-            request.status = PublicNoteApprovalStatus::Rejected;
         }
-
         self.store.upsert_approval_request(request.clone()).await?;
 
         Ok(PublicNoteApprovalOutcome::of(&note, &request))
+    }
+
+    /// The note in the caller's project, as they may read it: the note of an incident that is
+    /// private to others is not one they may read.
+    async fn readable_note(
+        &self,
+        note_kind: NoteKind,
+        note_id: &str,
+        props: &InteractionProps,
+        project_id: &str,
+        caller_team_ids: &[String],
+    ) -> Result<Option<NoteRecord>, DomainError> {
+        let note = self
+            .store
+            .get_note(note_kind, note_id)
+            .await?
+            .filter(|n| n.project_id.eq_ignore_ascii_case(project_id));
+        let Some(note) = note else {
+            return Ok(None);
+        };
+        if note_kind != NoteKind::IncidentPublicNote {
+            return Ok(Some(note));
+        }
+        let privacy = self
+            .store
+            .get_incident(&note.parent_id)
+            .await?
+            .map(|incident| incident.privacy);
+        let readable = privacy.is_none_or(|privacy| {
+            can_access_related_record(&privacy, project_id, props, caller_team_ids)
+        });
+        Ok(readable.then_some(note))
+    }
+
+    /// The project's approval steps for the kind, in their order, as they are now
+    /// (`PublicNoteApprovalPolicy.getSteps`), whether approval is switched on or not.
+    async fn steps_of(
+        &self,
+        project_id: &str,
+        note_kind: NoteKind,
+    ) -> Result<Vec<PublicNoteApprovalPolicyStep>, DomainError> {
+        let mut steps = self
+            .store
+            .get_approval_policy(project_id, note_kind)
+            .await?
+            .map(|policy| policy.steps)
+            .unwrap_or_default();
+        steps.sort_by_key(|step| step.order);
+        Ok(steps)
     }
 
     /// Resubmits a rejected public note back to step 1 (`PendingApproval`).
@@ -817,10 +828,9 @@ impl PublicNoteApprovalEngine {
         caller_team_ids: &[String],
     ) -> Result<Vec<PublicNoteApprovalNoteSummary>, DomainError> {
         let project_id = assert_authenticated_project_principal(props)?;
-        let policy = self
-            .store
-            .get_approval_policy(&project_id, note_kind)
-            .await?;
+        let steps = self.steps_of(&project_id, note_kind).await?;
+        // Node's `canApprove`: whether `decide` would take this caller's approval now.
+        let decider = assert_authenticated_user(props, PUBLIC_NOTE_DECIDER_NOT_A_PERSON).ok();
 
         let mut out = Vec::with_capacity(note_ids.len());
         for nid in note_ids {
@@ -833,29 +843,11 @@ impl PublicNoteApprovalEngine {
                 continue;
             };
             let req = self.store.get_approval_request(note_kind, &note.id).await?;
-            let can_decide = match (&req, &policy, props.user_id.as_deref()) {
-                (Some(r), Some(pol), Some(uid))
-                    if r.status == PublicNoteApprovalStatus::PendingApproval
-                        && props.api_key_id.is_none() =>
-                {
-                    pol.steps
-                        .iter()
-                        .find(|s| s.order == r.current_step_order)
-                        .is_some_and(|step| {
-                            props.is_master_admin
-                                || step
-                                    .approver_user_ids
-                                    .iter()
-                                    .any(|u| u.eq_ignore_ascii_case(uid))
-                                || caller_team_ids.iter().any(|t| {
-                                    step.approver_team_ids
-                                        .iter()
-                                        .any(|at| at.eq_ignore_ascii_case(t))
-                                })
-                        })
-                }
-                _ => false,
-            };
+            let state = PublicNoteApprovalState::of(&note, req.as_ref());
+            let can_decide = decider.as_deref().is_some_and(|user_id| {
+                decision_position(state, req.as_ref(), &steps, user_id, caller_team_ids, true)
+                    .is_ok()
+            });
 
             out.push(PublicNoteApprovalNoteSummary {
                 note_id: note.id,
@@ -918,6 +910,146 @@ impl PublicNoteApprovalEngine {
                 steps: Vec::new(),
             }))
     }
+}
+
+/// `PublicNoteApprovalMessages`: why a decision is refused.
+const NOT_WAITING: &str = "This public note is not waiting for approval.";
+const NO_STEPS: &str = "Nobody can approve this public note: no approvers are set up. A Project Admin can add them in Settings > Public Note Approval.";
+const APPROVED_EARLIER_STEP: &str =
+    "You approved an earlier step of this public note, so someone else has to approve this one.";
+const REASON_REQUIRED: &str = "Say why the public note is rejected: its author sees the reason.";
+
+/// The read permissions of a kind of public note's table. Node approves public notes only:
+/// an internal note has no approval.
+fn public_note_read_access(note_kind: NoteKind) -> Result<&'static TableAccess, DomainError> {
+    match note_kind {
+        NoteKind::IncidentPublicNote => Ok(&INCIDENT_PUBLIC_NOTE_READ),
+        NoteKind::IncidentEpisodePublicNote => Ok(&INCIDENT_EPISODE_PUBLIC_NOTE_READ),
+        NoteKind::ScheduledMaintenancePublicNote => Ok(&SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ),
+        NoteKind::IncidentInternalNote | NoteKind::AlertInternalNote => Err(DomainError::BadData(
+            "Internal notes are not approved: only public notes are.".to_string(),
+        )),
+    }
+}
+
+/// `PublicNoteApproval.cleanText`: trimmed, and at most `PUBLIC_NOTE_APPROVAL_TEXT_MAX_LENGTH`
+/// JavaScript characters (UTF-16 code units). A pair that JavaScript's `substring` would cut
+/// in half at the limit is left out whole: a Rust string cannot keep half of one.
+pub(crate) fn clean_approval_text(text: &str) -> String {
+    let mut units = 0;
+    text.trim()
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= PUBLIC_NOTE_APPROVAL_TEXT_MAX_LENGTH
+        })
+        .collect()
+}
+
+/// The step a waiting note waits for (`PublicNoteApprovalPosition`).
+struct StepPosition<'a> {
+    step: &'a PublicNoteApprovalPolicyStep,
+    /// The step's place among the steps, from 1.
+    number: usize,
+    count: usize,
+    /// The step after it; none when its approval publishes the note.
+    next: Option<&'a PublicNoteApprovalPolicyStep>,
+}
+
+impl<'a> StepPosition<'a> {
+    /// `PublicNoteApproval.getPosition`, over the steps in their order. The request has passed
+    /// the steps before `current_step_order`, so the note waits for the first step at or after
+    /// it; when that step was taken out and none follows, the last step is asked again. None
+    /// without steps.
+    fn of(steps: &'a [PublicNoteApprovalPolicyStep], current_step_order: u32) -> Option<Self> {
+        let last = steps.last()?;
+        let count = steps.len();
+        let (index, step) = steps
+            .iter()
+            .enumerate()
+            .find(|(_, step)| step.order >= current_step_order)
+            .unwrap_or((count - 1, last));
+        Some(Self {
+            step,
+            number: index + 1,
+            count,
+            next: steps.get(index + 1),
+        })
+    }
+
+    /// `PublicNoteApproval.getStepLabel`: how a sentence names the step.
+    fn label(&self) -> String {
+        let name = self.step.name.trim();
+        match (self.count <= 1, name.is_empty()) {
+            (true, true) => "the approval step".to_string(),
+            (true, false) => format!("the approval step \"{name}\""),
+            (false, true) => format!("step {}", self.number),
+            (false, false) => format!("step {} (\"{name}\")", self.number),
+        }
+    }
+
+    /// `PublicNoteApproval.isApproverOf`: the step names the person, or a team of theirs.
+    fn names(&self, user_id: &str, caller_team_ids: &[String]) -> bool {
+        self.step
+            .approver_user_ids
+            .iter()
+            .any(|u| u.eq_ignore_ascii_case(user_id))
+            || self.step.approver_team_ids.iter().any(|team_id| {
+                caller_team_ids
+                    .iter()
+                    .any(|mine| mine.eq_ignore_ascii_case(team_id))
+            })
+    }
+}
+
+/// Whether the person approved a step in this round: since the note was last rejected, as a
+/// rejected note is sent again as a new round (`PublicNoteApprovalWrites.forResubmission`).
+fn approved_in_round(request: &PublicNoteApprovalRequestRecord, user_id: &str) -> bool {
+    let round_start = request
+        .step_records
+        .iter()
+        .rposition(|record| record.status == "Rejected")
+        .map_or(0, |rejection| rejection + 1);
+    request.step_records.iter().skip(round_start).any(|record| {
+        record.status == "Approved"
+            && record
+                .decided_by_user_id
+                .as_deref()
+                .is_some_and(|by| by.eq_ignore_ascii_case(user_id))
+    })
+}
+
+/// `PublicNoteApproval.getDecisionRefusal` for a person: the step the note waits for, or why
+/// they may not make this decision on it now. Either decision takes someone named on that
+/// step; approving also takes someone who did not approve an earlier step in this round.
+/// (Node also refuses the person who sent the note for approval: the request keeps no sender.)
+fn decision_position<'a>(
+    state: PublicNoteApprovalState,
+    request: Option<&PublicNoteApprovalRequestRecord>,
+    steps: &'a [PublicNoteApprovalPolicyStep],
+    user_id: &str,
+    caller_team_ids: &[String],
+    approve: bool,
+) -> Result<StepPosition<'a>, String> {
+    if !matches!(
+        state,
+        PublicNoteApprovalState::WaitingForApproval
+            | PublicNoteApprovalState::EditWaitingForApproval
+    ) {
+        return Err(NOT_WAITING.to_string());
+    }
+    let current_step_order = request.map_or(0, |request| request.current_step_order);
+    let position = StepPosition::of(steps, current_step_order).ok_or(NO_STEPS)?;
+    if !position.names(user_id, caller_team_ids) {
+        return Err(format!(
+            "You are not an approver of {}, which this public note is waiting for.",
+            position.label()
+        ));
+    }
+    if approve && request.is_some_and(|request| approved_in_round(request, user_id)) {
+        return Err(APPROVED_EARLIER_STEP.to_string());
+    }
+    Ok(position)
 }
 
 // ============================================================================
