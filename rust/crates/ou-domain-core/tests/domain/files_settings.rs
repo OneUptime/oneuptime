@@ -4,9 +4,13 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use ou_domain_core::files_settings::{
+    CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE,
+    SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
+};
 use ou_domain_core::{
     CoreDomainConfig, CoreStore, CustomFieldRecordEntry, GlobalConfigState, ServerAlertDestination,
-    StoredFileRecord,
+    StoredFileRecord, UserRecord, UserWebAuthnCredential,
 };
 use serde_json::{json, Value};
 
@@ -664,5 +668,130 @@ async fn a_destination_row_keeps_only_the_scheme_host_and_port_of_its_address() 
         .collect();
     assert_eq!(reply.json, json!({ "destinations": rows }));
     assert_eq!(destinations(&fx).await?, seeded);
+    Ok(())
+}
+
+const END_SESSIONS: &str = "/api/global-config/sessions-without-sso/end";
+const CLEAR_SIGN_IN: &str = "/api/global-config/saved-sign-in-settings/clear";
+
+/// Everybody the store holds, by id.
+async fn users_by_id(fx: &Fixture) -> Res<Vec<UserRecord>> {
+    let mut users = fx.store.list_users().await?;
+    users.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(users)
+}
+
+async fn user(fx: &Fixture, id: &str) -> Res<UserRecord> {
+    fx.store
+        .get_user(id)
+        .await?
+        .ok_or_else(|| "no such user".into())
+}
+
+/// Signing out everybody who signed in without SSO, or clearing the
+/// passwords and second steps people saved, is refused while the server
+/// does not require SSO: they would sign in again with them at once
+/// (Node's `GlobalConfigAPI` sessions-without-sso/end and
+/// `LocalSignInClearing.clearForEveryoneCoveredBySsoRequirement`). Nothing
+/// changes.
+#[tokio::test]
+async fn nobody_is_signed_out_or_cleared_while_sso_is_not_required() -> TestResult {
+    let fx = Fixture::new()?;
+    let before = serde_json::to_value(users_by_id(&fx).await?)?;
+    fx.post(END_SESSIONS)
+        .as_master()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
+        );
+    fx.post(CLEAR_SIGN_IN)
+        .as_master()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE,
+        );
+    assert_eq!(serde_json::to_value(users_by_id(&fx).await?)?, before);
+    Ok(())
+}
+
+/// Once the server requires SSO, a master admin signs out everybody but
+/// master admins who signed in without it, and clears what everybody but
+/// master admins saved to sign in with: password, authenticator app,
+/// backup codes and security keys. Somebody with nothing saved is left
+/// alone, and so is every master admin.
+#[tokio::test]
+async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_cleared() -> TestResult
+{
+    let fx = Fixture::new()?;
+    configure(&fx, |cfg| cfg.require_sso_for_login = true).await?;
+    let mut owner = user(&fx, OWNER).await?;
+    owner.password_hash = Some("scrypt-hash".to_string());
+    owner.password_salt = Some("salt".to_string());
+    owner.enable_two_factor_auth = true;
+    owner.totp_secret = Some("JBSWY3DPEHPK3PXP".to_string());
+    owner.backup_code_hashes = vec!["backup-code-hash".to_string()];
+    owner.webauthn_credentials = vec![UserWebAuthnCredential {
+        id: "credential-1".to_string(),
+        name: "Security key".to_string(),
+        created_at_ms: fx.now_ms(),
+    }];
+    owner.sessions_without_sso = 3;
+    fx.store.upsert_user(owner).await?;
+    let mut outsider = user(&fx, OUTSIDER).await?;
+    outsider.has_local_sign_in = false;
+    outsider.sessions_without_sso = 0;
+    fx.store.upsert_user(outsider.clone()).await?;
+    let mut master = user(&fx, MASTER).await?;
+    master.password_hash = Some("master-hash".to_string());
+    master.sessions_without_sso = 2;
+    fx.store.upsert_user(master.clone()).await?;
+
+    let reply = fx.post(END_SESSIONS).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "endedSessionCount": 4 }));
+    let sessions: Vec<(String, u32)> = users_by_id(&fx)
+        .await?
+        .into_iter()
+        .map(|u| (u.id, u.sessions_without_sso))
+        .collect();
+    assert_eq!(
+        sessions,
+        vec![
+            (MASTER.to_string(), 2),
+            (OWNER.to_string(), 0),
+            (MEMBER.to_string(), 0),
+            (OUTSIDER.to_string(), 0),
+        ]
+    );
+
+    let reply = fx.post(CLEAR_SIGN_IN).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "clearedUserCount": 2 }));
+    let owner = user(&fx, OWNER).await?;
+    assert_eq!(
+        (
+            owner.has_local_sign_in,
+            owner.password_hash,
+            owner.password_salt,
+            owner.enable_two_factor_auth,
+            owner.totp_secret,
+            owner.backup_code_hashes.len(),
+            owner.webauthn_credentials.len(),
+        ),
+        (false, None, None, false, None, 0, 0)
+    );
+    assert!(!user(&fx, MEMBER).await?.has_local_sign_in);
+    assert_eq!(
+        serde_json::to_value(user(&fx, MASTER).await?)?,
+        serde_json::to_value(master)?
+    );
+    assert_eq!(
+        serde_json::to_value(user(&fx, OUTSIDER).await?)?,
+        serde_json::to_value(outsider)?
+    );
     Ok(())
 }

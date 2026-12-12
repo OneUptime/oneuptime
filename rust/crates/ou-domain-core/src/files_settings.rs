@@ -32,6 +32,15 @@ pub const FILE_NOT_FOUND_MESSAGE: &str = "File not found";
 /// Exact message returned when custom domains are disabled on the installation.
 pub const CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE: &str = "Custom Domains not enabled for this OneUptime installation. Please contact your server admin to enable this feature.";
 
+/// Why nobody is signed out for having signed in without SSO while the
+/// server does not require it (Node's
+/// `SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE`).
+pub const SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE: &str = "Single sign-on is not required, so people signed in with a password would sign in again with it at once. Turn on Require SSO to Sign In first.";
+
+/// Why nobody's saved sign-in settings are cleared while the server does not
+/// require SSO (Node's `CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE`).
+pub const CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE: &str = "Single sign-on is not required, so these passwords and second steps still sign people in. Turn on Require SSO to Sign In first.";
+
 /// Uniform message returned for missing, cross-project, or out-of-scope custom domains.
 pub const DOMAIN_NOT_CHANGEABLE_MESSAGE: &str =
     "The domain does not exist, or you do not have permission to change it.";
@@ -731,6 +740,13 @@ async fn global_config_end_sessions_without_sso(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
+    // Refused until the server requires SSO: they would sign in again with
+    // their password at once.
+    if !state.store.get_global_config().await?.require_sso_for_login {
+        return Err(DomainError::BadData(
+            SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
     let users = state.store.list_users().await?;
     let mut ended = 0u32;
     for mut u in users {
@@ -765,6 +781,13 @@ async fn global_config_clear_saved_sign_in_settings(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
+    // Refused until the server requires SSO: what they saved still signs
+    // them in.
+    if !state.store.get_global_config().await?.require_sso_for_login {
+        return Err(DomainError::BadData(
+            CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
     let users = state.store.list_users().await?;
     let mut cleared = 0usize;
     for mut u in users {

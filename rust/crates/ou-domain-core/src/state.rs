@@ -728,6 +728,9 @@ pub struct GlobalConfigState {
     /// Whether a master admin let projects choose the voice of their calls
     /// (`letProjectsChooseCallVoice`).
     pub let_projects_choose_call_voice: bool,
+    /// Whether everybody but master admins must sign in with SSO
+    /// (`requireSsoForLogin`).
+    pub require_sso_for_login: bool,
 }
 
 impl Default for GlobalConfigState {
@@ -758,6 +761,7 @@ impl Default for GlobalConfigState {
             disable_user_project_creation: false,
             disable_push_notifications: false,
             let_projects_choose_call_voice: false,
+            require_sso_for_login: false,
         }
     }
 }
