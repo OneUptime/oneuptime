@@ -502,7 +502,8 @@ impl PostmortemDocumentEngine {
                     record_id: summary.incident_id.clone(),
                     feed_info_in_markdown: "Postmortem note was updated.".to_string(),
                     user_id: last_editor,
-                    event_type: "PostmortemUpdated".to_string(),
+                    // `IncidentFeedEventType.PostmortemNote`.
+                    event_type: "PostmortemNote".to_string(),
                     created_at: now,
                 }])
                 .await?;

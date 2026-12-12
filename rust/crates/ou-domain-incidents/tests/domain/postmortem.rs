@@ -402,6 +402,30 @@ async fn a_session_closes_once_nobody_has_edited_for_two_minutes() -> TestResult
 }
 
 #[tokio::test]
+async fn a_session_that_changed_the_postmortem_is_a_postmortem_note_in_the_feed() -> TestResult {
+    let bundle = with_note("# A").await?;
+    let engine = &bundle.0.postmortem_engine;
+    engine.open_document(INC).await?;
+    edit(&bundle, "+b", "# A\nb", USER_A).await?;
+    let closed_at = t0()? + Duration::minutes(5);
+    bundle.5.set(closed_at);
+    engine
+        .close_editing_session(INC, false)
+        .await?
+        .ok_or("closed")?;
+
+    let feed = bundle.1.list_feed_items("Incident", INC).await?;
+    assert_eq!(feed.len(), 1);
+    assert_eq!(feed[0].event_type, "PostmortemNote");
+    assert_eq!(feed[0].project_id, PROJ);
+    assert_eq!(feed[0].record_kind, "Incident");
+    assert_eq!(feed[0].record_id, INC);
+    assert_eq!(feed[0].user_id.as_deref(), Some(USER_A));
+    assert_eq!(feed[0].created_at, closed_at);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_session_whose_edits_cancel_out_closes_without_a_feed_item() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
