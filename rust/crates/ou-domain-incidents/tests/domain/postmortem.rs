@@ -5,7 +5,7 @@
 
 use crate::common::{at, in_memory, incident, user_in, AnyError, TestResult, PROJ, USER_A, USER_B};
 use chrono::{DateTime, Duration, Utc};
-use ou_domain_incidents::postmortem::create_state_change_feed_items;
+use ou_domain_incidents::postmortem::{create_state_change_feed_items, POSTMORTEM_NOT_JOINED};
 use ou_domain_incidents::state::{
     DomainError, InMemoryIncidentsBundle, IncidentsStore, NoteKind, WriteSource,
 };
@@ -246,6 +246,35 @@ async fn the_first_edit_to_mention_someone_names_who_mentioned_them() -> TestRes
         Some(USER_B)
     );
     assert_eq!(doc.last_edited_by_user_id.as_deref(), Some(USER_A));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_edit_to_a_postmortem_nobody_opened_is_refused() -> TestResult {
+    let bundle = with_note("# A").await?;
+    let engine = &bundle.0.postmortem_engine;
+    for incident_id in [INC, "no-such-incident"] {
+        let refused = engine
+            .apply_edit(
+                incident_id,
+                b"+b".to_vec(),
+                Some("# A\nb".to_string()),
+                Some(USER_A.to_string()),
+                Vec::new(),
+            )
+            .await
+            .err()
+            .ok_or("an edit to a document nobody opened")?;
+        assert_eq!(
+            refused,
+            DomainError::BadData(POSTMORTEM_NOT_JOINED.to_string())
+        );
+        assert!(engine.get_document(incident_id).is_none());
+    }
+    assert_eq!(
+        POSTMORTEM_NOT_JOINED,
+        "This postmortem is not open for editing. Reload it, then try again."
+    );
     Ok(())
 }
 

@@ -36,6 +36,9 @@ pub const POSTMORTEM_EDIT_LOG_FOLD_EDITS: usize = 1000;
 pub const POSTMORTEM_EDIT_LOG_FOLD_BYTES: usize = 2 * 1024 * 1024;
 /// Idle duration before an editing session closes (`2 minutes`).
 pub const POSTMORTEM_EDITING_SESSION_IDLE_MS: i64 = 2 * 60 * 1000;
+/// Why an edit to a document nobody opened is refused (`PostmortemDocumentRefusal.NotJoined`).
+pub const POSTMORTEM_NOT_JOINED: &str =
+    "This postmortem is not open for editing. Reload it, then try again.";
 /// Max length of approval comment / rejection reason text.
 pub const PUBLIC_NOTE_APPROVAL_TEXT_MAX_LENGTH: usize = 2000;
 /// Max notes queried in a single `approval/notes` request.
@@ -298,20 +301,14 @@ impl PostmortemDocumentEngine {
                 is_fold_due: false,
             });
         }
-        // Ensure document exists before locking for edit.
-        if self.get_document(incident_id).is_none()
-            && self.open_document(incident_id).await?.is_none()
-        {
-            return Err(DomainError::NotFound("Incident not found.".to_string()));
-        }
-
         let lock = self.row_lock(incident_id);
         let _guard = lock.lock().await;
         let now = self.clock.now();
 
+        // `applyUpdate` keeps edits of a document a page opened, and opens none itself.
         let handle = self
             .document(incident_id)
-            .ok_or_else(|| DomainError::NotFound("Postmortem document not found.".to_string()))?;
+            .ok_or_else(|| DomainError::BadData(POSTMORTEM_NOT_JOINED.to_string()))?;
         let mut doc = handle.lock();
 
         // Deduplicate identical update payloads.
