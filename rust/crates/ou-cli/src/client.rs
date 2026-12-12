@@ -683,7 +683,7 @@ mod tests {
             "{}",
             err.message
         );
-        server.await??;
+        tokio::time::timeout(std::time::Duration::from_secs(10), server).await???;
         Ok(())
     }
 
@@ -701,7 +701,7 @@ mod tests {
             "{}",
             err.message
         );
-        server.await??;
+        tokio::time::timeout(std::time::Duration::from_secs(10), server).await???;
         Ok(())
     }
 
