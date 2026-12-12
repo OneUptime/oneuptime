@@ -1223,13 +1223,20 @@ impl RunbookExecutionEngine {
                     RunbookStepType::HttpRequest | RunbookStepType::Ai => {
                         exec.step_executions[idx].status = RunbookStepExecutionStatus::Running;
                         exec.step_executions[idx].started_at = Some(now);
-                        if step.step_type == RunbookStepType::HttpRequest {
+                        let result = if step.step_type == RunbookStepType::HttpRequest {
                             self.worker_executor.execute_http_step(&step).await
                         } else {
                             self.worker_executor
                                 .execute_ai_step(&step, &exec.inputs)
                                 .await
+                        };
+                        // A run cancelled while its step ran keeps its end:
+                        // the result is not recorded and nothing more runs
+                        // (runExecution's hasReachedTerminalState).
+                        if let Some(ended) = self.ended_execution(execution_id) {
+                            return Ok(ended);
                         }
+                        result
                     }
                     RunbookStepType::JavaScript
                     | RunbookStepType::Bash
@@ -1305,6 +1312,15 @@ impl RunbookExecutionEngine {
         exec.version += 1;
         self.executions.write().insert(exec.id, exec.clone());
         Ok(exec)
+    }
+
+    /// The run as stored, if it has ended.
+    fn ended_execution(&self, execution_id: Uuid) -> Option<RunbookExecution> {
+        self.executions
+            .read()
+            .get(&execution_id)
+            .filter(|exec| exec.status.is_terminal())
+            .cloned()
     }
 
     /// What the job a runner-side step sent says now (#12161), as Node's

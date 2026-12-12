@@ -3,13 +3,15 @@
 //! results it records (`StepExecutors.ts`).
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_runbook::engine::WorkerStepExecutor;
 use ou_runbook::{
     InMemoryRunbookQueue, Runbook, RunbookExecution, RunbookExecutionEngine,
     RunbookExecutionStatus, RunbookStep, RunbookStepExecutionStatus, RunbookStepType,
     RunbookTriggerType, RunnerJob, RunnerJobOrigin, RunnerJobResult, StartRunbookRequest,
 };
-use serde_json::json;
+use serde_json::{json, Map, Value};
 use std::sync::Arc;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -24,6 +26,16 @@ struct Harness {
 
 fn harness() -> Harness {
     let (engine, queue) = RunbookExecutionEngine::in_memory();
+    harness_of(engine, queue)
+}
+
+/// A harness whose worker runs HTTP and AI steps with `worker`.
+fn harness_with(worker: Arc<dyn WorkerStepExecutor>) -> Harness {
+    let queue = Arc::new(InMemoryRunbookQueue::new());
+    harness_of(RunbookExecutionEngine::new(queue.clone(), worker), queue)
+}
+
+fn harness_of(engine: RunbookExecutionEngine, queue: Arc<InMemoryRunbookQueue>) -> Harness {
     Harness {
         engine,
         queue,
@@ -544,5 +556,63 @@ async fn a_step_nobody_picked_up_says_who_did_not_and_what_to_do() -> TestResult
             Some(expected.as_str())
         );
     }
+    Ok(())
+}
+
+/// A worker whose HTTP step answers only once the test lets it.
+#[derive(Debug, Default)]
+struct HeldWorker {
+    started: Notify,
+    release: Notify,
+}
+
+#[async_trait::async_trait]
+impl WorkerStepExecutor for HeldWorker {
+    async fn execute_http_step(&self, _step: &RunbookStep) -> RunnerJobResult {
+        self.started.notify_one();
+        self.release.notified().await;
+        success("Status: 200 OK")
+    }
+
+    async fn execute_ai_step(
+        &self,
+        _step: &RunbookStep,
+        _inputs: &Map<String, Value>,
+    ) -> RunnerJobResult {
+        success("not asked")
+    }
+}
+
+#[tokio::test]
+async fn a_run_cancelled_while_its_step_runs_stays_cancelled() -> TestResult {
+    // RunRunbook.runExecution looks at the run again once a step is back:
+    // one that ended meanwhile keeps its end, and nothing more runs.
+    let worker = Arc::new(HeldWorker::default());
+    let h = harness_with(worker.clone());
+    let execution = h
+        .start(vec![
+            step("http", "Call the API", RunbookStepType::HttpRequest),
+            h.runner_step("restart", "Restart the API"),
+        ])
+        .await?;
+    let (ran, cancelled) = tokio::join!(h.run(&execution), async {
+        worker.started.notified().await;
+        let cancelled = h
+            .engine
+            .cancel_execution(execution.id, h.project_id, None, h.now);
+        worker.release.notify_one();
+        cancelled
+    });
+    let cancelled = cancelled?;
+    let ran = ran?;
+    assert_eq!(ran.status, RunbookExecutionStatus::Cancelled);
+    assert_eq!(ran.version, cancelled.version);
+    let stored = h.engine.get_execution(execution.id).ok_or("run gone")?;
+    assert_eq!(stored.status, RunbookExecutionStatus::Cancelled);
+    assert_eq!(
+        stored.status_message.as_deref(),
+        Some("Execution cancelled by operator.")
+    );
+    assert!(h.claim().is_err(), "the next step is not sent");
     Ok(())
 }
