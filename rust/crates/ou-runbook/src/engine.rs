@@ -547,38 +547,67 @@ pub struct DefaultWorkerStepExecutor {
     pub fixed_ips: Option<Vec<IpAddr>>,
 }
 
+impl DefaultWorkerStepExecutor {
+    /// Why an HTTP step's host name did not resolve, as Node's EgressGuard
+    /// says it: the resolver's reason only where private networks are open
+    /// to steps (a self-hosted install, whose operator runs the network);
+    /// elsewhere the same words for every failure, so the answer cannot be
+    /// used to map internal names. The resolver's own words are this
+    /// host's, not Node's.
+    fn unresolvable_host_message(&self, host: &str, err: &std::io::Error) -> String {
+        if self.ssrf_policy.allow_private_networks && !self.ssrf_policy.opaque_errors {
+            format!("Could not resolve runbook http step host {host}: {err}")
+        } else {
+            format!("Runbook HTTP step host {host} could not be reached.")
+        }
+    }
+}
+
 #[async_trait]
 impl WorkerStepExecutor for DefaultWorkerStepExecutor {
     async fn execute_http_step(&self, step: &RunbookStep) -> Result<String, String> {
+        // The target as Node's EgressGuard.assertUrlAllowed reads it, in its
+        // words for the label "Runbook HTTP step".
         let url_str = step
             .payload
             .get("url")
             .and_then(Value::as_str)
-            .ok_or_else(|| "HttpRequest step requires payload.url".to_string())?;
+            .unwrap_or_default();
+        if url_str.is_empty() {
+            return Err("Runbook HTTP step URL is required.".to_string());
+        }
+        let parsed = url::Url::parse(url_str)
+            .map_err(|_| format!("Invalid runbook http step URL: {url_str}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(format!(
+                "Runbook HTTP step URL must use http or https (got {}).",
+                parsed.scheme()
+            ));
+        }
+        // The method as axios sends it: upper-cased, GET when unset.
         let method_str = step
             .payload
             .get("method")
             .and_then(Value::as_str)
-            .unwrap_or("GET");
+            .unwrap_or("GET")
+            .to_uppercase();
         let method = Method::from_bytes(method_str.as_bytes())
-            .map_err(|e| format!("invalid HTTP method `{method_str}`: {e}"))?;
+            .map_err(|_| format!("Method must be a valid HTTP token [\"{method_str}\"]"))?;
 
-        let parsed = url::Url::parse(url_str).map_err(|e| format!("invalid URL: {e}"))?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| "URL missing host".to_string())?;
-        let port = parsed.port_or_known_default().unwrap_or(80);
-
-        let ips: Vec<IpAddr> = if let Some(ref fixed) = self.fixed_ips {
-            fixed.clone()
-        } else if let Ok(ip) = host.parse::<IpAddr>() {
-            vec![ip]
-        } else {
-            tokio::net::lookup_host((host, port))
-                .await
-                .map_err(|e| format!("DNS resolution failed: {e}"))?
-                .map(|sa| sa.ip())
-                .collect()
+        let ips: Vec<IpAddr> = match (&self.fixed_ips, parsed.host()) {
+            (Some(fixed), _) => fixed.clone(),
+            (None, Some(url::Host::Domain(domain))) => {
+                let port = parsed.port_or_known_default().unwrap_or(80);
+                tokio::net::lookup_host((domain, port))
+                    .await
+                    .map_err(|err| self.unresolvable_host_message(domain, &err))?
+                    .map(|sa| sa.ip())
+                    .collect()
+            }
+            // An address is checked by the SSRF policy as written. An http(s)
+            // URL always has a host - the parser refuses one without - so
+            // Node's "Runbook HTTP step host is required." cannot arise here.
+            (None, _) => Vec::new(),
         };
 
         let mut headers = HeaderMap::new();
@@ -614,7 +643,7 @@ impl WorkerStepExecutor for DefaultWorkerStepExecutor {
             body,
         )
         .await
-        .map_err(|e| format!("SSRF-guarded HTTP step failed: {e}"))?;
+        .map_err(|e| e.to_string())?;
 
         let text = String::from_utf8_lossy(&resp.body).into_owned();
         if resp.status.is_success() {
