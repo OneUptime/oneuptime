@@ -2823,3 +2823,54 @@ async fn an_undo_that_loses_the_race_is_written_again_or_given_up() -> TestResul
     assert_eq!(first.state, "Contained");
     Ok(())
 }
+
+/// Evidence that is not there - in a project whose case holds other
+/// evidence, or asked for from another project - is answered with
+/// EVIDENCE_FILE_NOT_FOUND_MESSAGE, "Evidence not found".
+#[tokio::test]
+async fn evidence_that_is_not_there_is_not_found_in_nodes_words() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let mut evidence_files = BTreeMap::new();
+    evidence_files.insert(
+        "evidence-1".to_string(),
+        ("capture.pcap".to_string(), b"pcap".to_vec()),
+    );
+    state
+        .store
+        .upsert_security_case(SecurityCaseRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.clone(),
+            title: "Suspicious SSH".to_string(),
+            severity: "High".to_string(),
+            status: "Open".to_string(),
+            declared_incident_id: None,
+            ai_triage_status: "Idle".to_string(),
+            ai_response_status: "Idle".to_string(),
+            ai_response_actions: BTreeMap::new(),
+            evidence_files,
+            attached_events: vec![],
+        })
+        .await;
+    let router = build_router(state);
+    let headers = user_headers("analyst", &project_id);
+    let other_project = Uuid::new_v4().to_string();
+    for uri in [
+        format!("/api/security-case-evidence/file/{project_id}/evidence-2"),
+        format!("/api/security-case-evidence/file/{other_project}/evidence-1"),
+    ] {
+        let missing = send(&router, Method::GET, &uri, &headers, None).await?;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(missing.json()?["message"], "Evidence not found", "{uri}");
+    }
+    let found = send(
+        &router,
+        Method::GET,
+        &format!("/api/security-case-evidence/file/{project_id}/evidence-1"),
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(found.status, StatusCode::OK);
+    Ok(())
+}

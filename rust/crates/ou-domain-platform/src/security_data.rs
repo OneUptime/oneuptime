@@ -936,9 +936,7 @@ async fn security_case_evidence_file(
 ) -> Result<Response, PlatformError> {
     let (_principal, caller_project) = assert_authenticated_project_principal(&headers)?;
     if caller_project != project_id {
-        return Err(PlatformError::NotFound(
-            "Evidence file not found.".to_string(),
-        ));
+        return Err(PlatformError::NotFound("Evidence not found".to_string()));
     }
     for case in state.store.list_security_cases(&project_id).await {
         if let Some((_file_name, bytes)) = case.evidence_files.get(&evidence_id) {
@@ -963,9 +961,7 @@ async fn security_case_evidence_file(
                 .into_response());
         }
     }
-    Err(PlatformError::NotFound(
-        "Evidence file not found.".to_string(),
-    ))
+    Err(PlatformError::NotFound("Evidence not found".to_string()))
 }
 
 async fn security_case_evidence_add_events(
