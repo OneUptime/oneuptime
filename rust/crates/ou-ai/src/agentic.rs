@@ -289,82 +289,78 @@ fn validate_schema_node(node: &Value, depth: usize) -> Result<(), String> {
 
 /// Strips single-line `//` comments (outside string literals) and trailing commas before `}` or `]`.
 pub fn strip_json_comments_and_trailing_commas(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut no_comments = String::with_capacity(input.len());
-    let mut i = 0usize;
-    let mut in_str = false;
+    // Node's stripJsonCommentsAndTrailingCommas: `//` comments to the end of
+    // the line (\n or \r), `/* */` comments (an open one to the end), and a
+    // comma whose next token is `}` or `]`, all outside strings.
+    let chars: Vec<char> = input.chars().collect();
+    let mut without_comments = String::with_capacity(input.len());
+    let mut in_string = false;
     let mut escaped = false;
-
-    while i < bytes.len() {
-        let ch = input[i..].chars().next().unwrap_or('\0');
-        if in_str {
-            no_comments.push(ch);
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_string {
+            without_comments.push(ch);
             if escaped {
                 escaped = false;
             } else if ch == '\\' {
                 escaped = true;
             } else if ch == '"' {
-                in_str = false;
+                in_string = false;
             }
-            i += ch.len_utf8();
-            continue;
-        }
-        if ch == '"' {
-            in_str = true;
-            no_comments.push(ch);
             i += 1;
             continue;
         }
-        if ch == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            while i < bytes.len() && bytes[i] != b'\n' {
+        match (ch, chars.get(i + 1)) {
+            ('/', Some('/')) => {
+                i += 2;
+                while i < chars.len() && !matches!(chars[i], '\n' | '\r') {
+                    i += 1;
+                }
+            }
+            ('/', Some('*')) => {
+                i += 2;
+                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    i += 1;
+                }
+                i = (i + 2).min(chars.len());
+            }
+            _ => {
+                in_string = ch == '"';
+                without_comments.push(ch);
                 i += 1;
             }
-            continue;
         }
-        no_comments.push(ch);
-        i += ch.len_utf8();
     }
 
-    // Remove trailing commas immediately preceding `}` or `]` outside strings
-    let nc_bytes = no_comments.as_bytes();
-    let mut cleaned = String::with_capacity(no_comments.len());
-    let mut j = 0usize;
-    let mut in_s = false;
-    let mut esc = false;
-    while j < nc_bytes.len() {
-        let ch = no_comments[j..].chars().next().unwrap_or('\0');
-        if in_s {
-            cleaned.push(ch);
-            if esc {
-                esc = false;
+    let cleaned: Vec<char> = without_comments.chars().collect();
+    let mut result = String::with_capacity(without_comments.len());
+    in_string = false;
+    escaped = false;
+    for (index, &ch) in cleaned.iter().enumerate() {
+        if in_string {
+            result.push(ch);
+            if escaped {
+                escaped = false;
             } else if ch == '\\' {
-                esc = true;
+                escaped = true;
             } else if ch == '"' {
-                in_s = false;
+                in_string = false;
             }
-            j += ch.len_utf8();
             continue;
         }
-        if ch == '"' {
-            in_s = true;
-            cleaned.push(ch);
-            j += 1;
-            continue;
-        }
+        in_string = ch == '"';
         if ch == ',' {
-            let mut look = j + 1;
-            while look < nc_bytes.len() && nc_bytes[look].is_ascii_whitespace() {
-                look += 1;
-            }
-            if look < nc_bytes.len() && matches!(nc_bytes[look], b'}' | b']') {
-                j += 1;
+            let next_token = cleaned[index + 1..]
+                .iter()
+                .find(|c| !crate::llm::is_js_white_space(**c));
+            if matches!(next_token, Some('}' | ']')) {
                 continue;
             }
         }
-        cleaned.push(ch);
-        j += ch.len_utf8();
+        result.push(ch);
     }
-    cleaned
+    result
 }
 
 /// Extracts a JSON value from model output (raw JSON, Markdown code fence, or balanced JSON span).
