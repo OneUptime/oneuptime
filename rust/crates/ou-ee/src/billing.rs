@@ -81,9 +81,11 @@ pub enum BillingError {
     #[error("invalid webhook signature: {0}")]
     InvalidWebhookSignature(String),
     /// Invoice payment requires customer SCA authentication (`3DS` / `requires_action`).
-    #[error("invoice requires customer authentication: {payment_intent_client_secret:?}")]
+    /// The message never carries the client secret: errors end up in logs.
+    #[error("invoice requires customer authentication")]
     RequiresAction {
-        /// Optional Stripe PaymentIntent client secret for customer SCA completion.
+        /// Optional Stripe PaymentIntent client secret for customer SCA completion,
+        /// for the cardholder's browser only.
         payment_intent_client_secret: Option<String>,
     },
     /// Upstream Stripe HTTP error.

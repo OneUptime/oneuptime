@@ -341,6 +341,16 @@ fn billing_errors_say_what_failed() {
     );
 }
 
+#[test]
+fn a_requires_action_error_never_prints_the_client_secret() {
+    // The PaymentIntent's client secret completes the payment: it is handed
+    // to the cardholder's browser, never written where errors are logged.
+    let err = BillingError::RequiresAction {
+        payment_intent_client_secret: Some("pi_1_secret_abc".to_string()),
+    };
+    assert_eq!(err.to_string(), "invoice requires customer authentication");
+}
+
 // ---------------------------------------------------------------------------
 // The Stripe client against a scripted Stripe
 // ---------------------------------------------------------------------------
