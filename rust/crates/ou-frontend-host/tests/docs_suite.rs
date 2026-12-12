@@ -700,3 +700,69 @@ async fn terraform_placeholders_read_the_version_as_placeholders_ts_reads_it() -
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn llms_txt_and_llms_full_txt_are_written_as_llms_txt_ts_writes_them() -> TestResult {
+    // LlmsTxt.ts: an index by section, then group, of every page's Markdown and
+    // HTML addresses (a link off the site as it is), and every English page in
+    // one file, each under its nav title and its source address.
+    let app = router(engine_with(nav(), &monitor_pages()));
+    let index = get(&app, "/docs/llms.txt").await?;
+    assert_eq!(index.status, StatusCode::OK);
+    assert_eq!(
+        index.header("content-type"),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(index.header("cache-control"), Some("public, max-age=600"));
+    let page = |path: &str, title: &str| {
+        format!("- [{title}](https://oneuptime.test/docs/as-markdown/en/{path}): raw markdown (HTML version: https://oneuptime.test/docs/en/{path})")
+    };
+    let expected = [
+        "# OneUptime Documentation".to_string(),
+        String::new(),
+        "> OneUptime is an open-source observability platform: uptime monitoring, status pages, incident management, on-call, logs, metrics, traces, and dashboards.".to_string(),
+        String::new(),
+        "Every documentation page is available as raw markdown (linked below — best for LLMs) and as an HTML page. The complete documentation concatenated into a single file is available at https://oneuptime.test/docs/llms-full.txt".to_string(),
+        String::new(),
+        "## Get Started".to_string(),
+        String::new(),
+        "### Introduction".to_string(),
+        String::new(),
+        page("introduction/getting-started", "Getting Started"),
+        page("introduction/glossary", "Glossary"),
+        String::new(),
+        "### Community".to_string(),
+        String::new(),
+        "- [GitHub](https://github.com/OneUptime/oneuptime)".to_string(),
+        String::new(),
+        "## Monitoring".to_string(),
+        String::new(),
+        "### Monitor".to_string(),
+        String::new(),
+        page("monitor/website-monitor", "Website Monitor"),
+        page("monitor/api-monitor", "API Monitor"),
+        page("monitor/ping-monitor", "Ping Monitor"),
+        String::new(),
+    ]
+    .join("\n");
+    assert_eq!(index.body, expected);
+
+    let full = get(&app, "/docs/llms-full.txt").await?;
+    assert_eq!(full.status, StatusCode::OK);
+    let source = |path: &str, title: &str, markdown: &str| {
+        format!(
+            "---\n# {title}\nSource: https://oneuptime.test/docs/en/{path}\n\n{}\n",
+            markdown.trim()
+        )
+    };
+    let expected_full = [
+        "# OneUptime Documentation\n\n> Complete OneUptime documentation as a single file. A per-page index is available at https://oneuptime.test/docs/llms.txt\n".to_string(),
+        source("introduction/getting-started", "Getting Started", GETTING_STARTED),
+        source("monitor/website-monitor", "Website Monitor", WEBSITE_MONITOR),
+        source("monitor/api-monitor", "API Monitor", API_MONITOR),
+        source("monitor/ping-monitor", "Ping Monitor", PING_MONITOR),
+    ]
+    .join("\n");
+    assert_eq!(full.body, expected_full);
+    Ok(())
+}

@@ -2386,55 +2386,91 @@ impl DocsEngine {
         built
     }
 
-    /// Generates `/docs/llms.txt` (cached 10 minutes).
+    /// Generates `/docs/llms.txt` (cached 10 minutes) as LlmsTxt.ts writes it: a heading,
+    /// what OneUptime is, where the whole docs are in one file, then each section of the
+    /// nav, in the order its groups first appear, with each of its groups and their links:
+    /// a docs page by its Markdown and HTML addresses, a link off the site as it is.
     pub async fn get_llms_txt(&self) -> String {
         if let Some(cached) = self.llms_cache.get("llms.txt").await {
             return cached;
         }
-        let mut out = String::from("# OneUptime Documentation\n\n");
+        let origin = &self.public_origin;
+        let mut lines: Vec<String> = vec![
+            "# OneUptime Documentation".to_string(),
+            String::new(),
+            "> OneUptime is an open-source observability platform: uptime monitoring, status pages, incident management, on-call, logs, metrics, traces, and dashboards.".to_string(),
+            String::new(),
+            format!("Every documentation page is available as raw markdown (linked below — best for LLMs) and as an HTML page. The complete documentation concatenated into a single file is available at {origin}/docs/llms-full.txt"),
+        ];
+        let mut sections: Vec<&str> = Vec::new();
         for group in &self.nav {
-            out.push_str(&format!("## {}\n\n", group.title));
-            for link in &group.links {
-                if let Some(key) = link.page_key() {
-                    out.push_str(&format!(
-                        "- [{}]({}/docs/en/{key}) ([Markdown]({}/docs/as-markdown/en/{key}))\n",
-                        link.title, self.public_origin, self.public_origin
-                    ));
+            if !sections.contains(&group.section.as_str()) {
+                sections.push(&group.section);
+            }
+        }
+        for section in sections {
+            lines.push(String::new());
+            lines.push(format!("## {section}"));
+            for group in self.nav.iter().filter(|g| g.section == section) {
+                lines.push(String::new());
+                lines.push(format!("### {}", group.title));
+                lines.push(String::new());
+                for link in &group.links {
+                    lines.push(match link.page_key() {
+                        Some(key) => format!(
+                            "- [{}]({origin}/docs/as-markdown/{DEFAULT_DOCS_LANGUAGE}/{key}): raw markdown (HTML version: {origin}/docs/{DEFAULT_DOCS_LANGUAGE}/{key})",
+                            link.title
+                        ),
+                        None => format!("- [{}]({})", link.title, link.url),
+                    });
                 }
             }
-            out.push('\n');
         }
+        lines.push(String::new());
+        let out = lines.join("\n");
         self.llms_cache.insert("llms.txt", out.clone()).await;
         out
     }
 
-    /// Generates `/docs/llms-full.txt` concatenating all English nav pages with placeholders
-    /// and `screen:<shot>` addresses expanded (cached 10 minutes).
+    /// Generates `/docs/llms-full.txt` (cached 10 minutes) as LlmsTxt.ts writes it: every
+    /// English nav page with its placeholders filled in and its `screen:<shot>` addresses
+    /// expanded, each under its nav title and the address of its HTML page.
     pub async fn get_llms_full_txt(&self) -> String {
         if let Some(cached) = self.llms_cache.get("llms-full.txt").await {
             return cached;
         }
-        let mut out = String::from("# OneUptime Documentation (Full)\n\n");
-        for group in &self.nav {
-            for link in &group.links {
-                if let Some(key) = link.page_key() {
-                    if let Some((md, content_lang)) =
-                        self.content.read_page(DEFAULT_DOCS_LANGUAGE, key)
-                    {
-                        let expanded = expand_screen_addresses_in_markdown(
-                            &self.placeholders.render_placeholders(&md),
-                            content_lang,
-                            &self.screens,
-                        );
-                        out.push_str(&format!(
-                            "---\nSource: {}/docs/en/{key}\n---\n\n{}\n\n",
-                            self.public_origin,
-                            expanded.trim()
-                        ));
-                    }
-                }
-            }
+        let origin = &self.public_origin;
+        let mut parts: Vec<String> = vec![
+            "# OneUptime Documentation".to_string(),
+            String::new(),
+            format!("> Complete OneUptime documentation as a single file. A per-page index is available at {origin}/docs/llms.txt"),
+            String::new(),
+        ];
+        let pages = self
+            .nav
+            .iter()
+            .flat_map(|g| g.links.iter())
+            .filter_map(|link| {
+                let key = link.page_key()?;
+                let (md, _) = self.content.read_page(DEFAULT_DOCS_LANGUAGE, key)?;
+                Some((link, key, md))
+            });
+        for (link, key, md) in pages {
+            let markdown = expand_screen_addresses_in_markdown(
+                &self.placeholders.render_placeholders(&md),
+                DEFAULT_DOCS_LANGUAGE,
+                &self.screens,
+            );
+            parts.push("---".to_string());
+            parts.push(format!("# {}", link.title));
+            parts.push(format!(
+                "Source: {origin}/docs/{DEFAULT_DOCS_LANGUAGE}/{key}"
+            ));
+            parts.push(String::new());
+            parts.push(markdown.trim().to_string());
+            parts.push(String::new());
         }
+        let out = parts.join("\n");
         self.llms_cache.insert("llms-full.txt", out.clone()).await;
         out
     }
