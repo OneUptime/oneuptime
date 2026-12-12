@@ -379,7 +379,8 @@ async fn read_incoming_bounded(
     Ok(out)
 }
 
-/// Handle to a running native HTTP/2 OTLP/gRPC server.
+/// Handle to a running native HTTP/2 OTLP/gRPC server. Dropping it without
+/// calling [`OtlpGrpcServerHandle::shutdown`] leaves the server running.
 pub struct OtlpGrpcServerHandle {
     /// Bound local socket address (e.g. `127.0.0.1:4317` or ephemeral port in tests).
     pub local_addr: SocketAddr,
@@ -412,7 +413,17 @@ pub async fn spawn_otlp_grpc_server(
     let local_addr = listener.local_addr()?;
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
+    // Only `shutdown()` stops the server. A handle dropped without it closes
+    // the channel, which `wait_for` reports at once and on every later call;
+    // the server then serves on, waiting on accepts alone.
+    let stop = async move {
+        if shutdown_rx.wait_for(|stop| *stop).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+
     let task = tokio::spawn(async move {
+        tokio::pin!(stop);
         loop {
             tokio::select! {
                 accept_res = listener.accept() => {
@@ -431,11 +442,7 @@ pub async fn spawn_otlp_grpc_server(
                             .await;
                     });
                 }
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
-                        break;
-                    }
-                }
+                () = &mut stop => break,
             }
         }
     });

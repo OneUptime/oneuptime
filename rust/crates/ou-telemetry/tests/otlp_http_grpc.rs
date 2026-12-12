@@ -1632,3 +1632,58 @@ async fn otlp_grpc_reads_request_trailers_and_outlives_a_reset_upload() -> TestR
     grpc.shutdown().await;
     Ok(())
 }
+
+/// CPU time the calling thread has used, in clock ticks
+/// (`/proc/thread-self/stat` fields 14 and 15, utime and stime).
+#[cfg(target_os = "linux")]
+fn thread_cpu_ticks() -> Result<u64, Box<dyn std::error::Error>> {
+    let stat = std::fs::read_to_string("/proc/thread-self/stat")?;
+    let (_, after_name) = stat.rsplit_once(')').ok_or("no comm field")?;
+    let fields: Vec<&str> = after_name.split_whitespace().collect();
+    let utime: u64 = fields.get(11).ok_or("no utime")?.parse()?;
+    let stime: u64 = fields.get(12).ok_or("no stime")?.parse()?;
+    Ok(utime.saturating_add(stime))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dropped_grpc_server_handle_leaves_the_server_serving_and_idle() -> TestResult {
+    // The server runs on a runtime of its own thread, so the CPU that thread
+    // spends while nothing is asked of the server is the accept loop's.
+    let worker = std::thread::spawn(|| -> Result<u64, String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        rt.block_on(async {
+            let h = TestHarness::new()?;
+            let handle =
+                spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
+            let addr = handle.local_addr;
+            drop(handle);
+
+            let before = thread_cpu_ticks()?;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let spent = thread_cpu_ticks()?.saturating_sub(before);
+
+            let (_st, _headers, trailers, _body) = send_h2_grpc(
+                addr,
+                GRPC_PATH_TRACES,
+                &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+                encode_grpc_frame(&sample_traces_pb(), false),
+            )
+            .await?;
+            assert_eq!(
+                trailers.get("grpc-status").and_then(|v| v.to_str().ok()),
+                Some("0")
+            );
+            Ok(spent)
+        })
+        .map_err(|e: Box<dyn std::error::Error>| e.to_string())
+    });
+    let spent = worker.join().map_err(|_| "server thread panicked")??;
+    // Half a second of an accept loop spinning on its closed shutdown
+    // channel is ~50 ticks; a waiting one spends none.
+    assert!(spent < 10, "idle server spent {spent} CPU ticks");
+    Ok(())
+}
