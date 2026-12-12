@@ -1,5 +1,7 @@
 //! Unified multi-role `oneuptime` server & migration CLI binary.
 
+mod migrate;
+
 use axum::{routing::get, Json, Router};
 use clap::{Parser, Subcommand};
 use ou_config::{AppConfig, AppRole, EnvSource};
@@ -133,14 +135,14 @@ where
         allow_major_skip,
     }) = cli.command
     {
-        return Ok(json!({
-            "mode": "migrate",
-            "dryRun": dry_run,
-            "allowMajorSkip": allow_major_skip,
-            "databaseHost": config.database_host,
-            "clickhouseHost": config.clickhouse_host,
-        })
-        .to_string());
+        return migrate::run_migrate(
+            env,
+            migrate::MigrateOptions {
+                dry_run,
+                allow_major_skip,
+            },
+        )
+        .await;
     }
 
     if cli.check_config {
@@ -244,16 +246,15 @@ mod tests {
         assert_eq!(parsed["port"], 3100);
         assert_eq!(parsed["host"], "rust.local");
 
-        let mut mig_env = EnvSource::from_pairs([("DATABASE_HOST", "pg")]);
+        // migrate reaches for the databases (migrate.rs's tests run it against real ones).
+        let mut mig_env =
+            EnvSource::from_pairs([("DATABASE_HOST", "127.0.0.1"), ("DATABASE_PORT", "1")]);
         let mig_out = run_cli(
             ["oneuptime", "migrate", "--dry-run", "--allow-major-skip"],
             &mut mig_env,
         )
-        .await?;
-        let mig_json: serde_json::Value = serde_json::from_str(&mig_out)?;
-        assert_eq!(mig_json["mode"], "migrate");
-        assert_eq!(mig_json["dryRun"], true);
-        assert_eq!(mig_json["allowMajorSkip"], true);
+        .await;
+        assert!(mig_out.is_err_and(|e| e.starts_with("could not connect to PostgreSQL")));
 
         // Invalid role fails cleanly
         let mut err_env = EnvSource::new();
