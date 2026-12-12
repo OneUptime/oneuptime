@@ -32,7 +32,6 @@ use crate::monitors::network::{
 };
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
-use crate::monitors::snmp::{poll_snmp_get, SnmpVersion};
 use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
 use crate::monitors::ssl::check_ssl;
@@ -49,7 +48,7 @@ use crate::monitors::website_api::{
 use crate::wire::{
     BrowserType, DnsMonitorResponse, DnsRecordType, DnssecMonitorResponse, DomainLookupMethod,
     DomainMonitorResponse, ExternalStatusPageProviderType, ProbeMonitorResponse, ScreenSizeType,
-    SnmpMonitorResponse, TaggedDestination, TaggedPort,
+    TaggedDestination, TaggedPort,
 };
 use chrono::Utc;
 use http::Method;
@@ -169,7 +168,7 @@ impl MonitorExecutor {
         self
     }
 
-    /// Looks up the names of DNS, DNSSEC and SNMP servers with `resolver` (a fake in tests).
+    /// Looks up the names of DNS and DNSSEC servers with `resolver` (a fake in tests).
     #[cfg(test)]
     pub(crate) fn with_host_resolver(mut self, resolver: impl HostResolver + 'static) -> Self {
         self.host_resolver = Arc::new(resolver);
@@ -664,58 +663,6 @@ impl MonitorExecutor {
                 resp.total_attempts = db_res.total_attempts;
                 resp.database_monitor_response = Some(db_res);
             }
-            "SNMP" => {
-                let cfg = step.get("snmpMonitor").unwrap_or(step);
-                // Monitor.ts: `if (!snmpConfig.hostname)`, before anything is polled.
-                let Some(host) = cfg
-                    .get("hostname")
-                    .and_then(Value::as_str)
-                    .filter(|host| !host.is_empty())
-                else {
-                    resp.failure_cause = "SNMP hostname not specified".to_string();
-                    return Some(resp);
-                };
-                let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(161) as u16;
-                let snmp_timeout =
-                    resolve_timeout(step, cfg.get("timeout"), SHORT_REQUEST_TIMEOUT_MS);
-                let community = cfg
-                    .get("community")
-                    .and_then(Value::as_str)
-                    .unwrap_or("public");
-                let oids: Vec<String> = cfg
-                    .get("oids")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|o| {
-                                o.as_str()
-                                    .or_else(|| o.get("oid").and_then(Value::as_str))
-                                    .map(ToString::to_string)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                // net-snmp's default udp4 transport, which the TS probe keeps for names,
-                // resolves A records only; an IPv6 literal goes over udp6.
-                let snmp_res = match self
-                    .resolve_server_addr_where(host, port, snmp_timeout, SocketAddr::is_ipv4)
-                    .await
-                {
-                    Ok(target) => {
-                        poll_snmp_get(target, SnmpVersion::V2c, community, &oids, snmp_timeout)
-                            .await
-                    }
-                    Err(failure) => SnmpMonitorResponse {
-                        failure_cause: failure.cause("SNMP host", host),
-                        is_timeout: Some(failure.is_timeout()),
-                        ..SnmpMonitorResponse::default()
-                    },
-                };
-                resp.is_online = Some(snmp_res.is_online);
-                resp.response_time_in_ms = Some(snmp_res.response_time_in_ms);
-                resp.failure_cause = snmp_res.failure_cause.clone();
-                resp.snmp_response = Some(snmp_res);
-            }
             "Custom JavaScript Code" => {
                 let script = step
                     .get("customCode")
@@ -822,18 +769,6 @@ impl MonitorExecutor {
         port: u16,
         timeout: Duration,
     ) -> Result<SocketAddr, ServerLookupFailure> {
-        self.resolve_server_addr_where(host, port, timeout, |_| true)
-            .await
-    }
-
-    /// [`Self::resolve_server_addr`], taking a name's first address that is `usable`.
-    async fn resolve_server_addr_where(
-        &self,
-        host: &str,
-        port: u16,
-        timeout: Duration,
-        usable: fn(&SocketAddr) -> bool,
-    ) -> Result<SocketAddr, ServerLookupFailure> {
         if let Ok(ip) = host.parse::<IpAddr>() {
             return Ok(SocketAddr::new(ip, port));
         }
@@ -843,7 +778,7 @@ impl MonitorExecutor {
             .map_err(|_| ServerLookupFailure::TimedOut)?;
         addrs
             .ok()
-            .and_then(|addrs| addrs.into_iter().find(usable))
+            .and_then(|addrs| addrs.into_iter().next())
             .ok_or(ServerLookupFailure::Unresolved)
     }
 
@@ -1164,29 +1099,6 @@ mod tests {
         let now = network::NtpPacket::unix_ms_to_ntp_timestamp(Utc::now().timestamp_millis());
         reply[32..40].copy_from_slice(&now);
         reply[40..48].copy_from_slice(&now);
-        socket.send_to(&reply, peer).await?;
-        Ok(())
-    }
-
-    /// Answers one SNMP GET with `sysDescr.0 = "OK"`.
-    async fn answer_snmp_get(
-        socket: UdpSocket,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let mut buf = [0u8; 2048];
-        let (n, peer) = socket.recv_from(&mut buf).await?;
-        let request = snmp::decode_snmp_message(&buf[..n])?;
-        let reply = snmp::encode_snmp_v1_v2c_message(
-            SnmpVersion::V2c,
-            "public",
-            snmp::PDU_GET_RESPONSE,
-            request.request_id,
-            0,
-            0,
-            &[snmp::SnmpVarbind {
-                oid: "1.3.6.1.2.1.1.1.0".to_string(),
-                value: snmp::SnmpValue::OctetString(b"OK".to_vec()),
-            }],
-        )?;
         socket.send_to(&reply, peer).await?;
         Ok(())
     }
@@ -1888,7 +1800,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dns_and_snmp_steps_report_servers_that_do_not_resolve() -> TestResult {
+    async fn dns_steps_report_servers_that_do_not_resolve() -> TestResult {
         let exec = executor()?.with_host_resolver(FakeResolver::failing("no such host"));
         let dns = run_step(
             &exec,
@@ -1902,14 +1814,6 @@ mod tests {
             "Could not resolve DNS server 'dns.example'"
         );
         assert_eq!(dns.dns_response.and_then(|d| d.is_timeout), Some(false));
-
-        let snmp = run_step(&exec, "SNMP", json!({ "hostname": "snmp.example" })).await?;
-        assert_eq!(snmp.is_online, Some(false));
-        assert_eq!(
-            snmp.failure_cause,
-            "Could not resolve SNMP host 'snmp.example'"
-        );
-        assert_eq!(snmp.snmp_response.and_then(|s| s.is_timeout), Some(false));
         Ok(())
     }
 
@@ -1917,30 +1821,24 @@ mod tests {
     async fn server_name_lookups_give_up_at_the_check_timeout() -> TestResult {
         let exec = executor_with(&[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "1000")])?
             .with_host_resolver(FakeResolver::hanging());
-        let (dns, snmp, dnssec) = tokio::join!(
+        let (dns, dnssec) = tokio::join!(
             run_step(
                 &exec,
                 "DNS",
                 json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "dns.example" } }),
             ),
-            run_step(&exec, "SNMP", json!({ "hostname": "snmp.example" })),
             run_step(
                 &exec,
                 "DNSSEC",
                 json!({ "domainName": "example.com", "resolvers": ["dns.example"] }),
             ),
         );
-        let (dns, snmp, dnssec) = (dns?, snmp?, dnssec?);
+        let (dns, dnssec) = (dns?, dnssec?);
         assert_eq!(
             dns.failure_cause,
             "Timed out resolving DNS server 'dns.example'"
         );
         assert_eq!(dns.dns_response.and_then(|d| d.is_timeout), Some(true));
-        assert_eq!(
-            snmp.failure_cause,
-            "Timed out resolving SNMP host 'snmp.example'"
-        );
-        assert_eq!(snmp.snmp_response.and_then(|s| s.is_timeout), Some(true));
         assert_eq!(
             dnssec.failure_cause,
             "Timed out resolving DNSSEC resolver 'dns.example'"
@@ -2385,75 +2283,6 @@ mod tests {
         });
         let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
         assert!(results.is_empty());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn an_snmp_step_without_a_hostname_polls_nothing() -> TestResult {
-        let exec = executor()?;
-        for cfg in [
-            json!({ "port": 161 }),
-            json!({ "hostname": "", "port": 161 }),
-        ] {
-            let res = run_step(&exec, "SNMP", json!({ "snmpMonitor": cfg })).await?;
-            // What the TypeScript probe reports, without asking any agent.
-            assert_eq!(res.failure_cause, "SNMP hostname not specified", "{cfg}");
-            assert_eq!(res.is_online, None);
-            assert!(res.snmp_response.is_none());
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn snmp_step_polls_the_first_ipv4_address_of_a_name() -> TestResult {
-        let socket = UdpSocket::bind("127.0.0.1:0").await?;
-        let port = socket.local_addr()?.port();
-        let agent = tokio::spawn(answer_snmp_get(socket));
-        let exec = executor()?.with_host_resolver(FakeResolver::answering(&[
-            IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
-            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-        ]));
-        let res = run_step(
-            &exec,
-            "SNMP",
-            json!({ "snmpMonitor": { "hostname": "localhost", "port": port, "oids": ["1.3.6.1.2.1.1.1.0"] } }),
-        )
-        .await?;
-        joined(agent).await?.map_err(std::io::Error::other)?;
-        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
-
-        // A name with no IPv4 address is one net-snmp cannot resolve.
-        let exec = executor()?.with_host_resolver(FakeResolver::answering(&[IpAddr::V6(
-            std::net::Ipv6Addr::LOCALHOST,
-        )]));
-        let res = run_step(&exec, "SNMP", json!({ "hostname": "v6only.example" })).await?;
-        assert_eq!(
-            res.failure_cause,
-            "Could not resolve SNMP host 'v6only.example'"
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn snmp_step_polls_the_configured_agent() -> TestResult {
-        let socket = UdpSocket::bind("127.0.0.1:0").await?;
-        let port = socket.local_addr()?.port();
-        tokio::spawn(answer_snmp_get(socket));
-        let res = run_step(
-            &executor()?,
-            "SNMP",
-            json!({ "snmpMonitor": {
-                "hostname": "127.0.0.1",
-                "port": port,
-                "community": "public",
-                "oids": [{ "oid": "1.3.6.1.2.1.1.1.0" }, 7]
-            } }),
-        )
-        .await?;
-        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
-        let snmp = res.snmp_response.ok_or("missing SNMP response")?;
-        assert_eq!(snmp.oid_responses.len(), 1);
-        assert_eq!(snmp.oid_responses[0].oid, "1.3.6.1.2.1.1.1.0");
         Ok(())
     }
 
