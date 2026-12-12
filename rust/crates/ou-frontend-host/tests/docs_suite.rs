@@ -859,3 +859,411 @@ async fn raw_markdown_points_a_screen_address_at_its_picture_as_with_screen_addr
     }
     Ok(())
 }
+
+async fn post_raw(
+    app: &Router,
+    uri: &str,
+    gzip: bool,
+    body: Vec<u8>,
+) -> Result<Answer, Box<dyn std::error::Error>> {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json");
+    if gzip {
+        request = request.header(header::CONTENT_ENCODING, "gzip");
+    }
+    send(app, request.body(Body::from(body))?).await
+}
+
+fn gzip(bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes)?;
+    Ok(encoder.finish()?)
+}
+
+#[tokio::test]
+async fn negotiate_docs_language_reads_accept_language_as_reader_language_ts() -> TestResult {
+    use ou_frontend_host::docs::negotiate_docs_language;
+    // ReaderLanguage.ts getReaderLanguageFromAcceptLanguage, which the API
+    // reference reads the header with: most wanted first, in the order written
+    // when two are wanted as much; "*", a tag weighted 0 and a tag OneUptime
+    // does not write in are passed over.
+    assert_eq!(
+        negotiate_docs_language(Some("*, de;q=0, fr;level=1;q=0.4, ja;q=0.6, ko;q")),
+        "ko"
+    );
+    assert_eq!(negotiate_docs_language(Some("fr;q=0.5, it;q=0.5")), "fr");
+    assert_eq!(negotiate_docs_language(Some("xx, yy;q=0.5")), "en");
+    assert_eq!(
+        negotiate_docs_language(Some("x-klingon;q=1, nn;q=0.2")),
+        "no"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_docs_address_is_answered_as_index_ts_routes_it() -> TestResult {
+    let app = router(engine_with(nav(), &monitor_pages()));
+
+    // /docs/:lang opens its getting-started page (a temporary redirect, no query).
+    let french = get(&app, "/docs/fr?x=1").await?;
+    assert_eq!(french.status, StatusCode::FOUND);
+    assert_eq!(
+        french.header("location"),
+        Some("/docs/fr/introduction/getting-started")
+    );
+    // Any other single name, and a language with a name that is no category, is
+    // the docs' 404 page, in that language.
+    let nothing = get(&app, "/docs/nothing").await?;
+    assert_eq!(nothing.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        nothing.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert!(nothing.body.contains(r#"<html lang="en" dir="ltr">"#));
+    let persian = get(&app, "/docs/fa/nothing").await?;
+    assert_eq!(persian.status, StatusCode::NOT_FOUND);
+    assert!(persian.body.contains(r#"<html lang="fa" dir="rtl">"#));
+    // Old two-name addresses that were never pages (a file the docs serve, a step
+    // up), four names, and three without a language are no docs page: Node hands
+    // them on (next()) to the App's other routes, which answer 404; here the docs
+    // answer them 404 themselves.
+    for path in [
+        "/docs/Static/x",
+        "/docs/x/..",
+        "/docs/./x",
+        "/docs/en/a/b/c",
+        "/docs/xx/monitor/api-monitor",
+    ] {
+        assert_eq!(
+            get(&app, path).await?.status,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+
+    // The Markdown without a language is the English page; any other number of
+    // names is no route of Node's, and every answer under /docs/as-markdown says
+    // no search engine is to keep it.
+    let legacy = get(&app, "/docs/as-markdown/Monitor/API-Monitor").await?;
+    assert_eq!(legacy.status, StatusCode::OK);
+    assert_eq!(
+        legacy.header("content-type"),
+        Some("text/markdown; charset=utf-8")
+    );
+    assert_eq!(legacy.header("x-robots-tag"), Some("noindex"));
+    assert_eq!(legacy.body, API_MONITOR);
+    for path in ["/docs/as-markdown/monitor", "/docs/as-markdown/en/a/b/c"] {
+        let answer = get(&app, path).await?;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(answer.header("x-robots-tag"), Some("noindex"), "{path}");
+    }
+
+    // The JSON routes are /<route>/<lang>.json: a language the docs do not have
+    // is a 404 with an empty answer.
+    let outline_xx = get(&app, "/docs/search-index/xx.json").await?;
+    assert_eq!(outline_xx.status, StatusCode::NOT_FOUND);
+    assert_eq!(json(&outline_xx)?, serde_json::json!([]));
+    let glossary_xx = get(&app, "/docs/glossary/xx.json").await?;
+    assert_eq!(glossary_xx.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        json(&glossary_xx)?,
+        serde_json::json!({ "lang": "xx", "entries": [] })
+    );
+    let search_xx = get(&app, "/docs/search/xx.json?q=monitor").await?;
+    assert_eq!(search_xx.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        search_xx.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+
+    // The outline: each nav page's title, group, address, summary and headings.
+    let outline = get(&app, "/docs/search-index/de.json").await?;
+    assert_eq!(outline.status, StatusCode::OK);
+    assert_eq!(outline.header("cache-control"), Some("public, max-age=600"));
+    let entries = json(&outline)?;
+    assert_eq!(
+        entries[1],
+        serde_json::json!({
+            "title": "Website Monitor",
+            "group": "Monitor",
+            "url": "/docs/de/monitor/website-monitor",
+            "summary": "Watch a website.",
+            "headings": ["Monitor Settings"],
+        })
+    );
+
+    // Other keys of a search address are not read; a limit Number() cannot read
+    // is the default.
+    for query in [
+        "q=monitor&utm=1",
+        "q=monitor&limit=0xZZ",
+        "q=monitor&limit=-Infinity",
+    ] {
+        let answer = get(&app, &format!("/docs/search/en.json?{query}")).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{query}");
+        assert_eq!(json(&answer)?["results"].as_array().map(Vec::len), Some(6));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reports_are_taken_as_docs_feedback_and_docs_search_report_take_them() -> TestResult {
+    use ou_frontend_host::docs::{DocsFeedbackAnswer, DocsSearchFoundNothing};
+    let mut engine = engine_with(nav(), &monitor_pages());
+    engine.analytics_configured = true;
+    let engine = Arc::new(engine);
+    let app = Arc::clone(&engine).into_router();
+
+    // A no with one of the reasons, read in German; a yes in a language the docs
+    // do not have, which is English.
+    let no = post_json(
+        &app,
+        "/docs/feedback",
+        r#"{"page":"monitor/api-monitor","isHelpful":false,"reason":"missing","language":"de"}"#,
+    )
+    .await?;
+    assert_eq!(no.status, StatusCode::NO_CONTENT);
+    let yes = post_raw(
+        &app,
+        "/docs/feedback",
+        true,
+        gzip(br#"{"page":"monitor/api-monitor","isHelpful":true,"reason":null,"language":"xx"}"#)?,
+    )
+    .await?;
+    assert_eq!(yes.status, StatusCode::NO_CONTENT);
+    let wrong_reason = post_json(
+        &app,
+        "/docs/feedback",
+        r#"{"page":"monitor/api-monitor","isHelpful":false,"reason":"boring"}"#,
+    )
+    .await?;
+    assert_eq!(wrong_reason.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        engine.recorded_feedback.read().clone(),
+        vec![
+            DocsFeedbackAnswer {
+                page: "monitor/api-monitor".to_string(),
+                is_helpful: false,
+                reason: Some("missing".to_string()),
+                language: "de".to_string(),
+            },
+            DocsFeedbackAnswer {
+                page: "monitor/api-monitor".to_string(),
+                is_helpful: true,
+                reason: None,
+                language: "en".to_string(),
+            },
+        ]
+    );
+
+    // A search that found nothing, trimmed, in French; and one in no language.
+    let report = post_json(
+        &app,
+        "/docs/search/found-nothing",
+        r#"{"query":"  kubernetes  ","language":"fr"}"#,
+    )
+    .await?;
+    assert_eq!(report.status, StatusCode::NO_CONTENT);
+    let english = post_json(&app, "/docs/search/found-nothing", r#"{"query":"helm"}"#).await?;
+    assert_eq!(english.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        engine.recorded_found_nothing.read().clone(),
+        vec![
+            DocsSearchFoundNothing {
+                scrubbed_query: "kubernetes".to_string(),
+                query_length: 10,
+                language: "fr".to_string(),
+            },
+            DocsSearchFoundNothing {
+                scrubbed_query: "helm".to_string(),
+                query_length: 4,
+                language: "en".to_string(),
+            },
+        ]
+    );
+
+    // At most 2 KiB, sent and inflated (413); a body that does not inflate or
+    // parse is refused (400).
+    let big = format!(r#"{{"query":"{}"}}"#, "a".repeat(3000));
+    for uri in ["/docs/feedback", "/docs/search/found-nothing"] {
+        let too_large = post_raw(&app, uri, false, big.clone().into_bytes()).await?;
+        assert_eq!(too_large.status, StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+        assert_eq!(too_large.body, "{}");
+        let inflated = post_raw(&app, uri, true, gzip(big.as_bytes())?).await?;
+        assert_eq!(inflated.status, StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+        let not_gzip = post_raw(&app, uri, true, b"plain".to_vec()).await?;
+        assert_eq!(not_gzip.status, StatusCode::BAD_REQUEST, "{uri}");
+        let not_json = post_raw(&app, uri, false, b"not json".to_vec()).await?;
+        assert_eq!(not_json.status, StatusCode::BAD_REQUEST, "{uri}");
+    }
+    assert_eq!(engine.recorded_found_nothing.read().len(), 2);
+
+    // Where no analytics is set up, an answer is taken and dropped.
+    let quiet = router(engine_with(nav(), &monitor_pages()));
+    let dropped = post_json(&quiet, "/docs/search/found-nothing", r#"{"query":"helm"}"#).await?;
+    assert_eq!(dropped.status, StatusCode::NO_CONTENT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_page_is_drawn_in_its_language_with_the_english_copy_where_none() -> TestResult {
+    use ou_frontend_host::docs::DocsLocaleStrings;
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir_all(dir.path().join("en/introduction"))?;
+    std::fs::create_dir_all(dir.path().join("en/monitor"))?;
+    std::fs::write(
+        dir.path().join("en/introduction/getting-started.md"),
+        GETTING_STARTED,
+    )?;
+    std::fs::write(dir.path().join("en/monitor/api-monitor.md"), API_MONITOR)?;
+    let german = DocsLocaleStrings {
+        nav_groups: HashMap::from([("Introduction".to_string(), "Einführung".to_string())]),
+        nav_links: HashMap::from([("Getting Started".to_string(), "Erste Schritte".to_string())]),
+        ..DocsLocaleStrings::default()
+    };
+    let engine = DocsEngine::new(
+        "https://oneuptime.test/",
+        nav(),
+        DocsContentStore {
+            content_root: Some(dir.path().to_path_buf()),
+            static_root: None,
+            memory_pages: HashMap::from([(
+                ("de".to_string(), "introduction/getting-started".to_string()),
+                "# Erste Schritte\n\nWillkommen.\n\n## Installieren\n\nDen Installer starten.\n"
+                    .to_string(),
+            )]),
+        },
+        DocsPlaceholderContext::default(),
+        DocsScreenManifest::default(),
+        HashMap::from([("de".to_string(), german)]),
+    );
+    assert_eq!(
+        format!("{engine:?}"),
+        r#"DocsEngine { public_origin: "https://oneuptime.test", nav_groups: 3, feedback_mode: "local" }"#
+    );
+
+    // A page with no German copy: the English one, marked as English, its
+    // canonical address the English page's; the nav in German.
+    let fallback = engine
+        .render_html_page("de", "monitor/api-monitor")
+        .await
+        .ok_or("api monitor")?;
+    assert!(fallback.contains(r#"<html lang="de" dir="ltr">"#));
+    assert!(fallback.contains(r#"<article lang="en" dir="ltr">"#));
+    assert!(fallback.contains(
+        r#"<link rel="canonical" href="https://oneuptime.test/docs/en/monitor/api-monitor">"#
+    ));
+    assert!(fallback.contains(r#"<h2>Einführung</h2>"#));
+    assert!(
+        fallback.contains(r#"<a href="/docs/de/introduction/getting-started">Erste Schritte</a>"#)
+    );
+    assert!(fallback.contains(r#"<a href="/docs/de/monitor/website-monitor">Website Monitor</a>"#));
+    assert!(fallback.contains("Each monitor sends a request."));
+
+    // The German copy is its own canonical page, and its heading answers the
+    // English anchor too.
+    let translated = engine
+        .render_html_page("de", "introduction/getting-started")
+        .await
+        .ok_or("getting started")?;
+    assert!(translated.contains(r#"<article lang="de" dir="ltr">"#));
+    assert!(translated.contains(
+        r#"<link rel="canonical" href="https://oneuptime.test/docs/de/introduction/getting-started">"#
+    ));
+    assert!(translated.contains(r#"id="installieren" data-english-anchor="install""#));
+    // Persian reads right to left around the English copy.
+    let persian = engine
+        .render_html_page("fa", "monitor/api-monitor")
+        .await
+        .ok_or("persian")?;
+    assert!(persian.contains(r#"<html lang="fa" dir="rtl">"#));
+    assert!(persian.contains(r#"<article lang="en" dir="ltr">"#));
+    // A nav page with no copy at all is none.
+    assert!(engine
+        .render_html_page("de", "monitor/ping-monitor")
+        .await
+        .is_none());
+
+    // The sitemap lists each nav page at its English address, and no link off the site.
+    let app = router(engine);
+    let sitemap = get(&app, "/docs/sitemap.xml").await?;
+    assert_eq!(sitemap.status, StatusCode::OK);
+    assert_eq!(
+        sitemap.header("content-type"),
+        Some("application/xml; charset=utf-8")
+    );
+    assert!(sitemap
+        .body
+        .contains("<url><loc>https://oneuptime.test/docs/en/monitor/ping-monitor</loc></url>"));
+    assert!(!sitemap.body.contains("github.com"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn markdown_is_drawn_with_its_images_links_headings_and_callouts() -> TestResult {
+    use ou_frontend_host::docs::{render_docs_markdown, DocsLocaleStrings};
+    let german = DocsLocaleStrings {
+        ui: HashMap::from([
+            ("calloutTip".to_string(), "Tipp".to_string()),
+            ("calloutInfo".to_string(), String::new()),
+        ]),
+        ..DocsLocaleStrings::default()
+    };
+    let markdown = concat!(
+        "# Title\n\n",
+        "# Again\n\n### Three\n\n#### Four\n\n###### Six\n\n",
+        "Setext\nheading\n---\n\n",
+        "## ![x](y.png) Pic\n\n",
+        "![Shot](screen:monitor-page \"Monitor page\")\n\n",
+        "![Gone](screen:no-such-shot)\n\n",
+        "![Plain *em* alt](plain.png \"A title\") ![Bare](bare.png)\n\n",
+        "See [the API monitor](/docs/monitor/api-monitor).\n\n",
+        "> [!TIP] Inline tip\n\n",
+        "> [!INFO]\n> Info body\n\n",
+        "> [!IMPORTANT]\n\n> [!CAUTION]\n\n> [!DANGER]\n\n> [!DETAILS]\n\n",
+        "> [!UNKNOWN]\n\n> [!broken\n",
+    );
+    let html = render_docs_markdown(
+        markdown,
+        "de",
+        "de",
+        &DocsPlaceholderContext::default(),
+        &screens(),
+        Some(&german),
+        None,
+    );
+    for expected in [
+        r#"<h1 id="again" class="docs-heading docs-h1"><span class="docs-heading__text">Again</span></h1>"#,
+        r#"<h3 id="three" class="docs-heading docs-h3">"#,
+        r##"<a class="docs-anchor" href="#four" aria-hidden="true" tabindex="-1">#</a></h4>"##,
+        r#"<h6 id="six" class="docs-heading docs-h6"><span class="docs-heading__text">Six</span></h6>"#,
+        r#"<h2 id="setext-heading" class="docs-heading docs-h2"><span class="docs-heading__text">Setext"#,
+        r#"<h2 id="x-pic" class="docs-heading docs-h2"><span class="docs-heading__text">x Pic</span>"#,
+        r#"<img src="/docs/static/images/screens/de/monitor-page.webp" alt="Shot" title="Monitor page" width="1200" height="810" class="docs-image docs-screen" loading="lazy" decoding="async" />"#,
+        "<p>Gone</p>",
+        r#"<img src="plain.png" alt="Plain em alt" title="A title" class="docs-image" loading="lazy" decoding="async" />"#,
+        r#"<img src="bare.png" alt="Bare" class="docs-image" loading="lazy" decoding="async" />"#,
+        r#"<a href="/docs/de/monitor/api-monitor">the API monitor</a>"#,
+        r#"<div class="docs-callout docs-callout--tip"><span class="docs-callout__label" data-docs-label="tip">Tipp</span><p>Inline tip</p></div>"#,
+        r#"<span class="docs-callout__label" data-docs-label="info">Info</span><p>Info body</p>"#,
+        r#"data-docs-label="important">Important</span>"#,
+        r#"data-docs-label="caution">Caution</span>"#,
+        r#"data-docs-label="danger">Danger</span>"#,
+        r#"data-docs-label="details">Details</span>"#,
+        "<blockquote>",
+    ] {
+        assert!(html.contains(expected), "{expected}\n---\n{html}");
+    }
+    assert!(
+        !html.contains("Title"),
+        "the first line is the page's title"
+    );
+    assert!(html.contains("[!UNKNOWN]") && html.contains("[!broken"));
+
+    // A page of one line has no body.
+    assert_eq!(render("# Only a title", "en", "en"), "");
+    Ok(())
+}
