@@ -984,6 +984,16 @@ pub struct SmtpOAuthConfig {
     pub grant: SmtpOAuthGrant,
 }
 
+/// An OAuth error saying `what` failed and why, for `map_err`.
+fn oauth_error<E: std::fmt::Display>(what: &'static str) -> impl FnOnce(E) -> EmailError {
+    move |e| EmailError::OAuth(format!("{what}: {e}"))
+}
+
+/// A transport error saying `what` failed and why, for `map_err`.
+fn transport_error<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> EmailError + '_ {
+    move |e| EmailError::Transport(format!("{what}: {e}"))
+}
+
 /// How long a `jwt-bearer` assertion is valid (`3600s`, Node's `JWT_EXPIRY_SECONDS`).
 const JWT_BEARER_LIFETIME_SECS: i64 = 3_600;
 /// How long before its expiry a cached token is dropped (`300s`, Node's `TOKEN_BUFFER_SECONDS`).
@@ -1050,7 +1060,7 @@ impl SmtpOAuthService {
         } else {
             RsaKeyPair::from_pkcs8(&decode_pem_block(private_key_pem, "PRIVATE KEY")?)
         }
-        .map_err(|e| EmailError::OAuth(format!("invalid RSA private key: {e}")))?;
+        .map_err(oauth_error("invalid RSA private key"))?;
 
         let header = r#"{"alg":"RS256","typ":"JWT"}"#;
         let claims = format!(
@@ -1074,7 +1084,7 @@ impl SmtpOAuthService {
             signing_input.as_bytes(),
             &mut sig,
         );
-        signed.map_err(|e| EmailError::OAuth(format!("RS256 signing failed: {e}")))?;
+        signed.map_err(oauth_error("RS256 signing failed"))?;
 
         Ok(format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(&sig)))
     }
@@ -1318,9 +1328,7 @@ async fn smtp_tls(
             .connect(server_name, stream)
             .await
     };
-    let tls = handshake
-        .await
-        .map_err(|e| EmailError::Transport(format!("{what}: {e}")))?;
+    let tls = handshake.await.map_err(transport_error(what))?;
     Ok(BufReader::new(Box::new(tls)))
 }
 
