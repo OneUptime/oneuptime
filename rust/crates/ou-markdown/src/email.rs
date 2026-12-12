@@ -83,54 +83,57 @@ struct HeldBack {
     /// a token itself - a U+E010 of its own, or one a character reference decodes to - so a
     /// token is put back only where the renderer left one, never where the Markdown asks.
     nonce: String,
-    entries: Vec<HeldEntry>,
+    /// What each token holds, by what is between its open and close: the nonce, ":" and the
+    /// token's number.
+    entries: HashMap<String, HeldEntry>,
 }
 
 impl HeldBack {
     fn new() -> Self {
         Self {
             nonce: format!("{:016x}", Uuid::new_v4().as_u64_pair().0),
-            entries: Vec::new(),
+            entries: HashMap::new(),
         }
     }
 
     /// Holds `text` back, and the token that stands for it.
     fn hold(&mut self, text: &str, as_lines: bool) -> String {
-        let index = self.entries.len();
-        self.entries.push(HeldEntry {
-            text: text.to_owned(),
-            as_lines,
-        });
-        format!("{HELD_OPEN}{}:{index}{HELD_CLOSE}", self.nonce)
-    }
-
-    /// The held text a token's inside (what is between its open and close) stands for.
-    fn entry(&self, inside: &str) -> Option<&HeldEntry> {
-        let index = inside
-            .strip_prefix(self.nonce.as_str())?
-            .strip_prefix(':')?;
-        self.entries.get(index.parse::<usize>().ok()?)
+        let inside = format!("{}:{}", self.nonce, self.entries.len());
+        let token = format!("{HELD_OPEN}{inside}{HELD_CLOSE}");
+        self.entries.insert(
+            inside,
+            HeldEntry {
+                text: text.to_owned(),
+                as_lines,
+            },
+        );
+        token
     }
 
     /// `value` with every token in it put back: as it was written, or - `escape` - as HTML
     /// text, a held line on each line. A held text holds the tokens of what was held back
     /// before it, which are put back as written.
+    ///
+    /// A token is what lies between a close and the last open before it, which is never more
+    /// than [`MAX_HELD_TOKEN_LENGTH`] back: each close is looked back from that far and no
+    /// further, so text of many opens before one close is still read in linear time.
     fn put_back(&self, value: &str, escape: bool) -> String {
         if self.entries.is_empty() {
             return value.to_owned();
         }
         let mut out = String::with_capacity(value.len());
         let mut copied = 0;
-        let mut search = 0;
-        while let Some(found) = value[search..].find(HELD_OPEN) {
-            let open = search + found;
-            let inside = open + HELD_OPEN.len();
-            let Some(close) = value[inside..].find(HELD_CLOSE).map(|at| inside + at) else {
-                break;
+        let mut after_close = 0;
+        while let Some(found) = value[after_close..].find(HELD_CLOSE) {
+            let close = after_close + found;
+            let back = floor_char_boundary(value, close.saturating_sub(MAX_HELD_TOKEN_LENGTH))
+                .max(after_close);
+            after_close = close + HELD_CLOSE.len();
+            // Anything else is the Markdown's own text.
+            let Some(open) = value[back..close].rfind(HELD_OPEN).map(|at| back + at) else {
+                continue;
             };
-            let Some(entry) = self.entry(&value[inside..close]) else {
-                // Not a token: the Markdown's own text.
-                search = inside;
+            let Some(entry) = self.entries.get(&value[open + HELD_OPEN.len()..close]) else {
                 continue;
             };
             out.push_str(&value[copied..open]);
@@ -140,8 +143,7 @@ impl HeldBack {
                 (true, false) => out.push_str(&safe_html_escape(&text)),
                 (true, true) => out.push_str(&safe_html_escape(&text).replace('\n', "<br />")),
             }
-            copied = close + HELD_CLOSE.len();
-            search = copied;
+            copied = after_close;
         }
         out.push_str(&value[copied..]);
         out

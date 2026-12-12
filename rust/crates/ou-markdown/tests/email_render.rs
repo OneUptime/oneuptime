@@ -114,3 +114,26 @@ fn alt_text_keeps_the_words_of_its_emphasis() {
         "<p><img src=\"https://x.y/a.png\" alt=\"bold move\" style=\"max-width:100%;height:auto;\" /></p>\n"
     );
 }
+
+#[test]
+fn text_of_many_token_opens_before_one_close_renders_in_linear_time() {
+    // 100,000 opens of the Markdown's own, then one close: each open was searched from to
+    // that close, 80 GB of reading for 800 KB of Markdown - some 12 seconds of a worker's
+    // time. It takes milliseconds now; seconds are left for a slow machine.
+    let line = "\u{E010}HELD ".repeat(50);
+    let markdown = format!(
+        "![s]({})\n\n{}\u{E011}\n",
+        screenshot_data_url(),
+        format!("{line}\n").repeat(2000)
+    );
+    let started = std::time::Instant::now();
+    let html = render_email_markdown(&markdown);
+    let took = started.elapsed();
+    assert!(took.as_secs() < 4, "{took:?}");
+    // Over the field's 256 KiB, so the screenshot is a note, and the text is cut.
+    assert!(html.starts_with(concat!(
+        r#"<p><span style="color:#64748b;font-style:italic;">[s: image too large to include in this email]</span></p>"#,
+        "\n<p>\u{E010}HELD \u{E010}HELD "
+    )));
+    assert!(html.ends_with(EMAIL_TRUNCATED_TEXT_NOTE_HTML));
+}
