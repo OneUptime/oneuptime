@@ -812,7 +812,10 @@ impl MicrosoftTeamsMessageSize {
         fitted
     }
 
-    /// Fits a plain-text Teams reply to `budget_in_bytes` UTF-16 bytes.
+    /// Fits a plain-text Teams reply to `budget_in_bytes` UTF-16 bytes, as Node's
+    /// `MicrosoftTeamsMessageSize.fitTextToBudget`: cut at the last line break
+    /// that fits (anywhere after the first character), else mid-line - never
+    /// inside a surrogate pair - and followed by the note when the note fits.
     pub fn fit_text_to_budget(
         text: &str,
         budget_in_bytes: usize,
@@ -829,7 +832,28 @@ impl MicrosoftTeamsMessageSize {
             ""
         };
         let max_len = max_units.saturating_sub(utf16_len(note));
-        let kept = cut_to_length(text, max_len).trim_end();
-        format!("{kept}{note}")
+        // The last line break at or before `max_len` (Node:
+        // `text.lastIndexOf("\n", maxLength)`, used when it is past 0), and
+        // where the first character that does not fit starts. The text is
+        // longer than `max_len`, so the loop always stops at that character.
+        let mut units = 0usize;
+        let mut last_line_break = 0usize;
+        let mut end = text.len();
+        for (idx, ch) in text.char_indices() {
+            if ch == '\n' {
+                last_line_break = idx;
+            }
+            units += ch.len_utf16();
+            if units > max_len {
+                end = idx;
+                break;
+            }
+        }
+        let kept = if last_line_break > 0 {
+            &text[..last_line_break]
+        } else {
+            &text[..end]
+        };
+        format!("{}{note}", kept.trim_end())
     }
 }
