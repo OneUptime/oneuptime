@@ -140,15 +140,19 @@ fn json_string_utf8_bytes(s: &str) -> usize {
     serde_json::to_string(s).map_or(s.len() + 2, |encoded| encoded.len())
 }
 
-/// Fits push notification fields (`title`, `body`, `data` string values) to
-/// `MAX_PUSH_TEXT_BYTES` (`3,072` UTF-8 JSON bytes), never truncating URLs.
+/// Fits push notification fields to `budget_bytes` UTF-8 JSON bytes, as Node's
+/// `PushNotificationService.fitMessage` does: `fields[0]` is the title and
+/// `fields[1]` the body, both always cut to fit; the rest are the texts of its
+/// data, of which an address (`https://`, `//`, `/...`) is never cut. The body
+/// ends with [`TRUNCATED_TEXT_NOTE`] when cut, every other text with
+/// [`TRUNCATED_NAME_NOTE`].
 pub fn fit_push_texts(fields: &[String], budget_bytes: usize) -> Vec<String> {
     let mut fixed_bytes = 0usize;
     let mut cuttable_indices = Vec::new();
     let mut cuttable_texts = Vec::new();
 
     for (idx, val) in fields.iter().enumerate() {
-        if is_push_address(val) {
+        if idx >= 2 && is_push_address(val) {
             fixed_bytes = fixed_bytes.saturating_add(json_string_utf8_bytes(val));
         } else {
             cuttable_indices.push(idx);
@@ -157,15 +161,16 @@ pub fn fit_push_texts(fields: &[String], budget_bytes: usize) -> Vec<String> {
     }
 
     let remaining = budget_bytes.saturating_sub(fixed_bytes);
+    // The title and the body are never left out, so they are the first two texts.
     let fitted = fit_texts_to_budget(
         &cuttable_texts,
         remaining,
         |s, _| json_string_utf8_bytes(s),
         |i| {
-            if i == 0 {
-                TRUNCATED_NAME_NOTE
-            } else {
+            if i == 1 {
                 TRUNCATED_TEXT_NOTE
+            } else {
+                TRUNCATED_NAME_NOTE
             }
         },
     );
