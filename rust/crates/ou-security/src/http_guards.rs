@@ -7,7 +7,7 @@
 //! - `StatusPageContentSecurityPolicy`
 //! - `RedirectTarget` (same-origin redirect validation + raw query preservation)
 
-use crate::node_env::parse_boolean;
+use crate::node_env::{parse_boolean, parse_whole_number, Least};
 use axum::body::Body;
 use axum::http::{
     header, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode,
@@ -68,6 +68,33 @@ impl RequestBodyLimit {
         }
     }
 
+    /// The ordinary route limit as Node's `ORDINARY_REQUEST_BODY_LIMIT` sets it:
+    /// `REQUEST_BODY_MAX_BYTES` and `REQUEST_BODY_MAX_JSON_VALUES` raise or lower
+    /// [`RequestBodyLimit::ordinary`]'s 1 MiB and 100,000 values, read as
+    /// `parseClampedIntegerFromEnv` reads them: a whole number above 0, held to what
+    /// a large route takes (50 MiB and a million values). Anything else keeps the
+    /// default, with Node's warning. They change no other route's limit.
+    pub fn ordinary_from_env(env: &EnvSource) -> Self {
+        // In Node's order, so their warnings are said in it.
+        let bytes = parse_clamped(
+            env,
+            "REQUEST_BODY_MAX_BYTES",
+            DEFAULT_REQUEST_BODY_BYTES,
+            LARGE_REQUEST_BODY_BYTES,
+        );
+        let values = parse_clamped(
+            env,
+            "REQUEST_BODY_MAX_JSON_VALUES",
+            DEFAULT_REQUEST_BODY_JSON_VALUES,
+            LARGE_REQUEST_BODY_JSON_VALUES,
+        );
+        Self {
+            bytes,
+            values,
+            objects_arrays_and_strings: values,
+        }
+    }
+
     /// Large route limit: `50 MiB` and `1_000_000` JSON values.
     pub const fn large() -> Self {
         Self {
@@ -76,6 +103,13 @@ impl RequestBodyLimit {
             objects_arrays_and_strings: LARGE_REQUEST_BODY_JSON_VALUES,
         }
     }
+}
+
+/// `parseClampedIntegerFromEnv(name, default, ceiling)`: the whole number above 0
+/// that `name` is set to, at most `ceiling`.
+fn parse_clamped(env: &EnvSource, name: &str, default: usize, ceiling: usize) -> usize {
+    let value = parse_whole_number(env, name, default as u64, Least::MoreThanZero);
+    usize::try_from(value).map_or(ceiling, |value| value.min(ceiling))
 }
 
 /// Which JSON element ceiling was exceeded.

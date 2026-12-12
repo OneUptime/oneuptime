@@ -1287,3 +1287,71 @@ fn a_trusted_proxy_hops_setting_node_cannot_read_is_warned_of_in_nodes_words() -
     }
     Ok(())
 }
+
+/// `ORDINARY_REQUEST_BODY_LIMIT` takes `REQUEST_BODY_MAX_BYTES` and
+/// `REQUEST_BODY_MAX_JSON_VALUES` as `parseClampedIntegerFromEnv` reads them: a
+/// whole number above 0, held to 50 MiB and a million values, and the default,
+/// with Node's warning, for anything else.
+#[test]
+fn the_ordinary_body_limit_takes_nodes_request_body_overrides() -> TestResult {
+    let limit = |bytes: &'static str, values: &'static str| {
+        RequestBodyLimit::ordinary_from_env(&EnvSource::from_pairs([
+            ("REQUEST_BODY_MAX_BYTES", bytes),
+            ("REQUEST_BODY_MAX_JSON_VALUES", values),
+        ]))
+    };
+    let raised = limit("4194304", "250000");
+    assert_eq!(
+        raised,
+        RequestBodyLimit {
+            bytes: 4 * 1024 * 1024,
+            values: 250_000,
+            objects_arrays_and_strings: 250_000,
+        }
+    );
+    // Lowered, and read as Number() reads it.
+    assert_eq!(limit("0x400", "1e3").bytes, 1024);
+    assert_eq!(limit("0x400", "1e3").values, 1000);
+    // Held to what a large route takes.
+    let ceiling = limit("999999999999", "5000000");
+    assert_eq!(ceiling.bytes, LARGE_REQUEST_BODY_BYTES);
+    assert_eq!(ceiling.values, LARGE_REQUEST_BODY_JSON_VALUES);
+    assert_eq!(
+        ceiling.objects_arrays_and_strings,
+        LARGE_REQUEST_BODY_JSON_VALUES
+    );
+    // Unset or blank is the default, said nothing of.
+    assert_eq!(
+        RequestBodyLimit::ordinary_from_env(&EnvSource::new()),
+        RequestBodyLimit::ordinary()
+    );
+    assert!(logged_while(|| {
+        assert_eq!(limit(" ", ""), RequestBodyLimit::ordinary());
+    })?
+    .is_empty());
+    // Anything else is the default too, with Node's warning.
+    let mut refused = RequestBodyLimit::ordinary();
+    let lines = logged_while(|| refused = limit("0", "-7"))?;
+    assert_eq!(refused, RequestBodyLimit::ordinary());
+    assert_eq!(
+        lines,
+        [
+            "WARN Invalid environment variable REQUEST_BODY_MAX_BYTES=\"0\" \
+             (must be more than 0). Falling back to default 1048576.",
+            "WARN Invalid environment variable REQUEST_BODY_MAX_JSON_VALUES=\"-7\" \
+             (must be more than 0). Falling back to default 100000.",
+        ]
+    );
+    let lines = logged_while(|| refused = limit("2MB", "1.5"))?;
+    assert_eq!(refused, RequestBodyLimit::ordinary());
+    assert_eq!(
+        lines,
+        [
+            "WARN Invalid environment variable REQUEST_BODY_MAX_BYTES=\"2MB\" \
+             (expected a whole number). Falling back to default 1048576.",
+            "WARN Invalid environment variable REQUEST_BODY_MAX_JSON_VALUES=\"1.5\" \
+             (expected a whole number). Falling back to default 100000.",
+        ]
+    );
+    Ok(())
+}
