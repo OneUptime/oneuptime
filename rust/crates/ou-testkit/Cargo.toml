@@ -9,9 +9,13 @@ publish = false
 workspace = true
 
 [dependencies]
+log.workspace = true
 reqwest.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+tracing.workspace = true

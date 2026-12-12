@@ -65,6 +65,50 @@ fn requirement_from(value: Option<&str>) -> bool {
     )
 }
 
+/// The fixture in `option`, or the end of the test, passing, when its service
+/// is not configured (with `OU_TEST_REQUIRE_SERVICES=1` a missing service has
+/// already failed the test by then). For tests returning a `Result`:
+///
+/// ```ignore
+/// let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+/// ```
+#[macro_export]
+macro_rules! or_skip {
+    ($option:expr) => {
+        match $option {
+            ::std::option::Option::Some(fixture) => fixture,
+            ::std::option::Option::None => return ::std::result::Result::Ok(()),
+        }
+    };
+}
+
+/// Turns every log line on for the rest of the test process, written to
+/// stderr (which the test harness captures), so what a line's fields compute
+/// runs as it does in production. `tracing` hands its events to `log` while
+/// no `tracing` subscriber is set (its `log` feature is on in this
+/// workspace), and only that path is what coverage counts a multi-line
+/// event's fields by. Later calls change nothing.
+pub fn trace_everything() {
+    let _ = log::set_logger(&STDERR_LOGGER);
+    log::set_max_level(log::LevelFilter::Trace);
+}
+
+static STDERR_LOGGER: StderrLogger = StderrLogger;
+
+struct StderrLogger;
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        eprintln!("{} {}: {}", record.level(), record.target(), record.args());
+    }
+
+    fn flush(&self) {}
+}
+
 /// The URL in `var`: `Ok(None)` when the test should skip, an error when it
 /// should fail because CI asked for every service.
 pub fn service_url(var: &'static str) -> Result<Option<String>, TestkitError> {
@@ -119,16 +163,21 @@ pub struct TestPgDatabase {
 impl TestPgDatabase {
     /// Creates an empty database on `OU_TEST_PG_URL`'s server; `None` to skip.
     pub async fn create_empty() -> Result<Option<Self>, TestkitError> {
-        match service_url(PG_URL_VAR)? {
-            Some(admin_url) => Ok(Some(Self::create_on(&admin_url, None).await?)),
-            None => Ok(None),
-        }
+        Self::create_if(service_url(PG_URL_VAR)?, None).await
     }
 
     /// Creates a database copied from `template`; `None` to skip.
     pub async fn create_from_template(template: &str) -> Result<Option<Self>, TestkitError> {
-        match service_url(PG_URL_VAR)? {
-            Some(admin_url) => Ok(Some(Self::create_on(&admin_url, Some(template)).await?)),
+        Self::create_if(service_url(PG_URL_VAR)?, Some(template)).await
+    }
+
+    /// Creates a database on the server `admin_url` names, if it names one.
+    pub async fn create_if(
+        admin_url: Option<String>,
+        template: Option<&str>,
+    ) -> Result<Option<Self>, TestkitError> {
+        match admin_url {
+            Some(admin_url) => Self::create_on(&admin_url, template).await.map(Some),
             None => Ok(None),
         }
     }
@@ -231,12 +280,10 @@ where
     F: std::future::Future<Output = ()>,
 {
     let handle = std::thread::spawn(move || {
-        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        let _ = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-        {
-            runtime.block_on(make());
-        }
+            .map(|runtime| runtime.block_on(make()));
     });
     let _ = handle.join();
 }
@@ -255,10 +302,10 @@ pub struct ClickHouseServer {
 impl ClickHouseServer {
     /// Reads the server from `OU_TEST_CLICKHOUSE_URL`; `None` to skip.
     pub fn from_env() -> Result<Option<Self>, TestkitError> {
-        match service_url(CLICKHOUSE_URL_VAR)? {
-            Some(raw) => Ok(Some(Self::parse(&raw)?)),
-            None => Ok(None),
-        }
+        service_url(CLICKHOUSE_URL_VAR)?
+            .as_deref()
+            .map(Self::parse)
+            .transpose()
     }
 
     /// Reads a server from a URL such as `http://user:password@host:8123`.
@@ -273,10 +320,10 @@ impl ClickHouseServer {
             name => decode(name),
         };
         let password = url.password().map(decode).unwrap_or_default();
+        // Both fail for the same URLs: those without a host.
         url.set_username("")
-            .map_err(|()| invalid("the URL cannot hold a user name".to_string()))?;
-        url.set_password(None)
-            .map_err(|()| invalid("the URL cannot hold a password".to_string()))?;
+            .and_then(|()| url.set_password(None))
+            .map_err(|()| invalid("the URL cannot hold credentials".to_string()))?;
         Ok(Self {
             base_url: url.as_str().trim_end_matches('/').to_string(),
             username,
@@ -286,29 +333,25 @@ impl ClickHouseServer {
 
     /// Runs one statement, returning ClickHouse's answer.
     pub async fn execute(&self, statement: &str) -> Result<String, TestkitError> {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(120))
-            .build()
-            .map_err(|e| TestkitError::ClickHouse(e.to_string()))?;
-        let response = client
+        let request = reqwest::Client::new()
             .post(format!("{}/", self.base_url))
+            .timeout(Duration::from_secs(120))
             .header("X-ClickHouse-User", &self.username)
             .header("X-ClickHouse-Key", &self.password)
-            .body(statement.to_string())
-            .send()
-            .await
-            .map_err(|e| TestkitError::ClickHouse(e.to_string()))?;
+            .body(statement.to_string());
+        let response = request.send().await.map_err(clickhouse_error)?;
         let status = response.status();
-        let body = response
-            .text()
-            .await
-            .map_err(|e| TestkitError::ClickHouse(e.to_string()))?;
+        let body = response.text().await.map_err(clickhouse_error)?;
         if status.is_success() {
             Ok(body)
         } else {
             Err(TestkitError::ClickHouse(format!("{status}: {body}")))
         }
     }
+}
+
+fn clickhouse_error(err: reqwest::Error) -> TestkitError {
+    TestkitError::ClickHouse(err.to_string())
 }
 
 fn decode(component: &str) -> String {
@@ -455,11 +498,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn without_a_server_there_is_nothing_to_create() -> Result<(), TestkitError> {
+        assert!(TestPgDatabase::create_if(None, None).await?.is_none());
+        assert!(TestPgDatabase::create_if(None, Some("tpl"))
+            .await?
+            .is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn everything_can_be_traced() {
+        trace_everything();
+        trace_everything();
+        assert!(log::log_enabled!(log::Level::Trace));
+        tracing::trace!(answer = 42, "traced through log");
+        log::logger().flush();
+    }
+
+    #[test]
+    fn a_missing_fixture_ends_the_test() {
+        fn skipped(fixture: Option<u8>, seen: &mut Vec<u8>) -> Result<(), String> {
+            let value = or_skip!(fixture);
+            seen.push(value);
+            Ok(())
+        }
+        let mut seen = Vec::new();
+        assert_eq!(skipped(None, &mut seen), Ok(()));
+        assert_eq!(skipped(Some(3), &mut seen), Ok(()));
+        assert_eq!(seen, [3]);
+    }
+
+    #[tokio::test]
     async fn postgres_databases_are_created_and_dropped() -> Result<(), Box<dyn std::error::Error>>
     {
-        let Some(db) = TestPgDatabase::create_empty().await? else {
-            return Ok(());
-        };
+        let db = or_skip!(TestPgDatabase::create_empty().await?);
         let name = db.name().to_string();
         let admin_url = db.admin_url().to_string();
         assert!(db.url().ends_with(&format!("/{name}")));
@@ -469,9 +541,20 @@ mod tests {
         pool.close().await;
 
         // A copy of it, as fixtures make from a template.
-        let copy = TestPgDatabase::create_on(&admin_url, Some(&name)).await?;
+        let copy = or_skip!(TestPgDatabase::create_from_template(&name).await?);
         let copy_name = copy.name().to_string();
         drop(copy);
+
+        // While a session is connected to the template, a copy waits for it
+        // to leave: longer than PostgreSQL itself waits (5 s), so it is tried again.
+        let session = PgConnection::connect(db.url()).await?;
+        let leave = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(6_000)).await;
+            session.close().await
+        });
+        let waited = TestPgDatabase::create_on(&admin_url, Some(&name)).await?;
+        leave.await??;
+        drop(waited);
         drop(db);
 
         let mut admin = PgConnection::connect(&admin_url).await?;
@@ -495,9 +578,7 @@ mod tests {
 
     #[tokio::test]
     async fn clickhouse_databases_are_dropped() -> Result<(), Box<dyn std::error::Error>> {
-        let Some(db) = TestClickHouseDatabase::reserve()? else {
-            return Ok(());
-        };
+        let db = or_skip!(TestClickHouseDatabase::reserve()?);
         let server = db.server().clone();
         let name = db.database().to_string();
         server.execute(&format!("CREATE DATABASE `{name}`")).await?;
