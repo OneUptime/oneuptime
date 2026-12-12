@@ -1,0 +1,64 @@
+//! `oneuptime init`, `doctor`, `backup` and `restore` (ou-ops): run before
+//! anything reads OneUptime's own configuration, as the scripts they replace
+//! run before OneUptime starts, and exit with the scripts' own codes.
+
+use std::ffi::OsString;
+
+use clap::Parser;
+
+use crate::{Cli, Command};
+
+/// Whether `command` is one of ou-ops'.
+pub fn is_ops_command(command: &Command) -> bool {
+    matches!(command, Command::Doctor(_))
+}
+
+/// Runs the ou-ops command `args` name, if they name one: its exit code.
+pub async fn run_ops_command(args: Vec<OsString>) -> Option<u8> {
+    let command = Cli::try_parse_from(args).ok()?.command?;
+    let code = match command {
+        Command::Doctor(args) => ou_ops::doctor::main(&args).await,
+        Command::Migrate { .. } => return None,
+    };
+    Some(u8::try_from(code).unwrap_or(1))
+}
+
+/// What `run_cli` says of an ou-ops command, which `main` runs first.
+pub fn refused() -> String {
+    "oneuptime init, doctor, backup and restore run from the command line only.".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_ou_ops_commands_run_here() {
+        assert_eq!(
+            run_ops_command(vec![
+                "oneuptime".into(),
+                "migrate".into(),
+                "--dry-run".into()
+            ])
+            .await,
+            None
+        );
+        assert_eq!(run_ops_command(vec!["oneuptime".into()]).await, None);
+        assert_eq!(
+            run_ops_command(vec!["oneuptime".into(), "--no-such-flag".into()]).await,
+            None
+        );
+        assert!(!is_ops_command(&Command::Migrate {
+            dry_run: false,
+            allow_major_skip: false
+        }));
+        assert!(refused().contains("doctor"));
+    }
+
+    #[tokio::test]
+    async fn run_cli_never_starts_a_server_for_an_ou_ops_command() {
+        let mut env = ou_config::EnvSource::new();
+        let said = crate::run_cli(["oneuptime", "doctor", "--json"], &mut env).await;
+        assert_eq!(said, Err(refused()));
+    }
+}

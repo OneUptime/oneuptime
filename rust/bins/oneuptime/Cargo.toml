@@ -16,6 +16,7 @@ ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-home.workspace = true
 ou-jobs.workspace = true
+ou-ops.workspace = true
 ou-probe.workspace = true
 ou-runtime.workspace = true
 serde_json.workspace = true

@@ -1,0 +1,440 @@
+//! What the server says of itself, said as the doctor says it
+//! (ServerFindings.js, UncheckedChecks.js), with the Docker Compose words.
+
+use serde_json::Value;
+
+use super::finding::{Finding, Level, Skipped};
+use crate::console::listed;
+use crate::http::Asked;
+use crate::{CONFIG_FILE, GUIDES_ORIGIN};
+
+/// The guide to running only some products.
+pub const PRODUCTS_GUIDE: &str =
+    "https://oneuptime.com/docs/installation/docker-compose#run-only-what-you-need";
+/// Where the Admin Dashboard sets the products.
+pub const PRODUCTS_ADMIN_PATH: &str = "/admin/settings/products";
+const PRODUCTS_NAMED: usize = 6;
+const UNCHECKED_FINDING_PREFIX: &str = "unchecked-";
+const ANSWER_SECONDS: u64 = 10;
+
+/// ServerFindings.js's `answerOf`: an answer, or why there was none, in words.
+pub fn answer_of(asked: Option<&Asked>) -> String {
+    match asked {
+        None => "no answer".to_string(),
+        Some(Ok(answer)) => format!("HTTP {}", answer.status),
+        Some(Err(code)) => match code.as_str() {
+            "ECONNREFUSED" => "connection refused".to_string(),
+            "ENOTFOUND" | "EAI_AGAIN" => "the name does not resolve".to_string(),
+            "ETIMEDOUT" => "no answer in time".to_string(),
+            "ECONNRESET" => "the connection was closed".to_string(),
+            "EHOSTUNREACH" => "the host cannot be reached".to_string(),
+            other => other.to_string(),
+        },
+    }
+}
+
+fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn array_of<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn answered_path_of(value: Option<&str>) -> Option<String> {
+    let text = value.unwrap_or_default().trim();
+    text.starts_with('/').then(|| text.to_string())
+}
+
+fn server_link_of(entry: &Value, public_url: Option<&str>) -> Option<String> {
+    if let Some(admin) = answered_path_of(text_of(entry, "adminPath")) {
+        return Some(format!("{}{admin}", public_url.unwrap_or_default()));
+    }
+    answered_path_of(text_of(entry, "guidePath")).map(|guide| format!("{GUIDES_ORIGIN}{guide}"))
+}
+
+fn server_fix_of(entry: &Value, public_url: Option<&str>) -> Option<String> {
+    let place = server_link_of(entry, public_url);
+    let sentence = text_of(entry, "fixSentence").filter(|text| !text.is_empty());
+    match (
+        text_of(entry, "id")
+            .unwrap_or_default()
+            .starts_with("setup-"),
+        place,
+        sentence,
+    ) {
+        (true, Some(place), _) => {
+            Some(if answered_path_of(text_of(entry, "adminPath")).is_some() {
+                format!("Set it up at {place}")
+            } else {
+                format!("See {place}")
+            })
+        }
+        (_, Some(place), Some(sentence)) => Some(format!("{sentence} {place}")),
+        (_, place, sentence) => sentence.map(str::to_string).or(place),
+    }
+}
+
+fn server_guide_of(entry: &Value, fix: Option<&str>) -> Option<String> {
+    let guide = answered_path_of(text_of(entry, "guidePath"))
+        .map(|path| format!("{GUIDES_ORIGIN}{path}"))?;
+    (!fix.unwrap_or_default().contains(&guide)).then_some(guide)
+}
+
+struct Unchecked {
+    check: String,
+    title: String,
+    sentence: String,
+}
+
+/// UncheckedChecks.js's `uncheckedChecksOf`: the server's checks that could
+/// not run, but those it said as findings.
+fn unchecked_of(answer: &Value) -> Vec<Unchecked> {
+    let finding_ids: Vec<&str> = array_of(answer, "findings")
+        .iter()
+        .filter_map(|entry| text_of(entry, "id"))
+        .collect();
+    array_of(answer, "unchecked")
+        .iter()
+        .filter_map(|entry| {
+            let sentence = text_of(entry, "sentence").filter(|text| !text.is_empty())?;
+            let check = text_of(entry, "check").unwrap_or_default().to_string();
+            if finding_ids.contains(&format!("{UNCHECKED_FINDING_PREFIX}{check}").as_str()) {
+                return None;
+            }
+            let title = text_of(entry, "title")
+                .filter(|text| !text.is_empty())
+                .map_or_else(|| check.clone(), str::to_string);
+            Some(Unchecked {
+                check,
+                title,
+                sentence: sentence.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// The checks the report lists as skipped.
+pub fn skipped_of(answer: Option<&Value>) -> Vec<Skipped> {
+    answer
+        .map(unchecked_of)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| Skipped {
+            id: super::finding::report_id_of(&entry.check),
+            source: "server",
+            component: Some(entry.title).filter(|title| !title.is_empty()),
+            title: entry.sentence,
+            fix: None,
+        })
+        .collect()
+}
+
+fn unchecked_notes_of(answer: &Value) -> Vec<Finding> {
+    let checked = array_of(answer, "checked").len();
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for entry in unchecked_of(answer) {
+        match groups
+            .iter_mut()
+            .find(|(sentence, _)| *sentence == entry.sentence)
+        {
+            Some((_, titles)) => titles.push(entry.title),
+            None => groups.push((entry.sentence, vec![entry.title])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(sentence, titles)| {
+            let mut note = Finding::note(
+                "server-checks-not-run",
+                format!("{}: {sentence}", titles.join(", ")),
+            );
+            note.unchecked_count = titles.len();
+            note.server_checked_count = checked;
+            note
+        })
+        .collect()
+}
+
+/// ServerFindings.js's `serverFindings`, with the Docker Compose words.
+/// `key_file` is ONEUPTIME_SECRET_FILE in config.env.
+pub fn server_findings(
+    asked: Option<&Asked>,
+    public_url: Option<&str>,
+    key_file: &str,
+) -> Vec<Finding> {
+    let words_key_file = key_file.trim();
+    let restart_app = "restart the app, which reads the file only as it starts: sh Scripts/Install/WithConfig.sh docker compose restart app";
+    let answer = match asked {
+        Some(Ok(answer)) => answer,
+        _ => {
+            let message = if matches!(asked, Some(Err(code)) if code == "ETIMEDOUT") {
+                format!("OneUptime did not answer its own health check within {ANSWER_SECONDS} seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.")
+            } else {
+                format!("OneUptime did not answer its own health check ({}), so the doctor could not tell how its databases, migrations, queues and setup are.", answer_of(asked))
+            };
+            return vec![Finding::fix(
+                "server-not-answering",
+                message,
+                "Read the app's log with npm run logs -- app, then run npm run doctor again.",
+            )];
+        }
+    };
+    let json = answer.json.as_ref();
+    if answer.status == 404 {
+        return vec![Finding::warn("server-too-old", "This version of OneUptime cannot tell the doctor how its databases, migrations, queues and setup are.", "Update OneUptime with npm run update, then run npm run doctor again.")];
+    }
+    if answer.status == 400 || answer.status == 401 {
+        return vec![if words_key_file.is_empty() {
+            Finding::warn("server-key-refused", format!("OneUptime did not accept ONEUPTIME_SECRET from {CONFIG_FILE}, so it runs with another one and the doctor cannot ask it how it is."), format!("Run npm start, so OneUptime runs with the settings in {CONFIG_FILE}."))
+        } else {
+            Finding::warn("server-key-refused", format!("OneUptime did not accept ONEUPTIME_SECRET from {CONFIG_FILE}, so the doctor cannot ask it how it is: OneUptime reads its key from {words_key_file}, the file ONEUPTIME_SECRET_FILE in {CONFIG_FILE} names, which holds another."), format!("Set ONEUPTIME_SECRET in {CONFIG_FILE} to the key in that file, as npm run doctor and the ingress present it. Then run npm start, and {restart_app}."))
+        }];
+    }
+    let Some(json) = json.filter(|_| answer.status == 200) else {
+        return vec![Finding::warn(
+            "server-answer-unreadable",
+            format!(
+                "OneUptime could not say how its databases, migrations, queues and setup are ({}).",
+                answer_of(asked)
+            ),
+            "Read the app's log with npm run logs -- app.",
+        )];
+    };
+    answered_findings(json, public_url)
+}
+
+/// What JavaScript takes for true.
+fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// A value as a template literal shows it.
+fn display_of(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn answered_findings(answer: &Value, public_url: Option<&str>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut notes = Vec::new();
+    for entry in array_of(answer, "findings") {
+        let sentence = text_of(entry, "sentence").filter(|text| !text.is_empty());
+        let level = match text_of(entry, "level") {
+            Some("fix") => Level::Fix,
+            Some("warn") => Level::Warn,
+            Some("info") => Level::Note,
+            _ => continue,
+        };
+        let Some(sentence) = sentence else { continue };
+        let fix = (level != Level::Note)
+            .then(|| server_fix_of(entry, public_url))
+            .flatten();
+        let guide = server_guide_of(entry, fix.as_deref());
+        let title = text_of(entry, "title").filter(|text| !text.is_empty());
+        let mut made = Finding::new(
+            text_of(entry, "id").unwrap_or_default(),
+            level,
+            format!(
+                "{}{sentence}",
+                title.map(|title| format!("{title}: ")).unwrap_or_default()
+            ),
+            fix,
+        );
+        made.component = title.map(str::to_string);
+        made.details = array_of(entry, "details")
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| format!("- {}", line.trim()))
+            .collect();
+        made.from_server = true;
+        made.sentence = Some(sentence.to_string());
+        made.guide = guide;
+        if level == Level::Note {
+            notes.push(made);
+        } else {
+            findings.push(made);
+        }
+    }
+    findings.extend(unchecked_notes_of(answer));
+    if findings.is_empty() {
+        let queues_checked = array_of(answer, "checked")
+            .iter()
+            .any(|check| check.as_str() == Some("queue-workers"));
+        findings.push(Finding::ok("server-healthy", if queues_checked {
+            "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up."
+        } else {
+            "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up."
+        }));
+        if !queues_checked {
+            findings.push(Finding::note("queue-workers-unchecked", "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check."));
+        }
+    }
+    let version = answer.get("version");
+    let current = version
+        .and_then(|version| text_of(version, "current"))
+        .filter(|text| !text.is_empty());
+    let update = version
+        .and_then(|version| version.get("isUpdateAvailable"))
+        .is_some_and(is_truthy);
+    if let Some(current) = current.filter(|_| !update) {
+        let latest = version
+            .and_then(|version| version.get("latest"))
+            .is_some_and(is_truthy);
+        findings.push(Finding::ok(
+            "version-current",
+            if latest {
+                format!("OneUptime {current}, the latest release.")
+            } else {
+                format!("OneUptime {current}.")
+            },
+        ));
+    }
+    findings.extend(notes);
+    findings
+}
+
+fn product_list(products: &[Value]) -> String {
+    let titles: Vec<String> = products
+        .iter()
+        .map(|entry| {
+            text_of(entry, "title")
+                .filter(|text| !text.is_empty())
+                .or_else(|| text_of(entry, "product"))
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    if titles.len() > PRODUCTS_NAMED {
+        format!(
+            "{} and {} more",
+            titles[..PRODUCTS_NAMED].join(", "),
+            titles.len() - PRODUCTS_NAMED
+        )
+    } else {
+        listed(&titles)
+    }
+}
+
+/// ServerFindings.js's `productsFindings`, with the Docker Compose words.
+pub fn products_findings(products: Option<&Value>, public_url: Option<&str>) -> Vec<Finding> {
+    let Some(products) = products.filter(|value| value.is_object()) else {
+        return Vec::new();
+    };
+    let mut findings = Vec::new();
+    let switched_off = array_of(products, "switchedOff");
+    let off_by_ingestion = array_of(products, "offByIngestion");
+    let unknown: Vec<&str> = array_of(products, "unknownNames")
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .collect();
+    let is_saved = text_of(products, "source") == Some("saved");
+    if switched_off.is_empty() {
+        findings.push(Finding::ok(
+            "products-all-on",
+            "Products: every product is switched on.",
+        ));
+    } else {
+        let count = format!(
+            "{} of {} on",
+            products
+                .get("onCount")
+                .map(display_of)
+                .unwrap_or_else(|| "undefined".to_string()),
+            products
+                .get("switchableCount")
+                .map(display_of)
+                .unwrap_or_else(|| "undefined".to_string())
+        );
+        let place = if is_saved {
+            format!(
+                "set in the Admin Dashboard{}",
+                public_url
+                    .map(|url| format!(" at {url}{PRODUCTS_ADMIN_PATH}"))
+                    .unwrap_or_default()
+            )
+        } else {
+            format!("set by SERVER_PRODUCTS in {CONFIG_FILE}")
+        };
+        let preset = text_of(products, "presetTitle").filter(|text| !text.is_empty());
+        findings.push(Finding::note(
+            "products-switched-off",
+            match preset {
+                Some(preset) => format!("Products: {preset} ({count}), {place}."),
+                None => format!(
+                    "Products: {count}, {place}. Switched off: {}.",
+                    product_list(switched_off)
+                ),
+            },
+        ));
+    }
+    if !is_saved && !unknown.is_empty() {
+        findings.push(Finding::warn(
+            "products-unknown-names",
+            format!(
+                "SERVER_PRODUCTS in {CONFIG_FILE} names what OneUptime does not know, so it left {} out: {}.",
+                if unknown.len() == 1 { "it" } else { "them" },
+                unknown.join(", ")
+            ),
+            format!("Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run npm start. See {PRODUCTS_GUIDE}"),
+        ));
+    }
+    if products
+        .get("isTelemetryIngestionStopped")
+        .is_some_and(is_truthy)
+        && !off_by_ingestion.is_empty()
+    {
+        findings.push(Finding::note(
+            "telemetry-ingestion-stopped",
+            format!(
+                "Telemetry ingestion is stopped (DISABLE_TELEMETRY_INGESTION=true), so {} {} off for every project.",
+                product_list(off_by_ingestion),
+                if off_by_ingestion.len() == 1 { "is" } else { "are" }
+            ),
+        ));
+    }
+    if products
+        .get("shouldSuggestStoppingIngestion")
+        .is_some_and(is_truthy)
+    {
+        findings.push(Finding::note(
+            "telemetry-ingestion-unneeded",
+            format!("Every telemetry product is switched off, but telemetry ingestion still runs. You can also stop it to save memory: set DISABLE_TELEMETRY_INGESTION=true in {CONFIG_FILE}, then run npm start."),
+        ));
+    }
+    findings
+}
+
+/// ChangedDefaults.js's `withoutFindingsSaid`: the server's findings that a
+/// finding here says in their place, left out.
+pub fn without_findings_said(asked: Option<Asked>, findings: &[Finding]) -> Option<Asked> {
+    let said: Vec<&str> = findings
+        .iter()
+        .flat_map(|entry| entry.covers.iter().map(String::as_str))
+        .collect();
+    let Some(Ok(mut answer)) = asked else {
+        return asked;
+    };
+    if let Some(list) = answer
+        .json
+        .as_mut()
+        .and_then(|json| json.get_mut("findings"))
+        .and_then(Value::as_array_mut)
+    {
+        list.retain(|entry| !text_of(entry, "id").is_some_and(|id| said.contains(&id)));
+    }
+    Some(Ok(answer))
+}
