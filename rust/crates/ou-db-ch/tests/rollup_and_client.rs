@@ -980,6 +980,46 @@ async fn clickhouse_client_parameterized_queries_timeout_deletes_wal_and_migrati
     let unreachable = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     assert!(unreachable.ping().await.is_err());
 
+    // 11. A ping the server answers with an error, an insert it runs out of
+    // time on, and a statement that brings its own SETTINGS clause, which is
+    // sent without a second one.
+    let failing = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}/ERR_500")))?;
+    match failing.ping().await {
+        Err(ClickHouseError::Http(message)) => {
+            assert_eq!(message, "ping failed with status 500 Internal Server Error");
+        }
+        other => return Err(format!("expected a failed ping, got {other:?}").into()),
+    }
+    match client
+        .insert_json_each_row_bytes("TIMEOUT_ME", b"{\"a\":1}\n")
+        .await
+    {
+        Err(ClickHouseError::Timeout(message)) => {
+            assert_eq!(
+                message,
+                "insert HTTP 504 Gateway Timeout: Code: 159. TIMEOUT_EXCEEDED"
+            );
+        }
+        other => return Err(format!("expected an insert timeout, got {other:?}").into()),
+    }
+    client
+        .execute_statement(
+            &Statement::from_sql("SELECT OWN_CLAUSE SETTINGS max_threads = 1"),
+            &QuerySettings::interactive(),
+        )
+        .await?;
+    let own_settings = captured_requests
+        .lock()
+        .iter()
+        .find(|r| r.contains("OWN_CLAUSE"))
+        .cloned()
+        .ok_or("the statement was not sent")?;
+    assert_eq!(
+        own_settings.matches(" SETTINGS ").count(),
+        1,
+        "{own_settings}"
+    );
+
     server.abort();
     Ok(())
 }

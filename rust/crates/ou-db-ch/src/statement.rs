@@ -3,7 +3,7 @@
 //! matching `packages/Common/Server/Utils/AnalyticsDatabase/Statement.ts`.
 
 use crate::ClickHouseError;
-use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -183,13 +183,14 @@ pub fn parse_datetime_value(value: &Value) -> Result<DateTime<Utc>, ClickHouseEr
             .single()
             .ok_or_else(|| ClickHouseError::BadQuery(format!("invalid epoch timestamp: {ms}")));
     }
-    if let Some(f) = value.as_f64() {
-        if f.is_finite() {
-            let ms = f.round() as i64;
-            if let Some(dt) = Utc.timestamp_millis_opt(ms).single() {
-                return Ok(dt);
-            }
-        }
+    // A JSON number is always finite; a float far outside chrono's range
+    // saturates to i64's ends, which have no date either.
+    if let Some(dt) = value
+        .as_f64()
+        .filter(|f| f.is_finite())
+        .and_then(|f| Utc.timestamp_millis_opt(f.round() as i64).single())
+    {
+        return Ok(dt);
     }
     Err(ClickHouseError::BadQuery(format!(
         "expected a valid date/time value, got {value}"
@@ -218,9 +219,7 @@ pub fn parse_datetime_str(raw: &str) -> Result<DateTime<Utc>, ClickHouseError> {
         }
     }
     if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-        if let Some(naive) = date.and_hms_opt(0, 0, 0) {
-            return Ok(Utc.from_utc_datetime(&naive));
-        }
+        return Ok(Utc.from_utc_datetime(&date.and_time(NaiveTime::MIN)));
     }
     Err(ClickHouseError::BadQuery(format!(
         "invalid date/time string: {trimmed:?}"
@@ -787,38 +786,32 @@ fn rewrite_placeholders(sql: &str, offset: usize) -> String {
         return sql.to_string();
     }
     let mut out = String::with_capacity(sql.len() + 16);
-    let bytes = sql.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'{' && i + 2 < bytes.len() && bytes[i + 1] == b'p' {
-            let mut j = i + 2;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
+    let mut rest = sql;
+    while let Some(at) = rest.find("{p") {
+        out.push_str(&rest[..at]);
+        out.push_str("{p");
+        let after = &rest[at + 2..];
+        // A placeholder is `{p<digits>[suffix]:<Type>}`; any other `{p` is text.
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        let name_end = digits
+            + after[digits..]
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+        let renumbered = after[..digits]
+            .parse::<usize>()
+            .ok()
+            .filter(|_| after[name_end..].starts_with(':'))
+            .and_then(|n| n.checked_add(offset));
+        rest = match renumbered {
+            Some(n) => {
+                out.push_str(&n.to_string());
+                &after[digits..]
             }
-            if j > i + 2 {
-                // Capture optional suffix (`_t`, `_c`, `_0`) before `:`
-                let mut k = j;
-                while k < bytes.len() && (bytes[k].is_ascii_alphanumeric() || bytes[k] == b'_') {
-                    k += 1;
-                }
-                if k < bytes.len() && bytes[k] == b':' {
-                    if let Ok(n) = sql[i + 2..j].parse::<usize>() {
-                        out.push_str("{p");
-                        out.push_str(&(n + offset).to_string());
-                        out.push_str(&sql[j..=k]);
-                        i = k + 1;
-                        continue;
-                    }
-                }
-            }
-        }
-        if let Some(ch) = sql[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
-        }
+            None => after,
+        };
     }
+    out.push_str(rest);
     out
 }
 
