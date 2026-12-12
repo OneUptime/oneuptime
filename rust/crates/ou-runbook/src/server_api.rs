@@ -312,12 +312,15 @@ impl WrongComponentKeyLimit {
 
 /// Sliding 1-minute rate limiter for webhooks (IP & per-runbook buckets).
 #[derive(Debug, Default)]
-struct SlidingMinuteLimiter {
+pub struct SlidingMinuteLimiter {
     buckets: RwLock<HashMap<String, VecDeque<DateTime<Utc>>>>,
 }
 
 impl SlidingMinuteLimiter {
-    fn try_consume(&self, key: &str, limit: usize, now: DateTime<Utc>) -> Result<(), u64> {
+    /// Counts a call against `key` at `now` when fewer than `limit` calls
+    /// were counted in the minute before it; otherwise answers the seconds
+    /// until the oldest of them leaves the window.
+    pub fn try_consume(&self, key: &str, limit: usize, now: DateTime<Utc>) -> Result<(), u64> {
         let cutoff = now - ChronoDuration::seconds(60);
         let mut guard = self.buckets.write();
         let queue = guard.entry(key.to_string()).or_default();
@@ -370,7 +373,7 @@ pub struct RunbookServerState {
     /// Legacy `/runbook-agent-ingest` agents observed (bounded to 1000).
     legacy_agents_seen: RwLock<HashSet<String>>,
     /// Webhook IP & per-runbook rate limiter.
-    webhook_limiter: SlidingMinuteLimiter,
+    pub webhook_limiter: SlidingMinuteLimiter,
     /// Brute-force lockout tracker for component keys.
     pub key_lockout: WrongComponentKeyLimit,
 }
@@ -777,9 +780,8 @@ fn json_error(status: StatusCode, message: &str) -> Response {
 
 fn json_error_with_retry_after(status: StatusCode, body: Value, retry_after_secs: u64) -> Response {
     let mut resp = (status, Json(body)).into_response();
-    if let Ok(val) = HeaderValue::from_str(&retry_after_secs.to_string()) {
-        resp.headers_mut().insert(header::RETRY_AFTER, val);
-    }
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_secs));
     resp
 }
 
@@ -1514,7 +1516,7 @@ async fn handle_runner_heartbeat(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    if let Some(rec) = state.runners.write().get_mut(&runner.id) {
+    state.runners.write().entry(runner.id).and_modify(|rec| {
         rec.last_alive = Some(now);
         rec.connection_status = RunnerConnectionStatus::Connected;
         if let Some(v) = version {
@@ -1536,7 +1538,7 @@ async fn handle_runner_heartbeat(
                     .collect();
             }
         }
-    }
+    });
 
     state
         .engine
@@ -1895,9 +1897,9 @@ async fn handle_runner_disconnect(
         Err(resp) => return resp,
     };
     let now = Utc::now();
-    if let Some(rec) = state.runners.write().get_mut(&runner.id) {
+    state.runners.write().entry(runner.id).and_modify(|rec| {
         rec.connection_status = RunnerConnectionStatus::Disconnected;
-    }
+    });
     state
         .engine
         .record_runner_heartbeat(runner.id, now, RunnerConnectionStatus::Disconnected);
@@ -1976,14 +1978,14 @@ async fn handle_register_kubernetes_agent(
             );
         }
         let new_key = generate_webhook_secret_key();
-        if let Some(slot) = state.runners.write().get_mut(&ex.id) {
+        state.runners.write().entry(ex.id).and_modify(|slot| {
             slot.key = new_key.clone();
             if version.is_some() {
                 slot.version = version;
             }
             slot.connection_status = RunnerConnectionStatus::Connected;
             slot.last_alive = Some(now);
-        }
+        });
         return kubernetes_agent_runner_identity(ex.id, &new_key, cluster_name, "already_bound");
     }
 
@@ -2153,14 +2155,14 @@ async fn handle_k8s_ai_register(
             );
         }
         let agent_key = generate_webhook_secret_key();
-        if let Some(slot) = state.k8s_ai_agents.write().get_mut(&ex.id) {
+        state.k8s_ai_agents.write().entry(ex.id).and_modify(|slot| {
             slot.key = agent_key.clone();
             slot.connection_status = RunnerConnectionStatus::Connected;
             slot.last_alive = Some(now);
             if version.is_some() {
                 slot.version = version;
             }
-        }
+        });
         return k8s_ai_agent_identity(ex.id, &agent_key, cluster_name);
     }
 
@@ -2199,10 +2201,14 @@ async fn handle_k8s_ai_heartbeat(
         Ok(a) => a,
         Err(r) => return r,
     };
-    if let Some(slot) = state.k8s_ai_agents.write().get_mut(&agent.id) {
-        slot.last_alive = Some(Utc::now());
-        slot.connection_status = RunnerConnectionStatus::Connected;
-    }
+    state
+        .k8s_ai_agents
+        .write()
+        .entry(agent.id)
+        .and_modify(|slot| {
+            slot.last_alive = Some(Utc::now());
+            slot.connection_status = RunnerConnectionStatus::Connected;
+        });
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
 
@@ -2281,9 +2287,13 @@ async fn handle_k8s_ai_disconnect(
         Ok(a) => a,
         Err(r) => return r,
     };
-    if let Some(slot) = state.k8s_ai_agents.write().get_mut(&agent.id) {
-        slot.connection_status = RunnerConnectionStatus::Disconnected;
-    }
+    state
+        .k8s_ai_agents
+        .write()
+        .entry(agent.id)
+        .and_modify(|slot| {
+            slot.connection_status = RunnerConnectionStatus::Disconnected;
+        });
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
 
@@ -2382,15 +2392,19 @@ async fn handle_resource_ai_register(
             );
         }
         let agent_key = generate_webhook_secret_key();
-        if let Some(slot) = state.resource_ai_agents.write().get_mut(&ex.id) {
-            slot.key = agent_key.clone();
-            slot.resource_name = resource_name.clone();
-            slot.connection_status = RunnerConnectionStatus::Connected;
-            slot.last_alive = Some(now);
-            if version.is_some() {
-                slot.version = version;
-            }
-        }
+        state
+            .resource_ai_agents
+            .write()
+            .entry(ex.id)
+            .and_modify(|slot| {
+                slot.key = agent_key.clone();
+                slot.resource_name = resource_name.clone();
+                slot.connection_status = RunnerConnectionStatus::Connected;
+                slot.last_alive = Some(now);
+                if version.is_some() {
+                    slot.version = version;
+                }
+            });
         return resource_ai_agent_identity(ex.id, &agent_key, resource_identifier, &resource_name);
     }
 
@@ -2437,10 +2451,14 @@ async fn handle_resource_ai_heartbeat(
         Ok(a) => a,
         Err(r) => return r,
     };
-    if let Some(slot) = state.resource_ai_agents.write().get_mut(&agent.id) {
-        slot.last_alive = Some(Utc::now());
-        slot.connection_status = RunnerConnectionStatus::Connected;
-    }
+    state
+        .resource_ai_agents
+        .write()
+        .entry(agent.id)
+        .and_modify(|slot| {
+            slot.last_alive = Some(Utc::now());
+            slot.connection_status = RunnerConnectionStatus::Connected;
+        });
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
 
@@ -2540,9 +2558,13 @@ async fn handle_resource_ai_disconnect(
         Ok(a) => a,
         Err(r) => return r,
     };
-    if let Some(slot) = state.resource_ai_agents.write().get_mut(&agent.id) {
-        slot.connection_status = RunnerConnectionStatus::Disconnected;
-    }
+    state
+        .resource_ai_agents
+        .write()
+        .entry(agent.id)
+        .and_modify(|slot| {
+            slot.connection_status = RunnerConnectionStatus::Disconnected;
+        });
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
 
