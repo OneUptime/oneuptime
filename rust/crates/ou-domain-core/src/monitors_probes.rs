@@ -3,12 +3,13 @@
 
 use crate::state::{
     AuditLogEntry, CoreDomainState, MonitorRecord, MonitorStatusTimelineRow,
-    MonitorTemplateChangeRecord,
+    MonitorTemplateChangeRecord, ProbeRecord,
 };
 use crate::{
-    assert_authenticated_project_principal, assert_credential_can_write,
-    assert_credentials_present, assert_master_admin, assert_permitted_in_project,
-    assert_tenant_scoped, authenticate, parse_json_object, parse_uuid, DomainError,
+    assert_authenticated_project_member, assert_authenticated_project_principal,
+    assert_credential_can_write, assert_credentials_present, assert_master_admin,
+    assert_permitted_in_project, assert_tenant_scoped, authenticate, parse_json_object, parse_uuid,
+    DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -65,6 +66,69 @@ pub const PACKET_CAPTURE_STOP_REFUSED_MESSAGE: &str = "You do not have permissio
 
 /// Node's `PACKET_CAPTURE_DOWNLOAD_REFUSED_MESSAGE`.
 pub const PACKET_CAPTURE_DOWNLOAD_REFUSED_MESSAGE: &str = "You do not have permission to download packet captures. Ask a Project Admin for the Download Packet Capture permission.";
+
+/// Who reads a project's probes: the Probe model's read list, Node's
+/// `PROBE_PICKER_READERS` (`Models/DatabaseModels/Probe.ts`) - its readers,
+/// and whoever may pick a probe for a monitor, a network device, a
+/// discovery scan, a site or a vCenter. Probes are a table of no product,
+/// so no product level is added to it.
+pub const PROBE_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "MonitorAdmin",
+    "MonitorMember",
+    "MonitorViewer",
+    "SettingsAdmin",
+    "SettingsMember",
+    "SettingsViewer",
+    "ReadProjectProbe",
+    "CreateProjectMonitor",
+    "EditProjectMonitor",
+    "ReadProjectMonitor",
+    "CreateAllOperationalResources",
+    "EditAllOperationalResources",
+    "ReadAllOperationalResources",
+    "CreateMonitorProbe",
+    "EditMonitorProbe",
+    "ReadMonitorProbe",
+    "CreateNetworkDevice",
+    "EditNetworkDevice",
+    "ReadNetworkDevice",
+    "CreateNetworkDeviceDiscoveryScan",
+    "EditNetworkDeviceDiscoveryScan",
+    "ReadNetworkDeviceDiscoveryScan",
+    "CreateNetworkSite",
+    "EditNetworkSite",
+    "ReadNetworkSite",
+    "CreateVMwareVCenter",
+    "EditVMwareVCenter",
+    "ReadVMwareVCenter",
+];
+
+/// Who reads a project's network devices: the NetworkDevice model's read
+/// list (`Models/DatabaseModels/NetworkDevice.ts`), with the Network
+/// product's levels beside the roles they follow.
+pub const NETWORK_DEVICE_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "SettingsAdmin",
+    "SettingsMember",
+    "SettingsViewer",
+    "ReadNetworkDevice",
+    "NetworkAdmin",
+    "NetworkMember",
+    "NetworkViewer",
+];
+
+/// Node's refusal of a record that is not of the project the request names
+/// (`CommonAPI.assertResourceBelongsToProject`), whether it is another
+/// project's or does not exist.
+pub const NOT_THIS_PROJECTS_DATA_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
 
 /// Mounts all Monitor, MonitorTemplate, MonitorGroup, Probe, and PacketCapture routes.
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
@@ -1260,31 +1324,39 @@ async fn probe_work_status(
     Ok(Json(json!({ "probes": items })))
 }
 
-async fn require_accessible_probe(
+/// What a project probe's own page reads it with (Node's ProbeAPI
+/// `/:id/device-poll-capacity`, `/:id/self-checks`, `/:id/key-refusal` and
+/// `/:id/recent-problems`): a signed-in member of the project the request
+/// names - an API key is refused - holding one of the permissions of each
+/// of `required`'s lists, and a probe of that project. Another project's
+/// probe, a global probe (no project's row) and one that does not exist are
+/// refused alike, so the route tells nobody which ids exist elsewhere; a
+/// master administrator is held to the project the request names too.
+async fn require_project_probe(
     state: &CoreDomainState,
     probe_id: &str,
     headers: &HeaderMap,
     qp: HashMap<String, String>,
-) -> Result<crate::state::ProbeRecord, DomainError> {
+    required: &[(&[&str], &str)],
+) -> Result<ProbeRecord, DomainError> {
     let pid = parse_uuid(probe_id, "Invalid probe ID.")?;
     let props = authenticate(state, headers, HashMap::new(), qp, None).await?;
-    assert_credentials_present(&props)?;
-    let probe = state
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_member(&props, &project_id)?;
+    for (permissions, refusal) in required {
+        assert_permitted_in_project(&props, &project_id, permissions, refusal)?;
+    }
+    state
         .store
         .get_probe(&pid)
         .await?
-        .ok_or_else(|| DomainError::NotFound("Probe not found.".to_string()))?;
-    if !(props.is_root || props.is_master_admin || probe.is_global_probe) {
-        let project_id = assert_tenant_scoped(&props)?;
-        if !probe
-            .project_id
-            .as_deref()
-            .is_some_and(|p| p.eq_ignore_ascii_case(&project_id))
-        {
-            return Err(DomainError::NotFound("Probe not found.".to_string()));
-        }
-    }
-    Ok(probe)
+        .filter(|probe| {
+            probe
+                .project_id
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(&project_id))
+        })
+        .ok_or_else(|| DomainError::NotAuthorized(NOT_THIS_PROJECTS_DATA_MESSAGE.to_string()))
 }
 
 async fn probe_device_poll_capacity(
@@ -1293,7 +1365,23 @@ async fn probe_device_poll_capacity(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let probe = require_accessible_probe(&state, &id, &headers, qp).await?;
+    let probe = require_project_probe(
+        &state,
+        &id,
+        &headers,
+        qp,
+        &[
+            (
+                PROBE_READ_PERMISSIONS,
+                "What a probe needs to keep up takes a role that can read probes.",
+            ),
+            (
+                NETWORK_DEVICE_READ_PERMISSIONS,
+                "What a probe needs to keep up takes a role that can read network devices.",
+            ),
+        ],
+    )
+    .await?;
     Ok(Json(json!({
         "probeId": probe.id,
         "capacity": probe.device_poll_capacity,
@@ -1308,7 +1396,17 @@ async fn probe_self_checks(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let probe = require_accessible_probe(&state, &id, &headers, qp).await?;
+    let probe = require_project_probe(
+        &state,
+        &id,
+        &headers,
+        qp,
+        &[(
+            PROBE_READ_PERMISSIONS,
+            "A probe's self-checks take a role that can read probes.",
+        )],
+    )
+    .await?;
     Ok(Json(json!({
         "probeId": probe.id,
         "selfChecks": probe.self_checks,
@@ -1321,7 +1419,17 @@ async fn probe_key_refusal(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let probe = require_accessible_probe(&state, &id, &headers, qp).await?;
+    let probe = require_project_probe(
+        &state,
+        &id,
+        &headers,
+        qp,
+        &[(
+            PROBE_READ_PERMISSIONS,
+            "Why a probe was refused takes a role that can read probes.",
+        )],
+    )
+    .await?;
     Ok(Json(json!({
         "probeId": probe.id,
         "keyRefusal": probe.key_refusal,
@@ -1334,7 +1442,18 @@ async fn probe_recent_problems(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let probe = require_accessible_probe(&state, &id, &headers, qp).await?;
+    // Its log lines can name what its monitors check: owners and admins only.
+    let probe = require_project_probe(
+        &state,
+        &id,
+        &headers,
+        qp,
+        &[(
+            &["ProjectOwner", "ProjectAdmin"],
+            "A probe's recent problems and startup settings take a Project Owner or Project Admin.",
+        )],
+    )
+    .await?;
     Ok(Json(json!({
         "probeId": probe.id,
         "recentProblems": probe.recent_problems,

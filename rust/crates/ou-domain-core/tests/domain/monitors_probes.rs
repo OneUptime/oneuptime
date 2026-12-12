@@ -21,6 +21,11 @@ use uuid::Uuid;
 const NO_ACCESS: &str = "You do not have access to this project.";
 const READ_ONLY: &str = "This credential is read-only and cannot perform write operations.";
 const MASTER_ONLY: &str = "Master administrator access is required.";
+const NOT_A_MEMBER: &str = "You are not a member of this project.";
+const NEEDS_SESSION: &str =
+    "This endpoint requires a signed-in user session and cannot be called with an API key.";
+/// Node's refusal of a record of another project, or of none.
+const NOT_THIS_PROJECTS: &str = "You are not authorized to access this project's data.";
 /// Node's refusals of the packet capture routes
 /// (`Types/PacketCapture/PacketCapturePermissions.ts`).
 const STOP_REFUSED: &str = "You do not have permission to stop packet captures. Ask a Project Admin for the Start Packet Capture permission.";
@@ -2214,4 +2219,166 @@ async fn stopping_a_capture_takes_the_permission_to_start_one() -> TestResult {
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
     }
     Ok(())
+}
+
+/// The refusals of a project probe's own page: no credentials (401), no
+/// project (400), an API key (422), somebody outside the project (422) -
+/// even naming the project the probe belongs to - an id that is not a
+/// UUID, and a probe that is not the project's: another project's, a
+/// global probe, or none (422), for a master administrator as well.
+async fn assert_a_project_probes_page(fx: &Fixture, route: &str) -> TestResult {
+    let uri = format!("/api/probe/{PROJECT_PROBE}/{route}");
+    fx.get(&uri)
+        .project(PROJECT)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    fx.get(&uri)
+        .bearer(&fx.owner)
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+    fx.get(&uri)
+        .as_api_key()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NEEDS_SESSION);
+    fx.get(&uri)
+        .as_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
+    fx.get(&format!("/api/probe/{FOREIGN_PROBE}/{route}"))
+        .bearer(&fx.outsider)
+        .project(OTHER_PROJECT)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
+    fx.get(&format!("/api/probe/nope/{route}"))
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
+    for id in [FOREIGN_PROBE, GLOBAL_PROBE, MISSING] {
+        for caller in [
+            fx.get(&format!("/api/probe/{id}/{route}")).as_owner(),
+            fx.get(&format!("/api/probe/{id}/{route}")).as_master(),
+        ] {
+            caller
+                .send()
+                .await?
+                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_THIS_PROJECTS);
+        }
+    }
+    Ok(())
+}
+
+/// What a probe needs to keep up with its network devices is for the
+/// members of its project who may read both probes and network devices.
+#[tokio::test]
+async fn a_probes_device_poll_capacity_is_for_its_projects_readers() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let uri = format!("/api/probe/{PROJECT_PROBE}/device-poll-capacity");
+    let reply = fx.get(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "probeId": PROJECT_PROBE, "capacity": 100, "activePolls": 12, "remaining": 88 })
+    );
+    fx.get(&uri).as_master().send().await?.assert_ok();
+
+    grant(&fx.resolver, MEMBER, PROJECT, &["ReadProjectIncident"]);
+    fx.get(&uri).as_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "What a probe needs to keep up takes a role that can read probes.",
+    );
+    grant(&fx.resolver, MEMBER, PROJECT, &["ReadProjectProbe"]);
+    fx.get(&uri).as_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "What a probe needs to keep up takes a role that can read network devices.",
+    );
+    grant(
+        &fx.resolver,
+        MEMBER,
+        PROJECT,
+        &["ReadProjectProbe", "NetworkViewer"],
+    );
+    fx.get(&uri).as_member().send().await?.assert_ok();
+    grant(&fx.resolver, MEMBER, PROJECT, &["ReadNetworkDevice"]);
+    fx.get(&uri).as_member().send().await?.assert_ok();
+    assert_a_project_probes_page(&fx, "device-poll-capacity").await
+}
+
+/// A probe's self-checks, and why its key was last refused, are for the
+/// members of its project who may read probes.
+#[tokio::test]
+async fn a_probes_self_checks_and_key_refusal_are_for_its_projects_readers() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let self_checks = format!("/api/probe/{PROJECT_PROBE}/self-checks");
+    let key_refusal = format!("/api/probe/{PROJECT_PROBE}/key-refusal");
+    let reply = fx.get(&self_checks).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "probeId": PROJECT_PROBE, "selfChecks": [{ "check": "icmp", "ok": true }] })
+    );
+    let reply = fx.get(&key_refusal).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "probeId": PROJECT_PROBE,
+            "keyRefusal": { "at": "2026-01-01T00:00:00Z", "fromAddress": "10.0.0.9" },
+        })
+    );
+
+    grant(&fx.resolver, MEMBER, PROJECT, &["ReadProjectIncident"]);
+    fx.get(&self_checks).as_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "A probe's self-checks take a role that can read probes.",
+    );
+    fx.get(&key_refusal).as_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Why a probe was refused takes a role that can read probes.",
+    );
+    for permission in ["MonitorViewer", "ReadMonitorProbe", "ReadVMwareVCenter"] {
+        grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
+        fx.get(&self_checks).as_member().send().await?.assert_ok();
+        fx.get(&key_refusal).as_member().send().await?.assert_ok();
+    }
+    assert_a_project_probes_page(&fx, "self-checks").await?;
+    assert_a_project_probes_page(&fx, "key-refusal").await
+}
+
+/// A probe's recent problems - its log lines can name what its monitors
+/// check - are for its project's owners and admins.
+#[tokio::test]
+async fn a_probes_recent_problems_take_a_project_owner_or_admin() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let uri = format!("/api/probe/{PROJECT_PROBE}/recent-problems");
+    let reply = fx.get(&uri).as_owner().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "probeId": PROJECT_PROBE,
+            "recentProblems": [{ "level": "warn", "message": "slow DNS" }],
+        })
+    );
+    for permissions in [
+        &["ProjectMember"][..],
+        &["ReadProjectProbe", "SettingsAdmin"],
+    ] {
+        grant(&fx.resolver, MEMBER, PROJECT, permissions);
+        fx.get(&uri).as_member().send().await?.assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "A probe's recent problems and startup settings take a Project Owner or Project Admin.",
+        );
+    }
+    grant(&fx.resolver, MEMBER, PROJECT, &["ProjectAdmin"]);
+    fx.get(&uri).as_member().send().await?.assert_ok();
+    assert_a_project_probes_page(&fx, "recent-problems").await
 }
