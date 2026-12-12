@@ -1538,12 +1538,10 @@ pub fn validate_runbook_inputs(
         }
     }
 
-    let Some(val) = body else {
+    // Node's `readRunbookInputs`: no body, null and "" are all no inputs.
+    let Some(val) = body.filter(|val| !val.is_null() && val.as_str() != Some("")) else {
         return Ok(Map::new());
     };
-    if val.is_null() {
-        return Ok(Map::new());
-    }
     let Some(obj) = val.as_object() else {
         return Err(RunbookInputsRefusal::NotAnObject);
     };
@@ -1590,27 +1588,27 @@ pub fn validate_runbook_inputs(
     Ok(obj.clone())
 }
 
-/// Converts a top-level input key into `ONEUPTIME_INPUT_<UPPER_ALNUM_UNDERSCORE>`.
+/// Converts a top-level input key into `ONEUPTIME_INPUT_<UPPER_ALNUM_UNDERSCORE>`,
+/// as Node's `getRunbookInputVariableName` does: the name's length is
+/// counted in UTF-16 units, as JavaScript counts it, and the name is
+/// upper-cased with Unicode's full mapping (`ß` becomes `SS`) before every
+/// character but A-Z and 0-9 becomes `_`.
 pub fn runbook_input_variable_name(name: &str) -> Option<String> {
-    if name.is_empty() || name.len() > RUNBOOK_INPUT_MAX_NAME_LENGTH {
+    let length = name.encode_utf16().count();
+    if length == 0 || length > RUNBOOK_INPUT_MAX_NAME_LENGTH {
         return None;
     }
     let mut written = String::with_capacity(name.len());
     let mut has_alnum = false;
-    for ch in name.chars() {
-        let up = ch.to_ascii_uppercase();
-        if up.is_ascii_uppercase() || up.is_ascii_digit() {
+    for ch in name.to_uppercase().chars() {
+        if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
             has_alnum = true;
-            written.push(up);
+            written.push(ch);
         } else {
             written.push('_');
         }
     }
-    if has_alnum {
-        Some(format!("{RUNBOOK_INPUT_VARIABLE_PREFIX}{written}"))
-    } else {
-        None
-    }
+    has_alnum.then(|| format!("{RUNBOOK_INPUT_VARIABLE_PREFIX}{written}"))
 }
 
 /// Builds the safe `ONEUPTIME_INPUT_*`, `ONEUPTIME_INPUTS`, and `ONEUPTIME_TRIGGER`
