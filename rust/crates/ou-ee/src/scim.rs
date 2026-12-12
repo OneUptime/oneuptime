@@ -291,36 +291,14 @@ pub fn evaluate_below_plan_scim(
 
     match resource_kind {
         "Users" if *method == Method::PUT => {
-            if payload.get("active").and_then(|v| v.as_bool()) == Some(false) {
+            if requested_user_active(payload, true) == Some(false) {
                 BelowPlanDecision::AllowDeprovisionOnly(serde_json::json!({ "active": false }))
             } else {
                 BelowPlanDecision::Reject402
             }
         }
         "Users" if *method == Method::PATCH => {
-            let ops = payload
-                .get("Operations")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let deactivates = ops.iter().any(|op| {
-                let is_replace = op
-                    .get("op")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|s| s.eq_ignore_ascii_case("replace"));
-                let path_active = op
-                    .get("path")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|p| p.eq_ignore_ascii_case("active"));
-                let val_false = op.get("value").and_then(|v| v.as_bool()) == Some(false)
-                    || op
-                        .get("value")
-                        .and_then(|v| v.get("active"))
-                        .and_then(|v| v.as_bool())
-                        == Some(false);
-                is_replace && (path_active || op.get("path").is_none()) && val_false
-            });
-            if deactivates {
+            if requested_user_active(payload, false) == Some(false) {
                 BelowPlanDecision::AllowDeprovisionOnly(serde_json::json!({
                     "Operations": [{ "op": "replace", "path": "active", "value": false }]
                 }))
@@ -375,6 +353,75 @@ pub fn evaluate_below_plan_scim(
             }
         }
         _ => BelowPlanDecision::Reject402,
+    }
+}
+
+/// What a user's `PUT` (`is_put`) or `PATCH` body says of `active`, read as
+/// Node reads it (`readScimUserResource`, `applyScimUserPatch`,
+/// `readScimActive`), or `None` when it says nothing of it:
+/// - `true` and `false`, or those words in any case and spacing; nothing else;
+/// - attribute names and paths in any case, with or without the User schema's URN;
+/// - a PATCH's operations in order, the last that says anything winning: an
+///   `add` or `replace` of the `active` path, or a path-less one of attributes
+///   (`{"op": "Replace", "value": {"active": false}}`, how Microsoft Entra ID
+///   deprovisions); a `remove` never says anything, nor does a value sent for
+///   another attribute;
+/// - a PATCH with no `Operations`, like a PUT, replaces its attributes.
+fn requested_user_active(body: &serde_json::Value, is_put: bool) -> Option<bool> {
+    match body.get("Operations").and_then(|v| v.as_array()) {
+        Some(operations) if !is_put => operations.iter().filter_map(operation_active).last(),
+        _ => attributes_active(body),
+    }
+}
+
+/// What one PATCH operation says of `active`.
+fn operation_active(operation: &serde_json::Value) -> Option<bool> {
+    let op = operation.get("op")?.as_str()?.to_ascii_lowercase();
+    if op != "add" && op != "replace" {
+        return None;
+    }
+    let value = operation.get("value").unwrap_or(&serde_json::Value::Null);
+    match operation.get("path") {
+        None | Some(serde_json::Value::Null) => attributes_active(value),
+        Some(serde_json::Value::String(path)) if path.is_empty() => attributes_active(value),
+        Some(serde_json::Value::String(path)) if is_active_path(path) => read_scim_active(value),
+        Some(_) => None,
+    }
+}
+
+/// What an object of attributes says of `active`, the last such key winning.
+fn attributes_active(attributes: &serde_json::Value) -> Option<bool> {
+    attributes
+        .as_object()?
+        .iter()
+        .filter(|(key, _)| is_active_path(key))
+        .filter_map(|(_, value)| read_scim_active(value))
+        .last()
+}
+
+/// Whether a PATCH path or an attribute name is `active` (Node's `applyPath`
+/// reads no path over 256 characters).
+fn is_active_path(path: &str) -> bool {
+    if path.len() > 256 {
+        return false;
+    }
+    let lower = path.trim().to_ascii_lowercase();
+    lower
+        .strip_prefix("urn:ietf:params:scim:schemas:core:2.0:user:")
+        .unwrap_or(&lower)
+        == "active"
+}
+
+/// `readScimActive`: `true` and `false`, or those words in any case and spacing.
+fn read_scim_active(value: &serde_json::Value) -> Option<bool> {
+    match value {
+        serde_json::Value::Bool(active) => Some(*active),
+        serde_json::Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -1206,7 +1253,7 @@ async fn project_scim_put_user(
     let Some(u) = guard.get_mut(&conn.id).and_then(|m| m.get_mut(&user_id)) else {
         return scim_error_response(StatusCode::NOT_FOUND, None, "User not found");
     };
-    if let Some(active) = effective.get("active").and_then(|v| v.as_bool()) {
+    if let Some(active) = requested_user_active(&effective, true) {
         u.active = active;
     }
     if let Some(dn) = effective.get("displayName").and_then(|v| v.as_str()) {
@@ -1241,12 +1288,8 @@ async fn project_scim_patch_user(
     let Some(u) = guard.get_mut(&conn.id).and_then(|m| m.get_mut(&user_id)) else {
         return scim_error_response(StatusCode::NOT_FOUND, None, "User not found");
     };
-    if let Some(ops) = effective.get("Operations").and_then(|v| v.as_array()) {
-        for op in ops {
-            if let Some(active) = op.get("value").and_then(|v| v.as_bool()) {
-                u.active = active;
-            }
-        }
+    if let Some(active) = requested_user_active(&effective, false) {
+        u.active = active;
     }
     scim_json_response(StatusCode::OK, user_to_scim_json(u))
 }

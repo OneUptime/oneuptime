@@ -474,3 +474,153 @@ async fn user_lists_answer_only_the_filters_oneuptime_keeps() -> TestResult {
     }
     Ok(())
 }
+
+/// Node reads what a PUT or PATCH says of `active` with `readScimActive`
+/// (`true`/`false`, or those words in any case) under attribute names of any
+/// case, with or without the User schema's URN; a PATCH's path-less `replace`
+/// of `{"active": false}` (how Microsoft Entra ID deprovisions) deactivates, a
+/// PATCH with no `Operations` replaces its attributes, `remove` never
+/// deactivates, and a boolean sent for another attribute says nothing of
+/// `active`.
+#[tokio::test]
+async fn user_updates_read_active_as_node_does() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "client-a", "secret-a");
+    let id = conn.id;
+    let state = state_with(trial_license(), vec![conn], vec![]);
+    let identity = build_scim_identity_router(Arc::clone(&state));
+    let (status, _, created) = send(
+        &identity,
+        scim_send(
+            Method::POST,
+            &format!("/scim/v2/{id}/Users"),
+            "bearer-a",
+            &json!({ "userName": "alice@acme.com", "displayName": "Alice" }),
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, &created["active"]),
+        (StatusCode::CREATED, &json!(true))
+    );
+    let user = format!(
+        "/scim/v2/{id}/Users/{}",
+        created["id"].as_str().ok_or("id")?
+    );
+    let ops = |operations: Value| json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": operations });
+
+    for (method, body, active) in [
+        // Entra ID: a path-less Replace of the attributes.
+        (
+            Method::PATCH,
+            ops(json!([{ "op": "Replace", "value": { "active": false } }])),
+            false,
+        ),
+        (
+            Method::PATCH,
+            ops(json!([{ "op": "replace", "path": "active", "value": " True " }])),
+            true,
+        ),
+        // A boolean for another attribute says nothing of active.
+        (
+            Method::PATCH,
+            ops(
+                json!([{ "op": "replace", "path": "emails[type eq \"work\"].primary", "value": false }]),
+            ),
+            true,
+        ),
+        (
+            Method::PATCH,
+            ops(
+                json!([{ "op": "replace", "path": "urn:ietf:params:scim:schemas:core:2.0:User:Active", "value": "FALSE" }]),
+            ),
+            false,
+        ),
+        // Removing active is not a request to change it.
+        (
+            Method::PATCH,
+            ops(json!([{ "op": "remove", "path": "active", "value": true }])),
+            false,
+        ),
+        // The last operation that says anything wins; an unknown op says nothing.
+        (
+            Method::PATCH,
+            ops(json!([
+                { "op": "replace", "path": "active", "value": true },
+                { "op": "replace", "path": "active", "value": "maybe" },
+                { "op": "copy", "path": "active", "value": false },
+            ])),
+            true,
+        ),
+        // A PATCH of attributes with no Operations replaces them.
+        (Method::PATCH, json!({ "active": false }), false),
+        (
+            Method::PUT,
+            json!({ "userName": "alice@acme.com", "Active": "true" }),
+            true,
+        ),
+        // A PUT that says nothing of active leaves it.
+        (
+            Method::PUT,
+            json!({ "userName": "alice@acme.com", "displayName": "Alice A" }),
+            true,
+        ),
+    ] {
+        let (status, _, body) = send(
+            &identity,
+            scim_send(method.clone(), &user, "bearer-a", &body)?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{method} {body}");
+        assert_eq!(body["active"], json!(active), "{method} {body}");
+    }
+
+    // Below the plan, deprovisioning still goes through in the same words.
+    if let Some(c) = state.project_connections.write().get_mut(&id) {
+        c.below_plan = true;
+    }
+    let (status, _, body) = send(
+        &identity,
+        scim_send(
+            Method::PATCH,
+            &user,
+            "bearer-a",
+            &ops(json!([{ "op": "Replace", "value": { "active": "False", "displayName": "Mallory" } }])),
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&body["active"], &body["displayName"]),
+        (&json!(false), &json!("Alice A"))
+    );
+    let (status, _, body) = send(
+        &identity,
+        scim_send(
+            Method::PUT,
+            &user,
+            "bearer-a",
+            &json!({ "active": "false", "displayName": "Mallory" }),
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&body["active"], &body["displayName"]),
+        (&json!(false), &json!("Alice A"))
+    );
+    // ... and nothing else does: reactivating, or a boolean for another attribute.
+    for body in [
+        ops(json!([{ "op": "replace", "path": "active", "value": true }])),
+        ops(
+            json!([{ "op": "replace", "path": "emails[type eq \"work\"].primary", "value": false }]),
+        ),
+    ] {
+        let (status, _, _) = send(
+            &identity,
+            scim_send(Method::PATCH, &user, "bearer-a", &body)?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
+    }
+    Ok(())
+}
