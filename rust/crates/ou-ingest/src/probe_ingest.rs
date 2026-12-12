@@ -3,7 +3,7 @@
 //! `ProbeSchedulingLimiter`, All 19 `ProbeIngest/*` Route Groups, and
 //! `POST /incoming-email/sendgrid/{secret}`.
 
-use crate::auth::{JobEnqueuer, MemoryJobEnqueuer};
+use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, REDACTED};
 use crate::secondary::{parse_syslog_message, syslog_to_log_row, LARGE_BODY_LIMIT};
 use crate::wire::{
     ct_eq_bytes, decode_http_body, header_str, json_error, json_error_with_retry_after,
@@ -350,7 +350,7 @@ impl Drop for SchedulingSlotGuard<'_> {
 // ============================================================================
 
 /// Registered probe record (global or project-owned).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeRecord {
     /// Probe UUID (lowercase).
@@ -367,6 +367,19 @@ pub struct ProbeRecord {
     pub is_global_probe: bool,
     /// Last liveness timestamp.
     pub last_alive: Option<DateTime<Utc>>,
+}
+
+/// The probe's key is a credential: never printed.
+impl std::fmt::Debug for ProbeRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeRecord")
+            .field("id", &self.id)
+            .field("key", &REDACTED)
+            .field("project_id", &self.project_id)
+            .field("name", &self.name)
+            .field("is_global_probe", &self.is_global_probe)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Configuration for SendGrid inbound email webhook (`/incoming-email/sendgrid/{secret}`).

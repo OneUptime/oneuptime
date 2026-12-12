@@ -34,7 +34,7 @@ pub enum KeyType {
 }
 
 /// Resolved policy for an active telemetry ingestion key.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelemetryKeyPolicy {
     /// Ingestion key ID (UUID).
     pub id: String,
@@ -56,6 +56,27 @@ pub struct TelemetryKeyPolicy {
     pub pinned_mobile_app_id: Option<String>,
     /// Optional Vercel webhook signing secret associated with this key.
     pub vercel_webhook_secret: Option<String>,
+}
+
+/// The key's secret and its Vercel webhook secret are credentials: never printed.
+impl std::fmt::Debug for TelemetryKeyPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelemetryKeyPolicy")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("secret_key", &REDACTED)
+            .field("key_type", &self.key_type)
+            .field("enabled", &self.enabled)
+            .field("expired", &self.expired)
+            .field("pinned_service_name", &self.pinned_service_name)
+            .field("allowed_origins", &self.allowed_origins)
+            .field("pinned_mobile_app_id", &self.pinned_mobile_app_id)
+            .field(
+                "vercel_webhook_secret",
+                &self.vercel_webhook_secret.as_ref().map(|_| REDACTED),
+            )
+            .finish()
+    }
 }
 
 impl TelemetryKeyPolicy {
@@ -228,6 +249,9 @@ impl GcpOidcVerifier for BasicJwtOidcVerifier {
     }
 }
 
+/// What a credential is printed as.
+pub(crate) const REDACTED: &str = "[redacted]";
+
 /// Auth validation requirements for a telemetry ingest route.
 #[derive(Debug, Clone, Copy)]
 pub struct TelemetryAuthPolicy {
@@ -311,12 +335,24 @@ pub trait TelemetryKeyStore: Send + Sync + std::fmt::Debug {
 }
 
 /// Thread-safe in-memory implementation of `TelemetryKeyStore`.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct InMemoryTelemetryKeyStore {
     keys: RwLock<Vec<TelemetryKeyPolicy>>,
     iot_devices: RwLock<HashMap<String, IoTDeviceCredential>>,
     cloud_streams: RwLock<Vec<CloudStreamConnection>>,
     cluster_key: RwLock<Option<String>>,
+}
+
+/// The store holds every key's secret and the cluster key: only how many it holds is printed.
+impl std::fmt::Debug for InMemoryTelemetryKeyStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InMemoryTelemetryKeyStore")
+            .field("keys", &self.keys.read().len())
+            .field("iot_devices", &self.iot_devices.read().len())
+            .field("cloud_streams", &self.cloud_streams.read().len())
+            .field("cluster_key_set", &self.cluster_key.read().is_some())
+            .finish()
+    }
 }
 
 impl InMemoryTelemetryKeyStore {

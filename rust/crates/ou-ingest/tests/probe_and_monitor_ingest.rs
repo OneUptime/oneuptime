@@ -2486,3 +2486,36 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
     }
     Ok(())
 }
+
+#[test]
+fn probe_and_monitor_records_print_no_secret() {
+    let probe = ProbeRecord {
+        id: "probe-1".to_string(),
+        key: concat!("probe", "-secret-", "value").to_string(),
+        project_id: None,
+        name: "p".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    };
+    let server = ServerMonitorRecord {
+        monitor_id: "sm-1".to_string(),
+        secret_key: concat!("server", "-secret-", "value").to_string(),
+        watched_processes: Vec::new(),
+    };
+    let incoming = IncomingRequestMonitorPolicy {
+        monitor_id: "ir-1".to_string(),
+        secret_key: concat!("incoming", "-secret-", "value").to_string(),
+        require_secret: true,
+        project_secrets: vec![concat!("project", "-secret-", "value").to_string()],
+        coalesce_pending: false,
+    };
+    for printed in [
+        format!("{probe:?}"),
+        format!("{server:?}"),
+        format!("{incoming:?}"),
+    ] {
+        assert!(!printed.contains("-secret-"), "{printed}");
+        assert!(printed.contains("[redacted]"), "{printed}");
+    }
+}

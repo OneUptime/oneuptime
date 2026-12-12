@@ -954,3 +954,22 @@ async fn browser_and_mobile_keys_are_held_to_where_node_lets_them_write() -> Tes
     );
     Ok(())
 }
+
+#[test]
+fn keys_and_the_key_store_print_no_secret() {
+    let store = ou_ingest::auth::InMemoryTelemetryKeyStore::new();
+    let mut key =
+        TelemetryKeyPolicy::server("k-1", "proj-1", concat!("ingest", "-secret-", "value"));
+    key.vercel_webhook_secret = Some(concat!("vercel", "-secret-", "value").to_string());
+    let printed_key = format!("{key:?}");
+    store.upsert_key(key);
+    store.set_cluster_key(concat!("cluster", "-secret-", "value"));
+    let printed_store = format!("{store:?}");
+    for printed in [&printed_key, &printed_store] {
+        assert!(!printed.contains("-secret-"), "{printed}");
+    }
+    assert!(printed_key.contains("[redacted]"), "{printed_key}");
+    assert!(printed_store.contains("keys: 1"), "{printed_store}");
+    let unsigned = TelemetryKeyPolicy::server("k-2", "proj-1", "x");
+    assert!(format!("{unsigned:?}").contains("vercel_webhook_secret: None"));
+}

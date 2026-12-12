@@ -2,7 +2,7 @@
 //! (header sanitization, webhook signature masking, all 5 inline verification
 //! handshakes, edge secret gate, job coalescing, and 503 backpressure).
 
-use crate::auth::{JobEnqueuer, MemoryJobEnqueuer};
+use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, REDACTED};
 use crate::probe_ingest::WrongKeyLimiter;
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
@@ -67,7 +67,7 @@ const SIGNATURE_TOLERANCE_SECS: i64 = 300;
 // ============================================================================
 
 /// Registered server monitor configuration (keyed by secret key).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerMonitorRecord {
     /// Monitor ID.
@@ -78,8 +78,19 @@ pub struct ServerMonitorRecord {
     pub watched_processes: Vec<String>,
 }
 
+/// The monitor's secret key is a credential: never printed.
+impl std::fmt::Debug for ServerMonitorRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerMonitorRecord")
+            .field("monitor_id", &self.monitor_id)
+            .field("secret_key", &REDACTED)
+            .field("watched_processes", &self.watched_processes)
+            .finish()
+    }
+}
+
 /// Incoming request monitor secret policy enforced at the edge.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct IncomingRequestMonitorPolicy {
     /// Monitor ID.
     pub monitor_id: String,
@@ -92,6 +103,19 @@ pub struct IncomingRequestMonitorPolicy {
     pub project_secrets: Vec<String>,
     /// Whether pending jobs for this monitor should coalesce via idempotency key.
     pub coalesce_pending: bool,
+}
+
+/// The monitor's key and its project's secrets are credentials: never printed.
+impl std::fmt::Debug for IncomingRequestMonitorPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IncomingRequestMonitorPolicy")
+            .field("monitor_id", &self.monitor_id)
+            .field("secret_key", &REDACTED)
+            .field("require_secret", &self.require_secret)
+            .field("project_secrets", &self.project_secrets.len())
+            .field("coalesce_pending", &self.coalesce_pending)
+            .finish()
+    }
 }
 
 /// Shared runtime state for `ServerMonitorIngest` and `IncomingRequestIngest`.
