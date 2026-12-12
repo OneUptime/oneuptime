@@ -2049,6 +2049,31 @@ async fn finding_an_address_lists_the_devices_holding_it() -> TestResult {
     Ok(())
 }
 
+/// Finding an address needs something to find, as Node's: nothing typed
+/// is refused, not answered with every device of the project.
+#[tokio::test]
+async fn finding_an_address_needs_something_to_find() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    for body in [
+        json!({}),
+        json!({ "address": "" }),
+        json!({ "address": "  " }),
+        json!({ "address": null }),
+    ] {
+        fx.post("/api/network-traffic/find-address")
+            .as_member()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                "Type a name or an IP address to find.",
+            );
+    }
+    Ok(())
+}
+
 /// The linked appliances are listed, counted and offered per project, by
 /// their ids in lower case.
 #[tokio::test]

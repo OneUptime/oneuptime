@@ -1236,10 +1236,17 @@ async fn traffic_find_address(
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
+    // Nothing typed is refused, as Node's find: it is not a request for every
+    // device of the project.
+    if addr.is_empty() {
+        return Err(DomainError::BadData(
+            "Type a name or an IP address to find.".to_string(),
+        ));
+    }
     let devices = state.store.list_network_devices(&project_id).await?;
     let matches: Vec<Value> = devices
         .into_iter()
-        .filter(|d| addr.is_empty() || d.ip_address.contains(addr))
+        .filter(|d| d.ip_address.contains(addr))
         .map(|d| json!({ "deviceId": d.id, "ipAddress": d.ip_address }))
         .collect();
     Ok(Json(json!({ "matches": matches })))
