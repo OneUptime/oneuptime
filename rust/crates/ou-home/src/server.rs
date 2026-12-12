@@ -2486,6 +2486,52 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn about_lists_the_top_contributors_as_node_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::github_stats::{GitHubContributor, GitHubContributorsWalk};
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let contributor = |login: String, contributions: u64| GitHubContributor {
+            login,
+            avatar_url: String::new(),
+            html_url: String::new(),
+            contributions,
+        };
+        let mut contributors = vec![contributor("dependabot[bot]".into(), 900)];
+        contributors.extend((0..40).map(|i| contributor(format!("user{i:02}"), 500 - i)));
+        contributors.push(contributor("RenovateBot".into(), 1));
+        contributors.push(contributor("Zed".into(), 0));
+        state
+            .github_stats
+            .keep_contributors(GitHubContributorsWalk {
+                contributors,
+                complete: true,
+            });
+
+        let (status, _, html) = get_text(&open_app(state.clone()), "/about").await?;
+        assert_eq!(status, StatusCode::OK);
+        // What about.ejs shows for the same list: bots skipped, ten cards ranked 1 to 10, then
+        // twenty avatars counted from index 10 (so user09 shows twice), then the rest as +13.
+        let top: Vec<String> = (0..10).map(|i| format!("user{i:02}")).collect();
+        let profiles: Vec<&str> = attribute_values(&html, r#"<a href="https://github.com/"#)
+            .into_iter()
+            .filter(|path| !path.contains('/'))
+            .collect();
+        assert_eq!(profiles, top);
+        assert!(html.contains("491 commits"));
+        let ranks: Vec<String> = (1..=10)
+            .map(|rank| format!("\n                                {rank}\n"))
+            .collect();
+        assert!(
+            ranks.iter().all(|rank| html.contains(rank.as_str())),
+            "ranked 1 to 10"
+        );
+        let extras: Vec<String> = (9..29).map(|i| format!("user{i:02}")).collect();
+        assert_eq!(attribute_values(&html, r#"<div title=""#), extras);
+        assert!(html.contains("+13\n"));
+        Ok(())
+    }
+
     /// The counts product-compare.ejs works out from a comparison page's locals, as the page
     /// shows them.
     fn node_compare_snippets(locals: &Value) -> Vec<String> {

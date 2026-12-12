@@ -282,7 +282,7 @@
                     <!-- Top Contributors Cards -->
                     {% set avatarColors = [{"bg": "bg-blue-50", "text": "text-blue-600"}, {"bg": "bg-emerald-50", "text": "text-emerald-600"}, {"bg": "bg-purple-50", "text": "text-purple-600"}, {"bg": "bg-rose-50", "text": "text-rose-600"}, {"bg": "bg-amber-50", "text": "text-amber-600"}, {"bg": "bg-indigo-50", "text": "text-indigo-600"}, {"bg": "bg-cyan-50", "text": "text-cyan-600"}, {"bg": "bg-pink-50", "text": "text-pink-600"}, {"bg": "bg-teal-50", "text": "text-teal-600"}, {"bg": "bg-orange-50", "text": "text-orange-600"}] %}
                     <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-                        {% set displayedCount = 0 %}{% for i in range(0, (displayedCount < 10)) %}{% set contributor = contributors[i] %}{% if (((not (contributor))) or ((not (contributor.login)))) %}{% endif %}{% set login = (contributor.login | lower) %}{% if (((((((((((((((((((("bot") in (login))) or ((("[bot]") in (login))))) or ((login == "dependabot")))) or ((login == "renovate")))) or ((login == "greenkeeper")))) or ((login == "snyk-bot")))) or ((login == "imgbot")))) or ((login == "codecov")))) or ((login == "sonarcloud")))) or ((contributor.type == "Bot"))) %}{% endif %}{% set initials = (contributor.login.substring(0, 2) | upper) %}{% set colorSet = avatarColors[(displayedCount % (avatarColors | length))] %}
+                        {% set shown = namespace(count=0) %}{% for contributor in contributors %}{% if (shown.count >= 10) %}{% break %}{% endif %}{% if (((not (contributor))) or ((not (contributor.login)))) %}{% continue %}{% endif %}{% set login = (contributor.login | lower) %}{% if (((("bot") in (login))) or ((("[bot]") in (login))) or ((login == "dependabot")) or ((login == "renovate")) or ((login == "greenkeeper")) or ((login == "snyk-bot")) or ((login == "imgbot")) or ((login == "codecov")) or ((login == "sonarcloud")) or ((contributor.type == "Bot"))) %}{% continue %}{% endif %}{% set initials = (contributor.login[:2] | upper) %}{% set colorSet = avatarColors[(shown.count % (avatarColors | length))] %}{% set shown.count = (shown.count + 1) %}{% set displayedCount = shown.count %}
                         <a href="https://github.com/{{ contributor.login }}" target="_blank" class="group relative h-full bg-white rounded-2xl p-5 ring-1 ring-inset ring-gray-200 shadow-sm hover:shadow-md hover:ring-gray-300 transition-all duration-200">
                             <!-- Rank Badge -->
                             <div class="absolute -top-2 -right-2 flex items-center justify-center w-6 h-6 rounded-full bg-gray-900 text-xs font-bold text-white shadow-sm">
@@ -302,18 +302,18 @@
                                 <p class="text-xs text-gray-500 mt-1">{{ ((format_locale_number(contributor.contributions)) if (contributor.contributions) else ("0")) }} commits</p>
                             </div>
                         </a>
-                        {% endfor %}
+                        {% endfor %}{% set displayedCount = shown.count %}
                     </div>
 
                     <!-- Additional Contributors Avatars -->
                     <div class="mt-10 text-center">
                         <p class="text-sm text-gray-500 mb-4">And many more amazing contributors...</p>
                         <div class="flex flex-wrap justify-center -space-x-2">
-                            {% set extraCount = 0 %}{% for j in range(displayedCount, (extraCount < 20)) %}{% set extraContributor = contributors[j] %}{% if (((not (extraContributor))) or ((not (extraContributor.login)))) %}{% endif %}{% set extraLogin = (extraContributor.login | lower) %}{% if (((((((((((((((((((("bot") in (extraLogin))) or ((("[bot]") in (extraLogin))))) or ((extraLogin == "dependabot")))) or ((extraLogin == "renovate")))) or ((extraLogin == "greenkeeper")))) or ((extraLogin == "snyk-bot")))) or ((extraLogin == "imgbot")))) or ((extraLogin == "codecov")))) or ((extraLogin == "sonarcloud")))) or ((extraContributor.type == "Bot"))) %}{% endif %}{% set extraInitials = (extraContributor.login.substring(0, 2) | upper) %}{% set extraColorSet = avatarColors[((js_add(displayedCount, extraCount)) % (avatarColors | length))] %}
+                            {% set extra = namespace(count=0) %}{% for extraContributor in contributors[displayedCount:] %}{% if (extra.count >= 20) %}{% break %}{% endif %}{% if (((not (extraContributor))) or ((not (extraContributor.login)))) %}{% continue %}{% endif %}{% set extraLogin = (extraContributor.login | lower) %}{% if (((("bot") in (extraLogin))) or ((("[bot]") in (extraLogin))) or ((extraLogin == "dependabot")) or ((extraLogin == "renovate")) or ((extraLogin == "greenkeeper")) or ((extraLogin == "snyk-bot")) or ((extraLogin == "imgbot")) or ((extraLogin == "codecov")) or ((extraLogin == "sonarcloud")) or ((extraContributor.type == "Bot"))) %}{% continue %}{% endif %}{% set extraInitials = (extraContributor.login[:2] | upper) %}{% set extraColorSet = avatarColors[((displayedCount + extra.count) % (avatarColors | length))] %}{% set extra.count = (extra.count + 1) %}
                             <div title="{{ extraContributor.login }}" class="flex items-center justify-center w-8 h-8 rounded-full {{ extraColorSet.bg }} {{ extraColorSet.text }} text-xs font-medium ring-1 ring-gray-200 hover:z-10 hover:scale-110 transition-transform duration-200 cursor-pointer">
                                 {{ extraInitials }}
                             </div>
-                            {% endfor %}
+                            {% endfor %}{% set extraCount = extra.count %}
                             {% if ((contributors | length) > js_add(displayedCount, extraCount)) %}
                             <div class="flex items-center justify-center w-8 h-8 rounded-full bg-gray-100 ring-1 ring-gray-200 text-xs font-medium text-gray-500">
                                 +{{ (((contributors | length) - displayedCount) - extraCount) }}
