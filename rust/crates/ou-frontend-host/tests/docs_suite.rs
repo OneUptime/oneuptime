@@ -1624,3 +1624,151 @@ async fn an_old_docs_address_redirects_as_its_index_ts_route_does() -> TestResul
     assert_eq!(resolve_docs_permanent_redirect("/docs/xx/copilot"), None);
     Ok(())
 }
+
+const KUBERNETES_AGENT: &str = "# Kubernetes Agent\n\nInstall the kubernetes agent with helm.\n\n## Install The Agent With Helm\n\nRun helm install agent to install the agent in your cluster.\n\n```bash\nhelm install agent\n```\n\n### Upgrade\n\nRun helm upgrade to move to a new version.\n\n## Uninstall\n\nRun helm uninstall when you are done.\n";
+
+fn logging_page() -> String {
+    format!(
+        "# Logging\n\nSend logging data to OneUptime.\n\n## Logging Agents\n\n{}Fluentbit ships each line. {}\n",
+        "Each agent reads its files. ".repeat(10),
+        "Each agent reads its files. ".repeat(5)
+    )
+}
+
+#[tokio::test]
+async fn the_docs_search_ranks_titles_sections_and_other_words() -> TestResult {
+    use ou_frontend_host::docs::{damerau_levenshtein, DocsLanguageSearchIndex};
+    let kubernetes = link("Kubernetes Agent", "/docs/guides/kubernetes-agent", true);
+    let logging = link("Logging", "/docs/guides/logging", false);
+    let github = link("GitHub", "https://github.com/OneUptime/oneuptime", false);
+    let index = DocsLanguageSearchIndex::build(&[
+        (&kubernetes, "Guides", KUBERNETES_AGENT.to_string()),
+        (&logging, "Guides", logging_page()),
+        (&github, "Guides", String::new()),
+    ]);
+    let search = |query: &str| index.search(query, "en", None);
+
+    // A word the docs do not have, near or by its start, finds nothing.
+    let nothing = search("zzzz");
+    assert_eq!(nothing.query, "zzzz");
+    assert!(nothing.results.is_empty() && nothing.words.is_empty());
+    assert!(
+        search("github").results.is_empty(),
+        "a link off the site is no page"
+    );
+
+    // The start of a word finds it; the page whose title it is comes first.
+    let kube = search("kube");
+    assert_eq!(kube.words, vec!["kubernetes"]);
+    assert_eq!(kube.results[0].title, "Kubernetes Agent");
+    assert!(!kube.results[0].is_section && kube.results[0].is_guide);
+
+    // Another word for a word (logs: log), by its start where the docs have only
+    // a longer one.
+    let logs = search("logs");
+    assert_eq!(logs.words, vec!["logging"]);
+    assert_eq!(logs.results[0].url, "/docs/en/guides/logging");
+
+    // A page named exactly as asked comes before its sections.
+    let named = search("logging");
+    assert_eq!(named.results[0].url, "/docs/en/guides/logging");
+    assert!(!named.results[0].is_section);
+
+    // Three words or more, together as written, lift the section that has them.
+    let phrase = search("helm install agent");
+    assert_eq!(phrase.results[0].title, "Install The Agent With Helm");
+    assert_eq!(
+        phrase.results[0].url,
+        "/docs/en/guides/kubernetes-agent#install-the-agent-with-helm"
+    );
+    assert_eq!(phrase.results[0].where_label, "Guides · Kubernetes Agent");
+
+    // At most three results of one page; a word with nothing to find is passed over.
+    assert_eq!(search("helm").results.len(), 3);
+    assert_eq!(search("helm zzzz").results.len(), 3);
+
+    // Where no result has every word, those with some are shown.
+    let partial = search("upgrade logging");
+    assert!(partial.results.iter().any(|r| r.url.ends_with("#upgrade")));
+    assert!(partial
+        .results
+        .iter()
+        .any(|r| r.url.contains("/guides/logging")));
+
+    // A question of question words alone is searched by them.
+    let question = search("how to");
+    assert!(question.words.contains(&"to".to_string()));
+    assert!(!question.results.is_empty());
+
+    // Each word with other words for it.
+    let synonyms = search("pager oncall ssl cert k8s downtime alerting logs metrics traces sso");
+    assert!(synonyms.words.contains(&"kubernetes".to_string()));
+    assert!(synonyms.words.contains(&"logging".to_string()));
+
+    // A long section is shown around its first match, cut on both sides.
+    let snippet = &search("fluentbit").results[0].snippet;
+    assert!(
+        snippet.starts_with('…') && snippet.ends_with('…'),
+        "{snippet}"
+    );
+    assert!(snippet.contains("Fluentbit ships each line."), "{snippet}");
+
+    assert_eq!(damerau_levenshtein("", "abc"), 3);
+    assert_eq!(damerau_levenshtein("abc", ""), 3);
+    assert_eq!(damerau_levenshtein("monitro", "monitor"), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn english_anchors_go_only_on_the_docs_own_headings() -> TestResult {
+    use ou_frontend_host::docs::{
+        add_english_anchor_aliases, read_markdown_headings, DocsAnchorAlias,
+    };
+    // AnchorAliases.ts RENDERED_HEADING: only `<hN id="..." class="docs-heading
+    // docs-hN">` takes an English anchor, the next pair with its anchor; a pair
+    // whose English anchor is its own, or none, adds no element.
+    let alias = |anchor: &str, english: &str| DocsAnchorAlias {
+        anchor: anchor.to_string(),
+        english_anchor: english.to_string(),
+    };
+    let aliases = [
+        alias("erste", "first"),
+        alias("gleich", "gleich"),
+        alias("leer", ""),
+    ];
+    let html = concat!(
+        "<hr><header>x</header>",
+        "<h2 class=\"x\">No id first</h2>",
+        "<h2 id=\"erste\" class=\"other\">Tail</h2>",
+        "<h2 id=\"unknown\" class=\"docs-heading docs-h2\">U</h2>",
+        "<h2 id=\"erste\" class=\"docs-heading docs-h2\">E</h2>",
+        "<h3 id=\"gleich\" class=\"docs-heading docs-h3\">G</h3>",
+        "<h2 id=\"leer\" class=\"docs-heading docs-h2\">L</h2>",
+        "<p data-id=\"first\">",
+    );
+    assert_eq!(
+        add_english_anchor_aliases(html, &aliases),
+        concat!(
+            "<hr><header>x</header>",
+            "<h2 class=\"x\">No id first</h2>",
+            "<h2 id=\"erste\" class=\"other\">Tail</h2>",
+            "<h2 id=\"unknown\" class=\"docs-heading docs-h2\">U</h2>",
+            "<h2 id=\"erste\" data-english-anchor=\"first\" class=\"docs-heading docs-h2\"><span id=\"first\" class=\"docs-heading__alias\" aria-hidden=\"true\"></span>E</h2>",
+            "<h3 id=\"gleich\" data-english-anchor=\"gleich\" class=\"docs-heading docs-h3\">G</h3>",
+            "<h2 id=\"leer\" class=\"docs-heading docs-h2\">L</h2>",
+            "<p data-id=\"first\">",
+        )
+    );
+    assert_eq!(
+        add_english_anchor_aliases("<h2 id=\"open", &aliases),
+        "<h2 id=\"open"
+    );
+    assert_eq!(add_english_anchor_aliases("<p>x</p>", &[]), "<p>x</p>");
+
+    // A fence before the first heading is no heading's code.
+    let headings = read_markdown_headings("```js\nx\n```\n# A");
+    assert_eq!(headings.len(), 1);
+    assert_eq!(headings[0].text, "A");
+    assert!(headings[0].code.is_empty());
+    Ok(())
+}
