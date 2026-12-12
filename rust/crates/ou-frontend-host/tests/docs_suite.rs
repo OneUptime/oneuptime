@@ -1267,3 +1267,26 @@ async fn markdown_is_drawn_with_its_images_links_headings_and_callouts() -> Test
     assert_eq!(render("# Only a title", "en", "en"), "");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_language_tag_and_its_weight_are_read_as_reader_language_ts_reads_them() -> TestResult {
+    use ou_frontend_host::docs::{match_docs_language_tag, negotiate_docs_language};
+    // toSupportedLanguage: only zh-TW, zh-HK, zh-MO and zh-Hant are Traditional
+    // Chinese; any other "zh-" or "zh_" tag is Simplified Chinese.
+    assert_eq!(match_docs_language_tag("zh_TW"), Some("zh-CN"));
+    assert_eq!(match_docs_language_tag("zh_HK"), Some("zh-CN"));
+    assert_eq!(match_docs_language_tag("ZH-mo"), Some("zh-TW"));
+    // A tag is lower-cased as JS lower-cases it: the Kelvin sign is a "k".
+    assert_eq!(match_docs_language_tag("\u{212A}O"), Some("ko"));
+    assert_eq!(match_docs_language_tag(" \u{FEFF}"), None);
+    // getAcceptLanguageTags: a weight is read as Number() reads it, and only the
+    // header's first 1024 characters are read.
+    assert_eq!(negotiate_docs_language(Some("de;q=0x1, fr;q=0.5")), "de");
+    assert_eq!(
+        negotiate_docs_language(Some("de;Q=0.2, fr;q=-0, it;q=Infinity, es")),
+        "es"
+    );
+    let long = format!("{}, de", "x".repeat(1100));
+    assert_eq!(negotiate_docs_language(Some(&long)), "en");
+    Ok(())
+}

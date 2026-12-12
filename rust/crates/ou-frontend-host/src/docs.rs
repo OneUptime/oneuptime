@@ -189,72 +189,87 @@ pub fn docs_language_direction(code: &str) -> &'static str {
         .map_or("ltr", |l| l.direction)
 }
 
-/// Normalizes a BCP-47 tag into one of the 17 supported docs language codes.
+/// The docs language a language tag stands for, as ReaderLanguage.ts's toSupportedLanguage
+/// reads it after toReaderLanguage's trim: Traditional Chinese for zh-TW, zh-HK, zh-MO and
+/// zh-Hant; Simplified Chinese for any other `zh-` or `zh_` tag; the code itself when it is
+/// one; else its language part (`de-AT` is `de`; no, nb and nn are Norwegian). Lower-cased
+/// as JS lower-cases it. `None` for none.
 pub fn match_docs_language_tag(tag: &str) -> Option<&'static str> {
-    let trimmed = tag.trim();
+    let trimmed = tag.trim_matches(is_js_space);
     if trimmed.is_empty() {
         return None;
     }
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = trimmed.to_lowercase();
     if matches!(lower.as_str(), "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant")
         || lower.starts_with("zh-hant-")
-        || lower.starts_with("zh_tw")
-        || lower.starts_with("zh_hk")
     {
         return Some("zh-TW");
     }
     if lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") {
         return Some("zh-CN");
     }
-    if let Some(exact) = SUPPORTED_DOCS_LANGUAGES
-        .iter()
-        .find(|l| l.code.eq_ignore_ascii_case(&lower))
-    {
+    let supported = |code: &str| SUPPORTED_DOCS_LANGUAGES.iter().find(|l| l.code == code);
+    if let Some(exact) = supported(trimmed) {
         return Some(exact.code);
     }
     let base = lower.split(['-', '_']).next().unwrap_or("");
     if matches!(base, "no" | "nb" | "nn") {
         return Some("no");
     }
-    SUPPORTED_DOCS_LANGUAGES
-        .iter()
-        .find(|l| l.code.eq_ignore_ascii_case(base))
-        .map(|l| l.code)
+    supported(base).map(|l| l.code)
 }
 
-/// Negotiates the best supported docs locale from an HTTP `Accept-Language` header,
-/// falling back to `"en"`.
+/// The first `units` UTF-16 code units of `text`, as JS's `slice(0, units)` cuts it; a
+/// character whose two units the cut would part is left out whole.
+fn js_prefix(text: &str, units: usize) -> &str {
+    let mut count = 0usize;
+    let end = text
+        .char_indices()
+        .find(|&(_, c)| {
+            count += c.len_utf16();
+            count > units
+        })
+        .map_or(text.len(), |(at, _)| at);
+    &text[..end]
+}
+
+/// The docs language an `Accept-Language` header wants most, as ReaderLanguage.ts's
+/// getReaderLanguageFromAcceptLanguage reads it, English when it names none: its first 1024
+/// characters and 32 entries; each tag weighted by its first `q` (read as `Number()` reads
+/// it, held to 0..1; 1 without one); `*` and a tag weighted 0 left out; the most wanted
+/// first, in the order written when two are wanted as much.
 pub fn negotiate_docs_language(accept_language: Option<&str>) -> &'static str {
-    let Some(header) = accept_language else {
-        return DEFAULT_DOCS_LANGUAGE;
-    };
-    let mut weighted: Vec<(&str, f64, usize)> = Vec::new();
-    for (idx, part) in header.split(',').take(32).enumerate() {
+    let header = js_prefix(accept_language.unwrap_or(""), 1024);
+    let mut weighted: Vec<(&str, f64)> = Vec::new();
+    for part in header.split(',').take(32) {
         let mut pieces = part.split(';');
-        let tag = pieces.next().unwrap_or("").trim();
+        let tag = pieces.next().unwrap_or("").trim_matches(is_js_space);
         if tag.is_empty() || tag == "*" {
             continue;
         }
-        let mut q = 1.0_f64;
-        for param in pieces {
-            if let Some((k, v)) = param.split_once('=') {
-                if k.trim().eq_ignore_ascii_case("q") {
-                    q = v.trim().parse::<f64>().unwrap_or(0.0);
-                    break;
+        let weight = pieces
+            .find_map(|param| {
+                let (name, value) = param.split_once('=')?;
+                name.trim_matches(is_js_space)
+                    .eq_ignore_ascii_case("q")
+                    .then(|| js_number(value))
+            })
+            .map_or(1.0, |w| {
+                if w.is_finite() {
+                    w.clamp(0.0, 1.0)
+                } else {
+                    0.0
                 }
-            }
-        }
-        if q.is_finite() && q > 0.0 {
-            weighted.push((tag, q.min(1.0), idx));
-        }
-    }
-    weighted.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
-    for (tag, _, _) in weighted {
-        if let Some(lang) = match_docs_language_tag(tag) {
-            return lang;
+            });
+        if weight > 0.0 {
+            weighted.push((tag, weight));
         }
     }
-    DEFAULT_DOCS_LANGUAGE
+    weighted.sort_by(|a, b| b.1.total_cmp(&a.1));
+    weighted
+        .iter()
+        .find_map(|(tag, _)| match_docs_language_tag(tag))
+        .unwrap_or(DEFAULT_DOCS_LANGUAGE)
 }
 
 /// The docs language a request is answered in, as the Node docs server's `pickLanguage`
@@ -1784,15 +1799,9 @@ impl DocsLanguageSearchIndex {
     /// question handling (#8334, #8698). Results can come in another order than Node's.
     pub fn search(&self, raw_query: &str, lang: &str, limit: Option<usize>) -> DocsSearchAnswer {
         // DocsSearch.rank: `query.slice(0, 100)` (UTF-16 code units), then trimmed.
-        let mut units = 0usize;
-        let cut: String = raw_query
-            .chars()
-            .take_while(|c| {
-                units += c.len_utf16();
-                units <= DOCS_SEARCH_QUERY_MAX_LENGTH
-            })
-            .collect();
-        let bounded = cut.trim_matches(is_js_space).to_string();
+        let bounded = js_prefix(raw_query, DOCS_SEARCH_QUERY_MAX_LENGTH)
+            .trim_matches(is_js_space)
+            .to_string();
         if bounded.is_empty() {
             return DocsSearchAnswer {
                 query: String::new(),
