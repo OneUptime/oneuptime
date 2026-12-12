@@ -368,9 +368,10 @@ impl AIBillingService {
             return Err(GovernanceError::AiDisabled);
         }
 
+        // Node's needsRecharge: below the threshold, not at it.
         let needs_recharge = state.balance_usd_cents < estimated_cost_cents
             || (state.auto_recharge_enabled
-                && state.balance_usd_cents <= state.auto_recharge_when_below_cents);
+                && state.balance_usd_cents < state.auto_recharge_when_below_cents);
 
         if needs_recharge && state.auto_recharge_enabled && state.auto_recharge_amount_cents > 0 {
             let in_backoff = state.auto_recharge_last_failed_at.is_some_and(|failed_at| {
@@ -455,7 +456,7 @@ impl AIBillingService {
             if !state.auto_recharge_enabled || state.auto_recharge_amount_cents <= 0 {
                 return Ok(false);
             }
-            if state.balance_usd_cents > state.auto_recharge_when_below_cents {
+            if state.balance_usd_cents >= state.auto_recharge_when_below_cents {
                 return Ok(false);
             }
             if let Some(failed_at) = state.auto_recharge_last_failed_at {
