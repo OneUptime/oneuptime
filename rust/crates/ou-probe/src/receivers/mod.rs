@@ -62,9 +62,13 @@ impl PerSourceRateLimiter {
 
     /// Returns `true` if an event from `source_ip` is permitted, or `false` if rate-limited.
     pub fn allow(&self, source_ip: &str) -> bool {
+        self.allow_at(source_ip, Instant::now())
+    }
+
+    fn allow_at(&self, source_ip: &str, now: Instant) -> bool {
         let mut guard = self.window.lock();
-        if guard.started_at.elapsed() >= RATE_WINDOW {
-            guard.started_at = Instant::now();
+        if now.saturating_duration_since(guard.started_at) >= RATE_WINDOW {
+            guard.started_at = now;
             guard.global_count = 0;
             guard.per_source.clear();
         }
@@ -118,6 +122,37 @@ mod tests {
         assert!(limiter.allow("10.0.0.2"));
         // Global limit hit
         assert!(!limiter.allow("10.0.0.3"));
+        assert_eq!(limiter.dropped_total(), 2);
+    }
+
+    #[test]
+    fn a_new_minute_resets_both_the_global_and_per_source_budgets() {
+        let limiter = PerSourceRateLimiter::new(2, 1);
+        let start = Instant::now();
+        assert!(limiter.allow_at("10.0.0.1", start));
+        assert!(limiter.allow_at("10.0.0.2", start));
+        assert!(!limiter.allow_at("10.0.0.1", start));
+        assert!(!limiter.allow_at("10.0.0.3", start + Duration::from_secs(59)));
+
+        let next_window = start + RATE_WINDOW + Duration::from_secs(1);
+        assert!(limiter.allow_at("10.0.0.1", next_window));
+        assert!(limiter.allow_at("10.0.0.3", next_window));
+        assert!(!limiter.allow_at("10.0.0.1", next_window));
+        // Drops from the earlier window are still counted.
+        assert_eq!(limiter.dropped_total(), 3);
+    }
+
+    #[test]
+    fn sources_beyond_the_tracking_cap_are_dropped_but_known_ones_still_pass() {
+        let limiter = PerSourceRateLimiter::new(u32::MAX, 2);
+        for i in 0..MAX_TRACKED_SOURCES {
+            assert!(limiter.allow(&format!("source-{i}")));
+        }
+        assert!(!limiter.allow("one-source-too-many"));
+        assert_eq!(limiter.dropped_total(), 1);
+        // An already-tracked source keeps its own per-source budget.
+        assert!(limiter.allow("source-0"));
+        assert!(!limiter.allow("source-0"));
         assert_eq!(limiter.dropped_total(), 2);
     }
 }

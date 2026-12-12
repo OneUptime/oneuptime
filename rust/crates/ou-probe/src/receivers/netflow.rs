@@ -344,10 +344,7 @@ fn decode_templated_record(
     let mut pos = 0usize;
     for f in fields {
         let len = usize::from(f.length);
-        if pos + len > rec.len() {
-            return None;
-        }
-        let slice = &rec[pos..pos + len];
+        let slice = rec.get(pos..pos + len)?;
         pos += len;
         if f.is_enterprise {
             continue;
@@ -730,10 +727,11 @@ impl FlowAggregator {
             return;
         }
 
-        if self.entries.len() >= self.max_records {
-            if let Some(first_key) = self.entries.keys().next().cloned() {
-                self.entries.remove(&first_key);
-            }
+        let evicted = (self.entries.len() >= self.max_records)
+            .then(|| self.entries.keys().next().cloned())
+            .flatten();
+        if let Some(evicted) = evicted {
+            self.entries.remove(&evicted);
         }
         self.entries.insert(key, rec);
     }
@@ -741,13 +739,7 @@ impl FlowAggregator {
     /// Drains up to `limit` aggregated conversations for batched upload.
     pub fn drain(&mut self, limit: usize) -> Vec<NetworkFlowRecord> {
         let keys: Vec<FlowAggKey> = self.entries.keys().take(limit).cloned().collect();
-        let mut out = Vec::with_capacity(keys.len());
-        for k in keys {
-            if let Some(v) = self.entries.remove(&k) {
-                out.push(v);
-            }
-        }
-        out
+        keys.iter().filter_map(|k| self.entries.remove(k)).collect()
     }
 }
 
@@ -840,14 +832,18 @@ impl NetFlowReceiver {
                         let _ = self.flush().await;
                     }
                 }
-                res = socket.recv_from(&mut buf) => {
-                    if let Ok((len, peer)) = res {
-                        self.ingest_datagram(&buf[..len], peer);
-                        if self.buffered_count() >= FLOW_FLUSH_BATCH_SIZE {
-                            let _ = self.flush().await;
-                        }
-                    }
-                }
+                res = socket.recv_from(&mut buf) => self.on_recv(res, &buf).await,
+            }
+        }
+    }
+
+    /// Handles one `recv_from` result: ingests the datagram and flushes early once a
+    /// full batch is buffered. A failed receive is skipped.
+    async fn on_recv(&self, res: std::io::Result<(usize, SocketAddr)>, buf: &[u8]) {
+        if let Ok((len, peer)) = res {
+            self.ingest_datagram(&buf[..len], peer);
+            if self.buffered_count() >= FLOW_FLUSH_BATCH_SIZE {
+                let _ = self.flush().await;
             }
         }
     }
@@ -856,12 +852,11 @@ impl NetFlowReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ProbeConfig;
-    use axum::{extract::State, routing::post, Json, Router};
-    use ou_config::EnvSource;
+    use crate::test_support::{probe_client, spawn_ingest_collector};
+    use axum::http::StatusCode;
     use ou_runtime::ShutdownController;
-    use serde_json::{json, Value};
-    use tokio::net::TcpListener;
+
+    const FLOW_ROUTE: &str = "/probe-ingest/probe/network-flow";
 
     fn build_netflow_v5_sample(src_port: u16, octets: u32) -> Vec<u8> {
         let mut pkt = vec![0u8; 24 + 48];
@@ -1048,34 +1043,9 @@ mod tests {
         assert_eq!(drained[0].flow_count, Some(2));
 
         // Live UDP collector + batch forwarder test
-        let received = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let app = Router::new()
-            .route(
-                "/probe-ingest/probe/network-flow",
-                post(
-                    |State(st): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value>| async move {
-                        if let Some(arr) = body.get("flowRecords").and_then(Value::as_array) {
-                            st.lock().extend(arr.iter().cloned());
-                        }
-                        Json(json!({ "ok": true }))
-                    },
-                ),
-            )
-            .with_state(Arc::clone(&received));
-        let tcp = TcpListener::bind("127.0.0.1:0").await?;
-        let base_url = format!("http://{}", tcp.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(tcp, app).await;
-        });
-
-        let env = EnvSource::from_pairs([
-            ("ONEUPTIME_URL", base_url.as_str()),
-            ("PROBE_ID", "probe-nf-1"),
-            ("PROBE_KEY", "a-strong-random-key-for-netflow"),
-        ]);
-        let cfg = ProbeConfig::from_env(&env, None)?;
-        let client = ProbeApiClient::new(&cfg)?;
-        let receiver = NetFlowReceiver::new(client, 1000);
+        let (base_url, received) =
+            spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::OK).await?;
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 1000);
         let udp = UdpSocket::bind("127.0.0.1:0").await?;
         let udp_addr = udp.local_addr()?;
 
@@ -1259,6 +1229,436 @@ mod tests {
         small_agg.add(v9_recs[0].clone());
         small_agg.add(sf6_recs[0].clone()); // triggers eviction of oldest
         assert_eq!(small_agg.len(), 1);
+        Ok(())
+    }
+
+    fn flowset(id: u16, body: &[u8]) -> Vec<u8> {
+        let mut set = id.to_be_bytes().to_vec();
+        set.extend_from_slice(
+            &u16::try_from(body.len() + 4)
+                .unwrap_or(u16::MAX)
+                .to_be_bytes(),
+        );
+        set.extend_from_slice(body);
+        set
+    }
+
+    fn template(id: u16, fields: &[(u16, u16)]) -> Vec<u8> {
+        let mut body = id.to_be_bytes().to_vec();
+        body.extend_from_slice(
+            &u16::try_from(fields.len())
+                .unwrap_or(u16::MAX)
+                .to_be_bytes(),
+        );
+        for (field_type, len) in fields {
+            body.extend_from_slice(&field_type.to_be_bytes());
+            body.extend_from_slice(&len.to_be_bytes());
+        }
+        body
+    }
+
+    fn v9_packet(sets: &[u8]) -> Vec<u8> {
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&9u16.to_be_bytes());
+        pkt.extend_from_slice(&1u16.to_be_bytes()); // count
+        pkt.extend_from_slice(&50_000u32.to_be_bytes()); // sys uptime
+        pkt.extend_from_slice(&1_765_000_000u32.to_be_bytes()); // unix secs
+        pkt.extend_from_slice(&1u32.to_be_bytes()); // sequence
+        pkt.extend_from_slice(&7u32.to_be_bytes()); // source id
+        pkt.extend_from_slice(sets);
+        pkt
+    }
+
+    fn ipfix_packet(export_secs: u32, sets: &[u8]) -> Vec<u8> {
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&10u16.to_be_bytes());
+        pkt.extend_from_slice(
+            &u16::try_from(16 + sets.len())
+                .unwrap_or(u16::MAX)
+                .to_be_bytes(),
+        );
+        pkt.extend_from_slice(&export_secs.to_be_bytes());
+        pkt.extend_from_slice(&1u32.to_be_bytes()); // sequence
+        pkt.extend_from_slice(&99u32.to_be_bytes()); // observation domain
+        pkt.extend_from_slice(sets);
+        pkt
+    }
+
+    const IPV4_PAIR: [u8; 8] = [10, 0, 0, 1, 10, 0, 0, 2];
+
+    #[test]
+    fn netflow_v9_skips_unusable_templates_and_unknown_flowsets(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut dec = FlowDatagramDecoder::new();
+        // A template that claims 10 fields but carries one is dropped.
+        let mut overclaimed = template(256, &[(8, 4)]);
+        overclaimed[2..4].copy_from_slice(&10u16.to_be_bytes());
+        let sets = [
+            flowset(0, &overclaimed),
+            // Zero-length fields make a template with no record length: dropped.
+            flowset(0, &template(257, &[(8, 0), (12, 0)])),
+            // A usable template whose records carry no IP addresses.
+            flowset(0, &template(258, &[(1, 4)])),
+            flowset(256, &IPV4_PAIR),
+            flowset(257, &IPV4_PAIR),
+            flowset(258, &500u32.to_be_bytes()),
+            flowset(300, &IPV4_PAIR),
+        ]
+        .concat();
+        let records = dec.decode(&v9_packet(&sets), "10.0.0.1", Utc::now())?;
+        assert!(records.is_empty());
+        let stored: Vec<u16> = dec.v9_templates.keys().map(|k| k.2).collect();
+        assert_eq!(stored, vec![258]);
+        Ok(())
+    }
+
+    #[test]
+    fn netflow_v9_keeps_records_decoded_before_a_truncated_flowset(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut dec = FlowDatagramDecoder::new();
+        let valid = [
+            flowset(0, &template(260, &[(8, 4), (12, 4)])),
+            flowset(260, &IPV4_PAIR),
+        ]
+        .concat();
+        // A flowset header claiming fewer than 4 bytes stops decoding...
+        let mut too_short = v9_packet(&valid);
+        too_short.extend_from_slice(&[1, 4, 0, 2]);
+        assert_eq!(dec.decode(&too_short, "10.0.0.1", Utc::now())?.len(), 1);
+        // ...as does one claiming more bytes than the datagram holds.
+        let mut overrun = v9_packet(&valid);
+        overrun.extend_from_slice(&[1, 4, 0, 200]);
+        let records = dec.decode(&overrun, "10.0.0.1", Utc::now())?;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].destination_ip_address, "10.0.0.2");
+        Ok(())
+    }
+
+    #[test]
+    fn ipfix_drops_truncated_templates_and_ignores_options_and_unknown_sets(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut dec = FlowDatagramDecoder::new();
+        // Claims two fields, carries one.
+        let mut cut_field_list = template(400, &[(8, 4)]);
+        cut_field_list[2..4].copy_from_slice(&2u16.to_be_bytes());
+        // Enterprise field whose 4-byte enterprise number is missing.
+        let cut_enterprise = template(401, &[(0x8000 | 5, 4)]);
+        let sets = [
+            flowset(2, &cut_field_list),
+            flowset(2, &cut_enterprise),
+            flowset(2, &template(402, &[(1, 4)])),
+            flowset(3, &[0u8; 8]),
+            flowset(400, &IPV4_PAIR),
+            flowset(402, &500u32.to_be_bytes()),
+            flowset(500, &IPV4_PAIR),
+        ]
+        .concat();
+        let records = dec.decode(&ipfix_packet(1_765_000_000, &sets), "10.0.0.1", Utc::now())?;
+        assert!(records.is_empty());
+        let stored: Vec<u16> = dec.ipfix_templates.keys().map(|k| k.2).collect();
+        assert_eq!(stored, vec![402]);
+        Ok(())
+    }
+
+    #[test]
+    fn ipfix_without_export_time_stamps_flows_at_receipt_and_ignores_uptime_fields(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut dec = FlowDatagramDecoder::new();
+        let now = Utc::now();
+        let mut record = IPV4_PAIR.to_vec();
+        record.extend_from_slice(&1_000u32.to_be_bytes()); // LAST_SWITCHED
+        record.extend_from_slice(&2_000u32.to_be_bytes()); // FIRST_SWITCHED
+        let mut sets = [
+            flowset(2, &template(410, &[(8, 4), (12, 4), (21, 4), (22, 4)])),
+            flowset(410, &record),
+        ]
+        .concat();
+        // A trailing set header claiming fewer than 4 bytes ends the message.
+        sets.extend_from_slice(&[0, 2, 0, 2]);
+        let records = dec.decode(&ipfix_packet(0, &sets), "10.0.0.1", now)?;
+        assert_eq!(records.len(), 1);
+        // IPFIX has no sysUptime, so uptime-relative fields cannot move the times.
+        assert_eq!(
+            records[0].flow_start_at.timestamp_millis(),
+            now.timestamp_millis()
+        );
+        assert_eq!(
+            records[0].flow_end_at.timestamp_millis(),
+            now.timestamp_millis()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn netflow_v5_decodes_only_the_records_actually_present(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut pkt = build_netflow_v5_sample(50001, 500);
+        pkt[2..4].copy_from_slice(&3u16.to_be_bytes()); // header claims 3 records
+        let records = FlowDatagramDecoder::new().decode(&pkt, "10.0.0.1", Utc::now())?;
+        assert_eq!(records.len(), 1);
+        Ok(())
+    }
+
+    fn sflow_datagram(claimed_samples: u32, samples: &[u8]) -> Vec<u8> {
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&5u32.to_be_bytes());
+        pkt.extend_from_slice(&1u32.to_be_bytes()); // IPv4 agent
+        pkt.extend_from_slice(&[10, 0, 0, 1]);
+        pkt.extend_from_slice(&0u32.to_be_bytes()); // sub agent
+        pkt.extend_from_slice(&1u32.to_be_bytes()); // sequence
+        pkt.extend_from_slice(&10_000u32.to_be_bytes()); // uptime
+        pkt.extend_from_slice(&claimed_samples.to_be_bytes());
+        pkt.extend_from_slice(samples);
+        pkt
+    }
+
+    fn sflow_sample(sample_type: u32, body: &[u8]) -> Vec<u8> {
+        let mut sample = sample_type.to_be_bytes().to_vec();
+        sample.extend_from_slice(&u32::try_from(body.len()).unwrap_or(u32::MAX).to_be_bytes());
+        sample.extend_from_slice(body);
+        sample
+    }
+
+    /// Flow sample (format 1) body with sampling rate 1 and the given flow records.
+    fn flow_sample_body(claimed_records: u32, records: &[u8]) -> Vec<u8> {
+        let mut body = vec![0u8; 32];
+        body[8..12].copy_from_slice(&1u32.to_be_bytes());
+        body[28..32].copy_from_slice(&claimed_records.to_be_bytes());
+        body.extend_from_slice(records);
+        body
+    }
+
+    fn raw_header_record(header_protocol: u32, frame: &[u8]) -> Vec<u8> {
+        let mut data = header_protocol.to_be_bytes().to_vec();
+        data.extend_from_slice(&64u32.to_be_bytes()); // frame length
+        data.extend_from_slice(&0u32.to_be_bytes()); // stripped
+        data.extend_from_slice(&u32::try_from(frame.len()).unwrap_or(u32::MAX).to_be_bytes());
+        data.extend_from_slice(frame);
+        sflow_sample(1, &data) // flow record: format 1 + length + data
+    }
+
+    fn ipv4_udp_frame() -> Vec<u8> {
+        let mut frame = vec![0u8; 14 + 20 + 8];
+        frame[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+        frame[14] = 0x45;
+        frame[14 + 9] = 17;
+        frame[26..30].copy_from_slice(&[10, 9, 0, 1]);
+        frame[30..34].copy_from_slice(&[10, 9, 0, 2]);
+        frame[34..36].copy_from_slice(&5353u16.to_be_bytes());
+        frame[36..38].copy_from_slice(&53u16.to_be_bytes());
+        frame
+    }
+
+    #[test]
+    fn sflow_skips_records_it_cannot_use_and_keeps_the_valid_one(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut arp_frame = vec![0u8; 42];
+        arp_frame[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
+        let records = [
+            sflow_sample(1001, &[0u8; 8]), // extended switch data: not a raw header
+            raw_header_record(11, &ipv4_udp_frame()), // header protocol is IPv4, not Ethernet
+            raw_header_record(1, &arp_frame), // Ethernet, but not IP
+            raw_header_record(1, &ipv4_udp_frame()),
+        ]
+        .concat();
+        let samples = [
+            sflow_sample(1, &flow_sample_body(4, &records)),
+            sflow_sample(1, &[0u8; 16]), // shorter than a flow sample header
+        ]
+        .concat();
+        let decoded = FlowDatagramDecoder::new().decode(
+            &sflow_datagram(2, &samples),
+            "10.0.0.1",
+            Utc::now(),
+        )?;
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].source_ip_address, "10.9.0.1");
+        assert_eq!(decoded[0].destination_port, 53);
+        Ok(())
+    }
+
+    #[test]
+    fn sflow_stops_at_overclaimed_or_overrunning_samples_and_records(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut dec = FlowDatagramDecoder::new();
+        let now = Utc::now();
+        let good = raw_header_record(1, &ipv4_udp_frame());
+
+        // Two samples claimed, one present.
+        let one_sample = sflow_sample(1, &flow_sample_body(1, &good));
+        assert_eq!(
+            dec.decode(&sflow_datagram(2, &one_sample), "10.0.0.1", now)?
+                .len(),
+            1
+        );
+
+        // A sample whose declared length runs past the datagram.
+        let mut overrun_sample = one_sample.clone();
+        overrun_sample.extend_from_slice(&1u32.to_be_bytes());
+        overrun_sample.extend_from_slice(&1_000u32.to_be_bytes());
+        assert_eq!(
+            dec.decode(&sflow_datagram(2, &overrun_sample), "10.0.0.1", now)?
+                .len(),
+            1
+        );
+
+        // Two records claimed, one present.
+        let short_records = sflow_sample(1, &flow_sample_body(2, &good));
+        assert_eq!(
+            dec.decode(&sflow_datagram(1, &short_records), "10.0.0.1", now)?
+                .len(),
+            1
+        );
+
+        // A record whose declared length runs past its sample.
+        let mut overrun_record = good.clone();
+        overrun_record.extend_from_slice(&1u32.to_be_bytes());
+        overrun_record.extend_from_slice(&500u32.to_be_bytes());
+        let sample = sflow_sample(1, &flow_sample_body(2, &overrun_record));
+        assert_eq!(
+            dec.decode(&sflow_datagram(1, &sample), "10.0.0.1", now)?
+                .len(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sflow_rejects_a_truncated_ipv6_agent_header() {
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&5u32.to_be_bytes());
+        pkt.extend_from_slice(&2u32.to_be_bytes()); // IPv6 agent: needs 40 header bytes
+        pkt.extend_from_slice(&[0u8; 24]);
+        let err = FlowDatagramDecoder::new().decode(&pkt, "10.0.0.1", Utc::now());
+        assert_eq!(err, Err("sFlow v5 header truncated".to_string()));
+    }
+
+    #[test]
+    fn ethernet_parser_rejects_ipv4_headers_with_an_impossible_ihl() {
+        let mut frame = ipv4_udp_frame();
+        frame[14] = 0x44; // IHL of 16 bytes, below the IPv4 minimum
+        assert!(parse_ethernet_ip_header(&frame).is_none());
+        frame[14] = 0x4f; // IHL of 60 bytes, longer than the packet
+        frame.truncate(14 + 24);
+        assert!(parse_ethernet_ip_header(&frame).is_none());
+    }
+
+    fn flow_record(
+        source_ip: &str,
+        start_ms: i64,
+        end_ms: i64,
+        tcp_flags: Option<u8>,
+    ) -> NetworkFlowRecord {
+        NetworkFlowRecord {
+            exporter_ip_address: "10.0.0.1".to_string(),
+            source_ip_address: source_ip.to_string(),
+            destination_ip_address: "10.0.0.2".to_string(),
+            source_port: 443,
+            destination_port: 8443,
+            protocol_number: 6,
+            octets: 100,
+            packets: 1,
+            flow_start_at: DateTime::<Utc>::from_timestamp_millis(start_ms).unwrap_or_default(),
+            flow_end_at: DateTime::<Utc>::from_timestamp_millis(end_ms).unwrap_or_default(),
+            input_interface_index: None,
+            output_interface_index: None,
+            tcp_flags,
+            tos: None,
+            flow_format: Some(NetworkFlowFormat::Ipfix),
+            sampling_rate: Some(1),
+            flow_count: Some(1),
+        }
+    }
+
+    #[test]
+    fn aggregator_widens_the_time_window_and_keeps_flags_when_merging() {
+        let mut agg = FlowAggregator::new(10);
+        agg.add(flow_record("10.0.0.5", 2_000, 3_000, Some(0x02)));
+        agg.add(flow_record("10.0.0.5", 1_000, 4_000, None));
+        let merged = agg.drain(10);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].flow_start_at.timestamp_millis(), 1_000);
+        assert_eq!(merged[0].flow_end_at.timestamp_millis(), 4_000);
+        assert_eq!(merged[0].tcp_flags, Some(0x02));
+        assert_eq!(merged[0].octets, 200);
+        assert_eq!(merged[0].flow_count, Some(2));
+    }
+
+    #[test]
+    fn aggregator_evicts_when_full_and_drains_at_most_the_limit() {
+        let mut full = FlowAggregator::new(1);
+        full.add(flow_record("10.0.0.5", 1_000, 2_000, None));
+        full.add(flow_record("10.0.0.6", 1_000, 2_000, None));
+        let kept = full.drain(10);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].source_ip_address, "10.0.0.6");
+
+        let mut agg = FlowAggregator::new(10);
+        for ip in ["10.0.0.5", "10.0.0.6", "10.0.0.7"] {
+            agg.add(flow_record(ip, 1_000, 2_000, None));
+        }
+        assert_eq!(agg.drain(2).len(), 2);
+        assert_eq!(agg.len(), 1);
+        assert!(agg.drain(0).is_empty());
+    }
+
+    #[test]
+    fn receiver_counts_nothing_for_malformed_or_rate_limited_datagrams(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Budget of one datagram per source per minute.
+        let receiver = NetFlowReceiver::new(probe_client("http://127.0.0.1:9")?, 2);
+        let peer: SocketAddr = "10.0.0.1:2055".parse()?;
+        assert_eq!(receiver.ingest_datagram(&[0, 99, 0, 1], peer), 0);
+        assert_eq!(receiver.limiter.dropped_total(), 0);
+        let valid = build_netflow_v5_sample(50001, 10);
+        assert_eq!(receiver.ingest_datagram(&valid, peer), 0);
+        assert_eq!(receiver.limiter.dropped_total(), 1);
+        assert_eq!(receiver.buffered_count(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn flush_reports_a_rejected_upload() -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, _) =
+            spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::INTERNAL_SERVER_ERROR)
+                .await?;
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100);
+        receiver
+            .aggregator
+            .lock()
+            .add(flow_record("10.0.0.5", 1_000, 2_000, None));
+        let err = receiver.flush().await.err().ok_or("flush should fail")?;
+        assert!(err.contains("500"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_full_batch_is_flushed_as_soon_as_it_is_buffered(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, received) =
+            spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::OK).await?;
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100);
+        for i in 0..FLOW_FLUSH_BATCH_SIZE - 1 {
+            let ip = format!("10.1.{}.{}", i / 256, i % 256);
+            receiver
+                .aggregator
+                .lock()
+                .add(flow_record(&ip, 1_000, 2_000, None));
+        }
+        let peer: SocketAddr = "10.0.0.1:2055".parse()?;
+        // A failed receive is skipped without touching the buffer.
+        receiver
+            .on_recv(Err(std::io::Error::other("recv failed")), &[])
+            .await;
+        assert_eq!(receiver.buffered_count(), FLOW_FLUSH_BATCH_SIZE - 1);
+        assert!(received.lock().is_empty());
+
+        let datagram = build_netflow_v5_sample(50001, 10);
+        receiver
+            .on_recv(Ok((datagram.len(), peer)), &datagram)
+            .await;
+        assert_eq!(receiver.buffered_count(), 0);
+        assert_eq!(received.lock().len(), FLOW_FLUSH_BATCH_SIZE);
         Ok(())
     }
 }

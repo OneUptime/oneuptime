@@ -1,0 +1,81 @@
+//! Shared helpers for `ou-probe` unit tests.
+
+use parking_lot::Mutex;
+use std::sync::Arc;
+
+/// Items recorded by a fake ingest endpoint.
+pub(crate) type Collected = Arc<Mutex<Vec<serde_json::Value>>>;
+
+/// Builds a `ProbeApiClient` that talks to `base_url` (a local fake).
+pub(crate) fn probe_client(
+    base_url: &str,
+) -> Result<crate::client::ProbeApiClient, Box<dyn std::error::Error>> {
+    let env = ou_config::EnvSource::from_pairs([
+        ("ONEUPTIME_URL", base_url),
+        ("PROBE_ID", "probe-test"),
+        ("PROBE_KEY", "a-strong-random-key-for-tests"),
+    ]);
+    let config = crate::config::ProbeConfig::from_env(&env, None)?;
+    Ok(crate::client::ProbeApiClient::new(&config)?)
+}
+
+/// Parses a JSON request body sent by the probe client, inflating it first when
+/// it was gzip-compressed. Undecodable bodies become `Null`.
+pub(crate) fn decode_json_body(headers: &axum::http::HeaderMap, body: &[u8]) -> serde_json::Value {
+    let gzipped = headers
+        .get(axum::http::header::CONTENT_ENCODING)
+        .is_some_and(|v| v == "gzip");
+    let raw = if gzipped {
+        let mut inflated = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(body), &mut inflated);
+        inflated
+    } else {
+        body.to_vec()
+    };
+    serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null)
+}
+
+#[derive(Clone)]
+struct Collector {
+    field: &'static str,
+    status: axum::http::StatusCode,
+    items: Collected,
+}
+
+async fn collect(
+    axum::extract::State(collector): axum::extract::State<Collector>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::http::StatusCode {
+    let json = decode_json_body(&headers, &body);
+    let items = json[collector.field]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    collector.items.lock().extend(items);
+    collector.status
+}
+
+/// Starts a fake probe-ingest endpoint at `path` that records every element of
+/// the `field` array of each request body and answers with `status`.
+/// Returns the base URL to configure as `ONEUPTIME_URL` and the recorded items.
+pub(crate) async fn spawn_ingest_collector(
+    path: &str,
+    field: &'static str,
+    status: axum::http::StatusCode,
+) -> std::io::Result<(String, Collected)> {
+    let items = Collected::default();
+    let app = axum::Router::new()
+        .route(path, axum::routing::post(collect))
+        .with_state(Collector {
+            field,
+            status,
+            items: Arc::clone(&items),
+        });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(std::future::IntoFuture::into_future(axum::serve(
+        listener, app,
+    )));
+    Ok((base_url, items))
+}
