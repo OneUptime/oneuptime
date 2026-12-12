@@ -517,6 +517,147 @@ async fn get_list_reads_its_page_from_the_query_string_as_node_does(
 }
 
 #[tokio::test]
+async fn an_aggregate_is_refused_as_node_refuses_it() -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let valid = json!({
+        "query": {},
+        "startTimestamp": "2026-05-01T10:00:00Z",
+        "endTimestamp": "2026-05-01T11:00:00Z",
+        "aggregationType": "Count",
+        "aggregateColumnName": "severityNumber",
+        "aggregationTimestampColumnName": "time"
+    });
+    let with = |changes: Value| {
+        let mut aggregate_by = valid.clone();
+        if let (Some(target), Some(changes)) = (aggregate_by.as_object_mut(), changes.as_object()) {
+            for (key, value) in changes {
+                if value == "<absent>" {
+                    target.remove(key);
+                } else {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        json!({ "aggregateBy": aggregate_by })
+    };
+    let types = "Max, Min, Sum, Avg, Count, P50, P75, P90, P95, P99";
+    let intervals =
+        "Minute, FiveMinutes, FifteenMinutes, ThirtyMinutes, Hour, Day, Week, Month, Year, Total";
+
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/logs/aggregate",
+        &hdrs,
+        Some(with(json!({}))),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answered = mock.request_count();
+
+    // Checked in the order AnalyticsDatabaseService.aggregateBy checks them.
+    let cases = [
+        (
+            json!({"aggregationType": "<absent>", "aggregateColumnName": "<absent>"}),
+            "aggregationType is required".to_string(),
+        ),
+        (
+            json!({"aggregationType": null}),
+            "aggregationType is required".to_string(),
+        ),
+        (
+            json!({"aggregationType": ""}),
+            "aggregationType is required".to_string(),
+        ),
+        (
+            json!({"aggregationType": 0}),
+            "aggregationType is required".to_string(),
+        ),
+        (
+            json!({"aggregationType": false}),
+            "aggregationType is required".to_string(),
+        ),
+        (
+            json!({"aggregationType": "Median"}),
+            format!("Invalid aggregationType: Median. Allowed values: {types}"),
+        ),
+        (
+            json!({"aggregationType": 5}),
+            format!("Invalid aggregationType: 5. Allowed values: {types}"),
+        ),
+        (
+            json!({"aggregationInterval": "Fortnight", "aggregateColumnName": "<absent>"}),
+            format!("Invalid aggregationInterval: Fortnight. Allowed values: {intervals}"),
+        ),
+        (
+            json!({"aggregationInterval": null}),
+            format!("Invalid aggregationInterval: null. Allowed values: {intervals}"),
+        ),
+        (
+            json!({"aggregationTimestampColumnName": "<absent>", "aggregateColumnName": "<absent>"}),
+            "aggregationTimestampColumnName is required".to_string(),
+        ),
+        (
+            json!({"aggregationTimestampColumnName": ""}),
+            "aggregationTimestampColumnName is required".to_string(),
+        ),
+        (
+            json!({"aggregateColumnName": "<absent>"}),
+            "aggregateColumnName is required".to_string(),
+        ),
+        (
+            json!({"aggregateColumnName": "nope", "aggregationTimestampColumnName": "nope"}),
+            "Invalid aggregateColumnName: nope".to_string(),
+        ),
+        (
+            json!({"aggregationTimestampColumnName": "nope"}),
+            "Invalid aggregationTimestampColumnName: nope".to_string(),
+        ),
+        (
+            json!({"startTimestamp": "<absent>"}),
+            "startTimestamp is required".to_string(),
+        ),
+        (
+            json!({"endTimestamp": "<absent>"}),
+            "endTimestamp is required".to_string(),
+        ),
+    ];
+    for (changes, message) in cases {
+        let (status, body) = send_json(
+            &router,
+            Method::POST,
+            "/logs/aggregate",
+            &hdrs,
+            Some(with(changes.clone())),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{changes}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?["message"],
+            json!(message),
+            "{changes}"
+        );
+    }
+
+    // No aggregateBy at all, sent or not.
+    for (method, payload) in [
+        (Method::POST, Some(json!({"groupBy": {}}))),
+        (Method::GET, None),
+    ] {
+        let (status, body) = send_json(&router, method, "/logs/aggregate", &hdrs, payload).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?["message"],
+            "AggregateBy is required"
+        );
+    }
+    assert_eq!(mock.request_count(), answered);
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_aggregate_is_answered_from_the_cache_only_for_the_same_question(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|_| {

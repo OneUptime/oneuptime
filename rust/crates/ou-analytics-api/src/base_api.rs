@@ -260,6 +260,7 @@ async fn handle_aggregate(
         .ok_or_else(|| AnalyticsApiError::BadData("AggregateBy is required".to_string()))?;
 
     let mut req = parse_aggregate_request(
+        table,
         agg_obj,
         safe_body.as_object().and_then(|o| o.get("groupBy")),
     )?;
@@ -1091,7 +1092,49 @@ fn parse_sort_terms(val: Option<&Value>) -> Result<Vec<(String, SortOrder)>, Ana
     Ok(out)
 }
 
+/// Node's `AggregationType` values, in its order.
+const AGGREGATION_TYPES: &str = "Max, Min, Sum, Avg, Count, P50, P75, P90, P95, P99";
+/// Node's `AggregationInterval` values, in its order.
+const AGGREGATION_INTERVALS: &str =
+    "Minute, FiveMinutes, FifteenMinutes, ThirtyMinutes, Hour, Day, Week, Month, Year, Total";
+
+/// Whether JavaScript reads `value` as false (`null`, `false`, `0`, `""`), as
+/// Node's `!aggregateBy.<field>` checks do.
+fn is_falsy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => !b,
+        Some(Value::Number(n)) => n.as_f64() == Some(0.0),
+        Some(Value::String(s)) => s.is_empty(),
+        Some(Value::Array(_) | Value::Object(_)) => false,
+    }
+}
+
+/// A refused value as a message shows it: a string as it is, any other value
+/// as JSON. (Node shows such a value as JavaScript prints it, `[object Object]`
+/// for an object; no client sends one.)
+fn shown(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), ToString::to_string)
+}
+
+/// A column the aggregate names, required as Node requires it.
+fn read_required_column(
+    obj: &Map<String, Value>,
+    field: &str,
+) -> Result<String, AnalyticsApiError> {
+    let value = obj.get(field);
+    if is_falsy(value) {
+        return Err(AnalyticsApiError::BadData(format!("{field} is required")));
+    }
+    Ok(value.map(shown).unwrap_or_default())
+}
+
+/// Reads an `aggregateBy`, refusing what Node's
+/// `AnalyticsDatabaseService.aggregateBy` refuses, in the order it checks.
 fn parse_aggregate_request(
+    table: &ChTableDescriptor,
     obj: &Map<String, Value>,
     outer_group_by: Option<&Value>,
 ) -> Result<AggregateRequest, AnalyticsApiError> {
@@ -1100,6 +1143,50 @@ fn parse_aggregate_request(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+
+    let type_value = obj.get("aggregationType");
+    if is_falsy(type_value) {
+        return Err(AnalyticsApiError::BadData(
+            "aggregationType is required".to_string(),
+        ));
+    }
+    let type_value = type_value.cloned().unwrap_or_default();
+    let agg_type: AggregationType = serde_json::from_value(type_value.clone()).map_err(|_| {
+        AnalyticsApiError::BadData(format!(
+            "Invalid aggregationType: {}. Allowed values: {AGGREGATION_TYPES}",
+            shown(&type_value)
+        ))
+    })?;
+
+    let aggregation_interval: Option<AggregationInterval> = match obj.get("aggregationInterval") {
+        None => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| {
+            AnalyticsApiError::BadData(format!(
+                "Invalid aggregationInterval: {}. Allowed values: {AGGREGATION_INTERVALS}",
+                shown(v)
+            ))
+        })?),
+    };
+
+    let aggregation_timestamp_column_name =
+        read_required_column(obj, "aggregationTimestampColumnName")?;
+    let aggregate_column_name = read_required_column(obj, "aggregateColumnName")?;
+    if table.find_column(&aggregate_column_name).is_none() {
+        return Err(AnalyticsApiError::BadData(format!(
+            "Invalid aggregateColumnName: {aggregate_column_name}"
+        )));
+    }
+    if table
+        .find_column(&aggregation_timestamp_column_name)
+        .is_none()
+    {
+        return Err(AnalyticsApiError::BadData(format!(
+            "Invalid aggregationTimestampColumnName: {aggregation_timestamp_column_name}"
+        )));
+    }
+
+    // Node's AggregateBy types both ends of the window as required and reads
+    // them unchecked; an aggregate without one is refused here.
     let start_timestamp = obj
         .get("startTimestamp")
         .ok_or_else(|| AnalyticsApiError::BadData("startTimestamp is required".to_string()))
@@ -1108,36 +1195,6 @@ fn parse_aggregate_request(
         .get("endTimestamp")
         .ok_or_else(|| AnalyticsApiError::BadData("endTimestamp is required".to_string()))
         .and_then(|v| parse_datetime_value(v).map_err(AnalyticsApiError::from))?;
-
-    let agg_type: AggregationType = obj
-        .get("aggregationType")
-        .ok_or_else(|| AnalyticsApiError::BadData("aggregationType is required".to_string()))
-        .and_then(|v| {
-            serde_json::from_value(v.clone())
-                .map_err(|_| AnalyticsApiError::BadData(format!("Invalid aggregationType: {v}")))
-        })?;
-
-    let aggregate_column_name = obj
-        .get("aggregateColumnName")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("aggregateColumnName is required".to_string()))?
-        .to_string();
-    let aggregation_timestamp_column_name = obj
-        .get("aggregationTimestampColumnName")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AnalyticsApiError::BadData("aggregationTimestampColumnName is required".to_string())
-        })?
-        .to_string();
-
-    let aggregation_interval: Option<AggregationInterval> = match obj.get("aggregationInterval") {
-        Some(Value::Null) | None => None,
-        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| {
-            AnalyticsApiError::BadData(format!("Invalid aggregationInterval: {v}"))
-        })?),
-    };
 
     let timezone = obj
         .get("timezone")
