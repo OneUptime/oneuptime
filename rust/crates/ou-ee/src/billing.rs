@@ -2,6 +2,7 @@
 //! metered usage reporting, retry ladders, billing HTTP routes, and worker job catalog (`#13753`).
 
 use async_trait::async_trait;
+use aws_lc_rs::hmac;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -9,10 +10,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use hmac::{Hmac, Mac};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -144,23 +143,30 @@ pub fn verify_stripe_webhook_signature(
         ));
     }
 
-    let mut mac = Hmac::<Sha256>::new_from_slice(webhook_secret.as_bytes())
-        .map_err(|e| BillingError::InvalidWebhookSignature(format!("HMAC init error: {e}")))?;
-    mac.update(ts.to_string().as_bytes());
-    mac.update(b".");
-    mac.update(raw_body);
-    let expected = mac.finalize().into_bytes();
-
-    for candidate_hex in v1_sigs {
-        if let Ok(decoded) = hex::decode(candidate_hex) {
-            if decoded.len() == expected.len() && bool::from(decoded.ct_eq(expected.as_slice())) {
-                return Ok(ts);
-            }
-        }
+    let expected = stripe_v1_signature(raw_body, webhook_secret, ts);
+    let matches = v1_sigs.into_iter().any(|candidate_hex| {
+        hex::decode(candidate_hex).is_ok_and(|decoded| {
+            decoded.len() == expected.as_ref().len() && bool::from(decoded.ct_eq(expected.as_ref()))
+        })
+    });
+    if matches {
+        Ok(ts)
+    } else {
+        Err(BillingError::InvalidWebhookSignature(
+            "no matching v1 signature".to_string(),
+        ))
     }
-    Err(BillingError::InvalidWebhookSignature(
-        "no matching v1 signature".to_string(),
-    ))
+}
+
+/// Stripe's `v1` scheme: HMAC-SHA256 of `"{timestamp}.{raw_body}"` under the
+/// endpoint's signing secret (HMAC takes a key of any length, so this cannot fail).
+fn stripe_v1_signature(raw_body: &[u8], webhook_secret: &str, timestamp: i64) -> hmac::Tag {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, webhook_secret.as_bytes());
+    let mut context = hmac::Context::with_key(&key);
+    context.update(timestamp.to_string().as_bytes());
+    context.update(b".");
+    context.update(raw_body);
+    context.sign()
 }
 
 /// Computes a valid Stripe `stripe-signature` header value (useful for webhook testing).
@@ -169,12 +175,7 @@ pub fn sign_stripe_webhook_payload(
     webhook_secret: &str,
     timestamp: i64,
 ) -> Result<String, BillingError> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(webhook_secret.as_bytes())
-        .map_err(|e| BillingError::InvalidWebhookSignature(format!("HMAC init error: {e}")))?;
-    mac.update(timestamp.to_string().as_bytes());
-    mac.update(b".");
-    mac.update(raw_body);
-    let sig_hex = hex::encode(mac.finalize().into_bytes());
+    let sig_hex = hex::encode(stripe_v1_signature(raw_body, webhook_secret, timestamp));
     Ok(format!("t={timestamp},v1={sig_hex}"))
 }
 
@@ -320,10 +321,7 @@ impl StripeBillingProvider {
         let client = reqwest::Client::builder()
             .timeout(STRIPE_HTTP_TIMEOUT)
             .build()
-            .map_err(|e| BillingError::StripeApi {
-                status: 0,
-                message: e.to_string(),
-            })?;
+            .map_err(stripe_transport_error)?;
         Ok(Self {
             api_base: api_base.unwrap_or_else(|| "https://api.stripe.com/v1".to_string()),
             secret_key: secret_key.into(),
@@ -340,7 +338,8 @@ impl StripeBillingProvider {
 
     async fn get_with_429_retry(&self, path: &str) -> Result<serde_json::Value, BillingError> {
         let url = format!("{}{path}", self.api_base);
-        for attempt in 0..=STRIPE_READ_429_MAX_RETRIES {
+        let mut attempt = 0;
+        loop {
             let resp = self
                 .client
                 .get(&url)
@@ -348,12 +347,9 @@ impl StripeBillingProvider {
                 .header("Stripe-Version", PINNED_STRIPE_VERSION)
                 .send()
                 .await
-                .map_err(|e| BillingError::StripeApi {
-                    status: 0,
-                    message: e.to_string(),
-                })?;
+                .map_err(stripe_transport_error)?;
             let status = resp.status();
-            if status.as_u16() == 429 && attempt < STRIPE_READ_429_MAX_RETRIES {
+            if status == StatusCode::TOO_MANY_REQUESTS && attempt < STRIPE_READ_429_MAX_RETRIES {
                 let retry_after_secs = resp
                     .headers()
                     .get("retry-after")
@@ -363,6 +359,7 @@ impl StripeBillingProvider {
                 let wait_ms = (retry_after_secs.saturating_mul(self.retry_scale_ms))
                     .min(STRIPE_READ_429_MAX_WAIT.as_millis() as u64);
                 tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                attempt += 1;
                 continue;
             }
             let body_text = resp.text().await.unwrap_or_default();
@@ -372,15 +369,8 @@ impl StripeBillingProvider {
                     message: body_text,
                 });
             }
-            return serde_json::from_str(&body_text).map_err(|e| BillingError::StripeApi {
-                status: status.as_u16(),
-                message: format!("invalid JSON: {e}"),
-            });
+            return stripe_json(status, &body_text);
         }
-        Err(BillingError::StripeApi {
-            status: 429,
-            message: "stripe read 429 retries exhausted".to_string(),
-        })
     }
 
     async fn post_form_with_retries(
@@ -391,11 +381,8 @@ impl StripeBillingProvider {
         max_retries: usize,
     ) -> Result<serde_json::Value, BillingError> {
         let url = format!("{}{path}", self.api_base);
-        let mut last_err = BillingError::StripeApi {
-            status: 0,
-            message: "unknown stripe error".to_string(),
-        };
-        for attempt in 0..=max_retries {
+        let mut attempt = 0;
+        loop {
             let mut req = self
                 .client
                 .post(&url)
@@ -405,65 +392,68 @@ impl StripeBillingProvider {
             if let Some(idem) = idempotency_key {
                 req = req.header("Idempotency-Key", idem);
             }
-            match req.send().await {
+            // A 5xx or a transport failure is retried; any other refusal is final.
+            let (err, retryable) = match req.send().await {
                 Ok(resp) => {
                     let status = resp.status();
                     let body_text = resp.text().await.unwrap_or_default();
                     if status.is_success() {
-                        return serde_json::from_str(&body_text).map_err(|e| {
-                            BillingError::StripeApi {
-                                status: status.as_u16(),
-                                message: format!("invalid JSON: {e}"),
-                            }
-                        });
+                        return stripe_json(status, &body_text);
                     }
-                    // Map SCA invoice payment errors immediately without retrying
-                    if let Ok(err_json) = serde_json::from_str::<serde_json::Value>(&body_text) {
-                        let code = err_json["error"]["code"].as_str().unwrap_or("");
-                        if matches!(
-                            code,
-                            "invoice_payment_intent_requires_action" | "authentication_required"
-                        ) {
-                            let client_secret = err_json["error"]["payment_intent"]
-                                ["client_secret"]
-                                .as_str()
-                                .map(ToString::to_string);
-                            return Err(BillingError::RequiresAction {
-                                payment_intent_client_secret: client_secret,
-                            });
-                        }
+                    // SCA invoice payment errors are mapped at once, never retried.
+                    if let Some(requires_action) = stripe_requires_action(&body_text) {
+                        return Err(requires_action);
                     }
-                    last_err = BillingError::StripeApi {
+                    let err = BillingError::StripeApi {
                         status: status.as_u16(),
                         message: body_text,
                     };
-                    if status.is_server_error() && attempt < max_retries {
-                        tokio::time::sleep(Duration::from_millis(
-                            self.retry_scale_ms.saturating_mul((attempt + 1) as u64),
-                        ))
-                        .await;
-                        continue;
-                    }
-                    return Err(last_err);
+                    (err, status.is_server_error())
                 }
-                Err(e) => {
-                    last_err = BillingError::StripeApi {
-                        status: 0,
-                        message: e.to_string(),
-                    };
-                    if attempt < max_retries {
-                        tokio::time::sleep(Duration::from_millis(
-                            self.retry_scale_ms.saturating_mul((attempt + 1) as u64),
-                        ))
-                        .await;
-                        continue;
-                    }
-                    return Err(last_err);
-                }
+                Err(e) => (stripe_transport_error(e), true),
+            };
+            if !retryable || attempt >= max_retries {
+                return Err(err);
             }
+            attempt += 1;
+            tokio::time::sleep(Duration::from_millis(
+                self.retry_scale_ms.saturating_mul(attempt as u64),
+            ))
+            .await;
         }
-        Err(last_err)
     }
+}
+
+/// A request that never got an HTTP answer from Stripe (status `0`).
+fn stripe_transport_error(err: reqwest::Error) -> BillingError {
+    BillingError::StripeApi {
+        status: 0,
+        message: err.to_string(),
+    }
+}
+
+/// A successful Stripe answer's JSON body.
+fn stripe_json(status: StatusCode, body_text: &str) -> Result<serde_json::Value, BillingError> {
+    serde_json::from_str(body_text).map_err(|e| BillingError::StripeApi {
+        status: status.as_u16(),
+        message: format!("invalid JSON: {e}"),
+    })
+}
+
+/// The `RequiresAction` a Stripe refusal stands for, when the cardholder has to
+/// authenticate (`invoice_payment_intent_requires_action`, `authentication_required`).
+fn stripe_requires_action(body_text: &str) -> Option<BillingError> {
+    let err_json: serde_json::Value = serde_json::from_str(body_text).ok()?;
+    let code = err_json["error"]["code"].as_str()?;
+    matches!(
+        code,
+        "invoice_payment_intent_requires_action" | "authentication_required"
+    )
+    .then(|| BillingError::RequiresAction {
+        payment_intent_client_secret: err_json["error"]["payment_intent"]["client_secret"]
+            .as_str()
+            .map(ToString::to_string),
+    })
 }
 
 #[async_trait]
