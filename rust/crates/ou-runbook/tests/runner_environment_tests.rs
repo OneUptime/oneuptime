@@ -104,7 +104,7 @@ async fn steps_run_when_the_runner_environment_is_not_utf8() -> TestResult {
         "{stdout}"
     );
     assert!(
-        stdout.contains("kubectl-output:value=fo\u{FFFD}o"),
+        stdout.contains("kubectl-output:[stdout]\nvalue=fo\u{FFFD}o"),
         "{stdout}"
     );
     Ok(())

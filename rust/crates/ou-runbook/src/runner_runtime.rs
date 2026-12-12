@@ -58,8 +58,13 @@ pub const DEFAULT_RUNNER_METRICS_PORT: u16 = 3875;
 /// Maximum output bytes kept from a `Bash`, `JavaScript`, `SSH` or MCP step
 /// (Node's `MAX_OUTPUT_BYTES`, Runner/Config.ts).
 pub const MAX_BASH_OUTPUT_BYTES: usize = 50_000;
-/// Maximum output bytes captured from a `Kubectl` step (1 MiB).
-pub const MAX_KUBECTL_OUTPUT_BYTES: usize = 1024 * 1024;
+/// Maximum output bytes kept from a `Kubectl` step (Node's
+/// `MAX_KUBECTL_OUTPUT_BYTES`): `kubectl describe` and pod logs easily pass
+/// 50 KB.
+pub const MAX_KUBECTL_OUTPUT_BYTES: usize = 1_000_000;
+/// The end of a kubectl step's stderr that is kept, where kubectl says what
+/// went wrong (Node's `STDERR_MAX_BYTES`, KubectlExecutor.ts).
+const KUBECTL_STDERR_MAX_BYTES: usize = 8_000;
 /// Number of result submission attempts with exponential backoff (0.5s–8s).
 pub const RESULT_SUBMIT_MAX_ATTEMPTS: usize = 6;
 /// Initial result submission backoff delay (500ms).
@@ -1044,18 +1049,38 @@ fn lossy_environment(vars: Vec<(OsString, OsString)>) -> BTreeMap<String, String
         .collect()
 }
 
+/// How much of a stream a command's run keeps.
+#[derive(Debug, Clone, Copy)]
+enum Keep {
+    /// Its first this many bytes.
+    Head(usize),
+    /// Its last this many bytes.
+    Tail(usize),
+}
+
+/// What a command printed on one stream, as kept.
+#[derive(Debug, Default)]
+struct Captured {
+    /// The bytes kept, decoded as UTF-8 once the stream ended (a bad or cut
+    /// sequence as U+FFFD; Node decodes each chunk as it arrives, which can
+    /// split a character between two chunks into two).
+    text: String,
+    /// More was printed than was kept.
+    truncated: bool,
+}
+
 /// How a command the Runner ran for a step ended, as Node's host driver
 /// reports it (`executeSpawnedCommand`, Runner/Sandbox/RunnerSandboxDriver.ts).
 #[derive(Debug)]
 enum CommandRun {
     /// It could not be started (Node's `spawnError`).
-    NotStarted(String),
+    NotStarted(std::io::Error),
     /// It ended, by itself or killed.
     Ended {
-        /// What it printed on stdout, at most the cap given.
-        stdout: String,
-        /// What it printed on stderr, at most the cap given.
-        stderr: String,
+        /// What it printed on stdout.
+        stdout: Captured,
+        /// What it printed on stderr.
+        stderr: Captured,
         /// Its exit code; `None` when a signal ended it.
         exit_code: Option<i32>,
         /// Its timeout ran out, or a SIGKILL ended it.
@@ -1066,15 +1091,13 @@ enum CommandRun {
 /// Runs `command` as Node's host driver does: no stdin, in a process group
 /// of its own, killed with that whole group at `timeout_ms` (no timeout
 /// for 0), and once its output is closed whatever it left running in the
-/// group is killed too (`reapProcessGroupOnClose`). Each stream keeps its
-/// first `max_stream_bytes` bytes, decoded as UTF-8 once it has ended (Node
-/// decodes each chunk as it arrives, which can split a character between
-/// two chunks into two replacement characters).
+/// group is killed too (`reapProcessGroupOnClose`). Each stream keeps what
+/// `stdout` and `stderr` say.
 async fn run_command(
     mut command: Command,
-    program: &str,
     timeout_ms: u64,
-    max_stream_bytes: usize,
+    stdout: Keep,
+    stderr: Keep,
 ) -> CommandRun {
     command
         .stdin(Stdio::null())
@@ -1084,11 +1107,11 @@ async fn run_command(
         .process_group(0);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(err) => return CommandRun::NotStarted(spawn_error(program, &err)),
+        Err(err) => return CommandRun::NotStarted(err),
     };
     let group = child.id();
-    let stdout = tokio::spawn(read_capped(child.stdout.take(), max_stream_bytes));
-    let stderr = tokio::spawn(read_capped(child.stderr.take(), max_stream_bytes));
+    let stdout = tokio::spawn(read_stream(child.stdout.take(), stdout));
+    let stderr = tokio::spawn(read_stream(child.stderr.take(), stderr));
     // Ended: exited, and both streams closed (Node's "close").
     let closed = async move {
         let status = child.wait().await.ok();
@@ -1114,8 +1137,8 @@ async fn run_command(
     };
     kill_process_group(group).await;
     CommandRun::Ended {
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        stdout,
+        stderr,
         exit_code: status.and_then(|status| status.code()),
         killed: timed_out || status.and_then(|status| status.signal()) == Some(9),
     }
@@ -1133,19 +1156,115 @@ fn spawn_error(program: &str, err: &std::io::Error) -> String {
     format!("spawn {program} {reason}")
 }
 
-/// Reads `pipe` to its end, keeping its first `max_bytes` bytes.
-async fn read_capped<R: AsyncRead + Unpin>(pipe: Option<R>, max_bytes: usize) -> Vec<u8> {
+/// Reads `pipe` to its end, keeping what `keep` says.
+async fn read_stream<R: AsyncRead + Unpin>(pipe: Option<R>, keep: Keep) -> Captured {
     let mut kept = Vec::new();
-    let Some(mut pipe) = pipe else { return kept };
-    let mut chunk = [0u8; 8_192];
-    while let Ok(read) = pipe.read(&mut chunk).await {
-        if read == 0 {
-            break;
+    let mut total = 0usize;
+    if let Some(mut pipe) = pipe {
+        let mut chunk = [0u8; 8_192];
+        while let Ok(read) = pipe.read(&mut chunk).await {
+            if read == 0 {
+                break;
+            }
+            total += read;
+            match keep {
+                Keep::Head(max) => {
+                    let room = max.saturating_sub(kept.len());
+                    kept.extend_from_slice(&chunk[..read.min(room)]);
+                }
+                Keep::Tail(max) => {
+                    kept.extend_from_slice(&chunk[..read]);
+                    if kept.len() > 2 * max {
+                        kept.drain(..kept.len() - max);
+                    }
+                }
+            }
         }
-        let room = max_bytes.saturating_sub(kept.len());
-        kept.extend_from_slice(&chunk[..read.min(room)]);
     }
-    kept
+    if let Keep::Tail(max) = keep {
+        kept.drain(..kept.len().saturating_sub(max));
+    }
+    Captured {
+        text: String::from_utf8_lossy(&kept).into_owned(),
+        truncated: total > kept.len(),
+    }
+}
+
+/// How a step's exit code reads in its result: the number, or `?` when a
+/// signal ended it (Node's `code ?? "?"`).
+fn exit_code_text(exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(code) => code.to_string(),
+        None => "?".to_string(),
+    }
+}
+
+/// A kubectl step's output, as Node's `formatKubectlOutput`
+/// (KubectlExecutor.ts): `[stdout]` then `[stderr]`. stderr (its end, where
+/// kubectl's error is) is never cut to make room; stdout gets what is left
+/// of `MAX_KUBECTL_OUTPUT_BYTES` and says so when it was cut. Node also
+/// marks stdout the capture cut; the capture keeps more than stdout's room
+/// here, so such stdout is always cut here too.
+fn format_kubectl_output(stdout: &str, stderr: &str, stderr_truncated: bool) -> String {
+    let mut sections = Vec::new();
+    let stderr_section = (!stderr.is_empty()).then(|| {
+        let marker = if stderr_truncated {
+            "... [earlier stderr truncated]\n"
+        } else {
+            ""
+        };
+        format!("[stderr]\n{marker}{stderr}")
+    });
+    if !stdout.is_empty() {
+        let room = MAX_KUBECTL_OUTPUT_BYTES
+            - stderr_section
+                .as_ref()
+                .map_or(0, |section| section.len() + 1)
+            - "[stdout]\n".len();
+        let section = match stdout.as_bytes().get(..room) {
+            Some(head) if head.len() < stdout.len() => {
+                let kept = String::from_utf8_lossy(head);
+                let follows = if stderr_section.is_some() {
+                    "; stderr follows"
+                } else {
+                    ""
+                };
+                format!(
+                    "[stdout]\n{kept}\n... [output truncated: stdout cut at {} bytes{follows}]",
+                    kept.len()
+                )
+            }
+            _ => format!("[stdout]\n{stdout}"),
+        };
+        sections.push(section);
+    }
+    sections.extend(stderr_section);
+    sections.join("\n")
+}
+
+/// kubectl's reason for a failure, as Node's `lastStderrLine`: the last
+/// stderr line with anything on it, trimmed, cut at 500 characters.
+fn last_stderr_line(stderr: &str) -> String {
+    let last = stderr
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or_default();
+    if last.chars().count() > 500 {
+        format!("{}...", last.chars().take(500).collect::<String>())
+    } else {
+        last.to_string()
+    }
+}
+
+/// Why a kubectl step was killed, as Node's `describeKill`: with no output
+/// at all, the API server is most likely out of reach.
+fn describe_kubectl_kill(timeout_in_ms: u64, produced_output: bool) -> String {
+    let killed = format!("Killed (timeout {timeout_in_ms}ms)");
+    if produced_output {
+        return killed;
+    }
+    format!("{killed}: kubectl produced no output at all, so the Kubernetes API server is probably unreachable from this Runner. Check the API server address, the network path from the Runner (firewall, egress policy, proxy settings) and the CA certificate.")
 }
 
 /// SIGKILLs every process of the group `group` leads, as Node's
@@ -1298,23 +1417,29 @@ impl RunnerStepExecutor {
             .env_clear()
             .envs(clean_env);
 
-        let (stdout, stderr, exit_code, killed) =
-            match run_command(command, "bash", job.timeout_in_ms, MAX_BASH_OUTPUT_BYTES).await {
-                CommandRun::NotStarted(error) => {
-                    return RunnerJobResult {
-                        success: false,
-                        output: String::new(),
-                        exit_code: None,
-                        error_message: Some(error),
-                    };
-                }
-                CommandRun::Ended {
-                    stdout,
-                    stderr,
-                    exit_code,
-                    killed,
-                } => (stdout, stderr, exit_code, killed),
-            };
+        let (stdout, stderr, exit_code, killed) = match run_command(
+            command,
+            job.timeout_in_ms,
+            Keep::Head(MAX_BASH_OUTPUT_BYTES),
+            Keep::Head(MAX_BASH_OUTPUT_BYTES),
+        )
+        .await
+        {
+            CommandRun::NotStarted(err) => {
+                return RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some(spawn_error("bash", &err)),
+                };
+            }
+            CommandRun::Ended {
+                stdout,
+                stderr,
+                exit_code,
+                killed,
+            } => (stdout.text, stderr.text, exit_code, killed),
+        };
         let output = truncate_bytes(
             &[("[stdout]", stdout), ("[stderr]", stderr)]
                 .iter()
@@ -1337,10 +1462,7 @@ impl RunnerStepExecutor {
             success,
             output,
             exit_code,
-            error_message: (!success).then(|| match exit_code {
-                Some(code) => format!("Exit code {code}"),
-                None => "Exit code ?".to_string(),
-            }),
+            error_message: (!success).then(|| format!("Exit code {}", exit_code_text(exit_code))),
         }
     }
 
@@ -1370,79 +1492,95 @@ impl RunnerStepExecutor {
         }
     }
 
+    /// Node's kubectl run (`KubectlExecutor.execute` and `spawnKubectl`,
+    /// Runner/Services/KubectlExecutor.ts): an argv of strings only, checked
+    /// before kubectl starts and never handed to a shell; kubectl killed at
+    /// the step's timeout (none for 0); its result in Node's words. Unlike
+    /// Node's, it runs with this host's kubeconfig: building one from the
+    /// step's credential is not ported.
     async fn execute_kubectl(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        let args: Vec<String> = job
+        let failure = |message: String| RunnerJobResult {
+            success: false,
+            output: String::new(),
+            exit_code: None,
+            error_message: Some(message),
+        };
+        // A word that is not a string refuses the whole command: dropped,
+        // it would change what the command does.
+        let args: Option<Vec<String>> = job
             .payload
             .get("args")
             .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
+            .filter(|words| !words.is_empty())
+            .and_then(|words| {
+                words
+                    .iter()
+                    .map(|word| word.as_str().map(str::to_string))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
+        let Some(args) = args else {
+            return failure("Kubectl job arrived without an argv to run.".to_string());
+        };
 
         // Always validate argv via KubectlArgvGuard + KubectlPosture; NEVER invoke a shell.
         if let Err(err) = evaluate_kubectl_argv(&args, job.origin, &self.config.kubectl_posture) {
-            return RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(err.to_string()),
-            };
+            return failure(err.to_string());
         }
 
         let base_env = self.base_environment();
-        let clean_env = without_runner_own_environment(&base_env);
-
-        let mut cmd = Command::new(&self.kubectl_binary);
-        cmd.args(&args)
+        let mut command = Command::new(&self.kubectl_binary);
+        command
+            .args(&args)
             .env_clear()
-            .envs(clean_env)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .envs(without_runner_own_environment(&base_env));
 
-        let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
-        match cmd.spawn() {
-            Ok(child) => match tokio::time::timeout(timeout, child.wait_with_output()).await {
-                Ok(Ok(out)) => {
-                    let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
-                    if !out.stderr.is_empty() {
-                        combined.push_str(&String::from_utf8_lossy(&out.stderr));
-                    }
-                    let truncated = truncate_bytes(&combined, MAX_KUBECTL_OUTPUT_BYTES);
-                    let success = out.status.success();
-                    RunnerJobResult {
-                        success,
-                        output: truncated,
-                        exit_code: out.status.code(),
-                        error_message: if success {
-                            None
-                        } else {
-                            Some(format!("kubectl exited with code {:?}", out.status.code()))
-                        },
-                    }
-                }
-                Ok(Err(e)) => RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(format!("kubectl wait error: {e}")),
-                },
-                Err(_) => RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some("kubectl step timed out.".to_string()),
-                },
-            },
-            Err(e) => RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(format!("Failed to spawn {}: {e}", self.kubectl_binary)),
-            },
+        let (stdout, stderr, exit_code, killed) = match run_command(
+            command,
+            job.timeout_in_ms,
+            Keep::Head(MAX_KUBECTL_OUTPUT_BYTES),
+            Keep::Tail(KUBECTL_STDERR_MAX_BYTES),
+        )
+        .await
+        {
+            CommandRun::NotStarted(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return failure("kubectl is not installed on this Runner. Use the oneuptime/runner image (which bundles kubectl) or install kubectl on the host.".to_string());
+            }
+            CommandRun::NotStarted(err) => return failure(spawn_error("kubectl", &err)),
+            CommandRun::Ended {
+                stdout,
+                stderr,
+                exit_code,
+                killed,
+            } => (stdout, stderr, exit_code, killed),
+        };
+        let stdout_text = stdout.text.replace('\0', "\u{FFFD}");
+        let stderr_text = stderr.text.replace('\0', "\u{FFFD}");
+        let output = format_kubectl_output(&stdout_text, &stderr_text, stderr.truncated);
+        if killed {
+            let produced_output = !stdout_text.trim().is_empty() || !stderr_text.trim().is_empty();
+            return RunnerJobResult {
+                output,
+                ..failure(describe_kubectl_kill(job.timeout_in_ms, produced_output))
+            };
+        }
+        if exit_code == Some(0) {
+            return RunnerJobResult {
+                success: true,
+                output,
+                exit_code,
+                error_message: None,
+            };
+        }
+        let reason = last_stderr_line(&stderr_text);
+        let message = format!("Exit code {}", exit_code_text(exit_code));
+        RunnerJobResult {
+            output,
+            exit_code,
+            ..failure(if reason.is_empty() {
+                message
+            } else {
+                format!("{message}: {reason}")
+            })
         }
     }
 
