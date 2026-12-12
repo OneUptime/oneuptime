@@ -421,10 +421,17 @@ pub fn encode_apple_symbols<'a>(
     text_end_offset: u64,
     symbols: impl IntoIterator<Item = (u64, &'a str)>,
 ) -> String {
-    let mut sorted: Vec<(u64, &str)> = symbols
-        .into_iter()
-        .filter(|(offset, name)| *offset <= MAX_SAFE_INTEGER && !name.is_empty())
-        .collect();
+    write_symbols(
+        text_end_offset,
+        symbols
+            .into_iter()
+            .filter(|(offset, name)| *offset <= MAX_SAFE_INTEGER && !name.is_empty())
+            .collect(),
+    )
+}
+
+/// `encode_apple_symbols` past the iterator it is given: one copy, whatever it reads.
+fn write_symbols(text_end_offset: u64, mut sorted: Vec<(u64, &str)>) -> String {
     sorted.sort_by_key(|(offset, _)| *offset);
     let mut text = format!("{APPLE_SYMBOLS_HEADER}\n{text_end_offset:x}");
     let mut previous = 0;

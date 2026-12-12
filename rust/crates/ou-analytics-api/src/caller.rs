@@ -307,6 +307,12 @@ mod tests {
             vec!["DeleteLog".to_string()]
         );
         assert!(caller.allowed_project_ids.is_empty());
+
+        // A project the caller holds nothing in grants nothing.
+        let stranger = caller_of(&InteractionProps::for_user("u-2", Some("P-9")));
+        assert_eq!(stranger.tenant_id.as_deref(), Some("p-9"));
+        assert!(stranger.permissions.is_empty());
+        assert!(stranger.blocked_permissions.is_empty());
     }
 
     #[test]
