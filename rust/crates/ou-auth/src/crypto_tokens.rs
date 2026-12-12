@@ -14,7 +14,6 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use subtle::ConstantTimeEq;
-use uuid::Uuid;
 
 // ============================================================================
 // 1. TokenSigningKey
@@ -773,14 +772,18 @@ impl JsonWebToken {
     pub fn is_for(claims: &Map<String, Value>, purpose: JsonWebTokenPurpose) -> bool {
         let claimed_purpose = claims.get("purpose").and_then(Value::as_str);
         let has_purpose_claim = claims.contains_key("purpose");
-        let names_status_page = is_truthy_string(claims.get("statusPageId"));
-        let names_session = is_truthy_string(claims.get("sessionId"));
-        let names_sso_provider = is_truthy_string(claims.get("ssoProviderType"))
-            || is_truthy_string(claims.get("ssoProviderId"));
+        let names_status_page = is_truthy(claims.get("statusPageId"));
+        let names_session = is_truthy(claims.get("sessionId"));
+        let names_sso_provider =
+            is_truthy(claims.get("ssoProviderType")) || is_truthy(claims.get("ssoProviderId"));
 
         match purpose {
             JsonWebTokenPurpose::UserSession => {
-                if names_status_page || names_sso_provider {
+                if names_status_page
+                    || names_sso_provider
+                    || !is_uuid_claim(claims.get("userId"))
+                    || !is_uuid_claim(claims.get("sessionId"))
+                {
                     return false;
                 }
                 if claimed_purpose == Some(JsonWebTokenPurpose::UserSession.as_str()) {
@@ -846,13 +849,13 @@ impl JsonWebToken {
                     && !names_status_page
                     && !names_session
                     && !names_sso_provider
-                    && is_truthy_string(claims.get("resellerId"))
+                    && is_truthy(claims.get("resellerId"))
             }
             JsonWebTokenPurpose::ProjectSsoConfirmation => {
                 claimed_purpose == Some(JsonWebTokenPurpose::ProjectSsoConfirmation.as_str())
                     && !names_status_page
                     && !names_session
-                    && is_truthy_string(claims.get("email"))
+                    && is_truthy(claims.get("email"))
                     && is_uuid_claim(claims.get("projectId"))
                     && is_uuid_claim(claims.get("providerId"))
             }
@@ -889,14 +892,30 @@ fn to_claim_map<T: Serialize>(value: &T) -> Result<Map<String, Value>, AuthError
     }
 }
 
-fn is_truthy_string(val: Option<&Value>) -> bool {
-    val.and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
+/// Whether a claim is truthy as JavaScript reads it (`Boolean(value)` in
+/// `JSONWebToken.isFor`): any text but `""`, any number but `0`, `true`, and
+/// every array and object.
+fn is_truthy(val: Option<&Value>) -> bool {
+    match val {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(_) | Value::Object(_)) => true,
+    }
 }
 
+/// `JSONWebToken.isId`: text in the hyphenated UUID form, any case
+/// (`ObjectID.isValidUUID`). `Uuid::parse_str` also takes the bare, braced
+/// and `urn:uuid:` forms, which Node refuses.
 fn is_uuid_claim(val: Option<&Value>) -> bool {
-    val.and_then(Value::as_str)
-        .is_some_and(|s| Uuid::parse_str(s).is_ok())
+    val.and_then(Value::as_str).is_some_and(|s| {
+        s.len() == 36
+            && s.char_indices().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    })
 }
 
 fn lives_at_most(claims: &Map<String, Value>, max_seconds: i64) -> bool {
@@ -1602,6 +1621,7 @@ pub fn generate_opaque_token() -> String {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use uuid::Uuid;
 
     #[test]
     fn token_signing_key_uses_operator_secret_or_bootstraps_installation_key(
