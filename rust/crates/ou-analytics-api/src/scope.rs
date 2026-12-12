@@ -60,6 +60,8 @@ pub struct OwnedThroughSpec {
     pub table_name: &'static str,
     /// Foreign-key column holding the owning resource ID.
     pub fk_column: &'static str,
+    /// The foreign-key column's title on the Node model, which messages name it by.
+    pub fk_title: &'static str,
     /// Owning parent model class name (`Service`, `Monitor`, `CloudAccount`, ...).
     pub parent_model: &'static str,
     /// Whether project-wide / unattributed rows (`fk_column = projectId`) are included.
@@ -76,6 +78,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "LogItemV3",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -84,6 +87,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "SpanItemV3",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -92,6 +96,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "MetricItemV3",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -100,6 +105,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "ExceptionItemV3",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -108,6 +114,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "ProfileItemV3",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -116,6 +123,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "ProfileSampleItemV3",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -124,6 +132,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "SecurityEventItemV1",
         fk_column: "primaryEntityId",
+        fk_title: "Source ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -132,6 +141,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "ChangeEventV1",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -140,6 +150,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "RumSessionV1",
         fk_column: "primaryEntityId",
+        fk_title: "Primary Entity ID",
         parent_model: "RumApplication",
         include_project_scope: true,
         only_parent_models: false,
@@ -148,6 +159,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "RumSessionChunkV1",
         fk_column: "primaryEntityId",
+        fk_title: "Primary Entity ID",
         parent_model: "RumApplication",
         include_project_scope: true,
         only_parent_models: false,
@@ -156,6 +168,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "MonitorLogV4",
         fk_column: "monitorId",
+        fk_title: "Monitor ID",
         parent_model: "Monitor",
         include_project_scope: false,
         only_parent_models: true,
@@ -164,6 +177,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "SloHistory",
         fk_column: "sloId",
+        fk_title: "SLO ID",
         parent_model: "ServiceLevelObjective",
         include_project_scope: false,
         only_parent_models: true,
@@ -172,6 +186,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "CloudCostV1",
         fk_column: "cloudAccountId",
+        fk_title: "Cloud Account ID",
         parent_model: "CloudAccount",
         include_project_scope: false,
         only_parent_models: true,
@@ -180,6 +195,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "KubernetesCostAllocationV1",
         fk_column: "kubernetesClusterId",
+        fk_title: "Kubernetes Cluster ID",
         parent_model: "KubernetesCluster",
         include_project_scope: false,
         only_parent_models: true,
@@ -188,6 +204,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "NetworkFlowV1",
         fk_column: "networkDeviceId",
+        fk_title: "Network Device ID",
         parent_model: "NetworkDevice",
         include_project_scope: false,
         only_parent_models: true,
@@ -196,6 +213,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "NetworkTrafficUsageV1",
         fk_column: "networkDeviceId",
+        fk_title: "Network Device ID",
         parent_model: "NetworkDevice",
         include_project_scope: false,
         only_parent_models: true,
@@ -204,6 +222,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "RumProductAnalyticsEventV1",
         fk_column: "rumApplicationId",
+        fk_title: "RUM Application ID",
         parent_model: "RumApplication",
         include_project_scope: false,
         only_parent_models: true,
@@ -212,6 +231,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "RumProductAnalyticsSessionV1",
         fk_column: "rumApplicationId",
+        fk_title: "RUM Application ID",
         parent_model: "RumApplication",
         include_project_scope: false,
         only_parent_models: true,
@@ -220,6 +240,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "RumProductAnalyticsUserV1",
         fk_column: "rumApplicationId",
+        fk_title: "RUM Application ID",
         parent_model: "RumApplication",
         include_project_scope: false,
         only_parent_models: true,
@@ -1025,6 +1046,11 @@ pub fn authorize_and_scope_query(
 }
 
 /// Checks `@OwnedThrough` scope on a row being created (`ModelPermission.checkCreateScope`).
+///
+/// A row that names no resource is refused under any scope limited to some
+/// resources. Node also lets Owned grants create such a row where the model's
+/// unattributed rows belong to the project (`reachesRowsOfNoResource`); the
+/// caller context carries no Owned grants, so that is not ported.
 pub fn check_create_row_scope(
     caller: &CallerContext,
     table: &ChTableDescriptor,
@@ -1059,19 +1085,23 @@ pub fn check_create_row_scope(
         })
         .map(str::trim)
         .unwrap_or("");
+    let reach = format!(
+        "Your access lets you create {plural} only for the resources whose {plural} you may both create and read",
+        plural = table.plural_name
+    );
     if owner_id.is_empty() {
         if scope.readable_ids.is_some() {
             return Err(ScopeError::NotAuthorized(format!(
-                "Cannot create {} without {} under a restricted resource scope.",
-                table.singular_name, owned.fk_column
+                "{reach}, and not for one that names no {}: that belongs to the whole project.",
+                owned.fk_title
             )));
         }
         return Ok(());
     }
     if !scope.is_readable(owner_id) {
         return Err(ScopeError::NotAuthorized(format!(
-            "Your access does not permit creating {} for {} \"{owner_id}\".",
-            table.plural_name, owned.fk_column
+            "{reach}, and not for {} \"{owner_id}\".",
+            owned.fk_title
         )));
     }
     Ok(())

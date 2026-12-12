@@ -471,6 +471,47 @@ fn owned_through_registry_rbac_scope_intersection_and_llm_privacy(
     Ok(())
 }
 
+#[test]
+fn a_create_outside_the_scope_is_refused_with_nodes_messages(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let log_table = find_ch_table("LogItemV3").ok_or("LogItemV3")?;
+    let cost_table = find_ch_table("CloudCostV1").ok_or("CloudCostV1")?;
+    let writer = CallerContext {
+        readable_resource_ids: Some(vec!["svc-ok".into(), "acct-ok".into()]),
+        writable_resource_ids: Some(vec!["svc-ok".into(), "acct-ok".into()]),
+        ..CallerContext::project_owner("t-1", "u-1")
+    };
+    let row = |column: &str, id: &str| {
+        let mut row = Map::new();
+        row.insert(column.to_string(), json!(id));
+        row
+    };
+    let refusal = |result: Result<(), ScopeError>| match result {
+        Err(ScopeError::NotAuthorized(message)) => Ok(message),
+        other => Err(format!("expected a refusal, got {other:?}")),
+    };
+
+    check_create_row_scope(&writer, log_table, &row("primaryEntityId", "svc-ok"))?;
+    assert_eq!(
+        refusal(check_create_row_scope(&writer, log_table, &row("primaryEntityId", " svc-nope ")))?,
+        "Your access lets you create Logs only for the resources whose Logs you may both create and read, and not for Service ID \"svc-nope\"."
+    );
+    assert_eq!(
+        refusal(check_create_row_scope(&writer, cost_table, &row("cloudAccountId", "acct-nope")))?,
+        "Your access lets you create Cloud Costs only for the resources whose Cloud Costs you may both create and read, and not for Cloud Account ID \"acct-nope\"."
+    );
+    // A row naming no resource belongs to the whole project.
+    assert_eq!(
+        refusal(check_create_row_scope(&writer, log_table, &row("primaryEntityId", "  ")))?,
+        "Your access lets you create Logs only for the resources whose Logs you may both create and read, and not for one that names no Service ID: that belongs to the whole project."
+    );
+    // Every spec names its column by the Node model's title.
+    for spec in OWNED_THROUGH_REGISTRY {
+        assert!(spec.fk_title.ends_with(" ID"), "{}", spec.table_name);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn snapped_window_cache_buckets_canonicalization_and_hit_miss(
 ) -> Result<(), Box<dyn std::error::Error>> {
