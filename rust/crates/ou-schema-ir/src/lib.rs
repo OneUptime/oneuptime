@@ -455,6 +455,34 @@ mod tests {
         assert_eq!(metrics.crud_api_path, Some("/metrics"));
         assert!(metrics.find_column("value").is_some());
 
+        // Regression test: every Postgres and ClickHouse table and column must be
+        // reachable via binary-search lookup regardless of mixed-case names (e.g. AIAgent).
+        for table in pg_tables() {
+            let found = find_pg_table(table.table_name)
+                .ok_or_else(|| format!("binary_search missed pg table {}", table.table_name))?;
+            assert_eq!(found.table_name, table.table_name);
+            for col in table.columns() {
+                let found_col = table.find_column(col.name).ok_or_else(|| {
+                    format!(
+                        "binary_search missed pg column {}.{}",
+                        table.table_name, col.name
+                    )
+                })?;
+                assert_eq!(found_col.name, col.name);
+            }
+        }
+        for table in ch_tables() {
+            let found = find_ch_table(table.table_name)
+                .ok_or_else(|| format!("binary_search missed ch table {}", table.table_name))?;
+            assert_eq!(found.table_name, table.table_name);
+            for col in table.columns() {
+                let found_col = table.find_column(col.key).ok_or_else(|| {
+                    format!("lookup missed ch column {}.{}", table.table_name, col.key)
+                })?;
+                assert_eq!(found_col.key, col.key);
+            }
+        }
+
         Ok(())
     }
 }

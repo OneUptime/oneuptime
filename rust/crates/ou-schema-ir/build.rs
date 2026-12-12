@@ -189,7 +189,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut decoder = GzDecoder::new(file);
     let mut json_text = String::new();
     decoder.read_to_string(&mut json_text)?;
-    let ir: SchemaIr = serde_json::from_str(&json_text)?;
+    let mut ir: SchemaIr = serde_json::from_str(&json_text)?;
+    ir.postgres_models
+        .sort_by(|a, b| a.table_name.cmp(&b.table_name));
+    for model in &mut ir.postgres_models {
+        model.columns.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    ir.clickhouse_models
+        .sort_by(|a, b| a.table_name.cmp(&b.table_name));
+    for model in &mut ir.clickhouse_models {
+        model.columns.sort_by(|a, b| a.key.cmp(&b.key));
+    }
 
     let mut str_lists = StrListInterner::new();
     let mut pg_columns_out = String::with_capacity(2_000_000);
