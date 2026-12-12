@@ -1015,8 +1015,10 @@ pub fn expand_screen_addresses_in_markdown(
     out
 }
 
-fn callout_label_for(kind: &str, locale: Option<&DocsLocaleStrings>) -> String {
-    let (ui_key, fallback) = match kind {
+/// The UI string a callout's label is drawn with (Render.ts LABEL_KEYS) and its English
+/// default (MarkdownDocsExtensions.ts DOCS_CALLOUT_LABELS); `None` for no callout kind.
+fn callout_label_keys(kind: &str) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
         "note" => ("calloutNote", "Note"),
         "tip" => ("calloutTip", "Tip"),
         "info" => ("calloutInfo", "Info"),
@@ -1025,59 +1027,52 @@ fn callout_label_for(kind: &str, locale: Option<&DocsLocaleStrings>) -> String {
         "caution" => ("calloutCaution", "Caution"),
         "danger" => ("calloutDanger", "Danger"),
         "details" => ("detailsSummary", "Details"),
-        _ => ("calloutNote", "Note"),
-    };
-    locale
-        .and_then(|l| l.ui.get(ui_key))
-        .filter(|s| !s.is_empty())
-        .cloned()
-        .unwrap_or_else(|| fallback.to_string())
+        _ => return None,
+    })
 }
 
+/// `> [!KIND]` alerts as callouts, each labelled in the language the page is written in
+/// (Render.ts: `ui.<key>` of the content language, English when it has none).
+///
+/// Not ported yet (a follow-up): MarkdownDocsExtensions.ts's `:::` callouts, a callout's
+/// title, its icon and head/body markup, and its body drawn as Markdown (here it is one
+/// escaped paragraph).
 fn preprocess_callouts(markdown: &str, locale: Option<&DocsLocaleStrings>) -> String {
     let mut out = String::with_capacity(markdown.len() + 64);
     let mut lines = markdown.lines().peekable();
     while let Some(line) = lines.next() {
         let trimmed = line.trim_start();
-        if let Some(after_gt) = trimmed.strip_prefix("> [!") {
-            if let Some(end_bracket) = after_gt.find(']') {
-                let kind = after_gt[..end_bracket].trim().to_ascii_lowercase();
-                if matches!(
-                    kind.as_str(),
-                    "note"
-                        | "tip"
-                        | "info"
-                        | "important"
-                        | "warning"
-                        | "caution"
-                        | "danger"
-                        | "details"
-                ) {
-                    let label = callout_label_for(&kind, locale);
-                    let mut body_lines = Vec::new();
-                    let trailing = after_gt[end_bracket + 1..].trim();
-                    if !trailing.is_empty() {
-                        body_lines.push(trailing.to_string());
-                    }
-                    while let Some(&next_line) = lines.peek() {
-                        if let Some(stripped) = next_line.trim_start().strip_prefix('>') {
-                            body_lines.push(stripped.trim_start().to_string());
-                            lines.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    out.push_str(&format!(
-                        "<div class=\"docs-callout docs-callout--{kind}\"><span class=\"docs-callout__label\" data-docs-label=\"{kind}\">{}</span><p>{}</p></div>\n\n",
-                        escape_html(&label),
-                        escape_html(&body_lines.join(" "))
-                    ));
-                    continue;
-                }
-            }
+        let callout = trimmed.strip_prefix("> [!").and_then(|after_gt| {
+            let end_bracket = after_gt.find(']')?;
+            let kind = after_gt[..end_bracket].trim().to_ascii_lowercase();
+            let (ui_key, fallback) = callout_label_keys(&kind)?;
+            Some((kind, ui_key, fallback, after_gt[end_bracket + 1..].trim()))
+        });
+        let Some((kind, ui_key, fallback, trailing)) = callout else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        let label = locale
+            .and_then(|l| l.ui.get(ui_key))
+            .filter(|s| !s.is_empty())
+            .map_or(fallback, String::as_str);
+        let mut body_lines = Vec::new();
+        if !trailing.is_empty() {
+            body_lines.push(trailing.to_string());
         }
-        out.push_str(line);
-        out.push('\n');
+        while let Some(stripped) = lines
+            .peek()
+            .and_then(|next_line| next_line.trim_start().strip_prefix('>'))
+        {
+            body_lines.push(stripped.trim_start().to_string());
+            lines.next();
+        }
+        out.push_str(&format!(
+            "<div class=\"docs-callout docs-callout--{kind}\"><span class=\"docs-callout__label\" data-docs-label=\"{kind}\">{}</span><p>{}</p></div>\n\n",
+            escape_html(label),
+            escape_html(&body_lines.join(" "))
+        ));
     }
     out
 }
