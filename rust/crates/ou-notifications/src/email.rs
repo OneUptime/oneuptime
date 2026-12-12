@@ -4,6 +4,7 @@
 //! BroadcastEmail (batches of 100), and SubscriberNotificationPreview.
 
 use async_trait::async_trait;
+use aws_lc_rs::hmac as lc_hmac;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{
     RsaKeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_ASN1,
@@ -881,9 +882,11 @@ pub enum SmtpOAuthGrant {
     },
     /// RFC 7523 `urn:ietf:params:oauth:grant-type:jwt-bearer` with RS256 private key PEM.
     JwtBearer {
-        /// PKCS#8 RSA private key PEM used to sign the RS256 JWT assertion.
+        /// RSA private key PEM (PKCS#8 `PRIVATE KEY` or PKCS#1 `RSA PRIVATE KEY`)
+        /// used to sign the RS256 JWT assertion.
         private_key_pem: String,
-        /// Optional subject (`sub`) for delegated impersonation (e.g. Google Workspace).
+        /// Subject (`sub`): the mailbox to impersonate (e.g. Google Workspace).
+        /// Required: [`SmtpOAuthService::get_access_token`] refuses a config without one.
         subject: Option<String>,
     },
 }
@@ -901,11 +904,26 @@ pub struct SmtpOAuthConfig {
     pub grant: SmtpOAuthGrant,
 }
 
+/// How long a `jwt-bearer` assertion is valid (`3600s`, Node's `JWT_EXPIRY_SECONDS`).
+const JWT_BEARER_LIFETIME_SECS: i64 = 3_600;
+/// How long before its expiry a cached token is dropped (`300s`, Node's `TOKEN_BUFFER_SECONDS`).
+const OAUTH_TOKEN_EXPIRY_BUFFER_SECS: u64 = 300;
+/// The shortest time a token is cached (`60s`, as Node caches it).
+const OAUTH_TOKEN_MIN_CACHE_SECS: u64 = 60;
+/// How long a token request may take (`30s`, Node's `FETCH_TIMEOUT_MS`).
+const OAUTH_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// OAuth2 access token manager for SMTP `AUTH XOAUTH2`, caching tokens in `ou-cache`.
+///
+/// The cache key covers everything that decides which token the provider issues,
+/// the client secret or private key included, and is an HMAC keyed by a secret of
+/// the service's, so the cache never holds a credential or a plain hash of one
+/// (Node's `SMTPOAuthService.getCacheKey`).
 #[derive(Clone)]
 pub struct SmtpOAuthService {
     client: Client,
     cache: Arc<dyn CacheBackend>,
+    cache_key_secret: lc_hmac::Key,
 }
 
 impl std::fmt::Debug for SmtpOAuthService {
@@ -915,17 +933,30 @@ impl std::fmt::Debug for SmtpOAuthService {
 }
 
 impl SmtpOAuthService {
-    /// Creates a new `SmtpOAuthService` backed by an `ou-cache` backend.
+    /// Creates a new `SmtpOAuthService` backed by an `ou-cache` backend, keying its
+    /// token cache with a random secret of this process (its tokens are not shared
+    /// with other processes; see [`Self::with_cache_key_secret`]).
     pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_else(|_| Client::new());
-        Self { client, cache }
+        let secret = [*Uuid::new_v4().as_bytes(), *Uuid::new_v4().as_bytes()].concat();
+        Self::with_cache_key_secret(cache, &secret)
+    }
+
+    /// Creates a `SmtpOAuthService` whose token cache keys are HMAC'd with `secret`
+    /// (the instance's `ENCRYPTION_SECRET`), so every process sharing the cache
+    /// shares the tokens it fetched.
+    pub fn with_cache_key_secret(cache: Arc<dyn CacheBackend>, secret: &[u8]) -> Self {
+        Self {
+            client: no_redirect_client(OAUTH_TOKEN_TIMEOUT),
+            cache,
+            cache_key_secret: lc_hmac::Key::new(lc_hmac::HMAC_SHA256, secret),
+        }
     }
 
     /// Signs a compact RS256 JWT assertion for OAuth2 `jwt-bearer` grant using `aws-lc-rs`.
+    ///
+    /// The claims are Node's, in its order (`iss`, `sub`, `scope`, `aud`, `iat`,
+    /// `exp = iat + 3600`); `sub` falls back to `client_id` when `subject` is `None`.
+    /// `private_key_pem` is PKCS#8 (`PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE KEY`).
     pub fn sign_rs256_jwt_assertion(
         private_key_pem: &str,
         client_id: &str,
@@ -934,78 +965,109 @@ impl SmtpOAuthService {
         subject: Option<&str>,
         now_secs: i64,
     ) -> Result<String, EmailError> {
-        let der = decode_pem_block(private_key_pem, "PRIVATE KEY")?;
-        let key_pair = RsaKeyPair::from_pkcs8(&der)
-            .map_err(|e| EmailError::OAuth(format!("invalid RSA PKCS#8 key: {e}")))?;
-
-        let header = json!({ "alg": "RS256", "typ": "JWT" });
-        let mut claims = json!({
-            "iss": client_id,
-            "sub": subject.unwrap_or(client_id),
-            "aud": token_url,
-            "iat": now_secs,
-            "exp": now_secs + 300,
-            "jti": Uuid::new_v4().to_string(),
-        });
-        if !scope.trim().is_empty() {
-            if let Some(obj) = claims.as_object_mut() {
-                obj.insert("scope".to_owned(), Value::String(scope.to_owned()));
-            }
+        let key_pair = if private_key_pem.contains("BEGIN RSA PRIVATE KEY") {
+            RsaKeyPair::from_der(&decode_pem_block(private_key_pem, "RSA PRIVATE KEY")?)
+        } else {
+            RsaKeyPair::from_pkcs8(&decode_pem_block(private_key_pem, "PRIVATE KEY")?)
         }
+        .map_err(|e| EmailError::OAuth(format!("invalid RSA private key: {e}")))?;
 
+        let header = r#"{"alg":"RS256","typ":"JWT"}"#;
+        let claims = format!(
+            r#"{{"iss":{},"sub":{},"scope":{},"aud":{},"iat":{now_secs},"exp":{}}}"#,
+            Value::from(client_id),
+            Value::from(subject.unwrap_or(client_id)),
+            Value::from(scope),
+            Value::from(token_url),
+            now_secs + JWT_BEARER_LIFETIME_SECS,
+        );
         let signing_input = format!(
             "{}.{}",
-            URL_SAFE_NO_PAD.encode(header.to_string().as_bytes()),
-            URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes()),
+            URL_SAFE_NO_PAD.encode(header.as_bytes()),
+            URL_SAFE_NO_PAD.encode(claims.as_bytes()),
         );
-        let rng = SystemRandom::new();
         let mut sig = vec![0u8; key_pair.public_modulus_len()];
-        key_pair
-            .sign(&RSA_PKCS1_SHA256, &rng, signing_input.as_bytes(), &mut sig)
-            .map_err(|e| EmailError::OAuth(format!("RS256 signing failed: {e}")))?;
+        // Fails only for a signature buffer of the wrong size or a broken RNG.
+        let signed = key_pair.sign(
+            &RSA_PKCS1_SHA256,
+            &SystemRandom::new(),
+            signing_input.as_bytes(),
+            &mut sig,
+        );
+        signed.map_err(|e| EmailError::OAuth(format!("RS256 signing failed: {e}")))?;
 
         Ok(format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(&sig)))
     }
 
-    /// Fetches (or returns cached) an OAuth2 access token for `AUTH XOAUTH2`.
-    pub async fn get_access_token(&self, cfg: &SmtpOAuthConfig) -> Result<String, EmailError> {
-        let cache_key = format!(
-            "smtp-oauth:{}",
-            hex::encode(Sha256::digest(
-                format!("{}:{}:{}", cfg.token_url, cfg.client_id, cfg.scope).as_bytes()
-            ))
-        );
-        if let Ok(Some(cached)) = self.cache.get(&cache_key).await {
-            return Ok(cached);
-        }
-
-        let mut form: Vec<(&str, String)> = Vec::new();
-        match &cfg.grant {
+    /// The token cache key of `cfg`: an HMAC of every field that decides the token.
+    fn cache_key(&self, cfg: &SmtpOAuthConfig) -> String {
+        let (grant_type, secret, subject) = match &cfg.grant {
             SmtpOAuthGrant::ClientCredentials { client_secret } => {
-                form.push(("grant_type", "client_credentials".to_owned()));
-                form.push(("client_id", cfg.client_id.clone()));
-                form.push(("client_secret", client_secret.clone()));
-                form.push(("scope", cfg.scope.clone()));
+                ("client_credentials", client_secret.as_str(), None)
             }
             SmtpOAuthGrant::JwtBearer {
                 private_key_pem,
                 subject,
-            } => {
-                let assertion = Self::sign_rs256_jwt_assertion(
-                    private_key_pem,
-                    &cfg.client_id,
-                    &cfg.token_url,
-                    &cfg.scope,
-                    subject.as_deref(),
-                    Utc::now().timestamp(),
-                )?;
-                form.push((
-                    "grant_type",
-                    "urn:ietf:params:oauth:grant-type:jwt-bearer".to_owned(),
+            } => ("jwt-bearer", private_key_pem.as_str(), subject.as_deref()),
+        };
+        // JSON-encoded, so a separator inside a value cannot make two tuples alike.
+        let tuple = json!([
+            grant_type,
+            cfg.token_url,
+            cfg.client_id,
+            secret,
+            cfg.scope,
+            subject
+        ]);
+        let mac = lc_hmac::sign(&self.cache_key_secret, tuple.to_string().as_bytes());
+        format!("smtp-oauth:{}", hex::encode(mac))
+    }
+
+    /// Fetches (or returns cached) an OAuth2 access token for `AUTH XOAUTH2`.
+    pub async fn get_access_token(&self, cfg: &SmtpOAuthConfig) -> Result<String, EmailError> {
+        // Checked before the cache, so a cache hit never skips it (Node's
+        // `assertConfigIsUsable`).
+        if let SmtpOAuthGrant::JwtBearer { subject, .. } = &cfg.grant {
+            if subject.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                return Err(EmailError::OAuth(
+                    "Username (subject) is required for JWT Bearer OAuth. This is typically the email address or user identifier to impersonate.".to_owned(),
                 ));
-                form.push(("assertion", assertion));
             }
         }
+
+        let cache_key = self.cache_key(cfg);
+        if let Ok(Some(cached)) = self.cache.get(&cache_key).await {
+            return Ok(cached);
+        }
+
+        let form: Vec<(&str, String)> = match &cfg.grant {
+            SmtpOAuthGrant::ClientCredentials { client_secret } => vec![
+                ("client_id", cfg.client_id.clone()),
+                ("client_secret", client_secret.clone()),
+                ("scope", cfg.scope.clone()),
+                ("grant_type", "client_credentials".to_owned()),
+            ],
+            SmtpOAuthGrant::JwtBearer {
+                private_key_pem,
+                subject,
+            } => vec![
+                (
+                    "grant_type",
+                    "urn:ietf:params:oauth:grant-type:jwt-bearer".to_owned(),
+                ),
+                (
+                    "assertion",
+                    Self::sign_rs256_jwt_assertion(
+                        private_key_pem,
+                        &cfg.client_id,
+                        &cfg.token_url,
+                        &cfg.scope,
+                        subject.as_deref(),
+                        Utc::now().timestamp(),
+                    )?,
+                ),
+            ],
+        };
 
         let resp = self
             .client
@@ -1015,20 +1077,21 @@ impl SmtpOAuthService {
             .await
             .map_err(|e| EmailError::OAuth(e.to_string()))?;
         let status = resp.status();
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| EmailError::OAuth(format!("invalid token JSON: {e}")))?;
+        let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let detail = parsed
+                .get("error_description")
+                .or_else(|| parsed.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or(&text);
             return Err(EmailError::OAuth(format!(
-                "token endpoint returned HTTP {}: {}",
+                "token endpoint returned HTTP {}: {detail}",
                 status.as_u16(),
-                body.get("error_description")
-                    .or_else(|| body.get("error"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown error")
             )));
         }
+        let body: Value = serde_json::from_str(&text)
+            .map_err(|e| EmailError::OAuth(format!("invalid token JSON: {e}")))?;
         let token = body
             .get("access_token")
             .and_then(Value::as_str)
@@ -1039,8 +1102,10 @@ impl SmtpOAuthService {
             .get("expires_in")
             .and_then(Value::as_u64)
             .unwrap_or(3600);
-        // Subtract 60s buffer so tokens refresh before expiry.
-        let ttl_secs = expires_in.saturating_sub(60).max(5);
+        // Dropped from the cache before the token expires, as Node caches it.
+        let ttl_secs = expires_in
+            .saturating_sub(OAUTH_TOKEN_EXPIRY_BUFFER_SECS)
+            .max(OAUTH_TOKEN_MIN_CACHE_SECS);
         let _ = self
             .cache
             .set(&cache_key, token.clone(), Duration::from_secs(ttl_secs))
