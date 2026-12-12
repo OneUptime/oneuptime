@@ -4,7 +4,11 @@
 //! `ExceptionItemV3`, `SecurityAddressVaultV1`, `SecurityUserVaultV1`,
 //! `ScrubRuleValueCountV1`).
 
-use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::alphabet;
+use base64::engine::general_purpose::{
+    GeneralPurpose, GeneralPurposeConfig, STANDARD as BASE64_STD,
+};
+use base64::engine::DecodePaddingMode;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -936,12 +940,11 @@ pub struct ProfileKeyValueAndUnit {
 // 3. OTLP Protobuf Decoders
 // ============================================================================
 
+/// An id off the protobuf wire in lowercase hex: for the 8- and 16-byte ids
+/// OTLP carries, what Node's `Text.convertOtlpIdToHex` makes of the base64
+/// protobufjs renders them as. An all-zero id stays zeros, as there.
 fn bytes_to_hex(bytes: &[u8]) -> String {
-    if bytes.is_empty() || bytes.iter().all(|&b| b == 0) {
-        String::new()
-    } else {
-        hex::encode(bytes)
-    }
+    hex::encode(bytes)
 }
 
 fn decode_any_value_pb(bytes: &[u8]) -> Result<AnyValue, CodecError> {
@@ -2364,24 +2367,31 @@ fn json_string(v: Option<&JsonValue>) -> String {
     v.and_then(JsonValue::as_str).unwrap_or("").to_string()
 }
 
+/// Base64 as Node's `Buffer.from(text, "base64")` reads what `Text.isBase64`
+/// passes: standard alphabet, padded to a multiple of four, trailing bits
+/// ignored.
+const BASE64_NODE_ID: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(DecodePaddingMode::RequireCanonical),
+);
+
+/// An OTLP/JSON id as Node's `Text.convertOtlpIdToHex` reads it: a 16- or
+/// 32-character hex id is lowercased, any other base64 is decoded to hex, and
+/// other text is kept as it came. (Node's base64 check also lets a `data:`
+/// URI prefix through, which no id carries.)
 fn json_id_hex(v: Option<&JsonValue>) -> String {
     let raw = json_string(v);
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
+    if raw.is_empty() {
+        return raw;
     }
-    // OTLP JSON uses lowercase hex; fallback to base64 if not valid hex.
-    if trimmed.len().is_multiple_of(2) && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.bytes().all(|b| b == b'0') {
-            String::new()
-        } else {
-            lower
-        }
-    } else if let Ok(bytes) = BASE64_STD.decode(trimmed) {
-        bytes_to_hex(&bytes)
-    } else {
-        trimmed.to_ascii_lowercase()
+    if matches!(raw.len(), 16 | 32) && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return raw.to_ascii_lowercase();
+    }
+    match BASE64_NODE_ID.decode(&raw) {
+        Ok(bytes) => hex::encode(bytes),
+        Err(_) => raw,
     }
 }
 

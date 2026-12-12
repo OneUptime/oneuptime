@@ -1435,7 +1435,7 @@ fn otlp_codec_packed_protobuf_minimal_roundtrips_and_json_primitives() -> TestRe
     let dec_prim = decode_logs_json(&serde_json::to_vec(&prim_json)?)?;
     assert_eq!(
         dec_prim.resource_logs[0].scope_logs[0].log_records[0].trace_id,
-        ""
+        "00000000000000000000000000000000"
     );
     assert_eq!(
         dec_prim.resource_logs[0].scope_logs[0].log_records[0].span_id,
@@ -1988,5 +1988,56 @@ fn otlp_codec_empty_json_objects_and_metric_profile_optional_branches() -> TestR
         Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     );
 
+    Ok(())
+}
+
+#[test]
+fn ids_read_as_nodes_convert_otlp_id_to_hex_reads_them() -> TestResult {
+    // Text.convertOtlpIdToHex, run in Node on each: a 16- or 32-character
+    // hex id is lowercased (zeros too), other base64 is decoded, and any
+    // other text is kept as it came.
+    for (wire, stored) in [
+        ("", ""),
+        ("0000000000000000", "0000000000000000"),
+        ("ABCDEF0123456789", "abcdef0123456789"),
+        ("AAAAAAAAAAA=", "0000000000000000"),
+        ("Q0RFRg==", "43444546"),
+        ("AB==", "00"),
+        ("abcdef12", "69b71d79fd76"),
+        ("NotHex", "NotHex"),
+        (" 0123456789abcdef", " 0123456789abcdef"),
+    ] {
+        let body = json!({
+            "resourceSpans": [{
+                "scopeSpans": [{
+                    "spans": [{ "traceId": wire, "spanId": "0102030405060708", "name": "op" }]
+                }]
+            }]
+        });
+        let decoded = decode_traces_json(&serde_json::to_vec(&body)?)?;
+        assert_eq!(
+            decoded.resource_spans[0].scope_spans[0].spans[0].trace_id, stored,
+            "{wire:?}"
+        );
+    }
+
+    // Off the protobuf wire an all-zero parent id is zeros, as protobufjs'
+    // base64 of it becomes in Node, so the span is no root there either.
+    let mut span_pb = ProtoWriter::new();
+    span_pb.write_bytes(1, &[0xaa; 16]);
+    span_pb.write_bytes(2, &[0xbb; 8]);
+    span_pb.write_bytes(4, &[0; 8]);
+    span_pb.write_string(5, "op");
+    let mut scope_spans = ProtoWriter::new();
+    scope_spans.write_bytes(2, &span_pb.into_bytes());
+    let mut resource_spans = ProtoWriter::new();
+    resource_spans.write_bytes(2, &scope_spans.into_bytes());
+    let mut request = ProtoWriter::new();
+    request.write_bytes(1, &resource_spans.into_bytes());
+    let decoded = decode_traces_protobuf(&request.into_bytes())?;
+    let span = &decoded.resource_spans[0].scope_spans[0].spans[0];
+    assert_eq!(span.parent_span_id, "0000000000000000");
+    let row = span_to_row(span, None, None, &sample_ctx());
+    assert!(!row.is_root_span);
     Ok(())
 }
