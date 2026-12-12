@@ -2,7 +2,7 @@
 //! as `envsubst-on-templates.sh` reads them, your own certificate as `HostCertificate.js`
 //! checks it, and the listeners, PROXY protocol and certificates as nginx serves them.
 
-use ou_frontend_host::tls::TlsPolicy;
+use ou_frontend_host::tls::{TlsPolicy, TlsProtocolPolicy};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -52,6 +52,53 @@ fn nginx_http2_is_read_as_envsubst_on_templates_reads_it() -> TestResult {
             vec![format!(
                 "NGINX_HTTP2 is \"{unknown}\", which is neither on nor off, so HTTP/2 stays on. Set NGINX_HTTP2=off to turn it off."
             )]
+        );
+    }
+    Ok(())
+}
+
+/// `NGINX_SSL_PROTOCOLS`: "TLSv1.2 TLSv1.3" in either order, or "TLSv1.3" alone, in any case,
+/// with tabs and line breaks read as spaces; anything else stays "TLSv1.2 TLSv1.3", warned.
+#[test]
+fn nginx_ssl_protocols_is_read_as_envsubst_on_templates_reads_it() -> TestResult {
+    for (raw, policy) in [
+        ("", TlsProtocolPolicy::Tls12And13),
+        ("TLSv1.2 TLSv1.3", TlsProtocolPolicy::Tls12And13),
+        ("TLSv1.3   TLSv1.2", TlsProtocolPolicy::Tls12And13),
+        ("\tTLSv1.2\r\nTLSv1.3\n", TlsProtocolPolicy::Tls12And13),
+        ("tlsv1.2 TLSV1.3", TlsProtocolPolicy::Tls12And13),
+        ("TLSv1.3", TlsProtocolPolicy::Tls13Only),
+        ("  tlsv1.3  ", TlsProtocolPolicy::Tls13Only),
+        ("TLSV1.3", TlsProtocolPolicy::Tls13Only),
+    ] {
+        assert_eq!(
+            TlsProtocolPolicy::parse_env(Some(raw)),
+            (policy, None),
+            "{raw:?}"
+        );
+    }
+    assert_eq!(
+        TlsProtocolPolicy::parse_env(None),
+        (TlsProtocolPolicy::Tls12And13, None)
+    );
+    for bad in [
+        "TLSv1.1 TLSv1.2 TLSv1.3",
+        "SSLv3",
+        "TLSv1.3; return 200",
+        "TLSv1.2",
+        "TLSv1.3 TLSv1.3",
+        "TLSv1.2,TLSv1.3",
+        "TLSv1.2\u{b}TLSv1.3",
+    ] {
+        assert_eq!(
+            TlsProtocolPolicy::parse_env(Some(bad)),
+            (
+                TlsProtocolPolicy::Tls12And13,
+                Some(format!(
+                    "NGINX_SSL_PROTOCOLS is \"{bad}\", which is not supported (use \"TLSv1.2 TLSv1.3\" or \"TLSv1.3\"), so it stays \"TLSv1.2 TLSv1.3\"."
+                ))
+            ),
+            "{bad:?}"
         );
     }
     Ok(())

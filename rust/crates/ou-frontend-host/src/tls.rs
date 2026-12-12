@@ -293,46 +293,27 @@ pub enum TlsProtocolPolicy {
 }
 
 impl TlsProtocolPolicy {
-    /// Parses `NGINX_SSL_PROTOCOLS`, rejecting deprecated (`SSLv3`, `TLSv1.0`, `TLSv1.1`)
-    /// or malformed strings and falling back to `Tls12And13` with a warning.
+    /// Parses `NGINX_SSL_PROTOCOLS` as `envsubst-on-templates.sh` does: tabs and line breaks
+    /// read as spaces, runs of spaces as one, in any case. "TLSv1.2 TLSv1.3" in either order,
+    /// or nothing, allows both; "TLSv1.3" alone is strict TLS 1.3. Anything else (a deprecated
+    /// protocol, one named twice, nginx syntax) allows both, with the script's warning, so the
+    /// ingress always starts with a safe configuration.
     pub fn parse_env(raw: Option<&str>) -> (Self, Option<String>) {
-        let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-            return (Self::Tls12And13, None);
-        };
-        if val
-            .bytes()
-            .any(|b| matches!(b, b';' | b'\r' | b'\n' | b'"' | b'\'' | b'{' | b'}'))
-        {
-            return (
-                Self::Tls12And13,
-                Some(format!(
-                    "NGINX_SSL_PROTOCOLS contains invalid syntax '{val}', falling back to '{DEFAULT_SSL_PROTOCOLS}'"
-                )),
-            );
-        }
-        let mut has_12 = false;
-        let mut has_13 = false;
-        for token in val.split_whitespace() {
-            match token {
-                "TLSv1.2" => has_12 = true,
-                "TLSv1.3" => has_13 = true,
-                other => {
-                    return (
-                        Self::Tls12And13,
-                        Some(format!(
-                            "NGINX_SSL_PROTOCOLS contains unsupported or deprecated protocol '{other}', falling back to '{DEFAULT_SSL_PROTOCOLS}'"
-                        )),
-                    );
-                }
-            }
-        }
-        match (has_12, has_13) {
-            (true, true) => (Self::Tls12And13, None),
-            (false, true) => (Self::Tls13Only, None),
+        let raw = raw.unwrap_or_default();
+        let normalized = raw
+            .replace(['\t', '\r', '\n'], " ")
+            .split(' ')
+            .filter(|token| !token.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        match normalized.as_str() {
+            "" | "tlsv1.2 tlsv1.3" | "tlsv1.3 tlsv1.2" => (Self::Tls12And13, None),
+            "tlsv1.3" => (Self::Tls13Only, None),
             _ => (
                 Self::Tls12And13,
                 Some(format!(
-                    "NGINX_SSL_PROTOCOLS '{val}' must include TLSv1.3, falling back to '{DEFAULT_SSL_PROTOCOLS}'"
+                    "NGINX_SSL_PROTOCOLS is \"{raw}\", which is not supported (use \"TLSv1.2 TLSv1.3\" or \"TLSv1.3\"), so it stays \"{DEFAULT_SSL_PROTOCOLS}\"."
                 )),
             ),
         }
