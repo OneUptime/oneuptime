@@ -55,5 +55,21 @@ fn backup_and_restore_run_and_exit_as_the_scripts() -> Result<(), Box<dyn std::e
     assert_eq!(restore.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&restore.stderr)
         .starts_with("Restore failed: there is no backup in "));
+    // init writes config.env as the installer does, and stops where npm start stops: Docker does not answer.
+    std::fs::remove_file(folder.path().join("config.env"))?;
+    std::fs::write(folder.path().join("config.example.env"), "HOST=localhost\n")?;
+    let init = Command::new(bin)
+        .args(["init", "--host", "example.com", "--folder"])
+        .arg(folder.path())
+        .env("PATH", &fake_bin)
+        .output()?;
+    assert_eq!(init.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&init.stdout).contains("  ✗ Docker did not answer (no answer).")
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.path().join("config.env"))?,
+        "HOST=example.com\n"
+    );
     Ok(())
 }

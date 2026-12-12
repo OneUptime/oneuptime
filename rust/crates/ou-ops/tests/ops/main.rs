@@ -5,6 +5,7 @@ mod clickhouse;
 mod common;
 mod doctor;
 mod dumps;
+mod init;
 mod restore;
 mod roundtrip;
 mod shared;
