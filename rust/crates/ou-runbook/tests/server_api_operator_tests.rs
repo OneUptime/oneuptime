@@ -589,3 +589,103 @@ async fn a_step_is_completed_or_skipped_as_node_does() -> TestResult {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_run_is_started_or_refused_in_nodes_words() -> TestResult {
+    let operator = Operator::new();
+    let refused = |status: StatusCode, message: &str| (status, json!({ "message": message }));
+
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/run/{}", Uuid::new_v4()),
+            Some(EXECUTE),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, body),
+        refused(StatusCode::NOT_FOUND, "Runbook not found")
+    );
+
+    let mut disabled = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    disabled.is_enabled = false;
+    let empty = runbook(operator.project_id, Vec::new());
+    for (rb, message) in [
+        (disabled, "Runbook is disabled"),
+        (empty, "Runbook has no steps to run"),
+    ] {
+        let rb_id = rb.id;
+        operator.engine.upsert_runbook(rb);
+        let (status, body) = operator
+            .post(&format!("/runbook/run/{rb_id}"), Some(EXECUTE), json!({}))
+            .await?;
+        assert_eq!((status, body), refused(StatusCode::BAD_REQUEST, message));
+    }
+
+    // Started: the run and its status, linked to the records it names.
+    let rb = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    let rb_id = rb.id;
+    operator.engine.upsert_runbook(rb);
+    let (alert, maintenance) = (Uuid::new_v4(), Uuid::new_v4());
+    operator
+        .engine
+        .register_linked_record(alert, operator.project_id);
+    operator
+        .engine
+        .register_linked_record(maintenance, operator.project_id);
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/run/{rb_id}"),
+            Some(EXECUTE),
+            json!({
+                "alertId": alert.to_string(),
+                "scheduledMaintenanceId": maintenance.to_string(),
+                "inputs": { "host": "web-01" },
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let fields = body.as_object().ok_or("no object")?;
+    assert_eq!(fields.len(), 2, "{body}");
+    let run = Uuid::parse_str(body["runbookExecutionId"].as_str().ok_or("no run id")?)?;
+    let execution = operator.engine.get_execution(run).ok_or("run not stored")?;
+    assert_eq!(body["status"], json!(execution.status));
+    assert_eq!(
+        (execution.alert_id, execution.scheduled_maintenance_id),
+        (Some(alert), Some(maintenance))
+    );
+
+    // No body is no inputs; a body that is not JSON is refused.
+    let project = operator.project_id.to_string();
+    for (raw, expected) in [
+        (Vec::new(), StatusCode::OK),
+        (b"{not json".to_vec(), StatusCode::BAD_REQUEST),
+        (vec![b' '; 70 * 1024], StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let response = operator
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/runbook/run/{rb_id}"))
+                    .header("x-user-id", operator.user_id.as_str())
+                    .header("x-project-id", project.as_str())
+                    .header("x-permissions", EXECUTE)
+                    .body(Body::from(raw))?,
+            )
+            .await?;
+        assert_eq!(response.status(), expected);
+    }
+    let (status, _) = operator
+        .post("/runbook/run/not-a-runbook", Some(EXECUTE), json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    Ok(())
+}

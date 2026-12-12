@@ -804,23 +804,38 @@ fn map_inputs_refusal(refusal: RunbookInputsRefusal) -> Response {
     }
 }
 
+/// What an operator route answers for an engine refusal, in Node's words
+/// where Node has them (RunbookAPI: "Runbook not found", "Runbook is
+/// disabled", "Runbook has no steps to run").
 fn map_engine_error(err: EngineError) -> Response {
     match err {
-        EngineError::RunbookNotFound
-        | EngineError::ExecutionNotFound
-        | EngineError::StepNotFound => json_error(StatusCode::NOT_FOUND, &err.to_string()),
         EngineError::ProjectMismatch => {
             json_error(StatusCode::UNPROCESSABLE_ENTITY, OTHER_PROJECT_MESSAGE)
         }
-        EngineError::RunbookDisabled | EngineError::NoSteps => {
-            json_error(StatusCode::BAD_REQUEST, &err.to_string())
-        }
+        EngineError::InvalidInputs(r) => map_inputs_refusal(r),
         // A step action the run's state refuses (Node's BadDataException).
         EngineError::Conflict(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
-        EngineError::InvalidInputs(r) => map_inputs_refusal(r),
         EngineError::QueueDispatchFailed(msg) => json_error(StatusCode::SERVICE_UNAVAILABLE, &msg),
-        EngineError::Governance(g) => json_error(StatusCode::BAD_REQUEST, &g.to_string()),
+        // A run or step gone between its lookup and the engine's (a race),
+        // and a governance refusal, which no engine call these routes make
+        // returns, answer alike in the engine's words.
+        EngineError::RunbookNotFound
+        | EngineError::ExecutionNotFound
+        | EngineError::StepNotFound => json_error(StatusCode::NOT_FOUND, &as_sentence(&err)),
+        EngineError::RunbookDisabled | EngineError::NoSteps | EngineError::Governance(_) => {
+            json_error(StatusCode::BAD_REQUEST, &as_sentence(&err))
+        }
     }
+}
+
+/// The engine's message as a sentence ("runbook is disabled" becomes Node's
+/// "Runbook is disabled").
+fn as_sentence(err: &EngineError) -> String {
+    let message = err.to_string();
+    let mut chars = message.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 // ============================================================================
@@ -899,7 +914,6 @@ async fn handle_operator_run_runbook(
             Json(json!({
                 "runbookExecutionId": exec.id,
                 "status": exec.status,
-                "version": exec.version,
             })),
         )
             .into_response(),
