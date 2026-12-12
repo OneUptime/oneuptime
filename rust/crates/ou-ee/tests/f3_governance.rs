@@ -197,3 +197,48 @@ async fn entries_lost_at_reads_only_the_callers_project() -> TestResult {
     );
     Ok(())
 }
+
+/// Node's `sniffImageType` and `readSvgText` (`WhiteLabelImages.ts`): an SVG
+/// is UTF-8 text (bytes that are not, replaced) that, after one byte-order
+/// mark and leading whitespace, starts with `<` and has an `<svg` in it: a
+/// comment, a doctype or an XML declaration may come first, and a Latin-1
+/// byte does not make it unreadable. An ICO names at least one image.
+#[test]
+fn branding_images_are_recognised_as_node_recognises_them() -> TestResult {
+    use ou_ee::governance::sniff_image_magic;
+
+    let svg = |bytes: &[u8]| format!("data:image/svg+xml;base64,{}", BASE64_STD.encode(bytes));
+    for accepted in [
+        &b"<!-- Generator: Illustrator --><svg xmlns=\"http://www.w3.org/2000/svg\"/>"[..],
+        b"<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n<SVG/>",
+        b"\xef\xbb\xbf \n<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><svg><title>\xa9 Acme</title></svg>",
+    ] {
+        assert_eq!(sniff_image_magic(accepted), Some(SniffedImageKind::Svg), "{accepted:?}");
+        assert!(is_safe_svg(accepted), "{accepted:?}");
+        let image = validate_branding_image_data_url(&svg(accepted), false)?;
+        assert_eq!((image.kind, image.bytes.as_slice()), (SniffedImageKind::Svg, accepted));
+    }
+    // `trimStart` takes byte-order marks too, but not U+0085.
+    let two_marks = b"\xef\xbb\xbf\xef\xbb\xbf\t<svg/>";
+    assert_eq!(sniff_image_magic(two_marks), Some(SniffedImageKind::Svg));
+    for refused in [&b"hello <svg/>"[..], b"<html></html>", b"\xc2\x85<svg/>"] {
+        assert_eq!(sniff_image_magic(refused), None, "{refused:?}");
+    }
+
+    let ico = |bytes: &[u8]| format!("data:image/x-icon;base64,{}", BASE64_STD.encode(bytes));
+    let one_image = b"\x00\x00\x01\x00\x01\x00\x10\x10";
+    assert_eq!(sniff_image_magic(one_image), Some(SniffedImageKind::Ico));
+    assert_eq!(
+        validate_branding_image_data_url(&ico(one_image), true)?.kind,
+        SniffedImageKind::Ico
+    );
+    for no_image in [
+        &b"\x00\x00\x01\x00"[..],
+        b"\x00\x00\x01\x00\x00",
+        b"\x00\x00\x01\x00\x00\x00\x10\x10",
+    ] {
+        assert_eq!(sniff_image_magic(no_image), None, "{no_image:?}");
+        assert!(validate_branding_image_data_url(&ico(no_image), true).is_err());
+    }
+    Ok(())
+}

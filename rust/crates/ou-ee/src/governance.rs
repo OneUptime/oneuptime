@@ -70,9 +70,9 @@ pub enum SniffedImageKind {
     Gif,
     /// WebP (`RIFF....WEBP`).
     Webp,
-    /// SVG (sanitized XML starting with `<svg` or `<?xml`).
+    /// SVG (text starting with `<` that has an `<svg` element, sanitized).
     Svg,
-    /// ICO (`\x00\x00\x01\x00`, favicon only).
+    /// ICO (`\x00\x00\x01\x00` and a non-zero image count, favicon only).
     Ico,
 }
 
@@ -129,27 +129,29 @@ pub fn sniff_image_magic(bytes: &[u8]) -> Option<SniffedImageKind> {
     if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return Some(SniffedImageKind::Webp);
     }
-    if bytes.len() >= 4 && &bytes[..4] == b"\x00\x00\x01\x00" {
+    // An icon directory that names at least one image.
+    if bytes.len() >= 6 && &bytes[..4] == b"\x00\x00\x01\x00" && bytes[4..6] != [0, 0] {
         return Some(SniffedImageKind::Ico);
     }
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        let trimmed = text.trim_start_matches('\u{feff}').trim_start();
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg")) {
-            return Some(SniffedImageKind::Svg);
-        }
-    }
-    None
+    is_svg_text(bytes).then_some(SniffedImageKind::Svg)
+}
+
+/// Whether `bytes` are an SVG as Node's `readSvgText` reads one: UTF-8, any
+/// byte that is not replaced, that once the byte-order marks and whitespace
+/// JavaScript's `trimStart` drops are gone starts with `<` and has an `<svg` in
+/// it (a comment, a doctype or an XML declaration may come first).
+fn is_svg_text(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed =
+        text.trim_start_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'));
+    trimmed.starts_with('<') && trimmed.to_lowercase().contains("<svg")
 }
 
 /// Rejects dangerous SVG constructs: `<script>`, `on*=` event handlers, `<foreignObject>`,
 /// `javascript:` URIs, embedded HTML (`<html`, `<iframe`, `<object`, `<embed`), entity
 /// declarations (`<!ENTITY`) and stylesheets pulled in by `<?xml-stylesheet`.
 pub fn is_safe_svg(bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    let lower = text.to_ascii_lowercase();
+    let lower = String::from_utf8_lossy(bytes).to_lowercase();
     for forbidden in [
         "<script",
         "<foreignobject",
