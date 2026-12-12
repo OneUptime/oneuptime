@@ -385,13 +385,22 @@ impl MonitorExecutor {
                 }
             }
             "NTP" => {
-                let cfg = step.get("ntpMonitor").unwrap_or(step);
-                let host = cfg
-                    .get("hostname")
-                    .and_then(Value::as_str)
-                    .unwrap_or("pool.ntp.org");
-                let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(123) as u16;
-                let ntp_res = check_ntp(host, port, self.default_timeout).await;
+                // MonitorStep has no NTP settings of its own: the server is the step's
+                // destination and port, as the TS probe's Monitor.ts reads them.
+                let Some(destination) = extract_wrapped_str(step.get("monitorDestination"))
+                    .filter(|destination| !destination.trim().is_empty())
+                else {
+                    resp.is_online = Some(false);
+                    resp.failure_cause = "NTP server is not specified.".to_string();
+                    return resp;
+                };
+                let (host, port) = ntp_target(
+                    &destination,
+                    extract_port(step.get("monitorDestinationPort")),
+                );
+                resp.monitor_destination = Some(destination_for_host(&destination));
+                resp.monitor_destination_port = Some(TaggedPort(port));
+                let ntp_res = check_ntp(&host, port, self.default_timeout).await;
                 resp.is_online = Some(ntp_res.is_online);
                 resp.response_time_in_ms = Some(ntp_res.response_time_in_ms);
                 resp.failure_cause = ntp_res.failure_cause.clone();
@@ -811,6 +820,46 @@ fn destination_for_host(host: &str) -> TaggedDestination {
     }
 }
 
+/// Where an NTP step's request goes, as the TS `NtpMonitor.getTarget` works it out from the
+/// step's destination and port: a port written into the destination
+/// (`ntp.example.com:1123`, `[2001:db8::1]:1123`, a URL's) wins, then the step's port, then
+/// 123. IPv6 brackets are URL syntax and are dropped; a bare IPv6 address keeps its colons.
+fn ntp_target(destination: &str, step_port: Option<u16>) -> (String, u16) {
+    let destination = destination.trim();
+    let (host, written_port) = if let Some(url) = destination
+        .contains("://")
+        .then(|| url::Url::parse(destination).ok())
+        .flatten()
+    {
+        let host = url.host_str().unwrap_or_default();
+        (
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string(),
+            url.port(),
+        )
+    } else if let Some((ip, rest)) = destination
+        .strip_prefix('[')
+        .and_then(|bracketed| bracketed.split_once(']'))
+    {
+        (
+            ip.to_string(),
+            rest.strip_prefix(':').and_then(|p| p.parse().ok()),
+        )
+    } else {
+        match destination.split_once(':') {
+            Some((host, port)) if !port.contains(':') => (host.to_string(), port.parse().ok()),
+            _ => (destination.to_string(), None),
+        }
+    };
+    let port = [written_port, step_port]
+        .into_iter()
+        .flatten()
+        .find(|port| *port > 0)
+        .unwrap_or(123);
+    (host, port)
+}
+
 fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
     if dest.contains("://") {
         if let Ok(url) = url::Url::parse(dest) {
@@ -831,7 +880,7 @@ fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{loopback_ssrf_policy, serve, FakeResolver};
+    use crate::test_support::{joined, loopback_ssrf_policy, serve, FakeResolver};
     use axum::body::Bytes;
     use axum::http::{HeaderMap, Method as AxumMethod};
     use axum::routing::{any, get, post};
@@ -1509,19 +1558,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ntp_step_queries_the_configured_server() -> TestResult {
-        let socket = UdpSocket::bind("127.0.0.1:0").await?;
-        let port = socket.local_addr()?.port();
-        tokio::spawn(answer_ntp(socket));
-        let res = run_step(
-            &executor()?,
-            "NTP",
-            json!({ "ntpMonitor": { "hostname": "127.0.0.1", "port": port } }),
-        )
-        .await;
-        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
-        assert!(res.ntp_response.is_some_and(|ntp| ntp.is_synchronized));
+    async fn ntp_step_queries_the_step_destination_and_port() -> TestResult {
+        for written_into_the_destination in [false, true] {
+            let socket = UdpSocket::bind("127.0.0.1:0").await?;
+            let port = socket.local_addr()?.port();
+            let server = tokio::spawn(answer_ntp(socket));
+            let step = if written_into_the_destination {
+                json!({
+                    "monitorDestination": { "_type": "Hostname", "value": format!("127.0.0.1:{port}") },
+                    "monitorDestinationPort": { "_type": "Port", "value": 9 }
+                })
+            } else {
+                json!({
+                    "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+                    "monitorDestinationPort": { "_type": "Port", "value": port }
+                })
+            };
+            let res = run_step(&executor()?, "NTP", step).await;
+            joined(server).await??;
+            assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+            assert_eq!(res.monitor_destination_port, Some(TaggedPort(port)));
+            assert!(res.ntp_response.is_some_and(|ntp| ntp.is_synchronized));
+        }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_ntp_step_without_a_server_fails_without_asking_anyone() -> TestResult {
+        for step in [
+            json!({}),
+            json!({ "monitorDestination": { "_type": "Hostname", "value": " " } }),
+        ] {
+            let res = run_step(&executor()?, "NTP", step).await;
+            assert_eq!(res.is_online, Some(false));
+            assert_eq!(res.failure_cause, "NTP server is not specified.");
+            assert!(res.ntp_response.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ntp_targets_are_read_as_the_ts_probe_reads_them() {
+        for (destination, step_port, host, port) in [
+            ("time.example", None, "time.example", 123),
+            ("time.example", Some(1123), "time.example", 1123),
+            ("time.example:2123", Some(1123), "time.example", 2123),
+            ("time.example:0", Some(1123), "time.example", 1123),
+            ("time.example:http", None, "time.example", 123),
+            ("192.0.2.1:2123", None, "192.0.2.1", 2123),
+            ("2001:db8::1", Some(1123), "2001:db8::1", 1123),
+            ("[2001:db8::1]", None, "2001:db8::1", 123),
+            ("[2001:db8::1]:2123", Some(1123), "2001:db8::1", 2123),
+            ("ntp://[2001:db8::1]:2123", None, "2001:db8::1", 2123),
+            ("ntp://time.example", Some(1123), "time.example", 1123),
+            (" time.example ", None, "time.example", 123),
+        ] {
+            assert_eq!(
+                ntp_target(destination, step_port),
+                (host.to_string(), port),
+                "{destination}"
+            );
+        }
     }
 
     #[tokio::test]
