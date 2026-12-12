@@ -1033,10 +1033,6 @@ impl RbacEngine {
                 }
             }
 
-            if key == "owners" || key == "linkedTo" || key == "filterGroups" {
-                continue;
-            }
-
             if let Some(rel) = find_relation(table, key) {
                 if let Some(fk) = rel.join_column {
                     self.check_single_query_column(table, fk, props, held, read_wc)?;
@@ -1682,6 +1678,42 @@ mod tests {
             },
         );
         props
+    }
+
+    /// A filter on a protected column is refused, and hiding it in a plain object under
+    /// "filterGroups" (a composite filter only by its type, under that key) builds no SQL:
+    /// the column checks do not see into it, so the compiler must not compile it either.
+    #[test]
+    fn a_protected_column_hidden_under_a_composite_key_reaches_no_sql(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let api_key = find_table("ApiKey").ok_or("ApiKey")?;
+        let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let read = DatabaseRequestType::Read;
+        let check = |query: Value| {
+            let query = query.as_object().cloned().unwrap_or_default();
+            rbac.check_query_permissions(api_key, &query, None, None, &owner, read, None)
+        };
+        let prefix = json!({"_type": "StartsWith", "value": "a"});
+        let direct = check(json!({"apiKey": prefix})).err().ok_or("refused")?;
+        assert_eq!(
+            direct.to_string(),
+            "Cannot query protected column 'apiKey' on API Key."
+        );
+        let hidden = json!({"filterGroups": {"match": "AnyOf", "groups": [{"apiKey": prefix}]}});
+        let scoped = check(hidden)?;
+        let mut b = ParamBinder::new();
+        let compiled = crate::query::compile_branches_where(
+            api_key,
+            "t0",
+            &scoped.branches,
+            &owner,
+            false,
+            &mut b,
+        );
+        let refused = "Unknown query column 'filterGroups' on 'ApiKey'.";
+        assert_eq!(compiled, Err(DbError::BadData(refused.to_string())));
+        Ok(())
     }
 
     #[test]

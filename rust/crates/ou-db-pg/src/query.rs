@@ -853,30 +853,33 @@ fn compile_field_predicate(
     {
         match ObjectType::parse(tag) {
             Some(ObjectType::OwnedBy) => {
+                composite_key(key, OWNED_BY_QUERY_KEY, "A filter by owners")?;
                 if opts.scalar_only || opts.in_nested_relation {
                     return Err(DbError::BadData(
                         "OwnedBy filter is only permitted at the top level of a query.".to_string(),
                     ));
                 }
-                return compile_owned_by(table, alias, val, props, binder);
+                return compile_owned_by(table, alias, map, props, binder);
             }
             Some(ObjectType::LinkedTo) => {
+                composite_key(key, LINKED_TO_QUERY_KEY, "A filter by linked records")?;
                 if opts.scalar_only || opts.in_nested_relation {
                     return Err(DbError::BadData(
                         "LinkedTo filter is only permitted at the top level of a query."
                             .to_string(),
                     ));
                 }
-                return compile_linked_to(table, alias, val, binder);
+                return compile_linked_to(table, alias, map, binder);
             }
             Some(ObjectType::FilterGroups) => {
+                composite_key(key, FILTER_GROUPS_QUERY_KEY, "A filter of several groups")?;
                 if opts.scalar_only || opts.in_nested_relation {
                     return Err(DbError::BadData(
                         "FilterGroups cannot be nested inside another FilterGroups or relation filter."
                             .to_string(),
                     ));
                 }
-                return compile_filter_groups(table, alias, val, props, binder);
+                return compile_filter_groups(table, alias, map, props, binder);
             }
             Some(ObjectType::MultiSearch) => {
                 if opts.in_nested_relation {
@@ -890,31 +893,8 @@ fn compile_field_predicate(
         }
     }
 
-    // Also handle top-level key names "owners", "linkedTo", "filterGroups" if passed without _type tag
-    if key == "owners" && find_column(table, "owners").is_none() {
-        if opts.scalar_only || opts.in_nested_relation {
-            return Err(DbError::BadData(
-                "owners filter is only permitted at the top level.".to_string(),
-            ));
-        }
-        return compile_owned_by(table, alias, val, props, binder);
-    }
-    if key == "linkedTo" && find_column(table, "linkedTo").is_none() {
-        if opts.scalar_only || opts.in_nested_relation {
-            return Err(DbError::BadData(
-                "linkedTo filter is only permitted at the top level.".to_string(),
-            ));
-        }
-        return compile_linked_to(table, alias, val, binder);
-    }
-    if key == "filterGroups" && find_column(table, "filterGroups").is_none() {
-        if opts.scalar_only || opts.in_nested_relation {
-            return Err(DbError::BadData(
-                "filterGroups cannot be nested.".to_string(),
-            ));
-        }
-        return compile_filter_groups(table, alias, val, props, binder);
-    }
+    // A composite filter is told by its type alone: a plain value under "owners", "linkedTo"
+    // or "filterGroups" is a filter on a column of that name, which no table holds.
 
     // 2. Relation filters (Many-to-One & Many-to-Many)
     if let Some(rel) = find_relation(table, key) {
@@ -943,6 +923,22 @@ fn compile_field_predicate(
     }
 
     compile_scalar_column_filter(alias, col, val, binder)
+}
+
+/// The key a filter of owners, of linked records or of several groups goes under.
+const OWNED_BY_QUERY_KEY: &str = "owners";
+const LINKED_TO_QUERY_KEY: &str = "linkedTo";
+const FILTER_GROUPS_QUERY_KEY: &str = "filterGroups";
+
+/// A composite filter under a key other than its own is refused, as Node refuses it
+/// (QueryUtil, QueryPermission).
+fn composite_key(key: &str, own_key: &str, filter: &str) -> Result<(), DbError> {
+    if key == own_key {
+        return Ok(());
+    }
+    Err(DbError::BadData(format!(
+        "{filter} goes under \"{own_key}\", not \"{key}\"."
+    )))
 }
 
 fn compile_multi_search(
@@ -1253,7 +1249,7 @@ fn compile_relation_filter(
 fn compile_owned_by(
     table: &PgTableDescriptor,
     alias: &str,
-    val: &Value,
+    map: &Map<String, Value>,
     props: &InteractionProps,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
@@ -1263,9 +1259,6 @@ fn compile_owned_by(
             table.table_name
         ))
     })?;
-    let map = val
-        .as_object()
-        .ok_or_else(|| DbError::BadData("OwnedBy filter must be an object.".to_string()))?;
     let match_mode = map.get("match").and_then(Value::as_str).unwrap_or("AnyOf");
     let me = map.get("me").and_then(Value::as_bool).unwrap_or(false);
     let my_teams = map.get("myTeams").and_then(Value::as_bool).unwrap_or(false);
@@ -1364,12 +1357,9 @@ fn compile_owned_by(
 fn compile_linked_to(
     table: &PgTableDescriptor,
     alias: &str,
-    val: &Value,
+    map: &Map<String, Value>,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
-    let map = val
-        .as_object()
-        .ok_or_else(|| DbError::BadData("LinkedTo filter must be an object.".to_string()))?;
     let match_mode = map.get("match").and_then(Value::as_str).unwrap_or("AnyOf");
     if !matches!(match_mode, "AnyOf" | "NoneOf") {
         return Err(DbError::BadData(format!(
@@ -1448,13 +1438,10 @@ fn compile_linked_to(
 fn compile_filter_groups(
     table: &PgTableDescriptor,
     alias: &str,
-    val: &Value,
+    map: &Map<String, Value>,
     props: &InteractionProps,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
-    let map = val
-        .as_object()
-        .ok_or_else(|| DbError::BadData("FilterGroups must be an object.".to_string()))?;
     let match_mode = map.get("match").and_then(Value::as_str).unwrap_or("AnyOf");
     if !matches!(match_mode, "AnyOf" | "NoneOf") {
         return Err(DbError::BadData(format!(
@@ -3531,6 +3518,13 @@ mod tests {
         Err(DbError::BadData(message.to_string()))
     }
 
+    /// A typed wire object: `{"_type": tag, ...rest}`.
+    fn typed(tag: &str, rest: Value) -> Value {
+        let mut map = rest.as_object().cloned().unwrap_or_default();
+        map.insert("_type".to_string(), json!(tag));
+        Value::Object(map)
+    }
+
     /// What the compiler counts on the schema for, and so does not check again: every table
     /// holds BaseModel's columns, every relation points at a table, and every relation is a
     /// many-to-many with a join table or a many-to-one with its join column.
@@ -3648,77 +3642,69 @@ mod tests {
     }
 
     #[test]
-    fn composite_filters_named_by_their_keys() -> Result<(), Box<dyn std::error::Error>> {
+    fn composite_filters_are_told_by_their_type_under_their_key(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let incident = find_pg_table("Incident").ok_or("Incident")?;
         let mut props = InteractionProps::for_user(U1, Some(U2));
         props.user_team_ids = vec![U3.to_string()];
+        let owned_by = |rest: Value| json!({"owners": typed("OwnedBy", rest)});
+        let linked_to = |rest: Value| json!({"linkedTo": typed("LinkedTo", rest)});
+        let groups = |rest: Value| json!({"filterGroups": typed("FilterGroups", rest)});
 
-        // At the top of a query, each key is its filter.
-        let owned = where_sql(incident, json!({"owners": {"me": true}}), &props)?;
+        // Each under its own key.
+        let owned = where_sql(incident, owned_by(json!({"me": true})), &props)?;
         assert!(owned.contains("FROM \"IncidentOwnerUser\""));
-        let linked = json!({"linkedTo": {"relations": {"monitors": [U1]}}});
+        let linked = linked_to(json!({"relations": {"monitors": [U1]}}));
         assert!(where_sql(incident, linked, &props)?.contains("FROM \"IncidentMonitor\""));
-        let groups = json!({"filterGroups": {"groups": [{"title": "x"}]}});
-        assert!(where_sql(incident, groups, &props)?.contains("t0.\"title\" = $"));
+        let grouped = groups(json!({"groups": [{"title": "x"}]}));
+        assert!(where_sql(incident, grouped, &props)?.contains("t0.\"title\" = $"));
 
-        // Inside a group, none of them.
-        let nested = |inner: Value| json!({"g": {"_type": "FilterGroups", "groups": [inner]}});
-        assert_eq!(
-            where_sql(incident, nested(json!({"owners": {"me": true}})), &props),
-            bad("owners filter is only permitted at the top level.")
-        );
-        assert_eq!(
-            where_sql(
-                incident,
-                nested(json!({"linkedTo": {"relations": {}}})),
-                &props
+        // Under another key, refused as Node refuses it.
+        for (filter, words) in [
+            (
+                owned_by(json!({"me": true})),
+                "A filter by owners goes under \"owners\"",
             ),
-            bad("linkedTo filter is only permitted at the top level.")
-        );
-        assert_eq!(
-            where_sql(
-                incident,
-                nested(json!({"filterGroups": {"groups": []}})),
-                &props
+            (
+                linked_to(json!({"relations": {}})),
+                "A filter by linked records goes under \"linkedTo\"",
             ),
-            bad("filterGroups cannot be nested.")
-        );
+            (
+                groups(json!({"groups": []})),
+                "A filter of several groups goes under \"filterGroups\"",
+            ),
+        ] {
+            let moved = json!({"elsewhere": filter.as_object().and_then(|f| f.values().next())});
+            let refused = format!("{words}, not \"elsewhere\".");
+            assert_eq!(where_sql(incident, moved, &props), bad(&refused));
+        }
+
+        // A plain object under the key is no filter: a column no table holds.
+        for key in ["owners", "linkedTo", "filterGroups"] {
+            let plain = json!({key: {"groups": [{"title": "x"}], "me": true}});
+            let refused = format!("Unknown query column '{key}' on 'Incident'.");
+            assert_eq!(where_sql(incident, plain, &props), bad(&refused));
+        }
 
         // Each refuses what is not its shape.
         assert_eq!(
-            where_sql(incident, json!({"owners": "me"}), &props),
-            bad("OwnedBy filter must be an object.")
-        );
-        assert_eq!(
-            where_sql(incident, json!({"linkedTo": 5}), &props),
-            bad("LinkedTo filter must be an object.")
-        );
-        assert_eq!(
-            where_sql(incident, json!({"linkedTo": {"match": "AnyOf"}}), &props),
+            where_sql(incident, linked_to(json!({"match": "AnyOf"})), &props),
             bad("LinkedTo requires a 'relations' object.")
         );
         assert_eq!(
             where_sql(
                 incident,
-                json!({"linkedTo": {"relations": {"monitors": U1}}}),
+                linked_to(json!({"relations": {"monitors": U1}})),
                 &props
             ),
             bad("LinkedTo.relations.monitors must be an array of UUIDs.")
         );
         assert_eq!(
-            where_sql(incident, json!({"filterGroups": 5}), &props),
-            bad("FilterGroups must be an object.")
-        );
-        assert_eq!(
-            where_sql(
-                incident,
-                json!({"filterGroups": {"match": "AnyOf"}}),
-                &props
-            ),
+            where_sql(incident, groups(json!({"match": "AnyOf"})), &props),
             bad("FilterGroups requires a 'groups' array.")
         );
         assert_eq!(
-            where_sql(incident, json!({"filterGroups": {"groups": [5]}}), &props),
+            where_sql(incident, groups(json!({"groups": [5]})), &props),
             bad("Each group in FilterGroups must be an object.")
         );
         let search = json!({"s": {"_type": "MultiSearch", "value": "x"}});
@@ -3728,29 +3714,35 @@ mod tests {
         );
 
         // No groups: none of nothing holds for every row.
-        let none_of = json!({"filterGroups": {"match": "NoneOf", "groups": []}});
+        let none_of = groups(json!({"match": "NoneOf", "groups": []}));
         assert_eq!(
             where_sql(incident, none_of, &props)?,
             "t0.\"deletedAt\" IS NULL AND TRUE"
         );
         // Linked to no ids: any of nothing holds for no row.
-        let no_ids = json!({"linkedTo": {"relations": {"monitors": []}}});
+        let no_ids = linked_to(json!({"relations": {"monitors": []}}));
         assert_eq!(
             where_sql(incident, no_ids, &props)?,
             "t0.\"deletedAt\" IS NULL AND FALSE"
         );
         // A many-to-one relation is linked through its column.
-        let project = json!({"linkedTo": {"relations": {"project": [U2]}}});
+        let project = linked_to(json!({"relations": {"project": [U2]}}));
         assert!(where_sql(incident, project, &props)?.contains("t0.\"projectId\" = ANY($"));
 
         // Me and my teams, named twice or without a user, are each asked for once.
         let mut b = ParamBinder::new();
         let twice = json!({"me": true, "userIds": [U1], "myTeams": true, "teamIds": [U3]});
-        compile_owned_by(incident, "t0", &twice, &props, &mut b)?;
+        compile_owned_by(
+            incident,
+            "t0",
+            twice.as_object().ok_or("owners")?,
+            &props,
+            &mut b,
+        )?;
         let params = b.into_params();
         assert_eq!(params[0], SqlParam::UuidArray(vec![validate_uuid(U1)?]));
         assert_eq!(params[1], SqlParam::UuidArray(vec![validate_uuid(U3)?]));
-        let me = json!({"owners": {"me": true}});
+        let me = owned_by(json!({"me": true}));
         let anonymous = InteractionProps::root();
         assert_eq!(
             where_sql(incident, me, &anonymous)?,

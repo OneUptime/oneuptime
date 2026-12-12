@@ -118,22 +118,20 @@ fn query_compiler_negative_and_boundary_matrix() -> Result<(), Box<dyn std::erro
         assert_eq!(err.http_status(), 400, "wrong status for {bad}");
     }
 
-    // Untagged top-level `owners`, `linkedTo`, `filterGroups` compile cleanly when valid
-    let mut ok_b = ParamBinder::new();
-    let ok_sql = compile_branches_where(
-        incident,
-        "t0",
-        &[branch(json!({
-            "owners": {"match": "AnyOwner"},
-            "linkedTo": {"match": "AnyOf", "relations": {"labels": [L1]}},
-            "filterGroups": {"match": "AnyOf", "groups": [{"title": "X"}]}
-        }))],
-        &props,
-        false,
-        &mut ok_b,
-    )?;
-    assert!(ok_sql.contains("IncidentOwnerUser"));
-    assert!(ok_sql.contains("IncidentLabel"));
+    // Untagged top-level `owners`, `linkedTo`, `filterGroups` are no filters: a composite
+    // filter is told by its type (Node's QueryUtil), so each is a column no table holds.
+    for untagged in [
+        json!({"owners": {"match": "AnyOwner"}}),
+        json!({"linkedTo": {"match": "AnyOf", "relations": {"labels": [L1]}}}),
+        json!({"filterGroups": {"match": "AnyOf", "groups": [{"title": "X"}]}}),
+    ] {
+        let mut b = ParamBinder::new();
+        let refused =
+            compile_branches_where(incident, "t0", &[branch(untagged)], &props, false, &mut b);
+        assert!(
+            matches!(refused, Err(DbError::BadData(m)) if m.starts_with("Unknown query column"))
+        );
+    }
 
     Ok(())
 }
@@ -1551,9 +1549,9 @@ fn rbac_query_columns_select_sort_and_without_unreadable_edge_cases(
             incident,
             json!({
                 "search": { "_type": "MultiSearch", "value": "outage", "fields": ["title", "description"] },
-                "fg": { "_type": "FilterGroups", "match": "AnyOf", "groups": [{ "title": "a" }] },
+                "filterGroups": { "_type": "FilterGroups", "match": "AnyOf", "groups": [{ "title": "a" }] },
                 "owners": { "_type": "OwnedBy", "match": "AnyOwner" },
-                "linked": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "labels": [L1], "incidentSeverity": [L2], "projectId": [P1] } }
+                "linkedTo": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "labels": [L1], "incidentSeverity": [L2], "projectId": [P1] } }
             })
             .as_object()
             .ok_or("o")?,
@@ -1565,7 +1563,7 @@ fn rbac_query_columns_select_sort_and_without_unreadable_edge_cases(
         .check_query_columns_permission(
             team,
             json!({
-                "linked": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "members": [U1] } }
+                "linkedTo": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "members": [U1] } }
             })
             .as_object()
             .ok_or("o")?,
@@ -2153,7 +2151,7 @@ async fn service_in_memory_filters_owned_by_linked_to_m2m_m2o_wildcards_and_sort
     let r_team = service
         .find_by(
             team_tbl,
-            json!({"linked": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"members": [U1]}}})
+            json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"members": [U1]}}})
                 .as_object()
                 .cloned()
                 .ok_or("o")?,
@@ -2170,7 +2168,7 @@ async fn service_in_memory_filters_owned_by_linked_to_m2m_m2o_wildcards_and_sort
     let r_m2o_linked = service
         .find_by(
             incident,
-            json!({"linked": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"incidentSeverity": [sev1_id]}}})
+            json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"incidentSeverity": [sev1_id]}}})
                 .as_object()
                 .cloned()
                 .ok_or("o")?,
@@ -2778,7 +2776,7 @@ fn query_filter_groups_rejects_nested_relations() -> Result<(), Box<dyn std::err
         inc,
         "t0",
         &[branch(json!({
-            "fg": {
+            "filterGroups": {
                 "_type": "FilterGroups",
                 "match": "AnyOf",
                 "groups": [{ "labels": [L1] }]
