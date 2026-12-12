@@ -231,6 +231,107 @@ pub enum StateRowDeleteEffect {
     NothingMoves,
 }
 
+/// The permissions that post a state change's private note, its public note, and
+/// write its root cause, for each record kind: the create lists of the note models
+/// (`IncidentInternalNote`, `AlertInternalNote`, `IncidentEpisodeInternalNote`,
+/// `AlertEpisodeInternalNote`, `IncidentPublicNote`, `ScheduledMaintenancePublicNote`)
+/// and the update list of the `rootCause` column of `Incident` and `Alert`. `None` where
+/// Node takes no such side effect: a scheduled maintenance posts no private note, only
+/// incidents and scheduled maintenance post a public note, and only incidents and alerts
+/// take a root cause.
+type SideEffectPermissions = (
+    Option<&'static [&'static str]>,
+    Option<&'static [&'static str]>,
+    Option<&'static [&'static str]>,
+);
+
+const fn side_effect_permissions(record_kind: StateTimelineRecordKind) -> SideEffectPermissions {
+    const INCIDENT_ROOT_CAUSE: &[&str] = &[
+        "ProjectOwner",
+        "ProjectAdmin",
+        "ProjectMember",
+        "IncidentAdmin",
+        "IncidentMember",
+        "EditProjectIncident",
+    ];
+    match record_kind {
+        StateTimelineRecordKind::Incident => (
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "IncidentAdmin",
+                "IncidentMember",
+                "CreateIncidentInternalNote",
+            ]),
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "IncidentAdmin",
+                "IncidentMember",
+                "CreateIncidentPublicNote",
+            ]),
+            Some(INCIDENT_ROOT_CAUSE),
+        ),
+        StateTimelineRecordKind::Alert => (
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "AlertAdmin",
+                "AlertMember",
+                "CreateAlertInternalNote",
+            ]),
+            None,
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "AlertAdmin",
+                "AlertMember",
+                "EditAlert",
+            ]),
+        ),
+        StateTimelineRecordKind::IncidentEpisode => (
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "IncidentAdmin",
+                "IncidentMember",
+                "CreateIncidentEpisodeInternalNote",
+            ]),
+            None,
+            None,
+        ),
+        StateTimelineRecordKind::AlertEpisode => (
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "AlertAdmin",
+                "AlertMember",
+                "CreateAlertEpisodeInternalNote",
+            ]),
+            None,
+            None,
+        ),
+        StateTimelineRecordKind::ScheduledMaintenance => (
+            None,
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "ScheduledMaintenanceAdmin",
+                "ScheduledMaintenanceMember",
+                "CreateScheduledMaintenancePublicNote",
+            ]),
+            None,
+        ),
+    }
+}
+
 /// Decides single-row deletion effect from predecessor/successor presence.
 pub const fn decide_state_row_delete(
     has_state_before: bool,
@@ -513,8 +614,15 @@ impl StateTimelineEngine {
         })
     }
 
-    /// Pre-lock permission check for transition side effects (`private_note`, `public_note`,
-    /// `written_root_cause`). Called BEFORE acquiring the per-record lock or writing any row.
+    /// Refuses a state change whose note or root cause the caller may not write, before
+    /// anything of the change is read or written (`StateChangeNote.assertCallerMayPost`,
+    /// `StateChangePublicNote.assertCallerMayPost`, `StateChangeRootCause.assertCallerMayWrite`).
+    /// Each is asked of the list its own model gives (`side_effect_permissions`); one the
+    /// record kind does not take is not asked, as Node posts none.
+    ///
+    /// Node asks the whole model permission check (`ModelPermission`) and words its refusal
+    /// with the titles of the permissions that would allow it. That check is not ported:
+    /// this asks `holds_any_permission` of the same list and says what was refused.
     pub fn assert_side_effect_permissions(
         record_kind: StateTimelineRecordKind,
         project_id: &str,
@@ -524,68 +632,30 @@ impl StateTimelineEngine {
         if props.is_root || props.is_master_admin {
             return Ok(());
         }
-        if side_effects.private_note.is_some() {
-            let perms: &[&str] = match record_kind {
-                StateTimelineRecordKind::Incident | StateTimelineRecordKind::IncidentEpisode => &[
-                    "ProjectOwner",
-                    "ProjectAdmin",
-                    "CreateIncidentInternalNote",
-                    "EditProjectIncident",
-                ],
-                StateTimelineRecordKind::Alert | StateTimelineRecordKind::AlertEpisode => &[
-                    "ProjectOwner",
-                    "ProjectAdmin",
-                    "CreateAlertInternalNote",
-                    "EditAlert",
-                ],
-                StateTimelineRecordKind::ScheduledMaintenance => &[
-                    "ProjectOwner",
-                    "ProjectAdmin",
-                    "CreateScheduledMaintenanceInternalNote",
-                ],
-            };
-            if !holds_any_permission(props, project_id, perms) {
-                return Err(DomainError::NotAuthorized(
-                    "You do not have permission to add an internal note with this state change."
-                        .to_string(),
-                ));
-            }
-        }
-        if side_effects.public_note.is_some() {
-            let perms: &[&str] = match record_kind {
-                StateTimelineRecordKind::Incident | StateTimelineRecordKind::IncidentEpisode => &[
-                    "ProjectOwner",
-                    "ProjectAdmin",
-                    "CreateIncidentPublicNote",
-                    "EditProjectIncident",
-                ],
-                StateTimelineRecordKind::ScheduledMaintenance => &[
-                    "ProjectOwner",
-                    "ProjectAdmin",
-                    "CreateScheduledMaintenancePublicNote",
-                ],
-                StateTimelineRecordKind::Alert | StateTimelineRecordKind::AlertEpisode => {
-                    &["ProjectOwner", "ProjectAdmin"]
+        let (private_note, public_note, root_cause) = side_effect_permissions(record_kind);
+        let asked = [
+            (
+                side_effects.private_note.is_some(),
+                private_note,
+                "You do not have permission to add an internal note with this state change.",
+            ),
+            (
+                side_effects.public_note.is_some(),
+                public_note,
+                "You do not have permission to add a public note with this state change.",
+            ),
+            (
+                side_effects.written_root_cause.is_some(),
+                root_cause,
+                "You do not have permission to update the root cause with this state change.",
+            ),
+        ];
+        for (is_asked, permissions, refusal) in asked {
+            if let Some(permissions) = permissions.filter(|_| is_asked) {
+                if !holds_any_permission(props, project_id, permissions) {
+                    return Err(DomainError::NotAuthorized(refusal.to_string()));
                 }
-            };
-            if !holds_any_permission(props, project_id, perms) {
-                return Err(DomainError::NotAuthorized(
-                    "You do not have permission to add a public note with this state change."
-                        .to_string(),
-                ));
             }
-        }
-        if side_effects.written_root_cause.is_some()
-            && !holds_any_permission(
-                props,
-                project_id,
-                &["ProjectOwner", "ProjectAdmin", "EditProjectIncident"],
-            )
-        {
-            return Err(DomainError::NotAuthorized(
-                "You do not have permission to update the root cause with this state change."
-                    .to_string(),
-            ));
         }
         Ok(())
     }

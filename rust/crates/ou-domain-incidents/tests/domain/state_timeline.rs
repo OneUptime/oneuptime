@@ -767,61 +767,100 @@ fn side_effects_are_checked_against_what_the_caller_holds() {
     let cause_refusal = Err(DomainError::NotAuthorized(
         "You do not have permission to update the root cause with this state change.".to_string(),
     ));
+    // Each side effect is asked of the list its own model gives, and only where
+    // the record kind takes it.
     let nobody = user_in(USER_A, PROJ, &["ProjectUser"]);
+    let takes = |kind: Kind| match kind {
+        Kind::Incident => (true, true, true),
+        Kind::Alert => (true, false, true),
+        Kind::IncidentEpisode | Kind::AlertEpisode => (true, false, false),
+        Kind::ScheduledMaintenance => (false, true, false),
+    };
     for kind in ALL_KINDS {
+        let (private, public, cause) = takes(kind);
+        let expect = |taken: bool, refusal: &Result<(), DomainError>| {
+            if taken {
+                refusal.clone()
+            } else {
+                Ok(())
+            }
+        };
         assert_eq!(
             check(kind, &nobody, &note(true, false, false)),
-            private_refusal
+            expect(private, &private_refusal)
         );
         assert_eq!(
             check(kind, &nobody, &note(false, true, false)),
-            public_refusal
+            expect(public, &public_refusal)
         );
         assert_eq!(
             check(kind, &nobody, &note(false, false, true)),
-            cause_refusal
+            expect(cause, &cause_refusal)
         );
-    }
-
-    // Each kind's own note permissions.
-    let incident_notes = user_in(
-        USER_A,
-        PROJ,
-        &["CreateIncidentInternalNote", "CreateIncidentPublicNote"],
-    );
-    for kind in [Kind::Incident, Kind::IncidentEpisode] {
+        // A project member posts every note and writes a root cause (the models' lists).
         assert_eq!(
-            check(kind, &incident_notes, &note(true, true, false)),
+            check(
+                kind,
+                &user_in(USER_A, PROJ, &["ProjectMember"]),
+                &note(true, true, true)
+            ),
             Ok(())
         );
     }
-    let alert_notes = user_in(USER_A, PROJ, &["CreateAlertInternalNote"]);
-    for kind in [Kind::Alert, Kind::AlertEpisode] {
-        assert_eq!(check(kind, &alert_notes, &note(true, false, false)), Ok(()));
-        assert_eq!(
-            check(kind, &alert_notes, &note(false, true, false)),
-            public_refusal
-        );
-    }
-    let maintenance_notes = user_in(
+
+    // Each kind's own permissions.
+    let incident = user_in(
         USER_A,
         PROJ,
         &[
-            "CreateScheduledMaintenanceInternalNote",
-            "CreateScheduledMaintenancePublicNote",
+            "CreateIncidentInternalNote",
+            "CreateIncidentPublicNote",
+            "EditProjectIncident",
         ],
     );
     assert_eq!(
+        check(Kind::Incident, &incident, &note(true, true, true)),
+        Ok(())
+    );
+    assert_eq!(
+        check(Kind::IncidentEpisode, &incident, &note(true, false, false)),
+        private_refusal
+    );
+    let incident_episode = user_in(USER_A, PROJ, &["CreateIncidentEpisodeInternalNote"]);
+    assert_eq!(
         check(
-            Kind::ScheduledMaintenance,
-            &maintenance_notes,
-            &note(true, true, false)
+            Kind::IncidentEpisode,
+            &incident_episode,
+            &note(true, true, true)
         ),
         Ok(())
     );
-    let editor = user_in(USER_A, PROJ, &["EditProjectIncident"]);
+    let alert = user_in(USER_A, PROJ, &["CreateAlertInternalNote", "EditAlert"]);
+    assert_eq!(check(Kind::Alert, &alert, &note(true, true, true)), Ok(()));
     assert_eq!(
-        check(Kind::Incident, &editor, &note(true, true, true)),
+        check(Kind::Incident, &alert, &note(false, false, true)),
+        cause_refusal
+    );
+    let alert_episode = user_in(USER_A, PROJ, &["AlertMember"]);
+    assert_eq!(
+        check(Kind::AlertEpisode, &alert_episode, &note(true, true, true)),
+        Ok(())
+    );
+    let maintenance = user_in(USER_A, PROJ, &["CreateScheduledMaintenancePublicNote"]);
+    assert_eq!(
+        check(
+            Kind::ScheduledMaintenance,
+            &maintenance,
+            &note(true, true, true)
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        check(
+            Kind::Incident,
+            &user_in(USER_A, PROJ, &["IncidentMember"]),
+            &note(true, true, true)
+        ),
         Ok(())
     );
 }
