@@ -152,9 +152,33 @@ pub struct ClosedPostmortemSession {
     pub feed_emitted: bool,
 }
 
-/// Collaborative postmortem document engine with row locking, deterministic compaction
-/// (`1000` edits or `2 MiB`), `WriteSource::PostmortemEditor` write-back, and single-feed
-/// session closing.
+/// The live document of an incident's postmortem (`IncidentPostmortemDocumentService`), kept
+/// as Node keeps it as far as that goes without Yjs: opened from the incident's note, edits
+/// added to a log that is folded at `1000` edits or `2 MiB`, written back as
+/// `WriteSource::PostmortemEditor`, and one feed item for an editing session that changed it.
+///
+/// Not a port of the service: Node's document is a Yjs document, no Yjs is ported here, and
+/// nothing reaches this engine yet, for none of the realtime routes
+/// (`PostmortemCollaboration`) are ported. Where that shows (follow-ups):
+/// - An edit is not decoded: it brings its markdown along. Node refuses an edit it cannot
+///   read (`InvalidRequest`), where an empty edit here changes nothing, and it tells an edit
+///   already held by what the document holds (`isKnownToDocument`), not by its bytes.
+/// - Node refuses an edit over 4 MiB, or one that would take the document over 16 MiB
+///   (`TooLarge`); nothing is refused for its size here.
+/// - A note written elsewhere is put in front of the edits not written back yet, and the
+///   session's starting point moves to it; Node merges both three ways (`mergeNoteIntoState`,
+///   `rebaseEditingStartedMarkdown`).
+/// - `close_editing_session` writes back first, as `PostmortemCollaboration.settle` does,
+///   then closes as `closeEditingSession` does; `force` closes a session that is not idle
+///   yet, which Node never does.
+/// - Node words the feed item through `IncidentService.writePostmortemNoteFeedItem` ("📘
+///   Postmortem Note updated for" the incident, linked in the dashboard, or "cleared" when
+///   the note is empty) and posts it to the incident's workspace channels; this crate knows
+///   no dashboard address, so the words here are its own.
+/// - Node tells the people a session mentions anew (`PostmortemMentionNotifications`), keeps
+///   who the document mentioned for the next session, and keeps the session as a version
+///   (`IncidentPostmortemVersionService`); here mentions are kept for the session only,
+///   nobody is told and no version is kept.
 pub struct PostmortemDocumentEngine {
     store: Arc<dyn IncidentsStore>,
     clock: Arc<dyn DomainClock>,
@@ -1109,8 +1133,13 @@ fn decision_position<'a>(
 // Feeds & FileOwnership Helpers
 // ============================================================================
 
-/// Creates batched state change feed items (`createStateChangeFeedItems`).
-/// Server writes skip membership validation so former project members stay credited.
+/// Creates batched state change feed items (`createStateChangeFeedItems`), one per record,
+/// credited to the user given with it.
+///
+/// Not Node's: Node words each item as the incident's own state change words it
+/// (`IncidentStateTimelineService.getStateChangeFeedText`, from `IncidentStatesChange`) and
+/// credits nobody, for OneUptime moved the incidents. Nothing here calls this yet; it is to be
+/// ported with that batched state change (a follow-up).
 pub async fn create_state_change_feed_items(
     store: &dyn IncidentsStore,
     project_id: &str,
