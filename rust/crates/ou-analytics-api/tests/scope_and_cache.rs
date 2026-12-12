@@ -1,0 +1,674 @@
+use axum::http::{HeaderMap, HeaderValue};
+use base64::Engine;
+use chrono::{Duration, TimeZone, Utc};
+use ou_analytics_api::scope::{
+    authorize_and_scope_query, check_create_row_scope, extract_api_key_from_headers,
+    owned_through_for_table, parse_caller_headers, required_table_permissions, CallerContext,
+    OperationKind, ScopeError, SnappedWindowBucket, SnappedWindowCache, TelemetryReadScope,
+    MIN_AGGREGATE_CACHE_TTL_SECS, NO_RESOURCE_ID, OWNED_THROUGH_REGISTRY,
+};
+use ou_db_ch::Statement;
+use ou_schema_ir::find_ch_table;
+use ou_wire::ExceptionCode;
+use serde_json::{json, Map};
+use std::collections::BTreeSet;
+
+fn make_headers(pairs: &[(&str, &str)]) -> Result<HeaderMap, Box<dyn std::error::Error>> {
+    let mut map = HeaderMap::new();
+    for &(k, v) in pairs {
+        let name: axum::http::HeaderName = k.parse()?;
+        map.insert(name, HeaderValue::from_str(v)?);
+    }
+    Ok(map)
+}
+
+#[test]
+fn header_parsing_auth_modes_and_conflict_checks() -> Result<(), Box<dyn std::error::Error>> {
+    // Direct apikey header
+    let h1 = make_headers(&[
+        ("tenantid", "11111111-1111-1111-1111-111111111111"),
+        ("apikey", "secret-key-1"),
+        ("x-ou-permissions", "ProjectMember, ReadLog"),
+        ("x-ou-blocked-permissions", "DeleteLog"),
+        ("x-ou-readable-ids", "svc-1, svc-2"),
+        ("x-ou-writable-ids", "svc-1"),
+        ("x-ou-blocked-ids", "svc-bad"),
+        ("x-ou-llm-restricted-ids", "svc-llm"),
+        ("x-ou-denied-columns", "body"),
+        ("x-ou-projects", "p1,p2"),
+    ])?;
+    assert_eq!(
+        extract_api_key_from_headers(&h1).as_deref(),
+        Some("secret-key-1")
+    );
+    let ctx1 = parse_caller_headers(&h1)?;
+    assert_eq!(
+        ctx1.tenant_id.as_deref(),
+        Some("11111111-1111-1111-1111-111111111111")
+    );
+    assert!(!ctx1.is_anonymous());
+    assert!(!ctx1.may_read_llm_restricted());
+    assert!(ctx1.can_write);
+    assert_eq!(
+        ctx1.readable_resource_ids,
+        Some(vec!["svc-1".into(), "svc-2".into()])
+    );
+    assert_eq!(ctx1.writable_resource_ids, Some(vec!["svc-1".into()]));
+    assert_eq!(ctx1.blocked_resource_ids, vec!["svc-bad".to_string()]);
+    assert_eq!(ctx1.llm_restricted_service_ids, vec!["svc-llm".to_string()]);
+    assert!(ctx1.denied_columns.contains("body"));
+
+    // Bearer token
+    let h_bearer = make_headers(&[("authorization", "Bearer tok-abc")])?;
+    assert_eq!(
+        extract_api_key_from_headers(&h_bearer).as_deref(),
+        Some("tok-abc")
+    );
+
+    // Basic auth password as API key
+    let basic = base64::engine::general_purpose::STANDARD.encode("user:basic-pw");
+    let h_basic = make_headers(&[("authorization", &format!("Basic {basic}"))])?;
+    assert_eq!(
+        extract_api_key_from_headers(&h_basic).as_deref(),
+        Some("basic-pw")
+    );
+
+    // Empty headers -> anonymous
+    let anon = parse_caller_headers(&HeaderMap::new())?;
+    assert!(anon.is_anonymous());
+
+    // Conflict: tenantid + is-multi-tenant-query -> 400 BadData
+    let h_conflict = make_headers(&[
+        ("tenantid", "11111111-1111-1111-1111-111111111111"),
+        ("is-multi-tenant-query", "true"),
+    ])?;
+    assert!(matches!(
+        parse_caller_headers(&h_conflict),
+        Err(ScopeError::BadData(_))
+    ));
+
+    // Read-only & master admin / root helpers
+    let h_ro = make_headers(&[
+        ("projectid", "p-1"),
+        ("x-ou-is-master-admin", "1"),
+        ("x-ou-read-only", "true"),
+    ])?;
+    let ctx_ro = parse_caller_headers(&h_ro)?;
+    assert!(!ctx_ro.can_write);
+    assert!(ctx_ro.may_read_llm_restricted());
+
+    let root = CallerContext::root("t-1");
+    assert!(root.may_read_llm_restricted());
+    assert!(!root.is_anonymous());
+    let owner = CallerContext::project_owner("t-1", "u-1");
+    assert!(owner.may_read_llm_restricted());
+
+    // OperationKind & ScopeError codes
+    assert!(!OperationKind::Read.is_write());
+    assert!(OperationKind::Create.is_write());
+    assert!(OperationKind::Update.is_write());
+    assert!(OperationKind::Delete.is_write());
+    assert_eq!(OperationKind::Read.as_str(), "read");
+    assert_eq!(OperationKind::Create.as_str(), "create");
+    assert_eq!(OperationKind::Update.as_str(), "update");
+    assert_eq!(OperationKind::Delete.as_str(), "delete");
+    assert_eq!(
+        ScopeError::BadData("x".into()).exception_code(),
+        ExceptionCode::BadDataException
+    );
+    assert_eq!(
+        ScopeError::NotAuthenticated("x".into()).exception_code(),
+        ExceptionCode::NotAuthenticatedException
+    );
+    assert_eq!(
+        ScopeError::NotAuthorized("x".into()).exception_code(),
+        ExceptionCode::NotAuthorizedException
+    );
+
+    Ok(())
+}
+
+#[test]
+fn owned_through_registry_rbac_scope_intersection_and_llm_privacy(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // All 17 owned-through entries present & resolvable
+    assert!(OWNED_THROUGH_REGISTRY.len() >= 17);
+    for spec in OWNED_THROUGH_REGISTRY {
+        let found = owned_through_for_table(spec.table_name).ok_or("spec lookup failed")?;
+        assert_eq!(found.fk_column, spec.fk_column);
+    }
+    assert!(owned_through_for_table("AuditLogV2").is_none());
+
+    // TelemetryReadScope algebra: unrestricted, readable, blocked, intersect, apply_to_query, append_to_statement
+    let s_all = TelemetryReadScope::unrestricted();
+    assert!(s_all.is_project_wide());
+    assert!(s_all.is_readable("svc-1"));
+
+    let s_sub = TelemetryReadScope {
+        readable_ids: Some(vec!["SVC-1".into(), "svc-2".into(), "svc-3".into()]),
+        blocked_ids: vec!["svc-3".into()],
+    };
+    assert!(!s_sub.is_project_wide());
+    assert!(s_sub.is_readable("svc-1"));
+    assert!(!s_sub.is_readable("svc-3"));
+    assert!(!s_sub.is_readable("svc-4"));
+    assert_eq!(
+        s_sub.filter_readable_ids(&["svc-1".into(), "svc-3".into(), "svc-9".into()]),
+        vec!["svc-1".to_string()]
+    );
+
+    let s_other = TelemetryReadScope {
+        readable_ids: Some(vec!["svc-2".into(), "svc-9".into()]),
+        blocked_ids: vec!["svc-x".into()],
+    };
+    let inter = s_sub.intersect(&s_other);
+    assert_eq!(inter.normalized_readable_ids(), Some(vec!["svc-2".into()]));
+    assert!(inter
+        .normalized_blocked_ids()
+        .contains(&"svc-3".to_string()));
+    assert!(inter
+        .normalized_blocked_ids()
+        .contains(&"svc-x".to_string()));
+
+    let inter_left = s_all.intersect(&s_other);
+    assert_eq!(
+        inter_left.normalized_readable_ids(),
+        Some(vec!["svc-2".into(), "svc-9".into()])
+    );
+    let inter_right = s_other.intersect(&s_all);
+    assert_eq!(
+        inter_right.normalized_readable_ids(),
+        Some(vec!["svc-2".into(), "svc-9".into()])
+    );
+
+    let with_llm = s_sub.with_blocked_services(&["svc-1".into()]);
+    assert!(!with_llm.is_readable("svc-1"));
+
+    // Empty readable_ids -> NO_RESOURCE_ID sentinel!
+    let s_empty = TelemetryReadScope {
+        readable_ids: Some(vec![]),
+        blocked_ids: vec![],
+    };
+    let mut q_empty = Map::new();
+    s_empty.apply_to_query(&mut q_empty, "primaryEntityId")?;
+    assert_eq!(
+        q_empty["primaryEntityId"],
+        json!({"_type": "Includes", "value": [NO_RESOURCE_ID]})
+    );
+
+    // apply_to_query merging with existing scalar, Includes, ObjectID, and blocked_ids
+    let mut q1 = Map::new();
+    q1.insert("primaryEntityId".into(), json!("svc-1"));
+    s_sub.apply_to_query(&mut q1, "primaryEntityId")?;
+    assert_eq!(
+        q1["primaryEntityId"],
+        json!({"_type": "Includes", "value": ["svc-1"]})
+    );
+
+    let mut q2 = Map::new();
+    q2.insert(
+        "primaryEntityId".into(),
+        json!({"_type": "Includes", "value": [{"_type": "ObjectID", "value": "svc-1"}, "svc-99"]}),
+    );
+    s_sub.apply_to_query(&mut q2, "primaryEntityId")?;
+    assert_eq!(
+        q2["primaryEntityId"],
+        json!({"_type": "Includes", "value": ["svc-1"]})
+    );
+
+    let mut q3 = Map::new();
+    q3.insert("primaryEntityId".into(), json!("svc-99"));
+    s_sub.apply_to_query(&mut q3, "primaryEntityId")?;
+    assert_eq!(
+        q3["primaryEntityId"],
+        json!({"_type": "Includes", "value": [NO_RESOURCE_ID]})
+    );
+
+    // Blocked-only scope
+    let s_blocked = TelemetryReadScope {
+        readable_ids: None,
+        blocked_ids: vec!["svc-bad".into()],
+    };
+    let mut q_b = Map::new();
+    s_blocked.apply_to_query(&mut q_b, "primaryEntityId")?;
+    assert_eq!(
+        q_b["primaryEntityId"],
+        json!({"_type": "IncludesNone", "value": ["svc-bad"]})
+    );
+
+    // TelemetryServiceFilter SQL generation
+    let f1 = s_sub.to_service_filter(Some(&["svc-1".into(), "svc-99".into()]), None);
+    let mut stmt1 = Statement::from_sql("WHERE TRUE");
+    f1.append_to_statement(&mut stmt1, "primaryEntityId")?;
+    assert!(stmt1.sql.contains("IN"));
+
+    let f_empty = s_empty.to_service_filter(None, None);
+    let mut stmt2 = Statement::from_sql("WHERE TRUE");
+    f_empty.append_to_statement(&mut stmt2, "primaryEntityId")?;
+    assert!(stmt2.sql.contains("IN") || stmt2.sql.contains("AND 0"));
+
+    let f_block = s_blocked.to_service_filter(Some(&["svc-bad".into()]), None);
+    let mut stmt3 = Statement::from_sql("WHERE TRUE");
+    f_block.append_to_statement(&mut stmt3, "primaryEntityId")?;
+    assert!(stmt3.sql.contains("IN") || stmt3.sql.contains("AND 0"));
+
+    let f_block_ok = s_blocked.to_service_filter(None, Some(&["svc-extra".into()]));
+    let mut stmt4 = Statement::from_sql("WHERE TRUE");
+    f_block_ok.append_to_statement(&mut stmt4, "primaryEntityId")?;
+    assert!(stmt4.sql.contains("NOT IN"));
+
+    // authorize_and_scope_query checks:
+    let span_table = find_ch_table("SpanItemV3").ok_or("SpanItemV3 missing")?;
+    let log_table = find_ch_table("LogItemV3").ok_or("LogItemV3 missing")?;
+    assert!(!required_table_permissions(log_table, OperationKind::Read).is_empty());
+
+    // Anonymous -> 401
+    let mut dummy = Map::new();
+    assert!(matches!(
+        authorize_and_scope_query(
+            &CallerContext::default(),
+            log_table,
+            OperationKind::Read,
+            &mut dummy,
+            &[]
+        ),
+        Err(ScopeError::NotAuthenticated(_))
+    ));
+
+    // Multi-tenant write -> 400
+    let mut mt_caller = CallerContext::root("t-1");
+    mt_caller.tenant_id = None;
+    mt_caller.is_multi_tenant_query = true;
+    assert!(matches!(
+        authorize_and_scope_query(
+            &mt_caller,
+            log_table,
+            OperationKind::Create,
+            &mut dummy,
+            &[]
+        ),
+        Err(ScopeError::BadData(_))
+    ));
+    // Multi-tenant read with allowed_project_ids (non-root caller)
+    mt_caller.is_root = false;
+    mt_caller.user_id = Some("u-mt".into());
+    mt_caller.permissions.insert("ProjectOwner".into());
+    mt_caller.allowed_project_ids = vec!["p-a".into(), "p-b".into()];
+    let mut mt_q = Map::new();
+    authorize_and_scope_query(&mt_caller, log_table, OperationKind::Read, &mut mt_q, &[])?;
+    assert_eq!(
+        mt_q["projectId"],
+        json!({"_type": "Includes", "value": ["p-a", "p-b"]})
+    );
+
+    // Read-only write -> 422
+    let mut ro = CallerContext::project_owner("t-1", "u-1");
+    ro.can_write = false;
+    assert!(matches!(
+        authorize_and_scope_query(&ro, log_table, OperationKind::Update, &mut dummy, &[]),
+        Err(ScopeError::NotAuthorized(_))
+    ));
+
+    // Missing permission & blocked permission & denied column -> 422
+    let mut member = CallerContext {
+        tenant_id: Some("t-1".into()),
+        user_id: Some("u-2".into()),
+        can_write: true,
+        permissions: BTreeSet::from(["UnrelatedPerm".into()]),
+        ..CallerContext::default()
+    };
+    assert!(matches!(
+        authorize_and_scope_query(&member, log_table, OperationKind::Read, &mut dummy, &[]),
+        Err(ScopeError::NotAuthorized(_))
+    ));
+
+    member.permissions.insert("ProjectMember".into());
+    member.denied_columns.insert("body".into());
+    assert!(matches!(
+        authorize_and_scope_query(
+            &member,
+            log_table,
+            OperationKind::Read,
+            &mut dummy,
+            &["body".into()]
+        ),
+        Err(ScopeError::NotAuthorized(_))
+    ));
+
+    // LlmConversationPrivacy on SpanItemV3: blocks restricted services for ProjectMember, allows ProjectOwner
+    member.denied_columns.clear();
+    member.llm_restricted_service_ids = vec!["svc-secret-llm".into()];
+    let mut span_q_member = Map::new();
+    let scope_member = authorize_and_scope_query(
+        &member,
+        span_table,
+        OperationKind::Read,
+        &mut span_q_member,
+        &[],
+    )?;
+    assert!(!scope_member.is_readable("svc-secret-llm"));
+
+    let mut owner_llm = CallerContext::project_owner("t-1", "u-1");
+    owner_llm.llm_restricted_service_ids = vec!["svc-secret-llm".into()];
+    let mut span_q_owner = Map::new();
+    let scope_owner = authorize_and_scope_query(
+        &owner_llm,
+        span_table,
+        OperationKind::Read,
+        &mut span_q_owner,
+        &[],
+    )?;
+    assert!(scope_owner.is_readable("svc-secret-llm"));
+
+    // check_create_row_scope
+    let mut writable_member = member.clone();
+    writable_member.writable_resource_ids = Some(vec!["svc-ok".into()]);
+    let mut row_ok = Map::new();
+    row_ok.insert("primaryEntityId".into(), json!("svc-ok"));
+    check_create_row_scope(&writable_member, log_table, &row_ok)?;
+
+    let mut row_denied = Map::new();
+    row_denied.insert("primaryEntityId".into(), json!("svc-nope"));
+    assert!(matches!(
+        check_create_row_scope(&writable_member, log_table, &row_denied),
+        Err(ScopeError::NotAuthorized(_))
+    ));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn snapped_window_cache_buckets_canonicalization_and_hit_miss(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let base = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 12, 37)
+        .single()
+        .ok_or("base")?;
+
+    // All 4 window tiers + missing bounds fallback
+    let b_short = SnappedWindowBucket::for_window(Some(base), Some(base + Duration::minutes(30)));
+    assert_eq!(b_short.bucket_ms, 15_000);
+    assert_eq!(b_short.ttl_secs, 15);
+    assert!(b_short.effective_ttl().as_secs() >= MIN_AGGREGATE_CACHE_TTL_SECS);
+
+    let b_med = SnappedWindowBucket::for_window(Some(base), Some(base + Duration::hours(12)));
+    assert_eq!(b_med.bucket_ms, 60_000);
+    assert_eq!(b_med.ttl_secs, 30);
+
+    let b_long = SnappedWindowBucket::for_window(Some(base), Some(base + Duration::days(3)));
+    assert_eq!(b_long.bucket_ms, 120_000);
+
+    let b_wide = SnappedWindowBucket::for_window(Some(base), Some(base + Duration::days(14)));
+    assert_eq!(b_wide.bucket_ms, 300_000);
+
+    let b_none = SnappedWindowBucket::for_window(None, None);
+    assert_eq!(b_none.bucket_ms, 15_000);
+
+    // Snapping aligns timestamps to bucket boundaries
+    let t1 = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 12, 31)
+        .single()
+        .ok_or("t1")?;
+    let t2 = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 12, 44)
+        .single()
+        .ok_or("t2")?;
+    assert_eq!(b_short.snap_datetime_iso(t1), b_short.snap_datetime_iso(t2));
+    assert_eq!(b_short.snap_ms(17_000), 15_000);
+
+    // Canonicalization produces identical keys regardless of key order & within-bucket jitter
+    let payload_a = json!({
+        "b": 2,
+        "a": [1, {"_type": "DateTime", "value": "2026-05-01T10:12:31Z"}],
+        "ts": "2026-05-01T10:12:31Z"
+    });
+    let payload_b = json!({
+        "ts": "2026-05-01T10:12:44Z",
+        "a": [1, {"_type": "DateTime", "value": "2026-05-01T10:12:44Z"}],
+        "b": 2
+    });
+    let k_a = SnappedWindowCache::build_key("MetricItemV3", "t-1", &payload_a, b_short);
+    let k_b = SnappedWindowCache::build_key("MetricItemV3", "t-1", &payload_b, b_short);
+    assert_eq!(k_a, k_b);
+
+    // Cache get/set hit/miss backed by ou-cache
+    let cache = SnappedWindowCache::default();
+    assert!(cache.get_json(&k_a).await.is_none());
+    let val = json!({"data": [{"value": 42}], "truncated": false});
+    cache.set_json(&k_a, &val, b_short).await;
+    let hit = cache.get_json(&k_a).await.ok_or("expected cache hit")?;
+    assert_eq!(hit, val);
+
+    Ok(())
+}
+
+#[test]
+fn lib_error_conversions_and_scope_edge_cases() -> Result<(), Box<dyn std::error::Error>> {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use ou_analytics_api::{AnalyticsApiError, AnalyticsApiState};
+    use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
+
+    // AnalyticsApiState::with_cache & all AnalyticsApiError variants / From impls
+    let client = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:8123"))?;
+    let st = AnalyticsApiState::new(client).with_cache(SnappedWindowCache::default());
+    assert_eq!(st.default_retention_days, 15);
+
+    let errs = [
+        (
+            AnalyticsApiError::from(ScopeError::BadData("b".into())),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            AnalyticsApiError::from(ScopeError::NotAuthenticated("a".into())),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            AnalyticsApiError::from(ScopeError::NotAuthorized("z".into())),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            AnalyticsApiError::from(ClickHouseError::Timeout("t".into())),
+            StatusCode::GATEWAY_TIMEOUT,
+        ),
+        (
+            AnalyticsApiError::from(ClickHouseError::BadQuery("q".into())),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            AnalyticsApiError::from(ClickHouseError::Http("h".into())),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+        (
+            AnalyticsApiError::NotFound("nf".into()),
+            StatusCode::NOT_FOUND,
+        ),
+    ];
+    for (err, expected_status) in errs {
+        let resp = err.into_response();
+        assert_eq!(resp.status(), expected_status);
+    }
+
+    // apply_to_query with EqualTo, NotEqual, IncludesNone, EqualToOrNull, bare array
+    let scope = TelemetryReadScope {
+        readable_ids: Some(vec!["svc-1".into(), "svc-2".into()]),
+        blocked_ids: vec!["svc-bad".into()],
+    };
+    for existing in [
+        json!({"_type": "EqualTo", "value": "svc-1"}),
+        json!({"_type": "EqualTo", "value": "svc-99"}),
+        json!({"_type": "EqualTo", "value": {"_type": "ObjectID", "value": "svc-2"}}),
+        json!({"_type": "NotEqual", "value": "svc-1"}),
+        json!({"_type": "IncludesNone", "value": ["svc-1"]}),
+        json!({"_type": "EqualToOrNull", "value": "svc-1"}),
+        json!(["svc-1", "svc-99"]),
+    ] {
+        let mut q = Map::new();
+        q.insert("primaryEntityId".into(), existing);
+        scope.apply_to_query(&mut q, "primaryEntityId")?;
+        assert!(q.contains_key("primaryEntityId"));
+    }
+
+    // Blocked-only scope with existing EqualTo / Includes / NotEqual
+    let blocked_scope = TelemetryReadScope {
+        readable_ids: None,
+        blocked_ids: vec!["svc-bad".into()],
+    };
+    for existing in [
+        json!("svc-bad"),
+        json!("svc-ok"),
+        json!({"_type": "Includes", "value": ["svc-bad", "svc-ok"]}),
+        json!({"_type": "Includes", "value": ["svc-bad"]}),
+        json!({"_type": "EqualToOrNull", "value": "svc-ok"}),
+    ] {
+        let mut q = Map::new();
+        q.insert("primaryEntityId".into(), existing);
+        blocked_scope.apply_to_query(&mut q, "primaryEntityId")?;
+    }
+
+    // authorize_and_scope_query edge branches:
+    // - missing tenantid (not multi-tenant) -> 400
+    // - multi-tenant with empty allowed_project_ids -> 422
+    // - blocked permission -> 422
+    // - ProjectAdmin may read LLM restricted
+    let log_table = find_ch_table("LogItemV3").ok_or("LogItemV3")?;
+    let audit_table = find_ch_table("AuditLogV2").ok_or("AuditLogV2")?;
+
+    let mut no_tenant = CallerContext {
+        user_id: Some("u-1".into()),
+        can_write: true,
+        permissions: BTreeSet::from(["ProjectOwner".into()]),
+        ..CallerContext::default()
+    };
+    let mut dummy = Map::new();
+    assert!(matches!(
+        authorize_and_scope_query(&no_tenant, log_table, OperationKind::Read, &mut dummy, &[]),
+        Err(ScopeError::BadData(_))
+    ));
+
+    no_tenant.is_multi_tenant_query = true;
+    let mut mt_empty_q = Map::new();
+    authorize_and_scope_query(
+        &no_tenant,
+        log_table,
+        OperationKind::Read,
+        &mut mt_empty_q,
+        &[],
+    )?;
+    assert_eq!(
+        mt_empty_q["projectId"],
+        json!({"_type": "Includes", "value": [NO_RESOURCE_ID]})
+    );
+
+    let blocked_perm_caller = CallerContext {
+        tenant_id: Some("t-1".into()),
+        user_id: Some("u-1".into()),
+        can_write: true,
+        permissions: BTreeSet::from(["ProjectOwner".into(), "ReadLog".into()]),
+        blocked_permissions: BTreeSet::from(["ReadLog".into(), "ProjectOwner".into()]),
+        ..CallerContext::default()
+    };
+    assert!(matches!(
+        authorize_and_scope_query(
+            &blocked_perm_caller,
+            log_table,
+            OperationKind::Read,
+            &mut dummy,
+            &[]
+        ),
+        Err(ScopeError::NotAuthorized(_))
+    ));
+
+    // check_create_row_scope on blocked_resource_ids, non-owned-through table, and missing FK
+    let mut blk_writer = CallerContext::project_owner("t-1", "u-1");
+    blk_writer.blocked_resource_ids = vec!["svc-blocked".into()];
+    let mut row_blk = Map::new();
+    row_blk.insert("primaryEntityId".into(), json!("svc-blocked"));
+    assert!(matches!(
+        check_create_row_scope(&blk_writer, log_table, &row_blk),
+        Err(ScopeError::NotAuthorized(_))
+    ));
+    check_create_row_scope(&blk_writer, audit_table, &Map::new())?;
+    check_create_row_scope(&blk_writer, log_table, &Map::new())?;
+
+    // Required permissions for Create/Update/Delete
+    assert!(!required_table_permissions(log_table, OperationKind::Create).is_empty());
+    assert!(!required_table_permissions(log_table, OperationKind::Update).is_empty());
+    assert!(!required_table_permissions(log_table, OperationKind::Delete).is_empty());
+
+    // Malformed Basic auth header -> None
+    let h_bad_basic = make_headers(&[("authorization", "Basic !!!not-base64!!!")])?;
+    assert!(extract_api_key_from_headers(&h_bad_basic).is_none());
+    let h_bearer_empty = make_headers(&[("authorization", "Bearer   ")])?;
+    assert!(extract_api_key_from_headers(&h_bearer_empty).is_none());
+    let h_basic_no_colon = make_headers(&[(
+        "authorization",
+        &format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("nocolon")
+        ),
+    )])?;
+    assert!(extract_api_key_from_headers(&h_basic_no_colon).is_none());
+
+    // apply_to_query with array of operators, ObjectID scalar, empty Includes, and invalid number filter -> BadData
+    let mut q_arr_ops = Map::new();
+    q_arr_ops.insert(
+        "primaryEntityId".into(),
+        json!([
+            {"_type": "NotEqual", "value": "svc-x"},
+            {"_type": "NotNull"}
+        ]),
+    );
+    scope.apply_to_query(&mut q_arr_ops, "primaryEntityId")?;
+    assert!(q_arr_ops["primaryEntityId"].is_array());
+
+    let mut q_oid = Map::new();
+    q_oid.insert(
+        "primaryEntityId".into(),
+        json!({"_type": "ObjectID", "value": "svc-1"}),
+    );
+    scope.apply_to_query(&mut q_oid, "primaryEntityId")?;
+
+    let mut q_empty_inc = Map::new();
+    q_empty_inc.insert(
+        "primaryEntityId".into(),
+        json!({"_type": "Includes", "value": []}),
+    );
+    scope.apply_to_query(&mut q_empty_inc, "primaryEntityId")?;
+
+    let mut q_bad_type = Map::new();
+    q_bad_type.insert("primaryEntityId".into(), json!(12345));
+    assert!(matches!(
+        scope.apply_to_query(&mut q_bad_type, "primaryEntityId"),
+        Err(ScopeError::BadData(_))
+    ));
+
+    // check_create_row_scope with ObjectID FK value & ProjectAdmin LLM privacy
+    let mut row_oid = Map::new();
+    row_oid.insert(
+        "primaryEntityId".into(),
+        json!({"_type": "ObjectID", "value": "svc-blocked"}),
+    );
+    assert!(matches!(
+        check_create_row_scope(&blk_writer, log_table, &row_oid),
+        Err(ScopeError::NotAuthorized(_))
+    ));
+
+    let mut admin = CallerContext {
+        tenant_id: Some("t-1".into()),
+        user_id: Some("u-admin".into()),
+        permissions: BTreeSet::from(["ProjectAdmin".into()]),
+        llm_restricted_service_ids: vec!["svc-llm".into()],
+        ..CallerContext::default()
+    };
+    assert!(admin.may_read_llm_restricted());
+    admin.permissions.clear();
+    admin.permissions.insert("ProjectMember".into());
+    let mut span_q = Map::new();
+    let span_table = find_ch_table("SpanItemV3").ok_or("SpanItemV3")?;
+    let s_llm =
+        authorize_and_scope_query(&admin, span_table, OperationKind::Read, &mut span_q, &[])?;
+    assert!(!s_llm.is_readable("svc-llm"));
+
+    Ok(())
+}

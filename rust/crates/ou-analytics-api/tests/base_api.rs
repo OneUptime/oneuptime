@@ -1,0 +1,833 @@
+mod common;
+
+use axum::http::{Method, StatusCode};
+use common::{ndjson, owner_headers, send_json, MockClickHouse, TEST_TENANT_ID};
+use ou_analytics_api::base_api::{escape_csv_field, rows_to_csv, CLOUD_COST_FOCUS_VERSION};
+use ou_schema_ir::ch_tables;
+use serde_json::{json, Value};
+
+#[test]
+fn csv_escaping_and_formatting() {
+    assert_eq!(escape_csv_field("plain"), "plain");
+    assert_eq!(escape_csv_field("a,b"), "\"a,b\"");
+    assert_eq!(escape_csv_field("a\"b"), "\"a\"\"b\"");
+    assert_eq!(escape_csv_field("a\nb"), "\"a\nb\"");
+
+    let csv = rows_to_csv(
+        &["id".into(), "msg".into(), "meta".into()],
+        &[json!({"id": 1, "msg": "hi, \"you\"", "meta": {"k": "v"}})],
+    );
+    assert!(csv.starts_with("id,msg,meta\n"));
+    assert!(csv.contains("\"hi, \"\"you\"\"\""));
+    assert_eq!(CLOUD_COST_FOCUS_VERSION, "1.2");
+}
+
+#[tokio::test]
+async fn all_15_crud_analytics_models_mounted_and_working() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("SELECT count()") {
+            (200, ndjson(&[json!({"count": "42"})]))
+        } else if req.contains("SELECT 1 as existsFlag") {
+            (200, ndjson(&[json!({"existsFlag": 1})]))
+        } else {
+            (
+                200,
+                ndjson(&[
+                    json!({"_id": "row-1", "projectId": TEST_TENANT_ID}),
+                    json!({"_id": "row-2", "projectId": TEST_TENANT_ID}),
+                ]),
+            )
+        }
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+
+    let crud_paths: Vec<&str> = ch_tables().iter().filter_map(|t| t.crud_api_path).collect();
+    assert_eq!(crud_paths.len(), 15);
+
+    for path in &crud_paths {
+        // POST {path}/get-list with limit=1 (mock returns 2 rows -> hasMore: true!)
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            &format!("{path}/get-list"),
+            &hdrs,
+            Some(json!({"query": {}, "limit": 1, "skip": 0, "select": {"_id": true}})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "get-list failed on {path}: {body}");
+        let parsed: Value = serde_json::from_str(&body)?;
+        assert_eq!(parsed["hasMore"], json!(true));
+        assert_eq!(parsed["data"].as_array().map(Vec::len), Some(1));
+
+        // POST {path}/count
+        let (st_c, body_c) = send_json(
+            &router,
+            Method::POST,
+            &format!("{path}/count"),
+            &hdrs,
+            Some(json!({"query": {}})),
+        )
+        .await?;
+        assert_eq!(st_c, StatusCode::OK, "count failed on {path}: {body_c}");
+        let parsed_c: Value = serde_json::from_str(&body_c)?;
+        assert_eq!(parsed_c["count"], json!(42));
+
+        // GET {path}/row-1/get-item
+        let (st_i, body_i) = send_json(
+            &router,
+            Method::GET,
+            &format!("{path}/row-1/get-item"),
+            &hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st_i, StatusCode::OK, "get-item failed on {path}: {body_i}");
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("TIMEOUT_ROW") {
+            return (504, "Code: 159. TIMEOUT_EXCEEDED".to_string());
+        }
+        if req.contains("MISSING_ID") || req.contains("00000000-0000-0000-0000-000000000000") {
+            return (200, String::new());
+        }
+        if req.contains("SELECT count()") {
+            return (200, ndjson(&[json!({"count": "7"})]));
+        }
+        if req.contains("SELECT 1 as existsFlag") {
+            return (200, ndjson(&[json!({"existsFlag": 1})]));
+        }
+        if req.contains("GROUP BY") {
+            return (
+                200,
+                ndjson(&[
+                    json!({"value": 12.5, "time": "2026-05-01 10:00:00", "__total_groups": 25}),
+                    json!({"value": 15.0, "time": "2026-05-01 10:01:00", "__total_groups": 25}),
+                ]),
+            );
+        }
+        (
+            200,
+            ndjson(&[json!({"_id": "log-1", "body": "hello", "severityText": "ERROR"})]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+
+    // 1. GET /logs/get-list?output-type=csv + __proto__ stripping + limit > 10_000 rejection
+    let (st_csv, csv_body) = send_json(
+        &router,
+        Method::POST,
+        "/logs/get-list?output-type=csv",
+        &hdrs,
+        Some(json!({
+            "query": {"__proto__": {"polluted": true}, "severityText": "ERROR"},
+            "select": {"_id": true, "body": true},
+            "limit": 10
+        })),
+    )
+    .await?;
+    assert_eq!(st_csv, StatusCode::OK);
+    assert!(csv_body.contains("body"));
+    assert!(csv_body.contains("hello"));
+
+    let (st_get_list, _) = send_json(&router, Method::GET, "/logs/get-list", &hdrs, None).await?;
+    assert_eq!(st_get_list, StatusCode::OK);
+
+    let (st_too_big, _) = send_json(
+        &router,
+        Method::POST,
+        "/logs/get-list",
+        &hdrs,
+        Some(json!({"limit": 10_001})),
+    )
+    .await?;
+    assert_eq!(st_too_big, StatusCode::BAD_REQUEST);
+
+    // 2. Aggregate: MV/projection routing + __total_groups + truncated + SnappedWindowCache hit!
+    let reqs_before = mock.request_count();
+    let agg_body = json!({
+        "aggregateBy": {
+            "query": {"name": "system.cpu"},
+            "startTimestamp": "2026-05-01T10:00:00Z",
+            "endTimestamp": "2026-05-01T11:00:00Z",
+            "aggregationType": "Avg",
+            "aggregateColumnName": "value",
+            "aggregationTimestampColumnName": "time",
+            "limit": 50_000,
+            "topK": {"count": 10, "rankBy": "max"}
+        }
+    });
+    let (st_a1, body_a1) = send_json(
+        &router,
+        Method::POST,
+        "/metrics/aggregate",
+        &hdrs,
+        Some(agg_body.clone()),
+    )
+    .await?;
+    assert_eq!(st_a1, StatusCode::OK, "aggregate failed: {body_a1}");
+    let parsed_a1: Value = serde_json::from_str(&body_a1)?;
+    assert_eq!(parsed_a1["totalGroups"], json!(25));
+    assert_eq!(parsed_a1["truncated"], json!(true));
+    assert_eq!(mock.request_count(), reqs_before + 1);
+
+    // Second identical aggregate call hits SnappedWindowCache (zero extra ClickHouse queries!)
+    let (st_a2, body_a2) = send_json(
+        &router,
+        Method::POST,
+        "/metrics/aggregate",
+        &hdrs,
+        Some(agg_body),
+    )
+    .await?;
+    assert_eq!(st_a2, StatusCode::OK);
+    assert_eq!(body_a2, body_a1);
+    assert_eq!(mock.request_count(), reqs_before + 1);
+
+    // Span and Log aggregate routing through SpanProjectionRouter & LogProjectionRouter
+    let (st_span_agg, _) = send_json(
+        &router,
+        Method::POST,
+        "/span/aggregate",
+        &hdrs,
+        Some(json!({
+            "aggregateBy": {
+                "query": {
+                    "startTime": {
+                        "_type": "InBetween",
+                        "startValue": "2026-05-01T10:00:00Z",
+                        "endValue": "2026-05-01T11:00:00Z",
+                        "includesEnd": true
+                    }
+                },
+                "startTimestamp": "2026-05-01T10:00:00Z",
+                "endTimestamp": "2026-05-01T11:00:00Z",
+                "aggregationType": "Avg",
+                "aggregateColumnName": "durationUnixNano",
+                "aggregationTimestampColumnName": "startTime"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st_span_agg, StatusCode::OK);
+
+    let (st_log_agg, _) = send_json(
+        &router,
+        Method::POST,
+        "/logs/aggregate",
+        &hdrs,
+        Some(json!({
+            "aggregateBy": {
+                "query": {
+                    "time": {
+                        "_type": "InBetween",
+                        "startValue": "2026-05-01T10:00:00Z",
+                        "endValue": "2026-05-01T11:00:00Z",
+                        "includesEnd": true
+                    }
+                },
+                "startTimestamp": "2026-05-01T10:00:00Z",
+                "endTimestamp": "2026-05-01T11:00:00Z",
+                "aggregationType": "Count",
+                "aggregateColumnName": "severityNumber",
+                "aggregationTimestampColumnName": "time"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st_log_agg, StatusCode::OK);
+
+    // AuditLogV2 aggregate is NEVER cached
+    let audit_agg_payload = json!({
+        "aggregateBy": {
+            "query": {},
+            "startTimestamp": "2026-05-01T10:00:00Z",
+            "endTimestamp": "2026-05-01T11:00:00Z",
+            "aggregationType": "Count",
+            "aggregateColumnName": "_id",
+            "aggregationTimestampColumnName": "createdAt"
+        }
+    });
+    let r_before_audit = mock.request_count();
+    let (st_au1, _) = send_json(
+        &router,
+        Method::POST,
+        "/audit-log/aggregate",
+        &hdrs,
+        Some(audit_agg_payload.clone()),
+    )
+    .await?;
+    assert_eq!(st_au1, StatusCode::OK);
+    let (st_au2, _) = send_json(
+        &router,
+        Method::POST,
+        "/audit-log/aggregate",
+        &hdrs,
+        Some(audit_agg_payload),
+    )
+    .await?;
+    assert_eq!(st_au2, StatusCode::OK);
+    assert_eq!(mock.request_count(), r_before_audit + 2);
+
+    // 3. Count timeout: non-exact returns { count: 0 }, exact returns 504!
+    let (st_cnt_approx, body_cnt_approx) = send_json(
+        &router,
+        Method::POST,
+        "/logs/count",
+        &hdrs,
+        Some(json!({"query": {"body": "TIMEOUT_ROW"}, "exact": false})),
+    )
+    .await?;
+    assert_eq!(st_cnt_approx, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_cnt_approx)?["count"],
+        json!(0)
+    );
+
+    let (st_cnt_exact, _) = send_json(
+        &router,
+        Method::POST,
+        "/logs/count",
+        &hdrs,
+        Some(json!({"query": {"body": "TIMEOUT_ROW"}, "exact": true})),
+    )
+    .await?;
+    assert_eq!(st_cnt_exact, StatusCode::GATEWAY_TIMEOUT);
+
+    // 4. get-item 404 when missing
+    let (st_404, _) = send_json(
+        &router,
+        Method::POST,
+        "/logs/MISSING_ID/get-item",
+        &hdrs,
+        Some(json!({"select": {"_id": true}})),
+    )
+    .await?;
+    assert_eq!(st_404, StatusCode::NOT_FOUND);
+
+    // 5. Create item (stamps _id + projectId + retentionDate)
+    let (st_cr, body_cr) = send_json(
+        &router,
+        Method::POST,
+        "/logs",
+        &hdrs,
+        Some(json!({"data": {"body": "created log", "severityText": "INFO"}})),
+    )
+    .await?;
+    assert_eq!(st_cr, StatusCode::OK, "create failed: {body_cr}");
+    let created: Value = serde_json::from_str(&body_cr)?;
+    assert!(created["_id"].as_str().is_some());
+    assert!(created["retentionDate"].as_str().is_some());
+
+    // 6. Update item: valid 200 {}, empty fields -> 400, missing -> 404, readable-not-writable -> 422
+    let (st_upd, body_upd) = send_json(
+        &router,
+        Method::PUT,
+        "/logs/log-1",
+        &hdrs,
+        Some(json!({"data": {"_id": "ignored", "createdAt": "ignored", "severityText": "WARN"}})),
+    )
+    .await?;
+    assert_eq!(st_upd, StatusCode::OK, "update failed: {body_upd}");
+    assert_eq!(body_upd, "{}");
+
+    let (st_upd_empty, _) = send_json(
+        &router,
+        Method::PUT,
+        "/logs/log-1",
+        &hdrs,
+        Some(json!({"data": {"_id": "ignored"}})),
+    )
+    .await?;
+    assert_eq!(st_upd_empty, StatusCode::BAD_REQUEST);
+
+    let (st_upd_404, _) = send_json(
+        &router,
+        Method::PUT,
+        "/logs/MISSING_ID",
+        &hdrs,
+        Some(json!({"data": {"severityText": "WARN"}})),
+    )
+    .await?;
+    assert_eq!(st_upd_404, StatusCode::NOT_FOUND);
+
+    // Readable but NOT writable -> 422 NotAuthorized
+    let rw_mismatch_hdrs = [
+        ("tenantid", TEST_TENANT_ID),
+        ("x-ou-user-id", "u-rw"),
+        ("x-ou-permissions", "ProjectOwner"),
+        ("x-ou-readable-ids", "svc-1"),
+        ("x-ou-writable-ids", ""),
+    ];
+    let (st_upd_422, _) = send_json(
+        &router,
+        Method::PUT,
+        "/logs/log-1",
+        &rw_mismatch_hdrs,
+        Some(json!({"data": {"severityText": "WARN"}})),
+    )
+    .await?;
+    assert_eq!(st_upd_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 7. Delete item: 200 {}, 404 when missing, 422 when readable-not-writable
+    let (st_del, body_del) = send_json(&router, Method::DELETE, "/logs/log-1", &hdrs, None).await?;
+    assert_eq!(st_del, StatusCode::OK);
+    assert_eq!(body_del, "{}");
+
+    let (st_del_404, _) =
+        send_json(&router, Method::DELETE, "/logs/MISSING_ID", &hdrs, None).await?;
+    assert_eq!(st_del_404, StatusCode::NOT_FOUND);
+
+    let (st_del_422, _) = send_json(
+        &router,
+        Method::DELETE,
+        "/logs/log-1",
+        &rw_mismatch_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_del_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("33333333-3333-3333-3333-333333333333") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "_id": "33333333-3333-3333-3333-333333333333",
+                    "resourceType": "Monitor",
+                    "resourceId": "44444444-4444-4444-4444-444444444444",
+                    "resourceName": "Prod API"
+                })]),
+            );
+        }
+        if req.contains("44444444-4444-4444-4444-444444444444") {
+            return (200, String::new());
+        }
+        if req.contains("GROUP BY groupKey") {
+            return (
+                200,
+                ndjson(&[
+                    json!({"groupKey": "AmazonEC2", "billedCost": 120.5, "effectiveCost": 100.0}),
+                    json!({"groupKey": "AmazonS3", "billedCost": 30.0, "effectiveCost": 28.0}),
+                ]),
+            );
+        }
+        (
+            200,
+            ndjson(&[json!({
+                "chargePeriodStart": "2026-05-01 00:00:00",
+                "chargePeriodEnd": "2026-05-02 00:00:00",
+                "provider": "AWS",
+                "service": "AmazonEC2",
+                "billedCost": 12.5,
+                "effectiveCost": 10.0,
+                "billingCurrency": "USD"
+            })]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+
+    // 1. AuditLog related-record-names: 200, bad UUID -> 400, missing -> 404
+    let (st_al, body_al) = send_json(
+        &router,
+        Method::GET,
+        "/audit-log/33333333-3333-3333-3333-333333333333/related-record-names",
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_al, StatusCode::OK, "audit-log failed: {body_al}");
+    let parsed_al: Value = serde_json::from_str(&body_al)?;
+    assert_eq!(
+        parsed_al["records"]["Monitor:44444444-4444-4444-4444-444444444444"]["name"],
+        json!("Prod API")
+    );
+
+    let (st_al_bad, _) = send_json(
+        &router,
+        Method::GET,
+        "/audit-log/not-a-uuid/related-record-names",
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_al_bad, StatusCode::BAD_REQUEST);
+
+    let (st_al_404, _) = send_json(
+        &router,
+        Method::GET,
+        "/audit-log/44444444-4444-4444-4444-444444444444/related-record-names",
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_al_404, StatusCode::NOT_FOUND);
+
+    // 2. CloudCost breakdown across all dimensions, presets, custom range, JSON & CSV, bad dimension -> 400
+    for dim in ["service", "account", "region", "resource", "tag"] {
+        let mut req_body = json!({
+            "by": dim,
+            "period": "last-30-days",
+            "cloudAccountIds": ["55555555-5555-5555-5555-555555555555"]
+        });
+        if dim == "tag" {
+            req_body["tagKey"] = json!("env");
+        }
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/cloud-cost/breakdown",
+            &hdrs,
+            Some(req_body),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "breakdown {dim} failed: {body}");
+        let parsed: Value = serde_json::from_str(&body)?;
+        assert_eq!(parsed["items"].as_array().map(Vec::len), Some(2));
+    }
+
+    // Period presets & custom dates & CSV output
+    for period in ["this-month", "last-month", "last-week"] {
+        let (st, _) = send_json(
+            &router,
+            Method::POST,
+            "/cloud-cost/breakdown",
+            &hdrs,
+            Some(json!({"by": "service", "period": period})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    let (st_csv, body_csv) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/breakdown",
+        &hdrs,
+        Some(json!({
+            "by": "service",
+            "startDate": "2026-04-01T00:00:00Z",
+            "endDate": "2026-05-01T00:00:00Z",
+            "format": "csv"
+        })),
+    )
+    .await?;
+    assert_eq!(st_csv, StatusCode::OK);
+    assert!(body_csv.contains("AmazonEC2"));
+
+    let (st_bad_dim, _) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/breakdown",
+        &hdrs,
+        Some(json!({"by": "invalid_dim", "period": "last-30-days"})),
+    )
+    .await?;
+    assert_eq!(st_bad_dim, StatusCode::BAD_REQUEST);
+
+    // 3. CloudCost FOCUS 1.2 CSV export
+    let (st_exp, body_exp) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/export",
+        &hdrs,
+        Some(json!({
+            "startDate": "2026-05-01T00:00:00Z",
+            "endDate": "2026-05-02T00:00:00Z",
+            "providerName": "AWS",
+            "serviceName": "AmazonEC2"
+        })),
+    )
+    .await?;
+    assert_eq!(st_exp, StatusCode::OK, "export failed: {body_exp}");
+    assert!(body_exp.contains("ChargePeriodStart"));
+    assert!(body_exp.contains("AmazonEC2"));
+
+    // Additional validation & edge cases across base_api (GET aggregate, sort/groupBy/interval/timezone, create bad payload, AuditLog update/delete, CloudCost validation errors)
+    let (st_get_agg, _) = send_json(&router, Method::GET, "/logs/aggregate", &hdrs, None).await?;
+    assert_eq!(st_get_agg, StatusCode::BAD_REQUEST);
+
+    let (st_sort, _) = send_json(
+        &router,
+        Method::POST,
+        "/logs/get-list",
+        &hdrs,
+        Some(json!({
+            "query": {},
+            "sort": {"time": "ASC", "severityNumber": "Descending"},
+            "groupBy": {"severityText": true},
+            "limit": 10
+        })),
+    )
+    .await?;
+    assert_eq!(st_sort, StatusCode::OK);
+
+    let (st_bad_sort, _) = send_json(
+        &router,
+        Method::POST,
+        "/logs/get-list",
+        &hdrs,
+        Some(json!({"sort": {"time": "SIDEWAYS"}})),
+    )
+    .await?;
+    assert_eq!(st_bad_sort, StatusCode::BAD_REQUEST);
+
+    let (st_full_agg, _) = send_json(
+        &router,
+        Method::POST,
+        "/metrics/aggregate",
+        &hdrs,
+        Some(json!({
+            "aggregateBy": {
+                "query": {},
+                "startTimestamp": "2026-05-01T10:00:00Z",
+                "endTimestamp": "2026-05-01T11:00:00Z",
+                "aggregationType": "P95",
+                "aggregateColumnName": "value",
+                "aggregationTimestampColumnName": "time",
+                "aggregationInterval": "FiveMinutes",
+                "timezone": "America/New_York",
+                "groupBy": {"name": true},
+                "groupByAttributeKeys": ["http.method"],
+                "includeSampleAttributes": true,
+                "sort": {"time": "DESC"},
+                "limit": 50,
+                "skip": 0
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st_full_agg, StatusCode::OK);
+
+    let (st_cnt_gb, _) = send_json(
+        &router,
+        Method::POST,
+        "/logs/count",
+        &hdrs,
+        Some(json!({"query": {}, "groupBy": {"severityText": true}})),
+    )
+    .await?;
+    assert_eq!(st_cnt_gb, StatusCode::OK);
+
+    // Create missing `data` or non-object -> 400
+    let (st_cr_bad, _) =
+        send_json(&router, Method::POST, "/logs", &hdrs, Some(json!("nope"))).await?;
+    assert_eq!(st_cr_bad, StatusCode::BAD_REQUEST);
+
+    // AuditLogV2 (non-owned-through) update & delete
+    let (st_au_upd, _) = send_json(
+        &router,
+        Method::PUT,
+        "/audit-log/33333333-3333-3333-3333-333333333333",
+        &hdrs,
+        Some(json!({"data": {"resourceName": "Renamed"}})),
+    )
+    .await?;
+    assert_eq!(st_au_upd, StatusCode::OK);
+    let (st_au_del, _) = send_json(
+        &router,
+        Method::DELETE,
+        "/audit-log/33333333-3333-3333-3333-333333333333",
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_au_del, StatusCode::OK);
+
+    // CloudCost validation errors: tag without tagKey, bad cloudAccountIds UUID, reversed dates, bad period, >400d export
+    for bad_payload in [
+        json!({"by": "tag", "period": "last-30-days"}),
+        json!({"by": "service", "period": "last-30-days", "cloudAccountIds": ["not-uuid"]}),
+        json!({"by": "service", "startDate": "2026-05-10T00:00:00Z", "endDate": "2026-05-01T00:00:00Z"}),
+        json!({"by": "service", "startDate": "bad-date", "endDate": "2026-05-01T00:00:00Z"}),
+        json!({"by": "service", "period": "bad-period"}),
+    ] {
+        let (st, _) = send_json(
+            &router,
+            Method::POST,
+            "/cloud-cost/breakdown",
+            &hdrs,
+            Some(bad_payload),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+
+    let (st_exp_bad, _) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/export",
+        &hdrs,
+        Some(json!({"startDate": "2026-05-10T00:00:00Z", "endDate": "2026-05-01T00:00:00Z"})),
+    )
+    .await?;
+    assert_eq!(st_exp_bad, StatusCode::BAD_REQUEST);
+
+    // Aggregate validation error paths + all AggregationType & AggregationInterval strings
+    for bad_agg in [
+        json!({"aggregateBy": {}}),
+        json!({"aggregateBy": {"startTimestamp": "2026-05-01T10:00:00Z"}}),
+        json!({"aggregateBy": {"startTimestamp": "2026-05-01T10:00:00Z", "endTimestamp": "2026-05-01T11:00:00Z", "aggregationType": "Bogus"}}),
+        json!({"aggregateBy": {"startTimestamp": "2026-05-01T10:00:00Z", "endTimestamp": "2026-05-01T11:00:00Z", "aggregationType": "Sum", "aggregateColumnName": "value", "aggregationTimestampColumnName": "time", "aggregationInterval": "BogusInterval"}}),
+        json!({"aggregateBy": {"startTimestamp": "2026-05-01T10:00:00Z", "endTimestamp": "2026-05-01T11:00:00Z", "aggregationType": "Sum", "aggregateColumnName": "value", "aggregationTimestampColumnName": "time", "topK": "not-an-obj"}}),
+    ] {
+        let (st, _) = send_json(
+            &router,
+            Method::POST,
+            "/metrics/aggregate",
+            &hdrs,
+            Some(bad_agg),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+
+    // CloudCost missing startDate or missing endDate
+    for bad_cc in [
+        json!({"by": "service", "startDate": "2026-05-01T00:00:00Z"}),
+        json!({"by": "service", "endDate": "2026-05-01T00:00:00Z"}),
+    ] {
+        let (st, _) = send_json(
+            &router,
+            Method::POST,
+            "/cloud-cost/breakdown",
+            &hdrs,
+            Some(bad_cc),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+
+    // Create item denied by writable_resource_ids -> 422; update with non-object body -> 400
+    let restricted_writer = [
+        ("tenantid", TEST_TENANT_ID),
+        ("x-ou-user-id", "u-rw"),
+        ("x-ou-permissions", "ProjectOwner"),
+        ("x-ou-writable-ids", "svc-allowed"),
+    ];
+    let (st_cr_422, _) = send_json(
+        &router,
+        Method::POST,
+        "/logs",
+        &restricted_writer,
+        Some(json!({"data": {"primaryEntityId": "svc-forbidden", "body": "no"}})),
+    )
+    .await?;
+    assert_eq!(st_cr_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st_upd_bad, _) = send_json(
+        &router,
+        Method::PUT,
+        "/logs/log-1",
+        &hdrs,
+        Some(json!("not-an-obj")),
+    )
+    .await?;
+    assert_eq!(st_upd_bad, StatusCode::BAD_REQUEST);
+
+    // rows_to_csv with null, bool, array values
+    let csv_extra = rows_to_csv(
+        &["a".into(), "b".into(), "c".into(), "d".into()],
+        &[json!({"a": null, "b": true, "c": [1, 2], "d": 3.5})],
+    );
+    assert!(csv_extra.contains(",true,"));
+
+    // Stringified numeric value & group columns in aggregate response formatting + AuditLog with no resourceId
+    mock.set_responder(|req| {
+        if req.contains("GROUP BY") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "value": "42.5",
+                    "time": "2026-05-01 10:00:00",
+                    "name": "http.dur",
+                    "attributes": {"http.method": "GET"},
+                    "__total_groups": "5"
+                })]),
+            );
+        }
+        (
+            200,
+            ndjson(&[json!({"_id": "33333333-3333-3333-3333-333333333333"})]),
+        )
+    });
+    let (st_str_agg, body_str_agg) = send_json(
+        &router,
+        Method::POST,
+        "/metrics/aggregate",
+        &hdrs,
+        Some(json!({
+            "aggregateBy": {
+                "query": {},
+                "startTimestamp": "2026-05-01T10:00:00Z",
+                "endTimestamp": "2026-05-01T11:00:00Z",
+                "aggregationType": "Avg",
+                "aggregateColumnName": "value",
+                "aggregationTimestampColumnName": "time",
+                "groupBy": {"name": true},
+                "groupByAttributeKeys": ["http.method"],
+                "topK": {"count": 10, "rankBy": "avg"},
+                "limit": 0
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st_str_agg, StatusCode::OK, "str agg failed: {body_str_agg}");
+    let parsed_str: Value = serde_json::from_str(&body_str_agg)?;
+    assert_eq!(parsed_str["data"][0]["value"], json!(42.5));
+    assert_eq!(parsed_str["data"][0]["name"], json!("http.dur"));
+    assert_eq!(parsed_str["totalGroups"], json!(5));
+
+    // All remaining AggregationInterval & AggregationType string variants via POST /metrics/aggregate
+    for (agg_ty, iv) in [
+        ("Max", "Minute"),
+        ("Min", "FifteenMinutes"),
+        ("Count", "ThirtyMinutes"),
+        ("P50", "Hour"),
+        ("P75", "Day"),
+        ("P90", "Week"),
+        ("P99", "Month"),
+        ("Sum", "Year"),
+        ("Avg", "Total"),
+    ] {
+        let (st, _) = send_json(
+            &router,
+            Method::POST,
+            "/metrics/aggregate",
+            &hdrs,
+            Some(json!({
+                "aggregateBy": {
+                    "query": {},
+                    "startTimestamp": "2026-05-01T10:00:00Z",
+                    "endTimestamp": "2026-05-01T11:00:00Z",
+                    "aggregationType": agg_ty,
+                    "aggregateColumnName": "value",
+                    "aggregationTimestampColumnName": "time",
+                    "aggregationInterval": iv
+                }
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    Ok(())
+}
