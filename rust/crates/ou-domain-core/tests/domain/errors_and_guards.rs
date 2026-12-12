@@ -13,6 +13,7 @@ use ou_wire::ExceptionCode;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 #[test]
 fn every_error_carries_its_oneuptime_exception_code_and_http_status() {
@@ -307,6 +308,10 @@ async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members()
             "A logged-in user session is required.",
         );
 
+    // The master API key names no one while the instance has no master admin,
+    // and Node refuses it before any route (`ProjectMiddleware`).
+    fx.resolver
+        .set_master_api_key(Uuid::parse_str(MASTER_API_KEY)?, None);
     fx.post("/api/project-products/pins")
         .with_master_api_key()
         .project(PROJECT)
@@ -314,8 +319,8 @@ async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members()
         .send()
         .await?
         .assert_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "A logged-in user session is required.",
+            StatusCode::BAD_REQUEST,
+            "Master Admin user not found. Please make sure you have created a master admin user.",
         );
 
     fx.post("/api/project-products/pins")

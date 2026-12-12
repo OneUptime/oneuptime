@@ -123,7 +123,9 @@ impl Fixture {
             },
             true,
         );
-        resolver.set_master_api_key(Uuid::parse_str(MASTER_API_KEY)?, None);
+        // Node lets the master API key act as the instance's master admin, and refuses it while
+        // there is none (`ProjectMiddleware.getMasterAdminUser`).
+        resolver.set_master_api_key(Uuid::parse_str(MASTER_API_KEY)?, Some(MASTER.to_string()));
         resolver.set_mcp_oauth_enabled(true);
         resolver.add_mcp_token(
             MCP_READ_ONLY_TOKEN,

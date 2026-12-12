@@ -737,7 +737,8 @@ async fn a_valid_totp_code_turns_two_factor_authentication_on() -> TestResult {
         .json(json!({ "code": "123456" }))
         .send()
         .await?;
-    reply.assert_error(StatusCode::BAD_REQUEST, "Invalid TOTP secret.");
+    // An unreadable secret verifies no code, as Node's TotpAuth.verifyToken decides.
+    reply.assert_error(StatusCode::BAD_REQUEST, "Invalid TOTP code.");
 
     let secret = generate_totp_secret();
     let mut enrolling = UserRecord::new(MEMBER, "member@acme.test", "Milo Member");

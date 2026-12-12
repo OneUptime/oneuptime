@@ -766,7 +766,7 @@ async fn every_route_needs_a_project_auth_knows() -> TestResult {
             &reply,
             &route.uri,
             StatusCode::METHOD_NOT_ALLOWED,
-            "Tenant not found.",
+            "Invalid tenantId",
         );
     }
     Ok(())
