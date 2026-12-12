@@ -13,12 +13,18 @@ use ou_frontend_host::api_reference::{
     generate_model_code_examples, ApiReferenceEngine, ReferenceCatalog, ReferenceColumnDoc,
     ReferenceResource, REFERENCE_SEARCH_INDEX_CACHE_CONTROL, REFERENCE_STATIC_CACHE_CONTROL,
 };
+use ou_frontend_host::ingress::EdgeRateLimiter;
+use ou_frontend_host::{FrontendHostServer, FrontendHostState, IngressConfig};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::convert::Infallible;
 use std::io::Read;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tempfile::tempdir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -488,5 +494,111 @@ async fn static_files_are_read_only_under_their_root() -> TestResult {
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
         assert!(bytes_of(response).await?.is_empty(), "{uri}");
     }
+    Ok(())
+}
+
+/// A TLS client that takes any certificate: the ingress's own is self-signed.
+#[derive(Debug)]
+struct AnyCertificate;
+
+impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        vec![
+            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
+            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
+            rustls::SignatureScheme::RSA_PSS_SHA256,
+            rustls::SignatureScheme::RSA_PKCS1_SHA256,
+            rustls::SignatureScheme::ED25519,
+        ]
+    }
+}
+
+/// Sends `request` over TLS to the server at `server`, from `client` (one of this host's
+/// loopback addresses), and reads the answer to its end.
+async fn https_exchange(
+    server: SocketAddr,
+    client: [u8; 4],
+    request: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind(SocketAddr::from((client, 0)))?;
+    let tcp = socket.connect(server).await?;
+    let provider = ou_frontend_host::tls::TlsPolicy::default().build_crypto_provider();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AnyCertificate))
+        .with_no_client_auth();
+    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(rustls::pki_types::ServerName::try_from("localhost")?, tcp)
+        .await?;
+    tls.write_all(request.as_bytes()).await?;
+    let mut answer = Vec::new();
+    tls.read_to_end(&mut answer).await?;
+    Ok(String::from_utf8(answer)?)
+}
+
+/// The HTTPS listener hands each request the address it came from, as the HTTP one does, so
+/// the edge rate limit (nginx's `limit_req_zone $binary_remote_addr`) counts every client
+/// apart: every HTTPS client was counted as one, 127.0.0.1.
+#[tokio::test]
+async fn https_requests_carry_their_clients_address() -> TestResult {
+    let config = IngressConfig {
+        edge_rate_limit_enabled: true,
+        ..IngressConfig::default()
+    };
+    let state = Arc::new(FrontendHostState {
+        rate_limiter: Arc::new(EdgeRateLimiter::new(0.1, 1.0)),
+        ..FrontendHostState::new(config)?
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let server = listener.local_addr()?;
+    let (stop, stopped) = oneshot::channel();
+    let host = FrontendHostServer::new(Arc::clone(&state));
+    let serving = tokio::spawn(async move { host.serve_https_on(listener, stopped).await });
+
+    let request =
+        "GET /status-page-api/overview HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let first = https_exchange(server, [127, 0, 0, 1], request).await?;
+    let again = https_exchange(server, [127, 0, 0, 1], request).await?;
+    let other_client = https_exchange(server, [127, 0, 0, 2], request).await?;
+    assert!(!first.starts_with("HTTP/1.1 429"), "{first}");
+    assert!(
+        again.starts_with("HTTP/1.1 429 Too Many Requests\r\n"),
+        "{again}"
+    );
+    assert!(!other_client.starts_with("HTTP/1.1 429"), "{other_client}");
+
+    let _ = stop.send(());
+    assert_eq!(serving.await??.len(), 3);
     Ok(())
 }

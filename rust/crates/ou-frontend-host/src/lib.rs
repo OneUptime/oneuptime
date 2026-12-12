@@ -524,7 +524,7 @@ impl FrontendHostServer {
                     break;
                 }
                 accepted = listener.accept() => {
-                    let Ok((stream, _peer)) = accepted else {
+                    let Ok((stream, peer)) = accepted else {
                         continue;
                     };
                     let acceptor_c = acceptor.clone();
@@ -541,7 +541,11 @@ impl FrontendHostServer {
                             let svc = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
                                 let app = router_c.clone();
                                 async move {
-                                    let (parts, body) = req.into_parts();
+                                    let (mut parts, body) = req.into_parts();
+                                    // The address the connection came from, as the HTTP
+                                    // listener gives it: the edge rate limit and
+                                    // /nginx_status go by it.
+                                    parts.extensions.insert(ConnectInfo(peer));
                                     let axum_req = Request::from_parts(parts, Body::new(body));
                                     app.oneshot(axum_req).await
                                 }
