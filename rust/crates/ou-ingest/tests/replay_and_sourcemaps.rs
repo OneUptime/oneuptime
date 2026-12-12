@@ -1741,3 +1741,173 @@ async fn session_replay_schema_versions_legacy_payloads_and_validated_policies()
     }
     Ok(())
 }
+
+fn source_map_upload(fields: &[(&str, &str)], files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!("--sm\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+                .as_bytes(),
+        );
+    }
+    for (file_name, content) in files {
+        body.extend_from_slice(
+            format!(
+                "--sm\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{file_name}\"\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(content);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"--sm--\r\n");
+    body
+}
+
+async fn upload(
+    app: &axum::Router,
+    body: Vec<u8>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/source-maps/v1/upload")
+        .header("x-oneuptime-token", "sm-key")
+        .header("content-type", "multipart/form-data; boundary=sm")
+        .body(Body::from(body))?;
+    let (status, _, answer) = send(app, req).await?;
+    Ok((status, serde_json::from_slice(&answer)?))
+}
+
+#[tokio::test]
+async fn source_map_uploads_are_refused_and_answered_as_node_does() -> TestResult {
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::server("k-sm", "proj-sm", "sm-key"));
+    let mut state = SourceMapState::new(
+        keys.clone(),
+        BlobStore::from_config(&BlobBackendConfig::Memory)?,
+    );
+    state.max_file_size_bytes = 2048;
+    state.max_maps_per_release = 2;
+    state.max_files_per_request = 5;
+    let app = source_maps::router(state.clone());
+    let map: &[u8] = br#"{"version":3.0,"sources":["a.js"],"names":[],"mappings":"AAAA"}"#;
+    let service = [("serviceName", "web"), ("serviceVersion", "1")];
+    let big = vec![b' '; 2049];
+    let not_utf8 = vec![0xFF_u8; 1000];
+
+    // Node's SourceMapIngestService refusals, in its words.
+    let refusals: Vec<(Vec<u8>, String)> = vec![
+        (
+            source_map_upload(&[("serviceVersion", "1")], &[("a.js.map", map)]),
+            "serviceName is required. Send the same value as the service.name OpenTelemetry resource attribute.".to_string(),
+        ),
+        (
+            source_map_upload(&[("serviceName", "web")], &[("a.js.map", map)]),
+            "serviceVersion is required. Send the same value as the service.version OpenTelemetry resource attribute.".to_string(),
+        ),
+        (
+            source_map_upload(&service, &[]),
+            "No source map files were uploaded. Attach at least one .map file as a multipart file part.".to_string(),
+        ),
+        (
+            source_map_upload(
+                &[("serviceName", "web"), ("serviceVersion", "1"), ("bundlePath", "x.js")],
+                &[("a.js.map", map), ("b.js.map", map)],
+            ),
+            "bundlePath can only be used when uploading a single file. For multiple files, name each file after its bundle (for example main.a8f1b2.js.map).".to_string(),
+        ),
+        (
+            source_map_upload(&service, &[(".MAP", map)]),
+            "Could not determine the bundle path for an uploaded file. Name the file after its bundle (for example main.a8f1b2.js.map) or pass a bundlePath field.".to_string(),
+        ),
+        (
+            source_map_upload(&service, &[("a.js.map", &big)]),
+            "Source map for bundle a.js is too large. The maximum size is 0.001953125 MB.".to_string(),
+        ),
+        (
+            source_map_upload(&service, &[("a.js.map", &not_utf8)]),
+            "Source map for bundle a.js is too large after decoding. The maximum size is 0.001953125 MB.".to_string(),
+        ),
+        (
+            // Every file is checked before a repeated bundle is.
+            source_map_upload(&service, &[("a.js.map", map), ("a.js.map", map), ("b.js.map", b"{}")]),
+            "File for bundle b.js is not a valid source map: Source map must be version 3 (the version field must be the number 3).".to_string(),
+        ),
+        (
+            source_map_upload(&service, &[("a.js.map", map), ("a.js.map", map)]),
+            "Bundle a.js appears more than once in this request.".to_string(),
+        ),
+    ];
+    for (body, said) in refusals {
+        let (status, answer) = upload(&app, body).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+        assert_eq!(answer["message"], said);
+    }
+
+    // Stored: the ".map" ending goes in any case, version 3.0 is 3, and the
+    // answer is Node's.
+    let (status, answer) =
+        upload(&app, source_map_upload(&service, &[("APP.JS.MAP", map)])).await?;
+    assert_eq!(status, StatusCode::OK);
+    let service_id = answer["serviceId"].as_str().ok_or("serviceId")?.to_string();
+    assert_eq!(
+        answer,
+        json!({
+            "serviceId": service_id, "serviceName": "web", "serviceVersion": "1",
+            "sourceMaps": [{"_id": "", "bundlePath": "APP.JS", "serviceVersion": "1", "sizeInBytes": map.len()}]
+        })
+    );
+    // Uploading a bundle again replaces it.
+    let (status, _) = upload(&app, source_map_upload(&service, &[("APP.JS.map", map)])).await?;
+    assert_eq!(status, StatusCode::OK);
+    let bundles = state
+        .load_release_bundles("proj-sm", &service_id, "1")
+        .await?;
+    assert_eq!(bundles.len(), 1);
+    // Past the per-release limit.
+    let (status, answer) = upload(
+        &app,
+        source_map_upload(&service, &[("b.js.map", map), ("c.js.map", map)]),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        answer["message"],
+        "This release already has 1 source maps and this upload would take it past the limit of 2 per release. Delete unused maps, use a new serviceVersion, or raise SOURCE_MAP_MAX_MAPS_PER_RELEASE."
+    );
+
+    // A blob store that fails: uploads are answered 503, and loading a
+    // release's maps fails rather than skipping them.
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("maps");
+    let failing = SourceMapState::new(
+        keys,
+        BlobStore::from_config(&BlobBackendConfig::LocalFs {
+            root_dir: root.clone(),
+        })?,
+    );
+    let failing_app = source_maps::router(failing.clone());
+    let (status, answer) = upload(
+        &failing_app,
+        source_map_upload(&service, &[("a.js.map", map)]),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let failing_id = answer["serviceId"].as_str().ok_or("serviceId")?.to_string();
+    std::fs::remove_dir_all(&root)?;
+    std::fs::write(&root, b"not a directory")?;
+    assert!(failing
+        .load_release_bundles("proj-sm", &failing_id, "1")
+        .await
+        .is_err());
+    let (status, answer) = upload(
+        &failing_app,
+        source_map_upload(&service, &[("b.js.map", map)]),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer["message"]
+        .as_str()
+        .is_some_and(|m| m.starts_with("Failed to persist source map to blob store")));
+    Ok(())
+}
