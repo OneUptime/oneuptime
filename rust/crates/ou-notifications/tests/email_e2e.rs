@@ -21,7 +21,7 @@ use ou_notifications::email::{
     AmazonSesTransport, EmailError, EmailFileAttachment, EmailMessage, EmailTemplateEngine,
     HttpMailApi, InlineImageRefusal, MailTransport, MailgunTransport, MicrosoftGraphTransport,
     PostmarkTransport, ResendTransport, SendGridTransport, SmtpAuth, SmtpOAuthConfig,
-    SmtpOAuthGrant, SmtpOAuthService, SmtpTlsMode, SmtpTransport,
+    SmtpOAuthGrant, SmtpOAuthService, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
 };
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -878,6 +878,7 @@ async fn smtp_transport_plain_xoauth2_and_image_refusal_fallback() -> TestResult
         },
         ehlo_domain: "oneuptime.local".to_owned(),
         oauth_service: None,
+        timeouts: SmtpTimeouts::default(),
     };
     let img_html = format!("<p>Hi</p><img src=\"data:image/png;base64,{TINY_PNG_B64}\">");
     let res = send_even_without_images(&smtp_plain, &sample_message(&img_html), &[]).await?;
@@ -895,6 +896,7 @@ async fn smtp_transport_plain_xoauth2_and_image_refusal_fallback() -> TestResult
         },
         ehlo_domain: "oneuptime.local".to_owned(),
         oauth_service: Some(oauth_svc),
+        timeouts: SmtpTimeouts::default(),
     };
     let _res2 = smtp_oauth
         .send_mail(&sample_message("<p>OAuth</p>"))

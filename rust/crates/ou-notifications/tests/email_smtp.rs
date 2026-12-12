@@ -9,7 +9,7 @@ use email_support::{accept_all, closed_port, message, one_shot_server, smtp_serv
 use ou_cache::LocalCacheBackend;
 use ou_notifications::email::{
     EmailError, MailTransport, SmtpAuth, SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService,
-    SmtpTlsMode, SmtpTransport,
+    SmtpTimeouts, SmtpTlsMode, SmtpTransport,
 };
 use std::sync::Arc;
 
@@ -21,6 +21,7 @@ fn smtp(host: &str, port: u16, tls_mode: SmtpTlsMode, auth: SmtpAuth) -> SmtpTra
         auth,
         ehlo_domain: "oneuptime.local".to_owned(),
         oauth_service: None,
+        timeouts: SmtpTimeouts::default(),
     }
 }
 

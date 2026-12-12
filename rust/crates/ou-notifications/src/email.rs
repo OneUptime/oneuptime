@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -36,6 +37,7 @@ use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
+use tokio::time::{timeout_at, Instant};
 use tokio_rustls::TlsConnector;
 use url::Url;
 use uuid::Uuid;
@@ -1401,15 +1403,73 @@ pub struct SmtpTransport {
     pub ehlo_domain: String,
     /// Optional OAuth service for dynamic `AUTH XOAUTH2` tokens.
     pub oauth_service: Option<SmtpOAuthService>,
+    /// How long the session waits on the server.
+    pub timeouts: SmtpTimeouts,
 }
+
+/// How long an SMTP session waits on the server before it fails the send, so
+/// a server that stalls cannot hold it forever. The defaults are what Node's
+/// MailService gives nodemailer's SMTP transport (`createTransporter`).
+#[derive(Debug, Clone, Copy)]
+pub struct SmtpTimeouts {
+    /// Connecting: the DNS lookup, the TCP connection and the handshake of an
+    /// implicit-TLS port. The greeting and a STARTTLS upgrade must be done by
+    /// then too (`connectionTimeout`, 60s).
+    pub connection: Duration,
+    /// Waiting for the greeting, and for the handshake of a STARTTLS upgrade
+    /// (`greetingTimeout`, 30s).
+    pub greeting: Duration,
+    /// Silence on the open connection: no reply arriving, or a write making no
+    /// progress (`socketTimeout`, 60s).
+    pub socket: Duration,
+}
+
+impl Default for SmtpTimeouts {
+    fn default() -> Self {
+        Self {
+            connection: Duration::from_secs(60),
+            greeting: Duration::from_secs(30),
+            socket: Duration::from_secs(60),
+        }
+    }
+}
+
+/// The most bytes one reply may take, its lines together: nodemailer's
+/// `maxResponseSize`, which stops a server that never ends a reply.
+const MAX_SMTP_REPLY_BYTES: usize = 1024 * 1024;
+
+/// The most bytes written at once, each lot within the socket timeout: as
+/// nodemailer's timer restarts whenever a write goes out, a large message to
+/// a slow server is not cut off for taking long overall.
+const SMTP_WRITE_CHUNK_BYTES: usize = 64 * 1024;
 
 /// A connection an SMTP session runs over: plain TCP, or TLS over it.
 trait SmtpStream: AsyncRead + AsyncWrite + Unpin + Send {}
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> SmtpStream for T {}
 
-/// An SMTP connection, read a reply line at a time.
-type SmtpConnection = BufReader<Box<dyn SmtpStream>>;
+/// An SMTP connection, read a reply line at a time, that gives up on a server
+/// silent for `idle`.
+struct SmtpConnection {
+    reader: BufReader<Box<dyn SmtpStream>>,
+    idle: Duration,
+}
+
+/// The instant `wait` from now; for a `wait` too long to add to the clock
+/// (`Duration::MAX`, say), one a century off, which no session outlives.
+fn instant_after(wait: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(wait)
+        .unwrap_or_else(|| now + Duration::from_secs(100 * 365 * 24 * 60 * 60))
+}
+
+/// `io`, failed as timed out when it is not done by `deadline`.
+async fn by_deadline<T>(
+    deadline: Instant,
+    io: impl Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    timeout_at(deadline, io).await?
+}
 
 /// How an SMTP session is secured, with the TLS name checked before connecting.
 enum SmtpSecurity {
@@ -1463,38 +1523,66 @@ fn build_tls_connector() -> Result<TlsConnector, rustls::Error> {
 }
 
 /// Secures `stream` with TLS for `server_name` through `connector` (made by
-/// [`build_tls_connector`]); `what` names the step in an error.
+/// [`build_tls_connector`]), the handshake done by `deadline`, for a session
+/// that gives up on silence after `idle`; `what` names the step in an error.
 async fn smtp_tls(
     connector: Result<TlsConnector, rustls::Error>,
     server_name: ServerName<'static>,
     stream: Box<dyn SmtpStream>,
     what: &str,
+    deadline: Instant,
+    idle: Duration,
 ) -> Result<SmtpConnection, EmailError> {
     let handshake = async {
-        connector
-            .map_err(std::io::Error::other)?
-            .connect(server_name, stream)
-            .await
+        let connector = connector.map_err(std::io::Error::other)?;
+        by_deadline(deadline, connector.connect(server_name, stream)).await
     };
     let tls = handshake.await.map_err(transport_error(what))?;
-    Ok(BufReader::new(Box::new(tls)))
+    Ok(SmtpConnection {
+        reader: BufReader::new(Box::new(tls)),
+        idle,
+    })
 }
 
-/// Reads one (possibly multi-line) SMTP reply: its code and its lines.
-async fn smtp_read_reply(reader: &mut SmtpConnection) -> Result<(u16, String), EmailError> {
-    let mut full = String::new();
-    let mut code = 0u16;
+/// Reads one line of a reply, its line break included, as the server sends
+/// it, refusing a line that takes the reply past `room` more bytes.
+async fn smtp_read_line(conn: &mut SmtpConnection, room: usize) -> Result<Vec<u8>, EmailError> {
+    let mut line = Vec::new();
     loop {
-        let mut line = String::new();
-        let n = reader
-            .read_line(&mut line)
+        let chunk = by_deadline(instant_after(conn.idle), conn.reader.fill_buf())
             .await
-            .map_err(|e| EmailError::Transport(format!("SMTP read error: {e}")))?;
-        if n == 0 {
+            .map_err(transport_error("SMTP read error"))?;
+        if chunk.is_empty() {
             return Err(EmailError::Transport(
                 "SMTP connection closed unexpectedly".to_owned(),
             ));
         }
+        let end = chunk
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(chunk.len(), |at| at + 1);
+        line.extend_from_slice(&chunk[..end]);
+        conn.reader.consume(end);
+        if line.len() > room {
+            return Err(EmailError::Transport(format!(
+                "SMTP reply over {MAX_SMTP_REPLY_BYTES} bytes"
+            )));
+        }
+        if line.ends_with(b"\n") {
+            return Ok(line);
+        }
+    }
+}
+
+/// Reads one (possibly multi-line) SMTP reply: its code and its lines.
+async fn smtp_read_reply(conn: &mut SmtpConnection) -> Result<(u16, String), EmailError> {
+    let mut full = String::new();
+    let mut code = 0u16;
+    let mut room = MAX_SMTP_REPLY_BYTES;
+    loop {
+        let line = smtp_read_line(conn, room).await?;
+        room -= line.len();
+        let line = String::from_utf8(line).map_err(transport_error("SMTP read error"))?;
         let trimmed = line.trim_end_matches(['\r', '\n']);
         // `get`, not a slice: a reply whose third byte falls inside a character
         // has no code, and must not panic the sender.
@@ -1524,23 +1612,24 @@ fn smtp_refusal(code: u16, reply: String) -> EmailError {
 }
 
 /// Reads a reply and checks it is of `expected_class` (`2` for `2xx`).
-async fn smtp_expect(
-    reader: &mut SmtpConnection,
-    expected_class: u16,
-) -> Result<String, EmailError> {
-    let (code, reply) = smtp_read_reply(reader).await?;
+async fn smtp_expect(conn: &mut SmtpConnection, expected_class: u16) -> Result<String, EmailError> {
+    let (code, reply) = smtp_read_reply(conn).await?;
     if code / 100 != expected_class {
         return Err(smtp_refusal(code, reply));
     }
     Ok(reply)
 }
 
-/// Writes `bytes` to the server and flushes them (a TLS stream holds them until then).
-async fn smtp_write(reader: &mut SmtpConnection, bytes: &[u8]) -> Result<(), EmailError> {
-    let stream = reader.get_mut();
+/// Writes `bytes` to the server and flushes them (a TLS stream holds them
+/// until then), each lot of them taken by the server within the socket timeout.
+async fn smtp_write(conn: &mut SmtpConnection, bytes: &[u8]) -> Result<(), EmailError> {
+    let idle = conn.idle;
+    let stream = conn.reader.get_mut();
     let written = async {
-        stream.write_all(bytes).await?;
-        stream.flush().await
+        for chunk in bytes.chunks(SMTP_WRITE_CHUNK_BYTES) {
+            by_deadline(instant_after(idle), stream.write_all(chunk)).await?;
+        }
+        by_deadline(instant_after(idle), stream.flush()).await
     }
     .await;
     written.map_err(|e| EmailError::Transport(format!("SMTP write error: {e}")))
@@ -1548,18 +1637,20 @@ async fn smtp_write(reader: &mut SmtpConnection, bytes: &[u8]) -> Result<(), Ema
 
 /// Sends one command line and checks its reply is of `expected_class`.
 async fn smtp_command(
-    reader: &mut SmtpConnection,
+    conn: &mut SmtpConnection,
     cmd: &str,
     expected_class: u16,
 ) -> Result<String, EmailError> {
-    smtp_write(reader, format!("{cmd}\r\n").as_bytes()).await?;
-    smtp_expect(reader, expected_class).await
+    smtp_write(conn, format!("{cmd}\r\n").as_bytes()).await?;
+    smtp_expect(conn, expected_class).await
 }
 
-/// Reads the server's greeting. A server that will not talk refused the
-/// connection, never the email's images.
-async fn smtp_greeting(reader: &mut SmtpConnection) -> Result<(), EmailError> {
-    let (code, greeting) = smtp_read_reply(reader).await?;
+/// Reads the server's greeting, which must come by `deadline`. A server that
+/// will not talk refused the connection, never the email's images.
+async fn smtp_greeting(conn: &mut SmtpConnection, deadline: Instant) -> Result<(), EmailError> {
+    let (code, greeting) = timeout_at(deadline, smtp_read_reply(conn))
+        .await
+        .map_err(|_| EmailError::Transport("SMTP greeting: timed out".to_owned()))??;
     if code / 100 != 2 {
         return Err(EmailError::Smtp {
             response_code: Some(code),
@@ -1585,28 +1676,28 @@ fn dot_stuff_mime(mime: &str) -> String {
 }
 
 async fn run_smtp_session(
-    mut reader: SmtpConnection,
+    mut conn: SmtpConnection,
     ehlo_domain: &str,
     login: &SmtpLogin<'_>,
     msg: &EmailMessage,
 ) -> Result<Option<String>, EmailError> {
-    smtp_command(&mut reader, &format!("EHLO {ehlo_domain}"), 2).await?;
+    smtp_command(&mut conn, &format!("EHLO {ehlo_domain}"), 2).await?;
     if let Some(auth) = login.auth_command() {
-        smtp_command(&mut reader, &auth, 2).await?;
+        smtp_command(&mut conn, &auth, 2).await?;
     }
 
     let from_addr = sanitize_header_value(&msg.from_email);
     let to_addr = sanitize_header_value(&msg.to);
-    smtp_command(&mut reader, &format!("MAIL FROM:<{from_addr}>"), 2).await?;
-    smtp_command(&mut reader, &format!("RCPT TO:<{to_addr}>"), 2).await?;
-    smtp_command(&mut reader, "DATA", 3).await?;
+    smtp_command(&mut conn, &format!("MAIL FROM:<{from_addr}>"), 2).await?;
+    smtp_command(&mut conn, &format!("RCPT TO:<{to_addr}>"), 2).await?;
+    smtp_command(&mut conn, "DATA", 3).await?;
 
     let message_id = new_message_id();
     let mime = mime_message(msg, &message_id);
-    smtp_write(&mut reader, dot_stuff_mime(&mime).as_bytes()).await?;
-    let reply = smtp_expect(&mut reader, 2).await?;
+    smtp_write(&mut conn, dot_stuff_mime(&mime).as_bytes()).await?;
+    let reply = smtp_expect(&mut conn, 2).await?;
 
-    let _ = smtp_command(&mut reader, "QUIT", 2).await;
+    let _ = smtp_command(&mut conn, "QUIT", 2).await;
     Ok(smtp_answer_message_id(&reply, &message_id))
 }
 
@@ -1659,33 +1750,57 @@ impl MailTransport for SmtpTransport {
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
         let security = self.security()?;
         let login = self.login().await?;
+        let SmtpTimeouts {
+            connection,
+            greeting,
+            socket: idle,
+        } = self.timeouts;
+        // Setting the session up, from the DNS lookup to the end of a STARTTLS
+        // upgrade, is done by then, as nodemailer's connectionTimeout has it;
+        // the greeting and the upgrade each also get at most `greeting`.
+        let deadline = instant_after(connection);
+        let step_deadline = || instant_after(greeting).min(deadline);
 
         let addr = format!("{}:{}", self.host, self.port);
         let tcp: Box<dyn SmtpStream> = Box::new(
-            TcpStream::connect(&addr)
+            by_deadline(deadline, TcpStream::connect(&addr))
                 .await
                 .map_err(|e| EmailError::Transport(format!("SMTP connect {addr}: {e}")))?,
         );
-        let mut reader = match &security {
+        let mut conn = match &security {
             SmtpSecurity::ImplicitTls(name) => {
                 smtp_tls(
                     build_tls_connector(),
                     name.clone(),
                     tcp,
                     "SMTP TLS handshake",
+                    deadline,
+                    idle,
                 )
                 .await?
             }
-            SmtpSecurity::Plain | SmtpSecurity::StartTls(_) => BufReader::new(tcp),
+            SmtpSecurity::Plain | SmtpSecurity::StartTls(_) => SmtpConnection {
+                reader: BufReader::new(tcp),
+                idle,
+            },
         };
-        smtp_greeting(&mut reader).await?;
+        smtp_greeting(&mut conn, step_deadline()).await?;
         if let SmtpSecurity::StartTls(name) = security {
-            smtp_command(&mut reader, &format!("EHLO {}", self.ehlo_domain), 2).await?;
-            smtp_command(&mut reader, "STARTTLS", 2).await?;
-            let tcp = reader.into_inner();
-            reader = smtp_tls(build_tls_connector(), name, tcp, "STARTTLS handshake").await?;
+            smtp_command(&mut conn, &format!("EHLO {}", self.ehlo_domain), 2).await?;
+            smtp_command(&mut conn, "STARTTLS", 2).await?;
+            let tcp = conn.reader.into_inner();
+            let handshake_deadline = step_deadline();
+            conn = smtp_tls(
+                build_tls_connector(),
+                name,
+                tcp,
+                "STARTTLS handshake",
+                handshake_deadline,
+                idle,
+            )
+            .await?;
         }
-        run_smtp_session(reader, &self.ehlo_domain, &login, message).await
+        run_smtp_session(conn, &self.ehlo_domain, &login, message).await
     }
 }
 
@@ -3069,8 +3184,11 @@ mod tests {
 
         let tcp: Box<dyn SmtpStream> = Box::new(TcpStream::connect(addr).await?);
         let name = ServerName::try_from("127.0.0.1")?;
-        let mut reader = smtp_tls(client_trusting(cert), name, tcp, "TLS").await?;
-        let reply = smtp_read_reply(&mut reader).await?;
+        let ten_seconds = Duration::from_secs(10);
+        let deadline = Instant::now() + ten_seconds;
+        let connector = client_trusting(cert);
+        let mut conn = smtp_tls(connector, name, tcp, "TLS", deadline, ten_seconds).await?;
+        let reply = smtp_read_reply(&mut conn).await?;
         assert_eq!(reply, (220, "220 secure ESMTP".to_owned()));
         served.await??;
         Ok(())
@@ -3080,8 +3198,11 @@ mod tests {
     async fn a_command_to_a_server_that_hung_up_is_a_write_error() {
         let (client, server) = tokio::io::duplex(64);
         drop(server);
-        let mut reader: SmtpConnection = BufReader::new(Box::new(client));
-        let result = smtp_command(&mut reader, "NOOP", 2).await;
+        let mut conn = SmtpConnection {
+            reader: BufReader::new(Box::new(client)),
+            idle: Duration::from_secs(10),
+        };
+        let result = smtp_command(&mut conn, "NOOP", 2).await;
         let message = result.err().map(|e| e.to_string()).unwrap_or_default();
         assert!(message.starts_with("email transport error: SMTP write error:"));
     }

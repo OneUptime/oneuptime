@@ -7,8 +7,8 @@ use axum::Router;
 use email_support::{message, serve, smtp_server, SmtpAnswer, TestResult};
 use http::{HeaderMap, HeaderValue, StatusCode};
 use ou_notifications::email::{
-    HttpMailApi, MailTransport, PostmarkTransport, SendGridTransport, SmtpAuth, SmtpTlsMode,
-    SmtpTransport,
+    HttpMailApi, MailTransport, PostmarkTransport, SendGridTransport, SmtpAuth, SmtpTimeouts,
+    SmtpTlsMode, SmtpTransport,
 };
 use std::time::Duration;
 
@@ -48,6 +48,7 @@ async fn smtp_id(
         auth: SmtpAuth::None,
         ehlo_domain: "oneuptime.local".to_owned(),
         oauth_service: None,
+        timeouts: SmtpTimeouts::default(),
     };
     let id = transport.send_mail(&message("<p>Hi</p>")).await?;
     let sent = lines
