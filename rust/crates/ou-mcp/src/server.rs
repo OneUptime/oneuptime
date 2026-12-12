@@ -15,7 +15,7 @@ use crate::oauth::{
     PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX, TOO_MANY_REQUESTS_DESCRIPTION,
 };
 use async_trait::async_trait;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, Query, RawQuery, State};
 use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware;
@@ -24,12 +24,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use flate2::read::{GzDecoder, ZlibDecoder};
-use futures::stream;
+use flate2::read::ZlibDecoder;
+use futures::{stream, StreamExt as _};
 use ou_base_api::{extract_user_access_token, AuthResolver};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_http_kit::{sign_oneuptime_webhook, SsrfPolicy};
-use ou_security::{CorsConfig, CORS_EXPOSED_HEADERS, CORS_PREFLIGHT_MAX_AGE_SECONDS};
+use ou_security::{
+    is_json_body_content_type, CorsConfig, GzipBodyError, GzipRequestBody, JsonElementLimit,
+    JsonElementTally, RequestBodyLimit, CORS_EXPOSED_HEADERS, CORS_PREFLIGHT_MAX_AGE_SECONDS,
+    DEFAULT_REQUEST_BODY_BYTES,
+};
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
 };
@@ -57,8 +61,11 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
 ];
 /// Latest protocol revision spoken by this server.
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
-/// Maximum JSON-RPC request body size (both raw and decompressed gzip) (`1 MiB`).
-pub const MAX_MCP_BODY_BYTES: usize = 1024 * 1024;
+/// The most a JSON-RPC request body may be by default, as sent and once inflated (`1 MiB`: the
+/// App's ordinary limit, `ORDINARY_REQUEST_BODY_LIMIT`, which also holds it to 100,000 JSON
+/// values; [`McpState::with_request_body_limit`] sets another, as `REQUEST_BODY_MAX_BYTES` and
+/// `REQUEST_BODY_MAX_JSON_VALUES` do in Node).
+pub const MAX_MCP_BODY_BYTES: usize = DEFAULT_REQUEST_BODY_BYTES;
 /// SSE heartbeat comment interval on `GET /mcp/events` (`25 seconds`).
 pub const MCP_EVENTS_HEARTBEAT_SECS: u64 = 25;
 /// SSE client reconnect delay hint on `GET /mcp/events` (`5000 ms`).
@@ -209,6 +216,11 @@ pub fn reads_mcp_body_as_json(content_type: Option<&str>, has_body: bool) -> boo
 
 /// A request body refused before it is used, answered as Node's StartServer answers one on any
 /// route (`RequestBodyRefusal.ts`): with its status and `{"error": <what to do about it>}`.
+///
+/// What ou-security's body readers refuse - a body over its route's limit, JSON with more values
+/// than the route reads, a body that does not inflate - is said in their words (`GzipBodyError`).
+/// ou-security has no words for the rest, so those are this crate's, Node's
+/// (`REQUEST_BODY_REFUSAL_MESSAGES`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyRefusal {
     /// Larger than the route takes, as sent or once inflated (`entity.too.large`).
@@ -216,6 +228,16 @@ pub enum BodyRefusal {
         /// The route's limit, in bytes.
         limit: usize,
     },
+    /// JSON holding more values than the route reads, counted before it is parsed
+    /// (`entity.too.many.values`).
+    TooManyJsonValues {
+        /// Which of the route's two ceilings it passed.
+        passed: JsonElementLimit,
+        /// That ceiling.
+        limit: usize,
+    },
+    /// The client stopped sending before the body was in (`request.aborted`).
+    CutOff,
     /// A `Content-Encoding` other than gzip, deflate or identity (`encoding.unsupported`).
     EncodingUnsupported,
     /// Not the gzip or deflate data its `Content-Encoding` says it is (`INFLATE_FAILED_TYPE`).
@@ -229,23 +251,35 @@ impl BodyRefusal {
     /// The status Node answers with.
     pub fn status(self) -> StatusCode {
         match self {
-            Self::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::TooLarge { .. } | Self::TooManyJsonValues { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             Self::EncodingUnsupported => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            Self::NotInflated | Self::InvalidJson => StatusCode::BAD_REQUEST,
+            Self::CutOff | Self::NotInflated | Self::InvalidJson => StatusCode::BAD_REQUEST,
         }
     }
 
-    /// What Node tells the client (`REQUEST_BODY_REFUSAL_MESSAGES`, and
-    /// `getTooLargeForRouteMessage` for a route's own limit).
+    /// What Node tells the client.
     pub fn message(self) -> String {
         match self {
-            Self::TooLarge { limit } => format!(
-                "What was sent is larger than the {} OneUptime takes in one request to this address, so this did not finish. Try again with less at once.",
-                describe_body_limit(limit)
-            ),
+            Self::TooLarge { limit } => GzipBodyError::TooLarge { limit }.to_string(),
+            Self::TooManyJsonValues { passed, limit } => {
+                GzipBodyError::TooManyJsonValues { passed, limit }.to_string()
+            }
+            Self::NotInflated => GzipBodyError::CorruptGzip.to_string(),
+            Self::CutOff => "The request body did not arrive in full, so this did not finish. Send the request again.".to_string(),
             Self::EncodingUnsupported => "The request body is compressed in a way OneUptime does not read, so this did not finish. Send it uncompressed, or with a Content-Encoding of gzip or deflate.".to_string(),
-            Self::NotInflated => "The request body is not the gzip or deflate data its Content-Encoding header says it is, so this did not finish. Compress the body as the header says, or send it uncompressed without the header.".to_string(),
             Self::InvalidJson => "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.".to_string(),
+        }
+    }
+}
+
+impl From<GzipBodyError> for BodyRefusal {
+    fn from(refusal: GzipBodyError) -> Self {
+        match refusal {
+            GzipBodyError::TooLarge { limit } => Self::TooLarge { limit },
+            GzipBodyError::TooManyJsonValues { passed, limit } => {
+                Self::TooManyJsonValues { passed, limit }
+            }
+            GzipBodyError::CorruptGzip => Self::NotInflated,
         }
     }
 }
@@ -256,50 +290,105 @@ impl IntoResponse for BodyRefusal {
     }
 }
 
-/// A body limit as Node's `describeBodyLimit` writes it: megabytes to a tenth from 1 MiB, else
-/// whole kilobytes, each with a no-break space before the unit.
-fn describe_body_limit(bytes: usize) -> String {
-    const KIB: usize = 1024;
-    const MIB: usize = 1024 * KIB;
-    if bytes < MIB {
-        return format!("{}\u{a0}KB", (bytes.saturating_add(KIB / 2) / KIB).max(1));
+/// What the OAuth endpoints' bodies are held to (`MCP_OAUTH_REQUEST_BODY_LIMIT`): 64 KB, and as
+/// many JSON values as that holds (`heldBySize`), so counting them refuses nothing its size
+/// lets through.
+pub const OAUTH_REQUEST_BODY_LIMIT: RequestBodyLimit = RequestBodyLimit {
+    bytes: OAUTH_MAX_BODY_BYTES,
+    values: OAUTH_MAX_BODY_BYTES.div_ceil(2),
+    objects_arrays_and_strings: OAUTH_MAX_BODY_BYTES.div_ceil(2),
+};
+
+/// Reads a request body as it comes, refusing it at the chunk that takes it past `limit` bytes -
+/// not a byte more is read - and refusing one whose client stops sending part-way, as Node's
+/// readers do (`RequestBodyParser`).
+pub async fn read_bounded_body(body: Body, limit: usize) -> Result<Bytes, BodyRefusal> {
+    let mut chunks = body.into_data_stream();
+    let mut read = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(cut_off)?;
+        if read.len().saturating_add(chunk.len()) > limit {
+            return Err(BodyRefusal::TooLarge { limit });
+        }
+        read.extend_from_slice(&chunk);
     }
-    let tenths = bytes.saturating_mul(10).saturating_add(MIB / 2) / MIB;
-    match tenths % 10 {
-        0 => format!("{}\u{a0}MB", tenths / 10),
-        tenth => format!("{}.{tenth}\u{a0}MB", tenths / 10),
-    }
+    Ok(Bytes::from(read))
 }
 
-/// The bytes of a request body as sent, inflated when its `Content-Encoding` is gzip or deflate,
-/// and held to `max_bytes` both as sent and once inflated (a zip bomb inflates no further than
-/// one byte past it), as Node's StartServer and body-parser hold every route's body.
+fn cut_off(_: axum::Error) -> BodyRefusal {
+    BodyRefusal::CutOff
+}
+
+/// The bytes of a request body as sent, inflated when its `Content-Encoding` says gzip or
+/// deflate, and held to `limit` as Node's StartServer holds a route's body (`RequestBodyLimit`):
+/// its size as sent and once inflated - a zip bomb inflates no further than a byte past it -
+/// and, with `count_json_values`, how many JSON values it holds, counted before it is parsed.
+///
+/// A body is gzip as Node's `isGzip` reads its `Content-Encoding` (holding `gzip` anywhere, in
+/// that case) or as body-parser does (in any case), and is ou-security's to inflate and count
+/// (`GzipRequestBody`); deflate and identity are body-parser's, and any other encoding is one no
+/// reader takes.
 pub fn decode_bounded_body(
     headers: &HeaderMap,
     raw: &[u8],
-    max_bytes: usize,
+    limit: RequestBodyLimit,
+    count_json_values: bool,
 ) -> Result<Vec<u8>, BodyRefusal> {
-    let too_large = BodyRefusal::TooLarge { limit: max_bytes };
-    if raw.len() > max_bytes {
-        return Err(too_large);
+    if raw.len() > limit.bytes {
+        return Err(BodyRefusal::TooLarge { limit: limit.bytes });
     }
-    let encoding = headers.get(header::CONTENT_ENCODING).map(|v| {
-        String::from_utf8_lossy(v.as_bytes())
-            .trim()
-            .to_ascii_lowercase()
-    });
-    let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
-    let mut out = Vec::new();
-    let inflated = match encoding.as_deref() {
-        None | Some("identity") => return Ok(raw.to_vec()),
-        Some("gzip") => GzDecoder::new(raw).take(limit).read_to_end(&mut out),
-        Some("deflate") => ZlibDecoder::new(raw).take(limit).read_to_end(&mut out),
-        Some(_) => return Err(BodyRefusal::EncodingUnsupported),
+    // Node reads a repeated header as one value, joined with ", ".
+    let encoding = headers
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let lowercase = encoding.trim().to_ascii_lowercase();
+    if encoding.contains("gzip") || lowercase == "gzip" {
+        return GzipRequestBody::new(limit)
+            .inflate_bytes(raw, count_json_values)
+            .map_err(BodyRefusal::from);
+    }
+    let body = match lowercase.as_str() {
+        "" | "identity" => raw.to_vec(),
+        "deflate" => inflate_deflate(raw, limit.bytes)?,
+        _ => return Err(BodyRefusal::EncodingUnsupported),
     };
-    match inflated {
+    if count_json_values {
+        hold_json_values(&body, limit)?;
+    }
+    Ok(body)
+}
+
+fn inflate_deflate(raw: &[u8], limit: usize) -> Result<Vec<u8>, BodyRefusal> {
+    let most = u64::try_from(limit.saturating_add(1)).unwrap_or(u64::MAX);
+    let mut out = Vec::new();
+    match ZlibDecoder::new(raw).take(most).read_to_end(&mut out) {
         Err(_) => Err(BodyRefusal::NotInflated),
-        Ok(_) if out.len() > max_bytes => Err(too_large),
+        Ok(_) if out.len() > limit => Err(BodyRefusal::TooLarge { limit }),
         Ok(_) => Ok(out),
+    }
+}
+
+/// Refuses JSON with more values - or more objects, arrays and strings - than `limit` reads,
+/// counted over its bytes as ou-security counts them (`JsonElementTally`).
+fn hold_json_values(body: &[u8], limit: RequestBodyLimit) -> Result<(), BodyRefusal> {
+    let mut tally = JsonElementTally::new(limit);
+    tally.add(body);
+    match tally.count().passed {
+        None => Ok(()),
+        Some(passed) => Err(BodyRefusal::TooManyJsonValues {
+            passed,
+            limit: ceiling_of(limit, passed),
+        }),
+    }
+}
+
+fn ceiling_of(limit: RequestBodyLimit, passed: JsonElementLimit) -> usize {
+    match passed {
+        JsonElementLimit::Values => limit.values,
+        JsonElementLimit::ObjectsArraysAndStrings => limit.objects_arrays_and_strings,
     }
 }
 
@@ -528,6 +617,8 @@ pub struct McpState {
     consent_auth: Option<Arc<dyn AuthResolver>>,
     /// Reverse proxies we control in front of this server (`TRUSTED_PROXY_HOPS`).
     trusted_proxy_hops: usize,
+    /// What a JSON-RPC request body is held to (the App's ordinary limit).
+    request_body_limit: RequestBodyLimit,
 }
 
 impl std::fmt::Debug for McpState {
@@ -580,7 +671,16 @@ impl McpState {
             webhooks: RwLock::new(HashMap::new()),
             consent_auth: None,
             trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
+            request_body_limit: RequestBodyLimit::ordinary(),
         }
+    }
+
+    /// Holds JSON-RPC request bodies to `limit` - the App's ordinary limit as
+    /// `REQUEST_BODY_MAX_BYTES` and `REQUEST_BODY_MAX_JSON_VALUES` set it
+    /// (`RequestBodyLimit::ordinary_from_env`) - instead of the default 1 MiB and 100,000 values.
+    pub fn with_request_body_limit(mut self, limit: RequestBodyLimit) -> Self {
+        self.request_body_limit = limit;
+        self
     }
 
     /// Sets how many reverse proxies we control append to `X-Forwarded-For` (`0` reads only
@@ -1420,12 +1520,17 @@ async fn mcp_post_handler(
     Query(query): Query<ToolsetsQuery>,
     headers: HeaderMap,
     extensions: Extensions,
-    raw_body: Bytes,
+    body: Body,
 ) -> Response {
     // 0. Rate limits, before anything else is read (Node's mcpRateLimitMiddleware)
     if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
         return mcp_rate_limit_refusal(refusal);
     }
+    let limit = state.request_body_limit;
+    let raw_body = match read_bounded_body(body, limit.bytes).await {
+        Ok(raw) => raw,
+        Err(refusal) => return refusal.into_response(),
+    };
 
     // 1. The body, bounded, and read as JSON when it is labelled JSON or - with a body - labelled
     //    as plain text or bytes, or not at all (labelJsonRpcBodyAsJson). Under any other label
@@ -1434,12 +1539,12 @@ async fn mcp_post_handler(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
     let read_as_json = reads_mcp_body_as_json(content_type, !raw_body.is_empty());
+    //    Its JSON values are counted whatever its label. Node's App counts those of a body
+    //    labelled JSON as it reads it, and the route then parses one it relabelled uncounted,
+    //    which would let any caller past the limit by labelling its body text/plain.
     let read = match read_as_json {
-        true => decode_bounded_body(&headers, &raw_body, MAX_MCP_BODY_BYTES)
+        true => decode_bounded_body(&headers, &raw_body, limit, true)
             .and_then(|decoded| parse_json_body(&decoded)),
-        false if raw_body.len() > MAX_MCP_BODY_BYTES => Err(BodyRefusal::TooLarge {
-            limit: MAX_MCP_BODY_BYTES,
-        }),
         false => Ok(Value::Null),
     };
     let parsed = match read {
@@ -2196,9 +2301,9 @@ async fn oauth_register_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    raw: Bytes,
+    body: Body,
 ) -> Response {
-    let raw = match decode_bounded_body(&headers, &raw, OAUTH_MAX_BODY_BYTES) {
+    let raw = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
@@ -2239,9 +2344,9 @@ async fn oauth_authorize_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    raw: Bytes,
+    body: Body,
 ) -> Response {
-    let raw = match decode_bounded_body(&headers, &raw, OAUTH_MAX_BODY_BYTES) {
+    let raw = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
@@ -2369,9 +2474,9 @@ async fn oauth_token_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    raw: Bytes,
+    body: Body,
 ) -> Response {
-    let raw = match decode_bounded_body(&headers, &raw, OAUTH_MAX_BODY_BYTES) {
+    let raw = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
@@ -2400,9 +2505,9 @@ async fn oauth_revoke_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    raw: Bytes,
+    body: Body,
 ) -> Response {
-    let raw = match decode_bounded_body(&headers, &raw, OAUTH_MAX_BODY_BYTES) {
+    let raw = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
@@ -2425,6 +2530,21 @@ async fn oauth_revoke_post(
         Ok(()) => oauth_json(StatusCode::OK, json!({})),
         Err(err) => oauth_err_to_response(err),
     }
+}
+
+/// An OAuth endpoint's body, read and inflated under `OAUTH_REQUEST_BODY_LIMIT`, its values
+/// counted when it is labelled JSON, as Node's App reads it before routing.
+async fn read_oauth_body(headers: &HeaderMap, body: Body) -> Result<Vec<u8>, BodyRefusal> {
+    let raw = read_bounded_body(body, OAUTH_REQUEST_BODY_LIMIT.bytes).await?;
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    decode_bounded_body(
+        headers,
+        &raw,
+        OAUTH_REQUEST_BODY_LIMIT,
+        is_json_body_content_type(content_type),
+    )
 }
 
 /// An OAuth endpoint's parameters, from a form or - as Node's StartServer parses JSON before
@@ -2485,16 +2605,27 @@ mod tests {
         );
     }
 
-    /// Node's `describeBodyLimit`: megabytes to a tenth from 1 MiB, else whole kilobytes.
+    /// The refusal names the ceiling a body passed: the objects, arrays and strings it holds,
+    /// when a route reads fewer of those than values (none of this crate's routes does).
     #[test]
-    fn a_body_limit_is_described_as_node_describes_it() {
-        let described: Vec<String> = [100, 64 * 1024, 1024 * 1024, 1536 * 1024]
-            .into_iter()
-            .map(describe_body_limit)
-            .collect();
+    fn a_body_over_its_objects_ceiling_is_told_that_ceiling() {
+        let limit = RequestBodyLimit {
+            bytes: 1024,
+            values: 10,
+            objects_arrays_and_strings: 2,
+        };
+        assert_eq!(hold_json_values(br#"["a", 1]"#, limit), Ok(()));
+        let refused = hold_json_values(br#"["a", "b", 1]"#, limit);
         assert_eq!(
-            described,
-            ["1\u{a0}KB", "64\u{a0}KB", "1\u{a0}MB", "1.5\u{a0}MB"]
+            refused,
+            Err(BodyRefusal::TooManyJsonValues {
+                passed: JsonElementLimit::ObjectsArraysAndStrings,
+                limit: 2,
+            })
+        );
+        assert_eq!(
+            refused.err().map(BodyRefusal::message),
+            Some("The request body holds more than 2 JSON objects, arrays and strings, the most OneUptime reads in one request to this address, so this did not finish. Send less in each request.".to_string())
         );
     }
 }

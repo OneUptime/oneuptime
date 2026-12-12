@@ -3523,7 +3523,6 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
     let h = harness();
     // Refused as Node's StartServer refuses a body on any route, before the endpoint runs.
     let too_large = "What was sent is larger than the 64\u{a0}KB OneUptime takes in one request to this address, so this did not finish. Try again with less at once.";
-    let big = "x".repeat(OAUTH_MAX_BODY_BYTES + 1);
     let paths = [
         "/mcp/oauth/register",
         "/mcp/oauth/authorize",
@@ -3531,19 +3530,16 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
         "/mcp/oauth/revoke",
     ];
     for path in paths {
-        let (status, _, body) = send(
-            &h.app,
-            Method::POST,
-            path,
-            &json_headers(),
-            Some(big.clone()),
-        )
-        .await?;
-        assert_eq!(
-            (status, body["error"].clone()),
-            (StatusCode::PAYLOAD_TOO_LARGE, json!(too_large)),
-            "{path}"
-        );
+        // However large it is: axum's own limit, 2 MiB, used to answer it in its own words.
+        for big in ["x".repeat(OAUTH_MAX_BODY_BYTES + 1), "x".repeat(3 << 20)] {
+            let (status, _, body) =
+                send(&h.app, Method::POST, path, &json_headers(), Some(big)).await?;
+            assert_eq!(
+                (status, body["error"].clone()),
+                (StatusCode::PAYLOAD_TOO_LARGE, json!(too_large)),
+                "{path}"
+            );
+        }
         for not_json in ["{not json", "\"a string\"", "1"] {
             let (status, _, body) = send(
                 &h.app,

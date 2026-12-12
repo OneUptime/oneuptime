@@ -320,6 +320,127 @@ async fn a_request_body_is_refused_as_nodes_body_parser_refuses_it() -> TestResu
     Ok(())
 }
 
+/// JSON-RPC holding `count` values: an array of `count - 1` zeros.
+fn json_values(count: usize) -> String {
+    let zeros = vec!["0"; count - 1];
+    format!("[{}]", zeros.join(","))
+}
+
+fn refusal_of(reply: &Reply) -> (StatusCode, String) {
+    (
+        reply.status,
+        reply.json()["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
+#[tokio::test]
+async fn a_request_body_is_held_to_the_apps_ordinary_limit() -> TestResult {
+    let (_, app) = app();
+    let too_many = (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "The request body holds more than 100,000 JSON values (objects, arrays, strings and numbers), the most OneUptime reads in one request to this address, so this did not finish. Send less in each request.".to_string(),
+    );
+    // 100,000 values are read (and are too many messages for one batch); one more is refused
+    // before it is parsed - sent as it is, gzipped, or labelled as text (counted whatever its
+    // label).
+    let reply = post_rpc(&app, json_values(100_000)).await?;
+    assert_eq!(
+        (reply.status, reply.json()["error"]["code"].clone()),
+        (StatusCode::BAD_REQUEST, json!(-32600))
+    );
+    let over = json_values(100_001);
+    assert_eq!(refusal_of(&post_rpc(&app, over.clone()).await?), too_many);
+    let mut gzipped = JSON.to_vec();
+    gzipped.push(("content-encoding", "gzip"));
+    let reply = call(&app, Method::POST, "/mcp", &gzipped, gzip(over.as_bytes())?).await?;
+    assert_eq!(refusal_of(&reply), too_many);
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &[("content-type", "text/plain")],
+        over.clone(),
+    )
+    .await?;
+    assert_eq!(refusal_of(&reply), too_many);
+
+    // A body past the limit is refused in Node's words however large it is (axum's own limit,
+    // 2 MiB, used to answer it in its own).
+    let too_large = (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "What was sent is larger than the 1\u{a0}MB OneUptime takes in one request to this address, so this did not finish. Try again with less at once.".to_string(),
+    );
+    let reply = post_rpc(&app, vec![b' '; 3 * MAX_MCP_BODY_BYTES]).await?;
+    assert_eq!(refusal_of(&reply), too_large);
+
+    // A body whose client stops sending part-way.
+    let cut_off = Body::from_stream(futures::stream::iter([
+        Ok(bytes::Bytes::from_static(b"{\"jsonrpc\":")),
+        Err(std::io::Error::other("the client went away")),
+    ]));
+    let reply = post_rpc(&app, cut_off).await?;
+    assert_eq!(
+        refusal_of(&reply),
+        (
+            StatusCode::BAD_REQUEST,
+            "The request body did not arrive in full, so this did not finish. Send the request again.".to_string()
+        )
+    );
+
+    // Gzip is what Node's isGzip says it is - `gzip` anywhere in the header, in that case - or
+    // what body-parser reads in any case; nothing else is.
+    let ping = rpc("ping", json!({}));
+    for encoding in ["x-gzip", "gzip, identity", "GZIP"] {
+        let mut headers = JSON.to_vec();
+        headers.push(("content-encoding", encoding));
+        let reply = call(&app, Method::POST, "/mcp", &headers, gzip(ping.as_bytes())?).await?;
+        assert_eq!(reply.json()["result"], json!({}), "{encoding}");
+    }
+    let mut headers = JSON.to_vec();
+    headers.push(("content-encoding", "deflate, identity"));
+    let reply = call(&app, Method::POST, "/mcp", &headers, ping.clone()).await?;
+    assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_ordinary_limit_is_the_servers_to_set() -> TestResult {
+    let (state, _) = app();
+    let limited = McpState::with_components(
+        Arc::clone(&state.catalog),
+        Arc::clone(&state.oauth),
+        WritePolicy::default(),
+        Arc::new(InMemoryMcpBackend::new()),
+        Arc::new(InMemoryApiKeyVerifier::new()),
+    )
+    .with_request_body_limit(ou_security::RequestBodyLimit {
+        bytes: 2048,
+        values: 5,
+        objects_arrays_and_strings: 5,
+    });
+    let app = build_router(Arc::new(limited));
+    let reply = post_rpc(&app, json_values(6)).await?;
+    assert_eq!(
+        refusal_of(&reply),
+        (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The request body holds more than 5 JSON values (objects, arrays, strings and numbers), the most OneUptime reads in one request to this address, so this did not finish. Send less in each request.".to_string()
+        )
+    );
+    let reply = post_rpc(&app, vec![b' '; 2049]).await?;
+    assert_eq!(
+        refusal_of(&reply),
+        (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "What was sent is larger than the 2\u{a0}KB OneUptime takes in one request to this address, so this did not finish. Try again with less at once.".to_string()
+        )
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn answers_go_out_as_the_stateless_sdk_transport_sends_them() -> TestResult {
     let (_, app) = app();
