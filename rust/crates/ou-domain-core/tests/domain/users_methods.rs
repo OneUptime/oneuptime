@@ -1196,3 +1196,25 @@ async fn a_new_address_cannot_be_verified_with_the_old_addresses_code() -> TestR
     }
     Ok(())
 }
+
+/// A verified Telegram row has nothing left to verify: Node refuses the
+/// resend (alreadyVerified) rather than rotate a token nobody needs.
+#[tokio::test]
+async fn a_verified_telegram_row_is_not_given_a_new_token() -> TestResult {
+    let fx = Fixture::new()?;
+    let mut verified = telegram(ROW, OWNER);
+    verified.is_verified = true;
+    fx.store.insert_telegram_channel(verified);
+    fx.post("/api/user-telegram/resend-verification-code")
+        .as_owner()
+        .json(json!({ "itemId": ROW }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            ou_domain_core::users::CHANNEL_ALREADY_VERIFIED_MESSAGE,
+        );
+    let kept = fx.store.get_telegram_channel(ROW).await?.ok_or("gone")?;
+    assert_eq!(kept.verification_token, "first-token");
+    Ok(())
+}

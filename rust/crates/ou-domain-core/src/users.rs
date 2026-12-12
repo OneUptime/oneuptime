@@ -1731,6 +1731,12 @@ async fn telegram_resend_verification_code(
         .await?
         .filter(|t| t.user_id.eq_ignore_ascii_case(&uid))
         .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
+    // Node's UserTelegramService asks this before membership.
+    if rec.is_verified {
+        return Err(DomainError::BadData(
+            CHANNEL_ALREADY_VERIFIED_MESSAGE.to_string(),
+        ));
+    }
     if !state
         .store
         .is_active_project_member(&rec.project_id, &rec.user_id)
