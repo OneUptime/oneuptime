@@ -248,7 +248,19 @@ pub fn parse_uuid(raw: &str, msg: &str) -> Result<String, DomainError> {
     Ok(trimmed.to_lowercase())
 }
 
-/// Asserts the request carries credentials (401 on anonymous `UserType::Public`).
+/// What refusing an anonymous caller says (`DatabaseCommonInteractionPropsUtil`).
+pub const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// What refusing a read-only credential's write says (`DatabaseCommonInteractionPropsUtil`):
+/// in Node only an MCP client connected with read-only access holds one.
+pub const READ_ONLY_CREDENTIAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+
+/// What refusing a caller with no rights in the request's project says (`CommonAPI`).
+const NOT_AUTHORIZED_IN_PROJECT_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
+
+/// `CommonAPI.assertCredentialsPresent`: 401 for an anonymous caller.
 pub fn assert_credentials_present(props: &InteractionProps) -> Result<(), DomainError> {
     if props.is_root || props.is_master_admin {
         return Ok(());
@@ -256,32 +268,46 @@ pub fn assert_credentials_present(props: &InteractionProps) -> Result<(), Domain
     if props.user_type == UserType::Public && props.user_id.is_none() && props.api_key_id.is_none()
     {
         return Err(DomainError::NotAuthenticated(
-            "Authentication required.".to_string(),
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
         ));
     }
     Ok(())
 }
 
-/// Asserts a non-anonymous request scoped to a single tenant (`tenant_id`).
+/// `CommonAPI.assertTenantScoped`: a caller with credentials, in a request that names
+/// its project (`tenantid`); returns the project's id, lower-cased.
 pub fn assert_tenant_scoped(props: &InteractionProps) -> Result<String, DomainError> {
     assert_credentials_present(props)?;
-    let tenant_id = props
-        .tenant_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| DomainError::BadData("Tenant ID is required.".to_string()))?;
-    Ok(tenant_id.to_lowercase())
+    props.normalized_tenant_id().ok_or_else(|| {
+        DomainError::BadData(
+            "Project ID is required. Please pass the project ID in the 'tenantid' header."
+                .to_string(),
+        )
+    })
 }
 
-/// Asserts a human signed-in user session (rejects API keys with 422).
+/// The project the request names, for the project member and principal checks, which
+/// say less than `assert_tenant_scoped` when there is none (`CommonAPI`).
+fn project_of_request(props: &InteractionProps) -> Result<String, DomainError> {
+    props
+        .normalized_tenant_id()
+        .ok_or_else(|| DomainError::BadData("Project ID is required".to_string()))
+}
+
+/// `CommonAPI.assertAuthenticatedUser`: a signed-in person; anyone else (an API key, a
+/// workflow) is refused with 422 and `message`. Returns the user's id, lower-cased.
 pub fn assert_authenticated_user(
     props: &InteractionProps,
     message: &str,
 ) -> Result<String, DomainError> {
     assert_credentials_present(props)?;
+    signed_in_user(props).ok_or_else(|| DomainError::NotAuthorized(message.to_string()))
+}
+
+/// The person making the request: its user id, lower-cased, unless an API key makes it.
+fn signed_in_user(props: &InteractionProps) -> Option<String> {
     if props.user_type == UserType::Api || props.api_key_id.is_some() {
-        return Err(DomainError::NotAuthorized(message.to_string()));
+        return None;
     }
     props
         .user_id
@@ -289,60 +315,65 @@ pub fn assert_authenticated_user(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase)
-        .ok_or_else(|| DomainError::NotAuthenticated("Authentication required.".to_string()))
 }
 
-/// Asserts a signed-in human member of the request's tenant project.
+/// `CommonAPI.assertAuthenticatedProjectMember`: a signed-in person with rights in the
+/// project the request names. Returns `(project_id, user_id)`.
 pub fn assert_authenticated_project_member(
     props: &InteractionProps,
 ) -> Result<(String, String), DomainError> {
-    let user_id = assert_authenticated_user(
-        props,
-        "This endpoint requires a signed-in user session, not an API key.",
-    )?;
-    let project_id = assert_tenant_scoped(props)?;
-    if !props.is_root && !props.is_master_admin && !has_project_access(props, &project_id) {
-        return Err(DomainError::NotAuthorized(
-            "You are not authorized to access this project's data.".to_string(),
-        ));
+    assert_credentials_present(props)?;
+    let project_id = project_of_request(props)?;
+    match signed_in_user(props) {
+        Some(user_id) if has_project_access(props, &project_id) => Ok((project_id, user_id)),
+        _ => Err(DomainError::NotAuthorized(
+            NOT_AUTHORIZED_IN_PROJECT_MESSAGE.to_string(),
+        )),
     }
-    Ok((project_id, user_id))
 }
 
-/// Asserts a signed-in project member OR a project-scoped API key.
+/// `CommonAPI.assertAuthenticatedProjectPrincipal`: a signed-in person or an API key with
+/// rights in the project the request names. Returns the project's id.
 pub fn assert_authenticated_project_principal(
     props: &InteractionProps,
 ) -> Result<String, DomainError> {
-    let project_id = assert_tenant_scoped(props)?;
-    if !props.is_root && !props.is_master_admin && !has_project_access(props, &project_id) {
+    assert_credentials_present(props)?;
+    let project_id = project_of_request(props)?;
+    let is_person_or_key = props.user_id.is_some() || props.user_type == UserType::Api;
+    let bypass = props.is_root || props.is_master_admin;
+    if !bypass && !(is_person_or_key && has_project_access(props, &project_id)) {
         return Err(DomainError::NotAuthorized(
-            "You are not authorized to access this project's data.".to_string(),
+            NOT_AUTHORIZED_IN_PROJECT_MESSAGE.to_string(),
         ));
     }
     Ok(project_id)
 }
 
-/// Rejects read-only credentials (e.g. read-only MCP delegation or read-only API keys).
+/// `DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite`: refuses a write made with
+/// a read-only credential, unless the server makes it.
 pub fn assert_credential_can_write(props: &InteractionProps) -> Result<(), DomainError> {
-    if props.is_read_only_credential {
+    if props.is_read_only_credential && !props.is_root {
         return Err(DomainError::NotAuthorized(
-            "This credential is read-only and cannot make changes.".to_string(),
+            READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
         ));
     }
     Ok(())
 }
 
-/// Returns whether `props` has any non-empty permission entry for `project_id`.
+/// Whether the caller has rights in `project_id`: the project is in its permission set
+/// (`userTenantAccessPermission[projectId]`, as `CommonAPI` reads it), whatever rows it
+/// holds there.
+///
+/// Root and master admins have rights in every project here; Node reads only the set.
+/// The routes of this crate rely on this to let the server's own work and master admins
+/// act in any project, as `holds_any_permission` does.
 pub fn has_project_access(props: &InteractionProps, project_id: &str) -> bool {
-    if props.is_root || props.is_master_admin {
-        return true;
-    }
-    let key = project_id.to_lowercase();
-    props
-        .user_tenant_access_permission
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(&key))
-        .is_some_and(|(_, p)| !p.permissions.is_empty())
+    props.is_root
+        || props.is_master_admin
+        || props
+            .user_tenant_access_permission
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case(project_id))
 }
 
 /// Whether the caller holds one of `accepted` in `project_id`, by Node's one rule

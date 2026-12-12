@@ -13,7 +13,7 @@ use http_body_util::BodyExt;
 use ou_base_api::InMemoryAuthResolver;
 use ou_db_pg::{
     DbError, InteractionProps, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    UserTenantAccessPermission, UserType,
 };
 use ou_domain_incidents::schedule_math::UserOverrideRecord;
 use ou_domain_incidents::state::{
@@ -27,7 +27,7 @@ use ou_domain_incidents::state::{
     PagingLadderStep, PostmortemActionItemRecord, ProjectRecord, ProviderTranscriptResult,
     RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
     StateTimelineRecordKind as Kind, StateTimelineRow, StoredUserOverride, SystemClock, TeamRecord,
-    TranscriptProvider,
+    TranscriptProvider, AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -285,6 +285,114 @@ fn a_write_needs_a_credential_that_may_write() {
         assert_credential_can_write(&user_in(USER_A, PROJ, &[])),
         Ok(())
     );
+}
+
+#[test]
+fn the_caller_checks_say_what_common_api_says() {
+    // assertCredentialsPresent.
+    assert_eq!(
+        assert_credentials_present(&InteractionProps::public()),
+        Err(DomainError::NotAuthenticated(
+            "Authentication required. Please sign in to access this resource.".to_string()
+        ))
+    );
+    assert_eq!(
+        assert_tenant_scoped(&InteractionProps::public()),
+        Err(DomainError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string()
+        ))
+    );
+    // assertTenantScoped, and the shorter refusal of the member and principal checks.
+    let mut no_tenant = user_in(USER_A, PROJ, &["ProjectMember"]);
+    no_tenant.tenant_id = None;
+    assert_eq!(
+        assert_tenant_scoped(&no_tenant),
+        Err(DomainError::BadData(
+            "Project ID is required. Please pass the project ID in the 'tenantid' header."
+                .to_string()
+        ))
+    );
+    let required = Err(DomainError::BadData("Project ID is required".to_string()));
+    assert_eq!(
+        assert_authenticated_project_member(&no_tenant).map(|_| ()),
+        required
+    );
+    assert_eq!(
+        assert_authenticated_project_principal(&no_tenant).map(|_| ()),
+        required
+    );
+    assert_eq!(
+        assert_authenticated_project_member(&InteractionProps::public()),
+        Err(DomainError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string()
+        ))
+    );
+    assert_eq!(
+        assert_authenticated_project_principal(&InteractionProps::public()),
+        Err(DomainError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string()
+        ))
+    );
+    // assertAuthenticatedProjectMember refuses an API key as it refuses anyone with no
+    // user: not with assertAuthenticatedUser's message.
+    assert_eq!(
+        assert_authenticated_project_member(&api_key_in(PROJ, &["ProjectOwner"])),
+        Err(DomainError::NotAuthorized(
+            "You are not authorized to access this project's data.".to_string()
+        ))
+    );
+}
+
+#[test]
+fn a_caller_that_is_no_person_is_no_signed_in_user() {
+    // A workflow's step has credentials but no user: refused with the route's message.
+    let mut workflow = InteractionProps::for_user(USER_A, Some(PROJ));
+    workflow.user_type = UserType::Workflow;
+    workflow.user_id = None;
+    workflow.user_tenant_access_permission =
+        user_in(USER_A, PROJ, &["ProjectAdmin"]).user_tenant_access_permission;
+    assert_eq!(
+        assert_authenticated_user(&workflow, "Users only."),
+        Err(DomainError::NotAuthorized("Users only.".to_string()))
+    );
+    // Nor is it a project principal: that is a person or an API key.
+    assert_eq!(
+        assert_authenticated_project_principal(&workflow),
+        Err(DomainError::NotAuthorized(
+            "You are not authorized to access this project's data.".to_string()
+        ))
+    );
+}
+
+#[test]
+fn a_project_in_the_callers_set_is_one_it_has_rights_in_whatever_its_rows() {
+    // CommonAPI reads userTenantAccessPermission[projectId]: an entry whose every
+    // row is gone still names a project of the caller's.
+    let member = user_in(USER_A, PROJ, &[]);
+    assert!(has_project_access(&member, PROJ));
+    assert_eq!(
+        assert_authenticated_project_member(&member),
+        Ok((PROJ.to_string(), USER_A.to_string()))
+    );
+}
+
+#[test]
+fn a_read_only_credential_writes_nothing_unless_the_server_makes_it() {
+    let mut read_only = user_in(USER_A, PROJ, &["ProjectOwner"]);
+    read_only.is_read_only_credential = true;
+    assert_eq!(
+        assert_credential_can_write(&read_only),
+        Err(DomainError::NotAuthorized(
+            "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.".to_string()
+        ))
+    );
+    assert_eq!(
+        READ_ONLY_CREDENTIAL_MESSAGE,
+        "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access."
+    );
+    let mut server = root();
+    server.is_read_only_credential = true;
+    assert_eq!(assert_credential_can_write(&server), Ok(()));
 }
 
 // ---------------------------------------------------------------------------
