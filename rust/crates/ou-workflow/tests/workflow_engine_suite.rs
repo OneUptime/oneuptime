@@ -4,9 +4,10 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_workflow::engine::{
-    MAX_TRIGGER_VALUES_LENGTH, NO_STEPS_TO_RUN_MESSAGE, RESUME_STATE_NOT_FOUND_MESSAGE,
-    WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE, WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE,
-    WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
+    DRY_RUN_STARTED_LINE, MAX_TRIGGER_VALUES_LENGTH, NO_STEPS_TO_RUN_MESSAGE,
+    RESUME_STATE_NOT_FOUND_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
+    WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE, WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE,
+    WORKFLOW_TURNED_OFF_MESSAGE,
 };
 use ou_workflow::{
     default_dns_lookup, ApprovalStore, ChildWorkflowInvoker, ComponentRegistry,
@@ -964,7 +965,8 @@ async fn pinned_step_outputs_are_read_as_node_reads_them() -> TestResult {
     // A run of the whole workflow reads them too; the list is not there to read.
     let expected = (
         WorkflowStatus::Success,
-        "Value: \nAda|{{local.components.list.returnValues}}".to_string(),
+        "Using pinned upstream outputs for steps: up.\nValue: \nAda|{{local.components.list.returnValues}}"
+            .to_string(),
     );
     assert_eq!(logged, [expected.clone(), expected]);
     Ok(())
@@ -1169,6 +1171,7 @@ async fn a_dry_run_skips_side_effects_as_node_does() -> TestResult {
     assert_eq!(
         lines,
         [
+            DRY_RUN_STARTED_LINE,
             "[Dry run] Would execute API Post (JSON) (post) — skipped external side effect in dry-run mode.",
             "[Dry run] Would execute Check With JavaScript (check) — skipped external side effect in dry-run mode.",
             "[Dry run] Would execute Get Files From Markdown (md) — skipped external side effect in dry-run mode.",
@@ -1258,5 +1261,46 @@ async fn a_run_keeps_what_it_started_with_as_node_does() -> TestResult {
         kept.push(log.trigger_values.as_object().map(|values| values.len()));
     }
     assert_eq!(kept, [Some(1), Some(1), None, Some(0), Some(0), None]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_says_when_it_suspends_as_node_does() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    store.upsert_workflow(workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node("s", "sleep", json!({ "seconds": 5 })),
+            node("l", "log", json!({ "value": "after" })),
+        ],
+        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+    ));
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let mut engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    let sleeping = [
+        "Workflow will sleep for 5000ms and then continue to the next step.",
+        "Workflow suspended for 5000ms. It will resume automatically.",
+    ];
+
+    let log = engine.execute(request("wf")).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Waiting);
+    assert_eq!(log.logs.lines().collect::<Vec<_>>(), sleeping);
+
+    // A state too large to keep fails the run instead, saying why after it.
+    engine.config.max_resume_data_bytes = 10;
+    let log = engine.execute(request("wf")).await?;
+    let lines: Vec<&str> = log.logs.lines().collect();
+    assert_eq!(log.workflow_status, WorkflowStatus::Error);
+    assert_eq!(lines[..2], sleeping);
+    let refusal = lines.get(2).copied().unwrap_or_default();
+    assert!(
+        refusal.starts_with("Workflow resume state is too large to suspend (")
+            && refusal.ends_with(" bytes exceeds limit of 10 bytes). Reduce large outputs stored before the Sleep step."),
+        "{refusal}"
+    );
+    assert!(log.resume_data.is_none() && log.completed_at.is_some());
+    // Only the first run waits to wake up.
+    assert_eq!(queue.queued_jobs().len(), 1);
     Ok(())
 }

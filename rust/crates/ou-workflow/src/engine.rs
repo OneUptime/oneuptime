@@ -2,14 +2,18 @@
 //! authority checks, approval resumption, and `Workflow:TimeoutJobs` cursor-paginated sweeper.
 //!
 //! The steps run, the order they run in, and why a run ends are Node's
-//! `RunWorkflow`: a run that ends early logs the sentence Node logs. Not
-//! ported yet, so different from Node, are the run's record around that: Node
-//! writes every log line with a timestamp, cut to a maximum length, and logs
-//! each step as "Executing Component", "Component Args", "Component Logs",
-//! "Data Returned" and "Executing Port" lines; it keeps the step trace in the
+//! `RunWorkflow`: a run that ends early logs the sentence Node logs, as do a
+//! dry run, pinned outputs and a suspension. Not ported yet, so different
+//! from Node, are the run's record around that: Node writes every log line
+//! with a timestamp, cut to a maximum length, and logs each step as
+//! "Executing Component", "Component Args", "Component Logs", "Data Returned"
+//! and "Executing Port" lines; it opens a test run's log with who started it
+//! (a request here carries only their id); it keeps the step trace in the
 //! `WorkflowStepTrace` shape the dashboard reads (`StepTrace.ts`) and the
 //! resume state in its own shape. This engine logs a step's own lines and its
 //! failure, and keeps traces and resume state in the shapes in `types.rs`.
+//! Node's `failOnUnresolvedReferences` (a run that fails on a reference that
+//! does not resolve) is not ported either.
 
 use crate::child_workflow::{assert_run_may_start, EngineChildInvoker};
 use crate::components::{
@@ -54,6 +58,8 @@ pub const WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE: &str =
 /// archived (`WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE`).
 pub const WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE: &str =
     "Workflow was archived while it was waiting. Cancelling the run.";
+/// The line a dry run's log opens with.
+pub const DRY_RUN_STARTED_LINE: &str = "Dry run (simulated): evaluating triggers, conditions, branches, and templates without executing external side effects.";
 /// Written into the log of a run of a workflow with no trigger to start from.
 pub const NO_STEPS_TO_RUN_MESSAGE: &str = "This workflow has no components to execute. Please open the workflow and add a Trigger (e.g. a Manual trigger) along with at least one component connected to it.";
 /// Written into the log of a waiting run whose resume state is gone (Node's
@@ -681,6 +687,9 @@ impl WorkflowEngine {
             .filter(|l| !l.logs.is_empty())
             .map(|l| vec![l.logs.clone()])
             .unwrap_or_default();
+        if req.is_dry_run && !is_resume {
+            raw_logs.push(DRY_RUN_STARTED_LINE.to_string());
+        }
         let mut step_trace: Vec<WorkflowStepTraceEntry> = existing_log
             .as_ref()
             .map(|l| l.step_trace.clone())
@@ -768,13 +777,6 @@ impl WorkflowEngine {
             unhandled_step_failures = resume.unhandled_step_failures;
             reenter_node_id = resume.reenter_node_id;
         } else {
-            // Outputs of earlier steps pinned for this run (`pinnedStepOutputs`),
-            // whether it tests one step or all: only objects, as Node takes them.
-            for (k, v) in &req.pinned_step_outputs {
-                if v.is_object() {
-                    storage.components.insert(k.clone(), v.clone());
-                }
-            }
             if let Some(ref only_node_id) = req.run_only_component_id {
                 if steps.contains_key(only_node_id.as_str()) {
                     pending_stack.push_back(only_node_id.clone());
@@ -790,6 +792,23 @@ impl WorkflowEngine {
                 // A run starts at its trigger; without one, nothing runs.
                 raw_logs.push(NO_STEPS_TO_RUN_MESSAGE.to_string());
                 final_status = WorkflowStatus::Error;
+            }
+            if !pending_stack.is_empty() {
+                // Outputs of earlier steps pinned for this run (`pinnedStepOutputs`),
+                // whether it tests one step or all: only objects, as Node takes them.
+                let mut pinned = Vec::new();
+                for (k, v) in &req.pinned_step_outputs {
+                    if v.is_object() {
+                        storage.components.insert(k.clone(), v.clone());
+                        pinned.push(k.as_str());
+                    }
+                }
+                if !pinned.is_empty() {
+                    raw_logs.push(format!(
+                        "Using pinned upstream outputs for steps: {}.",
+                        pinned.join(", ")
+                    ));
+                }
             }
         }
 
@@ -1019,6 +1038,9 @@ impl WorkflowEngine {
                     if let Some(suspend_ms) =
                         outcome.suspend_for_ms.filter(|_| !pending_stack.is_empty())
                     {
+                        raw_logs.push(format!(
+                            "Workflow suspended for {suspend_ms}ms. It will resume automatically."
+                        ));
                         // Build durable ResumeState — NEVER contains variables, secrets, or OAuth tokens!
                         let resume_state = ResumeState {
                             pending_stack: pending_stack.clone(),
