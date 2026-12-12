@@ -439,3 +439,63 @@ async fn a_category_opens_its_first_nav_page_of_the_shape_docs_category_page() -
     assert_eq!(german.header("location"), Some("/docs/de/guides/third"));
     Ok(())
 }
+
+#[tokio::test]
+async fn docs_addresses_are_read_from_the_raw_path_as_express_reads_them() -> TestResult {
+    // Express matches a route on the path as it was sent and decodes each
+    // parameter: an old page address keeps its names percent-encoded in the
+    // redirect (Redirects.ts: encodeURIComponent), a "%2F" is no new name, and
+    // /docs/zh/* keeps the rest of the path as it came (req.path).
+    let app = router(engine_with(nav(), &monitor_pages()));
+    let accented = get(&app, "/docs/Caf%C3%A9/Page%20One?x=1").await?;
+    assert_eq!(accented.status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(
+        accented.header("location"),
+        Some("/docs/en/caf%C3%A9/page%20one?x=1")
+    );
+    let slash = get(&app, "/docs/a%2Fb/c").await?;
+    assert_eq!(slash.status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(slash.header("location"), Some("/docs/en/a%2Fb/c"));
+    let chinese = get(&app, "/docs/zh/caf%C3%A9").await?;
+    assert_eq!(chinese.header("location"), Some("/docs/zh-CN/caf%C3%A9"));
+    // A name that does not decode is refused, as Express refuses it (400).
+    let broken = get(&app, "/docs/intro%ZZ/page").await?;
+    assert_eq!(broken.status, StatusCode::BAD_REQUEST);
+    let broken_markdown = get(&app, "/docs/as-markdown/en/intro%E0%A4/page").await?;
+    assert_eq!(broken_markdown.status, StatusCode::BAD_REQUEST);
+    assert_eq!(broken_markdown.header("x-robots-tag"), Some("noindex"));
+
+    // A name holding "../" reads no file outside the content folder, though
+    // Node's readContent would join it into the path.
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir_all(dir.path().join("content/en/introduction"))?;
+    std::fs::create_dir_all(dir.path().join("secret"))?;
+    std::fs::write(dir.path().join("secret/x.md"), "# Secret\n")?;
+    std::fs::write(
+        dir.path()
+            .join("content/en/introduction/getting-started.md"),
+        GETTING_STARTED,
+    )?;
+    let disk_app = router(DocsEngine::new(
+        "https://oneuptime.test",
+        nav(),
+        DocsContentStore {
+            content_root: Some(dir.path().join("content")),
+            static_root: None,
+            memory_pages: HashMap::new(),
+        },
+        DocsPlaceholderContext::default(),
+        DocsScreenManifest::default(),
+        HashMap::new(),
+    ));
+    let escaped = get(&disk_app, "/docs/as-markdown/en/..%2F..%2Fsecret/x").await?;
+    assert_eq!(escaped.status, StatusCode::NOT_FOUND);
+    let served = get(
+        &disk_app,
+        "/docs/as-markdown/en/introduction/getting-started",
+    )
+    .await?;
+    assert_eq!(served.status, StatusCode::OK);
+    assert!(served.body.contains("Run the installer."));
+    Ok(())
+}

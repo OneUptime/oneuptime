@@ -1958,7 +1958,19 @@ pub struct DocsContentStore {
 impl DocsContentStore {
     /// Reads markdown for `(lang, page_key)`, falling back to English when untranslated.
     /// Returns `(markdown, actual_content_lang)`.
+    ///
+    /// Node joins the key into the file's path as it comes (Index.ts readContent), and a
+    /// decoded address may hold `..` or a `/` of its own: a key that is not a plain path of
+    /// names (an empty one, `.`, `..`, a backslash or a NUL) is no page here, so no address
+    /// reads a file outside the content folder.
     pub fn read_page(&self, lang: &str, page_key: &str) -> Option<(String, &'static str)> {
+        if page_key.contains(['\\', '\0'])
+            || page_key
+                .split('/')
+                .any(|name| name.is_empty() || name == "." || name == "..")
+        {
+            return None;
+        }
         let normalized_key = page_key.to_ascii_lowercase();
         let req_lang = SUPPORTED_DOCS_LANGUAGES
             .iter()
@@ -2415,6 +2427,42 @@ impl DocsEngine {
     }
 }
 
+/// What `encodeURIComponent` leaves as it is: letters, digits and `-_.!~*'()`.
+const URI_COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+/// The names of a docs address after its prefix, as Express hands them to a route: read
+/// from the path as it was sent (so a `%2F` is part of a name, not a new one) and each
+/// decoded as `decodeURIComponent` decodes it. `None` when one does not decode (a `%`
+/// without two hex digits after it, or bytes that are no UTF-8), which Express answers
+/// 400. Empty names are left out.
+fn decoded_names(raw: &str) -> Option<Vec<String>> {
+    raw.split('/')
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let well_formed = name.split('%').skip(1).all(|after| {
+                after.len() >= 2 && after.as_bytes()[..2].iter().all(u8::is_ascii_hexdigit)
+            });
+            well_formed
+                .then(|| {
+                    percent_encoding::percent_decode_str(name)
+                        .decode_utf8()
+                        .ok()
+                })
+                .flatten()
+                .map(std::borrow::Cow::into_owned)
+        })
+        .collect()
+}
+
 fn with_query(target: &str, uri: &Uri) -> String {
     match uri.query() {
         Some(q) if !q.is_empty() => format!("{target}?{q}"),
@@ -2818,12 +2866,11 @@ async fn docs_static_asset(
 
 async fn docs_as_markdown_dispatch(
     State(engine): State<Arc<DocsEngine>>,
-    AxumPath(rest): AxumPath<String>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    let full_path = format!("/docs/as-markdown/{rest}");
-    if let Some(target) = resolve_docs_permanent_redirect(&full_path) {
+    let raw_path = uri.path();
+    if let Some(target) = resolve_docs_permanent_redirect(raw_path) {
         return redirect_response(
             StatusCode::MOVED_PERMANENTLY,
             &with_query(&target, &uri),
@@ -2831,7 +2878,15 @@ async fn docs_as_markdown_dispatch(
         );
     }
 
-    let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    let Some(names) = decoded_names(raw_path.strip_prefix("/docs/as-markdown/").unwrap_or(""))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(HeaderName::from_static("x-robots-tag"), "noindex")],
+        )
+            .into_response();
+    };
+    let segments: Vec<&str> = names.iter().map(String::as_str).collect();
     let (lang, category, page) = match segments.as_slice() {
         // Index.ts: /docs/as-markdown/:lang/:category/:page answers in pickLanguage's
         // language, the reader's when :lang is none.
@@ -2851,11 +2906,7 @@ async fn docs_as_markdown_dispatch(
         }
     };
 
-    let page_key = format!(
-        "{}/{}",
-        category.to_ascii_lowercase(),
-        page.to_ascii_lowercase()
-    );
+    let page_key = format!("{category}/{page}").to_lowercase();
     let Some((md, content_lang)) = engine.content.read_page(lang, &page_key) else {
         return (
             StatusCode::NOT_FOUND,
@@ -2886,15 +2937,12 @@ async fn docs_as_markdown_dispatch(
         .into_response()
 }
 
-async fn docs_wildcard_dispatch(
-    State(engine): State<Arc<DocsEngine>>,
-    AxumPath(rest): AxumPath<String>,
-    uri: Uri,
-) -> Response {
-    let full_path = format!("/docs/{rest}");
+async fn docs_wildcard_dispatch(State(engine): State<Arc<DocsEngine>>, uri: Uri) -> Response {
+    let raw_path = uri.path();
 
-    // 1. All 9 permanent 301 redirects
-    if let Some(target) = resolve_docs_permanent_redirect(&full_path) {
+    // 1. All 9 permanent 301 redirects, matched on the path as it was sent, as Express
+    // matches its routes (/docs/zh/* keeps the rest of it as it came: req.path).
+    if let Some(target) = resolve_docs_permanent_redirect(raw_path) {
         return redirect_response(
             StatusCode::MOVED_PERMANENTLY,
             &with_query(&target, &uri),
@@ -2902,7 +2950,10 @@ async fn docs_wildcard_dispatch(
         );
     }
 
-    let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    let Some(names) = decoded_names(raw_path.strip_prefix("/docs/").unwrap_or("")) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let segments: Vec<&str> = names.iter().map(String::as_str).collect();
     match segments.as_slice() {
         // GET /docs/:lang (or /docs/:category)
         [single] => {
@@ -2936,15 +2987,20 @@ async fn docs_wildcard_dispatch(
                 }
                 return docs_not_found_html(first);
             }
-            let cat_lower = first.to_ascii_lowercase();
-            let page_lower = second.to_ascii_lowercase();
+            let cat_lower = first.to_lowercase();
+            let page_lower = second.to_lowercase();
             if NOT_PAGE_CATEGORIES.contains(&cat_lower.as_str())
                 || matches!(cat_lower.as_str(), "." | "..")
                 || matches!(page_lower.as_str(), "." | "..")
             {
                 return docs_not_found_html(DEFAULT_DOCS_LANGUAGE);
             }
-            let target = format!("/docs/{DEFAULT_DOCS_LANGUAGE}/{cat_lower}/{page_lower}");
+            // Redirects.ts getLegacyDocsPageTarget: each name encodeURIComponent'd.
+            let target = format!(
+                "/docs/{DEFAULT_DOCS_LANGUAGE}/{}/{}",
+                percent_encoding::utf8_percent_encode(&cat_lower, URI_COMPONENT),
+                percent_encoding::utf8_percent_encode(&page_lower, URI_COMPONENT)
+            );
             redirect_response(
                 StatusCode::MOVED_PERMANENTLY,
                 &with_query(&target, &uri),
@@ -2953,11 +3009,7 @@ async fn docs_wildcard_dispatch(
         }
         // GET /docs/:lang/:category/:page
         [lang, category, page] if is_supported_docs_language(lang) => {
-            let page_key = format!(
-                "{}/{}",
-                category.to_ascii_lowercase(),
-                page.to_ascii_lowercase()
-            );
+            let page_key = format!("{category}/{page}").to_lowercase();
             match engine.render_html_page(lang, &page_key).await {
                 Some(html) => (
                     StatusCode::OK,
