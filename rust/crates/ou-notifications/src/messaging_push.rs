@@ -583,10 +583,37 @@ pub struct ExpoPushTicket {
 pub enum ExpoRelayOutcome {
     /// HTTP 200 with per-device tickets.
     Tickets(Vec<ExpoPushTicket>),
-    /// HTTP 410 Gone — device/relay registration must be deactivated.
+    /// HTTP 410 Gone naming Expo's `DeviceNotRegistered` — device/relay registration must
+    /// be deactivated.
     GoneDeactivate(String),
-    /// HTTP 422 Unprocessable Entity — payload/token rejected permanently.
+    /// HTTP 422 with Expo's refusal (its message, and its code when it names one) —
+    /// payload/token rejected permanently.
     InvalidPayload(String),
+}
+
+/// Expo's code for a push token that is gone (Node `EXPO_DEVICE_NOT_REGISTERED`).
+const EXPO_DEVICE_NOT_REGISTERED: &str = "DeviceNotRegistered";
+
+/// Whether a relay's `410` says Expo refused the token as gone (Node
+/// `PushNotificationService.isRelayDeviceNotRegisteredAnswer`): its body names
+/// `DeviceNotRegistered` in `details.error`. A `410` from anything else in the way — a
+/// proxy, a relay URL pointed somewhere else — says nothing about the token.
+fn is_relay_device_not_registered(answer: &Value) -> bool {
+    answer.pointer("/details/error").and_then(Value::as_str) == Some(EXPO_DEVICE_NOT_REGISTERED)
+}
+
+/// Whether a relay's `422` is Expo's refusal of the push (Node
+/// `PushNotificationService.getRelayExpoRefusal`): Expo's `message`, and a `details`
+/// object whose `error`, when it has one, is a code. A `422` from anything else in the
+/// way says nothing about the push.
+fn is_relay_expo_refusal(answer: &Value) -> bool {
+    let Some(Value::Object(details)) = answer.get("details") else {
+        return false;
+    };
+    answer.get("message").is_some_and(Value::is_string)
+        && details
+            .get("error")
+            .is_none_or(|code| code.as_str().is_some_and(|code| !code.is_empty()))
 }
 
 /// Receipt status returned by Expo receipt polling (`300`/req).
@@ -758,21 +785,22 @@ impl ExpoPushClient {
             }
             let resp = req.send().await.map_err(expo_transport_error)?;
             let status = resp.status().as_u16();
-            let body_text = scrub_expo_push_tokens(&resp.text().await.unwrap_or_default());
-            if status == 410 {
-                return Ok(ExpoRelayOutcome::GoneDeactivate(body_text));
-            }
-            if status == 422 {
-                return Ok(ExpoRelayOutcome::InvalidPayload(body_text));
-            }
+            let body_text = resp.text().await.unwrap_or_default();
+            let parsed: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
             if !(200..300).contains(&status) {
+                let message = scrub_expo_push_tokens(&body_text);
+                if status == 410 && is_relay_device_not_registered(&parsed) {
+                    return Ok(ExpoRelayOutcome::GoneDeactivate(message));
+                }
+                if status == 422 && is_relay_expo_refusal(&parsed) {
+                    return Ok(ExpoRelayOutcome::InvalidPayload(message));
+                }
                 return Err(MessagingError::Provider {
                     provider: "ExpoPush".to_owned(),
                     status_code: status,
-                    message: body_text,
+                    message,
                 });
             }
-            let parsed: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
             if let Some(arr) = parsed.get("data").and_then(Value::as_array) {
                 for item in arr {
                     all_tickets.push(ExpoPushTicket {
@@ -789,7 +817,7 @@ impl ExpoPushClient {
                         message: item
                             .get("message")
                             .and_then(Value::as_str)
-                            .map(str::to_owned),
+                            .map(scrub_expo_push_tokens),
                     });
                 }
             }
