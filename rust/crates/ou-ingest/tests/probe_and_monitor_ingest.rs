@@ -2056,3 +2056,33 @@ async fn server_monitors_take_their_agent_version_and_a_new_key_as_node_does() -
     }
     Ok(())
 }
+
+#[test]
+fn probe_key_headers_are_decoded_as_node_decodes_them() -> TestResult {
+    // Node's ProbeKeyHeaders.decode: decodeURIComponent, and null when it
+    // throws (a `%` without two hex digits after it, or bytes not UTF-8).
+    let cases: [(&str, Option<&str>); 9] = [
+        ("%41%2Fb", Some("A/b")),
+        ("%E2%82%AC", Some("\u{20ac}")),
+        ("plain", Some("plain")),
+        ("%zz", None),
+        ("100%", None),
+        ("a%4", None),
+        ("a%%41", None),
+        ("%FF", None),
+        ("%C0%80", None),
+    ];
+    for (sent, read) in cases {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "x-oneuptime-probe-key",
+            axum::http::HeaderValue::from_str(sent)?,
+        );
+        assert_eq!(
+            read_probe_key_headers(&headers),
+            Some((None, read.map(str::to_string))),
+            "{sent}"
+        );
+    }
+    Ok(())
+}

@@ -189,20 +189,17 @@ pub fn read_probe_key_headers(headers: &HeaderMap) -> Option<(Option<String>, Op
     if raw_id.is_none() && raw_key.is_none() {
         return None;
     }
+    // Node's ProbeKeyHeaders.decode: decodeURIComponent, which refuses a `%`
+    // not followed by two hex digits and bytes that are not UTF-8. A value
+    // that is not empty never decodes to an empty one.
     let decode = |opt: Option<&str>| -> Option<String> {
-        let s = opt?;
-        if s.is_empty() {
-            return None;
-        }
-        let decoded = percent_encoding::percent_decode_str(s)
-            .decode_utf8()
-            .ok()?
-            .into_owned();
-        if decoded.is_empty() {
-            None
-        } else {
-            Some(decoded)
-        }
+        let s = opt.filter(|s| !s.is_empty())?;
+        let escapes_ok = s.split('%').skip(1).all(|escape| {
+            let hex = escape.as_bytes().get(..2);
+            hex.is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+        });
+        let decoded = percent_encoding::percent_decode_str(s).decode_utf8().ok();
+        decoded.filter(|_| escapes_ok).map(|d| d.into_owned())
     };
     Some((decode(raw_id), decode(raw_key)))
 }
