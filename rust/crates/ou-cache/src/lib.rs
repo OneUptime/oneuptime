@@ -452,8 +452,30 @@ fn valkey_config(url: &str, tls: &ValkeyTls) -> Result<Config, CacheError> {
         return Ok(Config::from_url(url)?);
     };
     let mut config = Config::from_url(&plaintext_url)?;
+    name_ipv6_servers_by_address(&mut config.server);
     config.tls = Some(TlsConnector::from(tls_client_config(tls)?).into());
     Ok(config)
+}
+
+/// fred names a TLS server by its host, which keeps an IPv6 literal's brackets
+/// (`[fd00::5]`) and so is neither a DNS name nor an address to rustls: such a server is
+/// named by its address alone (`fd00::5`), the name Node checks its certificate against.
+fn name_ipv6_servers_by_address(servers: &mut ServerConfig) {
+    let servers = match servers {
+        ServerConfig::Centralized { server } => std::slice::from_mut(server),
+        ServerConfig::Clustered { hosts, .. } | ServerConfig::Sentinel { hosts, .. } => {
+            hosts.as_mut_slice()
+        }
+    };
+    for server in servers {
+        if let Some(address) = server
+            .host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+        {
+            server.tls_server_name = Some(address.to_string().into());
+        }
+    }
 }
 
 /// `url` with its TLS scheme (`rediss`, `valkeys`, or their `-cluster` and `-sentinel`
@@ -669,6 +691,31 @@ mod tests {
             key: Some(key),
             ..ValkeyTls::default()
         })?);
+        Ok(())
+    }
+
+    #[test]
+    fn tls_servers_given_as_ipv6_literals_are_named_by_their_address() -> TestResult {
+        let names = |url: &str| -> Result<Vec<Option<String>>, CacheError> {
+            Ok(valkey_config(url, &ValkeyTls::default())?
+                .server
+                .hosts()
+                .iter()
+                .map(|server| server.tls_server_name.as_deref().map(str::to_string))
+                .collect())
+        };
+        for url in [
+            "rediss://[fd00::5]:6380",
+            "rediss-cluster://[fd00::5]:6380",
+            "valkeys-sentinel://[fd00::5]:26379?sentinelServiceName=primary",
+        ] {
+            assert_eq!(names(url)?, [Some("fd00::5".to_string())], "{url}");
+        }
+        // A DNS name or an IPv4 address already is a TLS server name, and a connection
+        // without TLS needs none.
+        assert_eq!(names("rediss://cache.example.com:6380")?, [None]);
+        assert_eq!(names("rediss://10.0.0.5:6380")?, [None]);
+        assert_eq!(names("redis://[fd00::5]:6380")?, [None]);
         Ok(())
     }
 }

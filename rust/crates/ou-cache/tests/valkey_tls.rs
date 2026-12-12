@@ -417,3 +417,19 @@ async fn a_server_requiring_a_client_certificate_refuses_a_client_without_both_h
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn an_ipv6_server_is_checked_against_its_address() -> TestResult {
+    let test = "an_ipv6_server_is_checked_against_its_address";
+    let Some(url) = valkey_url(test)? else {
+        return Ok(());
+    };
+    let (valkey, mut valkey_settings) = upstream(&url)?;
+    let ca = TestCa::new("ou-cache test CA")?;
+    let server = Issued::server(&ca, &["::1"])?;
+    let port = start_tls_server("[::1]:0", server_config(&server, None)?, Some(valkey)).await?;
+    // The URL holds the host as [::1]; the certificate names the address ::1.
+    valkey_settings.extend(settings("::1", port, &[("VALKEY_TLS_CA", ca.pem())]));
+    let valkey = connect(valkey_settings).await??;
+    assert_round_trip(&valkey, test).await
+}
