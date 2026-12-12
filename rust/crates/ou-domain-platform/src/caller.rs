@@ -244,3 +244,25 @@ impl FromRequestParts<Arc<PlatformDomainState>> for RequestHeaders {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+    use ou_base_api::InMemoryAuthResolver;
+
+    /// Neither the resolver's secrets nor a request's credentials are printed.
+    #[test]
+    fn nothing_a_caller_proves_themselves_with_is_printed() {
+        let auth = PlatformAuth::new(Arc::new(InMemoryAuthResolver::default()));
+        assert_eq!(format!("{auth:?}"), "PlatformAuth { .. }");
+        let mut headers = HeaderMap::new();
+        headers.insert("cookie", HeaderValue::from_static("user-token=placeholder"));
+        let request = RequestHeaders {
+            headers,
+            caller: Ok(None),
+            client_ip: None,
+        };
+        assert_eq!(format!("{request:?}"), "RequestHeaders { .. }");
+    }
+}

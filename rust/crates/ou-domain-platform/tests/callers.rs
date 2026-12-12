@@ -10,9 +10,10 @@ use common::{
     user_headers, TestResult,
 };
 use ou_base_api::UserSessionClaims;
-use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{DatabaseRequestType, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::slo;
-use ou_domain_platform::state::PlatformDomainState;
+use ou_domain_platform::state::{CallerPrincipal, CredentialKind, PlatformDomainState};
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -204,4 +205,34 @@ async fn table_permissions_decide_as_nodes_models_do() -> TestResult {
         assert_eq!(answer.json()?["message"], message, "{headers:?}");
     }
     Ok(())
+}
+
+/// A table this build does not know is refused to everyone but a master
+/// admin, who may do anything and reads every record of any table, as Node's
+/// models let a master admin.
+#[test]
+fn a_table_this_build_does_not_know_is_refused_to_all_but_a_master_admin() {
+    let owner: HashSet<String> = ["ProjectOwner".to_string()].into();
+    let member = CallerPrincipal {
+        kind: CredentialKind::HumanSession,
+        user_id: Some("a-member".to_string()),
+        user_name: None,
+        project_id: Some(Uuid::new_v4().to_string()),
+        permissions: owner.clone(),
+        project_wide_permissions: owner,
+        blocked_permissions: HashSet::new(),
+        label_blocked_permissions: HashSet::new(),
+        is_master_admin: false,
+        is_project_member: true,
+        is_read_only: false,
+    };
+    assert!(member.may("ScheduledMaintenance", DatabaseRequestType::Read));
+    assert!(!member.may("NoSuchTable", DatabaseRequestType::Read));
+    assert!(!member.reads_every_record_of("NoSuchTable"));
+    let admin = CallerPrincipal {
+        is_master_admin: true,
+        ..member
+    };
+    assert!(admin.may("NoSuchTable", DatabaseRequestType::Delete));
+    assert!(admin.reads_every_record_of("NoSuchTable"));
 }

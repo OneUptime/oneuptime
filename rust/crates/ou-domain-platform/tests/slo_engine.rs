@@ -706,6 +706,13 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
             deployments_frozen_at: Some(now - Duration::hours(2)),
         })
         .await;
+    // The store lists a project's SLOs, and none of another's.
+    assert_eq!(state.store.list_slos(&project_id).await.len(), 2);
+    assert!(state
+        .store
+        .list_slos(&Uuid::new_v4().to_string())
+        .await
+        .is_empty());
 
     let router = common::router(Arc::clone(&state));
     let auth = user_headers("user-1", &project_id);

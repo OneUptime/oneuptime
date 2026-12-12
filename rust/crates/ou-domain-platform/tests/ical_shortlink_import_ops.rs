@@ -2091,6 +2091,40 @@ async fn a_member_who_may_create_one_kind_reads_and_sees_only_what_a_run_has() -
     for absent in ["progress", "preview", "createdByUserName", "accountName"] {
         assert!(bare.get(absent).is_none(), "{absent}");
     }
+    // A run whose creator has a name shows it (Node: their name, else their
+    // email).
+    let named_id = Uuid::new_v4().to_string();
+    state
+        .store
+        .upsert_tool_import_run(ou_domain_platform::state::ToolImportRunRecord {
+            id: named_id.clone(),
+            project_id: project_id.clone(),
+            created_by_user_id: "dana".to_string(),
+            created_by_user_name: Some("Dana Scully".to_string()),
+            source: ToolImportSource::AtlassianStatuspage,
+            region: None,
+            transient_api_key: None,
+            status: ou_domain_platform::state::ToolImportRunStatus::ReadyToReview,
+            account_name: None,
+            progress: None,
+            preview: None,
+            report: None,
+            counts: None,
+            error: None,
+            created_at: Utc::now(),
+            completed_at: None,
+        })
+        .await;
+    let named = send(
+        &router,
+        Method::GET,
+        &format!("/api/tool-import/run/{named_id}"),
+        &dana,
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(named["createdByUserName"], "Dana Scully");
 
     // A run that is not there, to start or to cancel.
     let nobody = Uuid::new_v4();
