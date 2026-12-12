@@ -1,0 +1,159 @@
+//! The registration routes an in-cluster Runner and the AI agents call with
+//! the project's telemetry ingestion key, against Node's
+//! `RunnerIngress.registerKubernetesAgentRunner`,
+//! `KubernetesAiAgentIngress` and `ResourceAiAgentIngress` behind
+//! `Common/Server/Middleware/TelemetryIngest.ts`.
+
+use axum::{
+    body::Body,
+    http::{HeaderMap, Method, Request, StatusCode},
+    Router,
+};
+use http_body_util::BodyExt as _;
+use ou_runbook::{build_router, RunbookExecutionEngine, RunbookServerState};
+use serde_json::{json, Value};
+use std::error::Error;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const MISSING_KEY: &str = "Missing ingestion token. Send your OneUptime telemetry ingestion key in the x-oneuptime-token header.";
+const INVALID_KEY: &str = "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header.";
+const KEY: &str = "ingest-key-1";
+
+struct Registrar {
+    app: Router,
+}
+
+impl Registrar {
+    fn new() -> Self {
+        let (engine, _queue) = RunbookExecutionEngine::in_memory();
+        let state = Arc::new(RunbookServerState::new(Arc::new(engine)));
+        let project_id = Uuid::new_v4();
+        state.add_telemetry_ingest_key(KEY, project_id);
+        Self {
+            app: build_router(state),
+        }
+    }
+
+    async fn post(
+        &self,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: Value,
+    ) -> Result<(StatusCode, HeaderMap, Value), Box<dyn Error>> {
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("content-type", "application/json");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let response = self
+            .app
+            .clone()
+            .oneshot(builder.body(Body::from(serde_json::to_vec(&body)?))?)
+            .await?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
+        Ok((status, headers, value))
+    }
+}
+
+/// Each registration route with a body it accepts, one cluster or resource
+/// per call so that no call is refused for an earlier one still online.
+fn registrations(n: usize) -> [(&'static str, Value); 3] {
+    [
+        (
+            "/runner-ingest/register-kubernetes-agent",
+            json!({ "clusterName": format!("runner-cluster-{n}") }),
+        ),
+        (
+            "/kubernetes-ai-agent-ingest/register",
+            json!({ "clusterName": format!("agent-cluster-{n}") }),
+        ),
+        (
+            "/resource-ai-agent-ingest/register",
+            json!({ "resourceType": "Host", "resourceIdentifier": format!("web-{n}") }),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_registration_presents_the_ingestion_key_in_nodes_headers() -> TestResult {
+    let registrar = Registrar::new();
+    let mut n = 0;
+    let mut next = || {
+        n += 1;
+        registrations(n)
+    };
+
+    // Not presented where Node reads it: in the body, under another header,
+    // or empty.
+    for (headers, body_key) in [
+        (vec![], false),
+        (vec![], true),
+        (vec![("x-telemetry-ingest-key", KEY)], false),
+        (vec![("x-oneuptime-token", "")], false),
+    ] {
+        for (uri, mut body) in next() {
+            if body_key {
+                if let Some(body) = body.as_object_mut() {
+                    body.insert("telemetryIngestKey".to_string(), json!(KEY));
+                }
+            }
+            let (status, _, answer) = registrar.post(uri, &headers, body).await?;
+            assert_eq!(
+                (status, answer),
+                (StatusCode::UNAUTHORIZED, json!({ "message": MISSING_KEY })),
+                "{uri} {headers:?}"
+            );
+        }
+    }
+
+    // The first header present is the key, right or wrong.
+    for headers in [
+        vec![("x-oneuptime-token", "not-a-key")],
+        vec![
+            ("x-oneuptime-token", "not-a-key"),
+            ("x-oneuptime-ingestion-key", KEY),
+        ],
+        vec![
+            ("x-oneuptime-service-token", "not-a-key"),
+            ("x-oneuptime-ingestion-key", KEY),
+        ],
+    ] {
+        for (uri, body) in next() {
+            let (status, _, answer) = registrar.post(uri, &headers, body).await?;
+            assert_eq!(
+                (status, answer),
+                (StatusCode::UNAUTHORIZED, json!({ "message": INVALID_KEY })),
+                "{uri} {headers:?}"
+            );
+        }
+    }
+
+    for headers in [
+        vec![("x-oneuptime-token", KEY)],
+        vec![("x-oneuptime-service-token", KEY)],
+        vec![("x-oneuptime-ingestion-key", KEY)],
+        vec![
+            ("x-oneuptime-token", ""),
+            ("x-oneuptime-ingestion-key", KEY),
+        ],
+    ] {
+        for (uri, body) in next() {
+            let (status, _, _) = registrar.post(uri, &headers, body).await?;
+            assert_eq!(status, StatusCode::OK, "{uri} {headers:?}");
+        }
+    }
+    Ok(())
+}

@@ -463,20 +463,40 @@ impl RunbookServerState {
         self.legacy_agents_seen.read().clone()
     }
 
-    fn resolve_telemetry_ingest_project(&self, headers: &HeaderMap, body: &Value) -> Option<Uuid> {
-        let presented = headers
-            .get("x-oneuptime-token")
-            .or_else(|| headers.get("x-telemetry-ingest-key"))
-            .and_then(|v| v.to_str().ok())
-            .or_else(|| body.get("telemetryIngestKey").and_then(Value::as_str))?;
-
-        let keys = self.telemetry_ingest_keys.read();
-        for rec in keys.iter() {
-            if timing_safe_equal(presented, &rec.key) {
-                return Some(rec.project_id);
-            }
-        }
-        None
+    /// The project whose telemetry ingestion key a registration presents,
+    /// as Node's `TelemetryIngest` middleware reads it: the first of
+    /// `x-oneuptime-token`, `x-oneuptime-service-token` and
+    /// `x-oneuptime-ingestion-key` that is not empty, and nothing else.
+    fn resolve_telemetry_ingest_project(&self, headers: &HeaderMap) -> Result<Uuid, Response> {
+        let presented = [
+            "x-oneuptime-token",
+            "x-oneuptime-service-token",
+            "x-oneuptime-ingestion-key",
+        ]
+        .iter()
+        .find_map(|name| {
+            headers
+                .get(*name)
+                .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+                .filter(|value| !value.is_empty())
+        })
+        .ok_or_else(|| {
+            json_error(
+                StatusCode::UNAUTHORIZED,
+                "Missing ingestion token. Send your OneUptime telemetry ingestion key in the x-oneuptime-token header.",
+            )
+        })?;
+        self.telemetry_ingest_keys
+            .read()
+            .iter()
+            .find(|rec| timing_safe_equal(&presented, &rec.key))
+            .map(|rec| rec.project_id)
+            .ok_or_else(|| {
+                json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header.",
+                )
+            })
     }
 }
 
@@ -1854,8 +1874,9 @@ async fn handle_register_kubernetes_agent(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let Some(project_id) = state.resolve_telemetry_ingest_project(&headers, &body) else {
-        return json_error(StatusCode::UNAUTHORIZED, "Invalid telemetry ingestion key.");
+    let project_id = match state.resolve_telemetry_ingest_project(&headers) {
+        Ok(project_id) => project_id,
+        Err(refusal) => return refusal,
     };
     let Some(cluster_name) = body
         .get("clusterName")
@@ -1998,8 +2019,9 @@ async fn handle_k8s_ai_register(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let Some(project_id) = state.resolve_telemetry_ingest_project(&headers, &body) else {
-        return json_error(StatusCode::UNAUTHORIZED, "Invalid telemetry ingestion key.");
+    let project_id = match state.resolve_telemetry_ingest_project(&headers) {
+        Ok(project_id) => project_id,
+        Err(refusal) => return refusal,
     };
     let Some(cluster_name) = body
         .get("clusterName")
@@ -2186,8 +2208,9 @@ async fn handle_resource_ai_register(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let Some(project_id) = state.resolve_telemetry_ingest_project(&headers, &body) else {
-        return json_error(StatusCode::UNAUTHORIZED, "Invalid telemetry ingestion key.");
+    let project_id = match state.resolve_telemetry_ingest_project(&headers) {
+        Ok(project_id) => project_id,
+        Err(refusal) => return refusal,
     };
     let Some(resource_type) = body
         .get("resourceType")

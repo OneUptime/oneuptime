@@ -953,7 +953,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         "/runner-ingest/register-kubernetes-agent",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "ingest-key-valid-123"),
+            ("x-oneuptime-ingestion-key", "ingest-key-valid-123"),
         ],
         serde_json::to_vec(&json!({ "clusterName": "eks-prod", "agentVersion": "18.7.0" }))?,
     )
@@ -968,7 +968,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         "/runner-ingest/register-kubernetes-agent",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "ingest-key-valid-123"),
+            ("x-oneuptime-ingestion-key", "ingest-key-valid-123"),
         ],
         serde_json::to_vec(&json!({ "clusterName": "eks-prod" }))?,
     )
@@ -1196,7 +1196,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         "/runner-ingest/register-kubernetes-agent",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "ingest-key-valid-123"),
+            ("x-oneuptime-ingestion-key", "ingest-key-valid-123"),
         ],
         serde_json::to_vec(&json!({ "clusterName": "eks-prod" }))?,
     )
@@ -1290,7 +1290,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         "/resource-ai-agent-ingest/register",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "ingest-key-valid-123"),
+            ("x-oneuptime-ingestion-key", "ingest-key-valid-123"),
         ],
         serde_json::to_vec(&json!({
             "resourceType": "Docker",
@@ -2068,7 +2068,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             "/runner-ingest/register-kubernetes-agent",
             &[
                 ("content-type", "application/json"),
-                ("x-telemetry-ingest-key", "tk-edge"),
+                ("x-oneuptime-ingestion-key", "tk-edge"),
             ],
             b"{}".to_vec()
         )
@@ -2082,7 +2082,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         "/runner-ingest/register-kubernetes-agent",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "tk-edge"),
+            ("x-oneuptime-ingestion-key", "tk-edge"),
         ],
         serde_json::to_vec(&json!({ "clusterName": "c-rot" }))?,
     )
@@ -2094,7 +2094,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         "/runner-ingest/register-kubernetes-agent",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "tk-edge"),
+            ("x-oneuptime-ingestion-key", "tk-edge"),
         ],
         serde_json::to_vec(&json!({
             "clusterName": "c-rot",
@@ -2112,7 +2112,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         "/kubernetes-ai-agent-ingest/register",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "tk-edge"),
+            ("x-oneuptime-ingestion-key", "tk-edge"),
         ],
         serde_json::to_vec(&json!({ "clusterName": "c-kai" }))?,
     )
@@ -2126,7 +2126,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             "/kubernetes-ai-agent-ingest/register",
             &[
                 ("content-type", "application/json"),
-                ("x-telemetry-ingest-key", "tk-edge"),
+                ("x-oneuptime-ingestion-key", "tk-edge"),
             ],
             serde_json::to_vec(&json!({ "clusterName": "c-kai" }))?,
         )
@@ -2141,7 +2141,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             "/resource-ai-agent-ingest/register",
             &[
                 ("content-type", "application/json"),
-                ("x-telemetry-ingest-key", "tk-edge"),
+                ("x-oneuptime-ingestion-key", "tk-edge"),
             ],
             serde_json::to_vec(&json!({ "resourceType": "Host" }))?,
         )
@@ -2155,7 +2155,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         "/resource-ai-agent-ingest/register",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "tk-edge"),
+            ("x-oneuptime-ingestion-key", "tk-edge"),
         ],
         serde_json::to_vec(&json!({
             "resourceType": "Host",
