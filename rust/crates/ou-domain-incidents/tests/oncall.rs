@@ -1973,3 +1973,99 @@ async fn a_test_page_walks_the_levels_once_and_never_waits_for_hours() -> TestRe
     assert!(test.wait_until.is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_page_merges_only_into_another_run_s_open_page_and_never_a_test_s() -> TestResult {
+    // A pass started again pages its person again, not into their page of the pass before.
+    let w = world().await?;
+    w.policy(1).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let run = w.start(INCIDENT).await?;
+    w.clock.advance(Duration::minutes(11));
+    let again = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert_eq!(again.paged_user_ids, [MEMBER]);
+    assert!(again.merged_user_ids.is_empty());
+    assert_eq!(w.dispatcher.sent().len(), 2);
+
+    // A page still starting stands for another run's.
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let first = w.start(INCIDENT).await?;
+    let mut page = w.pages(&first.id).await?.remove(0);
+    page.status = UserNotificationExecutionStatus::Started;
+    w.store.upsert_user_on_call_log(page.clone()).await?;
+    let (_, second) = w
+        .state
+        .escalation_engine
+        .start_execution(StartExecutionRequest {
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: POLICY.to_string(),
+            record_kind: TriggeredRecordKind::Incident,
+            record_id: INCIDENT.to_string(),
+            trigger_title: "Checkout is down".to_string(),
+            is_test_page: false,
+        })
+        .await?;
+    assert_eq!(second.merged_user_ids, [MEMBER]);
+
+    // A fire drill of two policies pages MEMBER for each: a test's pages never merge.
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.store
+        .upsert_policy(OnCallPolicyRecord {
+            id: FOREIGN_POLICY.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Second".to_string(),
+            repeat_policy_if_no_one_acknowledges: false,
+            repeat_policy_if_no_one_acknowledges_no_of_times: 0,
+            working_hours: None,
+            working_hours_timezone: None,
+            working_hours_holiday_calendar_id: None,
+            owner_team_ids: Vec::new(),
+        })
+        .await?;
+    w.store
+        .upsert_escalation_rule(EscalationRuleRecord {
+            id: "55555555-5555-4555-8555-555555555559".to_string(),
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: FOREIGN_POLICY.to_string(),
+            name: "Only".to_string(),
+            order: 1,
+            escalate_after_in_minutes: 10,
+            user_ids: vec![MEMBER.to_string()],
+            team_ids: Vec::new(),
+            schedule_ids: Vec::new(),
+            next_in_rotation_schedule_ids: Vec::new(),
+        })
+        .await?;
+    let (status, body) = w
+        .post(
+            "/on-call-test-page/fire-drill/start",
+            Who::Admin,
+            json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let statuses: Vec<UserNotificationExecutionStatus> = w
+        .store
+        .list_user_on_call_logs(PROJ)
+        .await?
+        .into_iter()
+        .map(|page| page.status)
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            UserNotificationExecutionStatus::Executing,
+            UserNotificationExecutionStatus::Executing
+        ]
+    );
+    assert_eq!(w.dispatcher.sent().len(), 2);
+    Ok(())
+}

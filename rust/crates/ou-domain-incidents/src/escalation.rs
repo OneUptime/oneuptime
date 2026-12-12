@@ -968,8 +968,10 @@ impl EscalationEngine {
 
     /// Pages each of a level's `targets`, and answers who was paged and whose page was merged.
     ///
-    /// A person's open page about the same record stands for this one: the page here is
-    /// merged into it. A page that could not go out reached nobody: it is written as an error.
+    /// A person's open page about the same record from another run stands for this one: the
+    /// page here is merged into it (`OnCallPageMerge.findCovers`), never into one of this
+    /// run's own pages, and never for a test page. A page that could not go out reached
+    /// nobody: it is written as an error.
     async fn page_level(
         &self,
         log: &mut ExecutionLogRecord,
@@ -985,12 +987,15 @@ impl EscalationEngine {
             .await?;
         for uid in targets {
             let cover = existing_user_logs.iter().find(|ul| {
-                ul.user_id.eq_ignore_ascii_case(&uid)
+                !log.is_test_page
+                    && !ul.execution_log_id.eq_ignore_ascii_case(&log.id)
+                    && ul.user_id.eq_ignore_ascii_case(&uid)
                     && ul.record_kind == log.record_kind
                     && ul.record_id.eq_ignore_ascii_case(&log.record_id)
                     && matches!(
                         ul.status,
                         UserNotificationExecutionStatus::Scheduled
+                            | UserNotificationExecutionStatus::Started
                             | UserNotificationExecutionStatus::Executing
                     )
             });
