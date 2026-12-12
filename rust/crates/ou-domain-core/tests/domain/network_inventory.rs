@@ -2321,6 +2321,53 @@ async fn a_clusters_ai_access_status_is_its_agents() -> TestResult {
     Ok(())
 }
 
+/// A test runs commands through the resource's agent, as the cloud client
+/// runs them - always for the caller's own project: the client is told
+/// whose project the request is in, so a cluster or a resource of another
+/// project is never tested for the caller (Node reads the resource by
+/// project and id before it runs anything).
+#[tokio::test]
+async fn an_ai_access_test_is_run_in_the_callers_project() -> TestResult {
+    let fx = Fixture::new()?;
+    let cluster = fx
+        .post("/api/kubernetes-cluster/ai-access/test")
+        .as_owner()
+        .json(json!({ "clusterId": CLUSTER.to_uppercase() }))
+        .send()
+        .await?;
+    cluster.assert_ok();
+    assert_eq!(
+        cluster.json,
+        json!({ "clusterId": CLUSTER, "results": [{
+            "projectId": PROJECT,
+            "resourceType": "kubernetes-cluster",
+            "resourceId": CLUSTER,
+            "command": "status-check",
+            "exitCode": 0,
+            "output": "ok",
+        }] })
+    );
+    let resource = fx
+        .post("/api/resource-ai-access/test")
+        .as_api_key()
+        .json(json!({ "resourceType": "Host", "resourceId": HOST_WEB }))
+        .send()
+        .await?;
+    resource.assert_ok();
+    assert_eq!(
+        resource.json,
+        json!({ "resourceType": "host", "resourceId": HOST_WEB, "results": [{
+            "projectId": PROJECT,
+            "resourceType": "host",
+            "resourceId": HOST_WEB,
+            "command": "status-check",
+            "exitCode": 0,
+            "output": "ok",
+        }] })
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_cluster_ai_routes_need_the_clusters_id() -> TestResult {
     let fx = Fixture::new()?;

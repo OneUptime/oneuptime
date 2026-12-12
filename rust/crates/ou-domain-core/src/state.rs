@@ -1571,9 +1571,13 @@ pub trait CloudConnectionClient: Send + Sync + std::fmt::Debug {
     async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError>;
     /// Triggers immediate sync for a cloud connection.
     async fn read_now(&self, project_id: &str, connection_id: &str) -> Result<Value, DomainError>;
-    /// Runs read-only diagnostic test commands through a Resource AI Agent.
+    /// Runs read-only diagnostic test commands through the Resource AI Agent
+    /// of a resource of `project_id`. The client is told whose project the
+    /// request is in, as `read_now` is, so it never tests a resource of
+    /// another project for the caller.
     async fn run_ai_access_test(
         &self,
+        project_id: &str,
         resource_type: &str,
         resource_id: &str,
     ) -> Result<Vec<Value>, DomainError>;
@@ -1607,10 +1611,12 @@ impl CloudConnectionClient for InMemoryCloudConnectionClient {
 
     async fn run_ai_access_test(
         &self,
+        project_id: &str,
         resource_type: &str,
         resource_id: &str,
     ) -> Result<Vec<Value>, DomainError> {
         Ok(vec![json!({
+            "projectId": project_id,
             "resourceType": resource_type,
             "resourceId": resource_id,
             "command": "status-check",

@@ -1644,7 +1644,7 @@ async fn k8s_ai_access_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (_project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -1654,7 +1654,7 @@ async fn k8s_ai_access_test(
     )?;
     let results = state
         .cloud_client
-        .run_ai_access_test("kubernetes-cluster", &cluster_id)
+        .run_ai_access_test(&project_id, "kubernetes-cluster", &cluster_id)
         .await?;
     Ok(Json(json!({ "clusterId": cluster_id, "results": results })))
 }
@@ -2315,9 +2315,12 @@ async fn resource_ai_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
-    let results = state.cloud_client.run_ai_access_test(&rtype, &rid).await?;
+    let results = state
+        .cloud_client
+        .run_ai_access_test(&project_id, &rtype, &rid)
+        .await?;
     Ok(Json(json!({
         "resourceType": rtype,
         "resourceId": rid,
