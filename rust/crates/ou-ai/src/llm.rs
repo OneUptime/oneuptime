@@ -35,7 +35,8 @@ pub const MAX_ANTHROPIC_CACHE_BREAKPOINTS: usize = 4;
 pub const DEFAULT_THINKING_RESERVE_TOKENS: u32 = 4_096;
 
 const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
-const DEFAULT_AZURE_API_VERSION: &str = "2024-08-01-preview";
+/// `LlmProviderEndpoint.AZURE_OPENAI_DEFAULT_API_VERSION`.
+const DEFAULT_AZURE_API_VERSION: &str = "2024-10-21";
 
 /// Supported LLM provider backends (exact wire parity with `LlmType.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -68,7 +69,7 @@ impl LlmType {
     const fn base_url_default(self) -> Result<&'static str, &'static str> {
         match self {
             Self::OpenAI => Ok("https://api.openai.com/v1"),
-            Self::Anthropic => Ok("https://api.anthropic.com"),
+            Self::Anthropic => Ok("https://api.anthropic.com/v1"),
             Self::Groq => Ok("https://api.groq.com/openai/v1"),
             Self::Mistral => Ok("https://api.mistral.ai/v1"),
             Self::AzureOpenAI => Err("Azure OpenAI Base URL is required: your Microsoft Foundry or Azure OpenAI resource's endpoint (e.g. https://<resource>.openai.azure.com/openai/v1)."),
@@ -1430,7 +1431,7 @@ impl LLMClient {
 
     /// Resolves the target HTTP endpoint URL for `config`.
     pub fn resolve_endpoint_url(config: &LLMProviderConfig) -> Result<String, LlmError> {
-        let raw_base = match config
+        let base = match config
             .base_url
             .as_deref()
             .map(str::trim)
@@ -1442,50 +1443,27 @@ impl LLMClient {
                 .base_url_default()
                 .map_err(|message| LlmError::InvalidConfig(message.to_string()))?,
         };
-        let base = raw_base.trim_end_matches('/');
 
-        let endpoint = match config.llm_type {
+        Ok(match config.llm_type {
             LlmType::OpenAI | LlmType::Groq | LlmType::Mistral | LlmType::OpenAICompatible => {
-                if base.ends_with("/chat/completions") {
-                    base.to_string()
-                } else {
-                    format!("{base}/chat/completions")
-                }
+                openai_compatible_chat_url(base)
             }
             LlmType::AzureOpenAI => {
-                if base.contains("/chat/completions") {
-                    base.to_string()
-                } else {
-                    let deployment = config.effective_model();
-                    let api_version = config
-                        .azure_api_version
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(DEFAULT_AZURE_API_VERSION);
-                    format!(
-                        "{base}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
-                    )
-                }
+                azure_openai_chat_url(base, config.azure_api_version.as_deref())
             }
-            LlmType::Anthropic => {
-                if base.ends_with("/v1/messages") {
-                    base.to_string()
-                } else if base.ends_with("/v1") {
-                    format!("{base}/messages")
-                } else {
-                    format!("{base}/v1/messages")
-                }
-            }
+            LlmType::Anthropic => anthropic_messages_url(base),
+            // Node appends /api/chat to the Base URL as typed; a trailing slash
+            // or the path itself typed in would then name a path Ollama does
+            // not serve, so neither is doubled here.
             LlmType::Ollama => {
+                let base = base.trim_end_matches('/');
                 if base.ends_with("/api/chat") {
                     base.to_string()
                 } else {
                     format!("{base}/api/chat")
                 }
             }
-        };
-
-        Ok(endpoint)
+        })
     }
 
     /// Executes a completion request against any of the 7 supported LLM providers.
@@ -1592,6 +1570,154 @@ impl LLMClient {
             message: "request adaptation exhausted".to_string(),
         })
     }
+}
+
+/// The scheme (with its `://`) and the rest of a URL, when it starts with one
+/// (`^[a-z][a-z0-9+.-]*://`, any case).
+fn split_scheme(url: &str) -> Option<(&str, &str)> {
+    let end = url.find("://")?;
+    let mut scheme = url[..end].chars();
+    let valid = scheme.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+    valid.then(|| url.split_at(end + 3))
+}
+
+fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
+    text.len()
+        .checked_sub(suffix.len())
+        .and_then(|start| text.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
+/// A Base URL in parts, as `LlmProviderEndpoint.splitBaseUrl` reads it: no
+/// fragment, the query (`?...`, or nothing for a bare `?`) apart, the scheme
+/// in lower case, the host without user info or port, and the path without
+/// trailing slashes.
+struct SplitBaseUrl<'a> {
+    origin: String,
+    host: String,
+    path: &'a str,
+    query: &'a str,
+}
+
+fn split_base_url(base_url: &str) -> SplitBaseUrl<'_> {
+    let raw = base_url.trim_matches(is_js_white_space);
+    let without_fragment = raw.split('#').next().unwrap_or(raw);
+    let (before_query, query) = without_fragment
+        .find('?')
+        .map_or((without_fragment, ""), |at| without_fragment.split_at(at));
+    let query = if query == "?" { "" } else { query };
+    let Some((scheme, rest)) = split_scheme(before_query) else {
+        return SplitBaseUrl {
+            origin: String::new(),
+            host: String::new(),
+            path: before_query.trim_end_matches('/'),
+            query,
+        };
+    };
+    let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    SplitBaseUrl {
+        origin: format!("{}{authority}", scheme.to_ascii_lowercase()),
+        host: host.to_ascii_lowercase(),
+        path: path.trim_end_matches('/'),
+        query,
+    }
+}
+
+/// `LLMService.buildOpenAICompatibleUrl` for chat: the full endpoint as it
+/// is, a path trusted, a bare server root given `/v1`, the query and the
+/// fragment put back after the path.
+fn openai_compatible_chat_url(base_url: &str) -> String {
+    let raw = base_url.trim_matches(is_js_white_space);
+    let (without_fragment, fragment) = raw.find('#').map_or((raw, ""), |at| raw.split_at(at));
+    let (before_query, query) = without_fragment
+        .find('?')
+        .map_or((without_fragment, ""), |at| without_fragment.split_at(at));
+    let (scheme, rest) = split_scheme(before_query).unwrap_or(("", before_query));
+    let lowered = format!("{}{rest}", scheme.to_ascii_lowercase());
+    let base = lowered.trim_end_matches('/');
+    let has_path_after_host = !scheme.is_empty()
+        && rest
+            .find('/')
+            .is_some_and(|slash| slash > 0 && slash + 1 < base.len() - scheme.len());
+    let path = if ends_with_ignore_case(base, "/chat/completions") {
+        base.to_string()
+    } else if has_path_after_host {
+        format!("{base}/chat/completions")
+    } else {
+        format!("{base}/v1/chat/completions")
+    };
+    format!("{path}{query}{fragment}")
+}
+
+/// `LlmProviderEndpoint.resolveAzureOpenAI`: the resource's v1 API for a
+/// bare endpoint or `/openai`, and a deployment URL given the default
+/// api-version unless it names one. `api_version` (the port's own provider
+/// setting) stands in for that default.
+fn azure_openai_chat_url(base_url: &str, api_version: Option<&str>) -> String {
+    let parts = split_base_url(base_url);
+    let path = if ends_with_ignore_case(parts.path, "/chat/completions") {
+        &parts.path[..parts.path.len() - "/chat/completions".len()]
+    } else {
+        parts.path
+    }
+    .trim_end_matches('/');
+    let path = if path.is_empty() {
+        "/openai/v1".to_string()
+    } else if path.eq_ignore_ascii_case("/openai") {
+        format!("{path}/v1")
+    } else {
+        path.to_string()
+    };
+    let uses_v1_api = ends_with_ignore_case(&path, "/openai/v1");
+    let query = parts.query.strip_prefix('?').unwrap_or(parts.query);
+    let mut params: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect();
+    if !uses_v1_api && !params.iter().any(|(name, _)| name == "api-version") {
+        let version = api_version
+            .filter(|v| !v.is_empty())
+            .unwrap_or(DEFAULT_AZURE_API_VERSION);
+        params.push(("api-version".to_string(), version.to_string()));
+    }
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&params)
+        .finish();
+    let query = if query.is_empty() {
+        query
+    } else {
+        format!("?{query}")
+    };
+    format!("{}{path}/chat/completions{query}", parts.origin)
+}
+
+/// `LlmProviderEndpoint.resolveAnthropicMessagesUrl`: the endpoint as it is,
+/// `/v1/messages` after a gateway's `/anthropic`, Claude in Microsoft Foundry
+/// at a resource's `/anthropic`, and `/messages` after any other path.
+fn anthropic_messages_url(base_url: &str) -> String {
+    let parts = split_base_url(base_url);
+    let path = if ends_with_ignore_case(parts.path, "/messages") {
+        parts.path.to_string()
+    } else if ends_with_ignore_case(parts.path, "/anthropic") {
+        format!("{}/v1/messages", parts.path)
+    } else if parts.path.is_empty() && is_foundry_host(&parts.host) {
+        "/anthropic/v1/messages".to_string()
+    } else {
+        format!("{}/messages", parts.path)
+    };
+    format!("{}{path}{}", parts.origin, parts.query)
+}
+
+/// A Microsoft Foundry resource's host (`*.services.ai.azure.{com,us,cn}`).
+fn is_foundry_host(host: &str) -> bool {
+    ["com", "us", "cn"]
+        .iter()
+        .any(|tld| host.ends_with(&format!(".services.ai.azure.{tld}")))
 }
 
 fn build_provider_headers(cfg: &LLMProviderConfig) -> Result<HeaderMap, LlmError> {

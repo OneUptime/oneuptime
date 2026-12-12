@@ -343,7 +343,9 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
         llm_provider_config: LLMProviderConfig {
             llm_type: LlmType::AzureOpenAI,
             api_key: Some("az-key".to_string()),
-            base_url: Some(format!("http://mock-llm.test:{port}/azure")),
+            base_url: Some(format!(
+                "http://mock-llm.test:{port}/azure/openai/deployments/gpt-deploy"
+            )),
             model_name: Some("gpt-deploy".to_string()),
             is_global_provider: false,
             request_timeout_in_seconds: None,

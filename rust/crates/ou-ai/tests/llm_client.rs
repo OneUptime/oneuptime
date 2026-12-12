@@ -263,3 +263,140 @@ async fn ollama_is_sent_no_key_and_an_openai_compatible_server_its_key() -> Test
     );
     Ok(())
 }
+
+#[test]
+fn endpoint_urls_are_worked_out_as_node_works_them_out() -> TestResult {
+    let url = |llm_type: LlmType, base: Option<&str>| {
+        let mut provider = config(llm_type);
+        provider.base_url = base.map(ToString::to_string);
+        LLMClient::resolve_endpoint_url(&provider)
+    };
+
+    // The OpenAI wire (LLMService.buildOpenAICompatibleUrl): a default for
+    // the hosted providers, a path trusted, a bare server root given /v1,
+    // the full endpoint used as it is, the query and fragment put back
+    // after the path, the scheme in lower case.
+    assert_eq!(
+        url(LlmType::OpenAI, None)?,
+        "https://api.openai.com/v1/chat/completions"
+    );
+    assert_eq!(
+        url(LlmType::Groq, None)?,
+        "https://api.groq.com/openai/v1/chat/completions"
+    );
+    assert_eq!(
+        url(LlmType::Mistral, None)?,
+        "https://api.mistral.ai/v1/chat/completions"
+    );
+    let compatible = |base: &str| url(LlmType::OpenAICompatible, Some(base));
+    assert_eq!(
+        compatible("http://vllm:8000")?,
+        "http://vllm:8000/v1/chat/completions"
+    );
+    assert_eq!(
+        compatible("http://vllm:8000/")?,
+        "http://vllm:8000/v1/chat/completions"
+    );
+    assert_eq!(
+        compatible("http://gw/openai/v1//")?,
+        "http://gw/openai/v1/chat/completions"
+    );
+    assert_eq!(
+        compatible("http://gw/v1/Chat/Completions")?,
+        "http://gw/v1/Chat/Completions"
+    );
+    assert_eq!(
+        compatible("HTTP://gw:8000/v1?key=a#frag")?,
+        "http://gw:8000/v1/chat/completions?key=a#frag"
+    );
+    assert_eq!(
+        compatible("  https://gw?x=1  ")?,
+        "https://gw/v1/chat/completions?x=1"
+    );
+    assert_eq!(compatible("gw:8000/v1")?, "gw:8000/v1/v1/chat/completions");
+    assert_eq!(compatible("http:///v1")?, "http:///v1/v1/chat/completions");
+
+    // Azure OpenAI (LlmProviderEndpoint.resolveAzureOpenAI): the resource's
+    // v1 API by default, a deployment URL given the default api-version
+    // unless it names one.
+    let azure = |base: &str| url(LlmType::AzureOpenAI, Some(base));
+    assert_eq!(
+        azure("https://res.openai.azure.com")?,
+        "https://res.openai.azure.com/openai/v1/chat/completions"
+    );
+    assert_eq!(
+        azure("https://res.openai.azure.com/OpenAI/")?,
+        "https://res.openai.azure.com/OpenAI/v1/chat/completions"
+    );
+    assert_eq!(
+        azure("https://res.openai.azure.com/openai/v1/chat/completions?trace=on")?,
+        "https://res.openai.azure.com/openai/v1/chat/completions?trace=on"
+    );
+    assert_eq!(
+        azure("https://res.openai.azure.com/openai/deployments/gpt-4o")?,
+        "https://res.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21"
+    );
+    assert_eq!(
+        azure("https://res.openai.azure.com/openai/deployments/gpt-4o/chat/completions/?api-version=2025-01-01-preview&x=a+b")?,
+        "https://res.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2025-01-01-preview&x=a+b"
+    );
+    // The port's own override stands in for Node's default api-version.
+    let mut pinned = config(LlmType::AzureOpenAI);
+    pinned.base_url = Some("https://res.openai.azure.com/openai/deployments/gpt-4o?".to_string());
+    pinned.azure_api_version = Some("2024-06-01".to_string());
+    assert_eq!(
+        LLMClient::resolve_endpoint_url(&pinned)?,
+        "https://res.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-06-01"
+    );
+
+    // Anthropic (LlmProviderEndpoint.resolveAnthropicMessagesUrl): the API
+    // by default, Claude in Microsoft Foundry at a resource's /anthropic,
+    // and /messages after any other path.
+    let anthropic = |base: Option<&str>| url(LlmType::Anthropic, base);
+    assert_eq!(anthropic(None)?, "https://api.anthropic.com/v1/messages");
+    assert_eq!(
+        anthropic(Some("https://gw.example.com"))?,
+        "https://gw.example.com/messages"
+    );
+    assert_eq!(
+        anthropic(Some("https://gw.example.com/v1/"))?,
+        "https://gw.example.com/v1/messages"
+    );
+    assert_eq!(
+        anthropic(Some("https://gw.example.com/anthropic"))?,
+        "https://gw.example.com/anthropic/v1/messages"
+    );
+    assert_eq!(
+        anthropic(Some("https://contoso.services.ai.azure.com"))?,
+        "https://contoso.services.ai.azure.com/anthropic/v1/messages"
+    );
+    assert_eq!(
+        anthropic(Some("HTTPS://user:pw@Contoso.Services.AI.Azure.US:443/#x"))?,
+        "https://user:pw@Contoso.Services.AI.Azure.US:443/anthropic/v1/messages"
+    );
+    assert_eq!(
+        anthropic(Some(
+            "https://contoso.services.ai.azure.cn/anthropic/v1/Messages?beta=1"
+        ))?,
+        "https://contoso.services.ai.azure.cn/anthropic/v1/Messages?beta=1"
+    );
+    assert_eq!(anthropic(Some("/proxy/v1"))?, "/proxy/v1/messages");
+
+    // Ollama: /api/chat after the Base URL. (Node appends it to the URL as
+    // typed; the port does not double a trailing slash or the path itself,
+    // which Ollama does not serve.)
+    let ollama = |base: &str| url(LlmType::Ollama, Some(base));
+    assert_eq!(
+        ollama("http://ollama:11434")?,
+        "http://ollama:11434/api/chat"
+    );
+    assert_eq!(
+        ollama("http://ollama:11434/")?,
+        "http://ollama:11434/api/chat"
+    );
+    assert_eq!(
+        ollama("http://ollama:11434/api/chat")?,
+        "http://ollama:11434/api/chat"
+    );
+    Ok(())
+}
