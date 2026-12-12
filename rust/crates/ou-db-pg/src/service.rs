@@ -1277,6 +1277,16 @@ impl SqlxPgExecutor {
     }
 }
 
+/// A failure of the database itself (no connection, no transaction): a 500.
+fn database_error(e: sqlx::Error) -> DbError {
+    DbError::Database(e.to_string())
+}
+
+/// A statement on `join_table` Postgres refused, as Node's translator says it.
+fn join_table_refusal(join_table: &str) -> impl Fn(sqlx::Error) -> DbError + '_ {
+    move |e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table))
+}
+
 fn bind_sqlx_params<'q>(
     mut q: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     params: &'q [SqlParam],
@@ -1399,11 +1409,85 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
-        let res = bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params)
-            .execute(&self.primary)
+        let changes = req.list_changes.iter().flatten();
+        if req.m2m_replacements.is_empty() && changes.clone().next().is_none() {
+            let res = bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params)
+                .execute(&self.primary)
+                .await
+                .map_err(|e| {
+                    PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
+                })?;
+            return Ok(res.rows_affected());
+        }
+        // The rows and their lists are written together: the update names the rows it wrote
+        // (`compile_update` aliases the table `t0`), and each list of theirs is then replaced
+        // whole, or has entries added and taken off, in the same transaction (Node: TypeORM's
+        // save of the relation, and `updateRowWithListEntries`).
+        let mut tx = self.primary.begin().await.map_err(database_error)?;
+        let returning = format!("{} RETURNING t0.\"_id\"", req.compiled.sql);
+        let written = bind_sqlx_params(sqlx::query(&returning), &req.compiled.params)
+            .fetch_all(&mut *tx)
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
-        Ok(res.rows_affected())
+        let mut ids = Vec::with_capacity(written.len());
+        for row in &written {
+            ids.push(row.try_get::<Uuid, _>("_id").map_err(database_error)?);
+        }
+        let mut list_writes: Vec<(&str, String, String, Option<&[Uuid]>, &[Uuid])> = Vec::new();
+        for rep in &req.m2m_replacements {
+            list_writes.push((
+                &rep.join_table,
+                rep.src_col.clone(),
+                rep.dst_col.clone(),
+                None,
+                &rep.target_ids,
+            ));
+        }
+        for (name, change) in changes {
+            let Some(rel) = find_relation(req.table, name) else {
+                continue;
+            };
+            let Some(join_table) = rel.join_table else {
+                continue;
+            };
+            let (src_col, dst_col) = join_table_columns(req.table, rel);
+            list_writes.push((
+                join_table,
+                src_col,
+                dst_col,
+                Some(&change.remove),
+                &change.add,
+            ));
+        }
+        for (join_table, src_col, dst_col, taken_off, added) in list_writes {
+            let (q_jt, q_src, q_dst) = (
+                quote_ident(join_table)?,
+                quote_ident(&src_col)?,
+                quote_ident(&dst_col)?,
+            );
+            // A list sent whole loses every entry first (no list of entries to take off);
+            // one changed by entry loses those taken off.
+            let delete = format!(
+                "DELETE FROM {q_jt} WHERE {q_src} = ANY($1) AND ($2::uuid[] IS NULL OR {q_dst} = ANY($2))"
+            );
+            sqlx::query(&delete)
+                .bind(&ids)
+                .bind(taken_off)
+                .execute(&mut *tx)
+                .await
+                .map_err(join_table_refusal(join_table))?;
+            let insert = format!(
+                "INSERT INTO {q_jt} ({q_src}, {q_dst}) SELECT s, d FROM UNNEST($1::uuid[]) AS s, UNNEST($2::uuid[]) AS d ON CONFLICT DO NOTHING"
+            );
+            sqlx::query(&insert)
+                .bind(&ids)
+                .bind(added)
+                .execute(&mut *tx)
+                .await
+                .map_err(join_table_refusal(join_table))?;
+        }
+        tx.commit().await.map_err(database_error)?;
+        Ok(ids.len() as u64)
     }
 
     async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
