@@ -493,6 +493,75 @@ pub trait MailTransport: Send + Sync + std::fmt::Debug {
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError>;
 }
 
+/// The longest provider message id kept (Node's `MAX_PROVIDER_MESSAGE_ID_LENGTH`).
+const MAX_PROVIDER_MESSAGE_ID_LENGTH: usize = 250;
+
+/// A provider's message id as the Email Log keeps it, so a delivery event can find
+/// its email (Node's `MailProviderMessageId.normalize`): trimmed, without the angle
+/// brackets a Message-ID is written in, and `None` for anything that cannot be an
+/// id (empty, longer than 250 UTF-16 units, or with a space in it).
+fn normalize_message_id(value: &str) -> Option<String> {
+    let mut id = value.trim();
+    if id.starts_with('<') && id.ends_with('>') {
+        id = id.get(1..id.len() - 1).unwrap_or_default().trim();
+    }
+    let usable = !id.is_empty()
+        && id.encode_utf16().count() <= MAX_PROVIDER_MESSAGE_ID_LENGTH
+        && !id.chars().any(char::is_whitespace);
+    usable.then(|| id.to_owned())
+}
+
+/// The id under `field` of a provider's JSON answer (Node's
+/// `MailProviderMessageId.fromJsonAnswer`): Postmark's `MessageID`, Resend's `id`.
+fn json_answer_message_id(body: &str, field: &str) -> Option<String> {
+    let answer: Value = serde_json::from_str(body).ok()?;
+    normalize_message_id(answer.get(field)?.as_str()?)
+}
+
+/// The id an SMTP server's answer to the email names it by, else the Message-ID it
+/// was sent with (Node's `MailProviderMessageId.fromSmtpAnswer`): `250 Ok: queued
+/// as <id>` (SendGrid, Postmark, Postfix) or Amazon SES's `250 Ok <id>`.
+fn smtp_answer_message_id(reply: &str, sent_message_id: &str) -> Option<String> {
+    let reply = reply.trim();
+    queued_as_id(reply)
+        .or_else(|| amazon_ses_smtp_id(reply))
+        .and_then(normalize_message_id)
+        .or_else(|| normalize_message_id(sent_message_id))
+}
+
+/// The id after the first `queued as` (any case) that is followed by one, as
+/// Node's `/queued as\s+<?([^\s<>]+)>?/i` finds it.
+fn queued_as_id(reply: &str) -> Option<&str> {
+    let lower = reply.to_ascii_lowercase();
+    lower.match_indices("queued as").find_map(|(at, phrase)| {
+        let after = &reply[at + phrase.len()..];
+        let spaced = after.trim_start();
+        if spaced.len() == after.len() {
+            return None;
+        }
+        let id = spaced.strip_prefix('<').unwrap_or(spaced);
+        let end = id
+            .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
+            .unwrap_or(id.len());
+        (end > 0).then(|| &id[..end])
+    })
+}
+
+/// Amazon SES's `250 Ok 0100018c...-000000` id, as Node's
+/// `/^250 Ok ([0-9a-f]{16}-[0-9a-f-]{20,})$/i` reads it.
+fn amazon_ses_smtp_id(reply: &str) -> Option<&str> {
+    let prefix = reply.get(..7)?;
+    let id = &reply[7..];
+    let (head, tail) = id.split_at_checked(16)?;
+    let tail = tail.strip_prefix('-')?;
+    let hex = |c: char| c.is_ascii_hexdigit();
+    let well_formed = prefix.eq_ignore_ascii_case("250 ok ")
+        && head.chars().all(hex)
+        && tail.len() >= 20
+        && tail.chars().all(|c| hex(c) || c == '-');
+    well_formed.then_some(id)
+}
+
 /// Prepares HTML/CID attachments within `MAX_EMAIL_BYTES`, sends through `transport`,
 /// and if the provider refuses the inline images the email carried
 /// (`refused_inline_images == true`), strips them all (`EmailInlineImages::leave_out`)
@@ -784,6 +853,16 @@ pub fn format_mailbox(email: &str, name: Option<&str>) -> String {
 /// `multipart/related` -> `multipart/alternative` with UTF-8 plain text & HTML,
 /// inline CID images, and file attachments).
 pub fn build_mime_message(msg: &EmailMessage) -> String {
+    mime_message(msg, &new_message_id())
+}
+
+/// A new `Message-ID` header value.
+fn new_message_id() -> String {
+    format!("<{}@oneuptime>", Uuid::new_v4())
+}
+
+/// The MIME message of `msg`, sent with `message_id` as its `Message-ID`.
+fn mime_message(msg: &EmailMessage, message_id: &str) -> String {
     let text_part = msg
         .text
         .clone()
@@ -861,7 +940,7 @@ pub fn build_mime_message(msg: &EmailMessage) -> String {
         sanitize_header_value(&msg.subject)
     ));
     headers.push_str(&format!("Date: {}\r\n", Utc::now().to_rfc2822()));
-    headers.push_str(&format!("Message-ID: <{}@oneuptime>\r\n", Uuid::new_v4()));
+    headers.push_str(&format!("Message-ID: {message_id}\r\n"));
     headers.push_str("MIME-Version: 1.0\r\n");
     for (k, v) in &msg.headers {
         let ck = sanitize_header_value(k);
@@ -1366,12 +1445,13 @@ async fn run_smtp_session(
     smtp_command(&mut reader, &format!("RCPT TO:<{to_addr}>"), 2).await?;
     smtp_command(&mut reader, "DATA", 3).await?;
 
-    let mime = build_mime_message(msg);
+    let message_id = new_message_id();
+    let mime = mime_message(msg, &message_id);
     smtp_write(&mut reader, dot_stuff_mime(&mime).as_bytes()).await?;
     let reply = smtp_expect(&mut reader, 2).await?;
 
     let _ = smtp_command(&mut reader, "QUIT", 2).await;
-    Ok(Some(reply))
+    Ok(smtp_answer_message_id(&reply, &message_id))
 }
 
 impl SmtpTransport {
@@ -1680,11 +1760,7 @@ impl MailTransport for AmazonSesTransport {
                 &secrets,
                 |status, resp_hdrs, body| {
                     if status.is_success() {
-                        let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-                        return Ok(parsed
-                            .get("MessageId")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned));
+                        return Ok(json_answer_message_id(body, "MessageId"));
                     }
                     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                     let err_type = resp_hdrs
@@ -1801,13 +1877,11 @@ impl MailTransport for MicrosoftGraphTransport {
                 headers,
                 payload,
                 &secrets,
-                |status, resp_hdrs, body| {
-                    if status == StatusCode::ACCEPTED || status.is_success() {
-                        let req_id = resp_hdrs
-                            .get("request-id")
-                            .and_then(|v| v.to_str().ok())
-                            .map(str::to_owned);
-                        return Ok(req_id);
+                |status, _, body| {
+                    // Graph answers 202 with no id of the email, and posts no
+                    // delivery events to match one to (Node, #12950).
+                    if status.is_success() {
+                        return Ok(None);
                     }
                     let code = status.as_u16();
                     Err(EmailError::Provider {
@@ -1894,7 +1968,7 @@ impl MailTransport for MailgunTransport {
                 |status, _, body| {
                     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                     if status.is_success() {
-                        return Ok(parsed.get("id").and_then(Value::as_str).map(str::to_owned));
+                        return Ok(json_answer_message_id(body, "id"));
                     }
                     let code = status.as_u16();
                     let msg = parsed
@@ -1994,10 +2068,7 @@ impl MailTransport for PostmarkTransport {
                 |status, _, body| {
                     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                     if status.is_success() {
-                        return Ok(parsed
-                            .get("MessageID")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned));
+                        return Ok(json_answer_message_id(body, "MessageID"));
                     }
                     let code = status.as_u16();
                     let err_code = parsed.get("ErrorCode").and_then(Value::as_i64);
@@ -2106,7 +2177,7 @@ impl MailTransport for ResendTransport {
                 |status, _, body| {
                     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                     if status.is_success() {
-                        return Ok(parsed.get("id").and_then(Value::as_str).map(str::to_owned));
+                        return Ok(json_answer_message_id(body, "id"));
                     }
                     let code = status.as_u16();
                     let name = parsed
@@ -2225,11 +2296,8 @@ impl MailTransport for SendGridTransport {
                 &secrets,
                 |status, resp_hdrs, body| {
                     if status.is_success() {
-                        let msg_id = resp_hdrs
-                            .get("x-message-id")
-                            .and_then(|v| v.to_str().ok())
-                            .map(str::to_owned);
-                        return Ok(msg_id);
+                        let msg_id = resp_hdrs.get("x-message-id").map(HeaderValue::to_str);
+                        return Ok(msg_id.and_then(Result::ok).and_then(normalize_message_id));
                     }
                     let code = status.as_u16();
                     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);

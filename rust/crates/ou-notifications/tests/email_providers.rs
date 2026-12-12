@@ -124,15 +124,16 @@ async fn an_idempotency_key_with_a_line_break_is_refused_by_resend() -> TestResu
 }
 
 #[tokio::test]
-async fn microsoft_graph_reports_its_request_id_as_the_message_id() -> TestResult {
+async fn microsoft_graph_reports_no_message_id() -> TestResult {
+    // Graph answers 202 with a request id, which no delivery event ever names,
+    // so Node keeps no id for the email (#12950).
     let (origin, received) = provider(202, &[("request-id", "graph-req-7")], String::new()).await?;
     let graph = MicrosoftGraphTransport {
         access_token: "graph-token".to_owned(),
         base_url: origin,
         api: one_attempt(),
     };
-    let id = graph.send_mail(&message("<p>Hi</p>")).await?;
-    assert_eq!(id.as_deref(), Some("graph-req-7"));
+    assert_eq!(graph.send_mail(&message("<p>Hi</p>")).await?, None);
     let received = received.lock();
     assert_eq!(
         received[0].0,

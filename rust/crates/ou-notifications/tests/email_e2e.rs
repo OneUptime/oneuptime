@@ -676,7 +676,8 @@ async fn all_six_http_mail_transports_against_local_mock_servers() -> TestResult
         api: HttpMailApi::new(Duration::from_secs(5)),
     };
     let r_mg = mg.send_mail(&msg).await?;
-    assert_eq!(r_mg.as_deref(), Some("<mg-1@example.com>"));
+    // Kept without its angle brackets, as Node keeps a Message-ID.
+    assert_eq!(r_mg.as_deref(), Some("mg-1@example.com"));
 
     // 4. Postmark
     let pm = PostmarkTransport {

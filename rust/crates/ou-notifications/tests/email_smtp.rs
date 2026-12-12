@@ -43,7 +43,7 @@ async fn a_session_without_auth_sends_the_message_dot_stuffed() -> TestResult {
     // or the server would read the dot as part of the end-of-data mark.
     email.headers.insert(".X-Dot".to_owned(), "1".to_owned());
     let reply = plain(port).send_mail(&email).await?;
-    assert_eq!(reply.as_deref(), Some("250 2.0.0 Ok: queued as MOCK42"));
+    assert_eq!(reply.as_deref(), Some("MOCK42"));
 
     let lines = lines.lock();
     let commands: Vec<&str> = lines
@@ -81,7 +81,7 @@ async fn a_server_that_hangs_up_instead_of_answering_quit_still_took_the_email()
     }
     let (port, _) = smtp_server("220 mock ESMTP\r\n", no_goodbye).await?;
     let reply = plain(port).send_mail(&message("<p>Hi</p>")).await?;
-    assert_eq!(reply.as_deref(), Some("250 2.0.0 Ok: queued as MOCK42"));
+    assert_eq!(reply.as_deref(), Some("MOCK42"));
     Ok(())
 }
 
