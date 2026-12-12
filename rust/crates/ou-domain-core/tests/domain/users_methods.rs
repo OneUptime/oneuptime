@@ -67,7 +67,7 @@ async fn managing_somebody_elses_methods_takes_a_project_owner_or_admin() -> Tes
         ),
     ];
     for (call, refused) in cases {
-        call.as_member()
+        call.by_member()
             .json(json!({ "methodType": "sms", "address": "+15550000000" }))
             .send()
             .await?
@@ -123,7 +123,7 @@ async fn a_method_route_refuses_unknown_kinds_and_malformed_ids() -> TestResult 
         ),
         (fx.get(&admin_methods("x")), "Invalid user ID."),
     ] {
-        call.as_owner()
+        call.by_owner()
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, message);
@@ -159,7 +159,7 @@ async fn a_method_type_is_read_in_either_spelling() -> TestResult {
                     "{}/deletion-impact",
                     admin_method(MEMBER, name, ROW)
                 ))
-                .as_owner()
+                .by_owner()
                 .send()
                 .await?;
             reply.assert_ok();
@@ -191,7 +191,7 @@ async fn an_administrator_adds_an_unverified_method_with_a_code_on_its_way() -> 
         ),
     ] {
         fx.post(&uri)
-            .as_owner()
+            .by_owner()
             .json(body)
             .send()
             .await?
@@ -200,7 +200,7 @@ async fn an_administrator_adds_an_unverified_method_with_a_code_on_its_way() -> 
 
     let reply = fx
         .post(&uri)
-        .as_owner()
+        .by_owner()
         .json(json!({ "methodType": "sms", "address": " +15551230100 " }))
         .send()
         .await?;
@@ -219,13 +219,13 @@ async fn an_administrator_adds_an_unverified_method_with_a_code_on_its_way() -> 
 
     // Nobody outside the project can be given one.
     fx.post(&admin_methods(OUTSIDER))
-        .as_owner()
+        .by_owner()
         .json(json!({ "methodType": "email", "address": "o@else.test" }))
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
     fx.post(&uri)
-        .as_read_only_api_key()
+        .with_read_only_api_key()
         .json(json!({ "methodType": "sms", "address": "+15550000000" }))
         .send()
         .await?
@@ -253,7 +253,7 @@ async fn a_method_is_only_reached_through_its_own_user_and_project() -> TestResu
             "{}/deletion-impact",
             admin_method(user, "email", id)
         ))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Notification method not found.");
@@ -261,18 +261,18 @@ async fn a_method_is_only_reached_through_its_own_user_and_project() -> TestResu
             "{}/resend-verification-code",
             admin_method(user, "email", id)
         ))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
         fx.put(&admin_method(user, "email", id))
-            .as_owner()
+            .by_owner()
             .json(json!({ "address": "x@y.test" }))
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Notification method not found.");
         fx.delete(&admin_method(user, "email", id))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Notification method not found.");
@@ -302,7 +302,7 @@ async fn an_administrator_resends_a_code_and_deletes_a_method() -> TestResult {
             "{}/resend-verification-code",
             admin_method(MEMBER, "call", ROW)
         ))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     reply.assert_ok();
@@ -314,7 +314,7 @@ async fn an_administrator_resends_a_code_and_deletes_a_method() -> TestResult {
 
     let reply = fx
         .delete(&admin_method(MEMBER, "call", ROW))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     reply.assert_ok();
@@ -337,7 +337,7 @@ async fn an_update_without_an_address_changes_nothing() -> TestResult {
 
     let reply = fx
         .put(&admin_method(MEMBER, "whatsapp", ROW))
-        .as_owner()
+        .by_owner()
         .json(json!({ "address": "  " }))
         .send()
         .await?;
@@ -369,7 +369,7 @@ async fn the_custom_channels_a_project_can_use_are_its_own_and_the_instances() -
 
     let reply = fx
         .post("/api/custom-notification-channel/available")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     reply.assert_ok();
@@ -395,7 +395,7 @@ async fn testing_a_custom_channel_takes_an_owner_or_admin_and_a_channel() -> Tes
     let fx = Fixture::new()?;
     let uri = "/api/custom-notification-channel/test";
     fx.post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "channelId": "c1" }))
         .send()
         .await?
@@ -404,14 +404,14 @@ async fn testing_a_custom_channel_takes_an_owner_or_admin_and_a_channel() -> Tes
             "Only Project Owners or Admins can test custom notification channels.",
         );
     fx.post(uri)
-        .as_owner()
+        .by_owner()
         .json(json!({}))
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "channelId is required.");
     let reply = fx
         .post(uri)
-        .as_owner()
+        .by_owner()
         .json(json!({ "channelId": "c1" }))
         .send()
         .await?;
@@ -422,7 +422,7 @@ async fn testing_a_custom_channel_takes_an_owner_or_admin_and_a_channel() -> Tes
 
     let instance = "/api/custom-notification-channel/instance/test";
     fx.post(instance)
-        .as_owner()
+        .by_owner()
         .json(json!({}))
         .send()
         .await?
@@ -438,7 +438,7 @@ async fn testing_a_custom_channel_takes_an_owner_or_admin_and_a_channel() -> Tes
         (json!({ "channelId": "c2" }), "c2"),
         (json!({}), "default"),
     ] {
-        let reply = fx.post(instance).as_master().json(body).send().await?;
+        let reply = fx.post(instance).by_master().json(body).send().await?;
         assert_eq!(
             reply.json,
             json!({ "ok": true, "scope": "instance", "target": target })
@@ -483,7 +483,7 @@ async fn a_project_api_key_is_shown_once_and_stored_only_as_a_hash() -> TestResu
     let fx = Fixture::new()?;
     let reply = fx
         .post("/api/api-key")
-        .as_owner()
+        .by_owner()
         .json(json!({ "name": " Deploys ", "expiresAtMs": 1_800_000_000_000_i64 }))
         .send()
         .await?;
@@ -510,7 +510,7 @@ async fn a_project_api_key_is_shown_once_and_stored_only_as_a_hash() -> TestResu
 
     let reset = fx
         .post(&format!("/api/api-key/{id}/reset-key"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     reset.assert_ok();
@@ -531,7 +531,7 @@ async fn a_project_api_key_is_shown_once_and_stored_only_as_a_hash() -> TestResu
 async fn creating_or_resetting_a_key_takes_permission_and_a_key_of_the_project() -> TestResult {
     let fx = Fixture::new()?;
     fx.post("/api/api-key")
-        .as_member()
+        .by_member()
         .json(json!({ "name": "Mine" }))
         .send()
         .await?
@@ -540,7 +540,7 @@ async fn creating_or_resetting_a_key_takes_permission_and_a_key_of_the_project()
             "You do not have permission to create project API keys.",
         );
     fx.post("/api/api-key")
-        .as_owner()
+        .by_owner()
         .json(json!({ "name": "  " }))
         .send()
         .await?
@@ -549,14 +549,14 @@ async fn creating_or_resetting_a_key_takes_permission_and_a_key_of_the_project()
     grant(&fx.resolver, MEMBER, PROJECT, &["CreateProjectApiKey"]);
     let created = fx
         .post("/api/api-key")
-        .as_member()
+        .by_member()
         .json(json!({ "name": "Mine" }))
         .send()
         .await?;
     created.assert_ok();
     let id = created.json["id"].as_str().unwrap_or_default().to_string();
     fx.post(&format!("/api/api-key/{id}/reset-key"))
-        .as_member()
+        .by_member()
         .send()
         .await?
         .assert_error(
@@ -569,12 +569,12 @@ async fn creating_or_resetting_a_key_takes_permission_and_a_key_of_the_project()
     theirs.project_id = OTHER_PROJECT.to_string();
     fx.store.insert_api_key(theirs);
     fx.post(&format!("/api/api-key/{id}/reset-key"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "API key not found.");
     fx.post("/api/api-key/nope/reset-key")
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid API key ID.");
@@ -601,7 +601,7 @@ async fn telegram_verification_info_is_for_the_rows_owner() -> TestResult {
         .insert_telegram_channel(telegram(OTHER_ROW, MEMBER));
     let info = |id: &str| {
         fx.post("/api/user-telegram/verification-info")
-            .as_owner()
+            .by_owner()
             .json(json!({ "itemId": id }))
             .send()
     };
@@ -623,7 +623,7 @@ async fn telegram_verification_info_is_for_the_rows_owner() -> TestResult {
             .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
     }
     fx.post("/api/user-telegram/verification-info")
-        .as_owner()
+        .by_owner()
         .json(json!({}))
         .send()
         .await?
@@ -637,7 +637,7 @@ async fn a_telegram_resend_rotates_the_token() -> TestResult {
     fx.store.insert_telegram_channel(telegram(ROW, OWNER));
     let reply = fx
         .post("/api/user-telegram/resend-verification-code")
-        .as_owner()
+        .by_owner()
         .json(json!({ "itemId": ROW }))
         .send()
         .await?;
@@ -657,7 +657,7 @@ async fn a_telegram_resend_rotates_the_token() -> TestResult {
         (json!({}), CHANNEL_NO_ITEM_MESSAGE),
     ] {
         fx.post("/api/user-telegram/resend-verification-code")
-            .as_owner()
+            .by_owner()
             .json(body)
             .send()
             .await?
@@ -680,7 +680,7 @@ async fn a_former_members_telegram_row_is_answered_like_a_missing_one() -> TestR
         "/api/user-telegram/resend-verification-code",
     ] {
         fx.post(uri)
-            .as_owner()
+            .by_owner()
             .json(json!({ "itemId": ROW }))
             .send()
             .await?
@@ -708,7 +708,7 @@ async fn a_test_message_goes_only_to_the_callers_own_channel_of_that_kind() -> T
         });
         let reply = fx
             .post(uri)
-            .as_owner()
+            .by_owner()
             .json(json!({ "itemId": ROW }))
             .send()
             .await?;
@@ -719,13 +719,13 @@ async fn a_test_message_goes_only_to_the_callers_own_channel_of_that_kind() -> T
         );
 
         fx.post(uri)
-            .as_member()
+            .by_member()
             .json(json!({ "itemId": ROW }))
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
         fx.post(uri)
-            .as_owner()
+            .by_owner()
             .json(json!({}))
             .send()
             .await?
@@ -740,14 +740,14 @@ async fn a_test_message_goes_only_to_the_callers_own_channel_of_that_kind() -> T
         target: "#ops".to_string(),
     });
     fx.post("/api/user-webhook/test")
-        .as_owner()
+        .by_owner()
         .json(json!({ "itemId": OTHER_ROW }))
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
 
     fx.post("/api/user-slack/test")
-        .as_owner()
+        .by_owner()
         .json(json!({ "itemId": "nope" }))
         .send()
         .await?
@@ -757,7 +757,7 @@ async fn a_test_message_goes_only_to_the_callers_own_channel_of_that_kind() -> T
     left.has_accepted_invitation = false;
     fx.store.insert_team_member(left);
     fx.post("/api/user-slack/test")
-        .as_owner()
+        .by_owner()
         .json(json!({ "itemId": OTHER_ROW }))
         .send()
         .await?
@@ -791,7 +791,7 @@ async fn a_member_registers_a_push_device_in_their_project() -> TestResult {
     let uri = "/api/user-push/register";
     let reply = fx
         .post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "deviceToken": "apns-token" }))
         .send()
         .await?;
@@ -815,7 +815,7 @@ async fn a_member_registers_a_push_device_in_their_project() -> TestResult {
 
     let reply = fx
         .post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "deviceToken": "fcm-token", "platform": "android" }))
         .send()
         .await?;
@@ -826,13 +826,13 @@ async fn a_member_registers_a_push_device_in_their_project() -> TestResult {
     assert_eq!(push(&fx, &id).await?.platform, "android");
 
     fx.post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "deviceToken": " " }))
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "deviceToken is required.");
     fx.post(uri)
-        .as_outsider()
+        .by_outsider()
         .json(json!({ "deviceToken": "t" }))
         .send()
         .await?
@@ -875,7 +875,7 @@ async fn a_push_device_is_only_its_owners_to_change() -> TestResult {
             json!({}),
         ),
     ] {
-        call.as_owner()
+        call.by_owner()
             .json(body)
             .send()
             .await?
@@ -923,7 +923,7 @@ async fn a_push_device_is_only_its_owners_to_change() -> TestResult {
             "Invalid deviceId.",
         ),
     ] {
-        call.as_owner()
+        call.by_owner()
             .json(body)
             .send()
             .await?
@@ -939,7 +939,7 @@ async fn the_owner_tests_changes_verifies_and_unregisters_a_device() -> TestResu
 
     let reply = fx
         .post(&format!("/api/user-push/{DEVICE}/test-notification"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(
@@ -949,7 +949,7 @@ async fn the_owner_tests_changes_verifies_and_unregisters_a_device() -> TestResu
 
     let reply = fx
         .post("/api/user-push/subscription-change")
-        .as_owner()
+        .by_owner()
         .json(json!({ "deviceId": DEVICE, "newDeviceToken": "renewed" }))
         .send()
         .await?;
@@ -959,7 +959,7 @@ async fn the_owner_tests_changes_verifies_and_unregisters_a_device() -> TestResu
     for (action, verified) in [("verify", true), ("unverify", false)] {
         let reply = fx
             .post(&format!("/api/user-push/{DEVICE}/{action}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?;
         assert_eq!(
@@ -971,7 +971,7 @@ async fn the_owner_tests_changes_verifies_and_unregisters_a_device() -> TestResu
 
     let reply = fx
         .post("/api/user-push/unregister")
-        .as_owner()
+        .by_owner()
         .json(json!({ "deviceId": DEVICE }))
         .send()
         .await?;
@@ -997,20 +997,20 @@ async fn critical_alert_settings_apply_to_every_one_of_the_callers_devices() -> 
 
     let reply = fx
         .post("/api/user-push/critical-alerts")
-        .as_owner()
+        .by_owner()
         .json(json!({}))
         .send()
         .await?;
     assert_eq!(reply.json, json!({ "criticalAlertsEnabled": true }));
     let reply = fx
         .post("/api/user-push/critical-alerts")
-        .as_owner()
+        .by_owner()
         .json(json!({ "enabled": false }))
         .send()
         .await?;
     assert_eq!(reply.json, json!({ "criticalAlertsEnabled": false }));
     fx.post("/api/user-push/critical-alerts")
-        .as_owner()
+        .by_owner()
         .json(json!({ "enabled": true }))
         .send()
         .await?
@@ -1019,7 +1019,7 @@ async fn critical_alert_settings_apply_to_every_one_of_the_callers_devices() -> 
     let prefs = json!({ "volume": 0.8, "sound": "siren" });
     let reply = fx
         .post("/api/user-push/critical-alert-preferences")
-        .as_owner()
+        .by_owner()
         .json(prefs.clone())
         .send()
         .await?;
@@ -1107,7 +1107,7 @@ async fn an_administrators_list_shows_masked_identifiers_only() -> TestResult {
         CODE,
     ));
 
-    let reply = fx.get(&admin_methods(MEMBER)).as_owner().send().await?;
+    let reply = fx.get(&admin_methods(MEMBER)).by_owner().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json["userId"], MEMBER);
     let mut listed = reply.json["methods"]
@@ -1182,7 +1182,7 @@ async fn a_new_address_cannot_be_verified_with_the_old_addresses_code() -> TestR
     for id in [ROW, OTHER_ROW] {
         let reply = fx
             .put(&admin_method(MEMBER, "sms", id))
-            .as_owner()
+            .by_owner()
             .json(json!({ "address": " +15559990000 " }))
             .send()
             .await?;
@@ -1200,7 +1200,7 @@ async fn a_new_address_cannot_be_verified_with_the_old_addresses_code() -> TestR
         );
 
         fx.post("/api/user-sms/verify")
-            .as_member()
+            .by_member()
             .json(json!({ "itemId": id, "code": CODE }))
             .send()
             .await?
@@ -1221,7 +1221,7 @@ async fn a_verified_telegram_row_is_not_given_a_new_token() -> TestResult {
     verified.is_verified = true;
     fx.store.insert_telegram_channel(verified);
     fx.post("/api/user-telegram/resend-verification-code")
-        .as_owner()
+        .by_owner()
         .json(json!({ "itemId": ROW }))
         .send()
         .await?
@@ -1243,7 +1243,7 @@ async fn a_telegram_token_is_rotated_at_most_once_a_minute() -> TestResult {
     fx.store.insert_telegram_channel(telegram(ROW, OWNER));
     let rotate = || {
         fx.post("/api/user-telegram/resend-verification-code")
-            .as_owner()
+            .by_owner()
             .json(json!({ "itemId": ROW }))
             .send()
     };

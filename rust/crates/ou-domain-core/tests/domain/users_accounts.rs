@@ -59,7 +59,7 @@ async fn required(fx: &Fixture, token: String) -> Res<serde_json::Value> {
 async fn fresh(fx: &Fixture) -> Res<serde_json::Value> {
     Ok(fx
         .get("/api/user/reauthentication")
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .json)
@@ -72,7 +72,7 @@ async fn sign_in_management_describes_the_callers_own_sign_in() -> TestResult {
 
     let reply = fx
         .get("/api/user/sign-in-management")
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     reply.assert_ok();
@@ -122,7 +122,7 @@ async fn two_factor_status_says_when_a_second_factor_is_required() -> TestResult
     fx.store.insert_user(enabled);
     let reply = fx
         .get("/api/user/two-factor-auth-status")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(
@@ -155,7 +155,7 @@ async fn reauthentication_accepts_a_password_a_totp_code_or_a_known_passkey() ->
     let secret = owner_with_credentials(&fx)?;
     let reauth = |body: serde_json::Value| {
         fx.post("/api/user/reauthentication")
-            .as_owner()
+            .by_owner()
             .json(body)
             .send()
     };
@@ -193,7 +193,7 @@ async fn reauthentication_accepts_a_password_a_totp_code_or_a_known_passkey() ->
         json!({ "totpCode": "123456" }),
     ] {
         fx.post("/api/user/reauthentication")
-            .as_member()
+            .by_member()
             .json(refused)
             .send()
             .await?
@@ -217,7 +217,7 @@ async fn a_reauthentication_stays_fresh_for_fifteen_minutes() -> TestResult {
     );
 
     fx.post("/api/user/reauthentication")
-        .as_owner()
+        .by_owner()
         .json(json!({ "password": PASSWORD }))
         .send()
         .await?
@@ -232,7 +232,7 @@ async fn a_reauthentication_stays_fresh_for_fifteen_minutes() -> TestResult {
 
     let methods = fx
         .get("/api/user/reauthentication")
-        .as_member()
+        .by_member()
         .send()
         .await?
         .json["methods"]
@@ -250,7 +250,7 @@ async fn webauthn_reauthentication_options_allow_only_the_callers_passkeys() -> 
     owner_with_credentials(&fx)?;
     let reply = fx
         .post("/api/user/reauthentication/webauthn-options")
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     reply.assert_ok();
@@ -269,7 +269,7 @@ async fn a_profile_update_changes_only_what_it_names() -> TestResult {
     let fx = Fixture::new()?;
     let reply = fx
         .post("/api/user/bulk-update-profiles")
-        .as_owner()
+        .by_owner()
         .json(json!({ "name": "  ", "timezone": " Europe/Oslo ", "companyName": " Acme " }))
         .send()
         .await?;
@@ -286,7 +286,7 @@ async fn a_profile_update_changes_only_what_it_names() -> TestResult {
     );
 
     fx.post("/api/user/bulk-update-profiles")
-        .as_owner()
+        .by_owner()
         .json(json!({ "name": " Olivia " }))
         .send()
         .await?
@@ -302,7 +302,7 @@ async fn a_profile_update_changes_only_what_it_names() -> TestResult {
     );
 
     fx.post("/api/user/bulk-update-profiles")
-        .as_read_only_mcp()
+        .through_read_only_mcp()
         .json(json!({ "name": "Mallory" }))
         .send()
         .await?
@@ -391,7 +391,7 @@ async fn account_tools_are_for_master_administrators_only() -> TestResult {
         } else {
             fx.post(uri)
         };
-        call.as_owner()
+        call.by_owner()
             .json(json!({ "projectId": PROJECT, "password": PASSWORD, "required": true }))
             .send()
             .await?
@@ -404,7 +404,7 @@ async fn account_tools_are_for_master_administrators_only() -> TestResult {
         } else {
             fx.post(&bad)
         };
-        call.as_master()
+        call.by_master()
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, "Invalid user ID.");
@@ -433,7 +433,7 @@ async fn an_administrator_sees_the_projects_a_user_is_in() -> TestResult {
     fx.store.insert_team_member(gone);
     let reply = fx
         .post(&format!("/api/user/{MEMBER}/projects"))
-        .as_master()
+        .by_master()
         .send()
         .await?;
     reply.assert_ok();
@@ -444,7 +444,7 @@ async fn an_administrator_sees_the_projects_a_user_is_in() -> TestResult {
 
     let reply = fx
         .post(&format!("/api/user/{OUTSIDER}/projects"))
-        .as_master()
+        .by_master()
         .send()
         .await?;
     assert_eq!(reply.json["projects"], json!([]));
@@ -456,7 +456,7 @@ async fn an_administrator_removes_a_user_from_a_project() -> TestResult {
     let fx = Fixture::new()?;
     let uri = format!("/api/user/{MEMBER}/remove-from-project");
     fx.post(&uri)
-        .as_master()
+        .by_master()
         .json(json!({}))
         .send()
         .await?
@@ -473,7 +473,7 @@ async fn an_administrator_removes_a_user_from_a_project() -> TestResult {
 
     let reply = fx
         .post(&uri)
-        .as_master()
+        .by_master()
         .json(json!({ "projectId": PROJECT }))
         .send()
         .await?;
@@ -486,7 +486,7 @@ async fn an_administrator_removes_a_user_from_a_project() -> TestResult {
 
     let again = fx
         .post(&uri)
-        .as_master()
+        .by_master()
         .json(json!({ "projectId": PROJECT }))
         .send()
         .await?;
@@ -500,7 +500,7 @@ async fn an_administrator_reads_a_users_authentication_status() -> TestResult {
     owner_with_credentials(&fx)?;
     let reply = fx
         .get(&format!("/api/user/{OWNER}/authentication-status"))
-        .as_master()
+        .by_master()
         .send()
         .await?;
     reply.assert_ok();
@@ -518,7 +518,7 @@ async fn an_administrator_reads_a_users_authentication_status() -> TestResult {
         })
     );
     fx.get(&format!("/api/user/{NOBODY}/authentication-status"))
-        .as_master()
+        .by_master()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "User not found.");
@@ -531,7 +531,7 @@ async fn an_administrator_sets_a_password_of_at_least_eight_characters() -> Test
     let uri = format!("/api/user/{MEMBER}/set-password");
     for short in [json!({}), json!({ "password": "1234567" })] {
         fx.post(&uri)
-            .as_master()
+            .by_master()
             .json(short)
             .send()
             .await?
@@ -541,7 +541,7 @@ async fn an_administrator_sets_a_password_of_at_least_eight_characters() -> Test
             );
     }
     fx.post(&format!("/api/user/{NOBODY}/set-password"))
-        .as_master()
+        .by_master()
         .json(json!({ "password": PASSWORD }))
         .send()
         .await?
@@ -552,7 +552,7 @@ async fn an_administrator_sets_a_password_of_at_least_eight_characters() -> Test
     fx.store.insert_user(without);
     let reply = fx
         .post(&uri)
-        .as_master()
+        .by_master()
         .json(json!({ "password": PASSWORD }))
         .send()
         .await?;
@@ -585,7 +585,7 @@ async fn an_administrator_gets_a_reset_or_set_password_link_for_a_user() -> Test
     let fx = Fixture::new()?;
     let reply = fx
         .post(&format!("/api/user/{MEMBER}/send-password-reset-link"))
-        .as_master()
+        .by_master()
         .send()
         .await?;
     reply.assert_ok();
@@ -596,7 +596,7 @@ async fn an_administrator_gets_a_reset_or_set_password_link_for_a_user() -> Test
 
     let reply = fx
         .post(&format!("/api/user/{MEMBER}/set-password-link"))
-        .as_master()
+        .by_master()
         .send()
         .await?;
     reply.assert_ok();
@@ -612,7 +612,7 @@ async fn an_administrator_gets_a_reset_or_set_password_link_for_a_user() -> Test
         format!("/api/user/{NOBODY}/set-password-link"),
     ] {
         fx.post(&uri)
-            .as_master()
+            .by_master()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "User not found.");
@@ -632,7 +632,7 @@ async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestRe
 
     let uri = format!("/api/user/{OWNER}/set-two-factor-auth-required");
     fx.post(&uri)
-        .as_master()
+        .by_master()
         .json(json!({ "required": "yes" }))
         .send()
         .await?
@@ -641,7 +641,7 @@ async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestRe
         (json!({ "required": true }), true),
         (json!({ "isTwoFactorAuthRequired": false }), false),
     ] {
-        let reply = fx.post(&uri).as_master().json(body).send().await?;
+        let reply = fx.post(&uri).by_master().json(body).send().await?;
         assert_eq!(
             reply.json,
             json!({ "userId": OWNER, "isTwoFactorAuthRequired": required })
@@ -654,7 +654,7 @@ async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestRe
 
     let reply = fx
         .post(&format!("/api/user/{OWNER}/reset-two-factor-auth"))
-        .as_master()
+        .by_master()
         .send()
         .await?;
     assert_eq!(
@@ -674,7 +674,7 @@ async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestRe
     owner_with_credentials(&fx)?;
     let reply = fx
         .post(&format!("/api/user/{OWNER}/clear-local-sign-in"))
-        .as_master()
+        .by_master()
         .send()
         .await?;
     assert_eq!(reply.json, json!({ "userId": OWNER, "cleared": true }));
@@ -696,7 +696,7 @@ async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestRe
         format!("/api/user/{NOBODY}/clear-local-sign-in"),
     ] {
         fx.post(&uri)
-            .as_master()
+            .by_master()
             .json(json!({ "required": true }))
             .send()
             .await?
@@ -710,13 +710,13 @@ async fn a_valid_totp_code_turns_two_factor_authentication_on() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/user-totp-auth/validate";
     fx.post(uri)
-        .as_member()
+        .by_member()
         .json(json!({}))
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "TOTP code is required.");
     fx.post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "code": "123456" }))
         .send()
         .await?
@@ -730,7 +730,7 @@ async fn a_valid_totp_code_turns_two_factor_authentication_on() -> TestResult {
     fx.store.insert_user(broken);
     let reply = fx
         .post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "code": "123456" }))
         .send()
         .await?;
@@ -741,7 +741,7 @@ async fn a_valid_totp_code_turns_two_factor_authentication_on() -> TestResult {
     enrolling.totp_secret = Some(secret.clone());
     fx.store.insert_user(enrolling);
     fx.post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "code": "abcdef" }))
         .send()
         .await?
@@ -750,7 +750,7 @@ async fn a_valid_totp_code_turns_two_factor_authentication_on() -> TestResult {
 
     let reply = fx
         .post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "code": totp_now(&fx, &secret)? }))
         .send()
         .await?;
@@ -767,7 +767,7 @@ async fn backup_codes_are_shown_once_and_stored_hashed() -> TestResult {
     let fx = Fixture::new()?;
     let status = fx
         .get("/api/user-two-factor-backup-code/status")
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(
@@ -777,7 +777,7 @@ async fn backup_codes_are_shown_once_and_stored_hashed() -> TestResult {
 
     let reply = fx
         .post("/api/user-two-factor-backup-code/generate")
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     reply.assert_ok();
@@ -800,7 +800,7 @@ async fn backup_codes_are_shown_once_and_stored_hashed() -> TestResult {
 
     let status = fx
         .get("/api/user-two-factor-backup-code/status")
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(
@@ -809,7 +809,7 @@ async fn backup_codes_are_shown_once_and_stored_hashed() -> TestResult {
     );
 
     fx.post("/api/user-two-factor-backup-code/generate")
-        .as_read_only_mcp()
+        .through_read_only_mcp()
         .send()
         .await?
         .assert_error(
@@ -824,7 +824,7 @@ async fn a_passkey_registers_only_against_the_challenge_issued_for_it() -> TestR
     let fx = Fixture::new()?;
     let options = fx
         .post("/api/user-webauthn/generate-registration-options")
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     options.assert_ok();
@@ -843,7 +843,7 @@ async fn a_passkey_registers_only_against_the_challenge_issued_for_it() -> TestR
 
     let verify = |body: serde_json::Value| {
         fx.post("/api/user-webauthn/verify-registration")
-            .as_owner()
+            .by_owner()
             .json(body)
             .send()
     };
@@ -893,7 +893,7 @@ async fn routine_emails_are_reduced_for_the_caller() -> TestResult {
     let fx = Fixture::new()?;
     let reply = fx
         .post("/api/user-notification-setting/reduce-routine-emails")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     reply.assert_ok();
@@ -912,7 +912,7 @@ async fn the_master_api_key_reads_memberships_but_takes_over_no_account() -> Tes
     let fx = Fixture::new()?;
     let reply = fx
         .post(&format!("/api/user/{MEMBER}/projects"))
-        .as_master_api_key()
+        .with_master_api_key()
         .send()
         .await?;
     reply.assert_ok();
@@ -944,19 +944,19 @@ async fn the_master_api_key_reads_memberships_but_takes_over_no_account() -> Tes
         ),
     ] {
         fx.post(&uri)
-            .as_master_api_key()
+            .with_master_api_key()
             .json(body)
             .send()
             .await?
             .assert_error(StatusCode::UNAUTHORIZED, refused);
     }
     fx.get(&format!("/api/user/{MEMBER}/authentication-status"))
-        .as_master_api_key()
+        .with_master_api_key()
         .send()
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, refused);
     fx.put(&format!("/api/project/{PROJECT}/extend-trial"))
-        .as_master_api_key()
+        .with_master_api_key()
         .json(json!({ "days": 7 }))
         .send()
         .await?

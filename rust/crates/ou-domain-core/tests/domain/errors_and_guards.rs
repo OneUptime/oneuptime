@@ -204,7 +204,7 @@ async fn a_project_route_needs_credentials_a_project_and_access_to_it() -> TestR
         );
 
     fx.get("/api/project-can-send")
-        .as_outsider()
+        .by_outsider()
         .send()
         .await?
         .assert_error(
@@ -213,10 +213,10 @@ async fn a_project_route_needs_credentials_a_project_and_access_to_it() -> TestR
         );
 
     for call in [
-        fx.get("/api/project-can-send").as_owner(),
-        fx.get("/api/project-can-send").as_member(),
-        fx.get("/api/project-can-send").as_master(),
-        fx.get("/api/project-can-send").as_api_key(),
+        fx.get("/api/project-can-send").by_owner(),
+        fx.get("/api/project-can-send").by_member(),
+        fx.get("/api/project-can-send").by_master(),
+        fx.get("/api/project-can-send").with_api_key(),
     ] {
         let reply = call.send().await?;
         reply.assert_ok();
@@ -240,7 +240,7 @@ async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members()
     let pins = || json!({ "pinnedProducts": ["incidents"] });
 
     fx.post("/api/project-products/pins")
-        .as_api_key()
+        .with_api_key()
         .json(pins())
         .send()
         .await?
@@ -250,7 +250,7 @@ async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members()
         );
 
     fx.post("/api/project-products/pins")
-        .as_master_api_key()
+        .with_master_api_key()
         .project(PROJECT)
         .json(pins())
         .send()
@@ -261,7 +261,7 @@ async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members()
         );
 
     fx.post("/api/project-products/pins")
-        .as_outsider()
+        .by_outsider()
         .json(pins())
         .send()
         .await?
@@ -272,7 +272,7 @@ async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members()
 
     // A master administrator is let through without being a member.
     fx.post("/api/project-products/pins")
-        .as_master()
+        .by_master()
         .json(pins())
         .send()
         .await?
@@ -291,7 +291,7 @@ async fn an_administrator_route_refuses_everybody_but_master_administrators() ->
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
     fx.put(&uri)
-        .as_owner()
+        .by_owner()
         .json(json!({ "days": 7 }))
         .send()
         .await?
@@ -302,7 +302,7 @@ async fn an_administrator_route_refuses_everybody_but_master_administrators() ->
     // The master API key is no master administrator's session (Node's
     // isAuthorizedMasterAdminMiddleware reads an access token).
     fx.put(&uri)
-        .as_master_api_key()
+        .with_master_api_key()
         .json(json!({ "days": 7 }))
         .send()
         .await?
@@ -311,7 +311,7 @@ async fn an_administrator_route_refuses_everybody_but_master_administrators() ->
             "Unauthorized: Access token is required.",
         );
     fx.put(&uri)
-        .as_master()
+        .by_master()
         .json(json!({ "days": 7 }))
         .send()
         .await?
@@ -324,9 +324,9 @@ async fn a_read_only_credential_cannot_write() -> TestResult {
     let fx = Fixture::new()?;
     for call in [
         fx.post("/api/project-products/visibility")
-            .as_read_only_api_key(),
+            .with_read_only_api_key(),
         fx.post("/api/project-products/visibility")
-            .as_read_only_mcp(),
+            .through_read_only_mcp(),
     ] {
         call.json(json!({ "visibleProducts": ["incidents"] }))
             .send()
@@ -377,7 +377,7 @@ async fn a_table_wide_block_row_takes_a_permission_away_and_a_labelled_one_does_
         grant_rows(&fx.resolver, MEMBER, PROJECT, rows.clone());
         let reply = fx
             .post("/api/project-products/visibility")
-            .as_member()
+            .by_member()
             .json(json!({ "visibleProducts": ["monitors"] }))
             .send()
             .await?;
@@ -395,13 +395,13 @@ async fn a_table_wide_block_row_takes_a_permission_away_and_a_labelled_one_does_
 async fn a_body_must_be_a_json_object_and_an_empty_one_is_an_empty_object() -> TestResult {
     let fx = Fixture::new()?;
     fx.post("/api/project-products/visibility")
-        .as_owner()
+        .by_owner()
         .raw(b"{not json")
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid JSON request body.");
     fx.post("/api/project-products/visibility")
-        .as_owner()
+        .by_owner()
         .raw(b"[\"incidents\"]")
         .send()
         .await?
@@ -410,7 +410,7 @@ async fn a_body_must_be_a_json_object_and_an_empty_one_is_an_empty_object() -> T
             "Request body must be a JSON object.",
         );
     fx.post("/api/project-products/visibility")
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(

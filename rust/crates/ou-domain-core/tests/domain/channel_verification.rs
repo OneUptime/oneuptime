@@ -67,7 +67,7 @@ pub async fn verify(
     code: &str,
 ) -> Res<Reply> {
     fx.post(&format!("{}/verify", api(kind)))
-        .as_owner()
+        .by_owner()
         .json(json!({ "itemId": id, "code": code }))
         .send()
         .await
@@ -75,7 +75,7 @@ pub async fn verify(
 
 pub async fn resend(fx: &Fixture, kind: VerificationChannelKind, id: &str) -> Res<Reply> {
     fx.post(&format!("{}/resend-verification-code", api(kind)))
-        .as_owner()
+        .by_owner()
         .json(json!({ "itemId": id }))
         .send()
         .await
@@ -117,24 +117,24 @@ async fn verify_says_what_the_request_is_missing() -> TestResult {
     let uri = format!("{}/verify", api(kind));
 
     fx.post(&uri)
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_ITEM_MESSAGE);
     fx.post(&uri)
-        .as_owner()
+        .by_owner()
         .json(json!({ "itemId": "   ", "code": CODE }))
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_ITEM_MESSAGE);
     fx.post(&uri)
-        .as_owner()
+        .by_owner()
         .json(json!({ "itemId": ROW }))
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_CODE_MESSAGE);
     fx.post(&uri)
-        .as_owner()
+        .by_owner()
         .json(json!({ "itemId": ROW, "code": " " }))
         .send()
         .await?
@@ -147,7 +147,7 @@ async fn verify_says_what_the_request_is_missing() -> TestResult {
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
     fx.post(&uri)
-        .as_api_key()
+        .with_api_key()
         .json(json!({ "itemId": ROW, "code": CODE }))
         .send()
         .await?
@@ -156,7 +156,7 @@ async fn verify_says_what_the_request_is_missing() -> TestResult {
             "This endpoint requires a signed-in user session and cannot be called with an API key.",
         );
     fx.post(&uri)
-        .as_read_only_mcp()
+        .through_read_only_mcp()
         .json(json!({ "itemId": ROW, "code": CODE }))
         .send()
         .await?
@@ -380,13 +380,13 @@ async fn resend_says_what_the_request_is_missing() -> TestResult {
         api(VerificationChannelKind::Call)
     );
     fx.post(&uri)
-        .as_owner()
+        .by_owner()
         .json(json!({}))
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_ITEM_MESSAGE);
     fx.post(&uri)
-        .as_read_only_mcp()
+        .through_read_only_mcp()
         .json(json!({ "itemId": ROW }))
         .send()
         .await?
@@ -547,14 +547,14 @@ async fn a_code_posted_as_a_number_is_heard() -> TestResult {
 
     for missing in [json!(0), json!(true), json!(null)] {
         fx.post(&uri)
-            .as_owner()
+            .by_owner()
             .json(json!({ "itemId": ROW, "code": missing }))
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_CODE_MESSAGE);
     }
     fx.post(&uri)
-        .as_owner()
+        .by_owner()
         .json(json!({ "itemId": ROW, "code": 123456 }))
         .send()
         .await?
@@ -580,7 +580,7 @@ async fn a_resend_for_a_former_member_says_nothing_about_the_row() -> TestResult
     fx.post(&format!(
         "/api/user-notification-method-admin/user/{MEMBER}/email/{ROW}/resend-verification-code"
     ))
-    .as_owner()
+    .by_owner()
     .send()
     .await?
     .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
@@ -627,7 +627,7 @@ async fn a_resend_for_a_verified_row_says_so_in_the_channels_words() -> TestResu
 
 async fn status(fx: &Fixture, kind: VerificationChannelKind, id: &str) -> Res<Reply> {
     fx.post(&format!("{}/verification-status", api(kind)))
-        .as_owner()
+        .by_owner()
         .json(json!({ "itemId": id }))
         .send()
         .await
@@ -740,7 +740,7 @@ async fn the_status_is_only_for_the_rows_owner_while_they_are_a_member() -> Test
             .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
     }
     fx.post(&uri)
-        .as_owner()
+        .by_owner()
         .json(json!({}))
         .send()
         .await?

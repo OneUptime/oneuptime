@@ -91,7 +91,7 @@ async fn a_billing_owner_changes_the_projects_plan() -> TestResult {
     let uri = format!("/api/project/{PROJECT}/change-plan");
     let reply = fx
         .put(&uri)
-        .as_owner()
+        .by_owner()
         .json(json!({ "planName": " scale ", "isYearly": true }))
         .send()
         .await?;
@@ -104,7 +104,7 @@ async fn a_billing_owner_changes_the_projects_plan() -> TestResult {
     grant(&fx.resolver, MEMBER, PROJECT, &["ManageProjectBilling"]);
     let reply = fx
         .put(&uri)
-        .as_member()
+        .by_member()
         .json(json!({ "plan": "FREE" }))
         .send()
         .await?;
@@ -121,7 +121,7 @@ async fn a_billing_owner_changes_the_projects_plan() -> TestResult {
         (json!({ "planName": "gold" }), "Unknown plan 'gold'."),
     ] {
         fx.put(&uri)
-            .as_owner()
+            .by_owner()
             .json(body)
             .send()
             .await?
@@ -129,7 +129,7 @@ async fn a_billing_owner_changes_the_projects_plan() -> TestResult {
     }
     grant(&fx.resolver, MEMBER, PROJECT, &["ProjectMember"]);
     fx.put(&uri)
-        .as_member()
+        .by_member()
         .json(json!({ "planName": "scale" }))
         .send()
         .await?
@@ -138,19 +138,19 @@ async fn a_billing_owner_changes_the_projects_plan() -> TestResult {
             "You do not have permission to change this project's billing plan.",
         );
     fx.put(&uri)
-        .as_read_only_api_key()
+        .with_read_only_api_key()
         .json(json!({ "planName": "scale" }))
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
     fx.put("/api/project/nope/change-plan")
-        .as_owner()
+        .by_owner()
         .json(json!({ "planName": "scale" }))
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid project ID.");
     fx.put(&format!("/api/project/{UNKNOWN_PROJECT}/change-plan"))
-        .as_master()
+        .by_master()
         .json(json!({ "planName": "scale" }))
         .send()
         .await?
@@ -167,7 +167,7 @@ async fn a_master_administrator_extends_a_trial_from_the_later_of_its_end_and_no
     let day = 86_400_000_i64;
     let extend = |days: Value| {
         fx.put(&uri)
-            .as_master()
+            .by_master()
             .json(json!({ "days": days }))
             .send()
     };
@@ -198,13 +198,13 @@ async fn a_master_administrator_extends_a_trial_from_the_later_of_its_end_and_no
             .assert_error(StatusCode::BAD_REQUEST, "days must be between 1 and 365.");
     }
     fx.put(&uri)
-        .as_owner()
+        .by_owner()
         .json(json!({ "days": 7 }))
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     fx.put(&format!("/api/project/{UNKNOWN_PROJECT}/extend-trial"))
-        .as_master()
+        .by_master()
         .json(json!({ "days": 7 }))
         .send()
         .await?
@@ -218,7 +218,7 @@ async fn a_master_administrator_changes_a_plan_and_adjusts_the_balance() -> Test
     let plan = format!("/api/project/{PROJECT}/admin-change-plan");
     let reply = fx
         .put(&plan)
-        .as_master()
+        .by_master()
         .json(json!({ "plan": "enterprise" }))
         .send()
         .await?;
@@ -234,7 +234,7 @@ async fn a_master_administrator_changes_a_plan_and_adjusts_the_balance() -> Test
         ),
     ] {
         fx.put(&plan)
-            .as_master()
+            .by_master()
             .json(body)
             .send()
             .await?
@@ -244,7 +244,7 @@ async fn a_master_administrator_changes_a_plan_and_adjusts_the_balance() -> Test
     let balance = format!("/api/project/{PROJECT}/adjust-balance");
     let reply = fx
         .put(&balance)
-        .as_master()
+        .by_master()
         .json(json!({ "amountInCents": 1_500 }))
         .send()
         .await?;
@@ -254,7 +254,7 @@ async fn a_master_administrator_changes_a_plan_and_adjusts_the_balance() -> Test
     );
     let reply = fx
         .put(&balance)
-        .as_master()
+        .by_master()
         .json(json!({ "deltaCents": -7_000 }))
         .send()
         .await?;
@@ -264,13 +264,13 @@ async fn a_master_administrator_changes_a_plan_and_adjusts_the_balance() -> Test
     });
     let reply = fx
         .put(&balance)
-        .as_master()
+        .by_master()
         .json(json!({ "amountInCents": 1 }))
         .send()
         .await?;
     assert_eq!(reply.json["balanceInCents"], i64::MAX);
     fx.put(&balance)
-        .as_master()
+        .by_master()
         .json(json!({ "amountInCents": "10" }))
         .send()
         .await?
@@ -278,7 +278,7 @@ async fn a_master_administrator_changes_a_plan_and_adjusts_the_balance() -> Test
 
     for uri in [&plan, &balance] {
         fx.put(uri)
-            .as_owner()
+            .by_owner()
             .json(json!({ "planName": "free", "amountInCents": 1 }))
             .send()
             .await?
@@ -289,7 +289,7 @@ async fn a_master_administrator_changes_a_plan_and_adjusts_the_balance() -> Test
         format!("/api/project/{UNKNOWN_PROJECT}/adjust-balance"),
     ] {
         fx.put(&uri)
-            .as_master()
+            .by_master()
             .json(json!({ "planName": "free", "amountInCents": 1 }))
             .send()
             .await?
@@ -316,7 +316,7 @@ async fn a_master_administrator_lists_and_voids_invoices() -> TestResult {
         ];
     });
     let list = format!("/api/project/{PROJECT}/admin-invoices");
-    let reply = fx.get(&list).as_master().send().await?;
+    let reply = fx.get(&list).by_master().send().await?;
     assert_eq!(
         reply.json,
         json!({
@@ -331,7 +331,7 @@ async fn a_master_administrator_lists_and_voids_invoices() -> TestResult {
     let void = format!("/api/project/{PROJECT}/admin-void-invoice");
     let reply = fx
         .put(&void)
-        .as_master()
+        .by_master()
         .json(json!({ "invoiceId": " in_1 " }))
         .send()
         .await?;
@@ -357,32 +357,32 @@ async fn a_master_administrator_lists_and_voids_invoices() -> TestResult {
         ),
     ] {
         fx.put(&void)
-            .as_master()
+            .by_master()
             .json(body)
             .send()
             .await?
             .assert_error(status, message);
     }
     fx.get(&list)
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     fx.put(&void)
-        .as_owner()
+        .by_owner()
         .json(json!({ "invoiceId": "in_2" }))
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     fx.get(&format!("/api/project/{UNKNOWN_PROJECT}/admin-invoices"))
-        .as_master()
+        .by_master()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Project not found.");
     fx.put(&format!(
         "/api/project/{UNKNOWN_PROJECT}/admin-void-invoice"
     ))
-    .as_master()
+    .by_master()
     .json(json!({ "invoiceId": "in_1" }))
     .send()
     .await?
@@ -408,7 +408,7 @@ async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestRe
 
     let numbering = fx
         .get(&format!("/api/project/{PROJECT}/numbering"))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(numbering.json["projectId"], PROJECT);
@@ -418,7 +418,7 @@ async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestRe
 
     let retention = fx
         .get(&format!("/api/project/{PROJECT}/resolved-record-retention"))
-        .as_api_key()
+        .with_api_key()
         .send()
         .await?;
     assert_eq!(
@@ -436,7 +436,7 @@ async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestRe
         .post(&format!(
             "/api/project/{PROJECT}/resolved-record-retention/count"
         ))
-        .as_member()
+        .by_member()
         .json(json!({}))
         .send()
         .await?;
@@ -448,7 +448,7 @@ async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestRe
         .get(&format!(
             "/api/project/{PROJECT}/telemetry-retention-limits"
         ))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(
@@ -472,13 +472,13 @@ async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestRe
         ),
     ] {
         let call = if get { fx.get(&uri) } else { fx.post(&uri) };
-        call.as_outsider()
+        call.by_outsider()
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
         let gone = uri.replace(PROJECT, UNKNOWN_PROJECT);
         let call = if get { fx.get(&gone) } else { fx.post(&gone) };
-        call.as_master()
+        call.by_master()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Project not found.");
@@ -539,13 +539,13 @@ async fn saved_sign_in_settings_are_counted_only_where_sso_manages_sign_in() -> 
     let fx = Fixture::new()?;
     seed_saved_sign_in(&fx, false);
     let uri = format!("/api/project/{PROJECT}/saved-sign-in-settings");
-    let reply = fx.get(&uri).as_owner().send().await?;
+    let reply = fx.get(&uri).by_owner().send().await?;
     assert_eq!(
         reply.json,
         json!({ "projectId": PROJECT, "managedWithSso": false, "clearableUserCount": 0 })
     );
     fx.post(&format!("{uri}/clear"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(
@@ -553,7 +553,7 @@ async fn saved_sign_in_settings_are_counted_only_where_sso_manages_sign_in() -> 
             CLEAR_PROJECT_SIGN_IN_NEEDS_MANAGED_SSO_MESSAGE,
         );
     fx.post(&format!("{uri}/people/{MEMBER}/clear"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(
@@ -562,14 +562,14 @@ async fn saved_sign_in_settings_are_counted_only_where_sso_manages_sign_in() -> 
         );
 
     seed_saved_sign_in(&fx, true);
-    let reply = fx.get(&uri).as_owner().send().await?;
+    let reply = fx.get(&uri).by_owner().send().await?;
     assert_eq!(
         reply.json,
         json!({ "projectId": PROJECT, "managedWithSso": true, "clearableUserCount": 1 })
     );
     let people = fx
         .post(&format!("{uri}/people"))
-        .as_owner()
+        .by_owner()
         .json(json!({}))
         .send()
         .await?;
@@ -587,14 +587,14 @@ async fn saved_sign_in_settings_are_counted_only_where_sso_manages_sign_in() -> 
     );
     let filtered = fx
         .post(&format!("{uri}/people"))
-        .as_owner()
+        .by_owner()
         .json(json!({ "userIds": [OUTSIDER.to_uppercase()] }))
         .send()
         .await?;
     assert_eq!(filtered.json["people"], json!([]));
     let named = fx
         .post(&format!("{uri}/people"))
-        .as_owner()
+        .by_owner()
         .json(json!({ "userIds": [format!(" {} ", MEMBER.to_uppercase())] }))
         .send()
         .await?;
@@ -609,7 +609,7 @@ async fn an_owner_clears_the_sign_in_people_saved() -> TestResult {
     let uri = format!("/api/project/{PROJECT}/saved-sign-in-settings");
 
     fx.post(&format!("{uri}/people/{OUTSIDER}/clear"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(
@@ -618,7 +618,7 @@ async fn an_owner_clears_the_sign_in_people_saved() -> TestResult {
         );
     let reply = fx
         .post(&format!("{uri}/people/{MEMBER}/clear"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(
@@ -631,7 +631,7 @@ async fn an_owner_clears_the_sign_in_people_saved() -> TestResult {
     assert!(cleared.backup_code_hashes.is_empty());
 
     seed_saved_sign_in(&fx, true);
-    let reply = fx.post(&format!("{uri}/clear")).as_owner().send().await?;
+    let reply = fx.post(&format!("{uri}/clear")).by_owner().send().await?;
     assert_eq!(
         reply.json,
         json!({ "projectId": PROJECT, "clearedUserCount": 1 })
@@ -662,12 +662,12 @@ async fn saved_sign_in_settings_are_for_signed_in_project_owners() -> TestResult
     ];
     for (get, uri) in &routes {
         let call = if *get { fx.get(uri) } else { fx.post(uri) };
-        call.as_member().send().await?.assert_error(
+        call.by_member().send().await?.assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE,
         );
         let call = if *get { fx.get(uri) } else { fx.post(uri) };
-        call.as_api_key()
+        call.with_api_key()
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NEEDS_SESSION);
@@ -677,13 +677,13 @@ async fn saved_sign_in_settings_are_for_signed_in_project_owners() -> TestResult
         format!("{base}/people/{MEMBER}/clear"),
     ] {
         fx.post(&uri)
-            .as_read_only_mcp()
+            .through_read_only_mcp()
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
     }
     fx.post(&format!("{base}/people/nope/clear"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid user ID.");
@@ -697,7 +697,7 @@ async fn saved_sign_in_settings_are_for_signed_in_project_owners() -> TestResult
         } else {
             fx.post(&uri)
         };
-        call.as_master()
+        call.by_master()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Project not found.");
@@ -709,26 +709,26 @@ async fn saved_sign_in_settings_are_for_signed_in_project_owners() -> TestResult
 async fn an_owner_deletes_the_project_and_it_is_gone() -> TestResult {
     let fx = Fixture::new()?;
     let uri = format!("/api/project/{PROJECT}/delete-project");
-    fx.post(&uri).as_member().send().await?.assert_error(
+    fx.post(&uri).by_member().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "Only Project Owners can delete a project.",
     );
     fx.post(&uri)
-        .as_read_only_api_key()
+        .with_read_only_api_key()
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
 
-    let reply = fx.post(&uri).as_owner().send().await?;
+    let reply = fx.post(&uri).by_owner().send().await?;
     assert_eq!(reply.json, json!({ "projectId": PROJECT, "deleted": true }));
     assert!(fx.store.get_project(PROJECT).await?.is_none());
     fx.get(&format!("/api/project/{PROJECT}/numbering"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Project not found.");
     fx.post(&uri)
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Project not found.");
@@ -736,7 +736,7 @@ async fn an_owner_deletes_the_project_and_it_is_gone() -> TestResult {
     grant(&fx.resolver, MEMBER, OTHER_PROJECT, &["DeleteProject"]);
     let reply = fx
         .post(&format!("/api/project/{OTHER_PROJECT}/delete-project"))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(reply.json["deleted"], true);
@@ -776,7 +776,7 @@ async fn a_user_lists_the_projects_they_have_joined() -> TestResult {
         json!({ "data": [{ "id": PROJECT, "name": "Acme Prod", "plan": "Growth" }], "count": 1 })
     );
     fx.post("/api/project/list-user-projects")
-        .as_api_key()
+        .with_api_key()
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NEEDS_SESSION);
@@ -787,7 +787,7 @@ async fn a_user_lists_the_projects_they_have_joined() -> TestResult {
 async fn what_a_project_can_send_and_shows_is_read_by_its_principals() -> TestResult {
     let fx = Fixture::new()?;
     known_but_gone(&fx);
-    let reply = fx.get("/api/project-can-send").as_member().send().await?;
+    let reply = fx.get("/api/project-can-send").by_member().send().await?;
     assert_eq!(
         reply.json,
         json!({
@@ -800,12 +800,12 @@ async fn what_a_project_can_send_and_shows_is_read_by_its_principals() -> TestRe
     );
 
     fx.post("/api/project-products/pins")
-        .as_member()
+        .by_member()
         .json(json!({ "pinnedProducts": ["monitors", 7, "incidents"] }))
         .send()
         .await?
         .assert_ok();
-    let mine = fx.get("/api/project-products").as_member().send().await?;
+    let mine = fx.get("/api/project-products").by_member().send().await?;
     assert_eq!(
         mine.json,
         json!({
@@ -814,14 +814,18 @@ async fn what_a_project_can_send_and_shows_is_read_by_its_principals() -> TestRe
             "pinnedProducts": ["monitors", "incidents"],
         })
     );
-    let theirs = fx.get("/api/project-products").as_owner().send().await?;
+    let theirs = fx.get("/api/project-products").by_owner().send().await?;
     assert_eq!(theirs.json["pinnedProducts"], json!([]));
-    let key = fx.get("/api/project-products").as_api_key().send().await?;
+    let key = fx
+        .get("/api/project-products")
+        .with_api_key()
+        .send()
+        .await?;
     assert_eq!(key.json["pinnedProducts"], json!([]));
 
     for uri in ["/api/project-can-send", "/api/project-products"] {
         fx.get(uri)
-            .as_outsider()
+            .by_outsider()
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
@@ -841,7 +845,7 @@ async fn product_visibility_is_an_owners_or_admins_and_pins_are_each_members() -
     known_but_gone(&fx);
     let reply = fx
         .post("/api/project-products/visibility")
-        .as_owner()
+        .by_owner()
         .json(json!({ "visibleProducts": ["monitors", null, "logs"] }))
         .send()
         .await?;
@@ -854,7 +858,7 @@ async fn product_visibility_is_an_owners_or_admins_and_pins_are_each_members() -
         ["monitors", "logs"]
     );
     fx.post("/api/project-products/visibility")
-        .as_owner()
+        .by_owner()
         .json(json!({ "visibleProducts": "monitors" }))
         .send()
         .await?
@@ -863,7 +867,7 @@ async fn product_visibility_is_an_owners_or_admins_and_pins_are_each_members() -
             "visibleProducts array is required.",
         );
     fx.post("/api/project-products/visibility")
-        .as_member()
+        .by_member()
         .json(json!({ "visibleProducts": [] }))
         .send()
         .await?
@@ -872,7 +876,7 @@ async fn product_visibility_is_an_owners_or_admins_and_pins_are_each_members() -
             "Only Project Owners or Admins can change project product visibility.",
         );
     fx.post("/api/project-products/visibility")
-        .as_outsider()
+        .by_outsider()
         .json(json!({ "visibleProducts": [] }))
         .send()
         .await?
@@ -883,7 +887,7 @@ async fn product_visibility_is_an_owners_or_admins_and_pins_are_each_members() -
 
     let reply = fx
         .post("/api/project-products/pins")
-        .as_owner()
+        .by_owner()
         .json(json!({ "pinnedProducts": ["logs"] }))
         .send()
         .await?;
@@ -896,13 +900,13 @@ async fn product_visibility_is_an_owners_or_admins_and_pins_are_each_members() -
         Some(&vec!["logs".to_string()])
     );
     fx.post("/api/project-products/pins")
-        .as_owner()
+        .by_owner()
         .json(json!({}))
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "pinnedProducts array is required.");
     fx.post("/api/project-products/pins")
-        .as_outsider()
+        .by_outsider()
         .json(json!({ "pinnedProducts": [] }))
         .send()
         .await?
@@ -926,7 +930,7 @@ async fn product_visibility_is_an_owners_or_admins_and_pins_are_each_members() -
 async fn member_onboarding_is_configured_by_owners_and_finished_by_each_member() -> TestResult {
     let fx = Fixture::new()?;
     known_but_gone(&fx);
-    let reply = fx.get("/api/member-onboarding").as_member().send().await?;
+    let reply = fx.get("/api/member-onboarding").by_member().send().await?;
     assert_eq!(
         reply.json,
         json!({
@@ -939,7 +943,7 @@ async fn member_onboarding_is_configured_by_owners_and_finished_by_each_member()
     let config = json!({ "enabled": false, "steps": ["profile"] });
     let reply = fx
         .post("/api/member-onboarding/config")
-        .as_owner()
+        .by_owner()
         .json(config.clone())
         .send()
         .await?;
@@ -948,7 +952,7 @@ async fn member_onboarding_is_configured_by_owners_and_finished_by_each_member()
         json!({ "projectId": PROJECT, "config": config })
     );
     fx.post("/api/member-onboarding/config")
-        .as_member()
+        .by_member()
         .json(json!({}))
         .send()
         .await?
@@ -959,7 +963,7 @@ async fn member_onboarding_is_configured_by_owners_and_finished_by_each_member()
 
     let reply = fx
         .post("/api/member-onboarding/defer")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(
@@ -969,17 +973,17 @@ async fn member_onboarding_is_configured_by_owners_and_finished_by_each_member()
     fx.advance_ms(1_000);
     let reply = fx
         .post("/api/member-onboarding/complete")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(
         reply.json,
         json!({ "state": { "completed": true, "deferred": false, "updatedAtMs": fx.now_ms() } })
     );
-    let mine = fx.get("/api/member-onboarding").as_member().send().await?;
+    let mine = fx.get("/api/member-onboarding").by_member().send().await?;
     assert_eq!(mine.json["state"]["completed"], true);
     assert_eq!(mine.json["config"], config);
-    let theirs = fx.get("/api/member-onboarding").as_owner().send().await?;
+    let theirs = fx.get("/api/member-onboarding").by_owner().send().await?;
     assert_eq!(theirs.json["state"]["completed"], false);
 
     for uri in [
@@ -987,12 +991,12 @@ async fn member_onboarding_is_configured_by_owners_and_finished_by_each_member()
         "/api/member-onboarding/complete",
     ] {
         fx.post(uri)
-            .as_api_key()
+            .with_api_key()
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NEEDS_SESSION);
         fx.post(uri)
-            .as_outsider()
+            .by_outsider()
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
@@ -1017,7 +1021,7 @@ async fn searching_members_finds_accepted_people_by_name_or_email_once() -> Test
     seed_support_team(&fx);
     let search = |body: Value| {
         fx.post("/api/team-member/search-members")
-            .as_member()
+            .by_member()
             .json(body)
             .send()
     };
@@ -1046,7 +1050,7 @@ async fn searching_members_finds_accepted_people_by_name_or_email_once() -> Test
             .assert_error(StatusCode::BAD_REQUEST, TOO_SHORT);
     }
     fx.post("/api/team-member/search-members")
-        .as_outsider()
+        .by_outsider()
         .json(json!({ "query": "member" }))
         .send()
         .await?
@@ -1060,7 +1064,7 @@ async fn invite_suggestions_offer_each_address_once() -> TestResult {
     seed_support_team(&fx);
     let reply = fx
         .post("/api/team-member/invite-suggestions")
-        .as_owner()
+        .by_owner()
         .json(json!({ "query": "acme" }))
         .send()
         .await?;
@@ -1089,7 +1093,7 @@ async fn invite_suggestions_offer_each_address_once() -> TestResult {
     );
 
     fx.post("/api/team-member/invite-suggestions")
-        .as_outsider()
+        .by_outsider()
         .json(json!({ "query": "acme" }))
         .send()
         .await?
@@ -1112,9 +1116,9 @@ async fn invite_suggestions_in_a_named_project_are_a_master_administrators() -> 
     seed_support_team(&fx);
     let uri = format!("/api/team-member/invite-suggestions-in-project/{PROJECT}");
     for call in [
-        fx.post(&uri).as_owner(),
-        fx.post(&uri).as_member(),
-        fx.post(&uri).as_api_key(),
+        fx.post(&uri).by_owner(),
+        fx.post(&uri).by_member(),
+        fx.post(&uri).with_api_key(),
     ] {
         call.json(json!({ "query": "acme" }))
             .send()
@@ -1152,14 +1156,14 @@ async fn pending_invitations_are_listed_and_resent() -> TestResult {
         json!([{ "id": PENDING_MEMBERSHIP, "email": "new@acme.test", "teamId": SUPPORT_TEAM }]);
     let reply = fx
         .post("/api/team-member/not-signed-up")
-        .as_master()
+        .by_master()
         .send()
         .await?;
     assert_eq!(reply.json, json!({ "data": pending, "count": 1 }));
     // Whether an address has an account here is the server's to tell.
     for call in [
-        fx.post("/api/team-member/not-signed-up").as_owner(),
-        fx.post("/api/team-member/not-signed-up").as_api_key(),
+        fx.post("/api/team-member/not-signed-up").by_owner(),
+        fx.post("/api/team-member/not-signed-up").with_api_key(),
     ] {
         call.send()
             .await?
@@ -1167,7 +1171,7 @@ async fn pending_invitations_are_listed_and_resent() -> TestResult {
     }
     let reply = fx
         .post("/api/team-member/invitation-emails-not-sent")
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(reply.json, json!({ "data": pending, "count": 1 }));
@@ -1176,7 +1180,7 @@ async fn pending_invitations_are_listed_and_resent() -> TestResult {
         .post(&format!(
             "/api/team-member/{PENDING_MEMBERSHIP}/resend-invitation"
         ))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(
@@ -1185,7 +1189,7 @@ async fn pending_invitations_are_listed_and_resent() -> TestResult {
     );
     let reply = fx
         .post("/api/team-member/invitation-emails-not-sent")
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(reply.json["count"], 0);
@@ -1204,7 +1208,7 @@ async fn pending_invitations_are_listed_and_resent() -> TestResult {
         ("nope", StatusCode::BAD_REQUEST, "Invalid team member ID."),
     ] {
         fx.post(&format!("/api/team-member/{id}/resend-invitation"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(status, message);
@@ -1212,7 +1216,7 @@ async fn pending_invitations_are_listed_and_resent() -> TestResult {
     fx.post(&format!(
         "/api/team-member/{PENDING_MEMBERSHIP}/resend-invitation"
     ))
-    .as_member()
+    .by_member()
     .send()
     .await?
     .assert_error(
@@ -1271,7 +1275,7 @@ async fn pending_invitations_across_projects_are_for_master_administrators() -> 
     );
     // Every project's invitations are the Admin Dashboard's to read: not
     // even an owner sees them through this route, their own project's either.
-    for call in [fx.post(uri).as_owner(), fx.post(uri).as_api_key()] {
+    for call in [fx.post(uri).by_owner(), fx.post(uri).with_api_key()] {
         call.send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
@@ -1290,7 +1294,7 @@ async fn an_invitation_link_is_a_master_administrators_to_hand_out() -> TestResu
     let uri = "/api/team-member/invitation-link";
     let reply = fx
         .post(uri)
-        .as_master()
+        .by_master()
         .json(json!({ "teamMemberId": PENDING_MEMBERSHIP }))
         .send()
         .await?;
@@ -1329,7 +1333,7 @@ async fn an_invitation_link_is_a_master_administrators_to_hand_out() -> TestResu
         ),
     ] {
         fx.post(uri)
-            .as_master()
+            .by_master()
             .json(body)
             .send()
             .await?
@@ -1345,9 +1349,9 @@ async fn an_invitation_link_is_a_master_administrators_to_hand_out() -> TestResu
     // The link claims the account at the invited address: nobody but a
     // master administrator gets it, not even the project's owner or a key.
     for call in [
-        fx.post(uri).as_owner(),
-        fx.post(uri).as_api_key(),
-        fx.post(uri).as_member(),
+        fx.post(uri).by_owner(),
+        fx.post(uri).with_api_key(),
+        fx.post(uri).by_member(),
     ] {
         call.json(json!({ "teamMemberId": PENDING_MEMBERSHIP }))
             .send()
@@ -1365,7 +1369,7 @@ async fn removal_reach_and_removal_keep_a_required_team_staffed() -> TestResult 
     seed_support_team(&fx);
     let reach = |user: &str| {
         fx.post("/api/team-member/project-removal-reach")
-            .as_owner()
+            .by_owner()
             .json(json!({ "userId": user }))
             .send()
     };
@@ -1381,7 +1385,7 @@ async fn removal_reach_and_removal_keep_a_required_team_staffed() -> TestResult 
 
     let remove = |user: &str| {
         fx.post("/api/team-member/remove-user-from-project")
-            .as_owner()
+            .by_owner()
             .json(json!({ "userId": user }))
             .send()
     };
@@ -1411,20 +1415,20 @@ async fn removal_reach_and_removal_keep_a_required_team_staffed() -> TestResult 
         (json!({ "userId": "nope" }), "Invalid userId."),
     ] {
         fx.post("/api/team-member/project-removal-reach")
-            .as_owner()
+            .by_owner()
             .json(body.clone())
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, message);
         fx.post("/api/team-member/remove-user-from-project")
-            .as_owner()
+            .by_owner()
             .json(body)
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, message);
     }
     fx.post("/api/team-member/remove-user-from-project")
-        .as_member()
+        .by_member()
         .json(json!({ "userId": OWNER }))
         .send()
         .await?
@@ -1471,7 +1475,7 @@ async fn a_member_leaves_their_own_membership_unless_a_team_needs_them() -> Test
         .await?
         .assert_error(StatusCode::BAD_REQUEST, LAST_TEAM_MEMBER_ERROR_MESSAGE);
     fx.post(&format!("/api/team-member/{OWNER_MEMBERSHIP}/leave"))
-        .as_read_only_mcp()
+        .through_read_only_mcp()
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
@@ -1566,7 +1570,7 @@ async fn invite_suggestions_need_two_letters() -> TestResult {
     let in_project = format!("/api/team-member/invite-suggestions-in-project/{PROJECT}");
     for body in [json!({}), json!({ "query": "" }), json!({ "query": " n " })] {
         for call in [
-            fx.post("/api/team-member/invite-suggestions").as_owner(),
+            fx.post("/api/team-member/invite-suggestions").by_owner(),
             fx.post(&in_project).bearer(&fx.master),
         ] {
             call.json(body.clone())
@@ -1577,7 +1581,7 @@ async fn invite_suggestions_need_two_letters() -> TestResult {
     }
     let reply = fx
         .post("/api/team-member/invite-suggestions")
-        .as_owner()
+        .by_owner()
         .json(json!({ "query": "ni" }))
         .send()
         .await?;

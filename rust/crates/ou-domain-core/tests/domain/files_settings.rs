@@ -43,7 +43,7 @@ fn every_product_on() -> Value {
 async fn the_server_products_are_read_by_a_master_admin_or_the_master_api_key() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/global-config/server-products";
-    for call in [fx.get(uri).as_master(), fx.get(uri).as_master_api_key()] {
+    for call in [fx.get(uri).by_master(), fx.get(uri).with_master_api_key()] {
         let reply = call.send().await?;
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "products": every_product_on() }));
@@ -54,11 +54,11 @@ async fn the_server_products_are_read_by_a_master_admin_or_the_master_api_key() 
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
     for call in [
-        fx.get(uri).as_owner(),
-        fx.get(uri).as_member(),
-        fx.get(uri).as_outsider(),
-        fx.get(uri).as_api_key(),
-        fx.get(uri).as_read_only_mcp(),
+        fx.get(uri).by_owner(),
+        fx.get(uri).by_member(),
+        fx.get(uri).by_outsider(),
+        fx.get(uri).with_api_key(),
+        fx.get(uri).through_read_only_mcp(),
     ] {
         call.send()
             .await?
@@ -89,8 +89,8 @@ async fn the_vars_anybody_reads_never_tell_the_servers_version() -> TestResult {
     let fx = Fixture::new()?;
     for call in [
         fx.get("/api/global-config/vars"),
-        fx.get("/api/global-config/vars").as_member(),
-        fx.get("/api/global-config/vars").as_master(),
+        fx.get("/api/global-config/vars").by_member(),
+        fx.get("/api/global-config/vars").by_master(),
     ] {
         let reply = call.send().await?;
         reply.assert_ok();
@@ -299,7 +299,7 @@ async fn a_custom_fields_file_always_downloads() -> TestResult {
     fx.store
         .insert_file(public_file(OTHER_FILE, "notes.html", "text/html"));
 
-    let reply = fx.get(&custom_field_file(FILE)).as_owner().send().await?;
+    let reply = fx.get(&custom_field_file(FILE)).by_owner().send().await?;
     reply.assert_ok();
     assert_eq!(
         served_as(&reply),
@@ -316,7 +316,7 @@ async fn a_custom_fields_file_always_downloads() -> TestResult {
 
     let reply = fx
         .get(&custom_field_file(OTHER_FILE))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(
@@ -369,7 +369,7 @@ async fn a_files_name_is_sent_safely_and_whole() -> TestResult {
         ),
     ] {
         fx.store.insert_file(public_file(FILE, &name, "application/pdf"));
-        let reply = fx.get(&custom_field_file(FILE)).as_owner().send().await?;
+        let reply = fx.get(&custom_field_file(FILE)).by_owner().send().await?;
         reply.assert_ok();
         assert_eq!(reply.header("content-disposition"), Some(header.as_str()), "{name}");
     }
@@ -427,9 +427,9 @@ async fn a_private_image_is_opened_only_through_a_signed_in_session() -> TestRes
     fx.store.insert_file(private_image(FILE));
     let uri = image_by_token(FILE);
     for call in [
-        fx.get(&uri).as_master(),
-        fx.get(&uri).as_owner(),
-        fx.get(&uri).as_member(),
+        fx.get(&uri).by_master(),
+        fx.get(&uri).by_owner(),
+        fx.get(&uri).by_member(),
     ] {
         let reply = call.send().await?;
         reply.assert_ok();
@@ -444,9 +444,9 @@ async fn a_private_image_is_opened_only_through_a_signed_in_session() -> TestRes
         assert_eq!(reply.bytes, b"bytes of draft.png".to_vec());
     }
     for call in [
-        fx.get(&uri).as_master_api_key(),
-        fx.get(&uri).as_api_key(),
-        fx.get(&uri).as_read_only_mcp(),
+        fx.get(&uri).with_master_api_key(),
+        fx.get(&uri).with_api_key(),
+        fx.get(&uri).through_read_only_mcp(),
     ] {
         call.send()
             .await?
@@ -468,13 +468,13 @@ async fn a_private_image_opens_for_its_uploader_and_the_readers_of_a_record_show
     fx.store.insert_file(unshown);
     let uri = image_by_token(FILE);
 
-    fx.get(&uri).as_owner().send().await?.assert_ok();
+    fx.get(&uri).by_owner().send().await?.assert_ok();
     fx.get(&uri).bearer(&fx.owner).send().await?.assert_ok();
-    fx.get(&uri).as_master().send().await?.assert_ok();
+    fx.get(&uri).by_master().send().await?.assert_ok();
     for call in [
         fx.get(&uri),
-        fx.get(&uri).as_member(),
-        fx.get(&uri).as_outsider(),
+        fx.get(&uri).by_member(),
+        fx.get(&uri).by_outsider(),
         fx.get(&uri).bearer("not-a-session"),
         fx.get(&uri).bearer(&fx.member).project(UNKNOWN_PROJECT),
     ] {
@@ -486,11 +486,11 @@ async fn a_private_image_opens_for_its_uploader_and_the_readers_of_a_record_show
     // Shown in a record of its project, it opens for that project's members,
     // and only through that project.
     fx.store.insert_file(private_image(FILE));
-    fx.get(&uri).as_member().send().await?.assert_ok();
+    fx.get(&uri).by_member().send().await?.assert_ok();
     for call in [
         fx.get(&uri).bearer(&fx.member),
         fx.get(&uri).bearer(&fx.member).project(OTHER_PROJECT),
-        fx.get(&uri).as_outsider(),
+        fx.get(&uri).by_outsider(),
     ] {
         call.send()
             .await?
@@ -502,7 +502,7 @@ async fn a_private_image_opens_for_its_uploader_and_the_readers_of_a_record_show
     elsewhere.readable_record_project_ids = vec![OTHER_PROJECT.to_string()];
     fx.store.insert_file(elsewhere);
     fx.get(&uri)
-        .as_member()
+        .by_member()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
@@ -539,7 +539,7 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
     let fx = Fixture::new()?;
     let reply = fx
         .post(DESTINATIONS)
-        .as_master()
+        .by_master()
         .json(json!({ "kind": "slack", "target": SLACK_HOOK }))
         .send()
         .await?;
@@ -555,7 +555,7 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
         vec![destination(&id, "slack", SLACK_HOOK)]
     );
 
-    let reply = fx.get(DESTINATIONS).as_master().send().await?;
+    let reply = fx.get(DESTINATIONS).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json, json!({ "destinations": [row] }));
     Ok(())
@@ -662,7 +662,7 @@ async fn a_destination_row_keeps_only_the_scheme_host_and_port_of_its_address() 
         .collect();
     configure(&fx, |cfg| cfg.server_alert_destinations = seeded.clone()).await?;
 
-    let reply = fx.get(DESTINATIONS).as_master().send().await?;
+    let reply = fx.get(DESTINATIONS).by_master().send().await?;
     reply.assert_ok();
     let rows: Vec<Value> = cases
         .iter()
@@ -704,7 +704,7 @@ async fn nobody_is_signed_out_or_cleared_while_sso_is_not_required() -> TestResu
     let fx = Fixture::new()?;
     let before = serde_json::to_value(users_by_id(&fx).await?)?;
     fx.post(END_SESSIONS)
-        .as_master()
+        .by_master()
         .send()
         .await?
         .assert_error(
@@ -712,7 +712,7 @@ async fn nobody_is_signed_out_or_cleared_while_sso_is_not_required() -> TestResu
             SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
         );
     fx.post(CLEAR_SIGN_IN)
-        .as_master()
+        .by_master()
         .send()
         .await?
         .assert_error(
@@ -755,7 +755,7 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
     master.sessions_without_sso = 2;
     fx.store.upsert_user(master.clone()).await?;
 
-    let reply = fx.post(END_SESSIONS).as_master().send().await?;
+    let reply = fx.post(END_SESSIONS).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json, json!({ "endedSessionCount": 4 }));
     let sessions: Vec<(String, u32)> = users_by_id(&fx)
@@ -773,7 +773,7 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
         ]
     );
 
-    let reply = fx.post(CLEAR_SIGN_IN).as_master().send().await?;
+    let reply = fx.post(CLEAR_SIGN_IN).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json, json!({ "clearedUserCount": 2 }));
     let owner = user(&fx, OWNER).await?;
@@ -813,8 +813,8 @@ async fn an_image_route_answers_every_miss_as_a_file_that_does_not_exist() -> Te
         fx.get("/api/file/image/access-token/no-such-token"),
         fx.get("/api/file/image/not-an-id"),
         fx.get(&format!("/api/file/image/{OTHER_FILE}")),
-        fx.get(&format!("/api/file/image/{FILE}")).as_master(),
-        fx.get(&format!("/api/file/image/{FILE}")).as_owner(),
+        fx.get(&format!("/api/file/image/{FILE}")).by_master(),
+        fx.get(&format!("/api/file/image/{FILE}")).by_owner(),
     ] {
         call.send()
             .await?
@@ -822,7 +822,7 @@ async fn an_image_route_answers_every_miss_as_a_file_that_does_not_exist() -> Te
     }
     let reply = fx
         .get(&format!("/api/file/image/access-token/%20token-{FILE}%20"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     reply.assert_ok();
@@ -843,20 +843,20 @@ async fn a_custom_fields_file_goes_to_whoever_may_read_its_record() -> TestResul
     fx.store.insert_file(file);
     let uri = custom_field_file(FILE);
     for call in [
-        fx.get(&uri).as_owner(),
-        fx.get(&uri).as_member(),
+        fx.get(&uri).by_owner(),
+        fx.get(&uri).by_member(),
         fx.get(&uri).bearer(&fx.member),
-        fx.get(&uri).as_master(),
-        fx.get(&uri).as_api_key(),
-        fx.get(&uri).as_read_only_api_key(),
-        fx.get(&uri).as_read_only_mcp(),
+        fx.get(&uri).by_master(),
+        fx.get(&uri).with_api_key(),
+        fx.get(&uri).with_read_only_api_key(),
+        fx.get(&uri).through_read_only_mcp(),
         fx.get(&format!(
             "/api/custom-field-file/{}/incident/{}/{}",
             PROJECT.to_uppercase(),
             RECORD.to_uppercase(),
             FILE.to_uppercase()
         ))
-        .as_owner(),
+        .by_owner(),
     ] {
         let reply = call.send().await?;
         reply.assert_ok();
@@ -896,39 +896,39 @@ async fn a_custom_fields_file_is_not_found_for_anybody_who_may_not_read_it() -> 
         fx.get(&format!(
             "/api/custom-field-file/{PROJECT}/ticket/{RECORD}/{FILE}"
         ))
-        .as_owner(),
+        .by_owner(),
         fx.get(&format!(
             "/api/custom-field-file/not-a-project/incident/{RECORD}/{FILE}"
         ))
-        .as_owner(),
+        .by_owner(),
         fx.get(&format!(
             "/api/custom-field-file/{PROJECT}/incident/not-a-record/{FILE}"
         ))
-        .as_owner(),
+        .by_owner(),
         fx.get(&format!(
             "/api/custom-field-file/{PROJECT}/incident/{RECORD}/not-a-file"
         ))
-        .as_owner(),
+        .by_owner(),
         fx.get(&custom_field_file(FILE)),
         fx.get(&custom_field_file(FILE)).bearer("not-a-session"),
-        fx.get(&custom_field_file(FILE)).as_outsider(),
-        fx.get(&held_elsewhere).as_member(),
+        fx.get(&custom_field_file(FILE)).by_outsider(),
+        fx.get(&held_elsewhere).by_member(),
         fx.get(&format!(
             "/api/custom-field-file/{UNKNOWN_PROJECT}/incident/{RECORD}/{FILE}"
         ))
-        .as_owner(),
+        .by_owner(),
         fx.get(&format!(
             "/api/custom-field-file/{PROJECT}/alert/{RECORD}/{FILE}"
         ))
-        .as_owner(),
+        .by_owner(),
         fx.get(&format!(
             "/api/custom-field-file/{PROJECT}/incident/{missing_record}/{FILE}"
         ))
-        .as_owner(),
-        fx.get(&custom_field_file(unheld)).as_owner(),
-        fx.get(&custom_field_file(gone)).as_owner(),
-        fx.get(&custom_field_file(OTHER_FILE)).as_owner(),
-        fx.get(&custom_field_file(orphan)).as_owner(),
+        .by_owner(),
+        fx.get(&custom_field_file(unheld)).by_owner(),
+        fx.get(&custom_field_file(gone)).by_owner(),
+        fx.get(&custom_field_file(OTHER_FILE)).by_owner(),
+        fx.get(&custom_field_file(orphan)).by_owner(),
     ] {
         call.send()
             .await?
@@ -940,7 +940,7 @@ async fn a_custom_fields_file_is_not_found_for_anybody_who_may_not_read_it() -> 
     unreadable.custom_fields_readable = false;
     fx.store.insert_custom_field_record(unreadable);
     fx.get(&custom_field_file(FILE))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
@@ -950,18 +950,18 @@ async fn a_custom_fields_file_is_not_found_for_anybody_who_may_not_read_it() -> 
     restricted.allowed_reader_user_ids = Some(vec![OWNER.to_uppercase()]);
     fx.store.insert_custom_field_record(restricted);
     fx.get(&custom_field_file(FILE))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_ok();
     fx.get(&custom_field_file(FILE))
-        .as_master()
+        .by_master()
         .send()
         .await?
         .assert_ok();
     for call in [
-        fx.get(&custom_field_file(FILE)).as_member(),
-        fx.get(&custom_field_file(FILE)).as_api_key(),
+        fx.get(&custom_field_file(FILE)).by_member(),
+        fx.get(&custom_field_file(FILE)).with_api_key(),
     ] {
         call.send()
             .await?
@@ -1037,7 +1037,10 @@ async fn the_server_settings_take_a_master_admins_own_session() -> TestResult {
         let route = format!("{method} {uri}");
         let reply = request(&fx, method, uri).send().await?;
         assert_refused(&reply, StatusCode::UNAUTHORIZED, SIGN_IN_FIRST, &route);
-        let reply = request(&fx, method, uri).as_master_api_key().send().await?;
+        let reply = request(&fx, method, uri)
+            .with_master_api_key()
+            .send()
+            .await?;
         assert_refused(
             &reply,
             StatusCode::UNAUTHORIZED,
@@ -1045,11 +1048,11 @@ async fn the_server_settings_take_a_master_admins_own_session() -> TestResult {
             &route,
         );
         for call in [
-            request(&fx, method, uri).as_owner(),
-            request(&fx, method, uri).as_member(),
-            request(&fx, method, uri).as_outsider(),
-            request(&fx, method, uri).as_api_key(),
-            request(&fx, method, uri).as_read_only_mcp(),
+            request(&fx, method, uri).by_owner(),
+            request(&fx, method, uri).by_member(),
+            request(&fx, method, uri).by_outsider(),
+            request(&fx, method, uri).with_api_key(),
+            request(&fx, method, uri).through_read_only_mcp(),
         ] {
             let reply = call.send().await?;
             assert_refused(
@@ -1074,7 +1077,7 @@ async fn the_server_settings_take_a_master_admins_own_session() -> TestResult {
 async fn the_setup_checklist_is_read_by_a_master_admin_or_the_master_api_key() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/global-config/setup-checklist";
-    for call in [fx.get(uri).as_master(), fx.get(uri).as_master_api_key()] {
+    for call in [fx.get(uri).by_master(), fx.get(uri).with_master_api_key()] {
         let reply = call.send().await?;
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "hidden": false, "choices": {} }));
@@ -1083,7 +1086,7 @@ async fn the_setup_checklist_is_read_by_a_master_admin_or_the_master_api_key() -
         .send()
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
-    for call in [fx.get(uri).as_owner(), fx.get(uri).as_api_key()] {
+    for call in [fx.get(uri).by_owner(), fx.get(uri).with_api_key()] {
         call.send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
@@ -1099,7 +1102,7 @@ async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestRes
     let choice = "/api/global-config/setup-checklist/choice";
     let reply = fx
         .post(choice)
-        .as_master()
+        .by_master()
         .json(json!({ "step": "backups", "choice": "backed-up" }))
         .send()
         .await?;
@@ -1107,7 +1110,7 @@ async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestRes
     assert_eq!(reply.json, json!({ "choices": { "backups": "backed-up" } }));
     let reply = fx
         .post(choice)
-        .as_master()
+        .by_master()
         .json(json!({ "step": "email", "choice": "email-and-push-only" }))
         .send()
         .await?;
@@ -1130,7 +1133,7 @@ async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestRes
         ),
     ] {
         fx.post(choice)
-            .as_master()
+            .by_master()
             .json(body)
             .send()
             .await?
@@ -1138,7 +1141,7 @@ async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestRes
     }
 
     let hide = "/api/global-config/setup-checklist/hide";
-    let reply = fx.post(hide).as_master().send().await?;
+    let reply = fx.post(hide).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json, json!({ "hidden": true }));
     let cfg = fx.store.get_global_config().await?;
@@ -1146,13 +1149,13 @@ async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestRes
     assert_eq!(serde_json::to_value(&cfg.setup_checklist_choices)?, both);
     let reply = fx
         .get("/api/global-config/setup-checklist")
-        .as_master()
+        .by_master()
         .send()
         .await?;
     assert_eq!(reply.json, json!({ "hidden": true, "choices": both }));
     let reply = fx
         .post(hide)
-        .as_master()
+        .by_master()
         .json(json!({ "hidden": false }))
         .send()
         .await?;
@@ -1188,7 +1191,7 @@ async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResul
         expect("/api/global-config/email-log", json!({ "logs": [] })),
     ];
     for (uri, body) in set_up {
-        let reply = fx.get(uri).as_master().send().await?;
+        let reply = fx.get(uri).by_master().send().await?;
         reply.assert_ok();
         assert_eq!(reply.json, body, "{uri}");
     }
@@ -1220,7 +1223,7 @@ async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResul
         expect("/api/global-config/email-log", json!({ "logs": [log] })),
     ];
     for (uri, body) in not_set_up {
-        let reply = fx.get(uri).as_master().send().await?;
+        let reply = fx.get(uri).by_master().send().await?;
         assert_eq!(reply.json, body, "{uri}");
     }
     Ok(())
@@ -1234,10 +1237,10 @@ async fn the_require_sso_card_counts_sessions_and_saved_sign_in_settings() -> Te
     let fx = Fixture::new()?;
     let sessions = "/api/global-config/sessions-without-sso";
     let saved = "/api/global-config/saved-sign-in-settings";
-    let reply = fx.get(sessions).as_master().send().await?;
+    let reply = fx.get(sessions).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json, json!({ "sessionCount": 4 }));
-    let reply = fx.get(saved).as_master().send().await?;
+    let reply = fx.get(saved).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json, json!({ "clearableUserCount": 3 }));
 
@@ -1250,9 +1253,9 @@ async fn the_require_sso_card_counts_sessions_and_saved_sign_in_settings() -> Te
     outsider.has_local_sign_in = false;
     outsider.sessions_without_sso = 0;
     fx.store.upsert_user(outsider).await?;
-    let reply = fx.get(sessions).as_master().send().await?;
+    let reply = fx.get(sessions).by_master().send().await?;
     assert_eq!(reply.json, json!({ "sessionCount": 7 }));
-    let reply = fx.get(saved).as_master().send().await?;
+    let reply = fx.get(saved).by_master().send().await?;
     assert_eq!(reply.json, json!({ "clearableUserCount": 2 }));
     Ok(())
 }
@@ -1263,7 +1266,7 @@ async fn the_require_sso_card_counts_sessions_and_saved_sign_in_settings() -> Te
 async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/global-config/resolved-record-retention/projects-reached";
-    let reply = fx.get(uri).as_master().send().await?;
+    let reply = fx.get(uri).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1272,7 +1275,7 @@ async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> Tes
     let mut acme = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
     acme.retention.eligible_incidents = 3;
     fx.store.upsert_project(acme).await?;
-    let reply = fx.get(uri).as_master().send().await?;
+    let reply = fx.get(uri).by_master().send().await?;
     assert_eq!(
         reply.json,
         json!({ "projectsReached": 1, "totalProjects": 2 })
@@ -1284,7 +1287,7 @@ async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> Tes
         .ok_or("no project")?;
     other.retention.eligible_alerts = 1;
     fx.store.upsert_project(other).await?;
-    let reply = fx.get(uri).as_master().send().await?;
+    let reply = fx.get(uri).by_master().send().await?;
     assert_eq!(
         reply.json,
         json!({ "projectsReached": 2, "totalProjects": 2 })
@@ -1298,7 +1301,7 @@ async fn a_master_admin_reads_the_version_and_the_edition() -> TestResult {
     let fx = Fixture::new()?;
     let reply = fx
         .get("/api/global-config/update-status")
-        .as_master()
+        .by_master()
         .send()
         .await?;
     reply.assert_ok();
@@ -1307,14 +1310,14 @@ async fn a_master_admin_reads_the_version_and_the_edition() -> TestResult {
         json!({ "currentVersion": "18.7.0", "upToDate": true })
     );
     let license = "/api/global-config/license";
-    let reply = fx.get(license).as_master().send().await?;
+    let reply = fx.get(license).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
         json!({ "edition": "Enterprise", "active": true })
     );
     fx.resolver.set_enterprise_edition(false);
-    let reply = fx.get(license).as_master().send().await?;
+    let reply = fx.get(license).by_master().send().await?;
     assert_eq!(
         reply.json,
         json!({ "edition": "Community", "active": true })
@@ -1329,7 +1332,7 @@ async fn trying_the_call_and_sms_gateway_takes_a_number() -> TestResult {
     let uri = "/api/global-config/call-and-sms-gateway/test";
     let reply = fx
         .post(uri)
-        .as_master()
+        .by_master()
         .json(json!({ "to": "+15551230100" }))
         .send()
         .await?;
@@ -1341,7 +1344,7 @@ async fn trying_the_call_and_sms_gateway_takes_a_number() -> TestResult {
         json!({ "to": 15551230100_u64 }),
     ] {
         fx.post(uri)
-            .as_master()
+            .by_master()
             .json(body)
             .send()
             .await?
@@ -1360,13 +1363,13 @@ async fn the_outage_notifications_card_counts_and_tests_the_destinations() -> Te
     let fx = Fixture::new()?;
     let alerts = "/api/global-config/server-alerts";
     let test = "/api/global-config/server-alerts/test";
-    let reply = fx.get(alerts).as_master().send().await?;
+    let reply = fx.get(alerts).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
         json!({ "destinationCount": 0, "enabled": false })
     );
-    let reply = fx.post(test).as_master().send().await?;
+    let reply = fx.post(test).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json, json!({ "sent": true, "deliveredCount": 0 }));
 
@@ -1377,12 +1380,12 @@ async fn the_outage_notifications_card_counts_and_tests_the_destinations() -> Te
         ];
     })
     .await?;
-    let reply = fx.get(alerts).as_master().send().await?;
+    let reply = fx.get(alerts).by_master().send().await?;
     assert_eq!(
         reply.json,
         json!({ "destinationCount": 2, "enabled": true })
     );
-    let reply = fx.post(test).as_master().send().await?;
+    let reply = fx.post(test).by_master().send().await?;
     assert_eq!(reply.json, json!({ "sent": true, "deliveredCount": 2 }));
     Ok(())
 }
@@ -1405,7 +1408,7 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
         ),
     ] {
         fx.post(DESTINATIONS)
-            .as_master()
+            .by_master()
             .json(body)
             .send()
             .await?
@@ -1425,7 +1428,7 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
     for uri in [remove, test] {
         for body in [json!({}), json!({ "id": 1 })] {
             fx.post(uri)
-                .as_master()
+                .by_master()
                 .json(body)
                 .send()
                 .await?
@@ -1433,14 +1436,14 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
         }
     }
     fx.post(test)
-        .as_master()
+        .by_master()
         .json(json!({ "id": "d9" }))
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Server alert destination not found.");
     let reply = fx
         .post(test)
-        .as_master()
+        .by_master()
         .json(json!({ "id": "d2" }))
         .send()
         .await?;
@@ -1449,7 +1452,7 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
 
     let reply = fx
         .post(remove)
-        .as_master()
+        .by_master()
         .json(json!({ "id": "d9" }))
         .send()
         .await?;
@@ -1457,7 +1460,7 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
     assert_eq!(reply.json, json!({ "removed": false, "id": "d9" }));
     let reply = fx
         .post(remove)
-        .as_master()
+        .by_master()
         .json(json!({ "id": "d1" }))
         .send()
         .await?;
@@ -1481,7 +1484,7 @@ async fn a_master_admin_switches_the_servers_products() -> TestResult {
     let uri = "/api/global-config/server-products";
     let reply = fx
         .post(uri)
-        .as_master()
+        .by_master()
         .json(json!({ "products": { "network": false, "kubernetes": "off", "ai": true } }))
         .send()
         .await?;
@@ -1494,12 +1497,12 @@ async fn a_master_admin_switches_the_servers_products() -> TestResult {
         serde_json::to_value(fx.store.get_global_config().await?.server_products)?,
         products
     );
-    let reply = fx.get(uri).as_master().send().await?;
+    let reply = fx.get(uri).by_master().send().await?;
     assert_eq!(reply.json, json!({ "products": products }));
 
     for body in [json!({}), json!({ "products": ["network"] })] {
         fx.post(uri)
-            .as_master()
+            .by_master()
             .json(body)
             .send()
             .await?
@@ -1515,14 +1518,14 @@ async fn a_master_admin_switches_the_servers_products() -> TestResult {
 async fn the_master_api_key_is_shown_once_and_kept_as_a_hash() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/global-config/master-api-key";
-    let reply = fx.get(uri).as_master().send().await?;
+    let reply = fx.get(uri).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
         json!({ "configured": false, "apiKeyHint": null })
     );
 
-    let reply = fx.post(uri).as_master().send().await?;
+    let reply = fx.post(uri).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(reply.header("cache-control"), Some("no-store"));
     let key = reply.json["apiKey"].as_str().ok_or("no key")?.to_string();
@@ -1534,13 +1537,13 @@ async fn the_master_api_key_is_shown_once_and_kept_as_a_hash() -> TestResult {
     assert_eq!(hash.len(), 64);
     assert!(!hash.contains(&key));
     assert_eq!(cfg.master_api_key_hint.as_deref(), Some(hint.as_str()));
-    let reply = fx.get(uri).as_master().send().await?;
+    let reply = fx.get(uri).by_master().send().await?;
     assert_eq!(
         reply.json,
         json!({ "configured": true, "apiKeyHint": hint })
     );
 
-    let reply = fx.post(uri).as_master().send().await?;
+    let reply = fx.post(uri).by_master().send().await?;
     let second = reply.json["apiKey"].as_str().ok_or("no key")?;
     assert_ne!(second, key);
     assert_ne!(
@@ -1636,7 +1639,7 @@ async fn a_fields_option_usage_is_read_by_whoever_may_open_its_project() -> Test
         fx.store
             .insert_custom_field_definition(definition(table_path, PROJECT));
         let uri = option_usage(table_path, FIELD);
-        for call in [fx.get(&uri).as_owner(), fx.post(&uri).as_member()] {
+        for call in [fx.get(&uri).by_owner(), fx.post(&uri).by_member()] {
             let reply = call.send().await?;
             reply.assert_ok();
             assert_eq!(reply.json, usage, "{uri}");
@@ -1657,11 +1660,11 @@ async fn a_fields_option_usage_is_read_by_whoever_may_open_its_project() -> Test
     }
     let uri = option_usage("/incident-custom-field", &FIELD.to_uppercase());
     for call in [
-        fx.get(&uri).as_master(),
-        fx.get(&uri).as_master_api_key().project(PROJECT),
-        fx.get(&uri).as_api_key(),
-        fx.get(&uri).as_read_only_api_key(),
-        fx.get(&uri).as_read_only_mcp(),
+        fx.get(&uri).by_master(),
+        fx.get(&uri).with_master_api_key().project(PROJECT),
+        fx.get(&uri).with_api_key(),
+        fx.get(&uri).with_read_only_api_key(),
+        fx.get(&uri).through_read_only_mcp(),
     ] {
         let reply = call.send().await?;
         reply.assert_ok();
@@ -1680,7 +1683,7 @@ async fn a_fields_option_usage_is_kept_to_its_own_project_and_table() -> TestRes
         .insert_custom_field_definition(definition("/incident-custom-field", PROJECT));
     let uri = option_usage("/incident-custom-field", FIELD);
     fx.get(&option_usage("/incident-custom-field", "not-a-field"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(
@@ -1696,19 +1699,19 @@ async fn a_fields_option_usage_is_kept_to_its_own_project_and_table() -> TestRes
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
-    fx.get(&uri).as_outsider().send().await?.assert_error(
+    fx.get(&uri).by_outsider().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "You do not have access to this project.",
     );
     let not_found = "Custom field definition not found.";
     for call in [
         fx.get(&option_usage("/alert-custom-field", FIELD))
-            .as_owner(),
+            .by_owner(),
         fx.get(&option_usage(
             "/incident-custom-field",
             "cf000000-0000-4000-8000-000000000099",
         ))
-        .as_owner(),
+        .by_owner(),
         fx.get(&uri).bearer(&fx.master).project(OTHER_PROJECT),
     ] {
         call.send()
@@ -1739,7 +1742,7 @@ async fn a_projects_owner_recharges_its_sms_and_call_balance() -> TestResult {
     let fx = Fixture::new()?;
     let reply = fx
         .post(RECHARGE)
-        .as_owner()
+        .by_owner()
         .json(json!({ "amount": 25 }))
         .send()
         .await?;
@@ -1761,7 +1764,7 @@ async fn a_projects_owner_recharges_its_sms_and_call_balance() -> TestResult {
     grant(&fx.resolver, MEMBER, PROJECT, &["ManageProjectBilling"]);
     let reply = fx
         .post(RECHARGE)
-        .as_member()
+        .by_member()
         .json(json!({ "amount": 20.5 }))
         .send()
         .await?;
@@ -1771,7 +1774,7 @@ async fn a_projects_owner_recharges_its_sms_and_call_balance() -> TestResult {
     );
     let reply = fx
         .post(RECHARGE)
-        .as_master()
+        .by_master()
         .json(json!({ "amount": 30, "projectId": OTHER_PROJECT }))
         .send()
         .await?;
@@ -1798,28 +1801,30 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
             SIGN_IN_FIRST,
         ),
         (
-            fx.post(RECHARGE).as_api_key().json(fifty.clone()),
+            fx.post(RECHARGE).with_api_key().json(fifty.clone()),
             StatusCode::UNPROCESSABLE_ENTITY,
             "This endpoint requires a signed-in user session and cannot be called with an API key.",
         ),
         (
-            fx.post(RECHARGE).as_read_only_mcp().json(fifty.clone()),
+            fx.post(RECHARGE)
+                .through_read_only_mcp()
+                .json(fifty.clone()),
             StatusCode::UNPROCESSABLE_ENTITY,
             "This credential is read-only and cannot perform write operations.",
         ),
         (
-            fx.post(RECHARGE).as_member().json(fifty.clone()),
+            fx.post(RECHARGE).by_member().json(fifty.clone()),
             StatusCode::BAD_REQUEST,
             NO_RECHARGE_PERMISSION,
         ),
         (
-            fx.post(RECHARGE).as_outsider().json(fifty.clone()),
+            fx.post(RECHARGE).by_outsider().json(fifty.clone()),
             StatusCode::BAD_REQUEST,
             NO_RECHARGE_PERMISSION,
         ),
         (
             fx.post(RECHARGE)
-                .as_owner()
+                .by_owner()
                 .json(json!({ "amount": 50, "projectId": OTHER_PROJECT })),
             StatusCode::BAD_REQUEST,
             NO_RECHARGE_PERMISSION,
@@ -1831,20 +1836,20 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
         ),
         (
             fx.post(RECHARGE)
-                .as_owner()
+                .by_owner()
                 .json(json!({ "amount": 50, "projectId": "not-a-project" })),
             StatusCode::BAD_REQUEST,
             "Invalid projectId",
         ),
         (
             fx.post(RECHARGE)
-                .as_master()
+                .by_master()
                 .json(json!({ "amount": 50, "projectId": UNKNOWN_PROJECT })),
             StatusCode::NOT_FOUND,
             "Project not found.",
         ),
         (
-            fx.post(RECHARGE).as_owner().raw(b"[50]"),
+            fx.post(RECHARGE).by_owner().raw(b"[50]"),
             StatusCode::BAD_REQUEST,
             "Request body must be a JSON object.",
         ),
@@ -1861,7 +1866,7 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
         (json!("19.99"), "Amount cannot be less than 20"),
     ] {
         fx.post(RECHARGE)
-            .as_owner()
+            .by_owner()
             .json(json!({ "amount": amount }))
             .send()
             .await?
@@ -1879,7 +1884,7 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
 async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/notification/auto-recharge-state";
-    for call in [fx.get(uri).as_member(), fx.get(uri).as_master()] {
+    for call in [fx.get(uri).by_member(), fx.get(uri).by_master()] {
         let reply = call.send().await?;
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "state": "Ready" }));
@@ -1893,7 +1898,7 @@ async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
         let mut project = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
         project.auto_recharge_state = stored.to_string();
         fx.store.upsert_project(project).await?;
-        let reply = fx.get(uri).as_owner().send().await?;
+        let reply = fx.get(uri).by_owner().send().await?;
         assert_eq!(reply.json, json!({ "state": read }), "{stored}");
     }
 
@@ -1912,12 +1917,12 @@ async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
             "Project ID is required.",
         ),
         (
-            fx.get(uri).as_api_key(),
+            fx.get(uri).with_api_key(),
             StatusCode::UNPROCESSABLE_ENTITY,
             "This endpoint requires a signed-in user session and cannot be called with an API key.",
         ),
         (
-            fx.get(uri).as_outsider(),
+            fx.get(uri).by_outsider(),
             StatusCode::UNPROCESSABLE_ENTITY,
             "You are not a member of this project.",
         ),
@@ -2010,7 +2015,7 @@ async fn a_verified_custom_domain_has_its_certificate_ordered_and_reissued() -> 
             .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
         let reply = fx
             .get(&format!("{base}/verify-cname/{DOMAIN}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?;
         reply.assert_ok();
@@ -2034,7 +2039,7 @@ async fn a_verified_custom_domain_has_its_certificate_ordered_and_reissued() -> 
 
         let reply = fx
             .get(&format!("{base}/order-ssl/{DOMAIN}"))
-            .as_api_key()
+            .with_api_key()
             .send()
             .await?;
         reply.assert_ok();
@@ -2042,7 +2047,7 @@ async fn a_verified_custom_domain_has_its_certificate_ordered_and_reissued() -> 
 
         let reply = fx
             .get(&format!("{base}/reissue-ssl/{}", DOMAIN.to_uppercase()))
-            .as_master()
+            .by_master()
             .send()
             .await?;
         reply.assert_ok();
@@ -2080,7 +2085,7 @@ async fn each_kind_of_custom_domain_is_changed_with_its_own_permission() -> Test
         );
         if kind != CustomDomainKind::StatusPage {
             fx.get(&uri)
-                .as_member()
+                .by_member()
                 .send()
                 .await?
                 .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refused);
@@ -2091,9 +2096,9 @@ async fn each_kind_of_custom_domain_is_changed_with_its_own_permission() -> Test
             PROJECT,
             &["ProjectMember", permission],
         );
-        fx.get(&uri).as_member().send().await?.assert_ok();
+        fx.get(&uri).by_member().send().await?.assert_ok();
         grant(&fx.resolver, MEMBER, PROJECT, &["ProjectAdmin"]);
-        fx.get(&uri).as_member().send().await?.assert_ok();
+        fx.get(&uri).by_member().send().await?.assert_ok();
     }
     Ok(())
 }
@@ -2117,18 +2122,18 @@ async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestRes
             let uri = format!("{base}/{action}/{DOMAIN}");
             for (call, status, message) in [
                 (
-                    fx.get(&format!("{base}/{action}/not-a-domain")).as_owner(),
+                    fx.get(&format!("{base}/{action}/not-a-domain")).by_owner(),
                     StatusCode::BAD_REQUEST,
                     "The domain ID is not valid.",
                 ),
                 (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
                 (
-                    fx.get(&uri).as_read_only_api_key(),
+                    fx.get(&uri).with_read_only_api_key(),
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "This credential is read-only and cannot perform write operations.",
                 ),
                 (
-                    fx.get(&uri).as_read_only_mcp(),
+                    fx.get(&uri).through_read_only_mcp(),
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "This credential is read-only and cannot perform write operations.",
                 ),
@@ -2138,18 +2143,18 @@ async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestRes
                     "Project ID is required.",
                 ),
                 (
-                    fx.get(&uri).as_member(),
+                    fx.get(&uri).by_member(),
                     StatusCode::UNPROCESSABLE_ENTITY,
                     refused,
                 ),
                 (
-                    fx.get(&uri).as_outsider(),
+                    fx.get(&uri).by_outsider(),
                     StatusCode::UNPROCESSABLE_ENTITY,
                     refused,
                 ),
                 (
                     fx.get(&format!("{base}/{action}/{OTHER_DOMAIN}"))
-                        .as_owner(),
+                        .by_owner(),
                     StatusCode::BAD_REQUEST,
                     DOMAIN_NOT_CHANGEABLE_MESSAGE,
                 ),
@@ -2157,7 +2162,7 @@ async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestRes
                     fx.get(&format!(
                         "{base}/{action}/d0000000-0000-4000-8000-000000000099"
                     ))
-                    .as_owner(),
+                    .by_owner(),
                     StatusCode::BAD_REQUEST,
                     DOMAIN_NOT_CHANGEABLE_MESSAGE,
                 ),
@@ -2180,7 +2185,7 @@ async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestRes
             .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
         for action in ["verify-cname", "order-ssl", "reissue-ssl"] {
             for call in [
-                off.get(&format!("{base}/{action}/{DOMAIN}")).as_owner(),
+                off.get(&format!("{base}/{action}/{DOMAIN}")).by_owner(),
                 off.get(&format!("{base}/{action}/not-a-domain")),
             ] {
                 call.send()
@@ -2205,7 +2210,7 @@ async fn no_certificate_is_ordered_for_a_domain_whose_cname_is_not_verified() ->
             .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
         verifier.failing_domains.write().insert(host.to_string());
         fx.get(&format!("{base}/verify-cname/{DOMAIN}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(
@@ -2213,7 +2218,7 @@ async fn no_certificate_is_ordered_for_a_domain_whose_cname_is_not_verified() ->
                 &format!("CNAME record for {host} does not point to {cname}."),
             );
         fx.get(&format!("{base}/order-ssl/{DOMAIN}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(
@@ -2221,7 +2226,7 @@ async fn no_certificate_is_ordered_for_a_domain_whose_cname_is_not_verified() ->
                 "Verify the domain's CNAME record before ordering an SSL certificate.",
             );
         fx.get(&format!("{base}/reissue-ssl/{DOMAIN}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(
@@ -2256,9 +2261,9 @@ async fn whoever_may_open_a_project_checks_its_custom_domains_dns() -> TestResul
             .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
         let uri = format!("{base}/check-dns/{DOMAIN}");
         for call in [
-            fx.get(&uri).as_member(),
-            fx.get(&uri).as_read_only_api_key(),
-            fx.get(&uri).as_master(),
+            fx.get(&uri).by_member(),
+            fx.get(&uri).with_read_only_api_key(),
+            fx.get(&uri).by_master(),
         ] {
             let reply = call.send().await?;
             reply.assert_ok();
@@ -2271,7 +2276,7 @@ async fn whoever_may_open_a_project_checks_its_custom_domains_dns() -> TestResul
         }
         for (call, status, message) in [
             (
-                fx.get(&format!("{base}/check-dns/not-a-domain")).as_owner(),
+                fx.get(&format!("{base}/check-dns/not-a-domain")).by_owner(),
                 StatusCode::BAD_REQUEST,
                 "The domain ID is not valid.",
             ),
@@ -2282,13 +2287,13 @@ async fn whoever_may_open_a_project_checks_its_custom_domains_dns() -> TestResul
                 "Project ID is required.",
             ),
             (
-                fx.get(&uri).as_outsider(),
+                fx.get(&uri).by_outsider(),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "You do not have access to this project.",
             ),
             (
                 fx.get(&format!("{base}/check-dns/{OTHER_DOMAIN}"))
-                    .as_owner(),
+                    .by_owner(),
                 StatusCode::BAD_REQUEST,
                 DOMAIN_NOT_CHANGEABLE_MESSAGE,
             ),
@@ -2328,8 +2333,8 @@ async fn anybody_signed_in_reads_whether_custom_domains_are_ready() -> TestResul
     for (kind, cname, variable, helm) in expected {
         let uri = format!("{}/server-readiness", kind_of(kind).0);
         for call in [
-            fx.get(&uri).as_outsider(),
-            fx.get(&uri).as_read_only_api_key(),
+            fx.get(&uri).by_outsider(),
+            fx.get(&uri).with_read_only_api_key(),
         ] {
             let reply = call.send().await?;
             reply.assert_ok();
@@ -2353,7 +2358,7 @@ async fn anybody_signed_in_reads_whether_custom_domains_are_ready() -> TestResul
     let off = Fixture::build(config, |_| {})?;
     let reply = off
         .get("/api/dashboard-domain/server-readiness")
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(
@@ -2386,8 +2391,8 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
             .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
         let uri = format!("{base}/certificates/{PARENT}");
         for call in [
-            fx.get(&uri).as_member(),
-            fx.get(&uri).as_read_only_api_key(),
+            fx.get(&uri).by_member(),
+            fx.get(&uri).with_read_only_api_key(),
         ] {
             let reply = call.send().await?;
             reply.assert_ok();
@@ -2406,7 +2411,7 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
             .get(&format!(
                 "{base}/certificates/e0000000-0000-4000-8000-000000000099"
             ))
-            .as_owner()
+            .by_owner()
             .send()
             .await?;
         assert_eq!(
@@ -2416,7 +2421,7 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
         for (call, status, message) in [
             (
                 fx.get(&format!("{base}/certificates/not-a-parent"))
-                    .as_owner(),
+                    .by_owner(),
                 StatusCode::BAD_REQUEST,
                 "Invalid parent ID.",
             ),
@@ -2427,7 +2432,7 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
                 "Project ID is required.",
             ),
             (
-                fx.get(&uri).as_outsider(),
+                fx.get(&uri).by_outsider(),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "You do not have access to this project.",
             ),
@@ -2461,7 +2466,7 @@ async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
         .failing_domains
         .write()
         .insert("acme.test".to_string());
-    fx.get(&uri).as_owner().send().await?.assert_error(
+    fx.get(&uri).by_owner().send().await?.assert_error(
         StatusCode::BAD_REQUEST,
         "TXT record for acme.test did not match.",
     );
@@ -2471,10 +2476,10 @@ async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
     verifier.failing_domains.write().clear();
     grant(&fx.resolver, MEMBER, PROJECT, &["EditProjectDomain"]);
     for call in [
-        fx.get(&uri).as_owner(),
-        fx.get(&uri).as_api_key(),
-        fx.get(&uri).as_master(),
-        fx.get(&uri).as_member(),
+        fx.get(&uri).by_owner(),
+        fx.get(&uri).with_api_key(),
+        fx.get(&uri).by_master(),
+        fx.get(&uri).by_member(),
     ] {
         let reply = call.send().await?;
         reply.assert_ok();
@@ -2502,7 +2507,7 @@ async fn verifying_a_projects_domain_is_refused_to_anybody_who_may_not() -> Test
     let refused = "You do not have permission to verify this domain.";
     for (call, status, message) in [
         (
-            fx.get("/api/domain/check-txt/not-a-domain").as_owner(),
+            fx.get("/api/domain/check-txt/not-a-domain").by_owner(),
             StatusCode::BAD_REQUEST,
             "Invalid domain ID.",
         ),
@@ -2513,28 +2518,28 @@ async fn verifying_a_projects_domain_is_refused_to_anybody_who_may_not() -> Test
             "Project ID is required.",
         ),
         (
-            fx.get(&uri).as_read_only_api_key(),
+            fx.get(&uri).with_read_only_api_key(),
             StatusCode::UNPROCESSABLE_ENTITY,
             "This credential is read-only and cannot perform write operations.",
         ),
         (
-            fx.get(&uri).as_member(),
+            fx.get(&uri).by_member(),
             StatusCode::UNPROCESSABLE_ENTITY,
             refused,
         ),
         (
-            fx.get(&uri).as_outsider(),
+            fx.get(&uri).by_outsider(),
             StatusCode::UNPROCESSABLE_ENTITY,
             refused,
         ),
         (
-            fx.get(&format!("/api/domain/check-txt/{other}")).as_owner(),
+            fx.get(&format!("/api/domain/check-txt/{other}")).by_owner(),
             StatusCode::BAD_REQUEST,
             DOMAIN_NOT_CHANGEABLE_MESSAGE,
         ),
         (
             fx.get("/api/domain/check-txt/a0000000-0000-4000-8000-000000000099")
-                .as_owner(),
+                .by_owner(),
             StatusCode::BAD_REQUEST,
             DOMAIN_NOT_CHANGEABLE_MESSAGE,
         ),
@@ -2627,7 +2632,7 @@ async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResul
         ("/api/github/install-url", "install"),
         ("/api/github/connect-existing-url", "connect-existing"),
     ] {
-        for call in [fx.get(uri).as_member(), fx.get(uri).as_master()] {
+        for call in [fx.get(uri).by_member(), fx.get(uri).by_master()] {
             let reply = call.send().await?;
             reply.assert_ok();
             assert_eq!(
@@ -2647,12 +2652,12 @@ async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResul
                 "Project ID is required.",
             ),
             (
-                fx.get(uri).as_api_key(),
+                fx.get(uri).with_api_key(),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "This endpoint requires a signed-in user session and cannot be called with an API key.",
             ),
             (
-                fx.get(uri).as_outsider(),
+                fx.get(uri).by_outsider(),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "You are not a member of this project.",
             ),
@@ -2669,7 +2674,7 @@ async fn a_signed_in_person_lists_the_github_installations_they_may_connect() ->
     let fx = Fixture::new()?;
     let uri = "/api/github/installation-choices";
     for (call, user) in [
-        (fx.get(uri).as_owner(), OWNER),
+        (fx.get(uri).by_owner(), OWNER),
         (fx.get(uri).bearer(&fx.outsider), OUTSIDER),
     ] {
         let reply = call.send().await?;
@@ -2687,7 +2692,7 @@ async fn a_signed_in_person_lists_the_github_installations_they_may_connect() ->
         .send()
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
-    fx.get(uri).as_api_key().send().await?.assert_error(
+    fx.get(uri).with_api_key().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "This endpoint requires a signed-in user session and cannot be called with an API key.",
     );

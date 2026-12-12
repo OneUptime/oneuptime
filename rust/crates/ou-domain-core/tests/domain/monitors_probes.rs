@@ -105,7 +105,7 @@ async fn assert_needs_a_project_principal(fx: &Fixture, verb: Verb, uri: &str) -
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
     request(fx, verb, uri)
-        .as_outsider()
+        .by_outsider()
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
@@ -216,12 +216,12 @@ async fn assert_needs_a_writing_project_principal(
 ) -> TestResult {
     assert_needs_a_project_principal(fx, verb, uri).await?;
     request(fx, verb, uri)
-        .as_read_only_api_key()
+        .with_read_only_api_key()
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
     request(fx, verb, uri)
-        .as_read_only_mcp()
+        .through_read_only_mcp()
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
@@ -345,13 +345,13 @@ fn seed_groups(fx: &Fixture) {
 /// id that is not a UUID, and a group of another project or none.
 async fn assert_names_a_group_of_the_project(fx: &Fixture, verb: Verb, route: &str) -> TestResult {
     request(fx, verb, &format!("/api/monitor-group/{route}/nope"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorGroupId.");
     for id in [FOREIGN_GROUP, MISSING] {
         request(fx, verb, &format!("/api/monitor-group/{route}/{id}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Monitor group not found.");
@@ -371,7 +371,7 @@ async fn assert_needs_a_master_administrators_session(
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
     request(fx, verb, uri)
-        .as_master_api_key()
+        .with_master_api_key()
         .send()
         .await?
         .assert_error(
@@ -379,8 +379,8 @@ async fn assert_needs_a_master_administrators_session(
             "Unauthorized: Access token is required.",
         );
     for caller in [
-        request(fx, verb, uri).as_owner(),
-        request(fx, verb, uri).as_api_key(),
+        request(fx, verb, uri).by_owner(),
+        request(fx, verb, uri).with_api_key(),
     ] {
         caller
             .send()
@@ -909,7 +909,7 @@ async fn a_project_principal_converts_a_query_with_ai() -> TestResult {
     let uri = "/api/monitor/import/convert-query-with-ai";
     let reply = fx
         .post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "query": "avg:system.cpu.user{*}", "sourceFormat": "datadog" }))
         .send()
         .await?;
@@ -925,7 +925,7 @@ async fn a_project_principal_converts_a_query_with_ai() -> TestResult {
     );
     let reply = fx
         .post(uri)
-        .as_api_key()
+        .with_api_key()
         .json(json!({ "query": "up" }))
         .send()
         .await?;
@@ -941,20 +941,20 @@ async fn a_project_principal_converts_a_query_with_ai() -> TestResult {
 
     for body in [json!({}), json!({ "query": "  " }), json!({ "query": 3 })] {
         fx.post(uri)
-            .as_owner()
+            .by_owner()
             .json(body)
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, "query is required.");
     }
     fx.post(uri)
-        .as_owner()
+        .by_owner()
         .raw(b"{not json")
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid JSON request body.");
     fx.post(uri)
-        .as_owner()
+        .by_owner()
         .json(json!(["up"]))
         .send()
         .await?
@@ -972,7 +972,7 @@ async fn recommendation_coverage_counts_the_projects_active_monitors() -> TestRe
     let fx = Fixture::new()?;
     seed_monitors(&fx);
     let uri = "/api/monitor/recommendation-coverage";
-    let reply = fx.post(uri).as_api_key().send().await?;
+    let reply = fx.post(uri).with_api_key().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1007,7 +1007,7 @@ async fn kubernetes_warning_event_monitors_are_the_projects_kubernetes_monitors(
     let uri = "/api/monitor/kubernetes-warning-events-monitors";
     let reply = fx
         .post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "clusterId": "prod-eu" }))
         .send()
         .await?;
@@ -1019,7 +1019,7 @@ async fn kubernetes_warning_event_monitors_are_the_projects_kubernetes_monitors(
             "monitors": [{ "id": KUBERNETES_MONITOR, "name": "Cluster events" }],
         })
     );
-    let reply = fx.post(uri).as_member().send().await?;
+    let reply = fx.post(uri).by_member().send().await?;
     assert_eq!(reply.json["clusterId"], "default");
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
@@ -1035,7 +1035,7 @@ async fn host_service_monitors_are_the_projects_server_monitors() -> TestResult 
     let uri = "/api/monitor/host-service-monitors";
     let reply = fx
         .post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "hostId": "host-1" }))
         .send()
         .await?;
@@ -1047,7 +1047,7 @@ async fn host_service_monitors_are_the_projects_server_monitors() -> TestResult 
             "monitors": [{ "id": SERVER_MONITOR, "name": "web-01" }],
         })
     );
-    let reply = fx.post(uri).as_member().send().await?;
+    let reply = fx.post(uri).by_member().send().await?;
     assert_eq!(reply.json["hostId"], "");
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
@@ -1060,7 +1060,7 @@ async fn a_series_has_no_open_records() -> TestResult {
     let uri = "/api/monitor/series-open-records";
     let reply = fx
         .post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "monitorId": MONITOR }))
         .send()
         .await?;
@@ -1074,7 +1074,7 @@ async fn a_series_has_no_open_records() -> TestResult {
             "openAlerts": [],
         })
     );
-    let reply = fx.post(uri).as_member().send().await?;
+    let reply = fx.post(uri).by_member().send().await?;
     assert_eq!(reply.json["monitorId"], "");
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
@@ -1086,7 +1086,7 @@ async fn listing_telemetry_lists_the_projects_monitors() -> TestResult {
     let fx = Fixture::new()?;
     seed_monitors(&fx);
     let uri = "/api/monitor/list-telemetry";
-    let reply = fx.post(uri).as_member().send().await?;
+    let reply = fx.post(uri).by_member().send().await?;
     reply.assert_ok();
     let mut items = reply.json["items"].as_array().ok_or("no items")?.clone();
     items.sort_by_key(|item| item["monitorId"].to_string());
@@ -1113,7 +1113,7 @@ async fn the_active_monitor_limit_counts_the_projects_active_monitors() -> TestR
     let uri = "/api/monitor/active-monitor-limit";
     let fx = Fixture::new()?;
     seed_monitors(&fx);
-    let reply = fx.get(uri).as_member().send().await?;
+    let reply = fx.get(uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1129,7 +1129,7 @@ async fn the_active_monitor_limit_counts_the_projects_active_monitors() -> TestR
         |_| {},
     )?;
     seed_monitors(&fx);
-    let reply = fx.get(uri).as_api_key().send().await?;
+    let reply = fx.get(uri).with_api_key().send().await?;
     assert_eq!(
         reply.json,
         json!({ "currentCount": 1, "limit": 1, "remaining": 0, "isLimitReached": true })
@@ -1144,7 +1144,7 @@ async fn a_monitor_of_the_project_is_refreshed() -> TestResult {
     let fx = Fixture::new()?;
     seed_monitors(&fx);
     let uri = format!("/api/monitor/refresh-status/{MONITOR}");
-    let reply = fx.get(&uri).as_member().send().await?;
+    let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1152,13 +1152,13 @@ async fn a_monitor_of_the_project_is_refreshed() -> TestResult {
     );
     for id in [FOREIGN_MONITOR, MISSING] {
         fx.get(&format!("/api/monitor/refresh-status/{id}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
     }
     fx.get("/api/monitor/refresh-status/nope")
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorId.");
@@ -1192,12 +1192,12 @@ async fn a_monitors_uptime_is_summed_over_a_window() -> TestResult {
             "uptimePercentage": 50.0,
         },
     });
-    let reply = fx.get(&uri).as_member().send().await?;
+    let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json, thirty_days);
     let reply = fx
         .get(&format!("{uri}?startMs=never&endMs=soon"))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(reply.json, thirty_days);
@@ -1208,7 +1208,7 @@ async fn a_monitors_uptime_is_summed_over_a_window() -> TestResult {
             t - 18 * DAY,
             t - 14 * DAY
         ))
-        .as_api_key()
+        .with_api_key()
         .send()
         .await?;
     assert_eq!(
@@ -1226,12 +1226,12 @@ async fn a_monitors_uptime_is_summed_over_a_window() -> TestResult {
     );
 
     fx.get(&format!("/api/monitor/uptime-summary/{FOREIGN_MONITOR}"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
     fx.get("/api/monitor/uptime-summary/nope")
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorId.");
@@ -1249,7 +1249,7 @@ async fn a_monitors_cloud_resource_suggestions_are_those_stored_on_it() -> TestR
         ..monitor(MONITOR, PROJECT, "API", "API")
     });
     let uri = format!("/api/monitor/cloud-resource-suggestions/{MONITOR}");
-    let reply = fx.get(&uri).as_member().send().await?;
+    let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1261,12 +1261,12 @@ async fn a_monitors_cloud_resource_suggestions_are_those_stored_on_it() -> TestR
     fx.get(&format!(
         "/api/monitor/cloud-resource-suggestions/{FOREIGN_MONITOR}"
     ))
-    .as_owner()
+    .by_owner()
     .send()
     .await?
     .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
     fx.get("/api/monitor/cloud-resource-suggestions/nope")
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorId.");
@@ -1284,7 +1284,7 @@ async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
     let fx = Fixture::new()?;
     seed_templates(&fx);
     let uri = format!("/api/monitor-template/{TEMPLATE}/sync-to-linked-monitors");
-    let reply = fx.post(&uri).as_member().send().await?;
+    let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1295,7 +1295,7 @@ async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
         Some(fx.now_ms())
     );
     fx.advance_ms(5_000);
-    fx.post(&uri).as_api_key().send().await?.assert_ok();
+    fx.post(&uri).with_api_key().send().await?.assert_ok();
     assert_eq!(
         stored_template(&fx, TEMPLATE).await?.last_synced_at_ms,
         Some(fx.now_ms())
@@ -1305,13 +1305,13 @@ async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
         fx.post(&format!(
             "/api/monitor-template/{id}/sync-to-linked-monitors"
         ))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Monitor template not found.");
     }
     fx.post("/api/monitor-template/nope/sync-to-linked-monitors")
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorTemplateId.");
@@ -1325,7 +1325,7 @@ async fn a_template_is_synced_to_one_monitor() -> TestResult {
     let fx = Fixture::new()?;
     seed_templates(&fx);
     let uri = format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/{MONITOR}");
-    let reply = fx.post(&uri).as_member().send().await?;
+    let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1356,7 +1356,7 @@ async fn a_template_is_synced_to_one_monitor() -> TestResult {
     ];
     for (uri, status, message) in cases {
         fx.post(&uri)
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(status, message);
@@ -1371,7 +1371,7 @@ async fn a_monitor_is_linked_to_a_template() -> TestResult {
     let fx = Fixture::new()?;
     seed_templates(&fx);
     let uri = format!("/api/monitor-template/{TEMPLATE}/link-monitor/{SECOND_MONITOR}");
-    let reply = fx.post(&uri).as_member().send().await?;
+    let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1393,7 +1393,7 @@ async fn a_monitor_is_linked_to_a_template() -> TestResult {
         "/api/monitor-template/{TEMPLATE}/link-monitor/{}",
         MONITOR.to_ascii_uppercase()
     );
-    fx.post(&again).as_api_key().send().await?.assert_ok();
+    fx.post(&again).with_api_key().send().await?.assert_ok();
     assert_eq!(
         stored_template(&fx, TEMPLATE).await?.linked_monitor_ids,
         [MONITOR, SECOND_MONITOR]
@@ -1423,7 +1423,7 @@ async fn a_monitor_is_linked_to_a_template() -> TestResult {
     ];
     for (uri, status, message) in cases {
         fx.post(&uri)
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(status, message);
@@ -1438,7 +1438,7 @@ async fn a_monitor_is_unlinked_from_its_template() -> TestResult {
     let fx = Fixture::new()?;
     seed_templates(&fx);
     let uri = format!("/api/monitor-template/{TEMPLATE}/unlink-monitor/{MONITOR}");
-    let reply = fx.post(&uri).as_member().send().await?;
+    let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1477,7 +1477,7 @@ async fn a_monitor_is_unlinked_from_its_template() -> TestResult {
     ];
     for (uri, status, message) in cases {
         fx.post(&uri)
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(status, message);
@@ -1496,7 +1496,7 @@ async fn a_monitor_is_unlinked_only_from_the_template_it_is_linked_to() -> TestR
         fx.post(&format!(
             "/api/monitor-template/{template}/unlink-monitor/{monitor}"
         ))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(
@@ -1533,7 +1533,7 @@ async fn a_template_change_starts_over_the_linked_monitors() -> TestResult {
     let uri = "/api/monitor-template-change/start";
     let reply = fx
         .post(uri)
-        .as_member()
+        .by_member()
         .json(json!({ "monitorTemplateId": TEMPLATE.to_ascii_uppercase() }))
         .send()
         .await?;
@@ -1578,14 +1578,14 @@ async fn a_template_change_starts_over_the_linked_monitors() -> TestResult {
         ),
     ] {
         fx.post(uri)
-            .as_owner()
+            .by_owner()
             .json(body)
             .send()
             .await?
             .assert_error(status, message);
     }
     fx.post(uri)
-        .as_owner()
+        .by_owner()
         .raw(b"[")
         .send()
         .await?
@@ -1598,7 +1598,7 @@ async fn a_template_change_of_the_project_is_read() -> TestResult {
     let fx = Fixture::new()?;
     seed_template_changes(&fx).await?;
     let uri = format!("/api/monitor-template-change/change/{CHANGE}");
-    let reply = fx.get(&uri).as_member().send().await?;
+    let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1613,13 +1613,13 @@ async fn a_template_change_of_the_project_is_read() -> TestResult {
     );
     for id in [FOREIGN_CHANGE, MISSING] {
         fx.get(&format!("/api/monitor-template-change/change/{id}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Template change job not found.");
     }
     fx.get("/api/monitor-template-change/change/nope")
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid changeId.");
@@ -1632,19 +1632,19 @@ async fn the_running_template_changes_are_listed() -> TestResult {
     let fx = Fixture::new()?;
     seed_template_changes(&fx).await?;
     let uri = format!("/api/monitor-template-change/template/{TEMPLATE}/active");
-    let reply = fx.get(&uri).as_member().send().await?;
+    let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(ids_of(&reply.json["changes"])?, [CHANGE]);
     assert_eq!(reply.json["changes"][0]["status"], "Running");
     fx.get("/api/monitor-template-change/template/nope/active")
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorTemplateId.");
     assert_needs_a_project_principal(&fx, Verb::Get, &uri).await?;
 
     let uri = "/api/monitor-template-change/project/active";
-    let reply = fx.get(uri).as_api_key().send().await?;
+    let reply = fx.get(uri).with_api_key().send().await?;
     reply.assert_ok();
     let mut ids = ids_of(&reply.json["changes"])?;
     ids.sort();
@@ -1659,7 +1659,7 @@ async fn an_auto_import_rules_monitors_are_the_projects_monitors() -> TestResult
     let fx = Fixture::new()?;
     seed_monitors(&fx);
     let uri = format!("/api/monitor-template-change/auto-import-rule/{RULE}/monitors");
-    let reply = fx.get(&uri).as_member().send().await?;
+    let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json["ruleId"], RULE);
     let mut monitors = reply.json["monitors"]
@@ -1675,7 +1675,7 @@ async fn an_auto_import_rules_monitors_are_the_projects_monitors() -> TestResult
         ]
     );
     fx.get("/api/monitor-template-change/auto-import-rule/nope/monitors")
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid ruleId.");
@@ -1689,13 +1689,13 @@ async fn a_template_change_is_stopped_and_retried() -> TestResult {
     let fx = Fixture::new()?;
     seed_template_changes(&fx).await?;
     let stop = format!("/api/monitor-template-change/change/{CHANGE}/stop");
-    let reply = fx.post(&stop).as_member().send().await?;
+    let reply = fx.post(&stop).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json["change"]["status"], "Stopped");
     assert_eq!(stored_template_change(&fx, CHANGE).await?.status, "Stopped");
 
     let retry = format!("/api/monitor-template-change/change/{CHANGE}/retry");
-    let reply = fx.post(&retry).as_api_key().send().await?;
+    let reply = fx.post(&retry).with_api_key().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1716,7 +1716,7 @@ async fn a_template_change_is_stopped_and_retried() -> TestResult {
             fx.post(&format!(
                 "/api/monitor-template-change/change/{id}/{action}"
             ))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Template change job not found.");
@@ -1724,7 +1724,7 @@ async fn a_template_change_is_stopped_and_retried() -> TestResult {
         fx.post(&format!(
             "/api/monitor-template-change/change/nope/{action}"
         ))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid changeId.");
@@ -1749,7 +1749,7 @@ async fn a_groups_current_status_is_its_first_monitors() -> TestResult {
         ..monitor(MONITOR, PROJECT, "API", "API")
     });
     let uri = format!("/api/monitor-group/current-status/{GROUP}");
-    let reply = fx.post(&uri).as_member().send().await?;
+    let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1757,7 +1757,7 @@ async fn a_groups_current_status_is_its_first_monitors() -> TestResult {
     );
     let reply = fx
         .post(&format!("/api/monitor-group/current-status/{EMPTY_GROUP}"))
-        .as_api_key()
+        .with_api_key()
         .send()
         .await?;
     assert_eq!(
@@ -1796,7 +1796,7 @@ async fn a_groups_timeline_merges_its_monitors_events() -> TestResult {
         .save_monitor_timeline(FOREIGN_MONITOR, vec![event("f1", OFFLINE, false, t0, None)])
         .await?;
     let uri = format!("/api/monitor-group/timeline/{GROUP}");
-    let reply = fx.post(&uri).as_member().send().await?;
+    let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json["monitorGroupId"], GROUP);
     assert_eq!(ids_of(&reply.json["timeline"])?, ["m1", "s1", "m2"]);
@@ -1824,7 +1824,7 @@ async fn a_groups_monitoring_summary_counts_monitors_on_and_off() -> TestResult 
     let fx = Fixture::new()?;
     seed_groups(&fx);
     let uri = format!("/api/monitor-group/monitoring-summary/{GROUP}");
-    let reply = fx.post(&uri).as_member().send().await?;
+    let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1861,7 +1861,7 @@ async fn a_groups_uptime_adds_up_its_monitors() -> TestResult {
         )
         .await?;
     let uri = format!("/api/monitor-group/uptime-summary/{GROUP}");
-    let reply = fx.get(&uri).as_member().send().await?;
+    let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1879,7 +1879,7 @@ async fn a_groups_uptime_adds_up_its_monitors() -> TestResult {
             t - 16 * DAY,
             t - 12 * DAY
         ))
-        .as_api_key()
+        .with_api_key()
         .send()
         .await?;
     assert_eq!(
@@ -1896,7 +1896,7 @@ async fn a_groups_uptime_adds_up_its_monitors() -> TestResult {
         .get(&format!(
             "/api/monitor-group/uptime-summary/{EMPTY_GROUP}?startMs=x&endMs=y"
         ))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(
@@ -1925,7 +1925,7 @@ async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> Tes
     fx.advance_ms(MINUTE as u64);
 
     let uri = format!("/api/monitor-group/turn-monitoring-off/{GROUP}");
-    let reply = fx.post(&uri).as_member().send().await?;
+    let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1949,7 +1949,7 @@ async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> Tes
     assert!(stored_monitor(&fx, MONITOR).await?.is_monitoring_off);
     assert!(timeline(&fx, SECOND_MONITOR).await?.is_empty());
 
-    let reply = fx.post(&uri).as_api_key().send().await?;
+    let reply = fx.post(&uri).with_api_key().send().await?;
     assert_eq!(reply.json["switchedMonitors"], 0);
     assert_eq!(timeline(&fx, MONITOR).await?.len(), 2);
 
@@ -2000,7 +2000,7 @@ async fn switching_a_groups_monitoring_carries_each_monitors_latest_status_on() 
         fx.post(&format!(
             "/api/monitor-group/turn-monitoring-{on_or_off}/{GROUP}"
         ))
-        .as_member()
+        .by_member()
         .send()
     };
     fx.advance_ms(MINUTE as u64);
@@ -2058,7 +2058,10 @@ async fn anyone_signed_in_lists_the_global_probes() -> TestResult {
     let fx = Fixture::new()?;
     seed_probes(&fx);
     let uri = "/api/probe/global-probes";
-    for caller in [fx.post(uri).bearer(&fx.outsider), fx.post(uri).as_api_key()] {
+    for caller in [
+        fx.post(uri).bearer(&fx.outsider),
+        fx.post(uri).with_api_key(),
+    ] {
         let reply = caller.send().await?;
         reply.assert_ok();
         assert_eq!(reply.json["count"], 2);
@@ -2091,7 +2094,7 @@ async fn work_status_lists_the_probes_the_project_can_use() -> TestResult {
     let fx = Fixture::new()?;
     seed_probes(&fx);
     let uri = "/api/probe/work-status";
-    let reply = fx.get(uri).as_member().send().await?;
+    let reply = fx.get(uri).by_member().send().await?;
     reply.assert_ok();
     let mut probes = reply.json["probes"].as_array().ok_or("no probes")?.clone();
     probes.sort_by_key(|p| p["probeId"].to_string());
@@ -2133,13 +2136,13 @@ async fn a_master_administrator_reads_a_global_probes_recent_problems() -> TestR
     );
     for id in [PROJECT_PROBE, MISSING] {
         fx.get(&format!("/api/probe/{id}/global-recent-problems"))
-            .as_master()
+            .by_master()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Global probe not found.");
     }
     fx.get("/api/probe/nope/global-recent-problems")
-        .as_master()
+        .by_master()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
@@ -2164,12 +2167,12 @@ async fn assert_a_project_probes_page(fx: &Fixture, route: &str) -> TestResult {
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
     fx.get(&uri)
-        .as_api_key()
+        .with_api_key()
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NEEDS_SESSION);
     fx.get(&uri)
-        .as_outsider()
+        .by_outsider()
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
@@ -2180,14 +2183,14 @@ async fn assert_a_project_probes_page(fx: &Fixture, route: &str) -> TestResult {
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
     fx.get(&format!("/api/probe/nope/{route}"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
     for id in [FOREIGN_PROBE, GLOBAL_PROBE, MISSING] {
         for caller in [
-            fx.get(&format!("/api/probe/{id}/{route}")).as_owner(),
-            fx.get(&format!("/api/probe/{id}/{route}")).as_master(),
+            fx.get(&format!("/api/probe/{id}/{route}")).by_owner(),
+            fx.get(&format!("/api/probe/{id}/{route}")).by_master(),
         ] {
             caller
                 .send()
@@ -2205,21 +2208,21 @@ async fn a_probes_device_poll_capacity_is_for_its_projects_readers() -> TestResu
     let fx = Fixture::new()?;
     seed_probes(&fx);
     let uri = format!("/api/probe/{PROJECT_PROBE}/device-poll-capacity");
-    let reply = fx.get(&uri).as_member().send().await?;
+    let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
         json!({ "probeId": PROJECT_PROBE, "capacity": 100, "activePolls": 12, "remaining": 88 })
     );
-    fx.get(&uri).as_master().send().await?.assert_ok();
+    fx.get(&uri).by_master().send().await?.assert_ok();
 
     grant(&fx.resolver, MEMBER, PROJECT, &["ReadProjectIncident"]);
-    fx.get(&uri).as_member().send().await?.assert_error(
+    fx.get(&uri).by_member().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "What a probe needs to keep up takes a role that can read probes.",
     );
     grant(&fx.resolver, MEMBER, PROJECT, &["ReadProjectProbe"]);
-    fx.get(&uri).as_member().send().await?.assert_error(
+    fx.get(&uri).by_member().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "What a probe needs to keep up takes a role that can read network devices.",
     );
@@ -2229,9 +2232,9 @@ async fn a_probes_device_poll_capacity_is_for_its_projects_readers() -> TestResu
         PROJECT,
         &["ReadProjectProbe", "NetworkViewer"],
     );
-    fx.get(&uri).as_member().send().await?.assert_ok();
+    fx.get(&uri).by_member().send().await?.assert_ok();
     grant(&fx.resolver, MEMBER, PROJECT, &["ReadNetworkDevice"]);
-    fx.get(&uri).as_member().send().await?.assert_ok();
+    fx.get(&uri).by_member().send().await?.assert_ok();
     assert_a_project_probes_page(&fx, "device-poll-capacity").await
 }
 
@@ -2243,13 +2246,13 @@ async fn a_probes_self_checks_and_key_refusal_are_for_its_projects_readers() -> 
     seed_probes(&fx);
     let self_checks = format!("/api/probe/{PROJECT_PROBE}/self-checks");
     let key_refusal = format!("/api/probe/{PROJECT_PROBE}/key-refusal");
-    let reply = fx.get(&self_checks).as_member().send().await?;
+    let reply = fx.get(&self_checks).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
         json!({ "probeId": PROJECT_PROBE, "selfChecks": [{ "check": "icmp", "ok": true }] })
     );
-    let reply = fx.get(&key_refusal).as_member().send().await?;
+    let reply = fx.get(&key_refusal).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -2260,18 +2263,18 @@ async fn a_probes_self_checks_and_key_refusal_are_for_its_projects_readers() -> 
     );
 
     grant(&fx.resolver, MEMBER, PROJECT, &["ReadProjectIncident"]);
-    fx.get(&self_checks).as_member().send().await?.assert_error(
+    fx.get(&self_checks).by_member().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "A probe's self-checks take a role that can read probes.",
     );
-    fx.get(&key_refusal).as_member().send().await?.assert_error(
+    fx.get(&key_refusal).by_member().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "Why a probe was refused takes a role that can read probes.",
     );
     for permission in ["MonitorViewer", "ReadMonitorProbe", "ReadVMwareVCenter"] {
         grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
-        fx.get(&self_checks).as_member().send().await?.assert_ok();
-        fx.get(&key_refusal).as_member().send().await?.assert_ok();
+        fx.get(&self_checks).by_member().send().await?.assert_ok();
+        fx.get(&key_refusal).by_member().send().await?.assert_ok();
     }
     assert_a_project_probes_page(&fx, "self-checks").await?;
     assert_a_project_probes_page(&fx, "key-refusal").await
@@ -2284,7 +2287,7 @@ async fn a_probes_recent_problems_take_a_project_owner_or_admin() -> TestResult 
     let fx = Fixture::new()?;
     seed_probes(&fx);
     let uri = format!("/api/probe/{PROJECT_PROBE}/recent-problems");
-    let reply = fx.get(&uri).as_owner().send().await?;
+    let reply = fx.get(&uri).by_owner().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -2298,13 +2301,13 @@ async fn a_probes_recent_problems_take_a_project_owner_or_admin() -> TestResult 
         &["ReadProjectProbe", "SettingsAdmin"],
     ] {
         grant(&fx.resolver, MEMBER, PROJECT, permissions);
-        fx.get(&uri).as_member().send().await?.assert_error(
+        fx.get(&uri).by_member().send().await?.assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "A probe's recent problems and startup settings take a Project Owner or Project Admin.",
         );
     }
     grant(&fx.resolver, MEMBER, PROJECT, &["ProjectAdmin"]);
-    fx.get(&uri).as_member().send().await?.assert_ok();
+    fx.get(&uri).by_member().send().await?.assert_ok();
     assert_a_project_probes_page(&fx, "recent-problems").await
 }
 
@@ -2327,7 +2330,7 @@ async fn moving_monitors_takes_two_global_probes() -> TestResult {
     ));
     let move_monitors = |from: &str, to: &str| {
         fx.post(&format!("/api/probe/{from}/move-monitors"))
-            .as_master()
+            .by_master()
             .json(json!({ "toProbeId": to }))
             .send()
     };
@@ -2385,7 +2388,7 @@ async fn moving_monitors_keeps_those_already_on_both_probes() -> TestResult {
     ));
     let reply = fx
         .post(&format!("/api/probe/{GLOBAL_PROBE}/move-monitors"))
-        .as_master()
+        .by_master()
         .json(json!({ "toProbeId": OTHER_GLOBAL_PROBE }))
         .send()
         .await?;
@@ -2415,7 +2418,7 @@ async fn only_a_global_probe_is_added_to_every_projects_monitors() -> TestResult
         .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
     for id in [PROJECT_PROBE, OWNED_GLOBAL_PROBE, FOREIGN_PROBE, MISSING] {
         let uri = format!("/api/probe/{id}/add-to-existing-monitors");
-        for caller in [fx.get(&uri).as_master(), fx.post(&uri).as_master()] {
+        for caller in [fx.get(&uri).by_master(), fx.post(&uri).by_master()] {
             caller.send().await?.assert_error(
                 StatusCode::BAD_REQUEST,
                 "Only a global probe can be added to the monitors of every project.",
@@ -2445,20 +2448,20 @@ async fn moving_monitors_names_another_probe_to_move_them_to() -> TestResult {
     ];
     for (body, message) in cases {
         fx.post(&uri)
-            .as_master()
+            .by_master()
             .json(body)
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, message);
     }
     fx.post(&uri)
-        .as_master()
+        .by_master()
         .raw(b"{")
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid JSON request body.");
     fx.post("/api/probe/nope/move-monitors")
-        .as_master()
+        .by_master()
         .json(json!({ "toProbeId": OTHER_GLOBAL_PROBE }))
         .send()
         .await?
@@ -2486,7 +2489,7 @@ async fn a_global_probe_is_added_to_every_monitor_it_is_not_on() -> TestResult {
     fx.store
         .insert_monitor(monitor(FOREIGN_MONITOR, OTHER_PROJECT, "Theirs", "API"));
     let uri = format!("/api/probe/{GLOBAL_PROBE}/add-to-existing-monitors");
-    let reply = fx.get(&uri).as_master().send().await?;
+    let reply = fx.get(&uri).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -2508,7 +2511,7 @@ async fn a_global_probe_is_added_to_every_monitor_it_is_not_on() -> TestResult {
     );
     for verb in [Verb::Get, Verb::Post] {
         request(&fx, verb, "/api/probe/nope/add-to-existing-monitors")
-            .as_master()
+            .by_master()
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
@@ -2528,7 +2531,7 @@ async fn a_completed_captures_file_is_downloaded_and_audited() -> TestResult {
     let fx = Fixture::new()?;
     seed_captures(&fx);
     let uri = format!("/api/packet-capture/{CAPTURE}/download");
-    let reply = fx.post(&uri).as_owner().send().await?;
+    let reply = fx.post(&uri).by_owner().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -2541,7 +2544,7 @@ async fn a_completed_captures_file_is_downloaded_and_audited() -> TestResult {
     );
     fx.store
         .insert_file(pcap_file(PCAP_FILE, Some(PROJECT), " "));
-    let reply = fx.post(&uri).as_read_only_api_key().send().await?;
+    let reply = fx.post(&uri).with_read_only_api_key().send().await?;
     assert_eq!(reply.json["fileName"], "packet-capture.pcap");
     assert_eq!(
         fx.store.list_audit_logs().await?,
@@ -2613,20 +2616,20 @@ async fn a_capture_without_a_file_of_its_project_is_not_downloaded() -> TestResu
         "32000000-0000-4000-8000-000000000007",
     ] {
         fx.post(&format!("/api/packet-capture/{id}/download"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_FILE_GONE_MESSAGE);
     }
     for id in [FOREIGN_CAPTURE, MISSING] {
         fx.post(&format!("/api/packet-capture/{id}/download"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_NOT_FOUND_MESSAGE);
     }
     fx.post("/api/packet-capture/nope/download")
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid packetCaptureId.");
@@ -2665,13 +2668,13 @@ async fn downloading_a_capture_takes_the_download_packet_capture_permission() ->
     for permissions in refused {
         grant(&fx.resolver, MEMBER, PROJECT, permissions);
         fx.post(&uri)
-            .as_member()
+            .by_member()
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, DOWNLOAD_REFUSED);
     }
     fx.post(&uri)
-        .as_outsider()
+        .by_outsider()
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, DOWNLOAD_REFUSED);
@@ -2679,9 +2682,9 @@ async fn downloading_a_capture_takes_the_download_packet_capture_permission() ->
 
     for permission in ["ProjectAdmin", "DownloadPacketCapture", "NetworkAdmin"] {
         grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
-        fx.post(&uri).as_member().send().await?.assert_ok();
+        fx.post(&uri).by_member().send().await?.assert_ok();
     }
-    fx.post(&uri).as_master().send().await?.assert_ok();
+    fx.post(&uri).by_master().send().await?.assert_ok();
     assert_eq!(fx.store.list_audit_logs().await?.len(), 4);
     Ok(())
 }
@@ -2703,13 +2706,13 @@ async fn stopping_a_capture_takes_the_permission_to_start_one() -> TestResult {
     for permissions in refused {
         grant(&fx.resolver, MEMBER, PROJECT, permissions);
         fx.post(&uri)
-            .as_member()
+            .by_member()
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, STOP_REFUSED);
     }
     fx.post(&uri)
-        .as_outsider()
+        .by_outsider()
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, STOP_REFUSED);
@@ -2721,9 +2724,9 @@ async fn stopping_a_capture_takes_the_permission_to_start_one() -> TestResult {
 
     for permission in ["CreatePacketCapture", "NetworkAdmin", "ProjectAdmin"] {
         grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
-        fx.post(&uri).as_member().send().await?.assert_ok();
+        fx.post(&uri).by_member().send().await?.assert_ok();
     }
-    fx.post(&uri).as_master().send().await?.assert_ok();
+    fx.post(&uri).by_master().send().await?.assert_ok();
 
     fx.post(&uri)
         .project(PROJECT)
@@ -2736,8 +2739,8 @@ async fn stopping_a_capture_takes_the_permission_to_start_one() -> TestResult {
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
     for caller in [
-        fx.post(&uri).as_read_only_api_key(),
-        fx.post(&uri).as_read_only_mcp(),
+        fx.post(&uri).with_read_only_api_key(),
+        fx.post(&uri).through_read_only_mcp(),
     ] {
         caller
             .send()
@@ -2763,7 +2766,7 @@ async fn only_a_running_capture_is_stopped() -> TestResult {
         .insert_packet_capture(capture(FAILED_CAPTURE, PROJECT, "Failed", None));
     let stop = |id: &str| {
         fx.post(&format!("/api/packet-capture/{id}/stop"))
-            .as_owner()
+            .by_owner()
             .send()
     };
     for _ in 0..2 {
@@ -2805,7 +2808,7 @@ async fn only_a_running_capture_is_stopped() -> TestResult {
             .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_NOT_FOUND_MESSAGE);
     }
     fx.post("/api/packet-capture/nope/stop")
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid packetCaptureId.");

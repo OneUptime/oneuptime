@@ -334,46 +334,46 @@ impl<'a> Call<'a> {
     }
 
     /// Signed in as the master administrator, in `PROJECT`.
-    pub fn as_master(self) -> Self {
+    pub fn by_master(self) -> Self {
         let token = self.fx.master.clone();
         self.bearer(&token).project(PROJECT)
     }
 
     /// Signed in as `PROJECT`'s owner, in `PROJECT`.
-    pub fn as_owner(self) -> Self {
+    pub fn by_owner(self) -> Self {
         let token = self.fx.owner.clone();
         self.bearer(&token).project(PROJECT)
     }
 
     /// Signed in as a plain member of `PROJECT`, in `PROJECT`.
-    pub fn as_member(self) -> Self {
+    pub fn by_member(self) -> Self {
         let token = self.fx.member.clone();
         self.bearer(&token).project(PROJECT)
     }
 
     /// Signed in as somebody who is in no project, asking about `PROJECT`.
-    pub fn as_outsider(self) -> Self {
+    pub fn by_outsider(self) -> Self {
         let token = self.fx.outsider.clone();
         self.bearer(&token).project(PROJECT)
     }
 
     /// With `PROJECT`'s owner-level API key.
-    pub fn as_api_key(self) -> Self {
+    pub fn with_api_key(self) -> Self {
         self.header("apikey", API_KEY)
     }
 
     /// With `PROJECT`'s read-only API key.
-    pub fn as_read_only_api_key(self) -> Self {
+    pub fn with_read_only_api_key(self) -> Self {
         self.header("apikey", READ_ONLY_API_KEY)
     }
 
     /// With the instance's master API key, which names no user.
-    pub fn as_master_api_key(self) -> Self {
+    pub fn with_master_api_key(self) -> Self {
         self.header("apikey", MASTER_API_KEY)
     }
 
     /// Through an MCP client whose grant for `OWNER` cannot write.
-    pub fn as_read_only_mcp(self) -> Self {
+    pub fn through_read_only_mcp(self) -> Self {
         self.header(HEADER_MCP_DELEGATION, MCP_READ_ONLY_TOKEN)
     }
 

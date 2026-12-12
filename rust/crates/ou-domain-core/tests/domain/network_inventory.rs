@@ -729,7 +729,7 @@ async fn every_route_refuses_somebody_outside_the_project() -> TestResult {
     let fx = Fixture::new()?;
     seed_everything(&fx).await?;
     for route in every_route() {
-        let reply = route.call(&fx).as_outsider().send().await?;
+        let reply = route.call(&fx).by_outsider().send().await?;
         assert_refused(
             &reply,
             &route.uri,
@@ -776,8 +776,8 @@ async fn a_route_that_changes_anything_refuses_a_read_only_credential() -> TestR
     seed_everything(&fx).await?;
     for route in every_route().into_iter().filter(|route| route.writes) {
         for call in [
-            route.call(&fx).as_read_only_api_key(),
-            route.call(&fx).as_read_only_mcp(),
+            route.call(&fx).with_read_only_api_key(),
+            route.call(&fx).through_read_only_mcp(),
         ] {
             let reply = call.send().await?;
             assert_refused(
@@ -799,9 +799,9 @@ async fn a_route_that_only_reads_answers_any_principal_of_the_project() -> TestR
     seed_everything(&fx).await?;
     for route in every_route().into_iter().filter(|route| !route.writes) {
         for call in [
-            route.call(&fx).as_member(),
-            route.call(&fx).as_read_only_api_key(),
-            route.call(&fx).as_read_only_mcp(),
+            route.call(&fx).by_member(),
+            route.call(&fx).with_read_only_api_key(),
+            route.call(&fx).through_read_only_mcp(),
         ] {
             let reply = call.send().await?;
             assert_eq!(
@@ -827,7 +827,7 @@ async fn a_body_that_is_not_a_json_object_is_refused_first() -> TestResult {
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid JSON request body.");
     fx.post("/api/network-device/summary")
-        .as_owner()
+        .by_owner()
         .header("content-type", "application/json")
         .raw(b"[1, 2]")
         .send()
@@ -837,7 +837,7 @@ async fn a_body_that_is_not_a_json_object_is_refused_first() -> TestResult {
             "Request body must be a JSON object.",
         );
     fx.get("/api/network-device-discovery-import/active")
-        .as_owner()
+        .by_owner()
         .raw(b"{nope")
         .send()
         .await?
@@ -1006,14 +1006,14 @@ async fn a_refresh_answers_the_devices_status() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
     let uri = format!("/api/network-device/{}/refresh", DEVICE_EDGE.to_uppercase());
-    let reply = fx.post(&uri).as_api_key().send().await?;
+    let reply = fx.post(&uri).with_api_key().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
         json!({ "networkDeviceId": DEVICE_EDGE, "refreshed": true, "status": "Down" })
     );
     fx.post(&format!("/api/network-device/{DEVICE_ELSEWHERE}/refresh"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Network device not found.");
@@ -1031,7 +1031,7 @@ async fn a_devices_monitors_are_those_watching_it_and_those_tied_to_none() -> Te
         .post(&format!(
             "/api/network-device/{DEVICE_CORE}/watching-monitors"
         ))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     watching.assert_ok();
@@ -1042,7 +1042,7 @@ async fn a_devices_monitors_are_those_watching_it_and_those_tied_to_none() -> Te
     for target in [DEVICE_CORE, DEVICE_LOBBY] {
         let untied = fx
             .post(&format!("/api/network-device/{target}/untied-monitors"))
-            .as_member()
+            .by_member()
             .send()
             .await?;
         assert_eq!(
@@ -1052,7 +1052,7 @@ async fn a_devices_monitors_are_those_watching_it_and_those_tied_to_none() -> Te
     }
     for route in ["watching-monitors", "untied-monitors"] {
         fx.post(&format!("/api/network-device/{DEVICE_ELSEWHERE}/{route}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Network device not found.");
@@ -1066,7 +1066,7 @@ async fn the_device_views_draw_and_count_the_projects_devices_only() -> TestResu
     seed_network(&fx);
     let topology = fx
         .post("/api/network-device/topology")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     topology.assert_ok();
@@ -1085,7 +1085,7 @@ async fn the_device_views_draw_and_count_the_projects_devices_only() -> TestResu
 
     let matrix = fx
         .post("/api/network-device/latency-matrix")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(
@@ -1099,13 +1099,13 @@ async fn the_device_views_draw_and_count_the_projects_devices_only() -> TestResu
 
     let summary = fx
         .post("/api/network-device/summary")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(summary.json, json!({ "total": 3, "up": 1, "down": 1 }));
     let overview = fx
         .post("/api/network-device/overview")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(overview.json, json!({ "deviceCount": 3, "siteCount": 3 }));
@@ -1140,7 +1140,7 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
         ("/api/network-site/empty-sites", json!({ "emptySites": [] })),
         ("/api/network-site/map", json!({ "sites": [] })),
     ] {
-        let reply = fx.post(uri).as_owner().send().await?;
+        let reply = fx.post(uri).by_owner().send().await?;
         assert_eq!(reply.json, expected, "{uri}");
     }
     Ok(())
@@ -1158,7 +1158,7 @@ async fn a_sites_children_are_the_sites_under_it() -> TestResult {
     seed_network(&fx);
     let children = fx
         .post("/api/network-site/children")
-        .as_member()
+        .by_member()
         .json(json!({ "parentSiteId": SITE_HQ }))
         .send()
         .await?;
@@ -1172,7 +1172,7 @@ async fn a_sites_children_are_the_sites_under_it() -> TestResult {
     );
     let top = fx
         .post("/api/network-site/children")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(
@@ -1187,7 +1187,7 @@ async fn a_sites_children_are_the_sites_under_it() -> TestResult {
 async fn the_map_pins_the_sites_with_a_position() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
-    let reply = fx.post("/api/network-site/map").as_member().send().await?;
+    let reply = fx.post("/api/network-site/map").by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1219,7 +1219,7 @@ async fn a_site_search_finds_the_names_holding_the_text() -> TestResult {
     ] {
         let reply = fx
             .post("/api/network-site/search")
-            .as_member()
+            .by_member()
             .json(json!({ "query": query }))
             .send()
             .await?;
@@ -1243,7 +1243,7 @@ async fn a_site_search_for_nothing_finds_nothing() -> TestResult {
     ] {
         let reply = fx
             .post("/api/network-site/search")
-            .as_member()
+            .by_member()
             .json(body.clone())
             .send()
             .await?;
@@ -1259,7 +1259,7 @@ async fn the_site_counts_cover_the_projects_sites_and_devices() -> TestResult {
     seed_network(&fx);
     let windows = fx
         .post("/api/network-site/maintenance-windows")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(
@@ -1268,13 +1268,13 @@ async fn the_site_counts_cover_the_projects_sites_and_devices() -> TestResult {
     );
     let summary = fx
         .post("/api/network-site/summary")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(summary.json, json!({ "siteCount": 3, "deviceCount": 3 }));
     let counts = fx
         .post("/api/network-site/device-counts")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(
@@ -1283,7 +1283,7 @@ async fn the_site_counts_cover_the_projects_sites_and_devices() -> TestResult {
     );
     let placement = fx
         .post("/api/inventory-item/placement-options")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(
@@ -1308,7 +1308,7 @@ async fn the_empty_sites_are_the_ones_no_device_is_in() -> TestResult {
     fx.store.insert_network_device(lobby);
     let reply = fx
         .post("/api/network-site/empty-sites")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     reply.assert_ok();
@@ -1328,7 +1328,7 @@ async fn deleting_empty_sites_keeps_the_ones_in_use() -> TestResult {
     seed_network(&fx);
     let reply = fx
         .post("/api/network-site/delete-empty-sites")
-        .as_owner()
+        .by_owner()
         .json(
             json!({ "siteIds": [format!(" {} ", SITE_CLOSET.to_uppercase()), SITE_HQ, 7, "nope"] }),
         )
@@ -1340,7 +1340,7 @@ async fn deleting_empty_sites_keeps_the_ones_in_use() -> TestResult {
 
     for body in [json!({}), json!({ "siteIds": SITE_HQ })] {
         fx.post("/api/network-site/delete-empty-sites")
-            .as_owner()
+            .by_owner()
             .json(body)
             .send()
             .await?
@@ -1373,7 +1373,7 @@ async fn deleting_empty_sites_never_reaches_another_projects_site() -> TestResul
         .insert_network_site(site(OTHER_CLOSET, OTHER_PROJECT, "Other closet"));
     let reply = fx
         .post("/api/network-site/delete-empty-sites")
-        .as_owner()
+        .by_owner()
         .json(json!({ "siteIds": [SITE_ELSEWHERE, OTHER_CLOSET, SITE_CLOSET] }))
         .send()
         .await?;
@@ -1419,7 +1419,7 @@ async fn a_discovery_scan_run_is_queued() -> TestResult {
         "/api/network-device-discovery-scan/{}/run",
         SCAN.to_uppercase()
     );
-    let reply = fx.post(&uri).as_owner().send().await?;
+    let reply = fx.post(&uri).by_owner().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1450,7 +1450,7 @@ async fn an_import_starts_running_from_each_source() -> TestResult {
     ] {
         let reply = fx
             .post(&format!("/api/network-device-discovery-import/{route}"))
-            .as_api_key()
+            .with_api_key()
             .json(body)
             .send()
             .await?;
@@ -1483,7 +1483,7 @@ async fn an_import_is_read_in_its_own_project_only() -> TestResult {
         "/api/network-device-discovery-import/import/{}",
         IMPORT_DONE.to_uppercase()
     );
-    let reply = fx.get(&uri).as_member().send().await?;
+    let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1491,7 +1491,7 @@ async fn an_import_is_read_in_its_own_project_only() -> TestResult {
     );
     for id in [IMPORT_ELSEWHERE, "5e000000-0000-4000-8000-0000000000ff"] {
         fx.get(&format!("/api/network-device-discovery-import/import/{id}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Discovery import not found.");
@@ -1505,7 +1505,7 @@ async fn the_active_imports_are_the_projects_running_ones() -> TestResult {
     seed_imports(&fx).await?;
     let reply = fx
         .get("/api/network-device-discovery-import/active")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     reply.assert_ok();
@@ -1526,7 +1526,7 @@ async fn stopping_an_import_marks_it_stopped() -> TestResult {
         .post(&format!(
             "/api/network-device-discovery-import/import/{IMPORT_RUNNING}/stop"
         ))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     reply.assert_ok();
@@ -1538,7 +1538,7 @@ async fn stopping_an_import_marks_it_stopped() -> TestResult {
     fx.post(&format!(
         "/api/network-device-discovery-import/import/{IMPORT_ELSEWHERE}/stop"
     ))
-    .as_owner()
+    .by_owner()
     .send()
     .await?
     .assert_error(StatusCode::NOT_FOUND, "Discovery import not found.");
@@ -1558,7 +1558,7 @@ async fn retrying_a_finished_import_runs_it_again() -> TestResult {
         .post(&format!(
             "/api/network-device-discovery-import/import/{IMPORT_DONE}/retry"
         ))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     reply.assert_ok();
@@ -1571,7 +1571,7 @@ async fn retrying_a_finished_import_runs_it_again() -> TestResult {
     fx.post(&format!(
         "/api/network-device-discovery-import/import/{IMPORT_ELSEWHERE}/retry"
     ))
-    .as_owner()
+    .by_owner()
     .send()
     .await?
     .assert_error(StatusCode::NOT_FOUND, "Discovery import not found.");
@@ -1594,7 +1594,7 @@ async fn a_scans_latest_import_is_the_one_started_last() -> TestResult {
             fx.advance_ms(60_000);
             let reply = fx
                 .post("/api/network-device-discovery-import/start")
-                .as_owner()
+                .by_owner()
                 .json(json!({ "scanId": scan }))
                 .send()
                 .await?;
@@ -1606,7 +1606,7 @@ async fn a_scans_latest_import_is_the_one_started_last() -> TestResult {
                 "/api/network-device-discovery-import/scan/{}/latest",
                 SCAN.to_uppercase()
             ))
-            .as_member()
+            .by_member()
             .send()
             .await?;
         reply.assert_ok();
@@ -1629,7 +1629,7 @@ async fn a_scans_latest_import_is_the_one_started_last() -> TestResult {
         .get(
             "/api/network-device-discovery-import/scan/5c000000-0000-4000-8000-000000000002/latest",
         )
-        .as_member()
+        .by_member()
         .send()
         .await?;
     none.assert_ok();
@@ -1652,7 +1652,7 @@ async fn an_import_that_has_not_finished_is_not_retried() -> TestResult {
         .await?;
     let retry = |id: &str| format!("/api/network-device-discovery-import/import/{id}/retry");
     for (id, status) in [(IMPORT_RUNNING, "Running"), (IMPORT_QUEUED, "Queued")] {
-        fx.post(&retry(id)).as_owner().send().await?.assert_error(
+        fx.post(&retry(id)).by_owner().send().await?.assert_error(
             StatusCode::BAD_REQUEST,
             "This import is still running. Its failed hosts can be tried again once it finishes.",
         );
@@ -1662,11 +1662,11 @@ async fn an_import_that_has_not_finished_is_not_retried() -> TestResult {
     fx.post(&format!(
         "/api/network-device-discovery-import/import/{IMPORT_RUNNING}/stop"
     ))
-    .as_owner()
+    .by_owner()
     .send()
     .await?
     .assert_ok();
-    let reply = fx.post(&retry(IMPORT_RUNNING)).as_owner().send().await?;
+    let reply = fx.post(&retry(IMPORT_RUNNING)).by_owner().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1713,7 +1713,7 @@ async fn a_naming_preview_shows_each_devices_new_name() -> TestResult {
     for route in ["preview-scan", "preview-discovered-devices", "plan"] {
         let reply = fx
             .post(&format!("/api/network-device-naming/{route}"))
-            .as_member()
+            .by_member()
             .json(json!({ "template": "acme-{hostname}" }))
             .send()
             .await?;
@@ -1725,7 +1725,7 @@ async fn a_naming_preview_shows_each_devices_new_name() -> TestResult {
         );
         let plain = fx
             .post(&format!("/api/network-device-naming/{route}"))
-            .as_member()
+            .by_member()
             .send()
             .await?;
         assert_eq!(
@@ -1747,7 +1747,7 @@ async fn applying_a_naming_template_renames_the_projects_devices() -> TestResult
     seed_network(&fx);
     let reply = fx
         .post("/api/network-device-naming/apply")
-        .as_owner()
+        .by_owner()
         .json(json!({ "template": "{hostname}.acme.lan" }))
         .send()
         .await?;
@@ -1803,7 +1803,7 @@ async fn the_discovered_devices_are_the_projects_own() -> TestResult {
     seed_discovered(&fx);
     let list = fx
         .post("/api/network-discovered-device/list")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     list.assert_ok();
@@ -1816,7 +1816,7 @@ async fn the_discovered_devices_are_the_projects_own() -> TestResult {
     );
     let ids = fx
         .post("/api/network-discovered-device/ids")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     let mut listed: Vec<String> = serde_json::from_value(ids.json["ids"].clone())?;
@@ -1833,7 +1833,7 @@ async fn discovered_devices_are_hidden_and_shown_on_the_map() -> TestResult {
     seed_discovered(&fx);
     let hide = fx
         .post("/api/network-discovered-device/hide-from-map")
-        .as_owner()
+        .by_owner()
         .json(json!({ "ids": [format!(" {} ", SPOTTED_PRINTER.to_uppercase()), SPOTTED_ELSEWHERE, 5] }))
         .send()
         .await?;
@@ -1859,14 +1859,14 @@ async fn discovered_devices_are_hidden_and_shown_on_the_map() -> TestResult {
     assert_eq!(other, [false]);
 
     fx.post("/api/network-discovered-device/hide-from-map")
-        .as_owner()
+        .by_owner()
         .json(json!({ "ids": [SPOTTED_CAMERA] }))
         .send()
         .await?
         .assert_ok();
     let show = fx
         .post("/api/network-discovered-device/show-on-map")
-        .as_owner()
+        .by_owner()
         .json(json!({ "ids": [SPOTTED_PRINTER] }))
         .send()
         .await?;
@@ -1884,7 +1884,7 @@ async fn discovered_devices_are_hidden_and_shown_on_the_map() -> TestResult {
 
     let none = fx
         .post("/api/network-discovered-device/hide-from-map")
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(
@@ -1893,7 +1893,7 @@ async fn discovered_devices_are_hidden_and_shown_on_the_map() -> TestResult {
     );
     let all = fx
         .post("/api/network-discovered-device/show-everything-on-map")
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(
@@ -1924,7 +1924,7 @@ async fn a_controller_test_answers_what_the_prober_reads() -> TestResult {
     ] {
         let reply = fx
             .post("/api/network-controller-connection/test")
-            .as_member()
+            .by_member()
             .json(body)
             .send()
             .await?;
@@ -1945,7 +1945,7 @@ async fn reading_a_controller_connection_now_answers_the_probers_read() -> TestR
         "/api/network-controller-connection/{}/read-now",
         CONNECTION.to_uppercase()
     );
-    let reply = fx.post(&uri).as_owner().send().await?;
+    let reply = fx.post(&uri).by_owner().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1966,7 +1966,7 @@ async fn adding_a_connections_devices_adds_one_per_name() -> TestResult {
     let uri = format!("/api/network-controller-connection/{CONNECTION}/add-devices");
     let reply = fx
         .post(&uri)
-        .as_owner()
+        .by_owner()
         .json(json!({ "deviceNames": ["mx-hq", "ms-floor-2", 9] }))
         .send()
         .await?;
@@ -1984,7 +1984,7 @@ async fn adding_a_connections_devices_adds_one_per_name() -> TestResult {
         expected["latencyMs"] = json!(1.5);
         assert_eq!(serde_json::to_value(record)?, expected);
     }
-    let none = fx.post(&uri).as_owner().send().await?;
+    let none = fx.post(&uri).by_owner().send().await?;
     assert_eq!(
         none.json,
         json!({ "connectionId": CONNECTION, "addedCount": 0 })
@@ -2002,7 +2002,7 @@ async fn the_traffic_summary_counts_the_projects_devices() -> TestResult {
     seed_network(&fx);
     let reply = fx
         .post("/api/network-traffic/summary")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     reply.assert_ok();
@@ -2035,7 +2035,7 @@ async fn finding_an_address_lists_the_devices_holding_it() -> TestResult {
     ] {
         let reply = fx
             .post("/api/network-traffic/find-address")
-            .as_member()
+            .by_member()
             .json(json!({ "address": address }))
             .send()
             .await?;
@@ -2062,7 +2062,7 @@ async fn finding_an_address_needs_something_to_find() -> TestResult {
         json!({ "address": null }),
     ] {
         fx.post("/api/network-traffic/find-address")
-            .as_member()
+            .by_member()
             .json(body)
             .send()
             .await?
@@ -2090,7 +2090,7 @@ async fn the_linked_appliances_are_the_projects_own() -> TestResult {
     }
     let summary = fx
         .post("/api/network-traffic/usage-summary")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     summary.assert_ok();
@@ -2104,13 +2104,13 @@ async fn the_linked_appliances_are_the_projects_own() -> TestResult {
     ];
     let list = fx
         .post("/api/network-traffic/usage-list")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(by("applianceId", &list.json["items"]), expected);
     let appliances = fx
         .post("/api/network-traffic/usage-appliances")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(by("applianceId", &appliances.json["appliances"]), expected);
@@ -2125,7 +2125,7 @@ async fn an_appliance_is_linked_to_a_device_and_unlinked() -> TestResult {
     seed_network(&fx);
     let link = fx
         .post("/api/network-traffic/link-appliance")
-        .as_owner()
+        .by_owner()
         .json(json!({ "applianceId": "Q2XX-0001", "networkDeviceId": DEVICE_CORE.to_uppercase() }))
         .send()
         .await?;
@@ -2140,7 +2140,7 @@ async fn an_appliance_is_linked_to_a_device_and_unlinked() -> TestResult {
     );
     let unlink = fx
         .post("/api/network-traffic/unlink-appliance")
-        .as_owner()
+        .by_owner()
         .json(json!({ "applianceId": "q2xx-0001" }))
         .send()
         .await?;
@@ -2176,7 +2176,7 @@ async fn an_appliance_is_linked_to_a_device_and_unlinked() -> TestResult {
         ),
     ] {
         fx.post(&format!("/api/network-traffic/{route}"))
-            .as_owner()
+            .by_owner()
             .json(body)
             .send()
             .await?
@@ -2194,7 +2194,7 @@ async fn an_appliance_is_never_linked_to_another_projects_device() -> TestResult
     seed_network(&fx);
     for missing in [DEVICE_ELSEWHERE, "0d000000-0000-4000-8000-0000000000ff"] {
         fx.post("/api/network-traffic/link-appliance")
-            .as_owner()
+            .by_owner()
             .json(json!({ "applianceId": "Q2XX-0001", "networkDeviceId": missing }))
             .send()
             .await?
@@ -2230,7 +2230,7 @@ async fn a_rule_run_evaluates_the_projects_devices() -> TestResult {
         ] {
             let reply = fx
                 .post(&format!("/api/{prefix}/{}/run", RULE.to_uppercase()))
-                .as_owner()
+                .by_owner()
                 .json(body)
                 .send()
                 .await?;
@@ -2255,7 +2255,7 @@ async fn an_auto_import_runs_dry_run_flag_must_be_a_boolean() -> TestResult {
     seed_network(&fx);
     for flag in [json!("true"), json!(1), json!({})] {
         fx.post(&format!("/api/network-device-auto-import-rule/{RULE}/run"))
-            .as_owner()
+            .by_owner()
             .json(json!({ "dryRun": flag }))
             .send()
             .await?
@@ -2267,7 +2267,7 @@ async fn an_auto_import_runs_dry_run_flag_must_be_a_boolean() -> TestResult {
     for (prefix, kind) in [RULE_KINDS[0], RULE_KINDS[2]] {
         let reply = fx
             .post(&format!("/api/{prefix}/{RULE}/run"))
-            .as_owner()
+            .by_owner()
             .json(json!({ "dryRun": "true" }))
             .send()
             .await?;
@@ -2291,7 +2291,7 @@ async fn the_inventory_overview_counts_hosts_devices_and_sites() -> TestResult {
     seed_hosts(&fx);
     let reply = fx
         .post("/api/inventory-item/overview")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     reply.assert_ok();
@@ -2308,7 +2308,7 @@ async fn the_hosts_needing_attention_say_why() -> TestResult {
     seed_hosts(&fx);
     let reply = fx
         .post("/api/host/needs-attention")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     reply.assert_ok();
@@ -2331,7 +2331,7 @@ async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
     for (id, machine) in [(HOST_WEB, json!(VM)), (HOST_DB, Value::Null)] {
         let reply = fx
             .post(&format!("/api/host/{}/cloud-machine", id.to_uppercase()))
-            .as_member()
+            .by_member()
             .send()
             .await?;
         reply.assert_ok();
@@ -2341,7 +2341,7 @@ async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
         );
     }
     fx.post(&format!("/api/host/{HOST_ELSEWHERE}/cloud-machine"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Host not found.");
@@ -2354,14 +2354,14 @@ async fn a_hosts_collection_is_tried_again() -> TestResult {
     seed_hosts(&fx);
     let config = fx
         .post(&format!("/api/host/{HOST_DB}/try-collector-config-again"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     config.assert_ok();
     assert_eq!(config.json, json!({ "hostId": HOST_DB, "retried": true }));
     let probe = fx
         .post(&format!("/api/host/{HOST_DB}/retry-probe-collection"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     probe.assert_ok();
@@ -2371,7 +2371,7 @@ async fn a_hosts_collection_is_tried_again() -> TestResult {
     );
     for route in ["try-collector-config-again", "retry-probe-collection"] {
         fx.post(&format!("/api/host/{HOST_ELSEWHERE}/{route}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Host not found.");
@@ -2389,7 +2389,7 @@ async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
             "/api/host/of-cloud-resource/{}",
             VM.to_uppercase()
         ))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     reply.assert_ok();
@@ -2406,7 +2406,7 @@ async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
     );
     let none = fx
         .post(&format!("/api/host/of-cloud-resource/{VM_ELSEWHERE}"))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(
@@ -2422,7 +2422,7 @@ async fn a_host_log_sessions_lines_are_read_in_its_own_project() -> TestResult {
     seed_hosts(&fx);
     let reply = fx
         .get(&format!("/api/host-log-session/{HOST_LOG}/lines"))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     reply.assert_ok();
@@ -2431,7 +2431,7 @@ async fn a_host_log_sessions_lines_are_read_in_its_own_project() -> TestResult {
         json!({ "sessionId": HOST_LOG, "hostId": HOST_WEB, "lines": ["collector started", "disk at 95%"] })
     );
     fx.get(&format!("/api/host-log-session/{HOST_LOG_ELSEWHERE}/lines"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Host log session not found.");
@@ -2451,7 +2451,7 @@ async fn the_kubernetes_views_answer_with_nothing_in_them() -> TestResult {
                 "/api/kubernetes-resource/{part}/{}",
                 CLUSTER.to_uppercase()
             ))
-            .as_member()
+            .by_member()
             .send()
             .await?;
         reply.assert_ok();
@@ -2464,7 +2464,7 @@ async fn the_kubernetes_views_answer_with_nothing_in_them() -> TestResult {
         .post(&format!(
             "/api/kubernetes-resource/latest-pod-metrics-by-owner/{CLUSTER}/StatefulSet"
         ))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     owner.assert_ok();
@@ -2491,7 +2491,7 @@ async fn a_clusters_ai_access_status_is_its_agents() -> TestResult {
     ] {
         let reply = fx
             .post("/api/kubernetes-cluster/ai-access/status")
-            .as_member()
+            .by_member()
             .json(json!({ "clusterId": cluster }))
             .send()
             .await?;
@@ -2507,7 +2507,7 @@ async fn a_clusters_ai_access_status_is_its_agents() -> TestResult {
     }
     let logs = fx
         .post("/api/kubernetes-cluster/ai-access/logs")
-        .as_member()
+        .by_member()
         .json(json!({ "clusterId": CLUSTER }))
         .send()
         .await?;
@@ -2517,7 +2517,7 @@ async fn a_clusters_ai_access_status_is_its_agents() -> TestResult {
     );
     let insights = fx
         .post("/api/kubernetes-cluster/ai-access/insights")
-        .as_member()
+        .by_member()
         .json(json!({ "clusterId": CLUSTER }))
         .send()
         .await?;
@@ -2538,7 +2538,7 @@ async fn an_ai_access_test_is_run_in_the_callers_project() -> TestResult {
     let fx = Fixture::new()?;
     let cluster = fx
         .post("/api/kubernetes-cluster/ai-access/test")
-        .as_owner()
+        .by_owner()
         .json(json!({ "clusterId": CLUSTER.to_uppercase() }))
         .send()
         .await?;
@@ -2556,7 +2556,7 @@ async fn an_ai_access_test_is_run_in_the_callers_project() -> TestResult {
     );
     let resource = fx
         .post("/api/resource-ai-access/test")
-        .as_api_key()
+        .with_api_key()
         .json(json!({ "resourceType": "Host", "resourceId": HOST_WEB }))
         .send()
         .await?;
@@ -2585,7 +2585,7 @@ async fn the_cluster_ai_routes_need_the_clusters_id() -> TestResult {
             (json!({ "clusterId": "x" }), "Invalid clusterId."),
         ] {
             let uri = format!("/api/kubernetes-cluster/ai-access/{route}");
-            let reply = fx.post(&uri).as_owner().json(body).send().await?;
+            let reply = fx.post(&uri).by_owner().json(body).send().await?;
             assert_refused(&reply, &uri, StatusCode::BAD_REQUEST, message);
         }
     }
@@ -2619,7 +2619,7 @@ async fn ai_agents_are_reset_and_keyed_by_signed_in_users_only() -> TestResult {
             resource.clone(),
         ),
     ] {
-        let reply = fx.post(uri).as_api_key().json(body).send().await?;
+        let reply = fx.post(uri).with_api_key().json(body).send().await?;
         assert_refused(
             &reply,
             uri,
@@ -2655,7 +2655,7 @@ async fn resetting_a_clusters_agent_forgets_its_key() -> TestResult {
         .insert_resource_ai_agent(agent("kubernetes-cluster", CLUSTER));
     let reply = fx
         .post("/api/kubernetes-cluster/ai-access/reset-agent")
-        .as_owner()
+        .by_owner()
         .json(json!({ "clusterId": CLUSTER }))
         .send()
         .await?;
@@ -2679,7 +2679,7 @@ async fn resetting_a_clusters_agent_forgets_its_key() -> TestResult {
         (false, None, None, 3)
     );
     fx.post("/api/kubernetes-cluster/ai-access/reset-agent")
-        .as_member()
+        .by_member()
         .json(json!({ "clusterId": CLUSTER }))
         .send()
         .await?
@@ -2690,7 +2690,7 @@ async fn resetting_a_clusters_agent_forgets_its_key() -> TestResult {
     grant(&fx.resolver, MEMBER, PROJECT, &["ProjectAdmin"]);
     let admin = fx
         .post("/api/kubernetes-cluster/ai-access/reset-agent")
-        .as_member()
+        .by_member()
         .json(json!({ "clusterId": CLUSTER }))
         .send()
         .await?;
@@ -2709,7 +2709,7 @@ async fn a_cluster_without_an_agent_has_nothing_to_reset() -> TestResult {
     elsewhere.project_id = OTHER_PROJECT.to_string();
     fx.store.insert_resource_ai_agent(elsewhere);
     fx.post("/api/kubernetes-cluster/ai-access/reset-agent")
-        .as_owner()
+        .by_owner()
         .json(json!({ "clusterId": CLUSTER }))
         .send()
         .await?
@@ -2744,7 +2744,7 @@ async fn every_openstack_view_answers_with_no_data_yet() -> TestResult {
                 "/api/openstack-resource/{action}/{}",
                 OPENSTACK.to_uppercase()
             ))
-            .as_owner()
+            .by_owner()
             .send()
             .await?;
         reply.assert_ok();
@@ -2756,7 +2756,7 @@ async fn every_openstack_view_answers_with_no_data_yet() -> TestResult {
     for action in OPENSTACK_RESOURCE_ACTIONS {
         let reply = fx
             .post(&format!("/api/openstack-resource/{action}/{PLACED}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?;
         reply.assert_ok();
@@ -2770,7 +2770,7 @@ async fn every_openstack_view_answers_with_no_data_yet() -> TestResult {
             .post(&format!(
                 "/api/openstack-project-notice/{action}/{OPENSTACK}"
             ))
-            .as_owner()
+            .by_owner()
             .send()
             .await?;
         reply.assert_ok();
@@ -2800,7 +2800,7 @@ async fn an_openstack_notice_is_previewed_and_turned_on_and_off() -> TestResult 
         |action: &str, id: &str| format!("/api/openstack-project-notice/{action}/{id}");
     let reply = fx
         .post(&notice_uri("preview", NOTICE))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     reply.assert_ok();
@@ -2808,7 +2808,7 @@ async fn an_openstack_notice_is_previewed_and_turned_on_and_off() -> TestResult 
     for (action, enabled) in [("turn-on", true), ("turn-off", false), ("turn-on", true)] {
         let reply = fx
             .post(&notice_uri(action, &NOTICE.to_uppercase()))
-            .as_owner()
+            .by_owner()
             .send()
             .await?;
         reply.assert_ok();
@@ -2825,13 +2825,13 @@ async fn an_openstack_notice_is_previewed_and_turned_on_and_off() -> TestResult 
     }
     let reply = fx
         .post(&notice_uri("preview", NOTICE))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     assert_eq!(reply.json, preview(true));
     for action in ["preview", "turn-on", "turn-off"] {
         fx.post(&notice_uri(action, NOTICE_ELSEWHERE))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "OpenStack project notice not found.");
@@ -2858,7 +2858,7 @@ async fn the_inventory_summaries_count_nothing_yet() -> TestResult {
                 "/api/{prefix}/inventory-summary/{}",
                 SCOPE.to_uppercase()
             ))
-            .as_member()
+            .by_member()
             .send()
             .await?;
         reply.assert_ok();
@@ -2876,7 +2876,7 @@ async fn removing_a_proxmox_node_needs_its_name() -> TestResult {
     let uri = format!("/api/proxmox-resource/remove-node/{SCOPE}");
     let reply = fx
         .post(&uri)
-        .as_owner()
+        .by_owner()
         .json(json!({ "nodeName": "pve-2" }))
         .send()
         .await?;
@@ -2891,7 +2891,7 @@ async fn removing_a_proxmox_node_needs_its_name() -> TestResult {
         json!({ "nodeName": 3 }),
     ] {
         fx.post(&uri)
-            .as_owner()
+            .by_owner()
             .json(body)
             .send()
             .await?
@@ -2909,7 +2909,7 @@ async fn the_cloud_views_answer_with_nothing_in_them_yet() -> TestResult {
     let fx = Fixture::new()?;
     let platforms = fx
         .post("/api/cloud-resource/app-platforms-summary")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     platforms.assert_ok();
@@ -2922,7 +2922,7 @@ async fn the_cloud_views_answer_with_nothing_in_them_yet() -> TestResult {
             "/api/cloud-connection/app-service-site/{}/activity",
             VM.to_uppercase()
         ))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     activity.assert_ok();
@@ -2932,7 +2932,7 @@ async fn the_cloud_views_answer_with_nothing_in_them_yet() -> TestResult {
     );
     let role = fx
         .get("/api/cloud-connection/aws-role-setup")
-        .as_member()
+        .by_member()
         .send()
         .await?;
     role.assert_ok();
@@ -2954,7 +2954,7 @@ async fn a_cloud_connection_test_answers_what_the_client_reads() -> TestResult {
     for (body, provider) in [(json!({}), "aws"), (json!({ "provider": "gcp" }), "gcp")] {
         let reply = fx
             .post("/api/cloud-connection/test")
-            .as_member()
+            .by_member()
             .json(body)
             .send()
             .await?;
@@ -2976,7 +2976,7 @@ async fn reading_a_cloud_connection_now_syncs_the_projects_own() -> TestResult {
             "/api/cloud-connection/{}/read-now",
             CLOUD.to_uppercase()
         ))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     reply.assert_ok();
@@ -2985,7 +2985,7 @@ async fn reading_a_cloud_connection_now_syncs_the_projects_own() -> TestResult {
         json!({ "projectId": PROJECT, "connectionId": CLOUD, "resourcesSynced": 12 })
     );
     fx.post(&format!("/api/cloud-connection/{CLOUD_ELSEWHERE}/read-now"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Cloud connection not found.");
@@ -3014,7 +3014,7 @@ async fn a_stream_key_is_shown_once_and_stored_as_a_hash() -> TestResult {
     seed_clouds(&fx);
     let reply = fx
         .post(&format!("/api/cloud-connection/{CLOUD}/stream-key"))
-        .as_owner()
+        .by_owner()
         .send()
         .await?;
     reply.assert_ok();
@@ -3039,7 +3039,7 @@ async fn a_stream_key_is_shown_once_and_stored_as_a_hash() -> TestResult {
     fx.post(&format!(
         "/api/cloud-connection/{CLOUD_ELSEWHERE}/stream-key"
     ))
-    .as_owner()
+    .by_owner()
     .send()
     .await?
     .assert_error(StatusCode::NOT_FOUND, "Cloud connection not found.");
@@ -3059,7 +3059,7 @@ async fn streaming_is_turned_on_and_off_on_the_projects_own_connection() -> Test
     for (action, streaming) in [("start-streaming", true), ("stop-streaming", false)] {
         let reply = fx
             .post(&format!("/api/cloud-connection/{CLOUD}/{action}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?;
         reply.assert_ok();
@@ -3074,7 +3074,7 @@ async fn streaming_is_turned_on_and_off_on_the_projects_own_connection() -> Test
             .ok_or("the connection is gone")?;
         assert_eq!(stored.is_streaming, streaming);
         fx.post(&format!("/api/cloud-connection/{CLOUD_ELSEWHERE}/{action}"))
-            .as_owner()
+            .by_owner()
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Cloud connection not found.");
@@ -3094,7 +3094,7 @@ async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
         |action: &str| format!("/api/cloud-connection/resource-metrics/{VM}/{action}");
     let published = fx
         .post(&metrics_uri("published"))
-        .as_member()
+        .by_member()
         .send()
         .await?;
     published.assert_ok();
@@ -3111,7 +3111,7 @@ async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
     ] {
         let reply = fx
             .post(&metrics_uri(action))
-            .as_owner()
+            .by_owner()
             .json(json!({ "metricName": metric }))
             .send()
             .await?;
@@ -3122,7 +3122,7 @@ async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
         );
     }
     for action in ["keep-for", "readers", "unreported", "collection"] {
-        let reply = fx.post(&metrics_uri(action)).as_owner().send().await?;
+        let reply = fx.post(&metrics_uri(action)).by_owner().send().await?;
         reply.assert_ok();
         assert_eq!(
             reply.json,
@@ -3145,7 +3145,7 @@ async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
         ("remove", json!({})),
     ] {
         fx.post(&metrics_uri(action))
-            .as_owner()
+            .by_owner()
             .json(body)
             .send()
             .await?
@@ -3180,7 +3180,7 @@ async fn a_resources_ai_access_status_is_its_agents() -> TestResult {
     ] {
         let reply = fx
             .post("/api/resource-ai-access/status")
-            .as_member()
+            .by_member()
             .json(body)
             .send()
             .await?;
@@ -3198,7 +3198,7 @@ async fn a_resources_ai_access_status_is_its_agents() -> TestResult {
     ] {
         let reply = fx
             .post(&format!("/api/resource-ai-access/{route}"))
-            .as_member()
+            .by_member()
             .json(body.clone())
             .send()
             .await?;
@@ -3236,7 +3236,7 @@ async fn the_resource_ai_routes_need_the_resources_type_and_id() -> TestResult {
             ),
         ] {
             let uri = format!("/api/resource-ai-access/{route}");
-            let reply = fx.post(&uri).as_owner().json(body).send().await?;
+            let reply = fx.post(&uri).by_owner().json(body).send().await?;
             assert_refused(&reply, &uri, StatusCode::BAD_REQUEST, message);
         }
     }
@@ -3253,7 +3253,7 @@ async fn resetting_a_resources_agent_forgets_its_key() -> TestResult {
     for (id, resets) in [(HOST_WEB, 3), (HOST_DB, 1)] {
         let reply = fx
             .post("/api/resource-ai-access/reset-agent")
-            .as_owner()
+            .by_owner()
             .json(json!({ "resourceType": "Host", "resourceId": id }))
             .send()
             .await?;
@@ -3278,7 +3278,7 @@ async fn resetting_a_resources_agent_forgets_its_key() -> TestResult {
         );
     }
     fx.post("/api/resource-ai-access/reset-agent")
-        .as_member()
+        .by_member()
         .json(json!({ "resourceType": "Host", "resourceId": HOST_WEB }))
         .send()
         .await?
@@ -3299,7 +3299,7 @@ async fn an_agent_key_is_shown_once_and_stored_as_a_hash() -> TestResult {
     for (id, connected, resets) in [(AWS_ACCOUNT, false, 0), (AWS_ACCOUNT_WITH_AGENT, true, 2)] {
         let reply = fx
             .post("/api/resource-ai-access/agent-key")
-            .as_owner()
+            .by_owner()
             .json(json!({ "resourceType": "AwsAccount", "resourceId": id }))
             .send()
             .await?;
@@ -3332,7 +3332,7 @@ async fn an_agent_key_is_shown_once_and_stored_as_a_hash() -> TestResult {
         );
     }
     fx.post("/api/resource-ai-access/agent-key")
-        .as_member()
+        .by_member()
         .json(json!({ "resourceType": "AwsAccount", "resourceId": AWS_ACCOUNT }))
         .send()
         .await?
@@ -3352,7 +3352,7 @@ async fn organization_agent_keys_are_handed_out_fresh() -> TestResult {
         let uri = format!("/api/resource-ai-access/{route}");
         let reply = fx
             .post(&uri)
-            .as_owner()
+            .by_owner()
             .json(json!({ "resourceType": "AwsAccount", "resourceId": AWS_ACCOUNT }))
             .send()
             .await?;
@@ -3369,7 +3369,7 @@ async fn organization_agent_keys_are_handed_out_fresh() -> TestResult {
             }] })
         );
         fx.post(&uri)
-            .as_member()
+            .by_member()
             .json(json!({ "resourceType": "AwsAccount", "resourceId": AWS_ACCOUNT }))
             .send()
             .await?
