@@ -1718,6 +1718,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_index_held_as_a_whole_float_reads_its_element() {
+        // Node: [6, undefined, undefined]. JSON.parse leaves "1.0" a float, as is a whole
+        // number too far from zero to be held as an integer (1e19).
+        let res = run(
+            r#"return [[5, 6][JSON.parse("1.0")], [5, 6][1.5], [5, 6][10000000000 * 1000000000]];"#,
+        )
+        .await;
+        assert_eq!(res.script_error, None);
+        assert_eq!(res.result, Some(json!([6, null, null])));
+    }
+
+    #[tokio::test]
     async fn sandbox_executes_http_metrics_logs_totp_and_enforces_limits(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let app = Router::new().route(
