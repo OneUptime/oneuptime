@@ -10,11 +10,11 @@ use crate::postmortem::{
 };
 use crate::state::{
     apply_no_cache_headers, assert_authenticated_project_member,
-    assert_authenticated_project_principal, assert_authenticated_user, assert_tenant_scoped,
-    authenticate_http, get_openable_project_ids, holds_any_permission, json_no_cache, parse_uuid,
-    CallSummaryStatus, DomainError, EpisodeKind, EpisodeMemberRecord, IncidentsDomainState,
-    NoteKind, PostmortemActionItemRecord, ProviderTranscriptResult, RootCauseSuggestionStatus,
-    StateTimelineRecordKind,
+    assert_authenticated_project_principal, assert_authenticated_user, assert_credentials_present,
+    assert_tenant_scoped, authenticate_http, get_openable_project_ids, holds_any_permission,
+    json_no_cache, parse_uuid, CallSummaryStatus, DomainError, EpisodeKind, EpisodeMemberRecord,
+    IncidentsDomainState, NoteKind, PostmortemActionItemRecord, ProviderTranscriptResult,
+    RootCauseSuggestionStatus, StateTimelineRecordKind,
 };
 use crate::state_timeline::can_access_related_record;
 use axum::extract::{Path, Query, State};
@@ -289,6 +289,122 @@ fn parse_uuid_list(
     Ok(out)
 }
 
+/// One table's permissions for one operation, as the Node model's `TableAccessControl`
+/// lists them, each with the title `PermissionHelper` gives it.
+#[derive(Debug)]
+pub(crate) struct TableAccess {
+    /// The records as a refusal names them (`PermissionRefusalUtil.getRecordsInSentence`).
+    pub(crate) records: &'static str,
+    /// `(Permission, title)` pairs, any one of which allows the operation.
+    pub(crate) permissions: &'static [(&'static str, &'static str)],
+}
+
+impl TableAccess {
+    /// Whether the caller holds one of the permissions in `project_id`.
+    pub(crate) fn is_held(&self, props: &InteractionProps, project_id: &str) -> bool {
+        let names: Vec<&str> = self.permissions.iter().map(|(name, _)| *name).collect();
+        holds_any_permission(props, project_id, &names)
+    }
+
+    /// Refuses a caller who holds none of the permissions, as Node's database layer
+    /// refuses the operation (`TablePermission` with
+    /// `PermissionRefusalUtil.getMissingPermissionRefusal`).
+    pub(crate) fn assert_held(
+        &self,
+        props: &InteractionProps,
+        project_id: &str,
+        operation: &str,
+    ) -> Result<(), DomainError> {
+        if self.is_held(props, project_id) {
+            return Ok(());
+        }
+        let titles: Vec<&str> = self.permissions.iter().map(|(_, title)| *title).collect();
+        Err(DomainError::NotAuthorized(format!(
+            "You do not have permission to {operation} {}. Ask a Project Owner or Project Admin to give you one of these permissions: {}.",
+            self.records,
+            titles.join(", ")
+        )))
+    }
+}
+
+/// `Incident` read permissions.
+pub(crate) const INCIDENT_READ: TableAccess = TableAccess {
+    records: "incidents",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("IncidentAdmin", "Incident Admin"),
+        ("IncidentMember", "Incident Member"),
+        ("IncidentViewer", "Incident Viewer"),
+        ("ReadProjectIncident", "Read Incident"),
+    ],
+};
+
+/// `IncidentPublicNote` read permissions.
+pub(crate) const INCIDENT_PUBLIC_NOTE_READ: TableAccess = TableAccess {
+    records: "incident public notes",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("IncidentAdmin", "Incident Admin"),
+        ("IncidentMember", "Incident Member"),
+        ("IncidentViewer", "Incident Viewer"),
+        ("ReadIncidentPublicNote", "Read Incident Status Page Note"),
+    ],
+};
+
+/// `IncidentInternalNote` read permissions.
+pub(crate) const INCIDENT_INTERNAL_NOTE_READ: TableAccess = TableAccess {
+    records: "incident internal notes",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("IncidentAdmin", "Incident Admin"),
+        ("IncidentMember", "Incident Member"),
+        ("IncidentViewer", "Incident Viewer"),
+        ("ReadIncidentInternalNote", "Read Incident Internal Note"),
+    ],
+};
+
+/// `IncidentEpisodePublicNote` read permissions.
+pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_READ: TableAccess = TableAccess {
+    records: "incident episode public notes",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("IncidentAdmin", "Incident Admin"),
+        ("IncidentMember", "Incident Member"),
+        ("IncidentViewer", "Incident Viewer"),
+        (
+            "ReadIncidentEpisodePublicNote",
+            "Read Incident Episode Public Note",
+        ),
+    ],
+};
+
+/// `AlertInternalNote` read permissions.
+pub(crate) const ALERT_INTERNAL_NOTE_READ: TableAccess = TableAccess {
+    records: "alert internal notes",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("AlertAdmin", "Alert Admin"),
+        ("AlertMember", "Alert Member"),
+        ("AlertViewer", "Alert Viewer"),
+        ("ReadAlertInternalNote", "Read Alert Internal Note"),
+    ],
+};
+
 fn file_response(file: crate::state::FileRecord) -> Response {
     let mut resp = (StatusCode::OK, file.bytes).into_response();
     if let Ok(ct) = HeaderValue::from_str(&file.file_type) {
@@ -345,6 +461,10 @@ async fn get_incident_postmortem_attachment(
         None,
     )
     .await?;
+    // Node reads the incident with the caller's props: no credentials is a 401, and a
+    // caller who may not read incidents is refused as the database layer refuses.
+    assert_credentials_present(&props)?;
+    INCIDENT_READ.assert_held(&props, &project_id, "read")?;
 
     let incident = state
         .incidents_store
@@ -1086,6 +1206,7 @@ async fn get_note_attachment_common(
     note_id_raw: String,
     file_id_raw: String,
     note_kind: NoteKind,
+    note_read: &TableAccess,
 ) -> Result<Response, DomainError> {
     let project_id = parse_uuid(&project_id_raw, "Attachment not found")
         .map_err(|_| DomainError::NotFound("Attachment not found".to_string()))?;
@@ -1104,6 +1225,10 @@ async fn get_note_attachment_common(
         None,
     )
     .await?;
+    // Read with the caller's props, as Node reads the note: a 401 without credentials, the
+    // database layer's refusal without read permission on the note's table.
+    assert_credentials_present(&props)?;
+    note_read.assert_held(&props, &project_id, "read")?;
 
     let note = state
         .incidents_store
@@ -1147,7 +1272,16 @@ async fn get_incident_public_note_attachment(
     headers: HeaderMap,
     Path((p, n, f)): Path<(String, String, String)>,
 ) -> Result<Response, DomainError> {
-    get_note_attachment_common(state, headers, p, n, f, NoteKind::IncidentPublicNote).await
+    get_note_attachment_common(
+        state,
+        headers,
+        p,
+        n,
+        f,
+        NoteKind::IncidentPublicNote,
+        &INCIDENT_PUBLIC_NOTE_READ,
+    )
+    .await
 }
 
 async fn get_incident_internal_note_attachment(
@@ -1155,7 +1289,16 @@ async fn get_incident_internal_note_attachment(
     headers: HeaderMap,
     Path((p, n, f)): Path<(String, String, String)>,
 ) -> Result<Response, DomainError> {
-    get_note_attachment_common(state, headers, p, n, f, NoteKind::IncidentInternalNote).await
+    get_note_attachment_common(
+        state,
+        headers,
+        p,
+        n,
+        f,
+        NoteKind::IncidentInternalNote,
+        &INCIDENT_INTERNAL_NOTE_READ,
+    )
+    .await
 }
 
 async fn get_incident_episode_public_note_attachment(
@@ -1163,7 +1306,16 @@ async fn get_incident_episode_public_note_attachment(
     headers: HeaderMap,
     Path((p, n, f)): Path<(String, String, String)>,
 ) -> Result<Response, DomainError> {
-    get_note_attachment_common(state, headers, p, n, f, NoteKind::IncidentEpisodePublicNote).await
+    get_note_attachment_common(
+        state,
+        headers,
+        p,
+        n,
+        f,
+        NoteKind::IncidentEpisodePublicNote,
+        &INCIDENT_EPISODE_PUBLIC_NOTE_READ,
+    )
+    .await
 }
 
 async fn get_alert_internal_note_attachment(
@@ -1171,7 +1323,16 @@ async fn get_alert_internal_note_attachment(
     headers: HeaderMap,
     Path((p, n, f)): Path<(String, String, String)>,
 ) -> Result<Response, DomainError> {
-    get_note_attachment_common(state, headers, p, n, f, NoteKind::AlertInternalNote).await
+    get_note_attachment_common(
+        state,
+        headers,
+        p,
+        n,
+        f,
+        NoteKind::AlertInternalNote,
+        &ALERT_INTERNAL_NOTE_READ,
+    )
+    .await
 }
 
 async fn handle_public_note_decide(

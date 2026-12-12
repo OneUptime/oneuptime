@@ -10,8 +10,8 @@ use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::state::{
-    AlertRecord, EpisodeKind, EpisodeRecord, InMemoryIncidentsStore, IncidentRecord,
-    IncidentsDomainState, IncidentsStore, PrivacyScope, ProjectRecord,
+    AlertRecord, EpisodeKind, EpisodeRecord, FileRecord, InMemoryIncidentsStore, IncidentRecord,
+    IncidentsDomainState, IncidentsStore, NoteKind, NoteRecord, PrivacyScope, ProjectRecord,
 };
 use serde_json::{json, Value};
 use std::error::Error;
@@ -26,15 +26,28 @@ const OTHER_PROJ: &str = "22222222-2222-4222-8222-222222222222";
 const BARE_PROJ: &str = "33333333-3333-4333-8333-333333333333";
 
 const OWNER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const MEMBER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const LIMITED: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
 const INC_1: &str = "d1111111-1111-4111-8111-111111111111";
 const INC_2: &str = "d2222222-2222-4222-8222-222222222222";
 const ALERT_1: &str = "e1111111-1111-4111-8111-111111111111";
 const EP_1: &str = "f1111111-1111-4111-8111-111111111111";
+const NOTE_1: &str = "b1111111-1111-4111-8111-111111111111";
+const FILE_1: &str = "a1111111-1111-4111-8111-111111111111";
 
 const OWNER_PERMS: &[&str] = &["ProjectOwner", "ProjectAdmin"];
 
 /// What Node answers when a project switched AI off (`AIService.AI_DISABLED_MESSAGE`).
+/// Node's database-layer refusal of a read of incidents
+/// (`PermissionRefusalUtil.getMissingPermissionRefusal`).
+const READ_INCIDENTS_REFUSAL: &str = "You do not have permission to read incidents. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident.";
+
+/// Node's database-layer refusal of `operation` on `records`, naming `titles`.
+fn refusal(operation: &str, records: &str, titles: &str) -> String {
+    format!("You do not have permission to {operation} {records}. Ask a Project Owner or Project Admin to give you one of these permissions: {titles}.")
+}
+
 const AI_DISABLED: &str =
     "AI features are disabled for this project. Enable them in Project Settings → AI → AI Features.";
 
@@ -108,6 +121,30 @@ fn episode(id: &str, kind: EpisodeKind) -> EpisodeRecord {
         resolved_at: None,
         reopen_timestamps: Vec::new(),
         is_flapping: false,
+    }
+}
+
+fn note(id: &str, kind: NoteKind, parent_id: &str) -> NoteRecord {
+    NoteRecord {
+        id: id.to_string(),
+        project_id: PROJ.to_string(),
+        kind,
+        parent_id: parent_id.to_string(),
+        note: "We are investigating.".to_string(),
+        pending_edit_note: None,
+        attachment_ids: Vec::new(),
+        is_published: true,
+        created_by_user_id: Some(OWNER.to_string()),
+    }
+}
+
+fn file(id: &str, project_id: &str) -> FileRecord {
+    FileRecord {
+        id: id.to_string(),
+        project_id: project_id.to_string(),
+        name: "timeline.pdf".to_string(),
+        file_type: "application/pdf".to_string(),
+        bytes: b"%PDF-1.7 timeline".to_vec(),
     }
 }
 
@@ -267,6 +304,10 @@ impl World {
         Ok((status, value))
     }
 
+    async fn get(&self, uri: &str, who: &Caller) -> Result<(StatusCode, Value), Box<dyn Error>> {
+        self.call(Method::GET, uri, who, None).await
+    }
+
     async fn post(
         &self,
         uri: &str,
@@ -388,6 +429,110 @@ async fn generated_incident_notes_read_the_note_type_as_javascript_does() -> Tes
             StatusCode::BAD_REQUEST,
             "Note type must be 'public' or 'internal'",
         );
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Attachments: `IncidentAPI` postmortem attachments and the note APIs' attachments
+// ============================================================================
+
+/// Node reads the incident (or note) an attachment hangs on with the caller's props
+/// (`IncidentAPI.getPostmortemAttachment`, `IncidentPublicNoteAPI` and the other note
+/// APIs): without credentials the answer is 401, and a caller who may not read the table
+/// is refused as the database layer refuses a read.
+#[tokio::test]
+async fn attachments_are_read_with_the_callers_permissions() -> TestResult {
+    let w = World::new().await?;
+    let mut inc = incident(INC_1);
+    inc.postmortem_attachment_ids = vec![FILE_1.to_string()];
+    w.store.upsert_incident(inc).await?;
+    w.store.upsert_alert(alert(ALERT_1)).await?;
+    w.store
+        .upsert_episode(episode(EP_1, EpisodeKind::Incident))
+        .await?;
+    w.store.upsert_file(file(FILE_1, PROJ)).await?;
+
+    let anonymous = Caller::anonymous();
+    let alert_viewer = w.sign_in(LIMITED, &["AlertViewer"])?;
+    let incident_viewer = w.sign_in(MEMBER, &["IncidentViewer"])?;
+
+    let uri = format!("/incident/postmortem/attachment/{PROJ}/{INC_1}/{FILE_1}");
+    assert_eq!(w.get(&uri, &anonymous).await?.0, StatusCode::UNAUTHORIZED);
+    let answer = w.get(&uri, &alert_viewer).await?;
+    assert_refused(
+        &answer,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        READ_INCIDENTS_REFUSAL,
+    );
+    let (status, headers, bytes) = w.send(Method::GET, &uri, &incident_viewer, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"%PDF-1.7 timeline");
+    assert_eq!(headers["content-type"], "application/pdf");
+    assert_eq!(
+        headers["cache-control"],
+        "no-store, no-cache, must-revalidate, private"
+    );
+
+    let routes = [
+        (
+            "incident-public-note",
+            NoteKind::IncidentPublicNote,
+            INC_1,
+            "incident public notes",
+            "Incident Viewer, Read Incident Status Page Note",
+            "IncidentViewer",
+        ),
+        (
+            "incident-internal-note",
+            NoteKind::IncidentInternalNote,
+            INC_1,
+            "incident internal notes",
+            "Incident Viewer, Read Incident Internal Note",
+            "IncidentViewer",
+        ),
+        (
+            "incident-episode-public-note",
+            NoteKind::IncidentEpisodePublicNote,
+            EP_1,
+            "incident episode public notes",
+            "Incident Viewer, Read Incident Episode Public Note",
+            "IncidentViewer",
+        ),
+        (
+            "alert-internal-note",
+            NoteKind::AlertInternalNote,
+            ALERT_1,
+            "alert internal notes",
+            "Alert Viewer, Read Alert Internal Note",
+            "AlertViewer",
+        ),
+    ];
+    for (base, kind, parent, records, last_titles, reader_permission) in routes {
+        let mut attached = note(NOTE_1, kind, parent);
+        attached.attachment_ids = vec![FILE_1.to_string()];
+        w.store.upsert_note(attached).await?;
+        let uri = format!("/{base}/attachment/{PROJ}/{NOTE_1}/{FILE_1}");
+
+        assert_eq!(w.get(&uri, &anonymous).await?.0, StatusCode::UNAUTHORIZED);
+        let outsider = w.sign_in(LIMITED, &["ReadProjectMonitor"])?;
+        let answer = w.get(&uri, &outsider).await?;
+        let (admin_titles, member_titles) = if kind == NoteKind::AlertInternalNote {
+            ("Alert Admin", "Alert Member")
+        } else {
+            ("Incident Admin", "Incident Member")
+        };
+        let titles = format!("Project Owner, Project Admin, Project Member, Viewer, {admin_titles}, {member_titles}, {last_titles}");
+        assert_refused(
+            &answer,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &refusal("read", records, &titles),
+        );
+
+        let reader = w.sign_in(MEMBER, &[reader_permission])?;
+        let (status, _, bytes) = w.send(Method::GET, &uri, &reader, None).await?;
+        assert_eq!(status, StatusCode::OK, "{base}");
+        assert_eq!(bytes, b"%PDF-1.7 timeline");
     }
     Ok(())
 }
