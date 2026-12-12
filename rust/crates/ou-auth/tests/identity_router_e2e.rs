@@ -2570,7 +2570,8 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::OK);
 
-    // Invitation for an EXISTING user updates password & grants consent
+    // An invitation's own token is no single-use link: answered alike, it
+    // confirms nothing.
     let inv_proj = Uuid::new_v4().to_string();
     app.store.seed_invitation(InvitationRecord {
         token: "inv-existing".to_string(),

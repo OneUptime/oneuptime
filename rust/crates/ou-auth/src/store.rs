@@ -519,6 +519,16 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     async fn find_invitation(&self, token: &str) -> Result<Option<InvitationRecord>, AuthError>;
     /// Marks an invitation accepted and adds `user_id` to its project/team.
     async fn accept_invitation(&self, token: &str, user_id: &str) -> Result<(), AuthError>;
+    /// The invitations to `email`, in any case, not accepted yet: an
+    /// account's `TeamMember` rows waiting for it, as this store keeps an
+    /// invitation by the address it went to.
+    async fn find_pending_invitations(
+        &self,
+        email: &str,
+    ) -> Result<Vec<InvitationRecord>, AuthError>;
+    /// Whether `project_id` requires single sign-on and manages its people's
+    /// sign-in with it (`Project.requireSsoForLogin` and `manageSignInWithSso`).
+    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError>;
 
     /// Stores a link emailed to an account (`EmailVerificationTokenService.create`).
     async fn save_email_verification_token(
@@ -653,6 +663,7 @@ struct MemState {
     project_teams: HashMap<String, HashSet<String>>,
     project_members: HashMap<String, HashSet<String>>,
     project_seat_limits: HashMap<String, usize>,
+    projects_managing_sign_in_with_sso: HashSet<String>,
     resellers: HashMap<String, ResellerRecord>,
     private_resources: HashMap<(PrivateResourceKind, String), PrivateResourceConfig>,
     private_users: HashMap<String, PrivateUserRecord>,
@@ -720,6 +731,15 @@ impl InMemoryIdentityStore {
             .write()
             .oidc_providers
             .insert(provider.id.clone(), provider);
+    }
+
+    /// Makes `project_id` require single sign-on and manage its people's
+    /// sign-in with it.
+    pub fn seed_project_managing_sign_in_with_sso(&self, project_id: &str) {
+        self.inner
+            .write()
+            .projects_managing_sign_in_with_sso
+            .insert(project_id.to_ascii_lowercase());
     }
 
     /// Seeds a team invitation.
@@ -1016,6 +1036,29 @@ impl IdentityStore for InMemoryIdentityStore {
                 .insert(user_id.to_string());
         }
         Ok(())
+    }
+
+    async fn find_pending_invitations(
+        &self,
+        email: &str,
+    ) -> Result<Vec<InvitationRecord>, AuthError> {
+        let email = email.to_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .invitations
+            .values()
+            .filter(|i| !i.accepted && i.email.to_lowercase() == email)
+            .cloned()
+            .collect())
+    }
+
+    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .projects_managing_sign_in_with_sso
+            .contains(&project_id.to_ascii_lowercase()))
     }
 
     async fn save_email_verification_token(

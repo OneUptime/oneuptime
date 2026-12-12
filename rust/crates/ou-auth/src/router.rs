@@ -24,6 +24,7 @@ use crate::crypto_tokens::{
     UserSessionClaims, UserSessionCookieInput, DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS,
     SSO_SIGN_IN_LIFETIME_SECONDS,
 };
+use crate::invitation_sso_sign_in;
 use crate::oidc::{
     build_oidc_authorization_url, build_oidc_state_cookie, complete_oidc_code_exchange,
     evaluate_provider_sign_in_gate, is_valid_email, verify_oidc_state_cookie, ExistingProviderUser,
@@ -1007,20 +1008,23 @@ async fn handle_sign_up_invitation_sso(
         .into_response())
 }
 
-/// `POST /invitation-sso-sign-in`, answered as Node's route answers every
-/// request: the same empty success, never cached, whatever came of it. A token
-/// that is missing, wrong or spent, an account that is blocked or nobody's, and
-/// a confirmation are one answer, so asking tells nobody whether a token is live,
-/// which project it is for, or whether its address has an account.
-///
-/// Unlike Node, which logs a failure and still answers `{}`, a store that fails
-/// is answered as this router answers any store failure: that tells nothing of
-/// the token either.
+/// `POST /invitation-sso-sign-in` (`Authentication.ts`): the project's SSO
+/// page an invitation opened, as its person picks one of the project's
+/// providers, with the invitation's single-use link - its `token` and
+/// `signature` - and the `projectId`, at the top of the body as the page
+/// sends them. On OneUptime's cloud the link is taken as the mailbox's
+/// confirmation of that project's single sign-on
+/// ([`invitation_sso_sign_in::confirm`]). Every request is answered alike -
+/// the same empty success, never cached - whatever came of it, so asking
+/// tells nobody whether a link is live, which project it is for, or whether
+/// its address has an account.
 async fn handle_invitation_sso_sign_in(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
-    confirm_invitation_sso_sign_in(&state, payload_data(&body)).await?;
+) -> Response {
+    let text = |name: &str| field_str(&body, name).unwrap_or_default();
+    invitation_sso_sign_in::confirm(&state, text("token"), text("signature"), text("projectId"))
+        .await;
     let mut response = empty_success();
     let headers = response.headers_mut();
     headers.insert(
@@ -1029,39 +1033,7 @@ async fn handle_invitation_sso_sign_in(
     );
     headers.insert(http::header::PRAGMA, HeaderValue::from_static("no-cache"));
     headers.insert(http::header::EXPIRES, HeaderValue::from_static("0"));
-    Ok(response)
-}
-
-/// Takes a live invitation's token as its mailbox's consent to its project's
-/// single sign-on, as `InvitationSsoSignIn.confirm` does: only where that
-/// consent is asked for at all (OneUptime Cloud, Node's
-/// `ProjectSsoSignInConfirmation.isRequired`), and never for what
-/// `confirmProjectSsoForAccount` turns away: an invitation already accepted, or
-/// a blocked or administrator's account.
-async fn confirm_invitation_sso_sign_in(
-    state: &IdentityAppState,
-    data: &Value,
-) -> Result<(), AuthError> {
-    if !state.config.is_billing_enabled {
-        return Ok(());
-    }
-    let Some(token) = field_str(data, "token").or_else(|| field_str(data, "invitationToken"))
-    else {
-        return Ok(());
-    };
-    let Some(invitation) = state.store.find_invitation(token).await? else {
-        return Ok(());
-    };
-    let Some(user) = state.store.find_user_by_email(&invitation.email).await? else {
-        return Ok(());
-    };
-    if invitation.accepted || user.is_blocked || user.is_master_admin {
-        return Ok(());
-    }
-    state
-        .store
-        .grant_project_sso_consent(&invitation.project_id, &user.id)
-        .await
+    response
 }
 
 async fn handle_forgot_password(
