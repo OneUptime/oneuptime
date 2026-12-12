@@ -452,6 +452,21 @@ pub(crate) const INCIDENT_READ: TableAccess = TableAccess {
     ],
 };
 
+/// `IncidentVideoCall` read permissions.
+pub(crate) const INCIDENT_VIDEO_CALL_READ: TableAccess = TableAccess {
+    records: "incident video calls",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("IncidentAdmin", "Incident Admin"),
+        ("IncidentMember", "Incident Member"),
+        ("IncidentViewer", "Incident Viewer"),
+        ("ReadIncidentVideoCall", "Read Incident Video Call"),
+    ],
+};
+
 /// `Monitor` read permissions.
 pub(crate) const MONITOR_READ: TableAccess = TableAccess {
     records: "monitors",
@@ -2417,7 +2432,15 @@ async fn load_authorized_call(
     project_id: &str,
     call_id_raw: &str,
 ) -> Result<crate::state::IncidentVideoCallRecord, DomainError> {
-    let call_id = parse_uuid(call_id_raw, "A valid video call ID is required.")?;
+    // `IncidentVideoCallAPI.getCall`: an ID as `ObjectID.isValidUUID` reads one, then the call
+    // read with the caller's props - refused without a permission to read calls.
+    if !is_uuid_text(call_id_raw) {
+        return Err(DomainError::BadData(
+            "A valid video call ID is required.".to_string(),
+        ));
+    }
+    INCIDENT_VIDEO_CALL_READ.assert_held(props, project_id, "read")?;
+    let call_id = call_id_raw.to_lowercase();
     let call = state
         .incidents_store
         .get_video_call(&call_id)

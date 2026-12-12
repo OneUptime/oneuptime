@@ -1367,7 +1367,10 @@ async fn video_call_work_takes_the_permission_to_start_calls() -> TestResult {
         assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
     }
 
-    let caller = w.sign_in(MEMBER, &["CreateIncidentVideoCall"])?;
+    let caller = w.sign_in(
+        MEMBER,
+        &["CreateIncidentVideoCall", "ReadIncidentVideoCall"],
+    )?;
     let answer = w
         .post(
             "/incident-video-call/not-a-call/transcript",
@@ -1404,12 +1407,12 @@ async fn accepting_a_call_root_cause_takes_the_permission_to_update_incidents() 
         .upsert_video_call(suggesting_call(CALL_1, INC_1))
         .await?;
     let uri = format!("/incident-video-call/{CALL_1}/root-cause-suggestion");
-    let call_starter = w.sign_in(LIMITED, &["CreateIncidentVideoCall"])?;
+    let call_reader = w.sign_in(LIMITED, &["ReadIncidentVideoCall"])?;
 
     let answer = w
         .post(
             &uri,
-            &call_starter,
+            &call_reader,
             json!({ "decision": "Accepted", "rootCause": "   " }),
         )
         .await?;
@@ -1423,7 +1426,7 @@ async fn accepting_a_call_root_cause_takes_the_permission_to_update_incidents() 
     let answer = w
         .post(
             &uri,
-            &call_starter,
+            &call_reader,
             json!({ "decision": "Accepted", "rootCause": padded }),
         )
         .await?;
@@ -1432,7 +1435,7 @@ async fn accepting_a_call_root_cause_takes_the_permission_to_update_incidents() 
     let answer = w
         .post(
             &uri,
-            &call_starter,
+            &call_reader,
             json!({ "decision": "Accepted", "rootCause": emoji }),
         )
         .await?;
@@ -1440,7 +1443,7 @@ async fn accepting_a_call_root_cause_takes_the_permission_to_update_incidents() 
     let answer = w
         .post(
             &uri,
-            &call_starter,
+            &call_reader,
             json!({ "decision": "Accepted", "rootCause": "Pool" }),
         )
         .await?;
@@ -3828,5 +3831,67 @@ async fn approval_summaries_read_note_ids_as_node_does() -> TestResult {
     let (status, body) = w.post(uri, &owner, twice).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ids_of_notes(&body), vec![NOTE_1.to_string()]);
+    Ok(())
+}
+
+/// `IncidentVideoCallAPI.getCall` reads the call the path names with the caller's props: an ID
+/// as `ObjectID.isValidUUID` reads one, a caller who may read calls (refused otherwise, even
+/// one who may start them), and a call of the project whose incident the caller may see.
+#[tokio::test]
+async fn video_calls_are_read_as_the_caller_reads_them() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let mut secret = incident(INC_2);
+    secret.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_incident(secret).await?;
+    w.store
+        .upsert_video_call(suggesting_call(CALL_1, INC_1))
+        .await?;
+    let hidden = "c2222222-2222-4222-8222-222222222222";
+    w.store
+        .upsert_video_call(suggesting_call(hidden, INC_2))
+        .await?;
+    let elsewhere = "c3333333-3333-4333-8333-333333333333";
+    let mut other = suggesting_call(elsewhere, INC_1);
+    other.project_id = OTHER_PROJ.to_string();
+    w.store.upsert_video_call(other).await?;
+    let dismiss = json!({ "decision": "Dismissed" });
+    let review = |call: &str| format!("/incident-video-call/{call}/root-cause-suggestion");
+
+    let starter = w.sign_in(LIMITED, &["CreateIncidentVideoCall"])?;
+    assert_refused(
+        &w.post(&review(CALL_1), &starter, dismiss.clone()).await?,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &refusal("read", "incident video calls", "Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident Video Call"),
+    );
+    let member = w.sign_in(MEMBER, &["IncidentMember"])?;
+    for id in [
+        format!("%20{CALL_1}"),
+        CALL_1.replace('-', ""),
+        format!("%7B{CALL_1}%7D"),
+    ] {
+        assert_refused(
+            &w.post(&review(&id), &member, dismiss.clone()).await?,
+            StatusCode::BAD_REQUEST,
+            "A valid video call ID is required.",
+        );
+    }
+    for missing in [hidden, elsewhere, "c9999999-9999-4999-8999-999999999999"] {
+        assert_refused(
+            &w.post(&review(missing), &member, dismiss.clone()).await?,
+            StatusCode::NOT_FOUND,
+            "Video call not found.",
+        );
+    }
+    let answer = w
+        .post(&review(&CALL_1.to_uppercase()), &member, dismiss)
+        .await?;
+    assert_eq!(
+        answer,
+        (
+            StatusCode::OK,
+            json!({ "rootCauseSuggestionStatus": "Dismissed" })
+        )
+    );
     Ok(())
 }
