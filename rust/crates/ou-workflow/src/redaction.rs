@@ -2,6 +2,7 @@
 //! `512 KiB` head+tail log truncation matching `SecretRedaction.ts`,
 //! `SensitiveValues.ts`, and `RunWorkflow.ts`.
 
+use crate::js;
 use crate::types::{WorkflowVariable, WorkflowVariableType};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +18,10 @@ pub const MIN_CARRIED_STRING_LENGTH: usize = 8;
 
 /// Minimum length of a text piece inside a sensitive object/array carried for downstream redaction.
 pub const MIN_CARRIED_PIECE_LENGTH: usize = 32;
+
+/// Secrets longer than this are cut out of text one at a time before the
+/// shorter ones are matched (`LONG_REDACTED_VALUE_LENGTH`).
+pub const LONG_REDACTED_VALUE_LENGTH: usize = 256;
 
 /// Caps `logs_text` to `max_chars` using head+tail truncation so both the startup
 /// banner and the failure tail remain intact (`capWorkflowLogsText`).
@@ -87,55 +92,74 @@ pub fn get_secret_workflow_variable_values(variables: &[WorkflowVariable]) -> Ve
     get_secret_values_for_redaction(raw)
 }
 
-/// Scrubs every secret in `secrets` (assumed sorted longest-first or sorted internally)
-/// from `text` in a single non-re-scanning pass so already-inserted `[REDACTED]`
-/// markers are never matched again.
+/// Replaces each short secret where it starts, as one regular expression
+/// alternating them in order would (`a|b`, leftmost first): at each place
+/// the first secret that matches there is taken, and the search goes on
+/// after it.
+fn redact_short_values(text: &str, short_values: &[&str]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut at, mut copied) = (0, 0);
+    while let Some(rest) = text.get(at..).filter(|rest| !rest.is_empty()) {
+        match short_values
+            .iter()
+            .find(|secret| rest.starts_with(**secret))
+        {
+            Some(secret) => {
+                out.push_str(&text[copied..at]);
+                out.push_str(WORKFLOW_LOG_REDACTED_VALUE);
+                at += secret.len();
+                copied = at;
+            }
+            None => at += rest.chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// Scrubs every secret in `secrets` from `text` (`redactSecretsFromString`).
+/// Secrets longer than [`LONG_REDACTED_VALUE_LENGTH`] are cut out first, one
+/// at a time; the shorter ones are then replaced in what is left, in a single
+/// pass that never looks inside an inserted `[REDACTED]`. The secrets are
+/// used in the order given: [`get_secret_values_for_redaction`] puts the
+/// longest first.
 pub fn redact_secrets_from_string(text: &str, secrets: &[String]) -> String {
     if text.is_empty() || secrets.is_empty() {
         return text.to_string();
     }
+    let (long_values, short_values): (Vec<&str>, Vec<&str>) = secrets
+        .iter()
+        .map(String::as_str)
+        .filter(|secret| !secret.is_empty())
+        .partition(|secret| js::utf16_len(secret) > LONG_REDACTED_VALUE_LENGTH);
 
-    let ordered = get_secret_values_for_redaction(secrets.iter().map(String::as_str));
-    if ordered.is_empty() {
-        return text.to_string();
-    }
-
-    // Represent text as segments: `Some(unredacted_slice)` or `None` (redacted marker).
-    // Longest secrets are split out first so shorter secrets cannot split inside a longer secret
-    // or inside `[REDACTED]`.
-    let mut pieces: Vec<Option<String>> = vec![Some(text.to_string())];
-    for secret in &ordered {
-        let mut next: Vec<Option<String>> = Vec::with_capacity(pieces.len());
+    // `None` stands for a long value cut out.
+    let mut pieces: Vec<Option<&str>> = vec![Some(text)];
+    for long_value in long_values {
+        let mut next = Vec::with_capacity(pieces.len());
         for piece in pieces {
             match piece {
-                None => next.push(None),
-                Some(segment) => {
-                    if !segment.contains(secret.as_str()) {
-                        next.push(Some(segment));
-                    } else {
-                        for (idx, part) in segment.split(secret.as_str()).enumerate() {
-                            if idx > 0 {
-                                next.push(None);
-                            }
-                            if !part.is_empty() {
-                                next.push(Some(part.to_string()));
-                            }
+                Some(piece) if piece.contains(long_value) => {
+                    for (index, part) in piece.split(long_value).enumerate() {
+                        if index > 0 {
+                            next.push(None);
                         }
+                        next.push(Some(part));
                     }
                 }
+                other => next.push(other),
             }
         }
         pieces = next;
     }
 
-    let mut out = String::with_capacity(text.len());
-    for piece in pieces {
-        match piece {
-            None => out.push_str(WORKFLOW_LOG_REDACTED_VALUE),
-            Some(s) => out.push_str(&s),
-        }
-    }
-    out
+    pieces
+        .into_iter()
+        .map(|piece| match piece {
+            Some(piece) => redact_short_values(piece, &short_values),
+            None => WORKFLOW_LOG_REDACTED_VALUE.to_string(),
+        })
+        .collect()
 }
 
 /// Recursively scrubs `secrets` from BOTH object keys and string values across a JSON tree.
@@ -338,5 +362,100 @@ fn collect_json_strings(value: &Value, into: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn owned(list: &[&str]) -> Vec<String> {
+        list.iter().map(|text| text.to_string()).collect()
+    }
+
+    #[test]
+    fn short_secrets_are_taken_where_they_start_in_the_order_given() {
+        // As Node's one /bcd|ab/g alternation does: at each place the first
+        // secret that starts there is taken, and the search goes on after it.
+        let cases: [(&str, &[&str], &str); 8] = [
+            ("abcd", &["bcd", "ab"], "[REDACTED]cd"),
+            ("aacac", &["a", "aacac"], "[REDACTED][REDACTED]c[REDACTED]c"),
+            (
+                "auth=token-with-suffix and token",
+                &["token-with-suffix", "token"],
+                "auth=[REDACTED] and [REDACTED]",
+            ),
+            ("abc", &["abc", "ACT"], "[REDACTED]"),
+            ("a😀b😀", &["😀", ""], "a[REDACTED]b[REDACTED]"),
+            ("nothing here", &["secret"], "nothing here"),
+            ("", &["a"], ""),
+            ("abc", &[], "abc"),
+        ];
+        let redacted: Vec<String> = cases
+            .iter()
+            .map(|(text, secrets, _)| redact_secrets_from_string(text, &owned(secrets)))
+            .collect();
+        let expected: Vec<&str> = cases.iter().map(|(_, _, expected)| *expected).collect();
+        assert_eq!(redacted, expected);
+    }
+
+    #[test]
+    fn secrets_over_256_utf16_units_are_cut_out_first() {
+        // 150 emoji are 300 UTF-16 units, so Node counts this secret as long
+        // though it has 151 characters. Cut out first, it keeps "ab" from
+        // taking its first letter and leaving the rest in view.
+        let long = format!("b{}", "😀".repeat(150));
+        let text = format!("a{long}|{long}a");
+        let secrets = [long.clone(), "ab".to_string()];
+        assert_eq!(
+            redact_secrets_from_string(&text, &secrets),
+            "a[REDACTED]|[REDACTED]a"
+        );
+
+        // Long secrets are cut out one at a time, in the order given.
+        let first = format!("x{}", "y".repeat(300));
+        let second = format!("{}z", "y".repeat(300));
+        let both = format!("x{}z", "y".repeat(300));
+        let apart = format!("{first}-{second}");
+        let redacted = [
+            redact_secrets_from_string(&both, &[first.clone(), second.clone()]),
+            redact_secrets_from_string(&both, &[second.clone(), first.clone()]),
+            redact_secrets_from_string(&apart, &[first, second]),
+        ];
+        assert_eq!(
+            redacted,
+            ["[REDACTED]z", "x[REDACTED]", "[REDACTED]-[REDACTED]"]
+        );
+    }
+
+    #[test]
+    fn json_keys_and_values_are_both_redacted() {
+        let secrets = owned(&["token-with-suffix", "token"]);
+        let payload = json!({
+            "header-token-with-suffix": "Bearer token",
+            "nested": ["token-with-suffix", 5, null, { "token": true }],
+        });
+        assert_eq!(
+            redact_secrets_from_json(&payload, &secrets),
+            json!({
+                "header-[REDACTED]": "Bearer [REDACTED]",
+                "nested": ["[REDACTED]", 5, null, { "[REDACTED]": true }],
+            })
+        );
+        assert_eq!(redact_secrets_from_json(&payload, &[]), payload);
+    }
+
+    #[test]
+    fn fields_marked_sensitive_are_redacted_by_name() {
+        let values = json!({ "password": "hunter2", "user": "ada", "count": 2 });
+        assert_eq!(
+            redact_sensitive_fields(&values, &["password", "absent"]),
+            json!({ "password": "[REDACTED]", "user": "ada", "count": 2 })
+        );
+        assert_eq!(
+            redact_sensitive_fields(&json!("text"), &["password"]),
+            json!("text")
+        );
     }
 }
