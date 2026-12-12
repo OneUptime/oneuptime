@@ -873,13 +873,14 @@ async fn build_feed_events(
     }
 
     let past_days = i64::from(feed.past_days.min(MAX_ON_CALL_PAST_DAYS));
-    let mut future_days = i64::from(
+    let future_days = i64::from(
         feed.future_days
             .clamp(MIN_ON_CALL_FUTURE_DAYS, MAX_ON_CALL_FUTURE_DAYS),
     );
     // CalendarFeedWindow.computeFeedWindow: from midnight `past_days` ago to
     // the end of the `future_days`-th day after today.
     let win_start = midnight - Duration::days(past_days);
+    let win_end = midnight + Duration::days(future_days + 1);
 
     let effective_schedule = schedule_filter.or(feed.schedule_id.as_deref());
     let effective_user = if feed.kind == CalendarFeedKind::OnCallUser {
@@ -892,43 +893,56 @@ async fn build_feed_events(
         .store
         .list_calendar_shifts(&feed.project_id, effective_user, effective_schedule)
         .await;
-    shifts.sort_by_key(|s| (s.start, s.uid.clone()));
+    // MaterializedShiftUtil.sortByStart: by start, then schedule, then shift.
+    shifts
+        .sort_by(|a, b| (a.start, &a.schedule_id, &a.uid).cmp(&(b.start, &b.schedule_id, &b.uid)));
 
-    let mut truncated = false;
-    loop {
-        let win_end = midnight + Duration::days(future_days + 1);
-        let matching: Vec<ICalendarEvent> = shifts
-            .iter()
-            .filter(|s| s.end > win_start && s.start < win_end && s.end > s.start)
-            .map(|s| ICalendarEvent {
-                uid: s.uid.clone(),
-                dt_stamp: feed.last_modified,
-                start: s.start,
-                end: s.end,
-                summary: s.summary.clone(),
-                description: s.description.clone(),
-                location: None,
-                url: s.url.clone(),
-                last_modified: Some(s.last_modified),
-                sequence: None,
-                status: Some("CONFIRMED"),
-                transparency: Some("TRANSPARENT"),
-                categories: vec!["On-Call".to_string()],
-            })
-            .collect();
+    let in_window: Vec<ICalendarEvent> = shifts
+        .iter()
+        .filter(|s| s.end > win_start && s.start < win_end && s.end > s.start)
+        .map(|s| ICalendarEvent {
+            uid: s.uid.clone(),
+            dt_stamp: feed.last_modified,
+            start: s.start,
+            end: s.end,
+            summary: s.summary.clone(),
+            description: s.description.clone(),
+            location: None,
+            url: s.url.clone(),
+            last_modified: Some(s.last_modified),
+            sequence: None,
+            status: Some("CONFIRMED"),
+            transparency: Some("TRANSPARENT"),
+            categories: vec!["On-Call".to_string()],
+        })
+        .collect();
+    shrink_window_to_fit(in_window, win_start)
+}
 
-        if matching.len() <= CALENDAR_MAX_EVENTS {
-            return (matching, truncated);
-        }
-        truncated = true;
-        if future_days <= 1 {
-            return (
-                matching.into_iter().take(CALENDAR_MAX_EVENTS).collect(),
-                true,
-            );
-        }
-        future_days = (future_days / 2).max(1);
-    }
+/// `OnCallCalendarFeedUtil.shrinkWindowToFit`: past `CALENDAR_MAX_EVENTS`,
+/// the feed ends at midnight (UTC) of the day of the first event that does
+/// not fit, or at that event's start when that midnight is not after the
+/// feed's start. `events` are sorted by start, so at most
+/// `CALENDAR_MAX_EVENTS` start before it (Node's slice to the maximum
+/// after the cut never takes anything off).
+fn shrink_window_to_fit(
+    events: Vec<ICalendarEvent>,
+    feed_start: DateTime<Utc>,
+) -> (Vec<ICalendarEvent>, bool) {
+    let Some(first_excluded) = events.get(CALENDAR_MAX_EVENTS).map(|e| e.start) else {
+        return (events, false);
+    };
+    let day_start = first_excluded
+        .date_naive()
+        .and_time(chrono::NaiveTime::MIN)
+        .and_utc();
+    let feed_end = if day_start <= feed_start {
+        first_excluded
+    } else {
+        day_start
+    };
+    let kept = events.into_iter().filter(|e| e.start < feed_end).collect();
+    (kept, true)
 }
 
 fn send_empty_calendar(

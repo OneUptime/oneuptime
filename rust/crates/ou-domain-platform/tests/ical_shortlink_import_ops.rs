@@ -2466,3 +2466,54 @@ async fn an_on_call_feed_covers_today_and_its_future_days_after() -> TestResult 
     assert!(!body.contains("UID:after@x"));
     Ok(())
 }
+
+/// OnCallCalendarFeedUtil.shrinkWindowToFit: past MAX_EVENTS the feed ends
+/// at the start of the day of the first event that does not fit.
+#[tokio::test]
+async fn an_on_call_feed_past_max_events_ends_before_the_day_that_overflows() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    state.config.set_now(Some(now));
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(Arc::clone(&state));
+    let feed = feed_with_window(&state, &router, &project_id, 60).await?;
+
+    // 120 shifts a day for 60 days from today's midnight: 7,200.
+    let midnight = dt(2026, 3, 10, 0, 0, 0)?;
+    let shifts: Vec<CalendarShiftEvent> = (0..7200)
+        .map(|i| {
+            shift_at(
+                format!("s{i:05}@x"),
+                midnight + Duration::minutes(i * 12),
+                10,
+            )
+        })
+        .collect();
+    state.store.set_calendar_shifts(&project_id, shifts).await;
+
+    let body = send(&router, Method::GET, &feed, &[], None).await?.text()?;
+    // The 5,001st starts on day 41: the feed keeps days 0 to 40, 41 x 120.
+    assert_eq!(body.matches("BEGIN:VEVENT").count(), 4920);
+    assert!(body.contains("UID:s04919@x"));
+    assert!(!body.contains("UID:s04920@x"));
+
+    // Shifts all in progress as the feed starts give no day to end before:
+    // it ends as the first that does not fit starts, before all of them.
+    let in_progress: Vec<CalendarShiftEvent> = (0..5001)
+        .map(|i| {
+            shift_at(
+                format!("p{i:05}@x"),
+                midnight - Duration::days(3),
+                6 * 24 * 60,
+            )
+        })
+        .collect();
+    state
+        .store
+        .set_calendar_shifts(&project_id, in_progress)
+        .await;
+    state.calendar_body_cache.write().clear();
+    let body = send(&router, Method::GET, &feed, &[], None).await?.text()?;
+    assert_eq!(body.matches("BEGIN:VEVENT").count(), 0);
+    Ok(())
+}
