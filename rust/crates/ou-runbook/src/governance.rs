@@ -1063,6 +1063,18 @@ pub fn evaluate_kubectl_argv(
         return Err(GovernanceError::KubectlRefused(deny));
     }
 
+    // Node's KubectlPolicy: pflag keeps the LAST value of a repeated flag,
+    // so `-n web ... -n kube-system` runs in kube-system while a reader saw
+    // web first. A namespace set twice is refused outright.
+    let namespaces = kubectl_namespace_values(args);
+    if namespaces.len() > 1 {
+        let listed: Vec<String> = namespaces.iter().map(|ns| format!("\"{ns}\"")).collect();
+        return Err(GovernanceError::KubectlRefused(format!(
+            "the namespace is set more than once ({}); kubectl silently uses the last one, so set -n once",
+            listed.join(", ")
+        )));
+    }
+
     let tier = classify_kubectl_tier(&verb_lc, args)?;
 
     // AI Investigation is strictly read-only.
@@ -1102,10 +1114,11 @@ pub fn evaluate_kubectl_argv(
                 .as_deref()
                 .map(normalize_kubectl_namespace)
                 .unwrap_or_default();
-            let names_none = matches!(args.last().map(String::as_str), Some("-n" | "--namespace"));
-            let target_ns = extract_kubectl_namespace(args)
-                .map_or_else(|| own_ns.clone(), |ns| normalize_kubectl_namespace(&ns));
-            if names_none || target_ns.is_empty() {
+            // `-n` as the last token, or a blank one, names none either.
+            let target_ns = namespaces
+                .first()
+                .map_or_else(|| own_ns.clone(), |ns| normalize_kubectl_namespace(ns));
+            if target_ns.is_empty() {
                 return Err(GovernanceError::KubectlRefused(
                     "the command names no namespace and this Runner cannot tell which one it would change; name the namespace with -n <namespace>".to_string(),
                 ));
@@ -1176,27 +1189,31 @@ fn classify_kubectl_tier(
 }
 
 /// Extracts the target namespace from `-n <ns>`, `-n<ns>`, `-n=<ns>`, `--namespace <ns>`, or `--namespace=<ns>`.
+///
+/// The last one given, which is the one kubectl uses; `evaluate_kubectl_argv`
+/// refuses a namespace given twice.
 pub fn extract_kubectl_namespace(args: &[String]) -> Option<String> {
-    let mut i = 0;
-    while i < args.len() {
-        let tok = &args[i];
-        if tok == "-n" || tok == "--namespace" {
-            return args.get(i + 1).cloned();
+    kubectl_namespace_values(args).pop()
+}
+
+/// Every namespace value the argv gives, in order, up to a `--` (after which
+/// kubectl reads nothing as a flag). A `-n` or `--namespace` with nothing
+/// after it gives "".
+fn kubectl_namespace_values(args: &[String]) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut tokens = args.iter().take_while(|token| token.as_str() != "--");
+    while let Some(token) = tokens.next() {
+        if token == "-n" || token == "--namespace" {
+            values.push(tokens.next().cloned().unwrap_or_default());
+        } else if let Some(value) = token
+            .strip_prefix("--namespace=")
+            .or_else(|| token.strip_prefix("-n="))
+            .or_else(|| token.strip_prefix("-n"))
+        {
+            values.push(value.to_string());
         }
-        if let Some(rest) = tok.strip_prefix("--namespace=") {
-            return Some(rest.to_string());
-        }
-        if let Some(rest) = tok.strip_prefix("-n=") {
-            return Some(rest.to_string());
-        }
-        if let Some(rest) = tok.strip_prefix("-n") {
-            if !rest.is_empty() {
-                return Some(rest.to_string());
-            }
-        }
-        i += 1;
     }
-    None
+    values
 }
 
 // ============================================================================

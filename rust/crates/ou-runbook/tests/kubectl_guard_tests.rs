@@ -218,3 +218,46 @@ fn the_verb_is_certain_only_after_global_flags() -> TestResult {
     assert_eq!(verb(&["-A", "get"]), None);
     Ok(())
 }
+
+#[test]
+fn a_namespace_set_twice_is_refused() -> TestResult {
+    // kubectl keeps the last -n, so a reader seeing the first would be wrong
+    // about where the command runs (Node's KubectlPolicy refuses it).
+    let posture = in_cluster(Some("oneuptime-agent"), &[]);
+    let reason = refusal(evaluate_kubectl_argv(
+        &argv(&[
+            "scale",
+            "deployment/web",
+            "--replicas=0",
+            "-n",
+            "shop",
+            "-n",
+            "oneuptime-agent",
+        ]),
+        RunnerJobOrigin::AiRemediation,
+        &posture,
+    ));
+    assert_eq!(
+        reason,
+        "the namespace is set more than once (\"shop\", \"oneuptime-agent\"); kubectl silently uses the last one, so set -n once"
+    );
+    let reason = refusal(evaluate_kubectl_argv(
+        &argv(&["get", "pods", "-nshop", "--namespace=kube-system"]),
+        RunnerJobOrigin::AiInvestigation,
+        &posture,
+    ));
+    assert!(
+        reason.starts_with("the namespace is set more than once"),
+        "{reason}"
+    );
+    // After `--` nothing is a flag to kubectl.
+    assert_eq!(
+        evaluate_kubectl_argv(
+            &argv(&["get", "pods", "-n", "shop", "--", "-n", "x"]),
+            RunnerJobOrigin::AiInvestigation,
+            &posture,
+        ),
+        Ok(KubectlCommandTier::Read)
+    );
+    Ok(())
+}
