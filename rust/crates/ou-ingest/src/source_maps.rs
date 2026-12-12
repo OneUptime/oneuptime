@@ -476,25 +476,26 @@ fn base64_vlq_digit(b: u8) -> Option<u8> {
     }
 }
 
+/// The length of a leading `scheme://`, as Node's
+/// `/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//` matches it.
+fn scheme_prefix_len(path: &str) -> Option<usize> {
+    let scheme_end = path.find("://")?;
+    let scheme = &path.as_bytes()[..scheme_end];
+    let valid = scheme.first().is_some_and(u8::is_ascii_alphabetic)
+        && scheme
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(b));
+    valid.then_some(scheme_end + 3)
+}
+
 /// Normalizes a bundle path or frame URL for matching (matches `SourceMapResolver.normalizePath`).
 pub fn normalize_path(path: &str) -> String {
     let mut normalized = path.trim().replace('\\', "/");
-    if let Some(scheme_pos) = normalized.find("://") {
-        let scheme = &normalized[..scheme_pos];
-        let valid_scheme = scheme
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic())
-            && scheme
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'));
-        if valid_scheme {
-            let after_scheme = &normalized[scheme_pos + 3..];
-            normalized = match after_scheme.find('/') {
-                Some(idx) => after_scheme[idx..].to_string(),
-                None => String::new(),
-            };
-        }
+    if let Some(start) = scheme_prefix_len(&normalized) {
+        let after_scheme = &normalized[start..];
+        normalized = after_scheme
+            .find('/')
+            .map_or_else(String::new, |idx| after_scheme[idx..].to_string());
     }
     if let Some(q) = normalized.find('?') {
         normalized.truncate(q);
@@ -527,19 +528,11 @@ pub fn match_score(frame_file_name: &str, bundle_path: &str) -> usize {
 /// Strips bundler schemes (`webpack://app/`, `rollup://...`) and leading `./` / `../`.
 pub fn clean_source_path(source_path: &str) -> String {
     let mut cleaned = source_path.to_string();
-    if let Some(scheme_pos) = cleaned.find("://") {
-        let scheme = &cleaned[..scheme_pos];
-        if scheme
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic())
-        {
-            let after_scheme = &cleaned[scheme_pos + 3..];
-            cleaned = match after_scheme.find('/') {
-                Some(idx) => after_scheme[idx + 1..].to_string(),
-                None => String::new(),
-            };
-        }
+    if let Some(start) = scheme_prefix_len(&cleaned) {
+        let after_scheme = &cleaned[start..];
+        cleaned = after_scheme
+            .find('/')
+            .map_or_else(String::new, |idx| after_scheme[idx + 1..].to_string());
     }
     loop {
         if let Some(rest) = cleaned.strip_prefix("./") {

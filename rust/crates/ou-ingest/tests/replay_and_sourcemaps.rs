@@ -1911,3 +1911,44 @@ async fn source_map_uploads_are_refused_and_answered_as_node_does() -> TestResul
         .is_some_and(|m| m.starts_with("Failed to persist source map to blob store")));
     Ok(())
 }
+
+#[test]
+fn source_paths_are_normalized_and_cleaned_as_node_does() {
+    // (path, SourceMapResolver.normalizePath, SourceMapResolver.cleanSourcePath),
+    // as Node's own functions answer them.
+    let cases: [(&str, &str, &str); 25] = [
+        (
+            "  https://cdn.example.com/assets/app.js?v=1#x ",
+            "assets/app.js",
+            "  https://cdn.example.com/assets/app.js?v=1#x ",
+        ),
+        ("C:\\build\\app.js", "C:/build/app.js", "C:\\build\\app.js"),
+        ("1http://x/a.js", "1http://x/a.js", "1http://x/a.js"),
+        ("/path://x/a.js", "path://x/a.js", "/path://x/a.js"),
+        ("a b://x/y.js", "a b://x/y.js", "a b://x/y.js"),
+        ("webpack://app/./src/a.ts", "./src/a.ts", "src/a.ts"),
+        ("webpack://", "", "webpack://"),
+        ("webpack://noslash", "", "webpack://noslash"),
+        ("rollup://x/../../lib/b.js", "../../lib/b.js", "lib/b.js"),
+        ("./../c.js", "./../c.js", "c.js"),
+        ("../", "../", "../"),
+        ("./", "./", "./"),
+        ("", "", ""),
+        ("file:///home/u/a.js", "home/u/a.js", "home/u/a.js"),
+        ("///a.js", "a.js", "///a.js"),
+        ("http://host", "", "http://host"),
+        ("app:///main.js", "main.js", "main.js"),
+        ("-x://h/a.js", "-x://h/a.js", "-x://h/a.js"),
+        ("a+b.c-d://h/p/q.js", "p/q.js", "p/q.js"),
+        ("x:/y", "x:/y", "x:/y"),
+        ("./a/./b.js", "./a/./b.js", "a/./b.js"),
+        ("webpack:///src/x.js", "src/x.js", "src/x.js"),
+        ("?q", "", "?q"),
+        ("#h", "", "#h"),
+        ("/a/b?x#y", "a/b", "/a/b?x#y"),
+    ];
+    for (path, normalized, cleaned) in cases {
+        assert_eq!(normalize_path(path), normalized, "{path}");
+        assert_eq!(clean_source_path(path), cleaned, "{path}");
+    }
+}
