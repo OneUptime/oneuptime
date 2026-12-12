@@ -13,10 +13,68 @@ use crate::js::parser::parse_program;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::oneshot;
 
-/// Parses and executes `code` asynchronously inside `host`, enforcing wall-clock timeout,
+/// Native stack of the thread each script runs on (`64 MiB`). The interpreter
+/// recurses on the native stack (statements, expressions, calls, nested
+/// values), so every run gets a thread of its own with the same deep stack,
+/// whatever thread its caller is on, instead of a Tokio worker's 2 MiB.
+pub const INTERPRETER_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+/// How long past a script's deadline its caller still waits for the script's
+/// thread (`5,000 ms`, `VMRunner`'s grace before its overall timeout), for a
+/// script stuck where the interpreter cannot check its deadline, such as in a
+/// host bridge that does not return.
+pub const DEADLINE_GRACE_MS: u64 = 5_000;
+
+/// Parses and executes `code` inside `host`, enforcing wall-clock timeout,
 /// instruction fuel, memory budget, and timer cancellation.
+///
+/// The script runs on a thread of its own (with a runtime of its own), never
+/// on the caller's: a script computing until its deadline would otherwise hold
+/// one of the caller's runtime threads for all that time, and every task
+/// queued on it with it. The caller waits at most until the script's deadline
+/// plus `DEADLINE_GRACE_MS`, whatever the script's thread is doing.
 pub async fn execute_js(
+    code: &str,
+    args: &Value,
+    host: Arc<HostRuntime>,
+) -> Result<Value, SandboxError> {
+    execute_js_on_stack(code, args, host, INTERPRETER_STACK_BYTES).await
+}
+
+async fn execute_js_on_stack(
+    code: &str,
+    args: &Value,
+    host: Arc<HostRuntime>,
+    stack_bytes: usize,
+) -> Result<Value, SandboxError> {
+    let (done, outcome) = oneshot::channel();
+    let code = code.to_string();
+    let args = args.clone();
+    let thread_host = Arc::clone(&host);
+    std::thread::Builder::new()
+        .name("ou-sandbox-js".to_string())
+        .stack_size(stack_bytes)
+        .spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(interpreter_unavailable)
+                .and_then(|runtime| runtime.block_on(run_script(&code, &args, thread_host)));
+            let _ = done.send(result);
+        })
+        .map_err(interpreter_unavailable)?;
+    let grace = Duration::from_millis(host.timeout_ms.saturating_add(DEADLINE_GRACE_MS));
+    match tokio::time::timeout(grace, outcome).await {
+        Ok(result) => result.unwrap_or_else(interpreter_lost),
+        Err(_) => Err(SandboxError::Timeout {
+            timeout_ms: host.timeout_ms,
+        }),
+    }
+}
+
+async fn run_script(
     code: &str,
     args: &Value,
     host: Arc<HostRuntime>,
@@ -24,9 +82,9 @@ pub async fn execute_js(
     let stmts = parse_program(code)?;
     let evaluator = Evaluator::new(Arc::clone(&host));
     let root_env = evaluator.create_root_env(args)?;
-    let timeout = Duration::from_millis(host.timeout_ms.max(1));
+    let deadline = tokio::time::Instant::from_std(host.deadline);
 
-    let res = tokio::time::timeout(timeout, evaluator.run_program(&stmts, root_env)).await;
+    let res = tokio::time::timeout_at(deadline, evaluator.run_program(&stmts, root_env)).await;
     evaluator.cancel_all_timers();
 
     match res {
@@ -35,5 +93,59 @@ pub async fn execute_js(
         Err(_) => Err(SandboxError::Timeout {
             timeout_ms: host.timeout_ms,
         }),
+    }
+}
+
+/// The script's thread or its runtime could not be started.
+fn interpreter_unavailable(err: std::io::Error) -> SandboxError {
+    SandboxError::RuntimeError(format!("The script could not be started: {err}"))
+}
+
+/// The script's thread ended without an answer (it can only have panicked).
+fn interpreter_lost(_: oneshot::error::RecvError) -> Result<Value, SandboxError> {
+    Err(SandboxError::RuntimeError(
+        "The script stopped without a result".to_string(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_http_kit::SsrfPolicy;
+
+    fn host(timeout_ms: u64) -> Arc<HostRuntime> {
+        Arc::new(HostRuntime::new(
+            timeout_ms,
+            1_000,
+            1024 * 1024,
+            SsrfPolicy::default(),
+            None,
+            None,
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_thread_that_cannot_start_fails_the_run() {
+        // No system gives a thread a stack of a pebibyte.
+        let refused = execute_js_on_stack("return 1;", &Value::Null, host(1_000), 1 << 50).await;
+        assert!(matches!(
+            refused,
+            Err(SandboxError::RuntimeError(ref message)) if message.starts_with("The script could not be started: ")
+        ));
+        let started = execute_js_on_stack("return 1;", &Value::Null, host(1_000), 1 << 20).await;
+        assert_eq!(started, Ok(Value::from(1)));
+    }
+
+    #[test]
+    fn a_thread_that_ends_without_an_answer_fails_the_run() {
+        let (done, outcome) = oneshot::channel::<Result<Value, SandboxError>>();
+        drop(done);
+        let lost = outcome.blocking_recv().unwrap_or_else(interpreter_lost);
+        assert_eq!(
+            lost,
+            Err(SandboxError::RuntimeError(
+                "The script stopped without a result".to_string()
+            ))
+        );
     }
 }
