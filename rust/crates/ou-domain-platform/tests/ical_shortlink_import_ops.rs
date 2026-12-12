@@ -1719,3 +1719,161 @@ async fn lib_principal_extraction_conflict_error_and_calendar_secret_rotation() 
 
     Ok(())
 }
+
+async fn error_parts(
+    error: PlatformError,
+) -> TestResult<(
+    StatusCode,
+    Option<String>,
+    Option<String>,
+    serde_json::Value,
+)> {
+    let resp = error.into_response();
+    let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    let allow = resp
+        .headers()
+        .get("allow")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    let bytes = http_body_util::BodyExt::collect(resp.into_body())
+        .await?
+        .to_bytes();
+    Ok((status, retry_after, allow, serde_json::from_slice(&bytes)?))
+}
+
+/// Every PlatformError answers as Response.sendErrorResponse does: the
+/// exception's status, `{"message": ...}`, and Retry-After where it has one.
+#[tokio::test]
+async fn every_platform_error_answers_with_its_status_and_message() -> TestResult {
+    let plain = [
+        (
+            PlatformError::BadData("bad".into()),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            PlatformError::NotAuthenticated("who".into()),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (PlatformError::Forbidden("no".into()), StatusCode::FORBIDDEN),
+        (
+            PlatformError::NotFound("gone".into()),
+            StatusCode::NOT_FOUND,
+        ),
+        (PlatformError::Conflict("race".into()), StatusCode::CONFLICT),
+        (
+            PlatformError::NotAuthorized("not yours".into()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            PlatformError::Internal("disk full".into()),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    ];
+    for (error, expected) in plain {
+        let message = error.to_string();
+        let (status, retry_after, _, body) = error_parts(error).await?;
+        assert_eq!(status, expected);
+        assert_eq!(retry_after, None);
+        assert_eq!(body["message"], message.as_str());
+    }
+
+    let (status, _, _, body) = error_parts(PlatformError::PreconditionFailed(
+        json!({"isSafeToContinue": false}),
+    ))
+    .await?;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(body, json!({"isSafeToContinue": false}));
+
+    let (status, _, allow, body) = error_parts(PlatformError::MethodNotAllowed {
+        message: "Use GET.".into(),
+        allow: "GET, HEAD",
+    })
+    .await?;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(allow.as_deref(), Some("GET, HEAD"));
+    assert_eq!(body["message"], "Use GET.");
+
+    // A refusal always asks for at least a second.
+    for (secs, header) in [(0, "1"), (1, "1"), (90, "90")] {
+        let (status, retry_after, _, body) = error_parts(PlatformError::TooManyRequests {
+            message: "Slow down.".into(),
+            retry_after_secs: secs,
+        })
+        .await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(retry_after.as_deref(), Some(header));
+        assert_eq!(body["message"], "Slow down.");
+    }
+
+    for (secs, header) in [(None, None), (Some(0), None), (Some(60), Some("60"))] {
+        let (status, retry_after, _, body) = error_parts(PlatformError::ServiceUnavailable {
+            message: "Back soon.".into(),
+            retry_after_secs: secs,
+        })
+        .await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(retry_after.as_deref(), header);
+        assert_eq!(body["message"], "Back soon.");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_client_ip_is_the_first_forwarded_address_then_the_real_ip() {
+    let headers = |pairs: &[(&'static str, &'static str)]| {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(*name, HeaderValue::from_static(value));
+        }
+        map
+    };
+    assert_eq!(
+        extract_client_ip(&headers(&[
+            ("x-forwarded-for", " 203.0.113.9 , 10.0.0.1"),
+            ("x-real-ip", "198.51.100.42"),
+        ])),
+        "203.0.113.9"
+    );
+    // A forwarded list whose first entry is blank says nothing: the real IP does.
+    assert_eq!(
+        extract_client_ip(&headers(&[
+            ("x-forwarded-for", " , 10.0.0.1"),
+            ("x-real-ip", "198.51.100.42"),
+        ])),
+        "198.51.100.42"
+    );
+    assert_eq!(
+        extract_client_ip(&headers(&[("x-forwarded-for", "")])),
+        "127.0.0.1"
+    );
+}
+
+#[test]
+fn only_a_signed_in_member_passes_the_project_member_guard() -> TestResult {
+    let mut api_key = HeaderMap::new();
+    api_key.insert("apikey", HeaderValue::from_static("key"));
+    api_key.insert("tenantid", HeaderValue::from_static("p1"));
+    assert!(matches!(
+        assert_authenticated_project_member(&api_key),
+        Err(PlatformError::NotAuthorized(message)) if message.contains("API keys are not permitted")
+    ));
+
+    let mut session = HeaderMap::new();
+    session.insert("cookie", HeaderValue::from_static("user-token=abc"));
+    session.insert("tenantid", HeaderValue::from_static("p1"));
+    let (principal, user_id, project_id) = assert_authenticated_project_member(&session)?;
+    assert_eq!(user_id, "session-user");
+    assert_eq!(project_id, "p1");
+    assert_eq!(principal.user_id.as_deref(), Some("session-user"));
+
+    assert!(matches!(
+        assert_authenticated_project_member(&HeaderMap::new()),
+        Err(PlatformError::NotAuthenticated(_))
+    ));
+    Ok(())
+}
