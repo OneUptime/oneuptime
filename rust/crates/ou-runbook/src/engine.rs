@@ -1928,11 +1928,11 @@ impl RunbookExecutionEngine {
                 .cloned()
                 .chain(runner_key.map(str::to_string))
                 .collect();
-            result.output = redact_secret_values(&result.output, &hidden);
+            result.output = redact_secret_values(&storable_text(&result.output), &hidden);
             result.error_message = result
                 .error_message
                 .as_deref()
-                .map(|m| redact_secret_values(m, &hidden));
+                .map(|m| redact_secret_values(&storable_text(m), &hidden));
 
             job.status = if result.success {
                 RunnerJobStatus::Completed
@@ -2233,4 +2233,12 @@ fn substitute_json_strings(val: &mut Value, needle: &str, replacement: &str) {
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
+}
+
+/// Node's `RunnerJobService.toStorableText`: a NUL a Runner reports (a
+/// rotated log, a binary a script wrote) becomes U+FFFD, for every origin,
+/// before anything else reads the text. Node's other unstorable character,
+/// a lone surrogate, cannot be in a Rust string.
+fn storable_text(text: &str) -> String {
+    text.replace('\0', "\u{FFFD}")
 }

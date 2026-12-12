@@ -16,15 +16,14 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// A private key of several lines: each long line is a secret on its own.
 const KEY: &str = "-----BEGIN KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ntoken: \"eyJhbGciOiJSUzI1NiIsImtpZCI6Ik\"\nserver: https://kubernetes.default.svc.cluster\n-----END KEY-----";
 
-#[tokio::test]
-async fn the_server_stores_a_steps_output_with_its_secrets_hidden() -> TestResult {
-    let (engine, _queue) = RunbookExecutionEngine::in_memory();
-    let project_id = Uuid::new_v4();
-    let runner = Uuid::new_v4();
+/// A one-step Bash runbook run until its job is held by `runner`.
+async fn held_bash_job(
+    engine: &RunbookExecutionEngine,
+    project_id: Uuid,
+    runner: Uuid,
+    secret_names: &[&str],
+) -> Result<Uuid, Box<dyn std::error::Error>> {
     let now = Utc::now();
-    engine.set_project_secret(project_id, "DB_PASSWORD", " hunter2 ");
-    engine.set_project_secret(project_id, "PIN", "123");
-    engine.set_project_secret(project_id, "KEY", KEY);
     let runbook = Runbook {
         id: Uuid::new_v4(),
         project_id,
@@ -44,11 +43,7 @@ async fn the_server_stores_a_steps_output_with_its_secrets_hidden() -> TestResul
             cluster_identifier: None,
             resource_identifier: None,
             external_mcp_server_id: None,
-            secret_variable_names: vec![
-                "DB_PASSWORD".to_string(),
-                "PIN".to_string(),
-                "KEY".to_string(),
-            ],
+            secret_variable_names: secret_names.iter().map(|name| name.to_string()).collect(),
             claim_timeout_ms: None,
             timeout_in_ms: 0,
             continue_on_error: false,
@@ -86,6 +81,19 @@ async fn the_server_stores_a_steps_output_with_its_secrets_hidden() -> TestResul
             now,
         )
         .ok_or("no job handed")?;
+    Ok(job.job_id)
+}
+
+#[tokio::test]
+async fn the_server_stores_a_steps_output_with_its_secrets_hidden() -> TestResult {
+    let (engine, _queue) = RunbookExecutionEngine::in_memory();
+    let project_id = Uuid::new_v4();
+    let runner = Uuid::new_v4();
+    let now = Utc::now();
+    engine.set_project_secret(project_id, "DB_PASSWORD", " hunter2 ");
+    engine.set_project_secret(project_id, "PIN", "123");
+    engine.set_project_secret(project_id, "KEY", KEY);
+    let job_id = held_bash_job(&engine, project_id, runner, &["DB_PASSWORD", "PIN", "KEY"]).await?;
     let printed = "password=hunter2 pin=123 \
          line=MIIEvQIBADANBgkqhkiG9w0BAQEFAASC \
          token=eyJhbGciOiJSUzI1NiIsImtpZCI6Ik \
@@ -94,7 +102,7 @@ async fn the_server_stores_a_steps_output_with_its_secrets_hidden() -> TestResul
     assert!(
         engine
             .submit_job_result(
-                job.job_id,
+                job_id,
                 runner,
                 Some("runner-key-value-1234"),
                 RunnerJobResult {
@@ -108,7 +116,7 @@ async fn the_server_stores_a_steps_output_with_its_secrets_hidden() -> TestResul
             .await?
     );
     let stored = engine
-        .get_job(job.job_id)
+        .get_job(job_id)
         .and_then(|job| job.result)
         .ok_or("no result stored")?;
     // The whole value (trimmed) and each long word of a value of several
@@ -199,5 +207,39 @@ async fn the_runner_hides_secrets_and_its_own_credentials_before_sending() -> Te
             .is_some_and(|message| !message.contains("hunter2")),
         "{result:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_server_stores_a_nul_a_runner_reports_as_u_fffd() -> TestResult {
+    // Node's RunnerJobService.toStorableText: a NUL (a rotated log, a
+    // binary a script wrote) becomes U+FFFD in what is stored, for every
+    // origin, before anything else reads the text.
+    let (engine, _queue) = RunbookExecutionEngine::in_memory();
+    let project_id = Uuid::new_v4();
+    let runner = Uuid::new_v4();
+    let job_id = held_bash_job(&engine, project_id, runner, &[]).await?;
+    assert!(
+        engine
+            .submit_job_result(
+                job_id,
+                runner,
+                None,
+                RunnerJobResult {
+                    success: false,
+                    output: "log\u{0}line".to_string(),
+                    exit_code: Some(1),
+                    error_message: Some("bad\u{0}".to_string()),
+                },
+                Utc::now(),
+            )
+            .await?
+    );
+    let stored = engine
+        .get_job(job_id)
+        .and_then(|job| job.result)
+        .ok_or("no result stored")?;
+    assert_eq!(stored.output, "log\u{FFFD}line");
+    assert_eq!(stored.error_message.as_deref(), Some("bad\u{FFFD}"));
     Ok(())
 }
