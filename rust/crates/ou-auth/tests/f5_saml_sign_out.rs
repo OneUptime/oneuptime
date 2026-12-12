@@ -131,7 +131,8 @@ async fn a_providers_sign_out_ends_only_the_sessions_it_gave() -> TestResult {
         description: "A project's own identity provider".to_string(),
         is_enabled: true,
         sign_on_url: format!("{ISSUER}/sso"),
-        sign_out_url: None,
+        sign_out_url: Some(format!("{ISSUER}/slo")),
+        sign_out_of_identity_provider: true,
         issuer_url: ISSUER.to_string(),
         public_certificate_pem: idp.cert.clone(),
         default_team_ids: vec![TEAM.to_string()],
@@ -156,7 +157,7 @@ async fn a_providers_sign_out_ends_only_the_sessions_it_gave() -> TestResult {
     assert_eq!(status, StatusCode::OK);
     let request = idp.logout_request(&sp, "_lo_admin", "admin@example.com", None)?;
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(live_sessions(&app, "admin@example.com").await?, 1);
 
     // Someone who did: the session this provider gave ends, the one their
@@ -188,18 +189,18 @@ async fn a_providers_sign_out_ends_only_the_sessions_it_gave() -> TestResult {
     // Another of the person's sessions at the provider names none of ours.
     let other = idp.logout_request(&sp, "_lo_other", "member@example.com", Some("_si_9"))?;
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(other))]).await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(live_sessions(&app, "member@example.com").await?, 2);
 
     let ours = idp.logout_request(&sp, "_lo_ours", "member@example.com", Some("_si_1"))?;
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(ours))]).await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
 
     // Nobody by that name: nothing to end.
     let nobody = idp.logout_request(&sp, "_lo_nobody", "nobody@example.com", None)?;
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(nobody))]).await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SEE_OTHER);
     Ok(())
 }
 
@@ -211,7 +212,8 @@ fn provider(id: &str, owner_id: Option<&str>, idp: &Idp, teams: &[&str]) -> Saml
         description: "An identity provider".to_string(),
         is_enabled: true,
         sign_on_url: format!("{ISSUER}/sso"),
-        sign_out_url: None,
+        sign_out_url: Some(format!("{ISSUER}/slo")),
+        sign_out_of_identity_provider: true,
         issuer_url: ISSUER.to_string(),
         public_certificate_pem: idp.cert.clone(),
         default_team_ids: teams.iter().map(|t| t.to_string()).collect(),
@@ -261,7 +263,7 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     let request = idp.logout_request(&sp, "_lo_global", "global@example.com", None)?;
     let logout = format!("/api/identity/global-idp-logout/{GLOBAL}");
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(live_sessions(&app, "global@example.com").await?, 0);
 
     // A member who agreed to the project's provider signs in with it: a
@@ -424,7 +426,7 @@ async fn a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project() -
         .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
     let request = idp.logout_request(&sp, "_lo_on", "member@example.com", Some("_si_1"))?;
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(live_sessions(&app, "member@example.com").await?, 0);
     Ok(())
 }

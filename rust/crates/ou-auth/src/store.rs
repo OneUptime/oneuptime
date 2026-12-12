@@ -169,6 +169,12 @@ pub struct SamlProviderConfig {
     pub sign_on_url: String,
     /// Optional IdP Single Logout URL.
     pub sign_out_url: Option<String>,
+    /// "Sign Out of the Identity Provider Too" (Node's
+    /// `signOutOfIdentityProvider`, off unless turned on): only a provider
+    /// with it on takes the identity provider's sign-out messages at
+    /// `/idp-logout` and `/global-idp-logout`.
+    #[serde(default)]
+    pub sign_out_of_identity_provider: bool,
     /// IdP Issuer URI.
     pub issuer_url: String,
     /// IdP X.509 signing certificate PEM.

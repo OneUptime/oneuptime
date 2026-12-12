@@ -28,6 +28,7 @@ fn saml(id: &str, owner_id: Option<&str>) -> SamlProviderConfig {
         is_enabled: true,
         sign_on_url: "https://idp.example.com/sso".to_string(),
         sign_out_url: None,
+        sign_out_of_identity_provider: false,
         issuer_url: "https://idp.example.com".to_string(),
         public_certificate_pem: String::new(),
         default_team_ids: vec![],

@@ -1712,6 +1712,27 @@ impl GlobalSsoProvisioning {
 // 6. SAML Single Logout (Redirect RSA-SHA256 + POST <= 64 KiB + HMAC Request IDs)
 // ============================================================================
 
+/// The longest Sign Out URL of an identity provider a browser is sent to
+/// (Node's `MAX_END_SESSION_ENDPOINT_LENGTH`).
+pub const MAX_SIGN_OUT_URL_LEN: usize = 2048;
+
+/// Whether an identity provider's Sign Out URL (its SingleLogoutService) is
+/// one a browser may be sent to (Node's `isUsableSingleLogoutUrl`): an
+/// absolute http(s) address with a host, no user name or password in it, no
+/// fragment, no space around it, and at most 2048 characters.
+pub fn is_usable_single_logout_url(value: &str) -> bool {
+    !value.is_empty()
+        && value == value.trim()
+        && value.encode_utf16().count() <= MAX_SIGN_OUT_URL_LEN
+        && Url::parse(value).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some_and(|host| !host.is_empty())
+                && url.username().is_empty()
+                && url.password().is_none_or(str::is_empty)
+                && url.fragment().is_none_or(str::is_empty)
+        })
+}
+
 /// Installation SAML SP signing keypair used for Single Logout: Node's
 /// `SamlSigningKey` (`{ privateKey, certificate }`, both PEM text), with the
 /// private key also kept as PKCS#8 DER for signing.

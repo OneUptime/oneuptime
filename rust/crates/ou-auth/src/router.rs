@@ -40,12 +40,13 @@ use crate::passkeys::{
     UserVerificationPolicy,
 };
 use crate::saml::{
-    create_saml_request_url, filter_project_teams, verify_saml_response, GlobalSsoProvisioning,
-    ProjectSsoGateOutcome, ProjectSsoGateUser, ProjectSsoIdentityBinding, ProjectSsoSignInGate,
-    SamlAssertionOneTimeUse, SamlProviderKind, SamlServiceProvider, SamlSingleLogout,
-    SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS,
-    PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE, PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
-    PROJECT_SSO_IDENTITY_MISMATCH_ERROR, PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_STATUS_SUCCESS,
+    create_saml_request_url, filter_project_teams, is_usable_single_logout_url,
+    verify_saml_response, GlobalSsoProvisioning, ProjectSsoGateOutcome, ProjectSsoGateUser,
+    ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse, SamlProviderKind,
+    SamlServiceProvider, SamlSingleLogout, SsoTeamMembershipOutcome,
+    PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
+    PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE, PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
+    PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_STATUS_SUCCESS,
 };
 use crate::{AuthConfig, AuthError};
 use axum::extract::{Path, Query, RawQuery, State};
@@ -2594,11 +2595,52 @@ async fn end_sessions_named_by(
     Ok(())
 }
 
+/// Whether `id` is an ID in the hyphenated UUID form, any case (Node's
+/// `ObjectID.isValidUUID`).
+fn is_object_id(id: &str) -> bool {
+    id.len() == 36 && Uuid::try_parse(id).is_ok()
+}
+
+/// The SAML provider a sign-out message at its Single Logout URL is for, and
+/// its Sign Out URL, trimmed, as Node's
+/// `IdentityProviderSignOut.findSamlProviderThatSignsOut` finds it: the path
+/// names it by UUIDs, and it is on, the path's project's own (or global),
+/// with "Sign Out of the Identity Provider Too" on, a Sign Out URL a browser
+/// may be sent to, an Issuer and a certificate. A provider set up without
+/// the switch takes no sign-out.
+async fn find_saml_provider_that_signs_out(
+    state: &IdentityAppState,
+    provider_id: &str,
+    owner_id: Option<&str>,
+) -> Result<Option<(SamlProviderConfig, String)>, AuthError> {
+    if !is_object_id(provider_id) || owner_id.is_some_and(|id| !is_object_id(id)) {
+        return Ok(None);
+    }
+    Ok(state
+        .store
+        .find_saml_provider(provider_id)
+        .await?
+        .and_then(|provider| {
+            let sign_out_url = provider
+                .sign_out_url
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            (provider.is_enabled
+                && provider.owner_id.as_deref() == owner_id
+                && provider.sign_out_of_identity_provider
+                && is_usable_single_logout_url(&sign_out_url)
+                && !provider.issuer_url.is_empty()
+                && !provider.public_certificate_pem.is_empty())
+            .then_some((provider, sign_out_url))
+        }))
+}
+
 /// Takes a SAML sign-out message for the provider `provider_id` of the project
-/// `owner_id` (`None` for a global provider). As Node's
-/// `IdentityProviderSignOut.findSamlProviderThatSignsOut` reads it, as every
-/// other SAML route here does, only a provider that is on and is that project's
-/// own is acted for: any other is answered as one that does not exist.
+/// `owner_id` (`None` for a global provider), only while that provider signs
+/// people out (`find_saml_provider_that_signs_out`): any other is answered as
+/// one that does not exist.
 async fn handle_saml_slo_common(
     state: &IdentityAppState,
     provider_type: &str,
@@ -2608,12 +2650,10 @@ async fn handle_saml_slo_common(
     raw_query: Option<&str>,
     post_form: Option<SamlSloForm>,
 ) -> Result<Response, AuthError> {
-    let provider = state
-        .store
-        .find_saml_provider(provider_id)
-        .await?
-        .filter(|p| p.is_enabled && p.owner_id.as_deref() == owner_id)
-        .ok_or_else(|| AuthError::NotFound("SAML provider not found.".to_string()))?;
+    let (provider, idp_sign_out_url) =
+        find_saml_provider_that_signs_out(state, provider_id, owner_id)
+            .await?
+            .ok_or_else(|| AuthError::NotFound("SAML provider not found.".to_string()))?;
     let sp_key = state.config.saml_signing_key.as_ref().ok_or_else(|| {
         AuthError::ServiceUnavailable("SAML signing key not configured.".to_string())
     })?;
@@ -2651,23 +2691,16 @@ async fn handle_saml_slo_common(
     match verified {
         Ok(req) => {
             end_sessions_named_by(state, provider_type, provider_id, &req).await?;
-            if let Some(idp_slo) = provider.sign_out_url.as_deref() {
-                let url = SamlSingleLogout::build_logout_response_url(
-                    idp_slo,
-                    &sp.entity_id,
-                    &req.id,
-                    SAML_STATUS_SUCCESS,
-                    req.relay_state.as_deref(),
-                    sp_key,
-                    now,
-                )?;
-                return Ok(redirect_with_cookies(&url, &clear));
-            }
-            Ok(json_with_cookies(
-                StatusCode::OK,
-                json!({ "loggedOut": true, "inResponseTo": req.id }),
-                &clear,
-            ))
+            let url = SamlSingleLogout::build_logout_response_url(
+                &idp_sign_out_url,
+                &sp.entity_id,
+                &req.id,
+                SAML_STATUS_SUCCESS,
+                req.relay_state.as_deref(),
+                sp_key,
+                now,
+            )?;
+            Ok(redirect_with_cookies(&url, &clear))
         }
         Err(resp) => Ok(json_with_cookies(
             StatusCode::OK,

@@ -941,6 +941,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         is_enabled: true,
         sign_on_url: "https://idp.example.com/sso".to_string(),
         sign_out_url: Some("https://idp.example.com/slo".to_string()),
+        sign_out_of_identity_provider: true,
         issuer_url: "https://idp.example.com".to_string(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![team_id.clone()],
@@ -955,6 +956,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         is_enabled: true,
         sign_on_url: "https://idp.example.com/sso".to_string(),
         sign_out_url: Some("https://idp.example.com/slo".to_string()),
+        sign_out_of_identity_provider: true,
         issuer_url: "https://idp.example.com".to_string(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![],
@@ -1000,6 +1002,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
             is_enabled: true,
             sign_on_url: "https://idp.example.com/sso".to_string(),
             sign_out_url: None,
+            sign_out_of_identity_provider: false,
             issuer_url: "https://idp.example.com".to_string(),
             public_certificate_pem: idp_cert.clone(),
             default_team_ids: vec![],
@@ -1271,6 +1274,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         is_enabled: true,
         sign_on_url: "https://idp.example.com/sso".to_string(),
         sign_out_url: None,
+        sign_out_of_identity_provider: false,
         issuer_url: "https://idp.example.com".to_string(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![team_id.clone()],
@@ -2009,6 +2013,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         is_enabled: true,
         sign_on_url: "https://idp.example.com/sso".to_string(),
         sign_out_url: None,
+        sign_out_of_identity_provider: false,
         issuer_url: "https://idp.example.com".to_string(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![team_full.clone()],
@@ -2101,7 +2106,8 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         description: "".to_string(),
         is_enabled: true,
         sign_on_url: "https://idp-slo.example.com/sso".to_string(),
-        sign_out_url: None,
+        sign_out_url: Some("https://idp.example.com/slo".to_string()),
+        sign_out_of_identity_provider: true,
         issuer_url: "https://idp-slo.example.com".to_string(),
         public_certificate_pem: idp_slo_key.certificate_pem.clone(),
         default_team_ids: vec![],
@@ -2136,7 +2142,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::SEE_OTHER);
 
     // Global OIDC with mobile PKCE hand-off!
     let rng = SystemRandom::new();
@@ -3073,6 +3079,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         is_enabled: false,
         sign_on_url: "https://idp.edge/sso".into(),
         sign_out_url: None,
+        sign_out_of_identity_provider: false,
         issuer_url: "https://idp.edge".into(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![],
@@ -3150,7 +3157,8 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         description: "".into(),
         is_enabled: true,
         sign_on_url: "https://idp.edge/sso".into(),
-        sign_out_url: None,
+        sign_out_url: Some("https://idp.example.com/slo".to_string()),
+        sign_out_of_identity_provider: true,
         issuer_url: "https://idp.edge".into(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![team_e.clone()],
@@ -3289,6 +3297,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         is_enabled: true,
         sign_on_url: "https://idp.edge/sso".into(),
         sign_out_url: None,
+        sign_out_of_identity_provider: false,
         issuer_url: "https://idp.edge".into(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![],
@@ -3328,6 +3337,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         is_enabled: true,
         sign_on_url: "https://idp.edge/sso".into(),
         sign_out_url: None,
+        sign_out_of_identity_provider: false,
         issuer_url: "https://idp.edge".into(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![],
