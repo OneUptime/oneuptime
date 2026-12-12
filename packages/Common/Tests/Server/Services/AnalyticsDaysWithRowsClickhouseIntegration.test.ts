@@ -156,9 +156,18 @@ const suiteClient: { query: (params: QueryParams) => Promise<unknown> } = {
   },
 };
 
-// A read of the suite's own, through the same client.
+/*
+ * A read of the suite's own, through the same client, its answer read to the
+ * end as the product reads its own: client.query() returns once the answer
+ * starts, which can be before the server has logged the read as finished.
+ */
 async function run(query: string): Promise<void> {
-  await suiteClient.query({ query: query, format: "JSON" });
+  const result: { json: () => Promise<unknown> } = (await suiteClient.query({
+    query: query,
+    format: "JSON",
+  })) as { json: () => Promise<unknown> };
+
+  await result.json();
 }
 
 interface Read {
@@ -167,19 +176,44 @@ interface Read {
   parts: number;
 }
 
-// What the last statement read, as ClickHouse's query log has it.
-async function lastRead(): Promise<Read> {
+// How long the query log is given to hold a read that has been answered.
+const QUERY_LOG_WAIT_IN_MS: number = 10000;
+
+// The query log's finished entries for a read, after a flush.
+async function finishedEntriesOf(id: string): Promise<Array<JSONObject>> {
   await client.command({ query: "SYSTEM FLUSH LOGS" });
 
-  const rows: Array<JSONObject> = (
+  return (
     (await (
       await client.query({
         query: `SELECT read_rows, ProfileEvents['SelectedParts'] AS parts FROM system.query_log WHERE query_id = {id:String} AND type = 'QueryFinish'`,
-        query_params: { id: queryIds[queryIds.length - 1] || "" },
+        query_params: { id: id },
         format: "JSON",
       })
     ).json()) as { data: Array<JSONObject> }
   ).data;
+}
+
+/*
+ * What the last statement read, as ClickHouse's query log has it. SYSTEM
+ * FLUSH LOGS writes only what the server has logged by then, and it logs a
+ * read as finished only as it ends the answer: a flush that came first missed
+ * the read (the ClickHouse versions job, on 25.3). run() reads each answer to
+ * its end, and the log is flushed and asked again until the read is in it,
+ * for QUERY_LOG_WAIT_IN_MS at most.
+ */
+async function lastRead(): Promise<Read> {
+  const id: string = queryIds[queryIds.length - 1] || "";
+  const deadline: number = Date.now() + QUERY_LOG_WAIT_IN_MS;
+  let rows: Array<JSONObject> = await finishedEntriesOf(id);
+
+  while (rows.length === 0 && Date.now() <= deadline) {
+    await new Promise<void>((resolve: () => void) => {
+      nodeSetTimeout(resolve, 100);
+    });
+
+    rows = await finishedEntriesOf(id);
+  }
 
   expect(rows).toHaveLength(1);
 
