@@ -363,3 +363,46 @@ fn an_edit_inside_a_renamed_language_is_dropped() {
         "```text\ncode\n```"
     );
 }
+
+#[test]
+fn a_definition_prefix_may_take_its_whole_line() {
+    // REFERENCE_DEFINITION_PREFIX_PATTERN takes all of "- [^a]:", so the
+    // label's "[" is inside the prefix and "![x]" may be an image.
+    for line in ["[^a]:", "- [^a]:", "> 1. [^a]:"] {
+        assert_eq!(
+            neutralized(&format!("![x]\n\n{line}")),
+            format!("\\![x]\n\n{line}")
+        );
+    }
+}
+
+#[test]
+fn a_definition_label_may_open_on_the_line_before_its_colon() {
+    // hasPossibleReferenceDefinition reads the prefix of the line the "["
+    // is on; "[^a" with no "]" is no footnote label, so the prefix stops
+    // right before it.
+    for definition in ["[a\nb]: y", "[^a\nb]: y", "- [^a\nb]: y"] {
+        assert_eq!(
+            neutralized(&format!("![x]\n\n{definition}")),
+            format!("\\![x]\n\n{definition}")
+        );
+    }
+    for definition in ["x [a\nb]: y", "x [^a\nb]: y"] {
+        assert_eq!(
+            neutralized(&format!("![x]\n\n{definition}")),
+            format!("![x]\n\n{definition}")
+        );
+    }
+}
+
+#[test]
+fn an_angle_bracket_address_with_no_closing_bracket_gives_no_label() {
+    // readImageAddress: the ">" must come on the image's line, before the
+    // next image.
+    assert_eq!(neutralized("![](<a"), "\\![](<a");
+    assert_eq!(neutralized("![](<a b\n>)"), "\\![](<a b\n>)");
+    assert_eq!(
+        neutralized("![](<a ![](b>)"),
+        format!("\\![](<a {}", image("b\\>", "b>)"))
+    );
+}

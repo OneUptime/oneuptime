@@ -109,3 +109,15 @@ fn ai_written_for_teams_also_breaks_every_tag_start_in_code() {
         "a < b"
     );
 }
+
+#[test]
+fn a_blank_line_neither_opens_nor_closes_a_fence() {
+    // LENIENT_FENCE_PATTERN finds no fence on a blank line: it is code in
+    // a block and plain text outside one.
+    assert_eq!(
+        ai("```\n\n<b>\n```\n\n<i>"),
+        format!("```\n\n<b>\n```\n\n<{WJ}i>")
+    );
+    assert_eq!(ai("```\n  \n<b>\n```"), "```\n  \n<b>\n```");
+    assert_eq!(ai("```\n\t\n```\n<b>"), format!("```\n\t\n```\n<{WJ}b>"));
+}
