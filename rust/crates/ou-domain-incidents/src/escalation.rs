@@ -1167,12 +1167,10 @@ impl EscalationEngine {
         Ok((OnCallDutyPolicyStatus::ExecutionCompleted, message))
     }
 
-    /// Marks all notifications at the current level as undelivered.
-    ///
-    /// - If there is a next level in the current pass, immediately advances to it without
-    ///   waiting `escalate_after_in_minutes`.
-    /// - If this was the final level of the pass and repeats are enabled, waits the level's
-    ///   original timeout before repeating (does NOT loop immediately!).
+    /// Marks a level's pages in a run as undelivered, and moves the run on at once from it as
+    /// `OnCallUndeliveredLevel` does: only from the level the run is on, while it pages - never
+    /// a test page - and only when a later level is left in this pass. The last level waits
+    /// out its wait, so the policy never starts again, or ends, sooner than it would have.
     pub async fn report_level_undelivered(
         &self,
         execution_log_id: &str,
@@ -1208,7 +1206,6 @@ impl EscalationEngine {
             }
         }
 
-        // Only advance immediately if another level exists in the CURRENT pass.
         let rules = self
             .oncall_store
             .list_escalation_rules(&log.on_call_duty_policy_id)
@@ -1218,18 +1215,12 @@ impl EscalationEngine {
             log.last_executed_escalation_rule_order,
             log.last_executed_escalation_rule_id.as_deref(),
         );
-        if remaining_in_pass.is_empty() {
-            // Final level of pass: wait original timeout before repeating.
-            return Ok(AdvanceOutcome {
-                execution_log_id: log.id,
-                claimed: false,
-                status: log.status,
-                executed_rule_id: log.last_executed_escalation_rule_id,
-                paged_user_ids: Vec::new(),
-                merged_user_ids: Vec::new(),
-                skipped_rule_ids: Vec::new(),
-                wait_until: None,
-            });
+        let is_current_level = log
+            .last_executed_escalation_rule_id
+            .as_deref()
+            .is_some_and(|current| current.eq_ignore_ascii_case(rule_id));
+        if !is_current_level || log.is_test_page || remaining_in_pass.is_empty() {
+            return Ok(unclaimed(log));
         }
 
         self.advance_execution(execution_log_id, None, true).await

@@ -2149,3 +2149,52 @@ async fn the_next_level_is_read_from_where_the_run_s_level_is_now() -> TestResul
     assert_eq!(moved.paged_user_ids, [ADMIN]);
     Ok(())
 }
+
+#[tokio::test]
+async fn only_the_level_the_run_is_on_moves_it_on_undelivered() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    w.rule(RULE_3, 3, 10, &[ADMIN]).await?;
+    let run = w.start(INCIDENT).await?;
+    w.clock.advance(Duration::minutes(11));
+    w.state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    // An earlier level's pages reported undelivered: the run stays where it is.
+    let ignored = w
+        .state
+        .escalation_engine
+        .report_level_undelivered(&run.id, RULE_1)
+        .await?;
+    assert!(!ignored.claimed);
+    assert_eq!(ignored.executed_rule_id.as_deref(), Some(RULE_2));
+    assert_eq!(w.dispatcher.sent().len(), 2);
+    // The level it is on: the next level is paged at once.
+    let moved = w
+        .state
+        .escalation_engine
+        .report_level_undelivered(&run.id, RULE_2)
+        .await?;
+    assert_eq!(moved.executed_rule_id.as_deref(), Some(RULE_3));
+
+    // A test page is never moved on so.
+    let (status, sent) = w
+        .post(
+            "/on-call-test-page/page-policy",
+            Who::Admin,
+            json!({ "onCallDutyPolicyId": POLICY }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let test = w
+        .state
+        .escalation_engine
+        .report_level_undelivered(sent["executionLogId"].as_str().ok_or("run")?, RULE_1)
+        .await?;
+    assert!(!test.claimed);
+    assert_eq!(test.executed_rule_id.as_deref(), Some(RULE_1));
+    Ok(())
+}
