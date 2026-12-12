@@ -2660,6 +2660,16 @@ async fn docs_glossary_json(
         .into_response()
 }
 
+/// Node's `res.status(status).json({})`: how the report handlers refuse a body.
+fn empty_json(status: StatusCode) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        "{}",
+    )
+        .into_response()
+}
+
 async fn docs_post_feedback(
     State(engine): State<Arc<DocsEngine>>,
     headers: HeaderMap,
@@ -2668,48 +2678,33 @@ async fn docs_post_feedback(
     let bytes = match read_bounded_report_body(&headers, &raw_body) {
         Ok(b) => b,
         Err(code) => {
-            return (
-                code,
-                [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-                "{}",
-            )
-                .into_response();
+            return empty_json(code);
         }
     };
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-            "{}",
-        )
-            .into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     };
     let Some(obj) = val.as_object() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-            "{}",
-        )
-            .into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     };
     let Some(page) = obj.get("page").and_then(|v| v.as_str()) else {
-        return (StatusCode::BAD_REQUEST, "{}").into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     };
     let Some(is_helpful) = obj.get("isHelpful").and_then(|v| v.as_bool()) else {
-        return (StatusCode::BAD_REQUEST, "{}").into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     };
     if !engine.all_nav_page_keys().contains(page) {
-        return (StatusCode::BAD_REQUEST, "{}").into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     }
     let reason = match obj.get("reason") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::String(r)) => {
             if is_helpful || !DOCS_FEEDBACK_REASONS.contains(&r.as_str()) {
-                return (StatusCode::BAD_REQUEST, "{}").into_response();
+                return empty_json(StatusCode::BAD_REQUEST);
             }
             Some(r.clone())
         }
-        Some(_) => return (StatusCode::BAD_REQUEST, "{}").into_response(),
+        Some(_) => return empty_json(StatusCode::BAD_REQUEST),
     };
     let language = obj
         .get("language")
@@ -2737,19 +2732,14 @@ async fn docs_post_found_nothing(
     let bytes = match read_bounded_report_body(&headers, &raw_body) {
         Ok(b) => b,
         Err(code) => {
-            return (
-                code,
-                [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-                "{}",
-            )
-                .into_response();
+            return empty_json(code);
         }
     };
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return (StatusCode::BAD_REQUEST, "{}").into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     };
     let Some(query_str) = val.get("query").and_then(|v| v.as_str()) else {
-        return (StatusCode::BAD_REQUEST, "{}").into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     };
     let trimmed: String = query_str
         .chars()
@@ -2758,7 +2748,7 @@ async fn docs_post_found_nothing(
         .trim()
         .to_string();
     if trimmed.chars().count() < 2 {
-        return (StatusCode::BAD_REQUEST, "{}").into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     }
     let language = val
         .get("language")

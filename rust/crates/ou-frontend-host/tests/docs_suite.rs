@@ -372,3 +372,40 @@ async fn feedback_names_a_page_exactly_as_the_nav_writes_it() -> TestResult {
     assert_eq!(exact.status, StatusCode::NO_CONTENT);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_report_that_is_none_is_answered_400_with_an_empty_json_object() -> TestResult {
+    // Index.ts: `res.status(400).json({})` for whatever DocsFeedback.read or
+    // DocsSearchReport.read do not take.
+    let app = router(engine_with(nav(), &monitor_pages()));
+    for (uri, body) in [
+        ("/docs/feedback", r#"{"isHelpful":true}"#),
+        (
+            "/docs/feedback",
+            r#"{"page":"introduction/getting-started"}"#,
+        ),
+        ("/docs/feedback", r#"{"page":"nope/nope","isHelpful":true}"#),
+        (
+            "/docs/feedback",
+            r#"{"page":"introduction/getting-started","isHelpful":true,"reason":"unclear"}"#,
+        ),
+        (
+            "/docs/feedback",
+            r#"{"page":"introduction/getting-started","isHelpful":false,"reason":7}"#,
+        ),
+        ("/docs/feedback", "[1]"),
+        ("/docs/search/found-nothing", r#"{"query":"a"}"#),
+        ("/docs/search/found-nothing", r#"{"query":5}"#),
+        ("/docs/search/found-nothing", r#"["kubernetes"]"#),
+    ] {
+        let answer = post_json(&app, uri, body).await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri} {body}");
+        assert_eq!(
+            answer.header("content-type"),
+            Some("application/json; charset=utf-8"),
+            "{uri} {body}"
+        );
+        assert_eq!(answer.body, "{}");
+    }
+    Ok(())
+}
