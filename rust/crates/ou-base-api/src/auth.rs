@@ -813,9 +813,12 @@ impl InMemoryAuthResolver {
     }
 
     /// Signs a valid HS256 user JWT matching this resolver's secret.
-    pub fn sign_user_jwt(&self, claims: &UserSessionClaims) -> Result<String, DbError> {
+    pub fn sign_user_jwt(
+        &self,
+        claims: &UserSessionClaims,
+    ) -> Result<String, ou_crypto::CryptoError> {
         let secret = self.state.read().jwt_secret.clone();
-        ou_crypto::sign_hs256_jwt(claims, &secret).map_err(|e| DbError::Database(e.to_string()))
+        ou_crypto::sign_hs256_jwt(claims, &secret)
     }
 }
 
@@ -2161,6 +2164,126 @@ mod tests {
         .await?;
         assert!(!empty.is_multi_tenant_request);
         assert!(empty.user_tenant_access_permission.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_credential_whose_project_cannot_be_found_has_no_plan(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let gone = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+
+        // An MCP client of a project that cannot be found: not blocked, so its member is let in.
+        resolver.set_user_tenant_permissions(
+            U1,
+            gone,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectMember")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![],
+        );
+        resolver.add_mcp_token(
+            "mcp-of-gone-project",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777777".into(),
+                client_id: "client".into(),
+                client_name: "Client".into(),
+                user_id: U1.into(),
+                project_id: gone.into(),
+                can_write: true,
+            },
+        );
+        let mcp = authenticate_request(
+            &resolver,
+            &request(&[(
+                HEADER_MCP_DELEGATION,
+                HeaderValue::from_static("mcp-of-gone-project"),
+            )]),
+        )
+        .await?;
+        assert_eq!(mcp.tenant_id.as_deref(), Some(gone));
+        assert!(mcp.tenant_access(gone).is_some());
+        assert_eq!(mcp.current_plan, None);
+
+        // An API key of one: let in, pinned to it.
+        let key = "abababab-abab-4bab-8bab-abababababab";
+        resolver.add_project_api_key(
+            Uuid::parse_str(key)?,
+            gone,
+            "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd",
+            "Key of a gone project",
+            UserTenantAccessPermission::default(),
+            true,
+        );
+        let api = authenticate_request(
+            &resolver,
+            &request(&[(HEADER_API_KEY, HeaderValue::from_static(key))]),
+        )
+        .await?;
+        assert_eq!(api.tenant_id.as_deref(), Some(gone));
+        assert!(api.is_read_only_credential);
+        assert_eq!(api.current_plan, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_across_projects_leaves_out_the_ones_it_may_not_open(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let gone = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+        let blocked = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let not_a_member = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        for (project_id, is_blocked) in [(blocked, true), (not_a_member, false)] {
+            resolver.add_project(ProjectAuthState {
+                project_id: project_id.into(),
+                is_blocked,
+                current_plan: None,
+                is_subscription_unpaid: false,
+                requires_sso: false,
+            });
+        }
+        resolver.set_user_tenant_permissions(
+            U1,
+            blocked,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectMember")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![],
+        );
+        resolver.set_user_global_permissions(
+            U1,
+            UserGlobalAccessPermission {
+                project_ids: vec![
+                    gone.into(),
+                    blocked.into(),
+                    not_a_member.into(),
+                    P1.into(),
+                    P2.into(),
+                ],
+                global_permissions: vec![],
+            },
+        );
+        // P2 requires SSO, and this person signed in to it with SSO.
+        resolver.mark_sso_satisfied(U1, P2);
+
+        let across = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", bearer(&resolver, U1, false)?),
+                (HEADER_MULTI_TENANT, HeaderValue::from_static("true")),
+            ]),
+        )
+        .await?;
+        let mut opened: Vec<&str> = across
+            .user_tenant_access_permission
+            .keys()
+            .map(String::as_str)
+            .collect();
+        opened.sort_unstable();
+        assert_eq!(opened, vec![P1, P2]);
+        assert!(!across.tenant_access(P2).ok_or("p2")?.is_sso_sign_in_awaited);
         Ok(())
     }
 }
