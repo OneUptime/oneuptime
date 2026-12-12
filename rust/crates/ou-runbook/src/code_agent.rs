@@ -1996,9 +1996,18 @@ impl AgentLoopDetector {
         Self::default()
     }
 
-    /// Returns the human-readable stop reason once `Stop` has been triggered.
+    /// Why the detector stopped the run, once it has, in Node's words (`describeStop`).
     pub fn stop_reason(&self) -> Option<&str> {
         self.stop_reason.as_deref()
+    }
+
+    /// What the model is told when it should change course (Node's
+    /// `getNudgeInstruction`).
+    pub fn nudge_instruction(&self) -> String {
+        format!(
+            "Your last {} rounds of tool calls returned only results you had already seen. Do not repeat them: try a different approach, or answer with what you have.",
+            self.rounds_without_progress
+        )
     }
 
     /// Evaluates one round of tool calls and returns `Continue`, `Nudge`, or `Stop`.
@@ -2024,7 +2033,7 @@ impl AgentLoopDetector {
                 if *count >= REPEATED_FAILURE_LIMIT && !self.repeated_failure {
                     self.repeated_failure = true;
                     self.stop_reason = Some(format!(
-                        "tool `{}` failed identically {} times",
+                        "{} failed the same way {} times with the same arguments",
                         call.name, *count
                     ));
                 }
@@ -2044,7 +2053,7 @@ impl AgentLoopDetector {
         self.rounds_without_progress += 1;
         if self.rounds_without_progress >= NO_PROGRESS_ROUNDS_BEFORE_STOP {
             self.stop_reason = Some(format!(
-                "{} consecutive rounds without new progress",
+                "{} rounds of tool calls in a row returned nothing new",
                 self.rounds_without_progress
             ));
             return AgentLoopVerdict::Stop;
@@ -3078,7 +3087,7 @@ impl InHouseCodeAgent {
                 AgentLoopVerdict::Nudge => {
                     messages.push(LlmMessage {
                         role: "user".to_string(),
-                        content: "You have repeated tool calls without making new progress. Change approach or conclude with what you have.".to_string(),
+                        content: detector.nudge_instruction(),
                         tool_calls: Vec::new(),
                         tool_call_id: None,
                     });
