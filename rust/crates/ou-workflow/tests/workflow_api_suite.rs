@@ -43,6 +43,7 @@ fn setup_state() -> (
             user_id: "user-1".to_string(),
             project_id: "proj-1".to_string(),
             can_run_workflows: true,
+            can_edit_workflows: true,
             can_read_logs: true,
         },
     );
@@ -52,6 +53,7 @@ fn setup_state() -> (
             user_id: "user-2".to_string(),
             project_id: "proj-1".to_string(),
             can_run_workflows: false,
+            can_edit_workflows: false,
             can_read_logs: true,
         },
     );
@@ -157,6 +159,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .method(Method::GET)
                 .uri("/workflow/manual/run/wf-sched")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
+                .header("tenantid", "proj-1")
                 .body(Body::empty())?,
         )
         .await?;
@@ -182,11 +185,12 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .method(Method::POST)
                 .uri("/workflow/manual/run/wf-sched")
                 .header(header::AUTHORIZATION, "Bearer tok-viewer")
+                .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"data":{}}"#))?,
         )
         .await?;
-    assert_eq!(viewer_refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(viewer_refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     let manual_ok = app
         .clone()
@@ -247,6 +251,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .method(Method::POST)
                 .uri("/workflow/manual/run-again/log-prev-1")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
+                .header("tenantid", "proj-1")
                 .body(Body::empty())?,
         )
         .await?;
@@ -262,6 +267,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .method(Method::POST)
                 .uri("/workflow/run-step/wf-sched")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
+                .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     r#"{"componentId":"step-2","pinnedStepOutputs":{"t1":{"val":7}}}"#,
@@ -284,6 +290,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .method(Method::POST)
                 .uri("/workflow/step-samples/wf-sched")
                 .header(header::AUTHORIZATION, "Bearer tok-viewer")
+                .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"componentIds":["t1"]}"#))?,
         )
@@ -318,6 +325,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .method(Method::POST)
                 .uri("/workflow/run-records/wf-inc")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
+                .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"search":"outage"}"#))?,
         )
@@ -338,6 +346,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .method(Method::GET)
                 .uri("/workflow/model-schema/Incident?access=write")
                 .header(header::AUTHORIZATION, "Bearer tok-viewer")
+                .header("tenantid", "proj-1")
                 .body(Body::empty())?,
         )
         .await?;
@@ -353,6 +362,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .method(Method::GET)
                 .uri("/workflow/model-schema/NoSuchTable")
                 .header(header::AUTHORIZATION, "Bearer tok-viewer")
+                .header("tenantid", "proj-1")
                 .body(Body::empty())?,
         )
         .await?;

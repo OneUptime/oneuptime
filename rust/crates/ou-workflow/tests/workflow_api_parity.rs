@@ -9,6 +9,7 @@ use axum::{
 };
 use http_body_util::BodyExt as _;
 use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
+use ou_workflow::WorkflowStore as _;
 use ou_workflow::{
     build_router, AuthenticatedMember, InMemoryBaseModelStore, InMemoryWorkflowQueue,
     InMemoryWorkflowStore, WorkflowDefinition, WorkflowGraph, WorkflowNode, WorkflowRunAs,
@@ -50,6 +51,7 @@ fn fixture() -> Fixture {
             user_id: "user-1".to_string(),
             project_id: "proj-1".to_string(),
             can_run_workflows: true,
+            can_edit_workflows: true,
             can_read_logs: true,
         },
     );
@@ -893,5 +895,322 @@ async fn the_cluster_key_is_checked_as_node_checks_it() -> TestResult {
     .await?;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     assert_eq!(refused.message()?, invalid);
+    Ok(())
+}
+
+const WF_1: &str = "6f9b2c1e-0000-4000-8000-000000000001";
+const WF_OTHER: &str = "6f9b2c1e-0000-4000-8000-000000000002";
+const WF_MISSING: &str = "6f9b2c1e-0000-4000-8000-000000000003";
+
+fn member(user: &str, project: &str, run: bool, edit: bool, read: bool) -> AuthenticatedMember {
+    AuthenticatedMember {
+        user_id: user.to_string(),
+        project_id: project.to_string(),
+        can_run_workflows: run,
+        can_edit_workflows: edit,
+        can_read_logs: read,
+    }
+}
+
+/// A state whose sessions are tok-runner (runs and reads), tok-editor (edits),
+/// tok-viewer (neither) and tok-other (another project's runner).
+fn member_state(
+    store: &Arc<InMemoryWorkflowStore>,
+    queue: &Arc<InMemoryWorkflowQueue>,
+    models: &Arc<InMemoryBaseModelStore>,
+) -> WorkflowState {
+    let state = WorkflowState::in_memory(
+        TEST_CLUSTER_KEY,
+        Arc::clone(store),
+        Arc::clone(queue),
+        Arc::clone(models),
+    );
+    state.register_member_token("tok-runner", member("user-1", "proj-1", true, false, true));
+    state.register_member_token("tok-editor", member("user-3", "proj-1", false, true, false));
+    state.register_member_token(
+        "tok-viewer",
+        member("user-2", "proj-1", false, false, false),
+    );
+    state.register_member_token("tok-other", member("user-9", "proj-2", true, true, true));
+    state
+}
+
+/// A POST to a member route: the session token and tenant given, and a JSON body when
+/// there is one.
+fn member_post(
+    uri: &str,
+    token: Option<&str>,
+    tenant: Option<&str>,
+    body: &str,
+) -> Result<Request<Body>, Box<dyn std::error::Error>> {
+    let mut request = post(uri);
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    if let Some(tenant) = tenant {
+        request = request.header("tenantid", tenant);
+    }
+    if !body.is_empty() {
+        request = request.header(header::CONTENT_TYPE, "application/json");
+    }
+    Ok(request.body(Body::from(body.to_string()))?)
+}
+
+fn run_log(
+    id: &str,
+    project_id: &str,
+    workflow_id: &str,
+    trigger_values: Value,
+) -> ou_workflow::WorkflowLogRecord {
+    let now = chrono::Utc::now();
+    ou_workflow::WorkflowLogRecord {
+        id: id.to_string(),
+        project_id: project_id.to_string(),
+        workflow_id: workflow_id.to_string(),
+        workflow_status: ou_workflow::WorkflowStatus::Success,
+        logs: String::new(),
+        step_trace: Vec::new(),
+        trigger_values,
+        resume_data: None,
+        resume_at: None,
+        created_at: now,
+        started_at: Some(now),
+        updated_at: now,
+        completed_at: Some(now),
+        started_by_user_id: None,
+        run_as: WorkflowRunAs::Default,
+        is_test_run: false,
+        is_dry_run: false,
+    }
+}
+
+// Common/Server/Middleware/UserAuthorization.ts getUserMiddleware,
+// ServerProductRoutes.refuseWhileOff, CommonAPI.assertAuthenticatedProjectMember and
+// assertResourceBelongsToProject, and App/FeatureSet/Workflow/Utils/WorkflowRunAccess.ts:
+// who may use the member routes, asked in Node's order and answered in its words.
+#[tokio::test]
+async fn member_routes_refuse_as_nodes_middleware_does() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let models = Arc::new(InMemoryBaseModelStore::default());
+    store.upsert_workflow(make_wf(WF_1, "manual"));
+    let mut other = make_wf(WF_OTHER, "manual");
+    other.project_id = "proj-2".to_string();
+    store.upsert_workflow(other);
+    store
+        .save_log(run_log(
+            "log-1",
+            "proj-1",
+            WF_1,
+            serde_json::json!({ "a": 1 }),
+        ))
+        .await?;
+    store
+        .save_log(run_log(
+            "log-2",
+            "proj-2",
+            WF_OTHER,
+            serde_json::json!({ "a": 2 }),
+        ))
+        .await?;
+    let app = build_router(Arc::new(member_state(&store, &queue, &models)));
+    let mut off_state = member_state(&store, &queue, &models);
+    off_state.workflows_product_enabled = false;
+    let off_app = build_router(Arc::new(off_state));
+
+    let run = format!("/workflow/manual/run/{WF_1}");
+    let step = format!("/workflow/run-step/{WF_1}");
+    let samples = format!("/workflow/step-samples/{WF_1}");
+    let records = format!("/workflow/run-records/{WF_1}");
+    let unauthorized = "You are not authorized to access this project's data.";
+    let off = "Workflows is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.";
+    let invalid_token = "AccessToken is invalid or expired. Please refresh your token.";
+    let sign_in = "Authentication required. Please sign in to access this resource.";
+    let may_not_run = "You do not have permission to run this workflow.";
+    let step_refused = "Running one step on its own takes permission to edit this workflow.";
+
+    let cases: Vec<(&Router, Request<Body>, StatusCode, &str)> = vec![
+        // The product switch is asked after the session is read, before the member.
+        (
+            &off_app,
+            member_post(&run, None, None, "")?,
+            StatusCode::FORBIDDEN,
+            off,
+        ),
+        (
+            &off_app,
+            member_post(&run, Some("nope"), None, "")?,
+            StatusCode::UNAUTHORIZED,
+            invalid_token,
+        ),
+        // Step samples are not behind the switch.
+        (
+            &off_app,
+            member_post(&samples, None, None, "")?,
+            StatusCode::UNAUTHORIZED,
+            sign_in,
+        ),
+        (
+            &app,
+            member_post(&run, None, Some("proj-1"), "")?,
+            StatusCode::UNAUTHORIZED,
+            sign_in,
+        ),
+        (
+            &app,
+            member_post(&run, Some("nope"), Some("proj-1"), "")?,
+            StatusCode::UNAUTHORIZED,
+            invalid_token,
+        ),
+        (
+            &app,
+            member_post(&run, Some("tok-runner"), None, "")?,
+            StatusCode::BAD_REQUEST,
+            "Project ID is required",
+        ),
+        (
+            &app,
+            member_post(&run, Some("tok-runner"), Some("proj-2"), "")?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            unauthorized,
+        ),
+        (
+            &app,
+            member_post(&run, Some("tok-viewer"), Some("proj-1"), "")?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            may_not_run,
+        ),
+        (
+            &app,
+            member_post(
+                &format!("/workflow/manual/run/{WF_OTHER}"),
+                Some("tok-runner"),
+                Some("proj-1"),
+                "",
+            )?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            unauthorized,
+        ),
+        (
+            &app,
+            member_post(
+                &format!("/workflow/manual/run/{WF_MISSING}"),
+                Some("tok-runner"),
+                Some("proj-1"),
+                "",
+            )?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            unauthorized,
+        ),
+        // A run of another project is refused before the permission is asked.
+        (
+            &app,
+            member_post(
+                "/workflow/manual/run-again/log-2",
+                Some("tok-viewer"),
+                Some("proj-1"),
+                "",
+            )?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            unauthorized,
+        ),
+        (
+            &app,
+            member_post(
+                "/workflow/manual/run-again/log-1",
+                Some("tok-viewer"),
+                Some("proj-1"),
+                "",
+            )?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            may_not_run,
+        ),
+        // The step is asked for before the member.
+        (
+            &app,
+            member_post(&step, None, None, r#"{"componentId":7}"#)?,
+            StatusCode::BAD_REQUEST,
+            "componentId is required",
+        ),
+        (
+            &app,
+            member_post(
+                &step,
+                Some("tok-runner"),
+                Some("proj-1"),
+                r#"{"componentId":"t1"}"#,
+            )?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            step_refused,
+        ),
+        (
+            &app,
+            member_post(&samples, Some("tok-editor"), Some("proj-1"), "")?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You do not have permission to read this workflow's runs.",
+        ),
+        (
+            &app,
+            member_post(&records, Some("tok-viewer"), Some("proj-1"), "")?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            may_not_run,
+        ),
+    ];
+    for (app, request, status, sentence) in cases {
+        let uri = request.uri().to_string();
+        let answer = send(app, request).await?;
+        assert_eq!(answer.status, status, "{uri}");
+        assert_eq!(answer.message()?, sentence, "{uri}");
+    }
+    assert!(queue.queued_jobs().is_empty());
+
+    // StartServer's parser refuses JSON that does not parse before anything else.
+    let bad_json = send(&app, member_post(&run, None, None, "{bad")?).await?;
+    assert_eq!(bad_json.status, StatusCode::BAD_REQUEST);
+    assert!(bad_json.json()?["error"]
+        .as_str()
+        .is_some_and(|e| e.starts_with("The request body is not valid JSON")));
+
+    // The project may be named in the query, the projectid header or the body; a
+    // body Node does not parse is an empty one. An editor may run, and run one step.
+    let accepted = vec![
+        member_post(
+            &format!("{run}?tenantid=proj-1"),
+            Some("tok-runner"),
+            None,
+            "",
+        )?,
+        post(&run)
+            .header(header::AUTHORIZATION, "Bearer tok-runner")
+            .header("projectid", "proj-1")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body(Body::from("data=1"))?,
+        member_post(&run, Some("tok-editor"), None, r#"{"projectId":"proj-1"}"#)?,
+        member_post(
+            &step,
+            Some("tok-editor"),
+            Some("proj-1"),
+            r#"{"componentId":" "}"#,
+        )?,
+    ];
+    for request in accepted {
+        let uri = request.uri().to_string();
+        let answer = send(&app, request).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{uri} {:?}", answer.json());
+    }
+    assert_eq!(queue.queued_jobs().len(), 4);
+
+    // The model schema needs no member, but refuses a token that is no session's.
+    let schema = |token: Option<&str>| -> Result<Request<Body>, axum::http::Error> {
+        let mut request = Request::builder().uri("/workflow/model-schema/Incident");
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        request.body(Body::empty())
+    };
+    assert_eq!(send(&app, schema(None)?).await?.status, StatusCode::OK);
+    let refused = send(&app, schema(Some("nope"))?).await?;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(refused.message()?, invalid_token);
     Ok(())
 }

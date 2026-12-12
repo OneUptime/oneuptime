@@ -61,15 +61,20 @@ const WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE: &str =
 /// Common/Types/Workflow/WorkflowEnabled.ts).
 const WORKFLOW_TURNED_OFF_MESSAGE: &str = "This workflow is turned off, so its trigger can't start it. Turn it on with the Enabled switch at the top of its Builder, then try again.";
 
-/// Authenticated member identity resolved from request headers for operator routes.
+/// The member a session token stands for, on the member routes: a stand-in for what Node's
+/// `UserMiddleware` reads from a session and its permissions.
 #[derive(Debug, Clone)]
 pub struct AuthenticatedMember {
     /// Authenticated user ID.
     pub user_id: String,
-    /// Project ID named in the tenant header.
+    /// The project the member belongs to: the one tenant its permissions name.
     pub project_id: String,
-    /// Whether this member holds `WorkflowRunAccess` permissions for running workflows.
+    /// Whether the member may run the project's workflows: a run permission
+    /// (`WORKFLOW_RUN_ONLY_PERMISSIONS`) that reaches them.
     pub can_run_workflows: bool,
+    /// Whether the member may edit the project's workflows (`WORKFLOW_EDIT_PERMISSIONS`),
+    /// which also lets it run them, and run one step on its own.
+    pub can_edit_workflows: bool,
     /// Whether this member can read `WorkflowLog` records.
     pub can_read_logs: bool,
 }
@@ -366,43 +371,228 @@ fn verify_cluster_key(
     Ok(())
 }
 
-fn authenticate_member(
+// ============================================================================
+// Member routes: who may use them, as Node's middleware and CommonAPI decide
+// ============================================================================
+
+/// `UserMiddleware`'s answer to a session token that is no session's.
+const ACCESS_TOKEN_INVALID_MESSAGE: &str =
+    "AccessToken is invalid or expired. Please refresh your token.";
+
+/// `DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`.
+const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// `CommonAPI.assertAuthenticatedProjectMember`'s answer when no project is named.
+const PROJECT_ID_REQUIRED_MESSAGE: &str = "Project ID is required";
+
+/// CommonAPI's refusal of a project the member is not in, and of a resource of another
+/// project or none.
+const NOT_AUTHORIZED_FOR_PROJECT_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
+
+/// `WORKFLOW_RUN_REFUSED_MESSAGE` (Common/Types/Workflow/WorkflowRunPermissions.ts).
+const WORKFLOW_RUN_REFUSED_MESSAGE: &str = "You do not have permission to run this workflow.";
+
+/// `WORKFLOW_STEP_RUN_REFUSED_MESSAGE`.
+const WORKFLOW_STEP_RUN_REFUSED_MESSAGE: &str =
+    "Running one step on its own takes permission to edit this workflow.";
+
+/// What `StepSamplesAPI` says to a member who cannot read the workflow's runs.
+const STEP_SAMPLES_READ_REFUSED_MESSAGE: &str =
+    "You do not have permission to read this workflow's runs.";
+
+/// `getProductOffMessage` for Workflows (Common/Types/Product/ServerProducts.ts).
+const WORKFLOWS_SWITCHED_OFF_MESSAGE: &str = "Workflows is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.";
+
+/// A member route's request as its handler gets it: the body Node's parsers leave, and
+/// the member whose session it carries, if any.
+struct MemberRequest {
+    body: Value,
+    session: Option<AuthenticatedMember>,
+}
+
+/// What runs before a member route's handler: StartServer's body parsers,
+/// `UserMiddleware.getUserMiddleware`, and on the routes behind it
+/// `ServerProductRoutes.refuseWhileOff(ProductKey.Workflows)`.
+fn member_request(
     state: &WorkflowState,
     headers: &HeaderMap,
+    raw_body: &[u8],
+    refuses_while_off: bool,
+) -> Result<MemberRequest, Response> {
+    let body = parse_request_body(headers, raw_body, false)?;
+    let session = read_session(state, headers)?;
+    if refuses_while_off && !state.workflows_product_enabled {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            WORKFLOWS_SWITCHED_OFF_MESSAGE,
+        ));
+    }
+    Ok(MemberRequest { body, session })
+}
+
+/// The member whose session a request carries, as `UserMiddleware.getUserMiddleware` reads
+/// it: none without a bearer token, and a 401 for a token that is no session's.
+///
+/// Sessions are the tokens registered on [`WorkflowState`]. Not ported: the session
+/// cookie, API keys, MCP delegation, session lengths, blocked users, and the permission
+/// model behind a session (labels, owned scope, Run-As authority), which the flags of
+/// [`AuthenticatedMember`] stand in for.
+fn read_session(
+    state: &WorkflowState,
+    headers: &HeaderMap,
+) -> Result<Option<AuthenticatedMember>, Response> {
+    let Some(token) = node_header_text(headers, "authorization")
+        .and_then(|value| value.strip_prefix("Bearer ").map(str::to_string))
+    else {
+        return Ok(None);
+    };
+    let member = state.member_tokens.lock().get(&token).cloned();
+    member
+        .map(Some)
+        .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_INVALID_MESSAGE))
+}
+
+/// `CommonAPI.assertAuthenticatedProjectMember`: the member, in the project the request
+/// names.
+fn assert_project_member(
+    request: &MemberRequest,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
 ) -> Result<AuthenticatedMember, Response> {
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .map(str::trim)
-        .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, "Authentication required."))?;
-
-    let member = state
-        .member_tokens
-        .lock()
-        .get(token)
-        .cloned()
-        .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, "Invalid session token."))?;
-
-    if let Some(tenant) = headers.get("tenantid").and_then(|v| v.to_str().ok()) {
-        if tenant.trim() != member.project_id {
-            return Err(json_err(
-                StatusCode::FORBIDDEN,
-                "Tenant header does not match authenticated project.",
-            ));
-        }
+    let Some(member) = request.session.clone() else {
+        return Err(json_err(
+            StatusCode::UNAUTHORIZED,
+            AUTHENTICATION_REQUIRED_MESSAGE,
+        ));
+    };
+    let Some(project_id) = requested_project(raw_query, headers, &request.body) else {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            PROJECT_ID_REQUIRED_MESSAGE,
+        ));
+    };
+    if project_id != member.project_id {
+        return Err(not_authorized_for_project());
     }
     Ok(member)
 }
 
-fn assert_workflows_product_enabled(state: &WorkflowState) -> Result<(), Response> {
-    if !state.workflows_product_enabled {
-        return Err(json_err(
-            StatusCode::FORBIDDEN,
-            "Workflows product is disabled for this installation.",
-        ));
+/// `ProjectMiddleware.getProjectId`: the first of the query's `tenantid`, the `tenantid`
+/// and `projectid` headers and the body's `projectId` that is set. One that is not text
+/// is `new ObjectID(value)`'s empty id, which is no project's.
+fn requested_project(raw_query: Option<&str>, headers: &HeaderMap, body: &Value) -> Option<String> {
+    let query = express_query(raw_query);
+    [
+        query.get("tenantid").cloned(),
+        node_header_value(headers, "tenantid"),
+        node_header_value(headers, "projectid"),
+        body.get("projectId").cloned(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(crate::js::is_truthy)
+    .map(|id| id.as_str().unwrap_or_default().to_string())
+}
+
+/// `WorkflowRunAccess.assertMayRunWorkflow`'s first question: does the member hold a
+/// permission that runs workflows.
+fn assert_may_run(member: &AuthenticatedMember) -> Result<(), Response> {
+    if member.can_run_workflows || member.can_edit_workflows {
+        return Ok(());
     }
-    Ok(())
+    Err(json_err(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        WORKFLOW_RUN_REFUSED_MESSAGE,
+    ))
+}
+
+/// The workflow a route names, if it is in the member's project: CommonAPI's
+/// `assertResourceBelongsToProject` refuses one of another project and one that does not
+/// exist alike, so a route cannot tell which ids exist.
+async fn workflow_in_project(
+    state: &WorkflowState,
+    member: &AuthenticatedMember,
+    workflow_id: &str,
+) -> Result<WorkflowDefinition, Response> {
+    let workflow = state
+        .store
+        .get_workflow(workflow_id)
+        .await
+        .map_err(error_answer)?;
+    workflow
+        .filter(|wf| wf.project_id == member.project_id)
+        .ok_or_else(not_authorized_for_project)
+}
+
+fn not_authorized_for_project() -> Response {
+    json_err(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
+    )
+}
+
+/// A refusal from a store or the queue, answered as Node answers the exception it stands
+/// for (ExceptionCode): BadDataException 400, NotAuthorizedException 422,
+/// NotFoundException 404, TimeoutException 408, PayloadTooLargeException 413,
+/// ServiceUnavailableException 503, anything else 500.
+fn error_answer(error: WorkflowError) -> Response {
+    let status = match &error {
+        WorkflowError::BadData(_)
+        | WorkflowError::CyclicWorkflow(_)
+        | WorkflowError::PrivateRecordRefused(_) => StatusCode::BAD_REQUEST,
+        WorkflowError::NotAuthorized(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        WorkflowError::NotFound(_) => StatusCode::NOT_FOUND,
+        WorkflowError::Timeout(_) => StatusCode::REQUEST_TIMEOUT,
+        WorkflowError::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+        WorkflowError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+        WorkflowError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    json_err(status, &error.to_string())
+}
+
+/// The answer of a handler written as `Result<Response, Response>`: its answer, or its
+/// refusal.
+fn answer(result: Result<Response, Response>) -> Response {
+    let (Ok(answer) | Err(answer)) = result;
+    answer
+}
+
+/// A run of `workflow_id` with `data`, and nothing else set.
+fn run_request(workflow_id: String, data: Value) -> ExecuteWorkflowRequest {
+    ExecuteWorkflowRequest {
+        workflow_id,
+        workflow_log_id: None,
+        data,
+        is_test_run: false,
+        is_dry_run: false,
+        call_chain: Vec::new(),
+        run_only_component_id: None,
+        pinned_step_outputs: BTreeMap::new(),
+        resume_state: None,
+        started_by_user_id: None,
+        caller_run_as: None,
+        timeout_ms: None,
+    }
+}
+
+/// Queues `request` to run now.
+async fn enqueue_run(
+    state: &WorkflowState,
+    request: ExecuteWorkflowRequest,
+) -> Result<(), Response> {
+    let job = QueuedWorkflowJob {
+        request,
+        delay_ms: 0,
+        idempotency_key: None,
+    };
+    state.queue.enqueue(job).await.map_err(error_answer)
+}
+
+/// `{ "status": "Scheduled" }`: a run was queued.
+fn scheduled() -> Response {
+    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
 }
 
 fn json_err(status: StatusCode, message: &str) -> Response {
@@ -468,232 +658,220 @@ async fn handle_update_workflow(
 // 2. POST /workflow/manual/run/{workflowId} & /run-again/{workflowLogId}
 // ============================================================================
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct ManualRunPayload {
-    #[serde(default)]
-    data: Value,
-    #[serde(default)]
-    is_dry_run: bool,
-}
-
 async fn handle_manual_run(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
-    Json(payload): Json<ManualRunPayload>,
+    raw_body: Bytes,
 ) -> Response {
-    if let Err(resp) = assert_workflows_product_enabled(&state) {
-        return resp;
-    }
-    let member = match authenticate_member(&state, &headers) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-    if !member.can_run_workflows {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "You do not have permission to run this workflow.",
-        );
-    }
+    answer(
+        manual_run(
+            &state,
+            &workflow_id,
+            raw_query.as_deref(),
+            &headers,
+            &raw_body,
+        )
+        .await,
+    )
+}
 
-    let wf = match state.store.get_workflow(&workflow_id).await {
-        Ok(Some(w)) if w.project_id == member.project_id => w,
-        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow not found."),
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
+/// `ManualAPI.manuallyRunWorkflow`.
+async fn manual_run(
+    state: &WorkflowState,
+    workflow_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let request = member_request(state, headers, raw_body, true)?;
+    let member = assert_project_member(&request, raw_query, headers)?;
+    assert_may_run(&member)?;
+    let wf = workflow_in_project(state, &member, workflow_id).await?;
     if wf.is_archived {
-        return json_err(StatusCode::BAD_REQUEST, "Archived workflows cannot run.");
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            "Archived workflows cannot run.",
+        ));
     }
-
-    if let Err(e) = state
-        .queue
-        .enqueue(QueuedWorkflowJob {
-            request: ExecuteWorkflowRequest {
-                workflow_id: wf.id,
-                workflow_log_id: None,
-                data: payload.data,
-                is_test_run: true,
-                is_dry_run: payload.is_dry_run,
-                call_chain: Vec::new(),
-                run_only_component_id: None,
-                pinned_step_outputs: BTreeMap::new(),
-                resume_state: None,
-                started_by_user_id: Some(member.user_id),
-                caller_run_as: None,
-                timeout_ms: None,
-            },
-            delay_ms: 0,
-            idempotency_key: None,
-        })
-        .await
-    {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
-
-    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+    let data = request.body.get("data").cloned().unwrap_or_default();
+    let is_dry_run = request.body.get("isDryRun").and_then(Value::as_bool) == Some(true);
+    let run = ExecuteWorkflowRequest {
+        is_test_run: true,
+        is_dry_run,
+        started_by_user_id: Some(member.user_id),
+        ..run_request(wf.id, data)
+    };
+    enqueue_run(state, run).await?;
+    Ok(scheduled())
 }
 
 async fn handle_manual_run_again(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_log_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
+    raw_body: Bytes,
 ) -> Response {
-    if let Err(resp) = assert_workflows_product_enabled(&state) {
-        return resp;
-    }
-    let member = match authenticate_member(&state, &headers) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-    if !member.can_run_workflows {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "You do not have permission to run this workflow.",
-        );
-    }
+    answer(
+        run_again(
+            &state,
+            &workflow_log_id,
+            raw_query.as_deref(),
+            &headers,
+            &raw_body,
+        )
+        .await,
+    )
+}
 
-    let run = match state.store.get_log(&workflow_log_id).await {
-        Ok(Some(l)) if l.project_id == member.project_id => l,
-        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow log not found."),
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
-
-    if let Err(e) = state
-        .queue
-        .enqueue(QueuedWorkflowJob {
-            request: ExecuteWorkflowRequest {
-                workflow_id: run.workflow_id,
-                workflow_log_id: None,
-                data: run.trigger_values,
-                is_test_run: true,
-                is_dry_run: false,
-                call_chain: Vec::new(),
-                run_only_component_id: None,
-                pinned_step_outputs: BTreeMap::new(),
-                resume_state: None,
-                started_by_user_id: Some(member.user_id),
-                caller_run_as: None,
-                timeout_ms: None,
-            },
-            delay_ms: 0,
-            idempotency_key: None,
-        })
+/// `ManualAPI.runAgain`: the run's project first, so a run of another project and one that
+/// does not exist are refused alike; then whether the member may run its workflow.
+async fn run_again(
+    state: &WorkflowState,
+    workflow_log_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let request = member_request(state, headers, raw_body, true)?;
+    let member = assert_project_member(&request, raw_query, headers)?;
+    let run = state
+        .store
+        .get_log(workflow_log_id)
         .await
-    {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
-
-    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+        .map_err(error_answer)?
+        .filter(|run| run.project_id == member.project_id)
+        .ok_or_else(not_authorized_for_project)?;
+    assert_may_run(&member)?;
+    let wf = workflow_in_project(state, &member, &run.workflow_id).await?;
+    let again = ExecuteWorkflowRequest {
+        is_test_run: true,
+        started_by_user_id: Some(member.user_id),
+        ..run_request(wf.id, run.trigger_values)
+    };
+    enqueue_run(state, again).await?;
+    Ok(scheduled())
 }
 
 // ============================================================================
 // 3. POST /workflow/run-step/{workflowId}, /step-samples, /run-records, GET /model-schema
 // ============================================================================
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RunStepPayload {
-    component_id: String,
-    #[serde(default)]
-    pinned_step_outputs: BTreeMap<String, Value>,
-}
-
 async fn handle_run_step(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
-    Json(payload): Json<RunStepPayload>,
+    raw_body: Bytes,
 ) -> Response {
-    if let Err(resp) = assert_workflows_product_enabled(&state) {
-        return resp;
-    }
-    let member = match authenticate_member(&state, &headers) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-    if !member.can_run_workflows {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "You do not have permission to run workflow steps.",
-        );
-    }
-    if payload.component_id.trim().is_empty() {
-        return json_err(StatusCode::BAD_REQUEST, "componentId is required.");
-    }
-    let wf = match state.store.get_workflow(&workflow_id).await {
-        Ok(Some(w)) if w.project_id == member.project_id => w,
-        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow not found."),
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
-
-    if let Err(e) = state
-        .queue
-        .enqueue(QueuedWorkflowJob {
-            request: ExecuteWorkflowRequest {
-                workflow_id: wf.id,
-                workflow_log_id: None,
-                data: json!({}),
-                is_test_run: true,
-                is_dry_run: false,
-                call_chain: Vec::new(),
-                run_only_component_id: Some(payload.component_id),
-                pinned_step_outputs: payload.pinned_step_outputs,
-                resume_state: None,
-                started_by_user_id: Some(member.user_id),
-                caller_run_as: None,
-                timeout_ms: None,
-            },
-            delay_ms: 0,
-            idempotency_key: None,
-        })
-        .await
-    {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
-
-    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+    answer(
+        run_step(
+            &state,
+            &workflow_id,
+            raw_query.as_deref(),
+            &headers,
+            &raw_body,
+        )
+        .await,
+    )
 }
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct StepSamplesPayload {
-    #[serde(default)]
-    component_ids: Vec<String>,
+/// `RunStepAPI.runSingleStep`: the step is checked before the member.
+async fn run_step(
+    state: &WorkflowState,
+    workflow_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let request = member_request(state, headers, raw_body, true)?;
+    let Some(component_id) = request
+        .body
+        .get("componentId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return Err(json_err(StatusCode::BAD_REQUEST, "componentId is required"));
+    };
+    let member = assert_project_member(&request, raw_query, headers)?;
+    if !member.can_edit_workflows {
+        return Err(json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            WORKFLOW_STEP_RUN_REFUSED_MESSAGE,
+        ));
+    }
+    let wf = workflow_in_project(state, &member, workflow_id).await?;
+    let pinned_step_outputs = request
+        .body
+        .get("pinnedStepOutputs")
+        .and_then(Value::as_object)
+        .map(|outputs| outputs.clone().into_iter().collect())
+        .unwrap_or_default();
+    let step = ExecuteWorkflowRequest {
+        is_test_run: true,
+        run_only_component_id: Some(component_id.to_string()),
+        pinned_step_outputs,
+        started_by_user_id: Some(member.user_id),
+        ..run_request(wf.id, json!({}))
+    };
+    enqueue_run(state, step).await?;
+    Ok(scheduled())
 }
 
 async fn handle_step_samples(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
-    Json(payload): Json<StepSamplesPayload>,
+    raw_body: Bytes,
 ) -> Response {
-    let member = match authenticate_member(&state, &headers) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
+    answer(
+        step_samples(
+            &state,
+            &workflow_id,
+            raw_query.as_deref(),
+            &headers,
+            &raw_body,
+        )
+        .await,
+    )
+}
+
+/// `StepSamplesAPI.getStepSamples`, which is not behind the product switch.
+async fn step_samples(
+    state: &WorkflowState,
+    workflow_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let request = member_request(state, headers, raw_body, false)?;
+    let member = assert_project_member(&request, raw_query, headers)?;
     if !member.can_read_logs {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "You do not have permission to read workflow logs.",
-        );
+        return Err(json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            STEP_SAMPLES_READ_REFUSED_MESSAGE,
+        ));
     }
-    let wf = match state.store.get_workflow(&workflow_id).await {
-        Ok(Some(w)) if w.project_id == member.project_id => w,
-        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow not found."),
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
+    let wf = workflow_in_project(state, &member, workflow_id).await?;
+    let logs = state
+        .store
+        .list_logs_for_workflow(&wf.id, 10)
+        .await
+        .map_err(error_answer)?;
 
-    let logs = match state.store.list_logs_for_workflow(&wf.id, 10).await {
-        Ok(l) => l,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
-
-    let wanted: BTreeSet<String> = payload.component_ids.into_iter().collect();
+    let wanted: BTreeSet<&str> = request
+        .body
+        .get("componentIds")
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
     let mut samples: BTreeMap<String, Value> = BTreeMap::new();
     for log in &logs {
         for entry in &log.step_trace {
-            if !wanted.is_empty() && !wanted.contains(&entry.node_id) {
+            if !wanted.is_empty() && !wanted.contains(entry.node_id.as_str()) {
                 continue;
             }
             samples
@@ -702,7 +880,7 @@ async fn handle_step_samples(
         }
     }
 
-    (StatusCode::OK, Json(json!({ "samples": samples }))).into_response()
+    Ok((StatusCode::OK, Json(json!({ "samples": samples }))).into_response())
 }
 
 fn redact_preview_secret_keys(val: &Value) -> Value {
@@ -731,71 +909,64 @@ fn redact_preview_secret_keys(val: &Value) -> Value {
     }
 }
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct RunRecordsPayload {
-    #[serde(default)]
-    search: String,
-}
-
 async fn handle_run_records(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
-    Json(payload): Json<RunRecordsPayload>,
+    raw_body: Bytes,
 ) -> Response {
-    if let Err(resp) = assert_workflows_product_enabled(&state) {
-        return resp;
-    }
-    let member = match authenticate_member(&state, &headers) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-    if !member.can_run_workflows {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "You do not have permission to run this workflow.",
-        );
-    }
-    let wf = match state.store.get_workflow(&workflow_id).await {
-        Ok(Some(w)) if w.project_id == member.project_id => w,
-        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow not found."),
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
+    answer(
+        run_records(
+            &state,
+            &workflow_id,
+            raw_query.as_deref(),
+            &headers,
+            &raw_body,
+        )
+        .await,
+    )
+}
+
+/// `RunRecordsAPI.searchRunRecords`.
+async fn run_records(
+    state: &WorkflowState,
+    workflow_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let request = member_request(state, headers, raw_body, true)?;
+    let member = assert_project_member(&request, raw_query, headers)?;
+    assert_may_run(&member)?;
+    let wf = workflow_in_project(state, &member, workflow_id).await?;
 
     let trigger_id = wf.trigger_id.as_deref().unwrap_or("");
     let Some(table) = resolve_table_for_trigger_id(trigger_id) else {
-        return (StatusCode::OK, Json(json!({ "records": [] }))).into_response();
+        return Ok((StatusCode::OK, Json(json!({ "records": [] }))).into_response());
     };
 
-    let all = match state
+    let all = state
         .model_store
         .find_many(table.table_name, &member.project_id, &Map::new(), 50)
         .await
-    {
-        Ok(r) => r,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
+        .map_err(error_answer)?;
 
-    let q = payload.search.trim().to_ascii_lowercase();
+    let search = request.body.get("search").and_then(Value::as_str);
+    let q = search.unwrap_or_default().trim().to_ascii_lowercase();
     let filtered: Vec<Value> = all
         .into_iter()
-        .filter(|rec| {
-            if q.is_empty() {
-                return true;
-            }
-            rec.to_string().to_ascii_lowercase().contains(&q)
-        })
+        .filter(|rec| q.is_empty() || rec.to_string().to_ascii_lowercase().contains(&q))
         .collect();
 
-    (
+    Ok((
         StatusCode::OK,
         Json(json!({
             "tableName": table.table_name,
             "records": filtered
         })),
     )
-        .into_response()
+        .into_response())
 }
 
 fn resolve_table_for_trigger_id(trigger_id: &str) -> Option<&'static PgTableDescriptor> {
@@ -830,8 +1001,10 @@ async fn handle_model_schema(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = authenticate_member(&state, &headers) {
-        return resp;
+    // Behind getUserMiddleware only: no member is needed, but a token that is no
+    // session's is refused.
+    if let Err(refusal) = read_session(&state, &headers) {
+        return refusal;
     }
     let Some(table) = find_pg_table(&table_name) else {
         return json_err(
