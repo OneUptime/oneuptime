@@ -3,10 +3,11 @@
 //! on call by person. Where the Rust ports Node (Types/OnCallDutyPolicy), the
 //! expected values are what the Node code gives for the same input.
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
 use ou_domain_incidents::schedule_math::{
-    ScheduleLayersSaveUtil, ScheduleLayersState, ScheduleLayersStateLayer,
-    ScheduleLayersStateLayerUser, ScheduleResolution, TimeLogStint,
+    LayerConfig, LayerInput, RestrictionTimes, RestrictionType, RotationInterval, RotationUnit,
+    ScheduleEvent, ScheduleLayersSaveUtil, ScheduleLayersState, ScheduleLayersStateLayer,
+    ScheduleLayersStateLayerUser, ScheduleResolution, SimulationCaps, TimeLogStint,
 };
 use std::collections::HashMap;
 
@@ -31,6 +32,90 @@ fn sorted(minutes: HashMap<String, i64>) -> Vec<(String, i64)> {
     let mut out: Vec<(String, i64)> = minutes.into_iter().collect();
     out.sort();
     out
+}
+
+/// An instant written as Node's `toISOString` writes it.
+fn t(text: &str) -> Result<DateTime<Utc>, AnyError> {
+    Ok(DateTime::parse_from_rfc3339(text)?.with_timezone(&Utc))
+}
+
+/// An instant as Node's `toISOString` writes it.
+fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+const A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const C: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+/// Who is on call when, as `(person, start, end)`.
+fn shifts(events: &[ScheduleEvent]) -> Vec<(String, String, String)> {
+    events
+        .iter()
+        .map(|event| {
+            (
+                event.user_id.clone(),
+                iso(event.starts_at),
+                iso(event.ends_at),
+            )
+        })
+        .collect()
+}
+
+fn rows(expected: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
+    expected
+        .iter()
+        .map(|(user, start, end)| {
+            (
+                (*user).to_string(),
+                (*start).to_string(),
+                (*end).to_string(),
+            )
+        })
+        .collect()
+}
+
+/// A layer of `users` taking turns of `count` `unit`s from `start`, handing off
+/// as it starts, around the clock on UTC's clock.
+fn rotating(
+    id: &str,
+    priority: i32,
+    users: &[&str],
+    start: &str,
+    unit: RotationUnit,
+    count: u32,
+) -> Result<LayerInput, AnyError> {
+    Ok(LayerInput {
+        layer_id: id.to_string(),
+        priority,
+        users: users.iter().map(|user| (*user).to_string()).collect(),
+        config: LayerConfig {
+            start_date_time_of_layer: t(start)?,
+            hand_off_time: t(start)?,
+            rotation: RotationInterval::new(unit, count),
+            restriction_times: RestrictionTimes::default(),
+            timezone: Some("UTC".to_string()),
+        },
+        holidays: Vec::new(),
+    })
+}
+
+/// Who is on call over `[from, to)`, as the schedule resolves it with no overrides.
+fn resolve(
+    layers: &[LayerInput],
+    from: &str,
+    to: &str,
+) -> Result<Vec<(String, String, String)>, AnyError> {
+    let resolved = ScheduleResolution::resolve(
+        layers,
+        &[],
+        None,
+        t(from)?,
+        t(to)?,
+        SimulationCaps::default(),
+    );
+    assert!(!resolved.truncated);
+    Ok(shifts(&resolved.events))
 }
 
 fn pairs(expected: &[(&str, i64)]) -> Vec<(String, i64)> {
@@ -327,5 +412,47 @@ fn minutes_by_user_reads_a_person_in_any_case_as_one() -> TestResult {
         jun1(12, 0, 0)?,
     );
     assert_eq!(sorted(minutes), pairs(&[("abc", 20)]));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Restriction times of a layer (Layer.ts trimStartAndEndTimesBasedOnRestrictionTimes)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_daily_restriction_with_no_window_is_on_call_at_no_time() -> TestResult {
+    // Layer.ts reads a Daily restriction stored with no window of the day as
+    // no time on call: the layers below it take its time.
+    let mut never = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    never.config.restriction_times = RestrictionTimes {
+        restriction_type: RestrictionType::Daily,
+        day_restriction_times: None,
+        weekly_restriction_times: Vec::new(),
+    };
+    let below = rotating("L2", 2, &[C], "2026-06-01T00:00:00Z", RotationUnit::Week, 1)?;
+
+    assert_eq!(
+        resolve(
+            std::slice::from_ref(&never),
+            "2026-06-01T00:00:00Z",
+            "2026-06-03T00:00:00Z"
+        )?,
+        rows(&[])
+    );
+    assert_eq!(
+        resolve(
+            &[never, below],
+            "2026-06-01T00:00:00Z",
+            "2026-06-03T00:00:00Z"
+        )?,
+        rows(&[(C, "2026-06-01T00:00:00.000Z", "2026-06-03T00:00:00.000Z")])
+    );
     Ok(())
 }

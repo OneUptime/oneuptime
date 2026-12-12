@@ -770,6 +770,11 @@ pub fn merge_intervals(
 ///   supports wrap-around (`start > end`, e.g. Fri 20:00 -> Mon 08:00), emitting head
 ///   tail `[weekStart, endTime]` + main `[startTime, endTime + 7 wall-clock days]`,
 ///   tiled weekly and merged.
+///
+/// This is the hours a restriction holds, as working hours read them: a Daily
+/// restriction with no window of the day reads as no restriction, so a policy whose
+/// hours never open pages straight away, as Node's `WorkingHours.getNextStart` has it.
+/// A layer's turns are cut by [`trim_turn`], as Layer.ts cuts them.
 pub fn apply_restrictions(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
@@ -889,6 +894,25 @@ pub fn apply_restrictions(
             merge_intervals(raw)
         }
     }
+}
+
+/// A layer's turn `[start, end)` cut to its restriction times, as Node's
+/// `LayerUtil.trimStartAndEndTimesBasedOnRestrictionTimes` (Layer.ts) cuts it: a Daily
+/// restriction with no window of the day leaves nothing - the layer is on call at no
+/// time, and the layers below it take its time - where working hours read it as open
+/// (`apply_restrictions`).
+fn trim_turn(
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    restrictions: &RestrictionTimes,
+    tz: Tz,
+) -> Vec<UtcInterval> {
+    if restrictions.restriction_type == RestrictionType::Daily
+        && restrictions.day_restriction_times.is_none()
+    {
+        return Vec::new();
+    }
+    apply_restrictions(start, end, restrictions, tz)
 }
 
 /// Subtracts `holidays` from `intervals`. Holidays are cut *after* restriction trimming
@@ -1027,7 +1051,7 @@ impl LayerUtil {
 
         while period_start < window_end {
             let active_in_period_start = period_start.max(layer.config.start_date_time_of_layer);
-            let restricted_slices = apply_restrictions(
+            let restricted_slices = trim_turn(
                 active_in_period_start,
                 period_end,
                 &layer.config.restriction_times,
