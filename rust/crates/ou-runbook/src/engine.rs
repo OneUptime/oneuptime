@@ -1563,7 +1563,7 @@ impl RunbookExecutionEngine {
         actor_user_id: Option<Uuid>,
         now: DateTime<Utc>,
     ) -> Result<RunbookExecution, EngineError> {
-        let updated = {
+        let (updated, cancelled_jobs) = {
             let mut guard = self.executions.write();
             let exec = guard
                 .get_mut(&execution_id)
@@ -1583,10 +1583,10 @@ impl RunbookExecutionEngine {
             exec.stuck_after = None;
             exec.status_message = Some("Execution cancelled by operator.".to_string());
             exec.version += 1;
-            exec.clone()
+            // Its jobs are cancelled before the run's lock is let go, so no
+            // agent finds a cancelled run whose job it may still run.
+            (exec.clone(), self.cancel_jobs_for_execution(execution_id))
         };
-
-        let cancelled_jobs = self.cancel_jobs_for_execution(execution_id);
 
         self.record_audit(RunbookAuditEntry {
             timestamp: now,
@@ -1636,8 +1636,8 @@ impl RunbookExecutionEngine {
         let mut guard = self.jobs.write();
 
         // Pick oldest Pending job matching targeting, origin, step type, and cluster.
-        let mut candidates: Vec<(DateTime<Utc>, Uuid)> = guard
-            .values()
+        let mut candidates: Vec<&mut RunnerJob> = guard
+            .values_mut()
             .filter(|j| {
                 if j.status != RunnerJobStatus::Pending {
                     return false;
@@ -1666,15 +1666,11 @@ impl RunbookExecutionEngine {
                 }
                 true
             })
-            .map(|j| (j.created_at, j.job_id))
             .collect();
 
-        candidates.sort_by_key(|(ts, id)| (*ts, *id));
+        candidates.sort_by_key(|j| (j.created_at, j.job_id));
 
-        for (_, job_id) in candidates {
-            let Some(job) = guard.get_mut(&job_id) else {
-                continue;
-            };
+        for job in candidates {
             // Enforce AI command kill switch at claim time.
             if let Err(GovernanceError::KillSwitchActive(msg)) =
                 self.kill_switch.check_allowed(job.project_id, job.origin)
@@ -1711,8 +1707,8 @@ impl RunbookExecutionEngine {
         now: DateTime<Utc>,
     ) -> Option<RunnerJob> {
         let mut guard = self.jobs.write();
-        let mut candidates: Vec<(DateTime<Utc>, Uuid)> = guard
-            .values()
+        let mut candidates: Vec<&mut RunnerJob> = guard
+            .values_mut()
             .filter(|j| {
                 if j.status != RunnerJobStatus::Pending {
                     return false;
@@ -1727,14 +1723,10 @@ impl RunbookExecutionEngine {
                         && j.resource_identifier.as_deref() == Some(expected_identifier)
                 }
             })
-            .map(|j| (j.created_at, j.job_id))
             .collect();
-        candidates.sort_by_key(|(ts, id)| (*ts, *id));
+        candidates.sort_by_key(|j| (j.created_at, j.job_id));
 
-        for (_, job_id) in candidates {
-            let Some(job) = guard.get_mut(&job_id) else {
-                continue;
-            };
+        for job in candidates {
             if let Err(GovernanceError::KillSwitchActive(msg)) =
                 self.kill_switch.check_allowed(job.project_id, job.origin)
             {
@@ -1805,9 +1797,10 @@ impl RunbookExecutionEngine {
     }
 
     /// Renews a claimed/running job's 30s lease.
-    /// Returns `Ok(Some(stop_reason))` if the AI kill switch tripped or the parent execution
-    /// was cancelled; returns `Err(EngineError::ExecutionNotFound)` if the job is missing,
-    /// belongs to another agent, is terminal, or its lease already expired (caller responds `404`).
+    /// Returns `Ok(Some(stop_reason))` if the AI kill switch tripped; returns
+    /// `Err(EngineError::ExecutionNotFound)` if the job is missing, belongs to another agent,
+    /// is terminal - cancelled with its run, say - or its lease already expired (caller
+    /// responds `404`).
     pub fn heartbeat_job(
         &self,
         job_id: Uuid,
@@ -1826,30 +1819,23 @@ impl RunbookExecutionEngine {
         if !owns || job.status.is_terminal() || job.status == RunnerJobStatus::Pending {
             return Err(EngineError::ExecutionNotFound);
         }
-        if let Some(exp) = job.lease_expires_at {
-            if now > exp {
-                job.status = RunnerJobStatus::TimedOut;
-                return Err(EngineError::ExecutionNotFound);
-            }
+        if job
+            .lease_expires_at
+            .is_some_and(|expires_at| now > expires_at)
+        {
+            job.status = RunnerJobStatus::TimedOut;
+            return Err(EngineError::ExecutionNotFound);
         }
 
         job.status = RunnerJobStatus::Running;
         job.lease_expires_at = Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
 
-        // Check AI kill switch
+        // Check AI kill switch. A cancelled run needs no check of its own:
+        // its jobs are cancelled with it, so their heartbeats are refused.
         if let Err(GovernanceError::KillSwitchActive(reason)) =
             self.kill_switch.check_allowed(job.project_id, job.origin)
         {
             return Ok(Some(reason));
-        }
-
-        // Check parent runbook cancellation
-        if let Some(exec_id) = job.runbook_execution_id {
-            if let Some(exec) = self.executions.read().get(&exec_id) {
-                if exec.status == RunbookExecutionStatus::Cancelled {
-                    return Ok(Some("Runbook execution was cancelled.".to_string()));
-                }
-            }
         }
 
         Ok(None)
