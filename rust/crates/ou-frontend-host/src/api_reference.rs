@@ -594,26 +594,45 @@ impl CachedSearchIndexPayload {
     }
 }
 
-/// Checks if an HTTP `If-None-Match` header matches `etag` (handles `*`, weak `W/` prefix,
-/// and comma-separated lists).
+/// Whether `If-None-Match` names `etag`, as the `fresh` package (Express's `req.fresh`) reads
+/// it: "*" as the whole header, or a list split at commas, each item stripped of the spaces
+/// (and only spaces) around it, one of which is `etag`, either of them weak. Node reads a
+/// header sent more than once as one, joined with ", ".
 pub fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
-    let Some(raw) = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-    else {
+    let none_match = node_header(headers, header::IF_NONE_MATCH);
+    none_match == "*"
+        || none_match
+            .split(',')
+            .map(|item| item.trim_matches(' '))
+            .any(|item| {
+                item == etag
+                    || item.strip_prefix("W/") == Some(etag)
+                    || etag.strip_prefix("W/") == Some(item)
+            })
+}
+
+/// JavaScript's `\s`, which the `fresh` package's Cache-Control pattern reads.
+fn is_js_space(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+/// Express's `req.fresh` for an answer with this ETag and no Last-Modified: the client's copy
+/// is current, so a 304 answers it. A request with no If-None-Match nor If-Modified-Since asks
+/// for none; `Cache-Control: no-cache` asks for the answer itself; and an If-Modified-Since
+/// has no date to be compared with, which `fresh` counts as stale.
+pub fn request_is_fresh(headers: &HeaderMap, etag: &str) -> bool {
+    let modified_since = headers
+        .get(header::IF_MODIFIED_SINCE)
+        .is_some_and(|value| !value.is_empty());
+    let none_match = node_header(headers, header::IF_NONE_MATCH);
+    if !modified_since && none_match.is_empty() {
         return false;
-    };
-    let target = etag.strip_prefix("W/").unwrap_or(etag).trim();
-    for candidate in raw.split(',').map(str::trim) {
-        if candidate == "*" {
-            return true;
-        }
-        let clean = candidate.strip_prefix("W/").unwrap_or(candidate).trim();
-        if clean == target {
-            return true;
-        }
     }
-    false
+    let no_cache = node_header(headers, header::CACHE_CONTROL)
+        .split(',')
+        .any(|directive| directive.trim_matches(is_js_space) == "no-cache");
+    let etag_fresh = none_match.is_empty() || if_none_match_matches(headers, etag);
+    !no_cache && etag_fresh && !modified_since
 }
 
 /// Full `/reference` APIReference engine.
@@ -1021,7 +1040,7 @@ async fn reference_search_index(
         HeaderValue::from_static(REFERENCE_SEARCH_INDEX_CACHE_CONTROL),
     );
 
-    if if_none_match_matches(&headers, &etag) {
+    if request_is_fresh(&headers, &etag) {
         return (StatusCode::NOT_MODIFIED, resp_headers).into_response();
     }
 

@@ -1285,3 +1285,92 @@ async fn a_search_index_address_without_a_language_file_is_the_404_page() -> Tes
     );
     Ok(())
 }
+
+/// The search index answers 304 when Express's `req.fresh` (the fresh package) finds the
+/// client's copy current: a list of ETags split at commas and stripped of spaces alone, "*"
+/// only as the whole header, never with `Cache-Control: no-cache`, and never with an
+/// If-Modified-Since, there being no Last-Modified to compare it with. Node reads a repeated
+/// If-None-Match or Cache-Control as one, joined with ", ".
+#[tokio::test]
+async fn the_search_index_is_not_modified_only_when_express_finds_it_fresh() -> TestResult {
+    let engine = reference(true);
+    let etag = engine.get_search_index_payload("en").etag(false);
+    let app = engine.into_router();
+    let weak = format!("W/{etag}");
+    let listed = format!("\"other\", {etag}");
+    let listed_tight = format!("\"other\",{etag}");
+    let padded = format!("  {etag}  ");
+    let tabbed = format!("\"other\",\t{etag}");
+    let star_listed = "\"other\", *".to_string();
+    let spaced_pair = format!("{etag} \"other\"");
+    let since = "Thu, 01 Jan 2026 00:00:00 GMT";
+    let cases: Vec<(Vec<(&str, &str)>, bool)> = vec![
+        (vec![("if-none-match", &etag)], true),
+        (vec![("if-none-match", &weak)], true),
+        (vec![("if-none-match", &listed)], true),
+        (vec![("if-none-match", &listed_tight)], true),
+        (vec![("if-none-match", &padded)], true),
+        (vec![("if-none-match", "*")], true),
+        (
+            vec![("if-none-match", "\"other\""), ("if-none-match", &etag)],
+            true,
+        ),
+        (
+            vec![("if-none-match", &etag), ("cache-control", "max-age=0")],
+            true,
+        ),
+        (
+            vec![("if-none-match", &etag), ("cache-control", "no-cache-x")],
+            true,
+        ),
+        (vec![], false),
+        (vec![("if-none-match", "")], false),
+        (vec![("if-none-match", &tabbed)], false),
+        (vec![("if-none-match", &star_listed)], false),
+        (vec![("if-none-match", &spaced_pair)], false),
+        (
+            vec![("if-none-match", &etag), ("cache-control", "no-cache")],
+            false,
+        ),
+        (
+            vec![
+                ("if-none-match", &etag),
+                ("cache-control", "max-age=0,\tno-cache "),
+            ],
+            false,
+        ),
+        (
+            vec![
+                ("if-none-match", &etag),
+                ("cache-control", "max-age=0"),
+                ("cache-control", "no-cache"),
+            ],
+            false,
+        ),
+        (
+            vec![("if-none-match", &etag), ("if-modified-since", since)],
+            false,
+        ),
+        (vec![("if-modified-since", since)], false),
+        (
+            vec![("if-none-match", "*"), ("if-modified-since", since)],
+            false,
+        ),
+    ];
+    for (headers, fresh) in cases {
+        let response = answer(&app, get("/reference/search-index/en.json", &headers)?).await?;
+        if fresh {
+            assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{headers:?}");
+            assert_eq!(header_of(&response, "etag"), Some(etag.as_str()));
+            assert_eq!(header_of(&response, "vary"), Some("Accept-Encoding"));
+            assert_eq!(
+                header_of(&response, "cache-control"),
+                Some(REFERENCE_SEARCH_INDEX_CACHE_CONTROL)
+            );
+            assert!(bytes_of(response).await?.is_empty());
+        } else {
+            assert_eq!(response.status(), StatusCode::OK, "{headers:?}");
+        }
+    }
+    Ok(())
+}
