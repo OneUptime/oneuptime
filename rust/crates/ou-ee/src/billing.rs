@@ -81,15 +81,6 @@ pub const PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS: &[&str] = &[
     "BillingViewer",
 ];
 
-/// Whether the caller holds one of `permissions` in the request's project
-/// (`x-project-permissions`: the caller's permissions there, comma-separated).
-pub(crate) fn holds_any_of(headers: &HeaderMap, permissions: &[&str]) -> bool {
-    headers
-        .get("x-project-permissions")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|held| held.split(',').any(|p| permissions.contains(&p.trim())))
-}
-
 /// Billing error taxonomy.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum BillingError {

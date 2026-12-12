@@ -627,7 +627,7 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
         vercel_installations: RwLock::new(HashMap::new()),
         vercel_idempotency: RwLock::new(HashMap::new()),
     });
-    let cm_api = build_cloud_marketplace_api_router(Arc::clone(&cm));
+    let cm_api = build_cloud_marketplace_api_router(Arc::clone(&cm), Identities::new().auth());
     assert_eq!(
         cm_api
             .clone()

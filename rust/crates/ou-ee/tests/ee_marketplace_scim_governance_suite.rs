@@ -365,7 +365,11 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
         vercel_installations: RwLock::new(HashMap::new()),
         vercel_idempotency: RwLock::new(HashMap::new()),
     });
-    let api = build_cloud_marketplace_api_router(Arc::clone(&cm_state));
+    let ids = Identities::new();
+    let buyer = ids.user()?;
+    let usage_project = ids.project();
+    let admin = ids.master_admin()?;
+    let api = build_cloud_marketplace_api_router(Arc::clone(&cm_state), ids.auth());
     let ident = build_cloud_marketplace_identity_router(Arc::clone(&cm_state));
 
     // AWS GET 400 + POST 303 + Events 401/200
@@ -410,7 +414,7 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
                     .method(Method::POST)
                     .uri("/marketplace/purchase/details")
                     .header(header::ORIGIN, "https://evil.example")
-                    .header("x-user-id", "u1")
+                    .header(buyer.0, buyer.1)
                     .header(header::COOKIE, &cookie_hdr)
                     .body(Body::empty())?
             )
@@ -430,7 +434,7 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
                         .method(Method::POST)
                         .uri(uri)
                         .header(header::ORIGIN, "https://oneuptime.com")
-                        .header("x-user-id", "u1")
+                        .header(buyer.0, buyer.1)
                         .header(header::COOKIE, &cookie_hdr)
                         .body(Body::empty())?
                 )
@@ -503,8 +507,8 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
             .oneshot(
                 Request::builder()
                     .uri("/marketplace/usage")
-                    .header("x-master-admin", "true")
-                    .header("projectid", "p1")
+                    .header(admin.0, admin.1)
+                    .header("tenantid", usage_project)
                     .body(Body::empty())?
             )
             .await?

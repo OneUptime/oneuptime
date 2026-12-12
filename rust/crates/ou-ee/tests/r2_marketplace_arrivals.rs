@@ -3,6 +3,9 @@
 //! marketplace before anything is stored, a purchase keeps one claim, and a claim
 //! lapses a day after it is issued (`MarketplacePurchases.issueClaimToken`).
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use aws_lc_rs::digest;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -10,6 +13,7 @@ use axum::response::Response;
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
+use identity::Identities;
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, marketplace_claim_key, CloudMarketplaceKind,
     CloudMarketplaceState, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
@@ -123,19 +127,20 @@ fn claim_token(response: &Response) -> Result<String, Box<dyn std::error::Error>
     Ok(token.to_string())
 }
 
-/// What `/marketplace/purchase/{action}` answers buyer u1 holding `token`.
+/// What `/marketplace/purchase/{action}` answers a signed-in buyer holding `token`.
 async fn purchase(
     app: &Router,
     action: &str,
     token: &str,
 ) -> Result<StatusCode, Box<dyn std::error::Error>> {
+    let buyer = Identities::new().user()?;
     let response = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
                 .uri(format!("/marketplace/purchase/{action}"))
-                .header("x-user-id", "u1")
+                .header(buyer.0, buyer.1)
                 .header(
                     header::COOKIE,
                     format!("{MARKETPLACE_CLAIM_COOKIE}={token}"),
@@ -156,7 +161,7 @@ async fn a_flood_of_junk_tokens_stores_nothing() -> TestResult {
         Arc::new(ThreePurchases),
     ] {
         let state = marketplace(resolver);
-        let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+        let app = build_cloud_marketplace_api_router(Arc::clone(&state), Identities::new().auth());
         for n in 0..300 {
             let marketplace = MARKETPLACES[n % 3];
             let response = arrive(&app, marketplace, &format!("junk-{n}")).await?;
@@ -177,7 +182,7 @@ async fn a_flood_of_junk_tokens_stores_nothing() -> TestResult {
 #[tokio::test]
 async fn a_token_the_marketplace_refuses_gets_nodes_page() -> TestResult {
     let state = marketplace(Arc::new(ThreePurchases));
-    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state), Identities::new().auth());
     let aws = "We could not set up your AWS Marketplace subscription";
     let azure = "We couldn't identify this purchase";
     let azure_words = "Reopen this SaaS subscription in the Azure portal or in Microsoft 365 Admin Center and select Configure Account or Manage Account again.";
@@ -218,7 +223,7 @@ async fn a_token_the_marketplace_refuses_gets_nodes_page() -> TestResult {
 #[tokio::test]
 async fn the_store_holds_one_claim_per_purchase() -> TestResult {
     let state = marketplace(Arc::new(ThreePurchases));
-    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state), Identities::new().auth());
     let mut latest = HashMap::new();
     for n in 0..90 {
         // Buyer n bought purchase n % 3; each purchase is bought on each marketplace.
@@ -228,7 +233,7 @@ async fn the_store_holds_one_claim_per_purchase() -> TestResult {
         if let Some(earlier) = latest.insert((marketplace, n % 3), token) {
             assert_eq!(
                 purchase(&app, "details", &earlier).await?,
-                StatusCode::NOT_FOUND
+                StatusCode::FORBIDDEN
             );
         }
     }
@@ -246,7 +251,7 @@ async fn the_store_holds_one_claim_per_purchase() -> TestResult {
 async fn a_claim_lapses_a_day_after_it_is_issued() -> TestResult {
     assert_eq!(MARKETPLACE_PURCHASE_TTL_HOURS, 24);
     let state = marketplace(Arc::new(ThreePurchases));
-    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state), Identities::new().auth());
     let issued = Utc::now();
     let token = claim_token(&arrive(&app, CloudMarketplaceKind::Aws, "buyer-0").await?)?;
     let key = marketplace_claim_key(&token).ok_or("a claim token")?;
@@ -260,7 +265,7 @@ async fn a_claim_lapses_a_day_after_it_is_issued() -> TestResult {
     for action in ["details", "complete"] {
         assert_eq!(
             purchase(&app, action, &token).await?,
-            StatusCode::NOT_FOUND,
+            StatusCode::FORBIDDEN,
             "{action}"
         );
     }
@@ -280,7 +285,7 @@ async fn a_claim_lapses_a_day_after_it_is_issued() -> TestResult {
 #[tokio::test]
 async fn a_claim_is_stored_under_its_tokens_hash() -> TestResult {
     let state = marketplace(Arc::new(ThreePurchases));
-    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state), Identities::new().auth());
     let token = claim_token(&arrive(&app, CloudMarketplaceKind::Azure, "buyer-2").await?)?;
     assert_eq!(token.len(), 64);
     assert!(token
@@ -308,7 +313,7 @@ async fn a_claim_is_stored_under_its_tokens_hash() -> TestResult {
         );
         assert_eq!(
             purchase(&app, "details", &not_the_token).await?,
-            StatusCode::NOT_FOUND
+            StatusCode::FORBIDDEN
         );
     }
     Ok(())

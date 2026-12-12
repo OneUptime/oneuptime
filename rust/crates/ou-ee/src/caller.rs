@@ -28,7 +28,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use ou_base_api::{
-    authenticate_request, extract_user_access_token, AuthRequestInput, AuthResolver, ResolvedApiKey,
+    authenticate_request, extract_user_access_token, AuthRequestInput, AuthResolver,
+    ResolvedApiKey, HEADER_MCP_DELEGATION,
 };
 use ou_db_pg::{InteractionProps, UserTenantAccessPermission};
 use uuid::Uuid;
@@ -36,6 +37,9 @@ use uuid::Uuid;
 /// The headers ou-ee once read as its caller. Client-sent copies never reach a handler.
 const RETIRED_IDENTITY_HEADERS: [&str; 3] =
     ["x-master-admin", "x-user-id", "x-project-permissions"];
+
+/// The header a request presents an API key in (`ProjectMiddleware.getApiKey`).
+const API_KEY_HEADER: &str = "apikey";
 
 /// `MasterAdminAuthorization`: the request carries no session.
 const ACCESS_TOKEN_REQUIRED: &str = "Unauthorized: Access token is required.";
@@ -147,6 +151,28 @@ impl Caller {
         Ok(session)
     }
 
+    /// `UserMiddleware.getPublicRouteUserMiddleware`'s `userAuthorization?.userId`: the
+    /// person signed in, if anyone is. A public route never acts as its caller, so a
+    /// session token it cannot use (one that does not verify, has expired or whose
+    /// session ended, or a blocked person's) leaves nobody signed in rather than
+    /// refusing the request; an MCP delegation token or an API key is answered as
+    /// itself, as `getUserMiddleware` answers it.
+    pub(crate) async fn public_route_user_id(&self) -> Result<Option<String>, Response> {
+        match authenticate_request(self.auth.resolver.as_ref(), &self.input).await {
+            Ok(props) => Ok(props.user_id),
+            Err(err) if err.http_status() == 401 && self.presents_only_a_session() => Ok(None),
+            Err(err) => Err(refusal(MESSAGE, err.http_status(), &err.to_string())),
+        }
+    }
+
+    /// Whether the request's only credential is a session: it carries no MCP
+    /// delegation token and no API key, which `getUserMiddleware` reads first.
+    fn presents_only_a_session(&self) -> bool {
+        ![HEADER_MCP_DELEGATION, API_KEY_HEADER]
+            .iter()
+            .any(|name| self.input.headers.contains_key(*name))
+    }
+
     /// `MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware`: a signed-in
     /// master admin (`UserMiddleware.readRequestSession`), refused as Node refuses.
     /// Answers the master admin's user id.
@@ -193,7 +219,7 @@ impl Caller {
     /// a UUID, and the master API key. Node joins repeated `apikey` lines, which makes
     /// no UUID; and a key it cannot check is no key: it goes on to the session.
     async fn presents_the_master_api_key(&self) -> bool {
-        let mut lines = self.input.headers.get_all("apikey").iter();
+        let mut lines = self.input.headers.get_all(API_KEY_HEADER).iter();
         let (Some(line), None) = (lines.next(), lines.next()) else {
             return false;
         };
@@ -243,6 +269,11 @@ impl Session {
     /// The project the request names, if any.
     pub(crate) fn project_id(&self) -> Option<&str> {
         self.project_id.as_deref()
+    }
+
+    /// `userAuthorization?.userId`: the person behind the request; a project API key is nobody.
+    pub(crate) fn user_id(&self) -> Option<&str> {
+        self.props.user_id.as_deref()
     }
 
     /// `userAuthorization?.isMasterAdmin`: a master admin's session, or the master
@@ -339,6 +370,12 @@ impl Session {
 /// `Response.sendErrorResponse`, says `message` instead.
 pub(crate) fn thrown(status: StatusCode, message: &str) -> Response {
     refusal(ERROR, status.as_u16(), message)
+}
+
+/// A refusal a Node middleware sends (`Response.sendErrorResponse`): `status` and
+/// `{ "message": message }`.
+pub(crate) fn sent(status: StatusCode, message: &str) -> Response {
+    refusal(MESSAGE, status.as_u16(), message)
 }
 
 /// Node's refusal: `status` and `{ <field>: message }`.

@@ -297,7 +297,10 @@ impl EnterpriseServerModule for DefaultEnterpriseServerModule {
             router = router.merge(build_billing_router(Arc::clone(bill), self.auth.clone()));
         }
         if let Some(ref cm) = self.cloud_marketplace {
-            router = router.merge(build_cloud_marketplace_api_router(Arc::clone(cm)));
+            router = router.merge(build_cloud_marketplace_api_router(
+                Arc::clone(cm),
+                self.auth.clone(),
+            ));
         }
         router
     }

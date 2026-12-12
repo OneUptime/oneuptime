@@ -5,6 +5,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use ou_base_api::InMemoryAuthResolver;
 use ou_ee::marketplace::{build_cloud_marketplace_api_router, CloudMarketplaceState};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -15,23 +16,28 @@ use tower::ServiceExt;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn marketplace() -> Router {
-    build_cloud_marketplace_api_router(Arc::new(CloudMarketplaceState {
-        is_billing_enabled: true,
-        public_origin: "https://oneuptime.example".to_string(),
-        microsoft_sign_in_configured: true,
-        aws_events_secret: "aws-events-secret".to_string(),
-        azure_webhook_bearer: "azure-bearer".to_string(),
-        gcp_events_bearer: "gcp-bearer".to_string(),
-        vercel_configured: false,
-        vercel_oidc_token: "vercel-oidc".to_string(),
-        vercel_webhook_secret: "vercel-client-secret".to_string(),
-        require_two_factor_for_master_admins: true,
-        purchase_resolver: Arc::new(ou_ee::marketplace::UnportedMarketplaceResolver),
-        claims: RwLock::new(HashMap::new()),
-        project_usage: RwLock::new(HashMap::new()),
-        vercel_installations: RwLock::new(HashMap::new()),
-        vercel_idempotency: RwLock::new(HashMap::new()),
-    }))
+    build_cloud_marketplace_api_router(
+        Arc::new(CloudMarketplaceState {
+            is_billing_enabled: true,
+            public_origin: "https://oneuptime.example".to_string(),
+            microsoft_sign_in_configured: true,
+            aws_events_secret: "aws-events-secret".to_string(),
+            azure_webhook_bearer: "azure-bearer".to_string(),
+            gcp_events_bearer: "gcp-bearer".to_string(),
+            vercel_configured: false,
+            vercel_oidc_token: "vercel-oidc".to_string(),
+            vercel_webhook_secret: "vercel-client-secret".to_string(),
+            require_two_factor_for_master_admins: true,
+            purchase_resolver: Arc::new(ou_ee::marketplace::UnportedMarketplaceResolver),
+            claims: RwLock::new(HashMap::new()),
+            project_usage: RwLock::new(HashMap::new()),
+            vercel_installations: RwLock::new(HashMap::new()),
+            vercel_idempotency: RwLock::new(HashMap::new()),
+        }),
+        ou_ee::EeAuth::new(Arc::new(InMemoryAuthResolver::new(
+            "marketplace-test-secret",
+        ))),
+    )
 }
 
 async fn azure_webhook(

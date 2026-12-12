@@ -1,11 +1,15 @@
 //! Behaviour of `ou_ee::marketplace`: cloud marketplace and Vercel routes,
 //! webhook signatures, the self-hosted configuration, usage job and license.
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
+use identity::{tenant, Header, Identities};
 use ou_config::EnvSource;
 use ou_ee::license::{LicenseStatus, LicenseVerification, GRACE_PERIOD_DAYS};
 use ou_ee::marketplace::{
@@ -26,6 +30,9 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// The project whose marketplace usage the state knows.
+const USAGE_PROJECT: &str = "3e7a9c1b-5d2f-4a6e-8b0c-9f1e2d3c4b5a";
 
 /// A claim token as the arrival routes issue one: 64 lowercase hex digits.
 const CLAIM_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -62,8 +69,8 @@ fn marketplace_state(billing_enabled: bool, vercel_configured: bool) -> Arc<Clou
         purchase_resolver: Arc::new(EveryTokenResolves),
         claims: RwLock::new(HashMap::new()),
         project_usage: RwLock::new(HashMap::from([(
-            "proj-1".to_string(),
-            json!({"projectId": "proj-1", "items": [{"month": "2026-11", "totalInUSD": 12}]}),
+            USAGE_PROJECT.to_string(),
+            json!({"projectId": USAGE_PROJECT, "items": [{"month": "2026-11", "totalInUSD": 12}]}),
         )])),
         vercel_installations: RwLock::new(HashMap::new()),
         vercel_idempotency: RwLock::new(HashMap::new()),
@@ -105,7 +112,9 @@ fn request(
 #[tokio::test]
 async fn marketplace_usage_is_read_by_owners_admins_and_billing_roles() -> TestResult {
     // PROJECT_USAGE_READ_PERMISSIONS in Common/Utils/Project/ProjectBilling.ts.
-    let app = build_cloud_marketplace_api_router(marketplace_state(true, false));
+    let ids = Identities::new();
+    let project = ids.known_project(USAGE_PROJECT);
+    let app = build_cloud_marketplace_api_router(marketplace_state(true, false), ids.auth());
     for permission in [
         "ProjectOwner",
         "ProjectAdmin",
@@ -114,40 +123,43 @@ async fn marketplace_usage_is_read_by_owners_admins_and_billing_roles() -> TestR
         "BillingMember",
         "BillingViewer",
     ] {
+        let member = ids.member(project, &[permission])?;
         let (status, body) = send(
             &app,
             request(
                 Method::GET,
                 "/marketplace/usage",
-                &[
-                    ("x-project-permissions", permission),
-                    ("projectid", "proj-1"),
-                ],
+                &[member, tenant(project)],
                 "",
             )?,
         )
         .await?;
         assert_eq!(status, StatusCode::OK, "{permission}");
-        assert_eq!(body["projectId"], "proj-1");
+        assert_eq!(body["projectId"], USAGE_PROJECT);
     }
     for permission in ["ProjectMember", "ReadProjectBilling", "Viewer"] {
-        let (status, _) = send(
+        let member = ids.member(project, &[permission])?;
+        let (status, body) = send(
             &app,
             request(
                 Method::GET,
                 "/marketplace/usage",
-                &[
-                    ("x-project-permissions", permission),
-                    ("projectid", "proj-1"),
-                ],
+                &[member, tenant(project)],
                 "",
             )?,
         )
         .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{permission}");
+        assert_eq!(
+            (status, body),
+            (StatusCode::FORBIDDEN, json!({ "error": USAGE_NOT_YOURS })),
+            "{permission}"
+        );
     }
     Ok(())
 }
+
+/// The usage route's refusal of someone who may not read the project's usage.
+const USAGE_NOT_YOURS: &str = "You need Project Owner, Project Admin, Manage Billing or a billing role to view the project's marketplace usage.";
 
 // RFC 2202 test case 2, HMAC-SHA1("Jefe", "what do ya want for nothing?").
 const RFC2202_DATA: &[u8] = b"what do ya want for nothing?";
@@ -186,7 +198,8 @@ fn vercel_signatures_are_hmac_sha1_of_the_raw_body() -> TestResult {
 
 #[tokio::test]
 async fn a_webhook_vercel_signed_is_received() -> TestResult {
-    let app = build_cloud_marketplace_api_router(marketplace_state(true, true));
+    let app =
+        build_cloud_marketplace_api_router(marketplace_state(true, true), Identities::new().auth());
     let body = r#"{"id":"evt_1","type":"marketplace.invoice.paid","payload":{}}"#;
     let signature = sign_vercel_webhook_payload(body.as_bytes(), "vercel-client-secret")?;
     assert_eq!(signature.len(), 40);
@@ -221,14 +234,14 @@ fn with_claim(state: &CloudMarketplaceState) -> Result<String, Box<dyn std::erro
     Ok(key)
 }
 
-/// Asks for the claim's details as signed-in user u1 holding the claim cookie,
+/// Asks for the claim's details as a signed-in person holding the claim cookie,
 /// with the browser headers given.
 async fn purchase_details_status(
     app: &Router,
     browser_headers: &[(&str, &str)],
 ) -> Result<StatusCode, Box<dyn std::error::Error>> {
     let cookie = format!("{MARKETPLACE_CLAIM_COOKIE}={CLAIM_TOKEN}");
-    let mut headers = vec![("x-user-id", "u1"), ("cookie", cookie.as_str())];
+    let mut headers = vec![Identities::new().user()?, ("cookie", cookie.as_str())];
     headers.extend_from_slice(browser_headers);
     let (status, _) = send(
         app,
@@ -244,7 +257,7 @@ async fn purchase_routes_refuse_pages_that_are_not_oneuptimes_own() -> TestResul
     // https://oneuptime.example.
     let state = marketplace_state(true, false);
     with_claim(&state)?;
-    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state), Identities::new().auth());
     let ours = "https://oneuptime.example";
     let allowed: &[&[(&str, &str)]] = &[
         &[("origin", ours)],
@@ -307,7 +320,7 @@ async fn without_an_origin_of_its_own_the_instance_refuses_every_origin() -> Tes
         state.public_origin = String::new();
     }
     with_claim(&unconfigured)?;
-    let app = build_cloud_marketplace_api_router(unconfigured);
+    let app = build_cloud_marketplace_api_router(unconfigured, Identities::new().auth());
     assert_eq!(
         purchase_details_status(&app, &[("origin", "https://oneuptime.example")]).await?,
         StatusCode::FORBIDDEN
@@ -320,7 +333,10 @@ async fn without_an_origin_of_its_own_the_instance_refuses_every_origin() -> Tes
 async fn aws_events_are_taken_with_the_secret_eventbridge_is_told_to_send() -> TestResult {
     // AWS_EVENTS_SECRET_HEADER: the EventBridge connection sends the secret
     // as x-oneuptime-marketplace-secret (Utils/Marketplace/RELEASING.md).
-    let app = build_cloud_marketplace_api_router(marketplace_state(true, false));
+    let app = build_cloud_marketplace_api_router(
+        marketplace_state(true, false),
+        Identities::new().auth(),
+    );
     let event = r#"{"detail-type":"Purchase Agreement Created - Manufacturer","detail":{}}"#;
     let (status, body) = send(
         &app,
@@ -824,7 +840,7 @@ async fn a_vercel_retry_answers_for_its_own_installations_resource() -> TestResu
     // VercelMarketplaceProvider.provisionResource remembers a provisioning
     // by `${installationId}:${idempotencyKey}`, after finding the installation.
     let state = marketplace_state(true, true);
-    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state), Identities::new().auth());
     for installation in ["icfg_a", "icfg_b"] {
         let uri = format!("/marketplace/vercel/v1/installations/{installation}");
         let (status, _) = vercel(&app, Method::PUT, &uri, &[], "{}").await?;
@@ -946,7 +962,7 @@ fn claim_redirect(
 #[tokio::test]
 async fn a_buyer_arrives_holding_a_claim_cookie_for_the_purchase() -> TestResult {
     let state = marketplace_state(true, false);
-    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state), Identities::new().auth());
     let arrivals = [
         (
             request(
@@ -974,7 +990,7 @@ async fn a_buyer_arrives_holding_a_claim_cookie_for_the_purchase() -> TestResult
             request(
                 Method::GET,
                 "/marketplace/azure/landing?token=azure-signed-in",
-                &[("x-user-id", "u1")],
+                &[Identities::new().user()?],
                 "",
             )?,
             "/accounts/marketplace",
@@ -1025,7 +1041,7 @@ async fn aws_and_google_buyers_land_with_the_form_their_browser_posts() -> TestR
     // Node reads req.body["x-amzn-marketplace-token"] / ["x-gcp-marketplace-token"]
     // from it, or from a JSON body.
     let state = marketplace_state(true, false);
-    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state), Identities::new().auth());
     for (uri, body, content_type, external_id) in [
         (
             "/marketplace/aws/register",
@@ -1315,7 +1331,10 @@ fn the_marketplace_state_prints_its_switches_only() {
 
 #[tokio::test]
 async fn every_marketplace_route_is_absent_while_billing_is_off() -> TestResult {
-    let app = build_cloud_marketplace_api_router(marketplace_state(false, true));
+    let app = build_cloud_marketplace_api_router(
+        marketplace_state(false, true),
+        Identities::new().auth(),
+    );
     let routes = [
         (
             Method::POST,
@@ -1372,7 +1391,10 @@ async fn every_marketplace_route_is_absent_while_billing_is_off() -> TestResult 
 
 #[tokio::test]
 async fn landing_pages_opened_by_hand_say_where_to_start() -> TestResult {
-    let app = build_cloud_marketplace_api_router(marketplace_state(true, false));
+    let app = build_cloud_marketplace_api_router(
+        marketplace_state(true, false),
+        Identities::new().auth(),
+    );
     for (uri, words) in [
         (
             "/marketplace/aws/register",
@@ -1409,7 +1431,10 @@ async fn landing_pages_opened_by_hand_say_where_to_start() -> TestResult {
 
 #[tokio::test]
 async fn azure_and_google_events_need_their_bearer() -> TestResult {
-    let app = build_cloud_marketplace_api_router(marketplace_state(true, false));
+    let app = build_cloud_marketplace_api_router(
+        marketplace_state(true, false),
+        Identities::new().auth(),
+    );
     let azure_call = r#"{"id":"op-1","subscriptionId":"sub-1","action":"Unsubscribe"}"#;
     for (uri, bearer, event) in [
         ("/marketplace/azure/webhook", "azure-bearer", azure_call),
@@ -1467,34 +1492,87 @@ async fn purchase(
     send(app, request(Method::POST, uri, headers, "")?).await
 }
 
+/// `refuseForeignPages`'s refusal.
+const NOT_FROM_ONEUPTIME: &str = "This request did not come from OneUptime.";
+/// `getClaimedPurchase`'s refusal of a browser that holds no live claim.
+const NO_PURCHASE_WAITING: &str = "There is no marketplace purchase waiting to be set up in this browser. Open OneUptime from the marketplace you bought it on again.";
+/// `requireUserAuthentication`'s refusal of nobody.
+const AUTHENTICATION_REQUIRED: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// The headers ou-ee once read as its caller, all claiming the most they can.
+const FORGED: [Header; 4] = [
+    ("x-master-admin", "true"),
+    ("x-user-id", "a-user"),
+    ("x-project-permissions", "ProjectOwner"),
+    ("projectid", USAGE_PROJECT),
+];
+
 #[tokio::test]
 async fn purchase_routes_act_for_a_signed_in_buyer_holding_the_claim() -> TestResult {
     let state = marketplace_state(true, false);
     let key = with_claim(&state)?;
-    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let ids = Identities::new();
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state), ids.auth());
     let claim_cookie =
         format!("theme=dark; junk; {MARKETPLACE_CLAIM_COOKIE}={CLAIM_TOKEN}; other=2");
     let empty_cookie = format!("theme=dark; {MARKETPLACE_CLAIM_COOKIE}= ; other=2");
     let unknown_cookie = format!("{MARKETPLACE_CLAIM_COOKIE}=claim-unknown");
+    // The forged headers name a project that exists, so nothing else refuses them.
+    ids.known_project(USAGE_PROJECT);
+    let buyer = ids.user()?;
+    let project = ids.project();
+    let project_key = ids.project_api_key(project, &["ProjectOwner"])?;
     for uri in [
         "/marketplace/purchase/details",
         "/marketplace/purchase/complete",
     ] {
-        let (status, _) = purchase(&app, uri, &[("cookie", &claim_cookie)]).await?;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        // Nobody, whatever headers they write, is told nothing of the claim.
+        for headers in [
+            vec![("cookie", claim_cookie.as_str())],
+            [&FORGED[..], &[("cookie", claim_cookie.as_str())]].concat(),
+        ] {
+            let (status, body) = purchase(&app, uri, &headers).await?;
+            assert_eq!(
+                (status, body),
+                (
+                    StatusCode::UNAUTHORIZED,
+                    json!({ "message": AUTHENTICATION_REQUIRED })
+                ),
+                "{uri}"
+            );
+        }
         for cookie in [
             None,
             Some(empty_cookie.as_str()),
             Some("theme=dark"),
             Some(unknown_cookie.as_str()),
         ] {
-            let mut headers = vec![("x-user-id", "u1")];
+            let mut headers = vec![buyer];
             headers.extend(cookie.map(|c| ("cookie", c)));
-            let (status, _) = purchase(&app, uri, &headers).await?;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{uri} {cookie:?}");
+            let (status, body) = purchase(&app, uri, &headers).await?;
+            assert_eq!(
+                (status, body),
+                (
+                    StatusCode::FORBIDDEN,
+                    json!({ "error": NO_PURCHASE_WAITING })
+                ),
+                "{uri} {cookie:?}"
+            );
         }
+        // An API key is no buyer: the purchase is a person's to set up.
+        let (status, body) =
+            purchase(&app, uri, &[project_key, ("cookie", claim_cookie.as_str())]).await?;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": "Please sign in." })
+            ),
+            "{uri}"
+        );
     }
-    let signed_in = [("x-user-id", "u1"), ("cookie", claim_cookie.as_str())];
+    let signed_in = [buyer, ("cookie", claim_cookie.as_str())];
     let (status, details) = purchase(&app, "/marketplace/purchase/details", &signed_in).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(details["externalId"], "aws-customer-1");
@@ -1503,24 +1581,32 @@ async fn purchase_routes_act_for_a_signed_in_buyer_holding_the_claim() -> TestRe
     assert_eq!(completed, json!({"completed": true, "marketplace": "aws"}));
     assert!(state.claims.read().get(&key).ok_or("claim")?.completed);
 
-    let (status, _) = purchase(
-        &app,
-        "/marketplace/purchase/dismiss",
-        &[("cookie", &claim_cookie)],
-    )
-    .await?;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = purchase(
-        &app,
-        "/marketplace/purchase/dismiss",
-        &[("x-user-id", "u1")],
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
+    // Dismissing asks nobody who they are (Node's route has no user middleware):
+    // without the claim's cookie it lets go of nothing.
+    let (status, body) = purchase(&app, "/marketplace/purchase/dismiss", &[]).await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({})));
     assert!(state.claims.read().contains_key(&key));
-    let (status, body) = purchase(&app, "/marketplace/purchase/dismiss", &signed_in).await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({"dismissed": true}));
+    let resp = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            "/marketplace/purchase/dismiss",
+            &[("cookie", claim_cookie.as_str())],
+            "",
+        )?)
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok()),
+        Some(
+            format!(
+                "{MARKETPLACE_CLAIM_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"
+            )
+            .as_str()
+        )
+    );
     assert!(!state.claims.read().contains_key(&key));
     // Another page's request is refused before anything else is looked at.
     for uri in [
@@ -1528,55 +1614,135 @@ async fn purchase_routes_act_for_a_signed_in_buyer_holding_the_claim() -> TestRe
         "/marketplace/purchase/complete",
         "/marketplace/purchase/dismiss",
     ] {
-        let (status, _) = purchase(&app, uri, &[("sec-fetch-site", "cross-site")]).await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        let (status, body) = purchase(&app, uri, &[("sec-fetch-site", "cross-site")]).await?;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::FORBIDDEN,
+                json!({ "message": NOT_FROM_ONEUPTIME })
+            ),
+            "{uri}"
+        );
     }
     Ok(())
 }
 
 #[tokio::test]
 async fn marketplace_usage_is_read_for_the_named_project() -> TestResult {
-    let app = build_cloud_marketplace_api_router(marketplace_state(true, false));
-    for headers in [
-        vec![],
-        vec![("x-master-admin", "false"), ("projectid", "proj-1")],
+    let ids = Identities::new();
+    let project = ids.known_project(USAGE_PROJECT);
+    let other = ids.project();
+    let app = build_cloud_marketplace_api_router(marketplace_state(true, false), ids.auth());
+    let owner = ids.member(project, &["ProjectOwner"])?;
+    let admin = ids.master_admin()?;
+    for (headers, status, body) in [
+        (
+            &[][..],
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": AUTHENTICATION_REQUIRED }),
+        ),
+        (
+            &FORGED[..],
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": AUTHENTICATION_REQUIRED }),
+        ),
+        // Someone who is no member of the project named holds nothing in it.
+        (
+            &[ids.user()?, tenant(project)],
+            StatusCode::FORBIDDEN,
+            json!({ "error": USAGE_NOT_YOURS }),
+        ),
+        (
+            &[owner, tenant(other)],
+            StatusCode::FORBIDDEN,
+            json!({ "error": USAGE_NOT_YOURS }),
+        ),
+        (
+            &[admin],
+            StatusCode::FORBIDDEN,
+            json!({ "error": "Choose a project first." }),
+        ),
+        (
+            &[admin, tenant(other)],
+            StatusCode::OK,
+            json!({"projectId": other, "items": []}),
+        ),
+        (
+            &[owner, tenant(project)],
+            StatusCode::OK,
+            json!({"projectId": USAGE_PROJECT, "items": [{"month": "2026-11", "totalInUSD": 12}]}),
+        ),
     ] {
-        let (status, _) = send(
+        let (got, answer) = send(
             &app,
-            request(Method::GET, "/marketplace/usage", &headers, "")?,
+            request(Method::GET, "/marketplace/usage", headers, "")?,
         )
         .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!((got, answer), (status, body), "{headers:?}");
     }
-    let (status, _) = send(
-        &app,
-        request(
-            Method::GET,
-            "/marketplace/usage",
-            &[("x-master-admin", "true")],
-            "",
-        )?,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+/// The Azure landing asks only whether someone is signed in
+/// (`getPublicRouteUserMiddleware`): a session token it cannot use, or a blocked
+/// person's, leaves the buyer anonymous rather than refused, and headers a client
+/// writes sign nobody in. An API key is answered as itself.
+#[tokio::test]
+async fn the_azure_landing_reads_its_visitor_as_a_public_route_does() -> TestResult {
+    let ids = Identities::new();
+    ids.known_project(USAGE_PROJECT);
+    let app = build_cloud_marketplace_api_router(marketplace_state(true, false), ids.auth());
+    let blocked_id = uuid::Uuid::new_v4().to_string();
+    let blocked = ids.session_of(&blocked_id, false)?;
+    ids.resolver().block_user(blocked_id.as_str());
+    let landing = "/marketplace/azure/landing?token=azure-purchase";
+    for (headers, location) in [
+        (&[][..], "/identity/microsoft/sign-in"),
+        (&FORGED[..], "/identity/microsoft/sign-in"),
+        (
+            &[("authorization", "Bearer no-longer-a-session")],
+            "/identity/microsoft/sign-in",
+        ),
+        (&[blocked], "/identity/microsoft/sign-in"),
+        (&[ids.user()?], "/accounts/marketplace"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(request(Method::GET, landing, headers, "")?)
+            .await?;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{headers:?}");
+        assert_eq!(
+            resp.headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some(location),
+            "{headers:?}"
+        );
+    }
     let (status, body) = send(
         &app,
         request(
             Method::GET,
-            "/marketplace/usage",
-            &[("x-master-admin", "true"), ("projectid", "proj-new")],
+            landing,
+            &[("apikey", "6f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f")],
             "",
         )?,
     )
     .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({"projectId": "proj-new", "items": []}));
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "message": "Invalid API Key" })
+        )
+    );
     Ok(())
 }
 
 #[tokio::test]
 async fn the_vercel_provider_api_needs_vercels_bearer() -> TestResult {
-    let app = build_cloud_marketplace_api_router(marketplace_state(true, true));
+    let app =
+        build_cloud_marketplace_api_router(marketplace_state(true, true), Identities::new().auth());
     for authorization in [None, Some("Bearer wrong"), Some("vercel-oidc")] {
         let headers: Vec<(&str, &str)> = authorization
             .map(|a| ("authorization", a))
@@ -1597,7 +1763,7 @@ async fn the_vercel_provider_api_needs_vercels_bearer() -> TestResult {
     }
     // Every route asks, before it reads or changes anything.
     let state = marketplace_state(true, true);
-    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state), Identities::new().auth());
     let inst = "/marketplace/vercel/v1/installations/icfg_1";
     let (status, _) = vercel(&app, Method::PUT, inst, &[], "{}").await?;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -1657,7 +1823,10 @@ async fn the_vercel_provider_api_needs_vercels_bearer() -> TestResult {
         assert_eq!(kept, vec![("Checkout", 1)]);
     }
 
-    let unconfigured = build_cloud_marketplace_api_router(marketplace_state(true, false));
+    let unconfigured = build_cloud_marketplace_api_router(
+        marketplace_state(true, false),
+        Identities::new().auth(),
+    );
     let (status, _) = vercel(
         &unconfigured,
         Method::GET,
@@ -1673,7 +1842,7 @@ async fn the_vercel_provider_api_needs_vercels_bearer() -> TestResult {
 #[tokio::test]
 async fn vercel_installations_and_resources_round_trip() -> TestResult {
     let state = marketplace_state(true, true);
-    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state), Identities::new().auth());
     let inst = "/marketplace/vercel/v1/installations/icfg_1";
     // Every call on an installation that is not there is a 404.
     for (method, uri, body) in [
@@ -1823,7 +1992,8 @@ async fn vercel_installations_and_resources_round_trip() -> TestResult {
 
 #[tokio::test]
 async fn a_vercel_webhook_needs_vercels_signature() -> TestResult {
-    let app = build_cloud_marketplace_api_router(marketplace_state(true, true));
+    let app =
+        build_cloud_marketplace_api_router(marketplace_state(true, true), Identities::new().auth());
     let body = r#"{"type":"marketplace.invoice.paid"}"#;
     for signature in [None, Some("0".repeat(40))] {
         let headers: Vec<(&str, &str)> = signature
@@ -1838,7 +2008,10 @@ async fn a_vercel_webhook_needs_vercels_signature() -> TestResult {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(reply["error"]["code"], "invalid_signature");
     }
-    let unconfigured = build_cloud_marketplace_api_router(marketplace_state(true, false));
+    let unconfigured = build_cloud_marketplace_api_router(
+        marketplace_state(true, false),
+        Identities::new().auth(),
+    );
     let signature = sign_vercel_webhook_payload(body.as_bytes(), "vercel-client-secret")?;
     let (status, _) = send(
         &unconfigured,
