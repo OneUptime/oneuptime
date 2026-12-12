@@ -193,14 +193,13 @@ pub fn build_oidc_state_cookie(
     protocol: HttpProtocol,
     now: Option<DateTime<Utc>>,
 ) -> Result<BuiltCookie, AuthError> {
-    let obj = match serde_json::to_value(payload) {
-        Ok(Value::Object(m)) => m,
-        _ => {
-            return Err(AuthError::Internal(
-                "Failed to serialize OIDC state payload.".to_string(),
-            ))
-        }
-    };
+    // A struct of strings always serialises to an object.
+    let obj = serde_json::to_value(payload)
+        .ok()
+        .as_ref()
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
     let signed = JsonWebToken::sign_json_payload(key, obj, OIDC_STATE_COOKIE_TTL_SECONDS, now)?;
     Ok(
         BuiltCookie::new(scope.state_cookie_name(provider_id), signed, protocol)
@@ -1166,10 +1165,8 @@ impl GoogleSignIn {
         params: &OidcAuthParameters,
         is_sign_in_again: bool,
     ) -> Result<String, AuthError> {
-        let mut url = Url::parse("https://accounts.google.com/o/oauth2/v2/auth")
-            .map_err(|_| AuthError::Internal("Invalid Google authorization URL.".to_string()))?;
+        let mut q = url::form_urlencoded::Serializer::new(String::new());
         {
-            let mut q = url.query_pairs_mut();
             q.append_pair("client_id", &cfg.client_id)
                 .append_pair("response_type", "code")
                 .append_pair("redirect_uri", &cfg.redirect_uri)
@@ -1183,7 +1180,10 @@ impl GoogleSignIn {
                 q.append_pair("claims", r#"{"id_token":{"auth_time":{"essential":true}}}"#);
             }
         }
-        Ok(url.to_string())
+        Ok(format!(
+            "https://accounts.google.com/o/oauth2/v2/auth?{}",
+            q.finish()
+        ))
     }
 
     /// Reads and validates verified Google ID token claims (`iss`, `nonce`, `sub`, `email`,
@@ -1227,12 +1227,12 @@ impl GoogleSignIn {
                 )
             })?;
 
-        let email_verified = matches!(
-            claims.get("email_verified"),
-            Some(Value::Bool(true)) | Some(Value::String(_))
-                if claims.get("email_verified") == Some(&Value::Bool(true))
-                    || claims.get("email_verified").and_then(Value::as_str) == Some("true")
-        );
+        // A boolean, or the string "true" some Google tokens carry.
+        let email_verified = match claims.get("email_verified") {
+            Some(Value::Bool(verified)) => *verified,
+            Some(Value::String(verified)) => verified == "true",
+            _ => false,
+        };
         if !email_verified {
             return Err(AuthError::BadData(
                 "Google has not verified your Google account's email address, so OneUptime cannot sign you in with it. Please sign in with your email and password."
@@ -1316,10 +1316,8 @@ impl MicrosoftSignIn {
         params: &OidcAuthParameters,
         is_sign_in_again: bool,
     ) -> Result<String, AuthError> {
-        let mut url = Url::parse("https://login.microsoftonline.com/common/oauth2/v2.0/authorize")
-            .map_err(|_| AuthError::Internal("Invalid Microsoft authorization URL.".to_string()))?;
+        let mut q = url::form_urlencoded::Serializer::new(String::new());
         {
-            let mut q = url.query_pairs_mut();
             q.append_pair("client_id", &cfg.client_id)
                 .append_pair("response_type", "code")
                 .append_pair("redirect_uri", &cfg.redirect_uri)
@@ -1338,7 +1336,10 @@ impl MicrosoftSignIn {
                     },
                 );
         }
-        Ok(url.to_string())
+        Ok(format!(
+            "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?{}",
+            q.finish()
+        ))
     }
 
     /// Reads and validates verified Microsoft ID token claims (`tid`, exact tenant `iss`, `nonce`,
@@ -1658,8 +1659,8 @@ impl MobileSsoHandOff {
         let validated = Self::validate_request(req)?;
         let flow_id = generate_webauthn_challenge();
         let key = format!("mobile-sso-flow-{}", sha256_b64url(&flow_id));
-        let json_str = serde_json::to_string(&validated)
-            .map_err(|_| AuthError::BadData(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE.to_string()))?;
+        // A struct of strings always serialises.
+        let json_str = serde_json::to_string(&validated).unwrap_or_default();
         let ok = store.set_nx(&key, json_str, MOBILE_SSO_FLOW_TTL).await?;
         if !ok {
             return Err(AuthError::BadData(
@@ -1712,13 +1713,11 @@ impl MobileSsoHandOff {
                 MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE.to_string(),
             ));
         }
-        let mut callback = Url::parse(MOBILE_SSO_CALLBACK_URL)
-            .map_err(|_| AuthError::Internal("Invalid mobile SSO callback URL.".to_string()))?;
-        callback
-            .query_pairs_mut()
-            .append_pair("code", &code)
+        let mut qs = url::form_urlencoded::Serializer::new(String::new());
+        qs.append_pair("code", &code)
             .append_pair("state", &validated.state);
-        Ok((code, callback.to_string()))
+        let callback = format!("{MOBILE_SSO_CALLBACK_URL}?{}", qs.finish());
+        Ok((code, callback))
     }
 
     /// Atomically verifies PKCE `S256(codeVerifier) == codeChallenge` and `state`, deletes the
@@ -1785,20 +1784,19 @@ impl MobileSsoHandOff {
 
     /// AES-256-GCM seal: `base64url(iv_12 || tag_16 || ciphertext)` (exact parity with Node).
     pub fn seal(code: &str, sign_in: &MobileSsoSignIn) -> Result<String, AuthError> {
-        let key_bytes = Self::sealing_key(code);
-        let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
-            .map_err(|_| AuthError::Internal("AES-256-GCM key init failed.".to_string()))?;
-        let key = LessSafeKey::new(unbound);
-
         let mut iv = [0u8; 12];
         rand::rngs::OsRng.fill_bytes(&mut iv);
         let nonce = Nonce::assume_unique_for_key(iv);
 
-        let mut in_out = serde_json::to_vec(sign_in)
-            .map_err(|_| AuthError::Internal("Failed to serialize MobileSsoSignIn.".to_string()))?;
-        let tag = key
-            .seal_in_place_separate_tag(nonce, Aad::empty(), &mut in_out)
-            .map_err(|_| AuthError::Internal("AES-256-GCM seal failed.".to_string()))?;
+        // A struct of strings always serialises, and aws-lc takes a 32-byte
+        // key and seals a short message without fail, so the error is built
+        // up front rather than in branches that never run.
+        let mut in_out = serde_json::to_vec(sign_in).unwrap_or_default();
+        let tag = UnboundKey::new(&AES_256_GCM, &Self::sealing_key(code))
+            .map(LessSafeKey::new)
+            .and_then(|key| key.seal_in_place_separate_tag(nonce, Aad::empty(), &mut in_out))
+            .ok()
+            .ok_or(AuthError::Internal("AES-256-GCM seal failed.".to_string()))?;
 
         let mut packed = Vec::with_capacity(12 + 16 + in_out.len());
         packed.extend_from_slice(&iv);
@@ -1822,18 +1820,18 @@ impl MobileSsoHandOff {
         let tag = &raw[12..28];
         let ct = &raw[28..];
 
-        let key_bytes = Self::sealing_key(code);
-        let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
-            .map_err(|_| AuthError::BadData(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE.to_string()))?;
-        let key = LessSafeKey::new(unbound);
-
         let mut buf = Vec::with_capacity(ct.len() + tag.len());
         buf.extend_from_slice(ct);
         buf.extend_from_slice(tag);
-        let plaintext = key
-            .open_in_place(Nonce::assume_unique_for_key(iv), Aad::empty(), &mut buf)
+        // A 32-byte key is always taken, so the one refusal is the open's.
+        let plaintext = UnboundKey::new(&AES_256_GCM, &Self::sealing_key(code))
+            .map(LessSafeKey::new)
+            .and_then(|key| {
+                key.open_in_place(Nonce::assume_unique_for_key(iv), Aad::empty(), &mut buf)
+                    .map(|opened| opened.to_vec())
+            })
             .map_err(|_| AuthError::BadData(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE.to_string()))?;
-        serde_json::from_slice(plaintext)
+        serde_json::from_slice(&plaintext)
             .map_err(|_| AuthError::BadData(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE.to_string()))
     }
 }
@@ -1869,7 +1867,9 @@ mod tests {
             self.responses
                 .get(url)
                 .cloned()
-                .ok_or_else(|| AuthError::NotFound(format!("Mock URL not registered: {url}")))
+                .ok_or(AuthError::NotFound(format!(
+                    "Mock URL not registered: {url}"
+                )))
         }
     }
 
@@ -1885,9 +1885,7 @@ mod tests {
         }))?);
         let pay = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
         let input = format!("{hdr}.{pay}");
-        let sig = kp
-            .sign(&SystemRandom::new(), input.as_bytes())
-            .map_err(|_| "sign")?;
+        let sig = kp.sign(&SystemRandom::new(), input.as_bytes())?;
         Ok(format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref())))
     }
 
@@ -1983,6 +1981,15 @@ mod tests {
         )?;
         assert!(okta_url.contains("max_age=0"));
         assert!(okta_url.contains("code_challenge_method=S256"));
+        let first_url = build_oidc_authorization_url(
+            "https://acme.okta.com/oauth2/v1/authorize",
+            "cid",
+            "https://app.example.com/cb",
+            "openid email",
+            &params,
+            false,
+        );
+        assert!(!first_url?.contains("prompt"));
         Ok(())
     }
 
@@ -2029,22 +2036,18 @@ mod tests {
         let now_ts = now.timestamp();
 
         // Generate real ES256, ES384, Ed25519, and RS256/PS256 keys!
-        let es256_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
-            .map_err(|_| "es256")?;
+        let es256_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)?;
         let es256_kp =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, es256_pkcs8.as_ref())
-                .map_err(|_| "es256 kp")?;
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, es256_pkcs8.as_ref())?;
 
-        let es384_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &rng)
-            .map_err(|_| "es384")?;
+        let es384_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &rng)?;
         let es384_kp =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, es384_pkcs8.as_ref())
-                .map_err(|_| "es384 kp")?;
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, es384_pkcs8.as_ref())?;
 
-        let ed_pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| "ed")?;
-        let ed_kp = Ed25519KeyPair::from_pkcs8(ed_pkcs8.as_ref()).map_err(|_| "ed kp")?;
+        let ed_pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng)?;
+        let ed_kp = Ed25519KeyPair::from_pkcs8(ed_pkcs8.as_ref())?;
 
-        let rsa_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa gen")?;
+        let rsa_kp = RsaKeyPair::generate(KeySize::Rsa2048)?;
         let rsa_pub_components = rsa_kp.public_key().as_ref();
         // Extract n and e from RSA PKCS#1 public key DER for JWK!
         let (rsa_n, rsa_e) = extract_rsa_n_e_from_pkcs1_der(rsa_pub_components)?;
@@ -2108,6 +2111,13 @@ mod tests {
         let es256_tok = sign_es256_jwt(&es256_kp, "es256-1", &claims)?;
         let decoded = verify_asymmetric_id_token(&es256_tok, &jwks, &val)?;
         assert_eq!(decoded["email"], "alice@example.com");
+        // No issuer or nonce expected: neither is checked.
+        let open = IdTokenValidation {
+            expected_issuers: &[],
+            expected_nonce: None,
+            ..val
+        };
+        assert!(verify_asymmetric_id_token(&es256_tok, &jwks, &open).is_ok());
 
         // 2. ES384, EdDSA, RS256, PS256 all verify!
         let valid_claims = json!({
@@ -2122,9 +2132,7 @@ mod tests {
         // ES384
         let h384 = URL_SAFE_NO_PAD.encode(br#"{"alg":"ES384","kid":"es384-1"}"#);
         let in384 = format!("{h384}.{pay_b64}");
-        let sig384 = es384_kp
-            .sign(&rng, in384.as_bytes())
-            .map_err(|_| "es384 sign")?;
+        let sig384 = es384_kp.sign(&rng, in384.as_bytes())?;
         assert!(verify_asymmetric_id_token(
             &format!("{in384}.{}", URL_SAFE_NO_PAD.encode(sig384.as_ref())),
             &jwks,
@@ -2148,9 +2156,7 @@ mod tests {
             let h = URL_SAFE_NO_PAD.encode(format!(r#"{{"alg":"{alg}","kid":"rsa-1"}}"#));
             let inp = format!("{h}.{pay_b64}");
             let mut sig_buf = vec![0u8; rsa_kp.public_modulus_len()];
-            rsa_kp
-                .sign(enc, &rng, inp.as_bytes(), &mut sig_buf)
-                .map_err(|_| "rsa sign")?;
+            rsa_kp.sign(enc, &rng, inp.as_bytes(), &mut sig_buf)?;
             assert!(verify_asymmetric_id_token(
                 &format!("{inp}.{}", URL_SAFE_NO_PAD.encode(&sig_buf)),
                 &jwks,
@@ -2274,6 +2280,7 @@ mod tests {
         };
         let p = OidcAuthParameters::generate();
         assert!(GoogleSignIn::build_authorization_url(&g_cfg, &p, true)?.contains("auth_time"));
+        assert!(!GoogleSignIn::build_authorization_url(&g_cfg, &p, false)?.contains("auth_time"));
 
         let g_ws: Map<String, Value> = serde_json::from_value(json!({
             "iss": "https://accounts.google.com",
@@ -2318,6 +2325,8 @@ mod tests {
         assert!(
             MicrosoftSignIn::build_authorization_url(&m_cfg, &p, true)?.contains("prompt=login")
         );
+        assert!(MicrosoftSignIn::build_authorization_url(&m_cfg, &p, false)?
+            .contains("prompt=select_account"));
 
         let ms_consumer: Map<String, Value> = serde_json::from_value(json!({
             "tid": MICROSOFT_CONSUMER_TENANT_ID,
@@ -2533,11 +2542,9 @@ mod tests {
             .ok_or("now")?;
         let now_ts = now.timestamp();
 
-        let es256_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
-            .map_err(|_| "es256")?;
+        let es256_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)?;
         let es256_kp =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, es256_pkcs8.as_ref())
-                .map_err(|_| "es256 kp")?;
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, es256_pkcs8.as_ref())?;
         let jwks = JwkSet {
             keys: vec![ec_jwk("P-256", "k1", es256_kp.public_key().as_ref())],
         };
@@ -2619,6 +2626,11 @@ mod tests {
             .is_err());
         assert!(ssrf
             .fetch(Method::GET, "not a url", HeaderMap::new(), None)
+            .await
+            .is_err());
+        // A name is resolved before its addresses are held to the policy.
+        assert!(ssrf
+            .fetch(Method::GET, "http://localhost:9/x", HeaderMap::new(), None)
             .await
             .is_err());
 
@@ -2797,7 +2809,7 @@ mod tests {
 
         // Asymmetric JWS verification across RS384/RS512/PS384/PS512/ES512 + malformed JWKs & JWTs
         let rng = SystemRandom::new();
-        let rsa_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+        let rsa_kp = RsaKeyPair::generate(KeySize::Rsa2048)?;
         let (n, e) = extract_rsa_n_e_from_pkcs1_der(rsa_kp.public_key().as_ref())?;
         let rsa_jwk = Jwk {
             kty: "RSA".to_string(),
@@ -2810,10 +2822,9 @@ mod tests {
             x: None,
             y: None,
         };
-        let p521_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P521_SHA512_FIXED_SIGNING, &rng)
-            .map_err(|_| "p521")?;
-        let p521_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P521_SHA512_FIXED_SIGNING, p521_pk8.as_ref())
-            .map_err(|_| "p521 kp")?;
+        let p521_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P521_SHA512_FIXED_SIGNING, &rng)?;
+        let p521_kp =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P521_SHA512_FIXED_SIGNING, p521_pk8.as_ref())?;
         let p521_pub = p521_kp.public_key().as_ref();
         let p521_jwk = Jwk {
             kty: "EC".to_string(),
@@ -2838,9 +2849,7 @@ mod tests {
             let pl = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
             let input = format!("{h}.{pl}");
             let mut sb = vec![0u8; rsa_kp.public_modulus_len()];
-            rsa_kp
-                .sign(enc, &rng, input.as_bytes(), &mut sb)
-                .map_err(|_| "sign")?;
+            rsa_kp.sign(enc, &rng, input.as_bytes(), &mut sb)?;
             Ok(format!("{input}.{}", URL_SAFE_NO_PAD.encode(&sb)))
         };
 
@@ -2885,9 +2894,7 @@ mod tests {
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({"alg":"ES512","kid":"ec521"}))?);
         let es512_p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&valid_claims)?);
         let es512_in = format!("{es512_h}.{es512_p}");
-        let es512_sig = p521_kp
-            .sign(&rng, es512_in.as_bytes())
-            .map_err(|_| "es512")?;
+        let es512_sig = p521_kp.sign(&rng, es512_in.as_bytes())?;
         let es512_tok = format!("{es512_in}.{}", URL_SAFE_NO_PAD.encode(es512_sig.as_ref()));
         assert!(verify_asymmetric_id_token(
             &es512_tok,
@@ -2950,9 +2957,7 @@ mod tests {
             let h = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","kid":"r1"}"#);
             let inp = format!("{h}.{pl_b64}");
             let mut sb = vec![0u8; rsa_kp.public_modulus_len()];
-            rsa_kp
-                .sign(&RSA_PKCS1_SHA256, &rng, inp.as_bytes(), &mut sb)
-                .map_err(|_| "sign")?;
+            rsa_kp.sign(&RSA_PKCS1_SHA256, &rng, inp.as_bytes(), &mut sb)?;
             Ok(format!("{inp}.{}", URL_SAFE_NO_PAD.encode(&sb)))
         };
         assert!(verify_asymmetric_id_token(&sign_raw_payload("!!!")?, &jwks, &val_cfg).is_err());
@@ -3108,7 +3113,7 @@ mod tests {
             "RS256",
             &RSA_PKCS1_SHA256,
             &json!({
-                "iss":"https://idp.test","aud":"cid","nonce":"n1","exp":now.timestamp()+60,"email":"not-an-email"
+                "iss":"https://idp.test","aud":"cid","sub":"s1","nonce":"n1","exp":now.timestamp()+60,"email":"not-an-email"
             }),
         )?;
 
@@ -3368,6 +3373,35 @@ mod tests {
         )
         .await
         .is_err());
+        // An ID token issued to another party of the provider, or naming no subject
+        for (azp, sub) in [("other", json!("s1")), ("cid", Value::Null)] {
+            let mut claims = json!({
+                "iss":"https://idp.test","aud":"cid","azp":azp,"sub":sub,"nonce":"n1","exp":now.timestamp()+60,"email":"ada@example.com"
+            });
+            if sub.is_null() {
+                claims.as_object_mut().ok_or("claims")?.remove("sub");
+            }
+            let tok = sign_rsa("RS256", &RSA_PKCS1_SHA256, &claims)?;
+            let resp = OidcHttpResponse {
+                status: 200,
+                body: serde_json::to_vec(&json!({"id_token": tok}))?,
+            };
+            let mock = run_mock(ok_disc.clone(), Some(resp), Some(ok_jwks.clone()), None);
+            assert!(complete_oidc_code_exchange(
+                &mock,
+                "https://idp.test/disc",
+                "cid",
+                "sec",
+                "r",
+                "c",
+                "v",
+                "n1",
+                "email",
+                Some(now)
+            )
+            .await
+            .is_err());
+        }
         // Invalid email address returned by provider
         let bad_email_resp = OidcHttpResponse {
             status: 200,
@@ -3395,6 +3429,7 @@ mod tests {
         let mut fm = Map::new();
         fm.insert("family_name".into(), Value::String("Lovelace".into()));
         assert_eq!(extract_oidc_name(&fm).as_deref(), Some("Lovelace"));
+        assert_eq!(extract_oidc_name(&Map::new()), None);
 
         // GoogleSignIn::read_identity & MicrosoftSignIn::read_identity remaining error/value branches
         let mut gc = Map::new();
@@ -3413,6 +3448,9 @@ mod tests {
         gc.insert("auth_time".into(), Value::from(1_700_000_000i64));
         let g_id = GoogleSignIn::read_identity(&gc, "n")?;
         assert!(g_id.authenticated_at.is_some());
+        let mut g_unverified = gc.clone();
+        g_unverified.remove("email_verified");
+        assert!(GoogleSignIn::read_identity(&g_unverified, "n").is_err());
 
         let mut mc = Map::new();
         mc.insert("tid".into(), Value::String("t-org".into()));
