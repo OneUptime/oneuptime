@@ -15,7 +15,10 @@ use ou_domain_platform::state::{
 use ou_domain_platform::status_pages_forms::{
     FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE, OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
 };
-use ou_security::{FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore};
+use ou_security::{
+    DistinctRefusal, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore, RateLimitStore,
+    RateLimitStoreError,
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -2251,5 +2254,137 @@ async fn a_forms_allowlist_reads_the_address_the_proxy_wrote() -> TestResult {
         assert_eq!(answer.status, status, "{forwarded:?}");
     }
 
+    Ok(())
+}
+
+/// A rate-limit store that cannot be reached.
+#[derive(Debug)]
+struct UnreachableRateLimitStore;
+
+#[async_trait::async_trait]
+impl RateLimitStore for UnreachableRateLimitStore {
+    fn now_ms(&self) -> u64 {
+        0
+    }
+    async fn get_count(&self, _key: &str) -> Result<u64, RateLimitStoreError> {
+        Err(unreachable_store())
+    }
+    async fn increment_by(
+        &self,
+        _key: &str,
+        _delta: u64,
+        _ttl_seconds: u64,
+    ) -> Result<u64, RateLimitStoreError> {
+        Err(unreachable_store())
+    }
+    async fn decrement_by(
+        &self,
+        _key: &str,
+        _delta: u64,
+        _ttl_seconds: u64,
+    ) -> Result<u64, RateLimitStoreError> {
+        Err(unreachable_store())
+    }
+    async fn check_and_add_distinct(
+        &self,
+        _address_key: &str,
+        _network_key: Option<&str>,
+        _value: Option<&str>,
+        _address_limit: u64,
+        _network_limit: u64,
+        _ttl_seconds: u64,
+    ) -> Result<DistinctRefusal, RateLimitStoreError> {
+        Err(unreachable_store())
+    }
+    async fn claim_once(&self, _key: &str, _ttl_seconds: u64) -> Result<bool, RateLimitStoreError> {
+        Err(unreachable_store())
+    }
+}
+
+fn unreachable_store() -> RateLimitStoreError {
+    RateLimitStoreError::Unavailable("connection refused".to_string())
+}
+
+fn open_form(share_key: &str) -> FormRecord {
+    FormRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: Uuid::new_v4().to_string(),
+        share_key: share_key.to_string(),
+        custom_domain: None,
+        cname_verification_token: None,
+        title: "Intake".to_string(),
+        description: String::new(),
+        fields: vec![json!({ "name": "title", "type": "text" })],
+        is_enabled: true,
+        require_sign_in: false,
+        ip_allowlist: vec![],
+    }
+}
+
+/// FormRateLimit's refusals are Node's: a read over its limit "Too many
+/// requests. Please try again later.", a submission "Too many submissions
+/// from your network. Please wait a few minutes and try again."; with its
+/// counter out of reach a form is still read, but a submission is refused
+/// with 503 "Submissions cannot be accepted right now. Please try again in
+/// a few minutes." and no Retry-After.
+#[tokio::test]
+async fn form_rate_limit_refusals_are_in_nodes_words() -> TestResult {
+    let headers = [
+        ("origin", "https://oneuptime.com"),
+        ("x-forwarded-for", "203.0.113.10"),
+        (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
+    ];
+    let answers = json!({ "submitterEmail": "a@acme.test", "answers": { "title": "Help" } });
+
+    let tight = FormRateLimit::new(
+        Arc::new(InMemoryRateLimitStore::new()),
+        FormRateLimitConfig {
+            read_per_form_and_ip: 1,
+            submit_per_form_and_ip: 1,
+            ..FormRateLimitConfig::default()
+        },
+    );
+    let state = Arc::new(PlatformDomainState::in_memory().with_form_rate_limit(tight));
+    let share_key = Uuid::new_v4().to_string();
+    state.store.upsert_form(open_form(&share_key)).await;
+    let router = common::router(state);
+    let read = format!("/api/form/public/{share_key}");
+    let submit = format!("{read}/submit");
+    for (method, uri, message) in [
+        (
+            Method::GET,
+            &read,
+            "Too many requests. Please try again later.",
+        ),
+        (
+            Method::POST,
+            &submit,
+            "Too many submissions from your network. Please wait a few minutes and try again.",
+        ),
+    ] {
+        let first = send_json(&router, method.clone(), uri, &headers, &answers).await?;
+        assert_eq!(first.status, StatusCode::OK, "{uri}");
+        let refused = send_json(&router, method, uri, &headers, &answers).await?;
+        assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS, "{uri}");
+        assert_eq!(refused.json()?["message"], message, "{uri}");
+        assert!(refused.header("retry-after").is_some(), "{uri}");
+    }
+
+    let unreachable = FormRateLimit::new(
+        Arc::new(UnreachableRateLimitStore),
+        FormRateLimitConfig::default(),
+    );
+    let state = Arc::new(PlatformDomainState::in_memory().with_form_rate_limit(unreachable));
+    state.store.upsert_form(open_form(&share_key)).await;
+    let router = common::router(state);
+    let read_anyway = send(&router, Method::GET, &read, &headers, None).await?;
+    assert_eq!(read_anyway.status, StatusCode::OK);
+    let refused = send_json(&router, Method::POST, &submit, &headers, &answers).await?;
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        refused.json()?["message"],
+        "Submissions cannot be accepted right now. Please try again in a few minutes."
+    );
+    assert_eq!(refused.header("retry-after"), None);
     Ok(())
 }

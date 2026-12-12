@@ -1922,19 +1922,30 @@ async fn enforce_form_rate_limit(
     let ip = headers.client_ip().unwrap_or("unknown");
     match state.form_rate_limit.consume(bucket, form_key, ip).await {
         RateLimitDecision::Allowed => Ok(()),
+        // FormRateLimit's words, which name no number: the limits are the
+        // operator's to tune, not the caller's to pace itself against.
         RateLimitDecision::RateLimited {
             retry_after_seconds,
             ..
         } => Err(PlatformError::TooManyRequests {
-            message: "Too many requests to this form. Please wait and try again.".to_string(),
+            message: match bucket {
+                FormRateLimitBucket::Read => "Too many requests. Please try again later.",
+                FormRateLimitBucket::Submit => {
+                    "Too many submissions from your network. Please wait a few minutes and try again."
+                }
+            }
+            .to_string(),
             retry_after_secs: retry_after_seconds.max(1),
         }),
+        // Reads go on uncounted; submissions, which page people, wait for
+        // the counter to come back.
         RateLimitDecision::CounterUnavailable => match bucket {
             FormRateLimitBucket::Read => Ok(()),
             FormRateLimitBucket::Submit => Err(PlatformError::ServiceUnavailable {
-                message: "Form submission rate limit service is temporarily unavailable."
-                    .to_string(),
-                retry_after_secs: Some(60),
+                message:
+                    "Submissions cannot be accepted right now. Please try again in a few minutes."
+                        .to_string(),
+                retry_after_secs: None,
             }),
         },
     }
