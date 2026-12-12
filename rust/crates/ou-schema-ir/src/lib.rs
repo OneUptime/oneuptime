@@ -35,6 +35,10 @@ pub struct PgColumnDescriptor {
     /// Whether a reader of a relation to the model may read the column through the relation,
     /// whoever its own lists name (`@TableColumn({ canReadOnRelationQuery: true })`).
     pub can_read_on_relation_query: bool,
+    /// Who reads the column through a relation, as `@TableColumn({ relationReaders })` declares
+    /// it (`"column-readers"`: only those its own read list names), or `None` for the default,
+    /// every reader of the relation.
+    pub relation_readers: Option<&'static str>,
     /// Optional `ServerOwned` policy (`"always"`, `"after-create"`, `"shared"`).
     pub server_owned: Option<&'static str>,
     /// Backing FK column name when this is a relation column.
@@ -539,6 +543,12 @@ mod tests {
         let is_global = column("Probe", "isGlobalProbe")?;
         assert!(is_global.can_read_on_relation_query);
         assert!(is_global.read_permissions().is_empty());
+        assert_eq!(is_global.relation_readers, None);
+        // A probe's trap report, which every relation holds to the probe's own readers.
+        let traps = column("Probe", "snmpTrapReceiver")?;
+        assert!(traps.can_read_on_relation_query);
+        assert_eq!(traps.relation_readers, Some("column-readers"));
+        assert!(!traps.read_permissions().is_empty());
         // A reset token is read through no relation.
         assert!(!column("User", "resetPasswordToken")?.can_read_on_relation_query);
         assert!(!column("Incident", "rootCause")?.can_read_on_relation_query);
