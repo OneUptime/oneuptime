@@ -1,0 +1,464 @@
+//! Streaming Content-Encoding decompression & wire/decompressed payload caps.
+//!
+//! Enforces:
+//! - Single coding only: absent / `identity`, `gzip` / `x-gzip`,
+//!   `deflate` / `zlib` (auto-detecting RFC 1950 zlib vs RFC 1951 raw deflate),
+//!   and `zstd` (max window log 24 / 16 MiB).
+//! - Rejects multiple or unknown codings with HTTP `415 Unsupported Media Type`
+//!   + `Accept-Encoding: gzip, deflate, zstd`.
+//! - Enforces `MAX_OTLP_REQUEST_BYTES` (50 MiB wire) and
+//!   `MAX_DECOMPRESSED_OTLP_BODY_BYTES` (64 MiB decompressed) -> HTTP `413`.
+
+use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
+use http::{HeaderMap, StatusCode};
+use ruzstd::decoding::StreamingDecoder;
+use std::io::Read;
+use thiserror::Error;
+
+/// Maximum wire (compressed) OTLP request size: 50 MiB.
+pub const MAX_OTLP_REQUEST_BYTES: usize = 50 * 1024 * 1024;
+/// Maximum decompressed OTLP body size: 64 MiB.
+pub const MAX_DECOMPRESSED_OTLP_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum permitted zstd window log (`2^24` = 16 MiB).
+pub const MAX_ZSTD_WINDOW_LOG: u8 = 24;
+/// Maximum permitted zstd window size in bytes (`16 MiB`).
+pub const MAX_ZSTD_WINDOW_BYTES: u64 = 1u64 << MAX_ZSTD_WINDOW_LOG;
+/// Supported encodings announced in `Accept-Encoding` on `415` refusals.
+pub const SUPPORTED_CONTENT_ENCODINGS: &str = "gzip, deflate, zstd";
+
+const ZSTD_MAGIC: u32 = 0xFD2F_B528;
+const ZSTD_SKIPPABLE_MAGIC_MASK: u32 = 0xFFFF_FFF0;
+const ZSTD_SKIPPABLE_MAGIC_BASE: u32 = 0x184D_2A50;
+
+/// Supported single Content-Encoding codings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentEncoding {
+    /// Absent or `identity`.
+    Identity,
+    /// `gzip` or `x-gzip`.
+    Gzip,
+    /// `deflate` or `zlib` (RFC 1950 zlib or RFC 1951 raw deflate).
+    Deflate,
+    /// `zstd` (RFC 8878, window capped at 16 MiB).
+    Zstd,
+}
+
+/// Errors surfaced during Content-Encoding validation, size checks, or decompression.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum DecompressError {
+    /// Unknown or stacked (`gzip, deflate`) Content-Encoding -> HTTP 415.
+    #[error("Unsupported Content-Encoding \"{received}\". OTLP/HTTP request bodies must be uncompressed or compressed with exactly one of: {SUPPORTED_CONTENT_ENCODINGS}. Set the exporter's compression to one of these.")]
+    UnsupportedEncoding {
+        /// Echoed (capped at 100 chars) Content-Encoding value.
+        received: String,
+    },
+    /// Wire payload exceeded `MAX_OTLP_REQUEST_BYTES` -> HTTP 413.
+    #[error("An OTLP ingest request may not exceed {limit} bytes. Received at least {received}.")]
+    WirePayloadTooLarge {
+        /// Maximum permitted wire size.
+        limit: usize,
+        /// Observed wire size.
+        received: usize,
+    },
+    /// Decompressed payload exceeded `MAX_DECOMPRESSED_OTLP_BODY_BYTES` -> HTTP 413.
+    #[error("Decompressed OTLP body exceeded maximum allowed size of {limit} bytes.")]
+    DecompressedTooLarge {
+        /// Maximum permitted decompressed size.
+        limit: usize,
+    },
+    /// Declared zstd frame window exceeds `2^24` (16 MiB) -> HTTP 400.
+    #[error("zstd frame declares window size {declared_bytes} bytes, exceeding maximum {MAX_ZSTD_WINDOW_BYTES} bytes (windowLog {MAX_ZSTD_WINDOW_LOG}).")]
+    ZstdWindowTooLarge {
+        /// Window size declared by the zstd frame header.
+        declared_bytes: u64,
+    },
+    /// Corrupt or truncated compressed stream -> HTTP 400.
+    #[error("Invalid compressed payload: {0}")]
+    InvalidStream(String),
+}
+
+impl DecompressError {
+    /// Maps this error to its HTTP status code (`415`, `413`, or `400`).
+    pub fn status_code(&self) -> StatusCode {
+        match self {
+            Self::UnsupportedEncoding { .. } => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::WirePayloadTooLarge { .. } | Self::DecompressedTooLarge { .. } => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
+            Self::ZstdWindowTooLarge { .. } | Self::InvalidStream(_) => StatusCode::BAD_REQUEST,
+        }
+    }
+
+    /// Stable machine-readable JSON error slug.
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::UnsupportedEncoding { .. } => "unsupported-content-encoding",
+            Self::WirePayloadTooLarge { .. } | Self::DecompressedTooLarge { .. } => {
+                "payload-too-large"
+            }
+            Self::ZstdWindowTooLarge { .. } | Self::InvalidStream(_) => "invalid-compressed-body",
+        }
+    }
+
+    /// Formats the JSON error body matching OneUptime's exact contract.
+    pub fn to_json_body(&self) -> serde_json::Value {
+        serde_json::json!({
+            "error": self.error_code(),
+            "message": self.to_string(),
+        })
+    }
+}
+
+/// Parses `Content-Encoding` from an HTTP `HeaderMap`.
+///
+/// Rejects multiple codings (either comma-separated or repeated headers) and
+/// unknown codings with `DecompressError::UnsupportedEncoding`.
+pub fn parse_content_encoding(headers: &HeaderMap) -> Result<ContentEncoding, DecompressError> {
+    let mut parts: Vec<String> = Vec::new();
+    for val in headers.get_all(http::header::CONTENT_ENCODING) {
+        let Ok(s) = val.to_str() else {
+            return Err(DecompressError::UnsupportedEncoding {
+                received: "<non-utf8>".to_string(),
+            });
+        };
+        for piece in s.split(',') {
+            let trimmed = piece.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_string());
+            }
+        }
+    }
+
+    if parts.is_empty() {
+        return Ok(ContentEncoding::Identity);
+    }
+    if parts.len() > 1 {
+        let joined: String = parts.join(", ").chars().take(100).collect();
+        return Err(DecompressError::UnsupportedEncoding { received: joined });
+    }
+
+    parse_single_encoding(&parts[0])
+}
+
+/// Parses a single Content-Encoding token (case-insensitive).
+pub fn parse_single_encoding(raw: &str) -> Result<ContentEncoding, DecompressError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(ContentEncoding::Identity);
+    }
+    if trimmed.contains(',') {
+        let capped: String = trimmed.chars().take(100).collect();
+        return Err(DecompressError::UnsupportedEncoding { received: capped });
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "identity" => Ok(ContentEncoding::Identity),
+        "gzip" | "x-gzip" => Ok(ContentEncoding::Gzip),
+        "deflate" | "zlib" => Ok(ContentEncoding::Deflate),
+        "zstd" => Ok(ContentEncoding::Zstd),
+        _ => {
+            let capped: String = trimmed.chars().take(100).collect();
+            Err(DecompressError::UnsupportedEncoding { received: capped })
+        }
+    }
+}
+
+/// Checks wire payload length against `max_wire_bytes` (default `MAX_OTLP_REQUEST_BYTES`).
+pub fn check_wire_length(len: usize, max_wire_bytes: usize) -> Result<(), DecompressError> {
+    if len > max_wire_bytes {
+        return Err(DecompressError::WirePayloadTooLarge {
+            limit: max_wire_bytes,
+            received: len,
+        });
+    }
+    Ok(())
+}
+
+/// Checks an advisory `Content-Length` header against `max_wire_bytes` before reading a body.
+pub fn check_content_length_header(
+    headers: &HeaderMap,
+    max_wire_bytes: usize,
+) -> Result<(), DecompressError> {
+    if let Some(val) = headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Ok(declared) = val.trim().parse::<usize>() {
+            check_wire_length(declared, max_wire_bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// RFC 1950 zlib header check matching `OtelPayloadDecompression.ts`:
+/// - low nibble of CMF is 8 (deflate)
+/// - high nibble of CMF <= 7 (window <= 32 KiB)
+/// - `(CMF * 256 + FLG) % 31 == 0`
+pub fn is_zlib_wrapped(raw: &[u8]) -> bool {
+    if raw.len() < 2 {
+        return false;
+    }
+    let cmf = raw[0];
+    let flg = raw[1];
+    (cmf & 0x0f) == 8 && (cmf >> 4) <= 7 && (u16::from(cmf) * 256 + u16::from(flg)) % 31 == 0
+}
+
+/// Validates every zstd frame header in `raw` (or the initial frame header when
+/// multiple concatenated frames exist) to ensure its declared window size does
+/// not exceed `max_window_bytes` (`2^24` = 16 MiB).
+pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), DecompressError> {
+    if raw.is_empty() {
+        return Err(DecompressError::InvalidStream(
+            "empty zstd stream".to_string(),
+        ));
+    }
+
+    let mut pos = 0usize;
+    let mut saw_zstd_frame = false;
+
+    while pos + 4 <= raw.len() {
+        let magic = u32::from_le_bytes([raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]]);
+        if (magic & ZSTD_SKIPPABLE_MAGIC_MASK) == ZSTD_SKIPPABLE_MAGIC_BASE {
+            if pos + 8 > raw.len() {
+                return Err(DecompressError::InvalidStream(
+                    "truncated zstd skippable frame".to_string(),
+                ));
+            }
+            let skip_len =
+                u32::from_le_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]])
+                    as usize;
+            pos = pos
+                .checked_add(8)
+                .and_then(|p| p.checked_add(skip_len))
+                .ok_or_else(|| {
+                    DecompressError::InvalidStream("skippable frame length overflow".to_string())
+                })?;
+            if pos > raw.len() {
+                return Err(DecompressError::InvalidStream(
+                    "truncated zstd skippable frame payload".to_string(),
+                ));
+            }
+            continue;
+        }
+
+        if magic != ZSTD_MAGIC {
+            if saw_zstd_frame {
+                break;
+            }
+            return Err(DecompressError::InvalidStream(
+                "invalid zstd magic number".to_string(),
+            ));
+        }
+
+        saw_zstd_frame = true;
+        if pos + 5 > raw.len() {
+            return Err(DecompressError::InvalidStream(
+                "truncated zstd frame header descriptor".to_string(),
+            ));
+        }
+
+        let fhd = raw[pos + 4];
+        let fcs_flag = fhd >> 6;
+        let single_segment = (fhd & 0x20) != 0;
+        let dict_id_flag = fhd & 0x03;
+
+        let mut hdr_pos = pos + 5;
+        let declared_window: u64 = if !single_segment {
+            if hdr_pos >= raw.len() {
+                return Err(DecompressError::InvalidStream(
+                    "truncated zstd window descriptor".to_string(),
+                ));
+            }
+            let wd = raw[hdr_pos];
+            let exponent = wd >> 3;
+            let mantissa = wd & 0x07;
+            let window_log = 10u32 + u32::from(exponent);
+            if window_log >= 63 {
+                return Err(DecompressError::ZstdWindowTooLarge {
+                    declared_bytes: u64::MAX,
+                });
+            }
+            let base = 1u64 << window_log;
+            let add = (base / 8) * u64::from(mantissa);
+            base.saturating_add(add)
+        } else {
+            // Single-segment frame: window size equals Frame_Content_Size
+            let dict_id_bytes: usize = match dict_id_flag {
+                0 => 0,
+                1 => 1,
+                2 => 2,
+                _ => 4,
+            };
+            hdr_pos += dict_id_bytes;
+            let fcs_size: usize = match fcs_flag {
+                0 => 1,
+                1 => 2,
+                2 => 4,
+                _ => 8,
+            };
+            if hdr_pos + fcs_size > raw.len() {
+                return Err(DecompressError::InvalidStream(
+                    "truncated zstd frame content size".to_string(),
+                ));
+            }
+            match fcs_size {
+                1 => u64::from(raw[hdr_pos]),
+                2 => u64::from(u16::from_le_bytes([raw[hdr_pos], raw[hdr_pos + 1]])) + 256,
+                4 => u64::from(u32::from_le_bytes([
+                    raw[hdr_pos],
+                    raw[hdr_pos + 1],
+                    raw[hdr_pos + 2],
+                    raw[hdr_pos + 3],
+                ])),
+                _ => u64::from_le_bytes([
+                    raw[hdr_pos],
+                    raw[hdr_pos + 1],
+                    raw[hdr_pos + 2],
+                    raw[hdr_pos + 3],
+                    raw[hdr_pos + 4],
+                    raw[hdr_pos + 5],
+                    raw[hdr_pos + 6],
+                    raw[hdr_pos + 7],
+                ]),
+            }
+        };
+
+        if declared_window > max_window_bytes {
+            return Err(DecompressError::ZstdWindowTooLarge {
+                declared_bytes: declared_window,
+            });
+        }
+
+        // First real zstd frame validated; streaming decoder will decode frame(s) under output cap.
+        break;
+    }
+
+    if !saw_zstd_frame {
+        return Err(DecompressError::InvalidStream(
+            "no zstd data frame found".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Decompresses `raw` according to `encoding`, enforcing `MAX_DECOMPRESSED_OTLP_BODY_BYTES`
+/// and `MAX_ZSTD_WINDOW_BYTES`.
+pub fn decompress_payload(
+    raw: &[u8],
+    encoding: ContentEncoding,
+) -> Result<Vec<u8>, DecompressError> {
+    decompress_payload_with_limit(
+        raw,
+        encoding,
+        MAX_DECOMPRESSED_OTLP_BODY_BYTES,
+        MAX_ZSTD_WINDOW_BYTES,
+    )
+}
+
+/// Decompresses `raw` with explicit output and zstd window byte caps.
+pub fn decompress_payload_with_limit(
+    raw: &[u8],
+    encoding: ContentEncoding,
+    max_decompressed_bytes: usize,
+    max_zstd_window_bytes: u64,
+) -> Result<Vec<u8>, DecompressError> {
+    match encoding {
+        ContentEncoding::Identity => {
+            if raw.len() > max_decompressed_bytes {
+                return Err(DecompressError::DecompressedTooLarge {
+                    limit: max_decompressed_bytes,
+                });
+            }
+            Ok(raw.to_vec())
+        }
+        ContentEncoding::Gzip => {
+            if raw.is_empty() {
+                return Ok(Vec::new());
+            }
+            let decoder = MultiGzDecoder::new(raw);
+            read_bounded(decoder, max_decompressed_bytes)
+        }
+        ContentEncoding::Deflate => {
+            if raw.is_empty() {
+                return Ok(Vec::new());
+            }
+            if is_zlib_wrapped(raw) {
+                let decoder = ZlibDecoder::new(raw);
+                read_bounded(decoder, max_decompressed_bytes)
+            } else {
+                let decoder = DeflateDecoder::new(raw);
+                read_bounded(decoder, max_decompressed_bytes)
+            }
+        }
+        ContentEncoding::Zstd => {
+            if raw.is_empty() {
+                return Ok(Vec::new());
+            }
+            validate_zstd_window(raw, max_zstd_window_bytes)?;
+            let decoder = StreamingDecoder::new(raw)
+                .map_err(|e| DecompressError::InvalidStream(e.to_string()))?;
+            read_bounded(decoder, max_decompressed_bytes)
+        }
+    }
+}
+
+fn read_bounded<R: Read>(mut reader: R, limit: usize) -> Result<Vec<u8>, DecompressError> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| DecompressError::InvalidStream(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        if out.len().saturating_add(n) > limit {
+            return Err(DecompressError::DecompressedTooLarge { limit });
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    Ok(out)
+}
+
+/// Builds a valid uncompressed (raw-block) RFC 8878 zstd frame with an explicit
+/// `window_log` (`10..=30`) — useful for testing zstd decompression and window-log
+/// enforcement without requiring a C zstd encoder.
+pub fn build_raw_zstd_frame(payload: &[u8], window_log: Option<u8>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 32);
+    out.extend_from_slice(&ZSTD_MAGIC.to_le_bytes());
+
+    match window_log {
+        Some(wl) => {
+            // Single_Segment_Flag = 0, FCS_Flag = 0 -> explicit Window_Descriptor byte
+            out.push(0x00);
+            let exp = wl.saturating_sub(10).min(31);
+            out.push(exp << 3);
+        }
+        None => {
+            // Single_Segment_Flag = 1, FCS_Flag = 2 (4-byte FCS) -> 0xA0
+            out.push(0xA0);
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        }
+    }
+
+    // Emit raw blocks (max 128 KiB per block per RFC 8878 section 3.1.1.2)
+    const MAX_BLOCK: usize = 128 * 1024;
+    if payload.is_empty() {
+        // Last_Block = 1, Block_Type = 0 (Raw), Block_Size = 0
+        out.extend_from_slice(&[0x01, 0x00, 0x00]);
+    } else {
+        let mut offset = 0usize;
+        while offset < payload.len() {
+            let end = (offset + MAX_BLOCK).min(payload.len());
+            let chunk = &payload[offset..end];
+            let is_last = u32::from(end == payload.len());
+            let header = is_last | ((chunk.len() as u32) << 3);
+            out.push((header & 0xff) as u8);
+            out.push(((header >> 8) & 0xff) as u8);
+            out.push(((header >> 16) & 0xff) as u8);
+            out.extend_from_slice(chunk);
+            offset = end;
+        }
+    }
+
+    out
+}
