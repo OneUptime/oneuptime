@@ -19,6 +19,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use ou_db_pg::InteractionProps;
 use ou_http_kit::verify_sha256_signature;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -472,6 +473,20 @@ fn build_file_response(file: &StoredFileRecord, as_attachment: bool, is_public: 
         .into_response()
 }
 
+/// The signed-in person an image request comes from, read as Node's
+/// `FileViewerAccess.getViewer` reads them: from their own session. An API
+/// key, the master API key and an MCP client are nobody's browser, and open
+/// no private image.
+fn session_viewer(props: &InteractionProps) -> Option<&str> {
+    if props.api_key_id.is_some()
+        || props.api_key_name.is_some()
+        || props.mcp_oauth_grant_id.is_some()
+    {
+        return None;
+    }
+    props.user_id.as_deref()
+}
+
 async fn get_image_by_token(
     State(state): State<Arc<CoreDomainState>>,
     Path(token): Path<String>,
@@ -492,20 +507,19 @@ async fn get_image_by_token(
         return Ok(build_file_response(&file, false, true));
     }
 
-    // Private inline image: only uploader OR project member with read access to a referencing record.
+    // A private image: for its uploader, a master admin, or a member of its
+    // project who may read a record showing it - each by their own session.
     let Ok(props) = authenticate(&state, &headers, HashMap::new(), qp, None).await else {
         return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
     };
-    if props.is_anonymous() {
+    let Some(viewer) = session_viewer(&props) else {
         return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
-    }
-    let is_uploader = props
-        .user_id
+    };
+    let is_uploader = file
+        .uploader_user_id
         .as_deref()
-        .zip(file.uploader_user_id.as_deref())
-        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
-    let is_project_reader = props.is_root
-        || props.is_master_admin
+        .is_some_and(|uploader| uploader.eq_ignore_ascii_case(viewer));
+    let is_project_reader = props.is_master_admin
         || file.readable_record_project_ids.iter().any(|pid| {
             file.project_id
                 .as_deref()

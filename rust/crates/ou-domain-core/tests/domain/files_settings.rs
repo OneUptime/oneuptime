@@ -391,3 +391,110 @@ async fn an_icon_that_is_not_public_is_served_by_neither_image_route() -> TestRe
     }
     Ok(())
 }
+
+/// A private image of `PROJECT` that `OWNER` uploaded, which a record its
+/// members may read shows.
+fn private_image(id: &str) -> StoredFileRecord {
+    let mut image = public_file(id, "draft.png", "image/png");
+    image.is_public = false;
+    image.readable_record_project_ids = vec![PROJECT.to_string()];
+    image
+}
+
+fn image_by_token(id: &str) -> String {
+    format!("/api/file/image/access-token/token-{id}")
+}
+
+/// A private inline image is for the people who see it in their browser,
+/// and Node reads who is asking from their own session alone
+/// (`FileViewerAccess.getViewer`, `UserMiddleware.getSessionUser`): an API
+/// key, the master API key and an MCP client open no private image,
+/// whatever else they may read. A private file goes out for its viewer
+/// alone, cached by no one.
+#[tokio::test]
+async fn a_private_image_is_opened_only_through_a_signed_in_session() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store.insert_file(private_image(FILE));
+    let uri = image_by_token(FILE);
+    for call in [
+        fx.get(&uri).as_master(),
+        fx.get(&uri).as_owner(),
+        fx.get(&uri).as_member(),
+    ] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(
+            served_as(&reply),
+            protected(
+                "image/png",
+                "inline; filename=\"draft.png\"; filename*=UTF-8''draft.png"
+            )
+        );
+        assert_eq!(reply.header("cache-control"), Some("private, no-store"));
+        assert_eq!(reply.bytes, b"bytes of draft.png".to_vec());
+    }
+    for call in [
+        fx.get(&uri).as_master_api_key(),
+        fx.get(&uri).as_api_key(),
+        fx.get(&uri).as_read_only_mcp(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+    Ok(())
+}
+
+/// Of the people signed in, a private image opens for its uploader, a
+/// master admin, and a member of its project who may read a record that
+/// shows it; everybody else - and anybody whose session cannot be read - is
+/// answered as for an image that does not exist.
+#[tokio::test]
+async fn a_private_image_opens_for_its_uploader_and_the_readers_of_a_record_showing_it(
+) -> TestResult {
+    let fx = Fixture::new()?;
+    let mut unshown = private_image(FILE);
+    unshown.readable_record_project_ids.clear();
+    fx.store.insert_file(unshown);
+    let uri = image_by_token(FILE);
+
+    fx.get(&uri).as_owner().send().await?.assert_ok();
+    fx.get(&uri).bearer(&fx.owner).send().await?.assert_ok();
+    fx.get(&uri).as_master().send().await?.assert_ok();
+    for call in [
+        fx.get(&uri),
+        fx.get(&uri).as_member(),
+        fx.get(&uri).as_outsider(),
+        fx.get(&uri).bearer("not-a-session"),
+        fx.get(&uri).bearer(&fx.member).project(UNKNOWN_PROJECT),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+
+    // Shown in a record of its project, it opens for that project's members,
+    // and only through that project.
+    fx.store.insert_file(private_image(FILE));
+    fx.get(&uri).as_member().send().await?.assert_ok();
+    for call in [
+        fx.get(&uri).bearer(&fx.member),
+        fx.get(&uri).bearer(&fx.member).project(OTHER_PROJECT),
+        fx.get(&uri).as_outsider(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+
+    // A record of another project showing it opens nothing.
+    let mut elsewhere = private_image(FILE);
+    elsewhere.readable_record_project_ids = vec![OTHER_PROJECT.to_string()];
+    fx.store.insert_file(elsewhere);
+    fx.get(&uri)
+        .as_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    Ok(())
+}
