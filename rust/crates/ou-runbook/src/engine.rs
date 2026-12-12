@@ -53,6 +53,12 @@ pub const RUNBOOK_QUEUE_NAME: &str = "Runbook";
 /// AiCommandKillSwitch.ts).
 const AI_COMMANDS_OFF_CLAIM_MESSAGE: &str = "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.";
 
+/// Why an agent holding an AI command is told to stop: OneUptime AI was
+/// turned off for its project meanwhile (Node's
+/// `AI_COMMANDS_OFF_STOP_MESSAGE`, AiCommandKillSwitch.ts).
+const AI_COMMANDS_OFF_STOP_MESSAGE: &str =
+    "OneUptime AI was turned off for this project (Enable AI) while its agent held this command.";
+
 /// Clamps a configured claim timeout into `1s..=1h`.
 pub fn clamp_claim_timeout_ms(raw_ms: Option<u64>) -> u64 {
     raw_ms
@@ -1836,15 +1842,15 @@ impl RunbookExecutionEngine {
         job.status = RunnerJobStatus::Running;
         job.lease_expires_at = Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
 
-        // Check AI kill switch. A cancelled run needs no check of its own:
-        // its jobs are cancelled with it, so their heartbeats are refused.
-        if let Err(GovernanceError::KillSwitchActive(reason)) =
-            self.kill_switch.check_allowed(job.project_id, job.origin)
-        {
-            return Ok(Some(reason));
-        }
-
-        Ok(None)
+        // The AI command kill switch, read again while the agent holds the
+        // job (Node's AiCommandKillSwitch.getStopReason). A cancelled run
+        // needs no check of its own: its jobs are cancelled with it, so
+        // their heartbeats are refused.
+        Ok(self
+            .kill_switch
+            .check_allowed(job.project_id, job.origin)
+            .err()
+            .map(|_| AI_COMMANDS_OFF_STOP_MESSAGE.to_string()))
     }
 
     /// Records a job's terminal result with server-side double-redaction of `secret_values`

@@ -415,3 +415,32 @@ async fn an_ai_command_queued_before_ai_was_turned_off_is_failed_at_claim() -> T
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn an_agent_holding_an_ai_command_when_ai_is_turned_off_is_told_to_stop() -> TestResult {
+    // RunnerJobService.getStopReasonOfHeldJob: the lease is still renewed,
+    // so the agent reports what it did, and it is told why to stop.
+    let j = jobs();
+    let runner = Uuid::new_v4();
+    let job = j.ai_command(RunbookStepType::Bash, Some(runner), None, j.now)?;
+    let origins = [RunnerJobOrigin::AiRemediation];
+    assert_eq!(
+        j.claim(runner, false, &origins, &[RunbookStepType::Bash], None),
+        Some(job)
+    );
+    assert_eq!(j.engine.heartbeat_job(job, runner, j.now)?, None);
+    j.engine
+        .kill_switch
+        .set_project_ai_enabled(j.project_id, false);
+    assert_eq!(
+        j.engine.heartbeat_job(job, runner, j.now)?.as_deref(),
+        Some("OneUptime AI was turned off for this project (Enable AI) while its agent held this command.")
+    );
+    let held = j.engine.get_job(job).ok_or("job gone")?;
+    assert_eq!(held.status, RunnerJobStatus::Running);
+    assert_eq!(
+        held.lease_expires_at,
+        Some(j.now + ChronoDuration::seconds(30))
+    );
+    Ok(())
+}
