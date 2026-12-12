@@ -349,6 +349,13 @@ impl Evaluator {
             self.host.check_budget(1)?;
 
             match stmt {
+                Stmt::Declarations(declarations) => {
+                    for declaration in declarations {
+                        self.exec_stmt(declaration, Arc::clone(&env), depth + 1)
+                            .await?;
+                    }
+                    Ok(ControlFlow::None)
+                }
                 Stmt::VarDecl { pattern, init } => {
                     let val = match init {
                         Some(expr) => self.eval_expr(expr, Arc::clone(&env), depth + 1).await?,
@@ -707,6 +714,13 @@ impl Evaluator {
                         self.host.memory.ensure_room(out.len())?;
                     }
                     Ok(JsValue::string(out))
+                }
+                Expr::Sequence(exprs) => {
+                    let mut value = JsValue::Undefined;
+                    for expr in exprs {
+                        value = self.eval_expr(expr, Arc::clone(&env), depth + 1).await?;
+                    }
+                    Ok(value)
                 }
                 Expr::Ident(name) => EnvFrame::get(&env, name).ok_or_else(|| not_defined(name)),
                 Expr::Array(items) => {

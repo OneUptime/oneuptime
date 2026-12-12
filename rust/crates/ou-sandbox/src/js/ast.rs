@@ -23,6 +23,9 @@ pub enum Stmt {
         /// Optional initializer expression.
         init: Option<Expr>,
     },
+    /// Declarations made by one `const`, `let` or `var`, in order, in the
+    /// scope the statement is in.
+    Declarations(Vec<Stmt>),
     /// Named function declaration.
     FnDecl {
         /// Function name.
@@ -151,6 +154,8 @@ pub enum Expr {
     String(String),
     /// Template literal `` `a${x}b` ``.
     Template(Vec<TemplatePart>),
+    /// `a, b`: each in turn, the last's value.
+    Sequence(Vec<Expr>),
     /// Identifier reference.
     Ident(String),
     /// Array literal `[...]`.

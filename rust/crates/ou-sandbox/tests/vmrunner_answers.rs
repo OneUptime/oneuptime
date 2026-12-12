@@ -615,3 +615,654 @@ async fn built_ins_read_their_arguments_as_in_vmrunner() -> Result<(), serde_jso
     ])
     .await
 }
+
+/// Literals in every radix, escapes, names and reserved words, where a
+/// statement ends without a semicolon, declarations and commas, and the
+/// SyntaxError V8 gives a script it cannot read, before anything runs. V8
+/// ends that message with where in VMRunner's wrapper it stopped
+/// (` [<isolated-vm>:3:18]`); the interpreter does not say where, and the
+/// answers here are VMRunner's without it.
+#[tokio::test]
+async fn scripts_are_read_as_v8_reads_them() -> Result<(), serde_json::Error> {
+    check(&[
+        (
+            r#"return 'abc\"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return 'abc"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return `a${'b'}c`;"#,
+            r#"{"returned":true,"ret":"abc","logs":[]}"#,
+        ),
+        (
+            r#"return `a${'}'}c`;"#,
+            r#"{"returned":true,"ret":"a}c","logs":[]}"#,
+        ),
+        (
+            r#"return `a${"x"}c`;"#,
+            r#"{"returned":true,"ret":"axc","logs":[]}"#,
+        ),
+        (
+            r#"return `a${1"#,
+            r#"{"returned":false,"err":"Unexpected end of input","logs":[]}"#,
+        ),
+        (
+            r#"return `a${1}"#,
+            r#"{"returned":false,"err":"Unexpected end of input","logs":[]}"#,
+        ),
+        (
+            r#"return `abc"#,
+            r#"{"returned":false,"err":"Unexpected end of input","logs":[]}"#,
+        ),
+        (
+            r#"return 0x;"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return 0xg;"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return 0xFF;"#,
+            r#"{"returned":true,"ret":255,"logs":[]}"#,
+        ),
+        (
+            r#"return 1e;"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return 1e+;"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return 1.5e3;"#,
+            r#"{"returned":true,"ret":1500,"logs":[]}"#,
+        ),
+        (
+            r#"return .5;"#,
+            r#"{"returned":true,"ret":0.5,"logs":[]}"#,
+        ),
+        (
+            r#"return 5.;"#,
+            r#"{"returned":true,"ret":5,"logs":[]}"#,
+        ),
+        (
+            r#"return 1_000;"#,
+            r#"{"returned":true,"ret":1000,"logs":[]}"#,
+        ),
+        (
+            r#"return 0b101;"#,
+            r#"{"returned":true,"ret":5,"logs":[]}"#,
+        ),
+        (
+            r#"return 0o17;"#,
+            r#"{"returned":true,"ret":15,"logs":[]}"#,
+        ),
+        (
+            r#"return 017;"#,
+            r#"{"returned":true,"ret":15,"logs":[]}"#,
+        ),
+        (
+            r#"return 08;"#,
+            r#"{"returned":true,"ret":8,"logs":[]}"#,
+        ),
+        (
+            r#"return '\0';"#,
+            r#"{"returned":true,"ret":"\u0000","logs":[]}"#,
+        ),
+        (
+            r#"var x = 1; var x = 2; return x;"#,
+            r#"{"returned":true,"ret":2,"logs":[]}"#,
+        ),
+        (
+            r#"if (1 != 2) { return 'a' } else { return 'b' }"#,
+            r#"{"returned":true,"ret":"a","logs":[]}"#,
+        ),
+        (
+            r#"return 1 <= 2;"#,
+            r#"{"returned":true,"ret":true,"logs":[]}"#,
+        ),
+        (
+            r#"return @;"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return #;"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"let a = 1; a = ; return a;"#,
+            r#"{"returned":false,"err":"Unexpected token ';'","logs":[]}"#,
+        ),
+        (
+            r#"return {a: 1,}.a;"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"const o = { 1: 'a', 2.5: 'b' }; return o;"#,
+            r#"{"returned":true,"ret":{"1":"a","2.5":"b"},"logs":[]}"#,
+        ),
+        (
+            r#"const o = { (a): 1 }; return o;"#,
+            r#"{"returned":false,"err":"Unexpected token '('","logs":[]}"#,
+        ),
+        (
+            r#"async function f() { return 1 } return await f();"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"function f() { return } return f();"#,
+            r#"{"returned":false,"logs":[]}"#,
+        ),
+        (
+            r#"switch (1) { case 1: ; ; case 2: return 'x' } return 'y';"#,
+            r#"{"returned":true,"ret":"x","logs":[]}"#,
+        ),
+        (
+            r#"switch (1) { foo: 1 }"#,
+            r#"{"returned":false,"err":"Unexpected identifier 'foo'","logs":[]}"#,
+        ),
+        (
+            r#"{ ; ; } return 1;"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"try { throw 1 } catch { } return 2;"#,
+            r#"{"returned":true,"ret":2,"logs":[]}"#,
+        ),
+        (
+            r#"try { return 1 } finally { }"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"for (;;) { break; } return 1;"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"return [1, 2, 3].length"#,
+            r#"{"returned":true,"ret":3,"logs":[]}"#,
+        ),
+        (
+            r#"const f = function () { return 1 }; return f();"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"const f = async function () { return 1 }; return await f();"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"const f = async () => 1; return await f();"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"const f = async x => x; return await f(3);"#,
+            r#"{"returned":true,"ret":3,"logs":[]}"#,
+        ),
+        (
+            r#"return (() => {})();"#,
+            r#"{"returned":false,"logs":[]}"#,
+        ),
+        (
+            r#"return typeof (() => {});"#,
+            r#"{"returned":true,"ret":"function","logs":[]}"#,
+        ),
+        (
+            r#"return [typeof null, typeof undefined, void 0];"#,
+            r#"{"returned":true,"ret":["object","undefined",null],"logs":[]}"#,
+        ),
+        (
+            r#"return new Date(0).getTime();"#,
+            r#"{"returned":true,"ret":0,"logs":[]}"#,
+        ),
+        (
+            r#"return new 5;"#,
+            r#"{"returned":false,"err":"5 is not a constructor","logs":[]}"#,
+        ),
+        (
+            r#"const x = 5; return new x();"#,
+            r#"{"returned":false,"err":"x is not a constructor","logs":[]}"#,
+        ),
+        (
+            r#"return new Math.floor(1);"#,
+            r#"{"returned":false,"err":"Math.floor is not a constructor","logs":[]}"#,
+        ),
+        (
+            r#"return new http.Agent().options;"#,
+            r#"{"returned":true,"ret":{},"logs":[]}"#,
+        ),
+        (
+            r#"return 1; /* abc"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return 'a
+b';"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return 'a\
+b';"#,
+            r#"{"returned":true,"ret":"ab","logs":[]}"#,
+        ),
+        (
+            r#"return 0xFFFFFFFFFFFFFFFFFF;"#,
+            r#"{"returned":true,"ret":4.722366482869645e+21,"logs":[]}"#,
+        ),
+        (
+            r#"return [0x1_0, 0b1_1, 1_0.5_0];"#,
+            r#"{"returned":true,"ret":[16,3,10.5],"logs":[]}"#,
+        ),
+        (
+            r#"return 0x20000000000001;"#,
+            r#"{"returned":true,"ret":9007199254740992,"logs":[]}"#,
+        ),
+        (
+            r#"return [018, 019.5, 07.5];"#,
+            r#"{"returned":false,"err":"Unexpected number","logs":[]}"#,
+        ),
+        (
+            r#"const x = 1 const y = 2; return y;"#,
+            r#"{"returned":false,"err":"Unexpected token 'const'","logs":[]}"#,
+        ),
+        (
+            r#"const f = (1) => 2;"#,
+            r#"{"returned":false,"err":"Invalid destructuring assignment target","logs":[]}"#,
+        ),
+        (
+            r#"const f = (a, b"#,
+            r#"{"returned":false,"err":"Unexpected token '}'","logs":[]}"#,
+        ),
+        (
+            r#"let a = 1; a = ; return a;"#,
+            r#"{"returned":false,"err":"Unexpected token ';'","logs":[]}"#,
+        ),
+        (
+            r#"switch (1) { foo: 1 }"#,
+            r#"{"returned":false,"err":"Unexpected identifier 'foo'","logs":[]}"#,
+        ),
+        (
+            r#"const o = { (a): 1 }; return o;"#,
+            r#"{"returned":false,"err":"Unexpected token '('","logs":[]}"#,
+        ),
+        (
+            r#"return @;"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return 'abc"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return `abc"#,
+            r#"{"returned":false,"err":"Unexpected end of input","logs":[]}"#,
+        ),
+        (
+            r#"return `a${1"#,
+            r#"{"returned":false,"err":"Unexpected end of input","logs":[]}"#,
+        ),
+        (
+            r#"return 1; /* abc"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return 0x;"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return 1e+;"#,
+            r#"{"returned":false,"err":"Invalid or unexpected token","logs":[]}"#,
+        ),
+        (
+            r#"return [018, 019.5, 07.5];"#,
+            r#"{"returned":false,"err":"Unexpected number","logs":[]}"#,
+        ),
+        (
+            r#"return [0b101, 0o17, 017, 08, 0xFFFFFFFFFFFFFFFFFF, 0x20000000000001, 0x1_0, 0b1_1, 1_0.5_0];"#,
+            r#"{"returned":true,"ret":[5,15,15,8,4.722366482869645e+21,9007199254740992,16,3,10.5],"logs":[]}"#,
+        ),
+        (
+            r#"const o = { a: 1 }; return [o.if, o.default, o.new];"#,
+            r#"{"returned":true,"ret":[null,null,null],"logs":[]}"#,
+        ),
+        (
+            r#"let x = 1; x = ;"#,
+            r#"{"returned":false,"err":"Unexpected token ';'","logs":[]}"#,
+        ),
+        (
+            r#"const = 5;"#,
+            r#"{"returned":false,"err":"Unexpected token '='","logs":[]}"#,
+        ),
+        (
+            r#"let 5 = 1;"#,
+            r#"{"returned":false,"err":"Unexpected number","logs":[]}"#,
+        ),
+        (
+            r#"if (1 { }"#,
+            r#"{"returned":false,"err":"Unexpected token '{'","logs":[]}"#,
+        ),
+        (
+            r#"function (a) { }"#,
+            r#"{"returned":false,"err":"Function statements require a function name","logs":[]}"#,
+        ),
+        (
+            r#"return 1 +;"#,
+            r#"{"returned":false,"err":"Unexpected token ';'","logs":[]}"#,
+        ),
+        (
+            r#"return [1, 2;"#,
+            r#"{"returned":false,"err":"Unexpected token ';'","logs":[]}"#,
+        ),
+        (
+            r#"return { a: 1;"#,
+            r#"{"returned":false,"err":"Unexpected token ';'","logs":[]}"#,
+        ),
+        (
+            r#"foo(1, 2;"#,
+            r#"{"returned":false,"err":"missing ) after argument list","logs":[]}"#,
+        ),
+        (
+            r#"return 'a' 'b';"#,
+            r#"{"returned":false,"err":"Unexpected string","logs":[]}"#,
+        ),
+        (
+            r#"return 1 2;"#,
+            r#"{"returned":false,"err":"Unexpected number","logs":[]}"#,
+        ),
+        (
+            r#"return x y;"#,
+            r#"{"returned":false,"err":"Unexpected identifier 'y'","logs":[]}"#,
+        ),
+        (
+            r#"return )"#,
+            r#"{"returned":false,"err":"Unexpected token ')'","logs":[]}"#,
+        ),
+        (
+            r#"return ];"#,
+            r#"{"returned":false,"err":"Unexpected token ']'","logs":[]}"#,
+        ),
+        (
+            r#"return }"#,
+            r#"{"returned":false,"err":"Unexpected token '}'","logs":[]}"#,
+        ),
+        (
+            r#"for (const x of) {}"#,
+            r#"{"returned":false,"err":"Unexpected token ')'","logs":[]}"#,
+        ),
+        (
+            r#"try {} catch ("#,
+            r#"{"returned":false,"err":"Unexpected token '}'","logs":[]}"#,
+        ),
+        (
+            r#"new;"#,
+            r#"{"returned":false,"err":"Unexpected token ';'","logs":[]}"#,
+        ),
+        (
+            r#"return ...x;"#,
+            r#"{"returned":false,"err":"Unexpected token '...'","logs":[]}"#,
+        ),
+        (
+            r#"let x = 1, y = 2; return [x, y];"#,
+            r#"{"returned":true,"ret":[1,2],"logs":[]}"#,
+        ),
+        (
+            r#"let a, b; return [a, b];"#,
+            r#"{"returned":true,"ret":[null,null],"logs":[]}"#,
+        ),
+        (
+            r#"const x = 1, y = x + 1; return y;"#,
+            r#"{"returned":true,"ret":2,"logs":[]}"#,
+        ),
+        (
+            r#"for (let i = 0, j = 10; i < j; i++, j--) {} return 1;"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"return (1, 2);"#,
+            r#"{"returned":true,"ret":2,"logs":[]}"#,
+        ),
+        (
+            r#"let n = 0; const r = (n++, n++, n); return r;"#,
+            r#"{"returned":true,"ret":2,"logs":[]}"#,
+        ),
+        (
+            r#"return
+  42;"#,
+            r#"{"returned":false,"logs":[]}"#,
+        ),
+        (
+            r#"let a = 1
+let b = 2
+return a + b"#,
+            r#"{"returned":true,"ret":3,"logs":[]}"#,
+        ),
+        (
+            r#"let i = 1
+let j = i
+++i
+return [i, j]"#,
+            r#"{"returned":true,"ret":[2,1],"logs":[]}"#,
+        ),
+        (
+            r#"const f = () => 1
+(2)
+return 0"#,
+            r#"{"returned":true,"ret":0,"logs":[]}"#,
+        ),
+        (
+            r#"throw
+new Error('x')"#,
+            r#"{"returned":false,"err":"Illegal newline after throw","logs":[]}"#,
+        ),
+        (
+            r#"if (1) 2 else 3"#,
+            r#"{"returned":false,"err":"Unexpected token 'else'","logs":[]}"#,
+        ),
+        (
+            r#"const x = 1 const y = 2; return y;"#,
+            r#"{"returned":false,"err":"Unexpected token 'const'","logs":[]}"#,
+        ),
+        (
+            r#"let x = 5; x
+++
+x; return x;"#,
+            r#"{"returned":true,"ret":6,"logs":[]}"#,
+        ),
+        (
+            r#"return [1, 2,].length;"#,
+            r#"{"returned":true,"ret":2,"logs":[]}"#,
+        ),
+        (
+            r#"return {a: 1,};"#,
+            r#"{"returned":true,"ret":{"a":1},"logs":[]}"#,
+        ),
+        (
+            r#"function f(a, b,) { return a + b; } return f(1, 2,);"#,
+            r#"{"returned":true,"ret":3,"logs":[]}"#,
+        ),
+        (
+            r#"const café = 1; return café;"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            "const a\u{a0}= 1; return a;",
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"// comment
+return 1;"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"return 1 // trailing"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"return 1 /* a
+b */ + 2;"#,
+            r#"{"returned":true,"ret":3,"logs":[]}"#,
+        ),
+        (
+            r#"let x = 1 /* a
+ */ let y = 2; return y;"#,
+            r#"{"returned":true,"ret":2,"logs":[]}"#,
+        ),
+        (
+            r#"return `${1 2}`;"#,
+            r#"{"returned":false,"err":"Missing } in template expression","logs":[]}"#,
+        ),
+        (
+            r#"return `${1, 2}`;"#,
+            r#"{"returned":true,"ret":"2","logs":[]}"#,
+        ),
+        (
+            r#"const x;"#,
+            r#"{"returned":false,"err":"Missing initializer in const declaration","logs":[]}"#,
+        ),
+        (
+            r#"const {a};"#,
+            r#"{"returned":false,"err":"Missing initializer in destructuring declaration","logs":[]}"#,
+        ),
+        (
+            r#"let [b];"#,
+            r#"{"returned":false,"err":"Missing initializer in destructuring declaration","logs":[]}"#,
+        ),
+        (
+            r#"let a, b = 2, c; return [a, b, c];"#,
+            r#"{"returned":true,"ret":[null,2,null],"logs":[]}"#,
+        ),
+        (
+            r#"var q = 1, r = q + 1; return r;"#,
+            r#"{"returned":true,"ret":2,"logs":[]}"#,
+        ),
+        (
+            r#"const a = 1, b = a * 2, c = b * 2; return [a, b, c];"#,
+            r#"{"returned":true,"ret":[1,2,4],"logs":[]}"#,
+        ),
+        (
+            r#"for (let i = 0, j = 3; i < j; i++, j--) { if (i === 1) return [i, j]; } return 'end';"#,
+            r#"{"returned":true,"ret":[1,2],"logs":[]}"#,
+        ),
+        (
+            r#"let n = 0; for (n = 1, n += 1; n < 5; n++) {} return n;"#,
+            r#"{"returned":true,"ret":5,"logs":[]}"#,
+        ),
+        (
+            r#"const f = (a, b = (1, 2)) => a + b; return f(1);"#,
+            r#"{"returned":true,"ret":3,"logs":[]}"#,
+        ),
+        (
+            r#"const f = x => x, y = 2; return [f(1), y];"#,
+            r#"{"returned":true,"ret":[1,2],"logs":[]}"#,
+        ),
+        (
+            r#"for (const x of [1, 2], [3]) {} return 1;"#,
+            r#"{"returned":false,"err":"Unexpected token ','","logs":[]}"#,
+        ),
+        (
+            r#"let s = 0; for (const k in {a: 1}, {b: 2}) { s += k; } return s;"#,
+            r#"{"returned":true,"ret":"0b","logs":[]}"#,
+        ),
+        (
+            r#"const o = {a: 1}; return o['x', 'a'];"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"switch (1, 2) { case (3, 2): return 'two'; } return 'none';"#,
+            r#"{"returned":true,"ret":"two","logs":[]}"#,
+        ),
+        (
+            r#"if (0, 1) return 'yes'; return 'no';"#,
+            r#"{"returned":true,"ret":"yes","logs":[]}"#,
+        ),
+        (
+            r#"let i = 0; while (i++, i < 3) {} return i;"#,
+            r#"{"returned":true,"ret":3,"logs":[]}"#,
+        ),
+        (
+            r#"return"#,
+            r#"{"returned":false,"logs":[]}"#,
+        ),
+        (
+            r#"return /* a
+ */ 5;"#,
+            r#"{"returned":false,"logs":[]}"#,
+        ),
+        (
+            r#"return /* a */ 5;"#,
+            r#"{"returned":true,"ret":5,"logs":[]}"#,
+        ),
+        (
+            r#"let a = 1
+;[2, 3].forEach(x => a += x)
+return a"#,
+            r#"{"returned":true,"ret":6,"logs":[]}"#,
+        ),
+        (
+            r#"let x = 1
+x
+--
+x
+return x"#,
+            r#"{"returned":true,"ret":0,"logs":[]}"#,
+        ),
+        (
+            r#"let t = 0; try { throw 1 } catch (e) { t = e } return t"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"const f = () => { return }
+return f()"#,
+            r#"{"returned":false,"logs":[]}"#,
+        ),
+        (
+            "let a = 1; a\u{2028}return a",
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            "const é = 2; const $ = 3; const _x\u{200d} = 4; return é + $ + _x\u{200d};",
+            r#"{"returned":true,"ret":9,"logs":[]}"#,
+        ),
+        (
+            "const été = 'summer';\u{a0}return été;",
+            r#"{"returned":true,"ret":"summer","logs":[]}"#,
+        ),
+        (
+            "return\u{3000} 1;",
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            "return 1\u{b}+ 1;",
+            r#"{"returned":true,"ret":2,"logs":[]}"#,
+        ),
+        (
+            "// a\rreturn 1",
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"const x = 1 let y = 2;"#,
+            r#"{"returned":false,"err":"Unexpected identifier 'let'","logs":[]}"#,
+        ),
+        (
+            r#"const x = 1 async"#,
+            r#"{"returned":false,"err":"Unexpected token 'async'","logs":[]}"#,
+        ),
+        (
+            r#"const x = 1 undefined"#,
+            r#"{"returned":false,"err":"Unexpected identifier 'undefined'","logs":[]}"#,
+        ),
+        (
+            r#"const x = 1 of"#,
+            r#"{"returned":false,"err":"Unexpected token 'of'","logs":[]}"#,
+        ),
+        (
+            r#"for (;;) { break
+}
+return 'out';"#,
+            r#"{"returned":true,"ret":"out","logs":[]}"#,
+        ),
+    ])
+    .await
+}

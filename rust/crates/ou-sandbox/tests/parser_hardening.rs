@@ -150,10 +150,10 @@ async fn arrow_functions_are_still_told_from_parenthesised_expressions() {
 
     // Arrow parameters must be names, as in JavaScript.
     let bad = run("const f = (1) => 2;").await;
-    assert!(bad
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.starts_with("Expected identifier")));
+    assert_eq!(
+        bad.script_error.as_deref(),
+        Some("Invalid destructuring assignment target")
+    );
     let unclosed = run("const f = (a, b").await;
     assert!(unclosed.script_error.is_some());
 }

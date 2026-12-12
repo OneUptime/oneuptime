@@ -101,12 +101,174 @@ pub enum TokenKind {
     Eof,
 }
 
+/// The reserved words the interpreter reads, as written.
+static KEYWORDS: [(&str, TokenKind); 29] = [
+    ("const", TokenKind::Const),
+    ("let", TokenKind::Let),
+    ("var", TokenKind::Var),
+    ("function", TokenKind::Function),
+    ("async", TokenKind::Async),
+    ("await", TokenKind::Await),
+    ("return", TokenKind::Return),
+    ("if", TokenKind::If),
+    ("else", TokenKind::Else),
+    ("while", TokenKind::While),
+    ("for", TokenKind::For),
+    ("of", TokenKind::Of),
+    ("in", TokenKind::In),
+    ("switch", TokenKind::Switch),
+    ("case", TokenKind::Case),
+    ("default", TokenKind::Default),
+    ("break", TokenKind::Break),
+    ("continue", TokenKind::Continue),
+    ("try", TokenKind::Try),
+    ("catch", TokenKind::Catch),
+    ("finally", TokenKind::Finally),
+    ("throw", TokenKind::Throw),
+    ("new", TokenKind::New),
+    ("typeof", TokenKind::TypeOf),
+    ("void", TokenKind::Void),
+    ("true", TokenKind::True),
+    ("false", TokenKind::False),
+    ("null", TokenKind::Null),
+    ("undefined", TokenKind::Undefined),
+];
+
+/// The punctuators the interpreter reads, as written: longest first, so the
+/// longest one the source has is read.
+static PUNCTUATORS: [(&str, TokenKind); 48] = [
+    ("===", TokenKind::EqEqEq),
+    ("!==", TokenKind::BangEqEq),
+    ("...", TokenKind::Spread),
+    ("??=", TokenKind::QuestionQuestionEq),
+    ("||=", TokenKind::PipePipeEq),
+    ("&&=", TokenKind::AmpAmpEq),
+    ("=>", TokenKind::Arrow),
+    ("==", TokenKind::EqEq),
+    ("!=", TokenKind::BangEq),
+    ("<=", TokenKind::Le),
+    (">=", TokenKind::Ge),
+    ("<<", TokenKind::Shl),
+    (">>", TokenKind::Shr),
+    ("&&", TokenKind::AmpAmp),
+    ("||", TokenKind::PipePipe),
+    ("??", TokenKind::QuestionQuestion),
+    ("?.", TokenKind::QuestionDot),
+    ("++", TokenKind::PlusPlus),
+    ("--", TokenKind::MinusMinus),
+    ("**", TokenKind::StarStar),
+    ("+=", TokenKind::PlusEq),
+    ("-=", TokenKind::MinusEq),
+    ("*=", TokenKind::StarEq),
+    ("/=", TokenKind::SlashEq),
+    ("%=", TokenKind::PercentEq),
+    ("(", TokenKind::LParen),
+    (")", TokenKind::RParen),
+    ("{", TokenKind::LBrace),
+    ("}", TokenKind::RBrace),
+    ("[", TokenKind::LBracket),
+    ("]", TokenKind::RBracket),
+    (",", TokenKind::Comma),
+    (";", TokenKind::Semi),
+    (":", TokenKind::Colon),
+    ("?", TokenKind::Question),
+    (".", TokenKind::Dot),
+    ("+", TokenKind::Plus),
+    ("-", TokenKind::Minus),
+    ("*", TokenKind::Star),
+    ("/", TokenKind::Slash),
+    ("%", TokenKind::Percent),
+    ("=", TokenKind::Eq),
+    ("!", TokenKind::Bang),
+    ("<", TokenKind::Lt),
+    (">", TokenKind::Gt),
+    ("&", TokenKind::Amp),
+    ("|", TokenKind::Pipe),
+    ("^", TokenKind::Caret),
+];
+
+impl TokenKind {
+    /// The reserved word this token is, as written.
+    pub fn keyword(&self) -> Option<&'static str> {
+        KEYWORDS
+            .iter()
+            .find(|(_, kind)| kind == self)
+            .map(|(text, _)| *text)
+    }
+
+    /// V8's SyntaxError for this token where it does not belong:
+    /// "Unexpected token ';'", "Unexpected identifier 'x'".
+    pub fn unexpected(&self) -> SandboxError {
+        let message = match self {
+            Self::Ident(name) => format!("Unexpected identifier '{name}'"),
+            // Names to sloppy-mode JavaScript, not reserved words.
+            Self::Let | Self::Undefined => format!(
+                "Unexpected identifier '{}'",
+                self.keyword().unwrap_or_default()
+            ),
+            Self::Number(_) => "Unexpected number".to_string(),
+            Self::String(_) => "Unexpected string".to_string(),
+            Self::Template(_) => "Unexpected template string".to_string(),
+            // VMRunner wraps the script in a function: what V8 meets where
+            // the script ends is the brace that closes it.
+            Self::Eof => "Unexpected token '}'".to_string(),
+            token => {
+                let text = KEYWORDS
+                    .iter()
+                    .chain(PUNCTUATORS.iter())
+                    .find(|(_, kind)| kind == token)
+                    .map_or("", |(text, _)| *text);
+                format!("Unexpected token '{text}'")
+            }
+        };
+        SandboxError::SyntaxError(message)
+    }
+}
+
+/// V8's SyntaxError for source text that makes no token.
+fn invalid_token() -> SandboxError {
+    SandboxError::SyntaxError("Invalid or unexpected token".to_string())
+}
+
+/// V8's SyntaxError for source text that ends inside a token.
+fn unexpected_end() -> SandboxError {
+    SandboxError::SyntaxError("Unexpected end of input".to_string())
+}
+
+/// A script's tokens, and before each whether a line ended since the one
+/// before it: where a statement may end without a semicolon.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tokens {
+    /// The tokens, ending with `Eof`.
+    pub kinds: Vec<TokenKind>,
+    /// Whether a line terminator comes before each token.
+    pub line_breaks: Vec<bool>,
+}
+
+/// Whether `c`, beyond ASCII, is white space to JavaScript, and whether it
+/// ends a line.
+fn unicode_space(c: char) -> Option<bool> {
+    match c {
+        '\u{2028}' | '\u{2029}' => Some(true),
+        '\u{a0}'
+        | '\u{feff}'
+        | '\u{1680}'
+        | '\u{2000}'..='\u{200a}'
+        | '\u{202f}'
+        | '\u{205f}'
+        | '\u{3000}' => Some(false),
+        _ => None,
+    }
+}
+
 /// Tokenizes ECMAScript source text into a bounded vector of tokens.
-pub fn tokenize(source: &str) -> Result<Vec<TokenKind>, SandboxError> {
+pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
     let bytes = source.as_bytes();
     let len = bytes.len();
     let mut pos = 0usize;
     let mut tokens = Vec::new();
+    let mut line_breaks = Vec::new();
+    let mut line_break = false;
 
     while pos < len {
         if tokens.len() >= MAX_SCRIPT_TOKENS {
@@ -114,39 +276,42 @@ pub fn tokenize(source: &str) -> Result<Vec<TokenKind>, SandboxError> {
                 "Script exceeds maximum allowed token count".to_string(),
             ));
         }
+        // The token just read: whether a line ended before it.
+        if tokens.len() > line_breaks.len() {
+            line_breaks.push(line_break);
+            line_break = false;
+        }
 
         let b = bytes[pos];
-        if b.is_ascii_whitespace() {
+        if b.is_ascii_whitespace() || b == 0x0b {
+            line_break |= b == b'\n' || b == b'\r';
             pos += 1;
+            continue;
+        }
+        let ch = source[pos..].chars().next().unwrap_or_default();
+        if let Some(ends_line) = unicode_space(ch) {
+            line_break |= ends_line;
+            pos += ch.len_utf8();
             continue;
         }
 
         // Line comment `// ...`
         if b == b'/' && pos + 1 < len && bytes[pos + 1] == b'/' {
             pos += 2;
-            while pos < len && bytes[pos] != b'\n' {
+            while pos < len && bytes[pos] != b'\n' && bytes[pos] != b'\r' {
                 pos += 1;
             }
             continue;
         }
 
-        // Block comment `/* ... */`
+        // Block comment `/* ... */`, a line break if one is in it.
         if b == b'/' && pos + 1 < len && bytes[pos + 1] == b'*' {
-            pos += 2;
-            let mut closed = false;
-            while pos + 1 < len {
-                if bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
-                    pos += 2;
-                    closed = true;
-                    break;
-                }
-                pos += 1;
-            }
-            if !closed {
-                return Err(SandboxError::SyntaxError(
-                    "Unterminated block comment".to_string(),
-                ));
-            }
+            let Some(length) = source[pos + 2..].find("*/") else {
+                return Err(invalid_token());
+            };
+            let comment = &source[pos + 2..pos + 2 + length];
+            line_break |= comment.contains(['\n', '\r', '\u{2028}', '\u{2029}']);
+            pos += length + 4;
             continue;
         }
 
@@ -175,149 +340,53 @@ pub fn tokenize(source: &str) -> Result<Vec<TokenKind>, SandboxError> {
         }
 
         // Identifier or keyword
-        if is_ident_start(b) {
+        if is_ident_start(ch) {
             let start = pos;
-            pos += 1;
-            while pos < len && is_ident_continue(bytes[pos]) {
-                pos += 1;
+            pos += ch.len_utf8();
+            while let Some(next) = source[pos..]
+                .chars()
+                .next()
+                .filter(|c| is_ident_continue(*c))
+            {
+                pos += next.len_utf8();
             }
             let word = &source[start..pos];
-            tokens.push(match word {
-                "const" => TokenKind::Const,
-                "let" => TokenKind::Let,
-                "var" => TokenKind::Var,
-                "function" => TokenKind::Function,
-                "async" => TokenKind::Async,
-                "await" => TokenKind::Await,
-                "return" => TokenKind::Return,
-                "if" => TokenKind::If,
-                "else" => TokenKind::Else,
-                "while" => TokenKind::While,
-                "for" => TokenKind::For,
-                "of" => TokenKind::Of,
-                "in" => TokenKind::In,
-                "switch" => TokenKind::Switch,
-                "case" => TokenKind::Case,
-                "default" => TokenKind::Default,
-                "break" => TokenKind::Break,
-                "continue" => TokenKind::Continue,
-                "try" => TokenKind::Try,
-                "catch" => TokenKind::Catch,
-                "finally" => TokenKind::Finally,
-                "throw" => TokenKind::Throw,
-                "new" => TokenKind::New,
-                "typeof" => TokenKind::TypeOf,
-                "void" => TokenKind::Void,
-                "true" => TokenKind::True,
-                "false" => TokenKind::False,
-                "null" => TokenKind::Null,
-                "undefined" => TokenKind::Undefined,
-                other => TokenKind::Ident(other.to_string()),
-            });
+            tokens.push(KEYWORDS.iter().find(|(text, _)| *text == word).map_or_else(
+                || TokenKind::Ident(word.to_string()),
+                |(_, kind)| kind.clone(),
+            ));
             continue;
         }
 
-        // Multi-char and single-char punctuation/operators
+        // The longest punctuator written here.
         let rest = &source[pos..];
-        let (tok, width) = if rest.starts_with("===") {
-            (TokenKind::EqEqEq, 3)
-        } else if rest.starts_with("!==") {
-            (TokenKind::BangEqEq, 3)
-        } else if rest.starts_with("...") {
-            (TokenKind::Spread, 3)
-        } else if rest.starts_with("??=") {
-            (TokenKind::QuestionQuestionEq, 3)
-        } else if rest.starts_with("||=") {
-            (TokenKind::PipePipeEq, 3)
-        } else if rest.starts_with("&&=") {
-            (TokenKind::AmpAmpEq, 3)
-        } else if rest.starts_with("=>") {
-            (TokenKind::Arrow, 2)
-        } else if rest.starts_with("==") {
-            (TokenKind::EqEq, 2)
-        } else if rest.starts_with("!=") {
-            (TokenKind::BangEq, 2)
-        } else if rest.starts_with("<=") {
-            (TokenKind::Le, 2)
-        } else if rest.starts_with(">=") {
-            (TokenKind::Ge, 2)
-        } else if rest.starts_with("<<") {
-            (TokenKind::Shl, 2)
-        } else if rest.starts_with(">>") {
-            (TokenKind::Shr, 2)
-        } else if rest.starts_with("&&") {
-            (TokenKind::AmpAmp, 2)
-        } else if rest.starts_with("||") {
-            (TokenKind::PipePipe, 2)
-        } else if rest.starts_with("??") {
-            (TokenKind::QuestionQuestion, 2)
-        } else if rest.starts_with("?.") {
-            (TokenKind::QuestionDot, 2)
-        } else if rest.starts_with("++") {
-            (TokenKind::PlusPlus, 2)
-        } else if rest.starts_with("--") {
-            (TokenKind::MinusMinus, 2)
-        } else if rest.starts_with("**") {
-            (TokenKind::StarStar, 2)
-        } else if rest.starts_with("+=") {
-            (TokenKind::PlusEq, 2)
-        } else if rest.starts_with("-=") {
-            (TokenKind::MinusEq, 2)
-        } else if rest.starts_with("*=") {
-            (TokenKind::StarEq, 2)
-        } else if rest.starts_with("/=") {
-            (TokenKind::SlashEq, 2)
-        } else if rest.starts_with("%=") {
-            (TokenKind::PercentEq, 2)
-        } else {
-            let single = match b {
-                b'(' => TokenKind::LParen,
-                b')' => TokenKind::RParen,
-                b'{' => TokenKind::LBrace,
-                b'}' => TokenKind::RBrace,
-                b'[' => TokenKind::LBracket,
-                b']' => TokenKind::RBracket,
-                b',' => TokenKind::Comma,
-                b';' => TokenKind::Semi,
-                b':' => TokenKind::Colon,
-                b'?' => TokenKind::Question,
-                b'.' => TokenKind::Dot,
-                b'+' => TokenKind::Plus,
-                b'-' => TokenKind::Minus,
-                b'*' => TokenKind::Star,
-                b'/' => TokenKind::Slash,
-                b'%' => TokenKind::Percent,
-                b'=' => TokenKind::Eq,
-                b'!' => TokenKind::Bang,
-                b'<' => TokenKind::Lt,
-                b'>' => TokenKind::Gt,
-                b'&' => TokenKind::Amp,
-                b'|' => TokenKind::Pipe,
-                b'^' => TokenKind::Caret,
-                _ => {
-                    return Err(SandboxError::SyntaxError(format!(
-                        "Unexpected character '{}' at byte {}",
-                        char::from(b),
-                        pos
-                    )));
-                }
-            };
-            (single, 1)
+        let Some((text, kind)) = PUNCTUATORS.iter().find(|(text, _)| rest.starts_with(text)) else {
+            return Err(invalid_token());
         };
-        tokens.push(tok);
-        pos += width;
+        tokens.push(kind.clone());
+        pos += text.len();
     }
 
+    if tokens.len() > line_breaks.len() {
+        line_breaks.push(line_break);
+    }
     tokens.push(TokenKind::Eof);
-    Ok(tokens)
+    line_breaks.push(true);
+    Ok(Tokens {
+        kinds: tokens,
+        line_breaks,
+    })
 }
 
-fn is_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_' || b == b'$'
+/// Whether `c` starts a name: a letter, `_` or `$`.
+fn is_ident_start(c: char) -> bool {
+    c.is_alphabetic() || c == '_' || c == '$'
 }
 
-fn is_ident_continue(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+/// Whether `c` goes on with a name: a letter, a digit, `_`, `$`, or a
+/// joiner.
+fn is_ident_continue(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$' | '\u{200c}' | '\u{200d}')
 }
 
 /// The escape after a backslash at `pos`, as JavaScript reads it: the
@@ -326,9 +395,7 @@ fn is_ident_continue(b: u8) -> bool {
 /// itself (`\'`, `\a`).
 fn read_escape(source: &str, pos: usize) -> Result<(Option<char>, usize), SandboxError> {
     let Some(esc) = source.get(pos..).and_then(|rest| rest.chars().next()) else {
-        return Err(SandboxError::SyntaxError(
-            "Unterminated string escape".to_string(),
-        ));
+        return Err(invalid_token());
     };
     let next_pos = pos + esc.len_utf8();
     let ch = match esc {
@@ -407,28 +474,23 @@ fn read_unicode_escape(source: &str, pos: usize) -> Result<(Option<char>, usize)
 fn read_string(source: &str, start: usize, quote: u8) -> Result<(String, usize), SandboxError> {
     let mut pos = start + 1;
     let mut out = String::new();
-    let bytes = source.as_bytes();
-    while pos < bytes.len() {
-        let b = bytes[pos];
-        if b == quote {
-            return Ok((out, pos + 1));
-        }
-        if b == b'\\' {
-            let (ch, next) = read_escape(source, pos + 1)?;
-            out.extend(ch);
-            pos = next;
-        } else {
-            let ch = source[pos..]
-                .chars()
-                .next()
-                .ok_or_else(|| SandboxError::SyntaxError("Unterminated string".to_string()))?;
-            out.push(ch);
-            pos += ch.len_utf8();
+    while let Some(ch) = source[pos..].chars().next() {
+        match ch {
+            _ if ch == char::from(quote) => return Ok((out, pos + 1)),
+            '\\' => {
+                let (escaped, next) = read_escape(source, pos + 1)?;
+                out.extend(escaped);
+                pos = next;
+            }
+            // A line ends a string only where it is escaped.
+            '\n' | '\r' => return Err(invalid_token()),
+            _ => {
+                out.push(ch);
+                pos += ch.len_utf8();
+            }
         }
     }
-    Err(SandboxError::SyntaxError(
-        "Unterminated string literal".to_string(),
-    ))
+    Err(invalid_token())
 }
 
 fn read_template(source: &str, start: usize) -> Result<(RawTemplateParts, usize), SandboxError> {
@@ -474,48 +536,50 @@ fn read_template(source: &str, start: usize) -> Result<(RawTemplateParts, usize)
                 }
             }
             if depth != 0 {
-                return Err(SandboxError::SyntaxError(
-                    "Unterminated template expression".to_string(),
-                ));
+                return Err(unexpected_end());
             }
             let expr_src = source[expr_start..pos].to_string();
             pos += 1; // skip '}'
             parts.push((std::mem::take(&mut current_text), Some(expr_src)));
         } else {
-            let ch = source[pos..]
-                .chars()
-                .next()
-                .ok_or_else(|| SandboxError::SyntaxError("Unterminated template".to_string()))?;
+            let ch = source[pos..].chars().next().unwrap_or_default();
             current_text.push(ch);
             pos += ch.len_utf8();
         }
     }
-    Err(SandboxError::SyntaxError(
-        "Unterminated template literal".to_string(),
-    ))
+    Err(unexpected_end())
 }
 
 fn read_number(source: &str, start: usize) -> Result<(f64, usize), SandboxError> {
     let bytes = source.as_bytes();
-    let mut pos = start;
-    if pos + 2 <= bytes.len()
-        && bytes[pos] == b'0'
-        && (bytes[pos + 1] == b'x' || bytes[pos + 1] == b'X')
-    {
-        pos += 2;
-        let hex_start = pos;
-        while pos < bytes.len() && bytes[pos].is_ascii_hexdigit() {
-            pos += 1;
+    let radix = match bytes.get(start + 1) {
+        _ if bytes[start] != b'0' => 10,
+        Some(b'x' | b'X') => 16,
+        Some(b'o' | b'O') => 8,
+        Some(b'b' | b'B') => 2,
+        _ => 10,
+    };
+    if radix != 10 {
+        let (value, digits, end) = read_digits(source, start + 2, radix);
+        if digits == 0 {
+            return Err(invalid_token());
         }
-        let raw = &source[hex_start..pos];
-        let val = u64::from_str_radix(raw, 16)
-            .map_err(|_| SandboxError::SyntaxError(format!("Invalid hex number: 0x{raw}")))?;
-        return Ok((val as f64, pos));
+        return Ok((value, end));
+    }
+    // A legacy octal literal, as sloppy-mode code reads it: 017 is 15, but
+    // 018 is eighteen.
+    let (_, digits, end) = read_digits(source, start, 10);
+    if bytes[start] == b'0'
+        && digits > 1
+        && source[start..end]
+            .bytes()
+            .all(|b| (b'0'..=b'7').contains(&b))
+    {
+        let (value, _, _) = read_digits(source, start, 8);
+        return Ok((value, end));
     }
 
-    while pos < bytes.len() && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_') {
-        pos += 1;
-    }
+    let mut pos = end;
     if pos < bytes.len() && bytes[pos] == b'.' {
         pos += 1;
         while pos < bytes.len() && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_') {
@@ -533,8 +597,30 @@ fn read_number(source: &str, start: usize) -> Result<(f64, usize), SandboxError>
     }
 
     let cleaned: String = source[start..pos].chars().filter(|c| *c != '_').collect();
-    let num = cleaned
-        .parse::<f64>()
-        .map_err(|_| SandboxError::SyntaxError(format!("Invalid numeric literal: {cleaned}")))?;
+    let num = cleaned.parse::<f64>().map_err(|_| invalid_token())?;
     Ok((num, pos))
+}
+
+/// The digits of `radix` from `start`, separators skipped: their value,
+/// rounded once as JavaScript rounds a literal, how many there are, and
+/// where they end.
+fn read_digits(source: &str, start: usize, radix: u32) -> (f64, usize, usize) {
+    let mut exact: Option<u128> = Some(0);
+    let mut approximate = 0.0f64;
+    let mut digits = 0;
+    let mut end = start;
+    for byte in source.as_bytes()[start..].iter() {
+        if *byte != b'_' {
+            let Some(digit) = char::from(*byte).to_digit(radix) else {
+                break;
+            };
+            exact = exact
+                .and_then(|value| value.checked_mul(u128::from(radix)))
+                .and_then(|value| value.checked_add(u128::from(digit)));
+            approximate = approximate * f64::from(radix) + f64::from(digit);
+            digits += 1;
+        }
+        end += 1;
+    }
+    (exact.map_or(approximate, |value| value as f64), digits, end)
 }
