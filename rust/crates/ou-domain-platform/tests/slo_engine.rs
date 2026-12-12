@@ -5,7 +5,6 @@ mod common;
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use common::{api_key_headers, member_headers, send, send_json, user_headers, TestResult};
-use ou_domain_platform::build_router;
 use ou_domain_platform::slo::{
     calendar_month_window, compute_burn_rate, compute_counter_metric_sli, compute_error_budget,
     compute_event_sli, compute_histogram_metric_sli, compute_slo_policy_tier, compute_slo_status,
@@ -22,6 +21,7 @@ use ou_domain_platform::state::{
     SloErrorBudgetPolicyTierRecord, SloEventBucket, SloMetricKind, SloMetricQueryConfig,
     SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
 };
+use ou_domain_platform::{build_router, PlatformError};
 use serde_json::{json, Map};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -1391,6 +1391,92 @@ fn request_counting_is_planned_as_plan_request_counting_does() -> TestResult {
     assert_eq!(
         young.forward,
         Some((dt(2026, 3, 2, 11, 55, 0)?, dt(2026, 3, 2, 12, 10, 0)?))
+    );
+    Ok(())
+}
+
+/// Calendar months are cut as SloUtil.getCalendarMonthWindow cuts them with
+/// moment-timezone (each case below is what Node answers): a month whose
+/// midnight a DST gap skips starts when the day does, and ends a month of
+/// wall time later; an ambiguous midnight keeps the offset of the moment it
+/// was reached from; zone names are read in any case, untrimmed, and an
+/// empty one is UTC.
+#[test]
+fn calendar_months_are_cut_as_moment_timezone_cuts_them() -> TestResult {
+    let cases = [
+        // Paraguay's clocks went from 00:00 to 01:00 on 1 October 2017.
+        (
+            "America/Asuncion",
+            dt(2017, 10, 15, 12, 0, 0)?,
+            dt(2017, 10, 1, 4, 0, 0)?,
+            dt(2017, 11, 1, 4, 0, 0)?,
+        ),
+        (
+            "America/Asuncion",
+            dt(2017, 9, 15, 12, 0, 0)?,
+            dt(2017, 9, 1, 4, 0, 0)?,
+            dt(2017, 10, 1, 4, 0, 0)?,
+        ),
+        // Cuba's 00:00-01:00 happened twice on 1 November 2015.
+        (
+            "America/Havana",
+            dt(2015, 11, 15, 12, 0, 0)?,
+            dt(2015, 11, 1, 5, 0, 0)?,
+            dt(2015, 12, 1, 5, 0, 0)?,
+        ),
+        (
+            "America/Havana",
+            dt(2015, 10, 15, 12, 0, 0)?,
+            dt(2015, 10, 1, 4, 0, 0)?,
+            dt(2015, 11, 1, 4, 0, 0)?,
+        ),
+        (
+            "america/new_york",
+            dt(2024, 2, 10, 0, 0, 0)?,
+            dt(2024, 2, 1, 5, 0, 0)?,
+            dt(2024, 3, 1, 5, 0, 0)?,
+        ),
+        (
+            "America_New_York",
+            dt(2024, 2, 10, 0, 0, 0)?,
+            dt(2024, 2, 1, 5, 0, 0)?,
+            dt(2024, 3, 1, 5, 0, 0)?,
+        ),
+        (
+            "utc",
+            dt(2024, 2, 10, 0, 0, 0)?,
+            dt(2024, 2, 1, 0, 0, 0)?,
+            dt(2024, 3, 1, 0, 0, 0)?,
+        ),
+        (
+            "",
+            dt(2024, 2, 10, 0, 0, 0)?,
+            dt(2024, 2, 1, 0, 0, 0)?,
+            dt(2024, 3, 1, 0, 0, 0)?,
+        ),
+    ];
+    for (zone, at, start, end) in cases {
+        let window = calendar_month_window(Some(zone), at)?;
+        assert_eq!(
+            (window.start_date, window.end_date),
+            (start, end),
+            "{zone} {at}"
+        );
+        assert_eq!(
+            window.total_seconds_in_full_period,
+            (end - start).num_seconds() as f64,
+            "{zone} {at}"
+        );
+    }
+    let untrimmed = calendar_month_window(Some(" UTC"), dt(2024, 2, 10, 0, 0, 0)?);
+    assert!(
+        matches!(untrimmed, Err(PlatformError::BadData(ref m)) if m == "Unknown timezone:  UTC"),
+        "{untrimmed:?}"
+    );
+    let end_of_time = calendar_month_window(None, DateTime::<Utc>::MAX_UTC);
+    assert!(
+        matches!(end_of_time, Err(PlatformError::BadData(ref m)) if m == "Invalid month end in UTC"),
+        "{end_of_time:?}"
     );
     Ok(())
 }

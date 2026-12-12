@@ -14,7 +14,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Days, Duration, FixedOffset, LocalResult, Months, NaiveDateTime, NaiveTime,
+    Offset, TimeZone, Utc,
+};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -834,36 +837,77 @@ pub fn rolling_compliance_window(
     (now - Duration::days(days), now)
 }
 
-/// Resolves a `CalendarMonth` compliance window in an IANA timezone (default `"UTC"`),
-/// returning exact `total_seconds_in_full_period` including DST transitions (±3600s).
+/// Looks a timezone up as moment-timezone's `Moment.tz.zone` does: in any
+/// case, with `_` and `/` read alike.
+fn find_zone(name: &str) -> Option<Tz> {
+    let normalize = |text: &str| text.to_lowercase().replace('/', "_");
+    let wanted = normalize(name);
+    chrono_tz::TZ_VARIANTS
+        .iter()
+        .copied()
+        .find(|zone| normalize(zone.name()) == wanted)
+}
+
+/// A wall time in `tz` as moment-timezone reads one when a moment is moved
+/// to it: an ambiguous time keeps the offset the moment had (`kept`) when it
+/// is one of the two, else takes the earlier; a time a DST gap skips is
+/// read with the offset in force before the gap, which moves it forward by
+/// the gap's length (00:00 on a day that starts at 01:00 is 01:00).
+fn resolve_wall_time(tz: Tz, wall: NaiveDateTime, kept: FixedOffset) -> DateTime<Tz> {
+    match tz.from_local_datetime(&wall) {
+        LocalResult::Single(at) => at,
+        LocalResult::Ambiguous(earlier, later) => {
+            if later.offset().fix() == kept {
+                later
+            } else {
+                earlier
+            }
+        }
+        LocalResult::None => {
+            let day_before = wall.checked_sub_signed(Duration::days(1)).unwrap_or(wall);
+            let before_gap = tz.offset_from_utc_datetime(&day_before).fix();
+            let instant = wall
+                .checked_sub_signed(Duration::seconds(i64::from(before_gap.local_minus_utc())))
+                .unwrap_or(wall);
+            Utc.from_utc_datetime(&instant).with_timezone(&tz)
+        }
+    }
+}
+
+/// `Moment.tz(at, tz).startOf("month")`.
+fn month_start(tz: Tz, at: DateTime<Utc>) -> DateTime<Tz> {
+    let local = at.with_timezone(&tz);
+    let first_day = local
+        .date_naive()
+        .checked_sub_days(Days::new(u64::from(local.day0())))
+        .unwrap_or(local.date_naive());
+    resolve_wall_time(tz, first_day.and_time(NaiveTime::MIN), local.offset().fix())
+}
+
+/// `moment.clone().add(months, "months")`: the same wall time that many
+/// months on, or None past the end of time.
+fn add_months(at: DateTime<Tz>, months: u32) -> Option<DateTime<Tz>> {
+    let wall = at.naive_local().checked_add_months(Months::new(months))?;
+    Some(resolve_wall_time(at.timezone(), wall, at.offset().fix()))
+}
+
+/// Resolves a `CalendarMonth` compliance window as
+/// `SloUtil.getCalendarMonthWindow` does: in the SLO's timezone - none, or
+/// an empty name, is UTC; any other is looked up as moment-timezone looks
+/// it up, untrimmed - from the start of the month `at` is in to the same
+/// wall time a month later, so `total_seconds_in_full_period` is the real
+/// length of the month, DST included (+-3600s). A month whose midnight a
+/// DST gap skips starts when the day does, as moment's does. A month that
+/// ends past the end of time (chrono's, not JavaScript's) is refused.
 pub fn calendar_month_window(
     timezone: Option<&str>,
     at: DateTime<Utc>,
 ) -> Result<CalendarMonthWindow, PlatformError> {
-    let tz_name = timezone
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("UTC");
-    let tz: Tz = tz_name
-        .parse()
-        .map_err(|_| PlatformError::BadData(format!("Unknown timezone: {tz_name}")))?;
-
-    let local = at.with_timezone(&tz);
-    let year = local.year();
-    let month = local.month();
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-
-    let start_local = tz
-        .with_ymd_and_hms(year, month, 1, 0, 0, 0)
-        .earliest()
-        .ok_or_else(|| PlatformError::BadData(format!("Invalid month start in {tz_name}")))?;
-    let end_local = tz
-        .with_ymd_and_hms(next_year, next_month, 1, 0, 0, 0)
-        .earliest()
+    let tz_name = timezone.filter(|name| !name.is_empty()).unwrap_or("UTC");
+    let tz = find_zone(tz_name)
+        .ok_or_else(|| PlatformError::BadData(format!("Unknown timezone: {tz_name}")))?;
+    let start_local = month_start(tz, at);
+    let end_local = add_months(start_local, 1)
         .ok_or_else(|| PlatformError::BadData(format!("Invalid month end in {tz_name}")))?;
 
     let start_date = start_local.with_timezone(&Utc);
