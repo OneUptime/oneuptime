@@ -2,6 +2,7 @@
 //! single-episode membership enforcement `RecordInAnotherEpisode`, waiting buffer,
 //! reopen window, inactivity auto-resolution, and flapping detection).
 
+use crate::record_locks::RecordLocks;
 use crate::state::{
     DomainClock, DomainError, EpisodeKind, EpisodeMemberRecord, EpisodeRecord, IncidentsStore,
     NumberKind, PrivacyScope, StateTimelineRecordKind,
@@ -18,7 +19,6 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
-use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 /// Label under which the private-title HMAC key is derived from `ENCRYPTION_SECRET`.
@@ -275,9 +275,12 @@ pub struct FlappingEvaluation {
 struct BufferedRecord {
     record: GroupableRecord,
     buffered_at: DateTime<Utc>,
+    /// How long the record waits: its rule's window as it was buffered.
+    window: Duration,
 }
 
-type GroupLockMap = HashMap<(String, String), Arc<AsyncMutex<()>>>;
+/// A group: the project's id, lower-cased, and the group's key.
+type GroupKey = (String, String);
 
 /// Priority-ordered episode grouping engine with per-group locking, HMAC title privacy,
 /// single-episode membership enforcement, waiting buffer, reopen, inactivity & flapping.
@@ -304,14 +307,17 @@ pub struct EpisodeGroupingEngine {
     timeline_engine: Arc<StateTimelineEngine>,
     encryption_secret: String,
     clock: Arc<dyn DomainClock>,
-    group_locks: SyncMutex<GroupLockMap>,
-    waiting_buffer: SyncMutex<HashMap<(String, String), Vec<BufferedRecord>>>,
+    /// Each group's lock, while it is held or waited for.
+    group_locks: RecordLocks<GroupKey>,
+    /// The records each group holds back until its rule's minimum count: a group is dropped
+    /// once it opens its episode, or once none of its records waits any longer.
+    waiting_buffer: SyncMutex<HashMap<GroupKey, Vec<BufferedRecord>>>,
 }
 
 impl fmt::Debug for EpisodeGroupingEngine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EpisodeGroupingEngine")
-            .field("active_group_locks", &self.group_locks.lock().len())
+            .field("active_group_locks", &self.group_locks.len())
             .field("buffered_groups", &self.waiting_buffer.lock().len())
             .finish()
     }
@@ -330,18 +336,9 @@ impl EpisodeGroupingEngine {
             timeline_engine,
             encryption_secret,
             clock,
-            group_locks: SyncMutex::new(HashMap::new()),
+            group_locks: RecordLocks::new(),
             waiting_buffer: SyncMutex::new(HashMap::new()),
         }
-    }
-
-    fn group_lock(&self, project_id: &str, group_key: &str) -> Arc<AsyncMutex<()>> {
-        let mut guard = self.group_locks.lock();
-        Arc::clone(
-            guard
-                .entry((project_id.to_lowercase(), group_key.to_string()))
-                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
-        )
     }
 
     /// Builds the raw (unhashed, unfitted) multi-dimension grouping key for `(rule, record)`.
@@ -564,15 +561,16 @@ impl EpisodeGroupingEngine {
         // Lock by canonical hashed key so public & private records with the same logical title
         // serialize on the exact same per-group mutex!
         let lock_key = match_keys.last().unwrap_or(&store_key).clone();
-        let lock = self.group_lock(&record.project_id, &lock_key);
-        let _guard = lock.lock().await;
+        let group: GroupKey = (record.project_id.to_lowercase(), lock_key);
+        let _guard = self.group_locks.lock(group.clone()).await;
 
         let now = self.clock.now();
         let window_mins = rule
             .time_window_minutes
             .filter(|&m| m > 0)
             .unwrap_or(DEFAULT_GROUPING_TIME_WINDOW_MINUTES);
-        let window_cutoff = now - Duration::minutes(window_mins);
+        let window = Duration::minutes(window_mins);
+        let window_cutoff = now - window;
 
         let episodes = self
             .store
@@ -693,10 +691,12 @@ impl EpisodeGroupingEngine {
         // 3. Waiting buffer when minimum_count > 1.
         let min_count = rule.minimum_count.max(1);
         let records_to_group: Vec<GroupableRecord> = if min_count > 1 {
-            let mut buf_guard = self.waiting_buffer.lock();
-            let entry = buf_guard
-                .entry((record.project_id.to_lowercase(), lock_key.clone()))
-                .or_default();
+            let mut buffer = self.waiting_buffer.lock();
+            // Other groups none of whose records waits any longer are let go.
+            buffer.retain(|key, waiting| {
+                key == &group || waiting.iter().any(|b| b.buffered_at >= now - b.window)
+            });
+            let entry = buffer.entry(group.clone()).or_default();
             // Evict expired buffered records outside timeWindowMinutes.
             entry.retain(|b| b.buffered_at >= window_cutoff);
             if !entry
@@ -706,6 +706,7 @@ impl EpisodeGroupingEngine {
                 entry.push(BufferedRecord {
                     record: record.clone(),
                     buffered_at: now,
+                    window,
                 });
             }
             if entry.len() < min_count {
@@ -715,8 +716,13 @@ impl EpisodeGroupingEngine {
                     minimum_count: min_count,
                 });
             }
-            let drained = std::mem::take(entry);
-            drained.into_iter().map(|b| b.record).collect()
+            // The group opens its episode: nothing of it waits any longer.
+            buffer
+                .remove(&group)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|b| b.record)
+                .collect()
         } else {
             vec![record.clone()]
         };

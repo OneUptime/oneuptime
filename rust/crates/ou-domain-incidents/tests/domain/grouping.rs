@@ -550,7 +550,58 @@ async fn a_record_waits_until_enough_like_it_arrive_inside_the_window() -> TestR
     let mut ids: Vec<String> = members.into_iter().map(|m| m.record_id).collect();
     ids.sort();
     assert_eq!(ids, vec!["i2".to_string(), "i3".to_string()]);
-    assert!(format!("{engine:?}").starts_with("EpisodeGroupingEngine { active_group_locks: 1"));
+    // The group's lock is let go, and so is the group, once it opened its episode (#13875).
+    assert_eq!(
+        format!("{engine:?}"),
+        "EpisodeGroupingEngine { active_group_locks: 0, buffered_groups: 0 }"
+    );
+    Ok(())
+}
+
+/// A group nobody added to while its records waited is let go as other records arrive, so
+/// groups that never reach their count do not pile up (#13875).
+#[tokio::test]
+async fn a_group_none_of_whose_records_waits_any_longer_is_let_go() -> TestResult {
+    let (domain, _, _, _, _, clock) = seeded(false).await?;
+    let t0 = at(2026, 5, 1, 9, 0)?;
+    clock.set(t0);
+    let engine = &domain.grouping_engine;
+    let mut pair = rule("r", 1);
+    pair.minimum_count = 2;
+    pair.time_window_minutes = Some(10);
+    let rules = std::slice::from_ref(&pair);
+    let groups = |count: usize| {
+        format!("EpisodeGroupingEngine {{ active_group_locks: 0, buffered_groups: {count} }}")
+    };
+
+    engine
+        .process_record(rules, record("i1", "CPU 1", t0))
+        .await?;
+    // Its window's last moment: the first still waits.
+    clock.set(t0 + Duration::minutes(10));
+    engine
+        .process_record(rules, record("i2", "Disk 1", t0))
+        .await?;
+    assert_eq!(format!("{engine:?}"), groups(2));
+
+    // Past it, the first group is let go as the next record arrives.
+    clock.set(t0 + Duration::minutes(10) + Duration::milliseconds(1));
+    engine
+        .process_record(rules, record("i3", "Memory 1", t0))
+        .await?;
+    assert_eq!(format!("{engine:?}"), groups(2));
+    let outcome = engine
+        .process_record(rules, record("i4", "Disk 2", t0))
+        .await?;
+    assert_eq!(
+        outcome,
+        GroupingOutcome::CreatedEpisode {
+            episode_id: created_episode(&outcome)?,
+            rule_id: "r".to_string(),
+            member_count: 2,
+        }
+    );
+    assert_eq!(format!("{engine:?}"), groups(1));
     Ok(())
 }
 
