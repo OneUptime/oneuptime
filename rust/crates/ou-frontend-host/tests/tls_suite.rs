@@ -5,13 +5,14 @@
 use ou_frontend_host::tls::{
     generate_self_signed_with_window, parse_proxy_protocol, parse_ssl_ecdh_curve, parse_x509_der,
     validate_own_cert_files, validate_own_cert_pem, CertFindingLevel, CertificatePairPem,
-    CertificateSource, KeyExchangeGroup, ListenerRole, ListenerTopology, OwnCertValidation,
-    ProxyProtocolVersion, SniCertResolver, TlsError, TlsPolicy, TlsProtocolPolicy,
+    CertificateSource, CidrEntry, KeyExchangeGroup, ListenerRole, ListenerTopology,
+    OwnCertValidation, ProxyProtocolVersion, SniCertResolver, TlsError, TlsPolicy,
+    TlsProtocolPolicy, TrustedProxyAllowlist,
 };
 
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use tempfile::tempdir;
 
@@ -1012,5 +1013,68 @@ fn hosts_certificate_from_the_app_is_served_at_once_to_its_other_names() -> Test
             "{name:?}"
         );
     }
+    Ok(())
+}
+
+/// NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES is read as envsubst-on-templates.sh reads it: split
+/// at commas, spaces, tabs and line breaks, each entry what is_address_or_range takes (and
+/// set_real_ip_from after it): four numbers of up to three digits from 0 to 255, leading
+/// zeros read as decimal, or eight hex groups (fewer around one "::") without an IPv4
+/// address in them, and a prefix of up to three digits after one slash.
+#[test]
+fn trusted_addresses_are_read_as_envsubst_on_templates_reads_them() -> TestResult {
+    let allowlist = TrustedProxyAllowlist::parse_env(Some(
+        "010.0.0.1, 172.16.0.0/012\t2001:DB8::/32\n::ffff:10.0.0.1 10.0.0.0/+8 10.0.0.0/0032 \
+         10.0.0.9\r 1.2.3.4/33 ::/129 1.2.3 1.2.3.4.5 1.2.3.256 1.2.3.0012 .1.2.3 1..2.3 \
+         10.0.0.0/8/9 10.0.0.0/ fe80::1%eth0 [::1] ::",
+    ));
+    assert_eq!(
+        allowlist.entries(),
+        [
+            CidrEntry::V4 {
+                addr: Ipv4Addr::new(10, 0, 0, 1),
+                prefix: 32
+            },
+            CidrEntry::V4 {
+                addr: Ipv4Addr::new(172, 16, 0, 0),
+                prefix: 12
+            },
+            CidrEntry::V6 {
+                addr: "2001:db8::".parse::<Ipv6Addr>()?,
+                prefix: 32
+            },
+            CidrEntry::V6 {
+                addr: Ipv6Addr::UNSPECIFIED,
+                prefix: 128
+            },
+        ]
+    );
+    let left_out = [
+        "::ffff:10.0.0.1",
+        "10.0.0.0/+8",
+        "10.0.0.0/0032",
+        "10.0.0.9\r",
+        "1.2.3.4/33",
+        "::/129",
+        "1.2.3",
+        "1.2.3.4.5",
+        "1.2.3.256",
+        "1.2.3.0012",
+        ".1.2.3",
+        "1..2.3",
+        "10.0.0.0/8/9",
+        "10.0.0.0/",
+        "fe80::1%eth0",
+        "[::1]",
+    ]
+    .map(|entry| {
+        format!(
+            "NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES names \"{entry}\", which is no IP address or CIDR range, so it is left out."
+        )
+    });
+    assert_eq!(allowlist.warnings(), left_out);
+    assert!(allowlist.is_trusted(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
+    assert!(allowlist.is_trusted(IpAddr::V4(Ipv4Addr::new(172, 31, 255, 255))));
+    assert!(!allowlist.is_trusted(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))));
     Ok(())
 }

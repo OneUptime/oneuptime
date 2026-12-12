@@ -2880,44 +2880,53 @@ pub enum CidrEntry {
 }
 
 impl CidrEntry {
-    /// Parses a single IP address or CIDR range string.
+    /// Parses an IP address or CIDR range as `envsubst-on-templates.sh`'s
+    /// `is_address_or_range` takes it, and `set_real_ip_from` after it: four numbers of up
+    /// to three digits from 0 to 255 separated by dots, leading zeros read as decimal, or
+    /// eight groups of up to four hex digits separated by colons (fewer around one "::"),
+    /// without an IPv4 address written in them; either with a prefix length of up to three
+    /// digits, at most 32 or 128, after one slash.
     pub fn parse(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let (addr_str, prefix_opt) = match trimmed.split_once('/') {
-            Some((a, p)) => (a, Some(p)),
-            None => (trimmed, None),
+        let entry = raw.trim_matches([' ', '\t', '\n']);
+        let (address, prefix) = match entry.split_once('/') {
+            Some((address, prefix)) => {
+                if prefix.is_empty()
+                    || prefix.len() > 3
+                    || !prefix.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return None;
+                }
+                (address, Some(prefix.parse::<u8>().ok()?))
+            }
+            None => (entry, None),
         };
-        let ip: IpAddr = addr_str.parse().ok()?;
-        match ip {
-            IpAddr::V4(v4) => {
-                let prefix = match prefix_opt {
-                    Some(p) => {
-                        let parsed: u8 = p.parse().ok()?;
-                        if parsed > 32 {
-                            return None;
-                        }
-                        parsed
-                    }
-                    None => 32,
-                };
-                Some(Self::V4 { addr: v4, prefix })
+        if address.contains(':') {
+            if !address.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+                return None;
             }
-            IpAddr::V6(v6) => {
-                let prefix = match prefix_opt {
-                    Some(p) => {
-                        let parsed: u8 = p.parse().ok()?;
-                        if parsed > 128 {
-                            return None;
-                        }
-                        parsed
-                    }
-                    None => 128,
-                };
-                Some(Self::V6 { addr: v6, prefix })
+            let prefix = prefix.unwrap_or(128);
+            (prefix <= 128).then_some(Self::V6 {
+                addr: address.parse().ok()?,
+                prefix,
+            })
+        } else {
+            let mut octets = [0u8; 4];
+            let mut numbers = address.split('.');
+            for octet in &mut octets {
+                let number = numbers.next()?;
+                if number.is_empty()
+                    || number.len() > 3
+                    || !number.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return None;
+                }
+                *octet = number.parse().ok()?;
             }
+            let prefix = prefix.unwrap_or(32);
+            (numbers.next().is_none() && prefix <= 32).then_some(Self::V4 {
+                addr: Ipv4Addr::from(octets),
+                prefix,
+            })
         }
     }
 
@@ -2954,21 +2963,20 @@ pub struct TrustedProxyAllowlist {
 }
 
 impl TrustedProxyAllowlist {
-    /// Parses a comma- and/or whitespace-separated list of IP addresses and CIDR ranges.
+    /// Parses NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES as `envsubst-on-templates.sh` does: IP
+    /// addresses and CIDR ranges separated by commas, spaces, tabs or line breaks, with its
+    /// warning for each entry it leaves out.
     pub fn parse_env(raw: Option<&str>) -> Self {
         let mut entries = Vec::new();
         let mut warnings = Vec::new();
         let Some(text) = raw else {
             return Self { entries, warnings };
         };
-        for token in text
-            .split(|c: char| c == ',' || c.is_ascii_whitespace())
-            .filter(|s| !s.is_empty())
-        {
+        for token in text.split([',', ' ', '\t', '\n']).filter(|s| !s.is_empty()) {
             match CidrEntry::parse(token) {
                 Some(entry) => entries.push(entry),
                 None => warnings.push(format!(
-                    "NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES ignores invalid entry '{token}'"
+                    "NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES names \"{token}\", which is no IP address or CIDR range, so it is left out."
                 )),
             }
         }
