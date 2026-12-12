@@ -1097,3 +1097,31 @@ fn a_prefix_is_measured_and_trimmed_as_javascript_does() -> TestResult {
     );
     Ok(())
 }
+#[test]
+fn a_state_is_found_by_its_id_as_node_reads_it_trimmed_and_in_any_case() {
+    // StateMove.ts compares ids trimmed and lower-cased on both sides, so a
+    // state stored with spaces around its id keeps its place in the list.
+    let mut states = three_states();
+    for s in &mut states {
+        s.id = format!(" {} ", s.id.to_uppercase());
+    }
+    assert!(!StateMoveUtil::is_move_allowed(
+        &states,
+        Some(ST_RES),
+        ST_ACK
+    ));
+    assert!(!StateMoveUtil::is_move_allowed(
+        &states,
+        Some(ST_ACK),
+        ST_CREATED
+    ));
+    assert!(StateMoveUtil::is_move_allowed(
+        &states,
+        Some(ST_CREATED),
+        ST_ACK
+    ));
+    assert_eq!(
+        StateMoveUtil::get_states_to_move_to(&states, Some(ST_ACK)).len(),
+        1
+    );
+}

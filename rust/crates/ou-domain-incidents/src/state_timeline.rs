@@ -155,9 +155,7 @@ impl StateMoveUtil {
         if to_id.is_empty() {
             return false;
         }
-        let to = states
-            .iter()
-            .find(|s| s.id.eq_ignore_ascii_case(&to_id))
+        let to = Self::find_state(states, &to_id)
             .map(StateMoveState::from)
             .unwrap_or(StateMoveState {
                 id: to_id,
@@ -168,9 +166,7 @@ impl StateMoveUtil {
             return true;
         };
         let from_id = from_raw.to_lowercase();
-        let from = states
-            .iter()
-            .find(|s| s.id.eq_ignore_ascii_case(&from_id))
+        let from = Self::find_state(states, &from_id)
             .map(StateMoveState::from)
             .unwrap_or(StateMoveState {
                 id: from_id,
@@ -178,6 +174,12 @@ impl StateMoveUtil {
                 order: None,
             });
         from.id != to.id && Self::is_after(&to, &from) != Some(false)
+    }
+
+    /// The state whose id, trimmed and lower-cased as `StateMove.ts` reads every id, is `id`
+    /// (already trimmed and lower-cased).
+    fn find_state<'a>(states: &'a [StateDefinition], id: &str) -> Option<&'a StateDefinition> {
+        states.iter().find(|s| s.id.trim().to_lowercase() == id)
     }
 
     /// Filters `states` to those a record in `current_state_id` may move to next.
