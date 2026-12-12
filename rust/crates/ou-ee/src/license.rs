@@ -1560,6 +1560,15 @@ impl LicenseServerRateLimitBucket {
             per_ip_limit,
         }
     }
+
+    /// The prefix of the bucket's environment variables (`envPrefix`).
+    fn env_prefix(self) -> &'static str {
+        match self {
+            Self::Validate => "ENTERPRISE_LICENSE_VALIDATE_RATE_LIMIT",
+            Self::ReportUserCount => "ENTERPRISE_LICENSE_REPORT_USER_COUNT_RATE_LIMIT",
+            Self::LicensePage => "ENTERPRISE_LICENSE_PAGE_RATE_LIMIT",
+        }
+    }
 }
 
 /// One bucket's window and limits (`LicenseServerRateLimitBucketConfig`).
@@ -1571,6 +1580,35 @@ pub struct LicenseServerRateLimitConfig {
     pub per_license_key_limit: u64,
     /// Requests one address may make in a window, whatever key they name.
     pub per_ip_limit: u64,
+}
+
+impl LicenseServerRateLimitConfig {
+    /// `bucket`'s window and limits as Node's `getBucketConfig` reads them from `env`:
+    /// `<prefix>_WINDOW_SECONDS`, `<prefix>_PER_LICENSE_KEY_PER_WINDOW` and
+    /// `<prefix>_PER_IP_PER_WINDOW`, each a whole number of at least 1
+    /// (`parseIntEnvVar`); anything else is logged and the default kept.
+    pub fn from_env(bucket: LicenseServerRateLimitBucket, env: &EnvSource) -> Self {
+        let defaults = bucket.default_config();
+        let prefix = bucket.env_prefix();
+        let read = |suffix: &str, default: u64| {
+            let mut warnings = Vec::new();
+            let key = format!("{prefix}_{suffix}");
+            let default_value = i64::try_from(default).unwrap_or(i64::MAX);
+            let value = env.parse_int(&key, default_value, Some(1), None, &mut warnings);
+            for warning in warnings {
+                tracing::warn!(key = %warning.key, "{}", warning.message);
+            }
+            u64::try_from(value).unwrap_or(default)
+        };
+        Self {
+            window_seconds: read("WINDOW_SECONDS", defaults.window_seconds),
+            per_license_key_limit: read(
+                "PER_LICENSE_KEY_PER_WINDOW",
+                defaults.per_license_key_limit,
+            ),
+            per_ip_limit: read("PER_IP_PER_WINDOW", defaults.per_ip_limit),
+        }
+    }
 }
 
 /// Which counter refused a request (`LicenseServerRateLimitScope`).
@@ -1621,14 +1659,24 @@ impl LicenseServerRateLimiter {
         Self::from_store(Arc::new(CacheRateLimitStore::new(backend)), window_secs)
     }
 
-    /// The limiter Node's license server runs: counting in `backend`, with Node's
-    /// windows and limits, and the client read through `TRUSTED_PROXY_HOPS` proxies
-    /// as `env` sets it.
+    /// The limiter Node's license server runs: counting in `backend`, each bucket's
+    /// window and limits read from `env` as Node reads them
+    /// ([`LicenseServerRateLimitConfig::from_env`]), and the client read through
+    /// `TRUSTED_PROXY_HOPS` proxies as `env` sets it.
     pub fn from_env<B>(backend: Arc<B>, env: &EnvSource) -> Self
     where
         B: CacheBackend + DistributedLock + 'static,
     {
-        Self::new(backend, 15 * 60).with_client_ip_resolver(ClientIpResolver::from_env(env))
+        let config = |bucket| LicenseServerRateLimitConfig::from_env(bucket, env);
+        Self {
+            store: Arc::new(CacheRateLimitStore::new(backend)),
+            configs: [
+                config(LicenseServerRateLimitBucket::Validate),
+                config(LicenseServerRateLimitBucket::ReportUserCount),
+                config(LicenseServerRateLimitBucket::LicensePage),
+            ],
+            client_ip: ClientIpResolver::from_env(env),
+        }
     }
 
     /// A limiter counting in `store`, with Node's limits and every bucket's window

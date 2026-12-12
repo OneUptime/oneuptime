@@ -16,8 +16,8 @@ use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, Loc
 use ou_config::EnvSource;
 use ou_ee::license::{
     build_license_server_router, InMemoryLicenseInputsLoader, LicenseApiState, LicenseInputs,
-    LicenseProvider, LicenseServerRateLimitBucket, LicenseServerRateLimitScope,
-    LicenseServerRateLimiter, TrustedLicenseKeyRing,
+    LicenseProvider, LicenseServerRateLimitBucket, LicenseServerRateLimitConfig,
+    LicenseServerRateLimitScope, LicenseServerRateLimiter, TrustedLicenseKeyRing,
 };
 use ou_security::{CacheRateLimitStore, ClientIpResolver, ManualClock, RateLimitDecision};
 use parking_lot::RwLock;
@@ -452,4 +452,53 @@ async fn a_refusal_says_why_and_when_to_retry() -> TestResult {
         json!({ "message": "Too many license requests from this address. Please try again later." })
     );
     Ok(())
+}
+
+/// Each bucket's window and limits can be set as Node's `getBucketConfig` reads
+/// them, a whole number of at least 1 or the default; they used to be fixed.
+#[test]
+fn from_env_reads_each_buckets_window_and_limits() {
+    let env = EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_VALIDATE_RATE_LIMIT_WINDOW_SECONDS",
+            "60",
+        ),
+        (
+            "ENTERPRISE_LICENSE_VALIDATE_RATE_LIMIT_PER_LICENSE_KEY_PER_WINDOW",
+            " 5 ",
+        ),
+        (
+            "ENTERPRISE_LICENSE_VALIDATE_RATE_LIMIT_PER_IP_PER_WINDOW",
+            "7",
+        ),
+        (
+            "ENTERPRISE_LICENSE_REPORT_USER_COUNT_RATE_LIMIT_PER_IP_PER_WINDOW",
+            "400",
+        ),
+        ("ENTERPRISE_LICENSE_PAGE_RATE_LIMIT_WINDOW_SECONDS", "15m"),
+        (
+            "ENTERPRISE_LICENSE_PAGE_RATE_LIMIT_PER_LICENSE_KEY_PER_WINDOW",
+            "0",
+        ),
+        ("ENTERPRISE_LICENSE_PAGE_RATE_LIMIT_PER_IP_PER_WINDOW", ""),
+    ]);
+    let limiter = LicenseServerRateLimiter::from_env(Arc::new(LocalCacheBackend::new(16)), &env);
+    let config =
+        |window_seconds, per_license_key_limit, per_ip_limit| LicenseServerRateLimitConfig {
+            window_seconds,
+            per_license_key_limit,
+            per_ip_limit,
+        };
+    assert_eq!(
+        limiter.config(LicenseServerRateLimitBucket::Validate),
+        config(60, 5, 7)
+    );
+    assert_eq!(
+        limiter.config(LicenseServerRateLimitBucket::ReportUserCount),
+        config(900, 150, 400)
+    );
+    assert_eq!(
+        limiter.config(LicenseServerRateLimitBucket::LicensePage),
+        config(900, 60, 120)
+    );
 }
