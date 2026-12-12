@@ -631,6 +631,49 @@ pub fn validate_against_json_schema(
     errors
 }
 
+fn push_validation_error(
+    errors: &mut Vec<JsonSchemaValidationError>,
+    path: impl Into<String>,
+    message: String,
+) {
+    if errors.len() < MAX_VALIDATION_ERRORS {
+        errors.push(JsonSchemaValidationError {
+            path: path.into(),
+            message,
+        });
+    }
+}
+
+/// Node's `deepEqual`: numbers are equal when JavaScript's `===` says so
+/// (`1` and `1.0` are the same number).
+fn json_deep_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| json_deep_equal(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(key, p)| y.get(key).is_some_and(|q| json_deep_equal(p, q)))
+        }
+        _ => a == b,
+    }
+}
+
+/// A number as JavaScript writes it in a template string, for the
+/// integral and plain decimal values a schema check reports.
+fn js_number(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e21 {
+        format!("{value:.0}")
+    } else {
+        value.to_string()
+    }
+}
+
+/// Node's `validateValueRecursive`, but for `pattern` and `format`, which
+/// need a linear regex engine and Node's format patterns: neither is
+/// checked here yet.
 fn validate_value_recursive(
     value: &Value,
     schema: &Value,
@@ -644,226 +687,307 @@ fn validate_value_recursive(
     if depth > MAX_VALIDATION_DEPTH {
         errors.push(JsonSchemaValidationError {
             path: path.to_string(),
-            message: format!("exceeded max validation depth {MAX_VALIDATION_DEPTH}"),
+            message: format!("value nesting exceeds maximum depth of {MAX_VALIDATION_DEPTH}"),
         });
         return;
     }
     let Some(obj) = schema.as_object() else {
         return;
     };
+    let number_of = |key: &str| obj.get(key).and_then(Value::as_f64);
 
-    if value.is_null() && obj.get("nullable").and_then(Value::as_bool) == Some(true) {
+    if value.is_null() && obj.get("nullable") == Some(&Value::Bool(true)) {
         return;
     }
 
-    if let Some(const_val) = obj.get("const") {
-        if value != const_val {
-            errors.push(JsonSchemaValidationError {
-                path: path.to_string(),
-                message: format!("expected constant value {const_val}"),
-            });
-            return;
-        }
-    }
-
-    if let Some(Value::Array(enum_vals)) = obj.get("enum") {
-        if !enum_vals.contains(value) {
-            errors.push(JsonSchemaValidationError {
-                path: path.to_string(),
-                message: "value is not one of the allowed enum values".to_string(),
-            });
-            return;
-        }
-    }
-
     if let Some(ty) = obj.get("type") {
-        let allowed: Vec<&str> = match ty {
-            Value::String(s) => vec![s.as_str()],
-            Value::Array(arr) => arr.iter().filter_map(Value::as_str).collect(),
-            _ => Vec::new(),
+        let allowed: Vec<&Value> = match ty {
+            Value::Array(entries) => entries.iter().collect(),
+            single => vec![single],
         };
-        if !allowed.is_empty() && !allowed.iter().any(|t| value_matches_type(value, t)) {
-            errors.push(JsonSchemaValidationError {
-                path: path.to_string(),
-                message: format!(
+        if !allowed.iter().any(|t| {
+            t.as_str()
+                .is_some_and(|name| value_matches_type(value, name))
+        }) {
+            let names: Vec<String> = allowed
+                .iter()
+                .map(|t| t.as_str().map_or_else(|| t.to_string(), str::to_string))
+                .collect();
+            push_validation_error(
+                errors,
+                path,
+                format!(
                     "expected type {}, got {}",
-                    allowed.join("|"),
+                    names.join(" | "),
                     json_type_name(value)
                 ),
-            });
+            );
             return;
+        }
+    }
+
+    if let Some(constant) = obj.get("const") {
+        if !json_deep_equal(value, constant) {
+            push_validation_error(errors, path, format!("expected constant value {constant}"));
+        }
+    }
+
+    if let Some(Value::Array(allowed)) = obj.get("enum") {
+        if !allowed
+            .iter()
+            .any(|candidate| json_deep_equal(value, candidate))
+        {
+            push_validation_error(
+                errors,
+                path,
+                format!(
+                    "expected one of {}, got {value}",
+                    Value::Array(allowed.clone())
+                ),
+            );
         }
     }
 
     match value {
-        Value::String(s) => {
-            let len = s.chars().count();
-            if let Some(min) = obj.get("minLength").and_then(Value::as_u64) {
-                if (len as u64) < min {
-                    errors.push(JsonSchemaValidationError {
-                        path: path.to_string(),
-                        message: format!("string length {len} is less than minLength {min}"),
-                    });
-                }
+        Value::String(text) => {
+            let length = text.encode_utf16().count();
+            if let Some(min) = number_of("minLength").filter(|min| (length as f64) < *min) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!(
+                        "string length {length} is less than minimum {}",
+                        js_number(min)
+                    ),
+                );
             }
-            if let Some(max) = obj.get("maxLength").and_then(Value::as_u64) {
-                if (len as u64) > max {
-                    errors.push(JsonSchemaValidationError {
-                        path: path.to_string(),
-                        message: format!("string length {len} exceeds maxLength {max}"),
-                    });
-                }
+            if let Some(max) = number_of("maxLength").filter(|max| (length as f64) > *max) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!("string length {length} exceeds maximum {}", js_number(max)),
+                );
             }
         }
-        Value::Number(n) => {
-            if let Some(num) = n.as_f64() {
-                if let Some(min) = obj.get("minimum").and_then(Value::as_f64) {
-                    if num < min {
-                        errors.push(JsonSchemaValidationError {
-                            path: path.to_string(),
-                            message: format!("number {num} is less than minimum {min}"),
-                        });
-                    }
+        Value::Number(number) => {
+            let n = number.as_f64().unwrap_or_default();
+            let shown = js_number(n);
+            if let Some(min) = number_of("minimum") {
+                let exclusive = obj.get("exclusiveMinimum") == Some(&Value::Bool(true));
+                if (exclusive && n <= min) || (!exclusive && n < min) {
+                    let relation = if exclusive { "greater than" } else { ">=" };
+                    push_validation_error(
+                        errors,
+                        path,
+                        format!("number {shown} must be {relation} {}", js_number(min)),
+                    );
                 }
-                if let Some(max) = obj.get("maximum").and_then(Value::as_f64) {
-                    if num > max {
-                        errors.push(JsonSchemaValidationError {
-                            path: path.to_string(),
-                            message: format!("number {num} exceeds maximum {max}"),
-                        });
-                    }
+            }
+            if let Some(min) = number_of("exclusiveMinimum").filter(|min| n <= *min) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!("number {shown} must be greater than {}", js_number(min)),
+                );
+            }
+            if let Some(max) = number_of("maximum") {
+                let exclusive = obj.get("exclusiveMaximum") == Some(&Value::Bool(true));
+                if (exclusive && n >= max) || (!exclusive && n > max) {
+                    let relation = if exclusive { "less than" } else { "<=" };
+                    push_validation_error(
+                        errors,
+                        path,
+                        format!("number {shown} must be {relation} {}", js_number(max)),
+                    );
                 }
-                if let Some(ex_min) = obj.get("exclusiveMinimum").and_then(Value::as_f64) {
-                    if num <= ex_min {
-                        errors.push(JsonSchemaValidationError {
-                            path: path.to_string(),
-                            message: format!("number {num} must be > {ex_min}"),
-                        });
-                    }
-                }
-                if let Some(ex_max) = obj.get("exclusiveMaximum").and_then(Value::as_f64) {
-                    if num >= ex_max {
-                        errors.push(JsonSchemaValidationError {
-                            path: path.to_string(),
-                            message: format!("number {num} must be < {ex_max}"),
-                        });
-                    }
+            }
+            if let Some(max) = number_of("exclusiveMaximum").filter(|max| n >= *max) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!("number {shown} must be less than {}", js_number(max)),
+                );
+            }
+            if let Some(step) = number_of("multipleOf").filter(|step| *step > 0.0) {
+                let quotient = n / step;
+                if (quotient - quotient.round()).abs() > 1e-9 {
+                    push_validation_error(
+                        errors,
+                        path,
+                        format!("number {shown} must be a multiple of {}", js_number(step)),
+                    );
                 }
             }
         }
         Value::Array(items) => {
-            if let Some(min) = obj.get("minItems").and_then(Value::as_u64) {
-                if (items.len() as u64) < min {
-                    errors.push(JsonSchemaValidationError {
-                        path: path.to_string(),
-                        message: format!("array has {} items, minimum is {min}", items.len()),
-                    });
-                }
+            let count = items.len();
+            if let Some(min) = number_of("minItems").filter(|min| (count as f64) < *min) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!(
+                        "array length {count} is less than minItems {}",
+                        js_number(min)
+                    ),
+                );
             }
-            if let Some(max) = obj.get("maxItems").and_then(Value::as_u64) {
-                if (items.len() as u64) > max {
-                    errors.push(JsonSchemaValidationError {
-                        path: path.to_string(),
-                        message: format!("array has {} items, maximum is {max}", items.len()),
-                    });
-                }
+            if let Some(max) = number_of("maxItems").filter(|max| (count as f64) > *max) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!("array length {count} exceeds maxItems {}", js_number(max)),
+                );
             }
-            if obj.get("uniqueItems").and_then(Value::as_bool) == Some(true) {
-                for idx in 0..items.len() {
-                    if items[idx + 1..].contains(&items[idx]) {
-                        errors.push(JsonSchemaValidationError {
-                            path: format!("{path}[{idx}]"),
-                            message: "array items must be unique".to_string(),
-                        });
-                        break;
+            if obj.get("uniqueItems") == Some(&Value::Bool(true)) {
+                for (i, item) in items.iter().enumerate() {
+                    if let Some(offset) = items[i + 1..]
+                        .iter()
+                        .position(|later| json_deep_equal(item, later))
+                    {
+                        push_validation_error(
+                            errors,
+                            format!("{path}[{}]", i + 1 + offset),
+                            format!("duplicate array item (matches index {i})"),
+                        );
                     }
                 }
             }
-            if let Some(item_schema) = obj.get("items") {
-                for (idx, item) in items.iter().enumerate() {
-                    validate_value_recursive(
-                        item,
-                        item_schema,
-                        &format!("{path}[{idx}]"),
-                        depth + 1,
-                        errors,
-                    );
+            match obj.get("items") {
+                Some(Value::Array(tuple)) => {
+                    for (i, (item, item_schema)) in items.iter().zip(tuple).enumerate() {
+                        validate_value_recursive(
+                            item,
+                            item_schema,
+                            &format!("{path}[{i}]"),
+                            depth + 1,
+                            errors,
+                        );
+                    }
                 }
+                Some(item_schema) => {
+                    for (i, item) in items.iter().enumerate() {
+                        validate_value_recursive(
+                            item,
+                            item_schema,
+                            &format!("{path}[{i}]"),
+                            depth + 1,
+                            errors,
+                        );
+                    }
+                }
+                None => {}
             }
         }
         Value::Object(map) => {
-            if let Some(Value::Array(req)) = obj.get("required") {
-                for r in req {
-                    if let Some(key) = r.as_str() {
-                        if !map.contains_key(key) {
-                            errors.push(JsonSchemaValidationError {
-                                path: format!("{path}.{key}"),
-                                message: format!("missing required property '{key}'"),
-                            });
-                        }
+            let count = map.len();
+            if let Some(min) = number_of("minProperties").filter(|min| (count as f64) < *min) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!(
+                        "object has {count} properties, minimum is {}",
+                        js_number(min)
+                    ),
+                );
+            }
+            if let Some(max) = number_of("maxProperties").filter(|max| (count as f64) > *max) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!(
+                        "object has {count} properties, maximum is {}",
+                        js_number(max)
+                    ),
+                );
+            }
+            if let Some(Value::Array(required)) = obj.get("required") {
+                for key in required.iter().filter_map(Value::as_str) {
+                    if !map.contains_key(key) {
+                        push_validation_error(
+                            errors,
+                            format!("{path}.{key}"),
+                            "required property is missing".to_string(),
+                        );
                     }
                 }
             }
-            let props = obj.get("properties").and_then(Value::as_object);
-            let addl = obj.get("additionalProperties");
-            for (k, v) in map {
-                if let Some(prop_schema) = props.and_then(|p| p.get(k)) {
+            let properties = obj.get("properties").and_then(Value::as_object);
+            for (key, property_schema) in properties.into_iter().flatten() {
+                if let Some(property) = map.get(key) {
                     validate_value_recursive(
-                        v,
-                        prop_schema,
-                        &format!("{path}.{k}"),
+                        property,
+                        property_schema,
+                        &format!("{path}.{key}"),
                         depth + 1,
                         errors,
                     );
-                } else if let Some(ap) = addl {
-                    if ap.as_bool() == Some(false) {
-                        errors.push(JsonSchemaValidationError {
-                            path: format!("{path}.{k}"),
-                            message: format!("additional property '{k}' is not allowed"),
-                        });
-                    } else if ap.is_object() {
-                        validate_value_recursive(v, ap, &format!("{path}.{k}"), depth + 1, errors);
+                }
+            }
+            if let Some(additional) = obj.get("additionalProperties") {
+                for (key, property) in map {
+                    if properties.is_some_and(|p| p.contains_key(key)) {
+                        continue;
+                    }
+                    if additional == &Value::Bool(false) {
+                        push_validation_error(
+                            errors,
+                            format!("{path}.{key}"),
+                            "additional property is not allowed".to_string(),
+                        );
+                    } else {
+                        validate_value_recursive(
+                            property,
+                            additional,
+                            &format!("{path}.{key}"),
+                            depth + 1,
+                            errors,
+                        );
                     }
                 }
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) => {}
     }
 
+    let branch_errors = |branch: &Value| {
+        let mut found = Vec::new();
+        validate_value_recursive(value, branch, path, depth + 1, &mut found);
+        found
+    };
     if let Some(Value::Array(all_of)) = obj.get("allOf") {
         for branch in all_of {
             validate_value_recursive(value, branch, path, depth + 1, errors);
         }
     }
     if let Some(Value::Array(any_of)) = obj.get("anyOf") {
-        let matched = any_of
-            .iter()
-            .any(|b| validate_against_json_schema(value, b).is_empty());
-        if !matched {
-            errors.push(JsonSchemaValidationError {
-                path: path.to_string(),
-                message: "value did not satisfy anyOf schema branch".to_string(),
-            });
+        if !any_of.iter().any(|branch| branch_errors(branch).is_empty()) {
+            push_validation_error(
+                errors,
+                path,
+                "value did not match any schema in anyOf".to_string(),
+            );
         }
     }
     if let Some(Value::Array(one_of)) = obj.get("oneOf") {
-        let matches = one_of
+        let matched = one_of
             .iter()
-            .filter(|b| validate_against_json_schema(value, b).is_empty())
+            .filter(|branch| branch_errors(branch).is_empty())
             .count();
-        if matches != 1 {
-            errors.push(JsonSchemaValidationError {
-                path: path.to_string(),
-                message: format!("value must match exactly 1 oneOf branch (matched {matches})"),
-            });
+        if matched != 1 {
+            push_validation_error(
+                errors,
+                path,
+                format!("value must match exactly one schema in oneOf (matched {matched})"),
+            );
         }
     }
-    if let Some(not_schema) = obj.get("not") {
-        if validate_against_json_schema(value, not_schema).is_empty() {
-            errors.push(JsonSchemaValidationError {
-                path: path.to_string(),
-                message: "value must not satisfy 'not' schema".to_string(),
-            });
+    if let Some(not) = obj.get("not").filter(|not| not.is_object()) {
+        if branch_errors(not).is_empty() {
+            push_validation_error(
+                errors,
+                path,
+                "value must not match the schema in not".to_string(),
+            );
         }
     }
 }
@@ -876,13 +1000,7 @@ fn value_matches_type(value: &Value, expected: &str) -> bool {
         "boolean" => value.is_boolean(),
         "null" => value.is_null(),
         "number" => value.is_number(),
-        "integer" => {
-            value.as_i64().is_some()
-                || value.as_u64().is_some()
-                || value
-                    .as_f64()
-                    .is_some_and(|f| f.is_finite() && f.fract() == 0.0)
-        }
+        "integer" => value.as_f64().is_some_and(|f| f.fract() == 0.0),
         _ => false,
     }
 }

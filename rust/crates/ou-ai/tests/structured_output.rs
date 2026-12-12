@@ -174,3 +174,235 @@ fn a_schema_is_checked_as_validate_schema_node_checks_it() -> TestResult {
     assert_eq!(parse_output_json_schema(&rich)?, rich);
     Ok(())
 }
+
+fn errors(value: serde_json::Value, schema: serde_json::Value) -> Vec<(String, String)> {
+    validate_against_json_schema(&value, &schema)
+        .into_iter()
+        .map(|e| (e.path, e.message))
+        .collect()
+}
+
+fn one(path: &str, message: &str) -> Vec<(String, String)> {
+    vec![(path.to_string(), message.to_string())]
+}
+
+#[test]
+fn values_are_checked_as_validate_value_recursive_checks_them() -> TestResult {
+    // Types, nullable, const and enum (all of them reported, as Node reports them).
+    assert!(errors(json!(1), json!(true)).is_empty());
+    assert!(errors(json!(null), json!({"type": "string", "nullable": true})).is_empty());
+    assert_eq!(
+        errors(json!("x"), json!({"type": ["number", "null"]})),
+        one("$", "expected type number | null, got string")
+    );
+    assert_eq!(
+        errors(json!(1), json!({"type": [5]})),
+        one("$", "expected type 5, got number")
+    );
+    assert!(errors(json!(2.0), json!({"type": "integer"})).is_empty());
+    assert_eq!(
+        errors(json!(2.5), json!({"type": "integer"})),
+        one("$", "expected type integer, got number")
+    );
+    assert!(errors(json!(1.0), json!({"const": 1})).is_empty());
+    assert_eq!(
+        errors(json!("b"), json!({"const": "a", "enum": ["c"]})),
+        vec![
+            ("$".to_string(), "expected constant value \"a\"".to_string()),
+            (
+                "$".to_string(),
+                "expected one of [\"c\"], got \"b\"".to_string()
+            ),
+        ]
+    );
+    assert!(errors(json!({"k": [1, 2]}), json!({"enum": [{"k": [1, 2.0]}]})).is_empty());
+    assert_eq!(
+        errors(json!([1]), json!({"enum": [[1, 2]]})),
+        one("$", "expected one of [[1,2]], got [1]")
+    );
+    assert_eq!(
+        errors(
+            json!({"a": 1}),
+            json!({"enum": [{"a": 1, "b": 2}, {"b": 1}]})
+        )
+        .len(),
+        1
+    );
+
+    // Strings count UTF-16 units, as JavaScript's length does.
+    assert_eq!(
+        errors(json!("héllo"), json!({"minLength": 6})),
+        one("$", "string length 5 is less than minimum 6")
+    );
+    assert_eq!(
+        errors(json!("😀"), json!({"maxLength": 1})),
+        one("$", "string length 2 exceeds maximum 1")
+    );
+    assert!(errors(json!("abc"), json!({"minLength": 3, "maxLength": 3})).is_empty());
+
+    // Numbers, with draft-4 boolean exclusive bounds.
+    assert_eq!(
+        errors(json!(5), json!({"minimum": 5, "exclusiveMinimum": true})),
+        one("$", "number 5 must be greater than 5")
+    );
+    assert_eq!(
+        errors(json!(4), json!({"minimum": 5})),
+        one("$", "number 4 must be >= 5")
+    );
+    assert_eq!(
+        errors(json!(5), json!({"maximum": 5, "exclusiveMaximum": true})),
+        one("$", "number 5 must be less than 5")
+    );
+    assert_eq!(
+        errors(json!(6.0), json!({"maximum": 5})),
+        one("$", "number 6 must be <= 5")
+    );
+    assert_eq!(
+        errors(json!(0), json!({"exclusiveMinimum": 0})),
+        one("$", "number 0 must be greater than 0")
+    );
+    assert_eq!(
+        errors(json!(10), json!({"exclusiveMaximum": 10})),
+        one("$", "number 10 must be less than 10")
+    );
+    assert!(errors(
+        json!(5),
+        json!({"minimum": 5, "maximum": 5, "exclusiveMinimum": 4, "exclusiveMaximum": 6})
+    )
+    .is_empty());
+    assert!(errors(json!(0.5), json!({"multipleOf": 0.25})).is_empty());
+    assert_eq!(
+        errors(json!(0.3), json!({"multipleOf": 0.25})),
+        one("$", "number 0.3 must be a multiple of 0.25")
+    );
+    assert!(errors(json!(7), json!({"multipleOf": 0})).is_empty());
+
+    // Arrays: counts, every duplicate, tuples and item schemas.
+    assert_eq!(
+        errors(json!([1]), json!({"minItems": 2})),
+        one("$", "array length 1 is less than minItems 2")
+    );
+    assert_eq!(
+        errors(json!([1, 2, 3]), json!({"maxItems": 2})),
+        one("$", "array length 3 exceeds maxItems 2")
+    );
+    assert!(errors(
+        json!([1, 2]),
+        json!({"minItems": 2, "maxItems": 2, "uniqueItems": true})
+    )
+    .is_empty());
+    assert_eq!(
+        errors(json!([1, 2, 1.0, 2]), json!({"uniqueItems": true})),
+        vec![
+            (
+                "$[2]".to_string(),
+                "duplicate array item (matches index 0)".to_string()
+            ),
+            (
+                "$[3]".to_string(),
+                "duplicate array item (matches index 1)".to_string()
+            ),
+        ]
+    );
+    let tuple = json!({"items": [{"type": "string"}, {"type": "string"}]});
+    assert_eq!(
+        errors(json!(["a", 1, true]), tuple),
+        one("$[1]", "expected type string, got number")
+    );
+    assert_eq!(
+        errors(json!(["a", 1]), json!({"items": {"type": "string"}})),
+        one("$[1]", "expected type string, got number")
+    );
+
+    // Objects.
+    assert_eq!(
+        errors(json!({}), json!({"minProperties": 1})),
+        one("$", "object has 0 properties, minimum is 1")
+    );
+    assert_eq!(
+        errors(json!({"a": 1, "b": 2}), json!({"maxProperties": 1})),
+        one("$", "object has 2 properties, maximum is 1")
+    );
+    assert!(errors(
+        json!({"a": 1}),
+        json!({"minProperties": 1, "maxProperties": 1})
+    )
+    .is_empty());
+    assert_eq!(
+        errors(json!({"a": 1}), json!({"required": ["a", "b"]})),
+        one("$.b", "required property is missing")
+    );
+    let typed = json!({"properties": {"a": {"type": "number"}, "b": {"type": "number"}}});
+    assert_eq!(
+        errors(json!({"a": "x"}), typed),
+        one("$.a", "expected type number, got string")
+    );
+    let closed = json!({"properties": {"a": {}}, "additionalProperties": false});
+    assert_eq!(
+        errors(json!({"a": 1, "z": 2}), closed),
+        one("$.z", "additional property is not allowed")
+    );
+    let open = json!({"additionalProperties": {"type": "number"}});
+    assert_eq!(
+        errors(json!({"z": "s"}), open),
+        one("$.z", "expected type number, got string")
+    );
+    assert!(errors(json!({"z": "s"}), json!({"additionalProperties": true})).is_empty());
+
+    // Combinators.
+    assert_eq!(
+        errors(json!(5), json!({"allOf": [{"minimum": 6}, {"maximum": 4}]})).len(),
+        2
+    );
+    let any_of = json!({"anyOf": [{"type": "string"}, {"type": "number"}]});
+    assert!(errors(json!(1), any_of.clone()).is_empty());
+    assert_eq!(
+        errors(json!(true), any_of),
+        one("$", "value did not match any schema in anyOf")
+    );
+    let one_of = json!({"oneOf": [{"type": "integer"}, {"type": "number"}]});
+    assert_eq!(
+        errors(json!(1), one_of.clone()),
+        one(
+            "$",
+            "value must match exactly one schema in oneOf (matched 2)"
+        )
+    );
+    assert!(errors(json!(1.5), one_of).is_empty());
+    assert_eq!(
+        errors(json!(null), json!({"not": {"type": "null"}})),
+        one("$", "value must not match the schema in not")
+    );
+    assert!(errors(json!(1), json!({"not": {"type": "null"}})).is_empty());
+    assert!(errors(json!(null), json!({"not": true})).is_empty());
+    Ok(())
+}
+
+#[test]
+fn validation_stops_at_its_depth_and_error_limits() -> TestResult {
+    let mut value = json!(1);
+    let mut schema = json!({});
+    for _ in 0..=MAX_VALIDATION_DEPTH + 1 {
+        value = json!([value]);
+        schema = json!({ "items": schema });
+    }
+    let path = format!("${}", "[0]".repeat(MAX_VALIDATION_DEPTH + 1));
+    assert_eq!(
+        errors(value, schema),
+        one(&path, "value nesting exceeds maximum depth of 32")
+    );
+
+    let many: serde_json::Map<String, serde_json::Value> =
+        (0..25).map(|i| (format!("k{i:02}"), json!(i))).collect();
+    let found = errors(
+        serde_json::Value::Object(many.clone()),
+        json!({"additionalProperties": false}),
+    );
+    assert_eq!(found.len(), MAX_VALIDATION_ERRORS);
+    let found = errors(
+        serde_json::Value::Object(many),
+        json!({"additionalProperties": {"type": "string"}}),
+    );
+    assert_eq!(found.len(), MAX_VALIDATION_ERRORS);
+    Ok(())
+}
