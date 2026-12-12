@@ -566,8 +566,8 @@ enum RewrittenRunKind {
         length: usize,
         opening_line_start: usize,
         opening_line_end: usize,
-        closing_line_start: Option<usize>,
-        closing_line_end: Option<usize>,
+        /// `[start, end)` of the closing fence line, when the block is closed.
+        closing_line: Option<(usize, usize)>,
     },
 }
 
@@ -913,12 +913,10 @@ fn read_template(literals: &[&str]) -> TemplateReading {
         let range = values_between(&value_positions, block_start, block_end);
         for vi in range.clone() {
             let pos = value_positions[vi];
+            // A value on the opening fence line is in its language. (A
+            // closing fence line holds none: what follows its run is blank.)
             let on_opening = pos >= ls && pos < le;
-            let on_closing = closing_line.is_some_and(|cl| {
-                let (cs, ce) = lines[cl];
-                pos >= cs && pos < ce
-            });
-            places[vi].place = if on_opening || on_closing {
+            places[vi].place = if on_opening {
                 ValuePlace::FenceLine
             } else {
                 ValuePlace::FencedCode
@@ -936,8 +934,7 @@ fn read_template(literals: &[&str]) -> TemplateReading {
                         length: fence_len,
                         opening_line_start: ls,
                         opening_line_end: le,
-                        closing_line_start: closing_line.map(|cl| lines[cl].0),
-                        closing_line_end: closing_line.map(|cl| lines[cl].1),
+                        closing_line: closing_line.map(|cl| lines[cl]),
                     },
                 },
             );
@@ -1554,16 +1551,13 @@ fn render_run(
     let content_of = |start: usize, end: usize| -> String {
         let mut content = String::new();
         let mut idx = start;
-        while idx < end {
+        while let Some(ch) = original[idx..end].chars().next() {
             if let Some(&vi) = value_index_at.get(&idx) {
                 content.push_str(&render_value(values[vi], reading.places[vi]));
-                idx += VALUE_STAND_IN_STR.len();
-            } else if let Some(ch) = original[idx..end].chars().next() {
-                content.push(ch);
-                idx += ch.len_utf8();
             } else {
-                break;
+                content.push(ch);
             }
+            idx += ch.len_utf8();
         }
         content
     };
@@ -1584,15 +1578,11 @@ fn render_run(
             length,
             opening_line_start,
             opening_line_end,
-            closing_line_start,
-            closing_line_end,
+            closing_line,
         } => {
             let opening = content_of(opening_line_start, opening_line_end);
             let body_start = opening_line_end + 1;
-            let body_end = match closing_line_start {
-                Some(cs) => cs.saturating_sub(1),
-                None => run.end,
-            };
+            let body_end = closing_line.map_or(run.end, |(cs, _)| cs.saturating_sub(1));
             let has_body = body_start <= body_end && body_start <= run.end;
             let body = if has_body {
                 content_of(body_start, body_end)
@@ -1609,24 +1599,35 @@ fn render_run(
                 }
             }
 
-            let new_fence = (character as char).to_string().repeat(longest);
-            let mut parts = Vec::with_capacity(3);
-            if let Some((indent, _, _, rest)) = parse_fence_line(&opening) {
-                parts.push(format!("{indent}{new_fence}{rest}"));
-            } else {
-                parts.push(opening);
-            }
+            // Node reads each fence line again with FENCE_LINE_PATTERN and
+            // writes its indentation, the new fence, and what follows the
+            // run, taken whole. Neither the indentation nor the run can hold
+            // a value, and what follows a closing run is blank.
+            let fence_char = character as char;
+            let new_fence = fence_char.to_string().repeat(longest);
+            let (indent, after_indent) = opening.split_at(leading_spaces(&opening));
+            let mut parts = vec![format!(
+                "{indent}{new_fence}{}",
+                after_indent.trim_start_matches(fence_char)
+            )];
             if has_body {
                 parts.push(body);
             }
-            if let (Some(cs), Some(ce)) = (closing_line_start, closing_line_end) {
+            if let Some((cs, ce)) = closing_line {
                 let closing = content_of(cs, ce);
-                let indent = parse_fence_line(&closing).map_or("", |(ind, _, _, _)| ind);
-                parts.push(format!("{indent}{new_fence}"));
+                parts.push(format!(
+                    "{}{new_fence}",
+                    &closing[..leading_spaces(&closing)]
+                ));
             }
             parts.join("\n")
         }
     }
+}
+
+/// How many spaces `line` starts with.
+fn leading_spaces(line: &str) -> usize {
+    line.bytes().take_while(|&b| b == b' ').count()
 }
 
 fn render_template(
@@ -1651,7 +1652,7 @@ fn render_template(
     let mut trailing_backslashes = 0usize;
 
     let mut idx = 0usize;
-    while idx < original.len() {
+    while let Some(ch) = original[idx..].chars().next() {
         if let Some(run) = reading.runs_by_start.get(&idx) {
             let rendered = render_run(run, &original, reading, values, &value_index_at);
             write_piece_with_slashes(&mut output, &mut trailing_backslashes, &rendered);
@@ -1671,17 +1672,13 @@ fn render_template(
             idx += VALUE_STAND_IN_STR.len();
             continue;
         }
-        if let Some(ch) = original[idx..].chars().next() {
-            let mut buf = [0u8; 4];
-            write_piece_with_slashes(
-                &mut output,
-                &mut trailing_backslashes,
-                ch.encode_utf8(&mut buf),
-            );
-            idx += ch.len_utf8();
-        } else {
-            break;
-        }
+        let mut buf = [0u8; 4];
+        write_piece_with_slashes(
+            &mut output,
+            &mut trailing_backslashes,
+            ch.encode_utf8(&mut buf),
+        );
+        idx += ch.len_utf8();
     }
 
     output
@@ -2096,43 +2093,32 @@ fn is_escaped_at(bytes: &[u8], pos: usize) -> bool {
     backslashes % 2 == 1
 }
 
-/// Parses a numeric character reference at the start of `s` (`&#109;` or `&#x6d;`).
-/// Returns `(decoded_char, consumed_bytes)`.
+/// A numeric character reference at the start of `s`, as Node's
+/// `NUMERIC_CHARACTER_REFERENCE_PATTERN`
+/// (`/^&#(?:[xX]([0-9a-fA-F]{1,32})|([0-9]{1,32}));/`) reads one and
+/// `findMermaidWords` decodes it - anything but a Unicode scalar value as
+/// U+FFFD: `(decoded_char, consumed_bytes)`.
 fn parse_numeric_char_ref(s: &str) -> Option<(char, usize)> {
-    let bytes = s.as_bytes();
-    if bytes.len() < 4 || bytes[0] != b'&' || bytes[1] != b'#' {
-        return None;
-    }
-    let (is_hex, digit_start) = if bytes[2] == b'x' || bytes[2] == b'X' {
-        (true, 3)
-    } else {
-        (false, 2)
+    let rest = s.strip_prefix("&#")?;
+    let (prefix_len, radix) = match rest.as_bytes().first() {
+        Some(b'x' | b'X') => (1, 16),
+        _ => (0, 10),
     };
-    let mut end = digit_start;
-    while end < bytes.len() && end - digit_start < 32 {
-        let b = bytes[end];
-        let ok = if is_hex {
-            b.is_ascii_hexdigit()
-        } else {
-            b.is_ascii_digit()
-        };
-        if ok {
-            end += 1;
-        } else {
-            break;
-        }
-    }
-    if end == digit_start || bytes.get(end) != Some(&b';') {
+    let digits_len = rest[prefix_len..]
+        .chars()
+        .take(33)
+        .take_while(|ch| ch.is_digit(radix))
+        .count();
+    let digits = &rest[prefix_len..prefix_len + digits_len];
+    if !(1..=32).contains(&digits_len) || !rest[prefix_len + digits_len..].starts_with(';') {
         return None;
     }
-    let digits = &s[digit_start..end];
-    let radix = if is_hex { 16 } else { 10 };
     let decoded = u32::from_str_radix(digits, radix)
         .ok()
         .filter(|&cp| cp > 0)
         .and_then(char::from_u32)
         .unwrap_or('\u{FFFD}');
-    Some((decoded, end + 1))
+    Some((decoded, 2 + prefix_len + digits_len + 1))
 }
 
 struct DiagramInfoString {
@@ -2149,22 +2135,12 @@ fn find_mermaid_words(source: &str, start: usize, end: usize) -> Vec<usize> {
     let mut starts: Vec<usize> = Vec::new();
     let mut pos = start;
 
-    while pos < end {
-        if source.as_bytes()[pos] == b'&' {
-            if let Some((decoded, consumed)) = parse_numeric_char_ref(&source[pos..end]) {
-                chars.push(decoded);
-                starts.push(pos);
-                pos += consumed;
-                continue;
-            }
-        }
-        if let Some(ch) = source[pos..end].chars().next() {
-            chars.push(ch);
-            starts.push(pos);
-            pos += ch.len_utf8();
-        } else {
-            break;
-        }
+    while let Some(ch) = source[pos..end].chars().next() {
+        let (decoded, consumed) =
+            parse_numeric_char_ref(&source[pos..end]).unwrap_or((ch, ch.len_utf8()));
+        chars.push(decoded);
+        starts.push(pos);
+        pos += consumed;
     }
 
     const TARGET: [char; 7] = ['m', 'e', 'r', 'm', 'a', 'i', 'd'];
@@ -2301,11 +2277,8 @@ fn has_possible_reference_definition(
             continue;
         }
 
-        while line_idx < lines.len() && lines[line_idx].1 < open_pos {
+        while lines[line_idx].1 < open_pos {
             line_idx += 1;
-        }
-        if line_idx >= lines.len() {
-            break;
         }
         let prefix_end = match cached_line {
             Some((li, pe)) if li == line_idx => pe,
