@@ -784,3 +784,78 @@ fn a_skip_splits_only_the_turn_it_hands_on_as_node_splits_it() -> TestResult {
     );
     Ok(())
 }
+
+/// Whom "next in rotation" pages on June 1 at 11:30 (UTC), with `users` taking
+/// week-long turns from June 1 (the first of them on call), for `policy`.
+fn next_up(
+    users: &[&str],
+    overrides: &[UserOverrideRecord],
+    policy: Option<&str>,
+) -> Result<Option<String>, AnyError> {
+    let layer = rotating(
+        "L1",
+        1,
+        users,
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    Ok(ScheduleResolution::next_in_rotation_user(
+        &[layer],
+        overrides,
+        policy,
+        jun1(11, 30, 0)?,
+    ))
+}
+
+fn someone(user: &str) -> Option<String> {
+    Some(user.to_string())
+}
+
+#[test]
+fn next_in_rotation_passes_over_whoever_is_away_or_on_call_already() -> TestResult {
+    // ScheduleResolution.resolveNextInRotation: the first after the turn in
+    // the layer's order who is not away and not on call already.
+    let all = [A, B, C, D];
+    assert_eq!(next_up(&all, &[], Some(POLICY))?, someone(B));
+
+    // B is away with a cover: C.
+    let b_covered = away(B, Some(D), 10, 12, None)?;
+    assert_eq!(
+        next_up(&all, std::slice::from_ref(&b_covered), Some(POLICY))?,
+        someone(C)
+    );
+    // ... only in the policy the override is for.
+    let b_covered_for_policy = away(B, Some(D), 10, 12, Some(POLICY))?;
+    assert_eq!(next_up(&all, &[b_covered_for_policy], None)?, someone(B));
+    // ... even when the time away ends within the second.
+    let mut b_until_just_after = away(B, None, 10, 11, None)?;
+    b_until_just_after.ends_at = jun1(11, 30, 0)? + Duration::milliseconds(500);
+    assert_eq!(
+        next_up(&[A, B, C], &[b_until_just_after], Some(POLICY))?,
+        someone(C)
+    );
+
+    // A is skipped, so B is on call in A's place: the next after A's turn
+    // who is neither of them is C.
+    let a_skipped = away(A, None, 10, 12, None)?;
+    assert_eq!(next_up(&all, &[a_skipped], Some(POLICY))?, someone(C));
+
+    // A is covered: by D, the next is B; by B, it is C.
+    assert_eq!(
+        next_up(&[A, B, C], &[away(A, Some(D), 10, 12, None)?], Some(POLICY))?,
+        someone(B)
+    );
+    assert_eq!(
+        next_up(&[A, B, C], &[away(A, Some(B), 10, 12, None)?], Some(POLICY))?,
+        someone(C)
+    );
+
+    // Nobody else in the layer, or everybody else away: nobody.
+    assert_eq!(next_up(&[A], &[], Some(POLICY))?, None);
+    assert_eq!(
+        next_up(&[A, B], &[away(B, None, 10, 12, None)?], Some(POLICY))?,
+        None
+    );
+    Ok(())
+}

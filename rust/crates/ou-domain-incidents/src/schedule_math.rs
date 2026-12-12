@@ -1631,35 +1631,47 @@ impl ScheduleResolution {
             .map(|ev| ev.user_id)
     }
 
-    /// Resolves the "next in rotation" backup user at timestamp `at` for a schedule.
+    /// Resolves the "next in rotation" backup user at timestamp `at` for a schedule, as
+    /// Node's `ScheduleResolution.resolveNextInRotation` finds them: whoever is on call at
+    /// `at`, from the layer that has them, then the first after that layer's turn in its
+    /// turn order, wrapping round, who is away at no moment of `[at, at + 1s)` - with a
+    /// cover or skipped - and is neither on call already nor the one whose turn it is
+    /// (`UserOverrideUtil.getNextInRotation`). `None` when nobody is on call, or nobody else
+    /// in the layer can be paged.
     pub fn next_in_rotation_user(
         layers: &[LayerInput],
         overrides: &[UserOverrideRecord],
         policy_id: Option<&str>,
         at: DateTime<Utc>,
     ) -> Option<String> {
+        let moment = (at, at + Duration::seconds(1));
         let res = Self::resolve(
             layers,
             overrides,
             policy_id,
-            at,
-            at + Duration::seconds(1),
+            moment.0,
+            moment.1,
             SimulationCaps::default(),
         );
-        let active = res
-            .events
-            .into_iter()
-            .find(|ev| ev.starts_at <= at && at < ev.ends_at)?;
-        let layer = layers.iter().find(|l| l.layer_id == active.layer_id)?;
-        if layer.users.len() < 2 {
-            return None;
-        }
-        let next_idx = (active.rotation_turn_index + 1) % layer.users.len();
-        let cand = layer.users[next_idx].clone();
-        if cand.eq_ignore_ascii_case(&active.user_id) {
-            return None;
-        }
-        Some(cand)
+        let covers_at = |ev: &ScheduleEvent| ev.starts_at <= at && at < ev.ends_at;
+        let on_call = res.events.into_iter().find(covers_at)?;
+        let layer = layers.iter().find(|l| l.layer_id == on_call.layer_id)?;
+        // The turn in the rotation at the moment, before anybody was skipped or covered.
+        let (turns, _, _) = LayerUtil::get_layer_events_with_meta(
+            layer,
+            moment.0,
+            moment.1,
+            SimulationCaps::default(),
+        );
+        let turn = turns.into_iter().find(covers_at)?;
+        let applicable = UserOverrideUtil::applicable_overrides(overrides, policy_id);
+        UserOverrideUtil::next_available(
+            &layer.users,
+            turn.rotation_turn_index,
+            moment,
+            &applicable,
+            &[&on_call.user_id, &turn.user_id],
+        )
     }
 
     /// Computes the next active start timestamp after `at` (used for off-hours hold).
