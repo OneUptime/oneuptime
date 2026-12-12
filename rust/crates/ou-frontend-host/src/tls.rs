@@ -2948,11 +2948,12 @@ pub struct ListenerTopology {
     pub http_port: u16,
     /// HTTPS / HTTP/2 port (default `7850`).
     pub https_port: u16,
-    /// Cleartext OTLP gRPC (`h2c`) port (default `4317`, active only when `otlp_grpc_enabled && http2_enabled`).
+    /// OTLP port without TLS (default `4317`, active whenever `otlp_grpc_enabled`): gRPC over
+    /// `h2c` while `http2_enabled`, OTLP over HTTP/1.1 always.
     pub otlp_grpc_port: u16,
     /// Whether the cleartext OTLP gRPC (`4317`) listener is enabled (`NGINX_OTLP_GRPC`).
     pub otlp_grpc_enabled: bool,
-    /// Whether HTTP/2 is enabled (`NGINX_HTTP2 != off`).
+    /// Whether HTTP/2 is enabled (`NGINX_HTTP2 != off`) on the HTTPS and OTLP ports.
     pub http2_enabled: bool,
     /// Local plaintext bypass port (default `7848`, active only when `proxy_protocol_enabled`).
     pub local_bypass_port: u16,
@@ -2986,7 +2987,7 @@ pub enum ListenerRole {
     Http,
     /// Port `7850` HTTPS / HTTP/2 TLS listener.
     Https,
-    /// Port `4317` cleartext OTLP/gRPC (`h2c`) listener.
+    /// Port `4317` OTLP listener without TLS: gRPC over `h2c` while HTTP/2 is on.
     OtlpGrpcH2c,
     /// Port `7848` local plaintext bypass (skips PROXY protocol).
     LocalBypass,
@@ -3034,7 +3035,9 @@ impl ListenerTopology {
                 requires_proxy_protocol: self.proxy_protocol_enabled,
             });
         }
-        if self.otlp_grpc_enabled && self.http2_enabled {
+        // Whenever NGINX_OTLP_GRPC is on, as its nginx server: NGINX_HTTP2=off turns HTTP/2
+        // off there, not the port, and OTLP over HTTP keeps working on it.
+        if self.otlp_grpc_enabled {
             for addr in addrs_for_port(self.otlp_grpc_port) {
                 planned.push(PlannedListener {
                     role: ListenerRole::OtlpGrpcH2c,

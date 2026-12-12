@@ -5,11 +5,13 @@
 use ou_frontend_host::tls::{
     generate_self_signed_with_window, parse_ssl_ecdh_curve, parse_x509_der,
     validate_own_cert_files, validate_own_cert_pem, CertFindingLevel, CertificatePairPem,
-    KeyExchangeGroup, OwnCertValidation, TlsError, TlsPolicy, TlsProtocolPolicy,
+    KeyExchangeGroup, ListenerRole, ListenerTopology, OwnCertValidation, TlsError, TlsPolicy,
+    TlsProtocolPolicy,
 };
 
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use std::net::SocketAddr;
 use tempfile::tempdir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -678,5 +680,45 @@ fn own_certificate_files_are_read_whatever_bytes_surround_their_pem() -> TestRes
             said.as_str()
         )]
     );
+    Ok(())
+}
+
+// ============================================================================
+// The listeners, as envsubst-on-templates.sh has nginx listen
+// ============================================================================
+
+/// The addresses a role listens on.
+fn listening(topology: &ListenerTopology, role: ListenerRole) -> Vec<SocketAddr> {
+    topology
+        .planned_listeners()
+        .iter()
+        .filter(|listener| listener.role == role)
+        .map(|listener| listener.addr)
+        .collect()
+}
+
+/// The OTLP over gRPC port listens whenever NGINX_OTLP_GRPC is on, as its nginx server
+/// does: NGINX_HTTP2=off turns HTTP/2 off there, and OTLP over HTTP keeps working on it.
+#[test]
+fn the_otlp_port_listens_with_http2_off() -> TestResult {
+    for http2_enabled in [true, false] {
+        let topology = ListenerTopology {
+            explicit_bind_addr: None,
+            enable_ipv6: true,
+            otlp_grpc_enabled: true,
+            http2_enabled,
+            ..ListenerTopology::default()
+        };
+        assert_eq!(
+            listening(&topology, ListenerRole::OtlpGrpcH2c),
+            ["0.0.0.0:4317".parse::<SocketAddr>()?, "[::]:4317".parse()?],
+            "HTTP/2 on: {http2_enabled}"
+        );
+    }
+    let off = ListenerTopology {
+        otlp_grpc_enabled: false,
+        ..ListenerTopology::default()
+    };
+    assert!(listening(&off, ListenerRole::OtlpGrpcH2c).is_empty());
     Ok(())
 }
