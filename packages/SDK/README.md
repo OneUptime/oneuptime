@@ -46,7 +46,7 @@ A column's descriptor gives the lists its model declares, and the server
 widens a few: the id and timestamps follow the table's lists, the columns
 that say who created and last changed a record are read by its readers
 (though declared empty), and a column a model marks to be read through
-relations is read, through a relation, by whoever may read the relation.
+relations can be read through a relation by whoever may read the relation.
 
 A descriptor is typed by its interface: one whose column has another type than
 its field, says it can hold null when the field cannot (or the other way
