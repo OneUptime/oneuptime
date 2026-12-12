@@ -164,6 +164,21 @@ mod tests {
         Ok(ClickHouseClient::new(config)?.ping().await.is_ok())
     }
 
+    #[test]
+    fn a_ca_that_is_pem_but_no_certificate_is_refused_when_the_client_is_made() {
+        // Base64 that a PEM block holds, but bytes that are no X.509 certificate:
+        // the bundle reads, and the client refuses to trust it.
+        let mut config = ClickHouseConfig::new("https://127.0.0.1:8443");
+        config.tls_ca_pem = Some(
+            "-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n"
+                .to_string(),
+        );
+        assert!(matches!(
+            ClickHouseClient::new(config),
+            Err(crate::ClickHouseError::Http(_))
+        ));
+    }
+
     #[tokio::test]
     async fn a_private_ca_is_trusted_when_it_is_given() -> Result<(), TestTlsError> {
         let tls = TestTls::generate()?;

@@ -13,13 +13,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::ops::Deref;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::extract::{FromRequestParts, Query};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::HeaderValue;
 use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
 use ou_db_pg::{
     DbError, InteractionProps, PermissionScope, UserPermission, UserTenantAccessPermission,
@@ -164,12 +163,9 @@ fn reaches_every_record(row: &UserPermission) -> bool {
     row.label_ids.is_empty() && matches!(row.scope, None | Some(PermissionScope::All))
 }
 
-/// A route's request: its headers, and who sent it.
-///
-/// Read through `Deref` as the request's [`HeaderMap`]; [`RequestCaller::caller`]
-/// gives the caller, or the refusal resolving it met, where the route asks.
+/// Who sent a route's request: [`RequestCaller::caller`] gives the caller, or
+/// the refusal resolving it met, where the route asks.
 pub struct RequestCaller {
-    headers: HeaderMap,
     caller: Result<CallerContext, AnalyticsApiError>,
 }
 
@@ -180,15 +176,7 @@ impl RequestCaller {
     }
 }
 
-impl Deref for RequestCaller {
-    type Target = HeaderMap;
-
-    fn deref(&self) -> &HeaderMap {
-        &self.headers
-    }
-}
-
-/// The request's headers carry its session token or API key: nothing of them is printed.
+/// A caller holds what its credentials may reach: nothing of it is printed.
 impl fmt::Debug for RequestCaller {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RequestCaller").finish_non_exhaustive()
@@ -202,10 +190,8 @@ impl FromRequestParts<Arc<AnalyticsApiState>> for RequestCaller {
         parts: &mut Parts,
         state: &Arc<AnalyticsApiState>,
     ) -> Result<Self, Self::Rejection> {
-        let caller = state.callers.resolve_caller(parts).await;
         Ok(Self {
-            headers: parts.headers.clone(),
-            caller,
+            caller: state.callers.resolve_caller(parts).await,
         })
     }
 }
@@ -300,6 +286,30 @@ mod tests {
     }
 
     #[test]
+    fn a_project_caller_holds_what_its_project_grants() {
+        let mut props = InteractionProps::for_user("u-1", Some("P-1"));
+        let block = UserPermission {
+            is_block_permission: true,
+            ..grant("DeleteLog")
+        };
+        props.user_tenant_access_permission.insert(
+            "p-1".to_string(),
+            access(vec![grant("ReadLog"), block], false),
+        );
+        let caller = caller_of(&props);
+        assert_eq!(caller.tenant_id.as_deref(), Some("p-1"));
+        assert_eq!(
+            caller.permissions.into_iter().collect::<Vec<_>>(),
+            vec!["ReadLog".to_string()]
+        );
+        assert_eq!(
+            caller.blocked_permissions.into_iter().collect::<Vec<_>>(),
+            vec!["DeleteLog".to_string()]
+        );
+        assert!(caller.allowed_project_ids.is_empty());
+    }
+
+    #[test]
     fn a_store_that_failed_is_not_explained_to_the_caller() {
         assert!(matches!(
             refused_by_auth(DbError::Database("connection refused".to_string())),
@@ -318,7 +328,6 @@ mod tests {
         )));
         assert_eq!(format!("{resolver:?}"), "AuthenticatedCallers { .. }");
         let request = RequestCaller {
-            headers: HeaderMap::new(),
             caller: Ok(CallerContext::default()),
         };
         assert_eq!(format!("{request:?}"), "RequestCaller { .. }");

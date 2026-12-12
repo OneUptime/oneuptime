@@ -616,6 +616,9 @@ fn lib_error_conversions_and_scope_edge_cases() -> Result<(), Box<dyn std::error
     let st = AnalyticsApiState::new(client, std::sync::Arc::new(common::HeaderCallers))
         .with_cache(SnappedWindowCache::default());
     assert_eq!(st.default_retention_days, 15);
+    let printed = format!("{st:?}");
+    assert!(printed.starts_with("AnalyticsApiState {"), "{printed}");
+    assert!(!printed.contains("callers"), "{printed}");
 
     let errs = [
         (
