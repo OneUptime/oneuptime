@@ -1712,10 +1712,17 @@ impl GlobalSsoProvisioning {
 // 6. SAML Single Logout (Redirect RSA-SHA256 + POST <= 64 KiB + HMAC Request IDs)
 // ============================================================================
 
-/// Installation SAML SP signing keypair used for Single Logout (RSA PKCS#8 DER + X.509 PEM).
+/// Installation SAML SP signing keypair used for Single Logout: Node's
+/// `SamlSigningKey` (`{ privateKey, certificate }`, both PEM text), with the
+/// private key also kept as PKCS#8 DER for signing.
 #[derive(Clone)]
 pub struct SamlSigningKey {
-    /// PKCS#8 DER-encoded RSA private key bytes.
+    /// The private key's PKCS#8 PEM text, exactly as Node stores it
+    /// (`InstanceSamlSigningKeyService`). The sign-out request IDs' MAC key
+    /// is a hash of this text, as Node's is, so a LogoutRequest one server
+    /// sends is known as its own by the other.
+    pub private_key_pem: String,
+    /// The same private key as PKCS#8 DER bytes.
     pub private_key_pkcs8_der: Vec<u8>,
     /// X.509 PEM certificate published at `GET /saml-signing-certificate`.
     pub certificate_pem: String,
@@ -1746,8 +1753,35 @@ impl SamlSigningKey {
         ))?;
         let cert_pem = crate::xml_dsig::build_self_signed_rsa_x509_pem(&kp, common_name)?;
         Ok(Self {
+            private_key_pem: pkcs8_pem(pkcs8.as_ref()),
             private_key_pkcs8_der: pkcs8.as_ref().to_vec(),
             certificate_pem: cert_pem,
+        })
+    }
+
+    /// The key Node keeps (`SelfSignedCertificate.create`): an RSA private
+    /// key as PKCS#8 PEM text, and its certificate. The text is kept as it
+    /// is given, as the request IDs' MAC hashes it.
+    pub fn from_pem(private_key_pem: &str, certificate_pem: &str) -> Result<Self, AuthError> {
+        let der = private_key_pem
+            .trim()
+            .strip_prefix(PKCS8_PEM_BEGIN)
+            .and_then(|rest| rest.strip_suffix(PKCS8_PEM_END))
+            .and_then(|body| {
+                STANDARD
+                    .decode(body.split_whitespace().collect::<String>())
+                    .ok()
+            })
+            .filter(|der| RsaKeyPair::from_pkcs8(der).is_ok())
+            .ok_or_else(|| {
+                AuthError::BadData(
+                    "The SAML signing key is not an RSA private key in PKCS#8 PEM.".to_string(),
+                )
+            })?;
+        Ok(Self {
+            private_key_pem: private_key_pem.to_string(),
+            private_key_pkcs8_der: der,
+            certificate_pem: certificate_pem.to_string(),
         })
     }
 
@@ -1756,6 +1790,25 @@ impl SamlSigningKey {
             AuthError::Internal("Invalid SAML signing PKCS#8 private key.".to_string())
         })
     }
+}
+
+const PKCS8_PEM_BEGIN: &str = "-----BEGIN PRIVATE KEY-----";
+const PKCS8_PEM_END: &str = "-----END PRIVATE KEY-----";
+
+/// PKCS#8 DER as Node's `privateKey.export({ type: "pkcs8", format: "pem" })`
+/// writes it: base64 in lines of 64, between the BEGIN and END lines, and a
+/// line break after each.
+fn pkcs8_pem(der: &[u8]) -> String {
+    let b64 = STANDARD.encode(der);
+    let mut pem = format!("{PKCS8_PEM_BEGIN}\n");
+    // Base64 is ASCII, so each line is text.
+    for chunk in b64.as_bytes().chunks(64) {
+        pem.push_str(&String::from_utf8_lossy(chunk));
+        pem.push('\n');
+    }
+    pem.push_str(PKCS8_PEM_END);
+    pem.push('\n');
+    pem
 }
 
 /// SAML SLO message kind.
@@ -1862,6 +1915,10 @@ impl SamlSingleLogout {
             .is_ok_and(|ends_secs| now.timestamp() < ends_secs + CLOCK_SKEW_SECONDS)
     }
 
+    /// Node's `requestIdMac`: HMAC-SHA256, keyed with the SHA-256 of a label
+    /// and the signing key's PEM text, over the provider's type, its ID in
+    /// lower case, the nonce and the end, one per line; the first 32 hex
+    /// digits. The same on every server that shares the key, Node's or this.
     fn request_id_mac(
         provider_type: &str,
         provider_id: &str,
@@ -1869,10 +1926,19 @@ impl SamlSingleLogout {
         nonce: &str,
         ends_at: &str,
     ) -> String {
-        let key_hash = hex::encode(Sha256::digest(&signing_key.private_key_pkcs8_der));
-        let msg = format!("saml-slo-request-id:{provider_type}:{provider_id}:{nonce}:{ends_at}");
-        let digest = ou_crypto::derive_purpose_key(&key_hash, &msg);
-        hex::encode(&digest[..16]) // 32 hex chars
+        let key = Sha256::new()
+            .chain_update(b"oneuptime-saml-logout-request-id\n")
+            .chain_update(signing_key.private_key_pem.as_bytes())
+            .finalize();
+        let message = format!(
+            "{provider_type}\n{}\n{nonce}\n{ends_at}",
+            provider_id.to_lowercase()
+        );
+        let tag = aws_lc_rs::hmac::sign(
+            &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &key),
+            message.as_bytes(),
+        );
+        hex::encode(&tag.as_ref()[..16]) // 32 hex chars
     }
 
     /// Builds a signed HTTP-Redirect `<LogoutRequest>` URL (RSA-SHA256).
@@ -3597,6 +3663,7 @@ mod tests {
         // Debug impl for SamlSigningKey + bad PKCS8
         let _ = format!("{sp_key:?}");
         let bad_sk = SamlSigningKey {
+            private_key_pem: String::new(),
             private_key_pkcs8_der: vec![0, 1, 2],
             certificate_pem: String::new(),
         };
