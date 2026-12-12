@@ -292,3 +292,28 @@ async fn a_lapsed_license_refuses_scim_saying_why() -> TestResult {
     }
     Ok(())
 }
+
+/// Node mounts `LicensedFeatureGate.forScim` on the token route too: a lapsed
+/// license issues no access token, whatever the credentials.
+#[tokio::test]
+async fn a_lapsed_license_issues_no_access_token() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "client-a", "secret-a");
+    let identity = build_scim_identity_router(state_with(lapsed_license(), vec![conn], vec![]));
+    for request in [
+        token_request(
+            Some(&basic("client-a", "secret-a")),
+            "grant_type=client_credentials",
+        )?,
+        token_request(
+            None,
+            "grant_type=client_credentials&client_id=client-a&client_secret=secret-a",
+        )?,
+        token_request(None, "")?,
+    ] {
+        let (status, _, body) = send(&identity, request).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["detail"], json!(SCIM_UNAVAILABLE));
+        assert!(body.get("access_token").is_none());
+    }
+    Ok(())
+}

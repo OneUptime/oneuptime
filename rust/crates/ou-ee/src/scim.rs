@@ -11,7 +11,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -740,6 +740,27 @@ pub fn build_scim_api_router(state: Arc<ScimApiState>) -> Router {
         .with_state(state)
 }
 
+/// `LicensedFeatureGate.forScim`: every SCIM route, the token route included,
+/// refuses while the Enterprise license is not active, before anything else of
+/// the request is read.
+async fn scim_license_gate(state: &ScimApiState, now: DateTime<Utc>) -> Result<(), Response> {
+    if state
+        .license
+        .is_feature_active(EnterpriseFeature::Scim, now)
+        .await
+    {
+        return Ok(());
+    }
+    // Node sends this body as `application/json`; it goes out as
+    // `application/scim+json` here, as every other SCIM answer does
+    // (RFC 7644 §8.1).
+    Err(scim_error_response(
+        StatusCode::FORBIDDEN,
+        None,
+        SCIM_UNAVAILABLE_MESSAGE,
+    ))
+}
+
 async fn gate_and_auth_scim(
     state: &ScimApiState,
     scim_id_raw: &str,
@@ -748,20 +769,7 @@ async fn gate_and_auth_scim(
 ) -> Result<ScimConnectionConfig, Response> {
     // 1. LicensedFeatureGate.forScim FIRST (before UUID parse or auth!)
     let now = Utc::now();
-    if !state
-        .license
-        .is_feature_active(EnterpriseFeature::Scim, now)
-        .await
-    {
-        // Node sends this body as `application/json`; it goes out as
-        // `application/scim+json` here, as every other SCIM answer does
-        // (RFC 7644 §8.1).
-        return Err(scim_error_response(
-            StatusCode::FORBIDDEN,
-            None,
-            SCIM_UNAVAILABLE_MESSAGE,
-        ));
-    }
+    scim_license_gate(state, now).await?;
 
     // 2. Validate UUID + authorize via OAuth access token OR hashed bearer token
     let Ok(scim_id) = Uuid::parse_str(scim_id_raw) else {
@@ -806,6 +814,9 @@ async fn scim_oauth_token_handler(
     headers: HeaderMap,
     body: String,
 ) -> Response {
+    if let Err(refusal) = scim_license_gate(&state, Utc::now()).await {
+        return refusal;
+    }
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp_headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
