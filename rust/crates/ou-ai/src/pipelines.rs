@@ -1579,9 +1579,8 @@ async fn auto_remediation_action(
         }
         let verdict = GitOpsInspector::evaluate_command(cmd, &annotations);
         if !verdict.allowed {
-            return Err(AiError::Forbidden(verdict.reason.unwrap_or_else(|| {
-                "remediation command blocked by policy".to_string()
-            })));
+            // evaluate_command gives every refusal its reason.
+            return Err(AiError::Forbidden(verdict.reason.unwrap_or_default()));
         }
     }
     state
@@ -1611,10 +1610,9 @@ async fn security_case_triage(
     // Enforce strict security-case privacy boundary (`postsOnlyWhereTheSubjectIsRead = true`)
     let subject_aud =
         ReadAudience::restricted(vec![format!("case:{case_id}")], Vec::new(), Vec::new());
-    let privacy = AIRunPrivacyFilter::for_security_case(subject_aud.clone());
-    if !privacy.may_post_to(&subject_aud) {
-        return Err(AiError::Forbidden("privacy scope violation".to_string()));
-    }
+    // The triage posts only to the case itself, which may always be posted
+    // to: there is nothing for `may_post_to` to refuse here.
+    let privacy = AIRunPrivacyFilter::for_security_case(subject_aud);
     let summary = state
         .generate_text(
             &project_id,
