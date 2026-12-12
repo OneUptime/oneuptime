@@ -1,0 +1,30 @@
+[package]
+name = "ou-workers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+chrono.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+ou-jobs.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+http.workspace = true
+http-body-util.workspace = true
+tower.workspace = true
+tracing-subscriber.workspace = true

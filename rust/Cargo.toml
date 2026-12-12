@@ -26,6 +26,7 @@ members = [
     "crates/ou-realtime",
     "crates/ou-telemetry",
     "crates/ou-ingest",
+    "crates/ou-workers",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
