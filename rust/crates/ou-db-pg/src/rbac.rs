@@ -553,14 +553,13 @@ impl RbacEngine {
         // Edition gate applies to master admin too (bypassed only by root).
         self.check_edition_permissions(table, props, op, update_data)?;
 
-        // Root & Master Admin bypass RBAC, still honoring explicit tenant_id if provided.
+        // Root & Master Admin bypass RBAC, but keep to the project the request names, whatever
+        // project the query names (Node's PermissionUtil.addTenantScopeToQueryAsRoot).
         if props.is_root || props.is_master_admin {
             let mut q = raw_query.clone();
             if !props.is_multi_tenant_request {
                 if let (Some(tc), Some(tid)) = (table.tenant_column, props.normalized_tenant_id()) {
-                    if !q.contains_key(tc) {
-                        q.insert(tc.to_string(), Value::String(tid));
-                    }
+                    q.insert(tc.to_string(), Value::String(tid));
                 }
             }
             return Ok(RbacQueryResult {
@@ -1988,6 +1987,42 @@ mod tests {
             DbError::NotAuthorized(
                 "A user session is required to create Email for Notifications.".to_string()
             )
+        );
+        Ok(())
+    }
+
+    /// PermissionUtil.addTenantScopeToQueryAsRoot: OneUptime itself and a master admin read in
+    /// the project the request names, whatever project the query names; with none named, the
+    /// query is left as it is.
+    #[test]
+    fn root_and_master_admin_read_in_the_project_the_request_names(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let read = DatabaseRequestType::Read;
+        let query = |props: &InteractionProps, q: Value| {
+            let result =
+                rbac.check_query_permissions(incident, &object(q), None, None, props, read, None)?;
+            Ok::<_, DbError>(json!(result
+                .branches
+                .into_iter()
+                .map(|b| b.query)
+                .collect::<Vec<_>>()))
+        };
+        let mut root = InteractionProps::root();
+        root.tenant_id = Some(P1.to_string());
+        let mut admin = InteractionProps::master_admin(Some(U1));
+        admin.tenant_id = Some(P1.to_string());
+        for props in [&root, &admin] {
+            assert_eq!(
+                query(props, json!({"projectId": P2}))?,
+                json!([{"projectId": P1}])
+            );
+            assert_eq!(query(props, json!({}))?, json!([{"projectId": P1}]));
+        }
+        assert_eq!(
+            query(&InteractionProps::root(), json!({"projectId": P2}))?,
+            json!([{"projectId": P2}])
         );
         Ok(())
     }
