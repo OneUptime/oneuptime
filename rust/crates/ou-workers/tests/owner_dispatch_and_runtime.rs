@@ -859,3 +859,222 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
 
     Ok(())
 }
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// A probe runner whose rows name sources the probe never had.
+#[derive(Debug)]
+struct StrayRows;
+
+#[async_trait::async_trait]
+impl OwnerProbeRunner for StrayRows {
+    async fn run_probe(
+        &self,
+        _probe: &ou_workers::owner_dispatch::OwnerNotificationProbe,
+    ) -> Result<
+        Vec<ou_workers::owner_dispatch::OwnerProbeRow>,
+        ou_workers::owner_dispatch::OwnerDispatchError,
+    > {
+        use ou_workers::owner_dispatch::OwnerProbeRow;
+        Ok(vec![
+            OwnerProbeRow {
+                source: Some(-1),
+                kind: None,
+            },
+            OwnerProbeRow {
+                source: Some(1_000_000),
+                kind: None,
+            },
+            OwnerProbeRow {
+                source: None,
+                kind: Some(
+                    OwnerNotificationKind::MonitorStatusChanged
+                        .as_str()
+                        .to_string(),
+                ),
+            },
+        ])
+    }
+}
+
+#[tokio::test]
+async fn rows_naming_no_probed_table_dispatch_nothing() -> TestResult {
+    let dispatcher = OwnerNotificationDispatcher::with_default_jobs(Arc::new(StrayRows));
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let enqueuer =
+        QueueBackendOwnerEnqueuer::new(Arc::clone(&queue) as Arc<dyn WorkerQueueBackend>);
+    let out = dispatcher.dispatch(Utc::now(), &enqueuer).await?;
+    assert!(!out.fell_back_to_all);
+    assert_eq!(
+        out.dispatched_jobs,
+        ["MonitorOwner:SendStatusChangeEmail".to_string()]
+    );
+    Ok(())
+}
+
+/// With every product on (the default gate), a product's owner job runs.
+#[tokio::test]
+async fn the_default_gate_lets_every_products_owner_job_run() -> TestResult {
+    let runner = Arc::new(InMemoryOwnerProbeRunner::new());
+    runner.mark_table_pending("DataAssetOwnerUser");
+    let dispatcher = OwnerNotificationDispatcher::with_default_jobs(
+        Arc::clone(&runner) as Arc<dyn OwnerProbeRunner>
+    );
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let enqueuer =
+        QueueBackendOwnerEnqueuer::new(Arc::clone(&queue) as Arc<dyn WorkerQueueBackend>);
+    let out = dispatcher.dispatch(Utc::now(), &enqueuer).await?;
+    assert_eq!(out.dispatched_jobs.len(), 1);
+    assert!(out.dispatched_jobs[0].starts_with("DataAssetOwner:"));
+    Ok(())
+}
+
+fn worker_config(pairs: &[(&str, &str)]) -> WorkerConfig {
+    let mut all = vec![("APP_VERSION", "18.7.0"), ("WORKER_QUEUES", "all")];
+    all.extend_from_slice(pairs);
+    WorkerConfig::from_env(&EnvSource::from_pairs(all))
+}
+
+fn dispatch_context() -> ou_workers::cron::WorkerJobContext {
+    ou_workers::cron::WorkerJobContext {
+        job_name: OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME.to_string(),
+        queue: QueueName::Worker,
+        payload: json!({}),
+        deadline: ou_workers::execution::JobDeadline::none(),
+        report: ou_workers::execution::CronRunReport::new(),
+        attempt: 1,
+    }
+}
+
+/// An API pod (`DISABLE_QUEUE_WORKERS=true`) registers the catalog without
+/// touching its queues, and OwnerNotifications:Dispatch fails its run when
+/// the jobs it found cannot be queued.
+#[tokio::test]
+async fn the_dispatch_job_fails_when_its_jobs_cannot_be_queued() -> TestResult {
+    let unreachable = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(50))
+        .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/oneuptime")?;
+    let runner = Arc::new(InMemoryOwnerProbeRunner::new());
+    runner.mark_table_pending("MonitorOwnerUser");
+    let runtime = WorkerRuntime::new(
+        worker_config(&[("DISABLE_QUEUE_WORKERS", "true")]),
+        Arc::new(PgQueueBackend::new(unreachable)),
+        Arc::new(InMemoryCronLeaseStore::new()),
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(InMemoryProcessRegistry::new()),
+        Arc::new(InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(
+            Arc::clone(&runner) as Arc<dyn OwnerProbeRunner>,
+        )),
+    );
+    let (_executor, executors) = WorkerRuntime::default_in_memory_executors();
+    let report = runtime.init_catalog(executors).await?;
+    assert!(
+        report.startup_failed_purged.is_empty(),
+        "no queue was touched"
+    );
+    assert!(report.startup_jobs_enqueued.is_empty());
+
+    let handler = runtime
+        .dictionary()
+        .get_handler(OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME)
+        .ok_or("the dispatch job is registered")?;
+    match handler.run(dispatch_context()).await {
+        Err(ou_workers::cron::HandlerError::Failed(message)) => {
+            assert!(
+                message.starts_with("owner notification enqueue failed:"),
+                "{message}"
+            );
+        }
+        other => return Err(format!("expected the run to fail, got {other:?}").into()),
+    }
+    Ok(())
+}
+
+/// Schedules are claimed for rolling upgrades only on the queues whose
+/// schedules are claimed (Worker, WorkerCritical, WorkerNotifications).
+#[tokio::test]
+async fn only_schedule_claimed_queues_get_their_schedules_claimed() -> TestResult {
+    let config = worker_config(&[]);
+    let worker_queues = config.worker_queues.clone();
+    let runtime = WorkerRuntime::in_memory(config);
+    let mut options = ou_workers::cron::CronOptions::new("*/5 * * * *");
+    options.queue_name = Some(QueueName::Workflow);
+    let _ = runtime.dictionary().register_cron(
+        "Workflow:OwnSchedule",
+        options,
+        ou_workers::cron::FnJobHandler::new("own", |_| async { Ok(()) }),
+        false,
+        &worker_queues,
+        false,
+    );
+    let (_executor, executors) = WorkerRuntime::default_in_memory_executors();
+    let _ = runtime.init_catalog(executors).await?;
+
+    let registry = runtime.process_registry();
+    assert_eq!(
+        registry
+            .get_schedule_claim(QueueName::Workflow, "Workflow:OwnSchedule")
+            .await?,
+        None
+    );
+    assert_eq!(
+        registry
+            .get_schedule_claim(QueueName::Worker, "Slo:EvaluateSlos")
+            .await?,
+        Some("18.7.0".to_string())
+    );
+    Ok(())
+}
+
+/// A one-off job ends as failed when its report says so, or when it runs
+/// past its time limit and grace; either way its queue job is failed.
+#[tokio::test(start_paused = true)]
+async fn a_one_off_job_fails_on_its_report_or_its_time_limit() -> TestResult {
+    let mut config = worker_config(&[]);
+    config.cron_lock.grace_duration = Duration::from_millis(10);
+    let runtime = WorkerRuntime::in_memory(config);
+    runtime.dictionary().register_handler(
+        "Data:Reported",
+        Some(60_000),
+        ou_workers::cron::FnJobHandler::new("reported", |ctx| async move {
+            ctx.report.failed("page 2 could not be written");
+            Ok(())
+        }),
+    );
+    runtime.dictionary().register_handler(
+        "Data:Hangs",
+        Some(10),
+        ou_workers::cron::FnJobHandler::new("hangs", |_| async {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            Ok(())
+        }),
+    );
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+
+    for job_name in ["Data:Reported", "Data:Hangs"] {
+        runtime
+            .enqueue_named_job(NamedJobRequest::one_off(
+                QueueName::Worker,
+                job_name,
+                json!({}),
+            ))
+            .await?;
+        match runtime.process_next_job(QueueName::Worker).await? {
+            Some(JobProcessOutcome::OneOff {
+                job_name: ran,
+                succeeded,
+                nack,
+                ..
+            }) => {
+                assert_eq!(ran, job_name);
+                assert!(!succeeded);
+                assert!(nack.is_some());
+            }
+            other => return Err(format!("expected a one-off run, got {other:?}").into()),
+        }
+    }
+    Ok(())
+}

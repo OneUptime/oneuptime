@@ -184,5 +184,10 @@ async fn the_standby_runs_the_alerts_only_when_the_queues_have_not() -> TestResu
     // Ran three minutes ago: it stands by.
     let later = now + ChronoDuration::minutes(3);
     assert!(!run_server_alerts_standby(later, up, &store, alert_check_succeeds).await);
+
+    // Ran eight minutes ago: the queues have stalled, so it runs them again.
+    let much_later = now + ChronoDuration::minutes(8);
+    assert!(run_server_alerts_standby(much_later, up, &store, alert_check_succeeds).await);
+    assert_eq!(store.last_run().await?, Some(much_later));
     Ok(())
 }

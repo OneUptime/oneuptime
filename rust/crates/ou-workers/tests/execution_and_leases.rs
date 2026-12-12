@@ -110,6 +110,7 @@ async fn job_deadline_propagation_and_cron_run_report_aggregation() {
     r_combo.failed("step 1 exploded");
     r_combo.failed("step 2 exploded");
     r_combo.partial("projects", 2, 8, Some("db busy".to_string()));
+    assert!(format!("{r_combo:?}").contains("failures: 2"));
     assert_eq!(
         r_combo.into_failure().map(|e| e.message),
         Some(
@@ -166,6 +167,26 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
     )
     .await?;
     assert_eq!(skipped.outcome, ScheduledJobOutcome::Skipped);
+    // Skipped with nowhere to record it: still skipped, nothing fails.
+    let skipped_unrecorded = execute_scheduled_job(
+        ScheduledExecutionParams {
+            job_name: "Job:Exclusive".to_string(),
+            queue: QueueName::Worker,
+            payload: json!({}),
+            attempt: 1,
+            timeout: Duration::from_secs(1),
+            allow_overlap: false,
+            owner_id: "worker-3".to_string(),
+            lock_config: fast_lock,
+        },
+        FnJobHandler::new("never-runs-either", |_| async {
+            Err(HandlerError::Failed("should not run".to_string()))
+        }),
+        Arc::clone(&store) as Arc<dyn CronLeaseStore>,
+        None,
+    )
+    .await?;
+    assert_eq!(skipped_unrecorded.outcome, ScheduledJobOutcome::Skipped);
     assert!(store.release("Job:Exclusive", "worker-1").await?);
     assert!(!store.release("Job:Exclusive", "worker-1").await?);
 
@@ -488,6 +509,8 @@ async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
 
     // 2. Rolling-upgrade UnknownWorkerJob policy
     let registry = InMemoryProcessRegistry::new();
+    registry.register_active_release("18.8.0");
+    // A release registered again is still one release.
     registry.register_active_release("18.8.0");
     assert_eq!(
         registry.active_releases().await?,
