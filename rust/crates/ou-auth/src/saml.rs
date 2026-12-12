@@ -870,9 +870,7 @@ fn extract_authn_statement(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let authn_instant = stmt
-        .attr("AuthnInstant")
-        .and_then(|s| parse_saml_time(s).ok());
+    let authn_instant = stmt.attr("AuthnInstant").and_then(parse_saml_time);
     Ok((session_index, authn_instant))
 }
 
@@ -982,21 +980,12 @@ fn verify_audience_recipient_and_time(
     let skew = ChronoDuration::seconds(CLOCK_SKEW_SECONDS);
     let max_age = ChronoDuration::seconds(MAX_ASSERTION_AGE_SECONDS);
 
-    let issued_at = assertion
-        .attr("IssueInstant")
-        .ok_or_else(|| AuthError::BadData("SAML Assertion missing IssueInstant.".to_string()))
-        .and_then(parse_saml_time)?;
+    let issued_at = read_required_saml_time(assertion, "IssueInstant")?;
     assert_within_window(now, Some(issued_at), Some(issued_at + max_age), skew)?;
     let mut acceptable_until = issued_at + max_age + skew;
 
-    let cond_nb = conditions
-        .attr("NotBefore")
-        .map(parse_saml_time)
-        .transpose()?;
-    let cond_noa = conditions
-        .attr("NotOnOrAfter")
-        .map(parse_saml_time)
-        .transpose()?;
+    let cond_nb = read_saml_time(conditions, "NotBefore")?;
+    let cond_noa = read_saml_time(conditions, "NotOnOrAfter")?;
     assert_within_window(now, cond_nb, cond_noa, skew)?;
     if let Some(noa) = cond_noa {
         let cap = noa + skew;
@@ -1010,14 +999,8 @@ fn verify_audience_recipient_and_time(
     let mut in_response_to_values: BTreeSet<String> = BTreeSet::new();
 
     for conf_data in &matching_confirmations {
-        let nb = conf_data
-            .attr("NotBefore")
-            .map(parse_saml_time)
-            .transpose()?;
-        let noa = conf_data
-            .attr("NotOnOrAfter")
-            .map(parse_saml_time)
-            .transpose()?;
+        let nb = read_saml_time(conf_data, "NotBefore")?;
+        let noa = read_saml_time(conf_data, "NotOnOrAfter")?;
         if let Err(err) = assert_within_window(now, nb, noa, skew) {
             if first_refusal.is_none() {
                 first_refusal = Some(err);
@@ -1089,18 +1072,141 @@ fn read_slo_time(element: &XmlElement, name: &str) -> Result<Option<DateTime<Utc
         return Ok(None);
     };
     match parse_saml_time(value) {
-        Ok(time) => Ok(Some(time)),
-        Err(_) => Err(AuthError::BadData(format!(
+        Some(time) => Ok(Some(time)),
+        None => Err(AuthError::BadData(format!(
             "The SAML sign-out message has an invalid {name}."
         ))),
     }
 }
 
-fn parse_saml_time(raw: &str) -> Result<DateTime<Utc>, AuthError> {
-    let trimmed = raw.trim();
-    DateTime::parse_from_rfc3339(trimmed)
-        .map(|dt| dt.with_timezone(&Utc))
-        .map_err(|_| AuthError::BadData(format!("Invalid SAML timestamp '{trimmed}'.")))
+/// A time attribute of a SAML element, or `None` when it is absent; one
+/// that is there but is not a time is refused rather than read as absent,
+/// so an unreadable NotOnOrAfter never becomes no limit (`SSOUtil.readTime`).
+fn read_saml_time(
+    element: &XmlElement,
+    attribute: &str,
+) -> Result<Option<DateTime<Utc>>, AuthError> {
+    let Some(value) = element.attr(attribute) else {
+        return Ok(None);
+    };
+    match parse_saml_time(value) {
+        Some(time) => Ok(Some(time)),
+        None => Err(AuthError::BadData(format!(
+            "SAML {} has an invalid {attribute}",
+            element.local_name
+        ))),
+    }
+}
+
+/// A time attribute the element must carry (`SSOUtil.readTime` with `isRequired`).
+fn read_required_saml_time(
+    element: &XmlElement,
+    attribute: &str,
+) -> Result<DateTime<Utc>, AuthError> {
+    match read_saml_time(element, attribute)? {
+        Some(time) => Ok(time),
+        None => Err(AuthError::BadData(format!(
+            "SAML {} has no {attribute}",
+            element.local_name
+        ))),
+    }
+}
+
+/// An xs:dateTime, as `SSOUtil.parseSamlTime` reads one:
+/// `YYYY-MM-DDThh:mm:ss`, an optional fraction of up to nine digits (cut to
+/// milliseconds), and an optional zone - `Z`, or an offset of at most
+/// 14:59; none is UTC (SAML 2.0 Core 1.3.3). Whitespace around it is
+/// ignored; a date or time that does not exist, or a year below 100 (which
+/// JavaScript's `Date.UTC` reads as 19xx), is not a time.
+fn parse_saml_time(raw: &str) -> Option<DateTime<Utc>> {
+    let text = raw.trim();
+    if text.len() > 64 {
+        return None;
+    }
+    let (date_time, zone) = split_saml_time_zone(text)?;
+    let (date_time, fraction) = match date_time.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (date_time, None),
+    };
+    let bytes = date_time.as_bytes();
+    if bytes.len() != 19
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year = i32::try_from(ascii_number(&date_time[0..4])?).ok()?;
+    if year < 100 {
+        return None;
+    }
+    let date = chrono::NaiveDate::from_ymd_opt(
+        year,
+        ascii_number(&date_time[5..7])?,
+        ascii_number(&date_time[8..10])?,
+    )?;
+    let milliseconds = match fraction {
+        None => 0,
+        Some(digits) if (1..=9).contains(&digits.len()) && ascii_number(digits).is_some() => {
+            // The first three digits, so ".5" is 500 milliseconds.
+            digits
+                .bytes()
+                .take(3)
+                .zip([100, 10, 1])
+                .map(|(digit, unit)| u32::from(digit - b'0') * unit)
+                .sum()
+        }
+        Some(_) => return None,
+    };
+    let time = date.and_hms_milli_opt(
+        ascii_number(&date_time[11..13])?,
+        ascii_number(&date_time[14..16])?,
+        ascii_number(&date_time[17..19])?,
+        milliseconds,
+    )?;
+    Some(time.and_utc() - ChronoDuration::minutes(zone))
+}
+
+/// Splits an xs:dateTime from its zone, as minutes east of UTC.
+fn split_saml_time_zone(text: &str) -> Option<(&str, i64)> {
+    if let Some(date_time) = text.strip_suffix('Z') {
+        return Some((date_time, 0));
+    }
+    let Some(sign_at) = text
+        .len()
+        .checked_sub(6)
+        .filter(|at| text.is_char_boundary(*at) && matches!(text.as_bytes()[*at], b'+' | b'-'))
+    else {
+        return Some((text, 0));
+    };
+    let zone = &text[sign_at..];
+    if zone.as_bytes()[3] != b':' {
+        return None;
+    }
+    let hours = ascii_number(&zone[1..3])?;
+    let minutes = ascii_number(&zone[4..6])?;
+    if hours > 14 || minutes > 59 {
+        return None;
+    }
+    let offset = i64::from(hours * 60 + minutes);
+    Some((
+        &text[..sign_at],
+        if zone.starts_with('-') {
+            -offset
+        } else {
+            offset
+        },
+    ))
+}
+
+/// A run of ASCII digits as a number (`\d` in a JavaScript pattern is ASCII only).
+fn ascii_number(digits: &str) -> Option<u32> {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 // ============================================================================
@@ -3566,7 +3672,7 @@ mod tests {
             sp.reply_url,
         ))?;
         assert!(verify_audience_recipient_and_time(&ok_resp, &dual_scd, &sp, now).is_ok());
-        assert!(parse_saml_time("not-a-timestamp").is_err());
+        assert!(parse_saml_time("not-a-timestamp").is_none());
 
         // SamlAssertionOneTimeUse empty assertion_id rejection
         let mem_store = InMemoryChallengeStore::new();

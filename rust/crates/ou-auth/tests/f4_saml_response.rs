@@ -212,3 +212,85 @@ fn a_failed_status_is_named_only_when_it_looks_like_a_status_code() -> TestResul
     }
     Ok(())
 }
+
+/// SSOUtil.parseSamlTime and readTime: an xs:dateTime with an optional
+/// fraction (cut to milliseconds) and an optional zone - none is UTC, an
+/// offset is at most 14:59 - and nothing else; a date or time that does not
+/// exist is not a time. A time attribute that is there but is not a time is
+/// refused by its element's and attribute's names.
+#[test]
+fn saml_times_are_read_as_node_reads_them() -> TestResult {
+    let s = setup()?;
+    let mut doc = Doc::new(&s);
+
+    for accepted in [
+        "2026-06-01T12:00:00",
+        " 2026-06-01T12:00:00Z ",
+        "2026-06-01T14:00:00.123456789+02:00",
+        "2026-06-01T07:59:00-04:01",
+        "2026-06-01T12:00:00.5Z",
+    ] {
+        doc.assertion_attributes = format!(r#" IssueInstant="{accepted}""#);
+        assert!(doc.verify(&s)?.is_ok(), "{accepted} is a time");
+    }
+
+    for refused in [
+        "",
+        "2026-06-01 12:00:00Z",
+        "2026-06-01t12:00:00Z",
+        "2026-06-01T12:00:00z",
+        "2026-06-01T12:00:60Z",
+        "2026-06-01T24:00:00Z",
+        "2026-02-30T12:00:00Z",
+        "2026-13-01T12:00:00Z",
+        "2026-06-01T12:00:00+15:00",
+        "2026-06-01T12:00:00+02:60",
+        "2026-06-01T12:00:00+0200",
+        "2026-06-01T12:00:00.Z",
+        "2026-06-01T12:00:00.1234567890Z",
+        "2026-06-01T12:00Z",
+        "0099-06-01T12:00:00Z",
+        "+2026-06-01T12:00:00Z",
+        "2026-6-01T12:00:00Z",
+        "２０２６-06-01T12:00:00Z",
+        "2026-06-01T12:00:00.000000000000000000000000000000000000000000000000000000Z",
+    ] {
+        doc.assertion_attributes = format!(r#" IssueInstant="{refused}""#);
+        assert_eq!(
+            doc.refusal(&s)?,
+            "SAML Assertion has an invalid IssueInstant",
+            "{refused} is not a time"
+        );
+    }
+
+    doc.assertion_attributes = String::new();
+    assert_eq!(doc.refusal(&s)?, "SAML Assertion has no IssueInstant");
+
+    let fresh = Doc::new(&s);
+    let mut doc = Doc::new(&s);
+    doc.conditions = fresh
+        .conditions
+        .replacen("NotBefore=\"", "NotBefore=\"x", 1);
+    assert_eq!(doc.refusal(&s)?, "SAML Conditions has an invalid NotBefore");
+
+    let mut doc = Doc::new(&s);
+    doc.subject = fresh
+        .subject
+        .replacen("NotOnOrAfter=\"", "NotOnOrAfter=\"x", 1);
+    assert_eq!(
+        doc.refusal(&s)?,
+        "SAML SubjectConfirmationData has an invalid NotOnOrAfter"
+    );
+
+    // AuthnInstant is never a reason to refuse: unreadable, it is unknown.
+    let mut doc = Doc::new(&s);
+    doc.authn_statement =
+        r#"<saml:AuthnStatement AuthnInstant="2026-06-01T11:59:00" SessionIndex="_s1"/>"#
+            .to_string();
+    let verified = doc.verify(&s)??;
+    assert_eq!(verified.authn_instant, Some(s.now - Duration::minutes(1)));
+    doc.authn_statement =
+        r#"<saml:AuthnStatement AuthnInstant="yesterday" SessionIndex="_s1"/>"#.to_string();
+    assert_eq!(doc.verify(&s)??.authn_instant, None);
+    Ok(())
+}
