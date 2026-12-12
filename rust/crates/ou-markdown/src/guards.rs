@@ -1517,8 +1517,12 @@ struct DataUse {
 /// `<data:image/...>` outside fenced code blocks and inline code spans.
 fn scan_data_url_uses(markdown: &str) -> (Vec<DataUse>, Vec<(usize, usize)>, Vec<String>) {
     let mut uses = Vec::new();
+    let mut data_defs = Vec::new();
     let mut non_data_def_ranges = Vec::new();
     let mut non_data_defs = Vec::new();
+    // Every link reference definition, in order: what it holds is no inline
+    // content, as Node reads it.
+    let mut definition_ranges: Vec<(usize, usize)> = Vec::new();
     let bytes = markdown.as_bytes();
 
     // Precompute fenced code line byte ranges.
@@ -1565,26 +1569,33 @@ fn scan_data_url_uses(markdown: &str) -> (Vec<DataUse>, Vec<(usize, usize)>, Vec
             }
         }
 
-        // Check link reference definition `[label]: url`.
+        // Check link reference definition `[label]: url`. Like Node's, it runs
+        // from its `[` to the end of its line, without the line ending.
         let trimmed = raw.trim_start_matches([' ', '\t']);
+        let (def_start, def_end) = (ls + raw.len() - trimmed.len(), ls + raw.len());
         if let Some(after_bracket) = trimmed.strip_prefix('[') {
             if let Some(close) = after_bracket.find("]:") {
                 let label = &after_bracket[..close];
                 let dest = after_bracket[close + 2..].trim();
                 let dest_word = dest.split_whitespace().next().unwrap_or("");
+                // A definition needs a label and an address.
+                if label.is_empty() || dest_word.is_empty() {
+                    continue;
+                }
+                definition_ranges.push((def_start, def_end));
                 if dest_word.len() >= 5 && dest_word.as_bytes()[..5].eq_ignore_ascii_case(b"data:")
                 {
-                    uses.push(DataUse {
-                        start: ls,
-                        end: (le + 1).min(bytes.len()),
+                    data_defs.push(DataUse {
+                        start: def_start,
+                        end: def_end,
                         is_image: false,
                         alt_or_text: String::new(),
                         url: dest_word.to_owned(),
                         image: None,
                         standalone_line: None,
                     });
-                } else if !dest_word.is_empty() && !label.is_empty() {
-                    non_data_def_ranges.push((ls, (le + 1).min(bytes.len())));
+                } else {
+                    non_data_def_ranges.push((def_start, def_end));
                     non_data_defs.push(format!("[{label}]: {dest_word}"));
                 }
             }
@@ -1601,10 +1612,22 @@ fn scan_data_url_uses(markdown: &str) -> (Vec<DataUse>, Vec<(usize, usize)>, Vec
             .is_some_and(|&(st, en)| pos >= st && pos < en)
     };
 
+    let definition_end = |pos: usize| -> Option<usize> {
+        let idx = definition_ranges.partition_point(|&(_, e)| e <= pos);
+        definition_ranges
+            .get(idx)
+            .filter(|&&(st, _)| pos >= st)
+            .map(|&(_, en)| en)
+    };
+
     let mut i = 0usize;
     while i < bytes.len() {
         if in_fenced(i) {
             i += 1;
+            continue;
+        }
+        if let Some(end) = definition_end(i) {
+            i = end;
             continue;
         }
         // Skip inline code spans.
@@ -1796,8 +1819,24 @@ fn scan_data_url_uses(markdown: &str) -> (Vec<DataUse>, Vec<(usize, usize)>, Vec
         i = cp + 1;
     }
 
+    // A definition inside a link's text is that text: in Node it cannot
+    // interrupt the paragraph. The inline uses were found in order.
+    let inside_inline_use = |pos: usize| {
+        let idx = uses.partition_point(|u: &DataUse| u.start <= pos);
+        idx > 0 && pos < uses[idx - 1].end
+    };
+    let data_defs: Vec<DataUse> = data_defs
+        .into_iter()
+        .filter(|d| !inside_inline_use(d.start))
+        .collect();
+    let (def_ranges, defs): (Vec<(usize, usize)>, Vec<String>) = non_data_def_ranges
+        .into_iter()
+        .zip(non_data_defs)
+        .filter(|&((start, _), _)| !inside_inline_use(start))
+        .unzip();
+    uses.extend(data_defs);
     uses.sort_by_key(|u| u.start);
-    (uses, non_data_def_ranges, non_data_defs)
+    (uses, def_ranges, defs)
 }
 
 /// Inline `data:` image extractor and sanitizer for Slack and Microsoft Teams.
@@ -1823,10 +1862,9 @@ impl ChatInlineImages {
         let placeholder_md = escape_markdown_inline(CHAT_IMAGE_PLACEHOLDER);
         let mut out = String::with_capacity(markdown.len().min(64 * 1024));
         let mut cursor = 0usize;
+        // The uses do not overlap: a use is not looked for inside another,
+        // nor inside a definition.
         for u in uses {
-            if u.start < cursor {
-                continue;
-            }
             out.push_str(&markdown[cursor..u.start]);
             let replacement = if u.is_image {
                 let escaped_alt = to_chat_text(&u.alt_or_text);
@@ -1890,51 +1928,33 @@ impl ChatInlineImages {
         let mut deferred_images: Vec<ChatInlineImage> = Vec::new();
         let mut cursor = 0usize;
 
+        // A text piece is pushed only before an image piece and at the end, so
+        // it never follows another text piece. Taking blank lines off the start
+        // and line breaks off the end leaves whatever is not white space.
         let push_text_piece = |pieces: &mut Vec<ChatMarkdownPiece>, buf: &mut String| {
             let text = std::mem::take(buf);
             if text.trim().is_empty() {
                 return;
             }
             let cleaned = strip_leading_blank_lines(&text).trim_end_matches(['\r', '\n']);
-            if cleaned.trim().is_empty() {
-                return;
-            }
-            if let Some(ChatMarkdownPiece::Markdown(prev)) = pieces.last_mut() {
-                prev.push_str("\n\n");
-                prev.push_str(cleaned);
-            } else {
-                pieces.push(ChatMarkdownPiece::Markdown(cleaned.to_owned()));
-            }
+            pieces.push(ChatMarkdownPiece::Markdown(cleaned.to_owned()));
         };
 
         let mut def_idx = 0usize;
+        // Each definition lies inside one of the slices between the uses and
+        // the image lines: none is inside a use or on an image's line.
         let append_slice_without_defs =
             |buf: &mut String, start: usize, end: usize, def_idx: &mut usize| {
                 let mut pos = start;
-                while *def_idx < def_ranges.len() && def_ranges[*def_idx].1 <= start {
+                while let Some(&(ds, de)) = def_ranges.get(*def_idx).filter(|&&(ds, _)| ds < end) {
+                    buf.push_str(&markdown[pos..ds]);
+                    pos = de;
                     *def_idx += 1;
                 }
-                while *def_idx < def_ranges.len() && def_ranges[*def_idx].0 < end {
-                    let (ds, de) = def_ranges[*def_idx];
-                    if ds > pos {
-                        buf.push_str(&markdown[pos..ds]);
-                    }
-                    pos = de.min(end);
-                    if de <= end {
-                        *def_idx += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if pos < end {
-                    buf.push_str(&markdown[pos..end]);
-                }
+                buf.push_str(&markdown[pos..end]);
             };
 
         for u in uses {
-            if u.start < cursor {
-                continue;
-            }
             if let (Some(img), Some((ls, le))) = (&u.image, u.standalone_line) {
                 append_slice_without_defs(&mut pending_text, cursor, ls, &mut def_idx);
                 push_text_piece(&mut pieces, &mut pending_text);
