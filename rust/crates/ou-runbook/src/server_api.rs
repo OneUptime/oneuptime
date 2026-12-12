@@ -2039,6 +2039,40 @@ fn authenticate_k8s_ai_agent(
     )
 }
 
+/// Longest cluster name a Kubernetes AI agent may register with (Node's
+/// `MAX_KUBERNETES_AI_AGENT_CLUSTER_NAME_LENGTH`, `ColumnLength.ShortText`).
+const MAX_K8S_AI_AGENT_CLUSTER_NAME_LENGTH: usize = 100;
+
+/// Node's `KubernetesAiAgentService.getValidClusterName`: the trimmed name,
+/// or a 403 `cluster_name_invalid` refusal saying what to set on the chart.
+/// Nothing about it clears on its own, so it names no time to try again.
+fn valid_k8s_ai_agent_cluster_name(body: &Value) -> Result<&str, Response> {
+    let refusal = |message: String| {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "message": message, "reason": "cluster_name_invalid" })),
+        )
+            .into_response()
+    };
+    let cluster_name = body
+        .get("clusterName")
+        .and_then(Value::as_str)
+        .map_or("", str::trim);
+    if cluster_name.is_empty() {
+        return Err(refusal(
+            "The Kubernetes AI agent did not send a cluster name. Set clusterName on the kubernetes-agent chart.".to_string(),
+        ));
+    }
+    // A JavaScript string's length: UTF-16 code units.
+    let length = cluster_name.encode_utf16().count();
+    if length > MAX_K8S_AI_AGENT_CLUSTER_NAME_LENGTH {
+        return Err(refusal(format!(
+            "The cluster name is {length} characters long; the limit is {MAX_K8S_AI_AGENT_CLUSTER_NAME_LENGTH}. Set a shorter clusterName on the kubernetes-agent chart."
+        )));
+    }
+    Ok(cluster_name)
+}
+
 async fn handle_k8s_ai_register(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
@@ -2048,13 +2082,9 @@ async fn handle_k8s_ai_register(
         Ok(project_id) => project_id,
         Err(refusal) => return refusal,
     };
-    let Some(cluster_name) = body
-        .get("clusterName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_error(StatusCode::BAD_REQUEST, "clusterName is required.");
+    let cluster_name = match valid_k8s_ai_agent_cluster_name(&body) {
+        Ok(cluster_name) => cluster_name,
+        Err(refusal) => return refusal,
     };
     let prev_key = body
         .get("previousAgentKey")

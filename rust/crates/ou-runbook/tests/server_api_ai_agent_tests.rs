@@ -188,3 +188,56 @@ async fn an_ai_agent_registering_again_keeps_its_identity_under_a_new_key() -> T
     assert_eq!(agent.connection_status, RunnerConnectionStatus::Connected);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_kubernetes_ai_agent_without_a_usable_cluster_name_is_refused() -> TestResult {
+    let ingress = Ingress::new();
+    let uri = "/kubernetes-ai-agent-ingest/register";
+    for body in [
+        json!({}),
+        json!({ "clusterName": "   " }),
+        json!({ "clusterName": 42 }),
+    ] {
+        let (status, headers, answer) = ingress.post(uri, body.clone()).await?;
+        assert_eq!(
+            (status, answer),
+            (
+                StatusCode::FORBIDDEN,
+                json!({
+                    "message": "The Kubernetes AI agent did not send a cluster name. Set clusterName on the kubernetes-agent chart.",
+                    "reason": "cluster_name_invalid",
+                })
+            ),
+            "{body}"
+        );
+        // Nothing clears on its own: no time to try again.
+        assert!(!headers.contains_key(header::RETRY_AFTER));
+    }
+
+    let (status, _, answer) = ingress
+        .post(uri, json!({ "clusterName": "c".repeat(101) }))
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::FORBIDDEN,
+            json!({
+                "message": "The cluster name is 101 characters long; the limit is 100. Set a shorter clusterName on the kubernetes-agent chart.",
+                "reason": "cluster_name_invalid",
+            })
+        )
+    );
+    // Counted as Node counts a string's length, in UTF-16 code units.
+    let (status, _, _) = ingress
+        .post(uri, json!({ "clusterName": "é".repeat(100) }))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = ingress
+        .post(
+            uri,
+            json!({ "clusterName": format!("{}😀", "c".repeat(99)) }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    Ok(())
+}
