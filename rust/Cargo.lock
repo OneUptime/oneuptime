@@ -1965,6 +1965,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-codegen"
+version = "18.7.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "flate2",
+ "hex",
+ "http",
+ "http-body-util",
+ "moka",
+ "ou-schema-ir",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "ou-config"
 version = "18.7.0"
 dependencies = [

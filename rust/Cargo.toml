@@ -39,6 +39,7 @@ members = [
     "crates/ou-domain-platform",
     "crates/ou-frontend-host",
     "crates/ou-ee",
+    "crates/ou-codegen",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
