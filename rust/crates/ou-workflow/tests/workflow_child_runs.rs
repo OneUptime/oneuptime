@@ -26,12 +26,12 @@ fn role(name: Option<&str>, permissions: &[&str]) -> WorkflowRunAs {
 }
 
 /// `None` when the parent may start the child, else the refusal.
-fn refusal(caller: &WorkflowRunAs, target: &WorkflowRunAs, name: Option<&str>) -> Option<String> {
-    match WorkflowRunAsAuthority::assert_may_start(caller, target, name) {
-        Ok(()) => None,
-        Err(WorkflowError::BadData(message)) => Some(message),
-        Err(other) => Some(format!("not BadData: {other:?}")),
-    }
+fn refusal(
+    caller: &WorkflowRunAs,
+    target: &WorkflowRunAs,
+    name: Option<&str>,
+) -> Option<WorkflowError> {
+    WorkflowRunAsAuthority::assert_may_start(caller, target, name).err()
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn a_raised_child_is_started_only_by_a_parent_holding_its_permissions() {
         (&owner_role, &owner),
         (&owner_role, &editor),
     ];
-    let allowed: Vec<Option<String>> = cases
+    let allowed: Vec<Option<WorkflowError>> = cases
         .iter()
         .map(|(caller, target)| refusal(caller, target, Some("Child")))
         .collect();
@@ -82,6 +82,7 @@ fn a_raised_child_is_started_only_by_a_parent_holding_its_permissions() {
 fn a_refusal_names_the_child_and_what_it_runs_as() {
     let reader = role(Some("Reader"), &["ReadIncident"]);
     let tail = "which this workflow's own permissions don't include, so this workflow can't start it. Start it from a workflow that runs with the same permissions or more.";
+    let refused = |message: String| Some(WorkflowError::BadData(message));
     let messages = [
         refusal(
             &WorkflowRunAs::Default,
@@ -95,14 +96,14 @@ fn a_refusal_names_the_child_and_what_it_runs_as() {
     assert_eq!(
         messages,
         [
-            Some(format!("\"Nightly\" runs as Project Owner, {tail}")),
-            Some(format!(
+            refused(format!("\"Nightly\" runs as Project Owner, {tail}")),
+            refused(format!(
                 "The workflow this step starts runs as the custom role \"Billing\", {tail}"
             )),
-            Some(format!(
+            refused(format!(
                 "The workflow this step starts runs as a custom role, {tail}"
             )),
-            Some(format!("\"Sync\" runs as a custom role, {tail}")),
+            refused(format!("\"Sync\" runs as a custom role, {tail}")),
         ]
     );
 }
