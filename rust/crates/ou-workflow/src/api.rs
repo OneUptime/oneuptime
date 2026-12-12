@@ -833,12 +833,7 @@ async fn run_step(
         ));
     }
     let wf = workflow_in_project(state, &member, workflow_id).await?;
-    let pinned_step_outputs = request
-        .body
-        .get("pinnedStepOutputs")
-        .and_then(Value::as_object)
-        .map(|outputs| outputs.clone().into_iter().collect())
-        .unwrap_or_default();
+    let pinned_step_outputs = parse_pinned_step_outputs(request.body.get("pinnedStepOutputs"))?;
     let step = ExecuteWorkflowRequest {
         is_dry_run: is_dry_run_asked(&request.body),
         run_only_component_id: Some(component_id.to_string()),
@@ -847,6 +842,63 @@ async fn run_step(
     };
     enqueue_run(state, step).await?;
     Ok(scheduled())
+}
+
+/// The most upstream steps a run of one step may pin (`parsePinnedStepOutputs`).
+const MAX_PINNED_STEPS: usize = 50;
+
+/// The longest the pinned outputs may be as JSON, in UTF-16 units.
+const MAX_PINNED_STEP_OUTPUTS_LENGTH: usize = 100 * 1024;
+
+/// The longest step id a pinned output may be keyed by.
+const MAX_STEP_ID_LENGTH: usize = 200;
+
+/// `RunStepAPI.parsePinnedStepOutputs`: the upstream steps' outputs a run of one step starts
+/// from, keyed by step id (trimmed), each an object - or `{ "returnValues": {...} }`, which
+/// is unwrapped - at most [`MAX_PINNED_STEPS`] of them and shorter than 100 KB as JSON.
+fn parse_pinned_step_outputs(value: Option<&Value>) -> Result<BTreeMap<String, Value>, Response> {
+    let raw = match value {
+        None | Some(Value::Null) => return Ok(BTreeMap::new()),
+        Some(Value::Object(raw)) => raw,
+        Some(_) => return Err(bad_request(
+            "Pinned step outputs must be a JSON object mapping step IDs to their return values.",
+        )),
+    };
+    if raw.len() > MAX_PINNED_STEPS {
+        return Err(bad_request(
+            "Pinned step outputs can include at most 50 upstream steps.",
+        ));
+    }
+    let serialized = crate::js::json_stringify(&Value::Object(raw.clone()));
+    if crate::js::utf16_len(&serialized) > MAX_PINNED_STEP_OUTPUTS_LENGTH {
+        return Err(bad_request(
+            "Pinned step outputs must be smaller than 100\u{a0}KB.",
+        ));
+    }
+    let mut normalized = BTreeMap::new();
+    for (step_id, entry) in raw {
+        let step_id = crate::js::js_trim(step_id);
+        if step_id.is_empty() || crate::js::utf16_len(step_id) > MAX_STEP_ID_LENGTH {
+            return Err(bad_request(
+                "Each key in pinnedStepOutputs must be a valid step ID.",
+            ));
+        }
+        let Some(entry) = entry.as_object() else {
+            return Err(bad_request(&format!(
+                "Pinned output for step \"{step_id}\" must be a JSON object."
+            )));
+        };
+        let output = match entry.get("returnValues") {
+            Some(Value::Object(return_values)) if entry.len() == 1 => return_values,
+            _ => entry,
+        };
+        normalized.insert(step_id.to_string(), Value::Object(output.clone()));
+    }
+    Ok(normalized)
+}
+
+fn bad_request(sentence: &str) -> Response {
+    json_err(StatusCode::BAD_REQUEST, sentence)
 }
 
 async fn handle_step_samples(

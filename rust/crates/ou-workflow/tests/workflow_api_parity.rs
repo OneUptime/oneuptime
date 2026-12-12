@@ -1353,3 +1353,100 @@ async fn member_runs_are_queued_as_node_queues_them() -> TestResult {
 fn f_job(queue: &InMemoryWorkflowQueue) -> Result<ou_workflow::QueuedWorkflowJob, &'static str> {
     queue.pop_front().ok_or("no run was queued")
 }
+
+// App/FeatureSet/Workflow/API/RunStep.ts parsePinnedStepOutputs.
+#[tokio::test]
+async fn run_step_reads_pinned_outputs_as_node_does() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let models = Arc::new(InMemoryBaseModelStore::default());
+    store.upsert_workflow(make_wf(WF_1, "manual"));
+    let mut archived = make_wf(WF_MISSING, "manual");
+    archived.is_archived = true;
+    store.upsert_workflow(archived);
+    let app = build_router(Arc::new(member_state(&store, &queue, &models)));
+    let step =
+        |pinned: &str, workflow: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+            member_post(
+                &format!("/workflow/run-step/{workflow}"),
+                Some("tok-editor"),
+                Some("proj-1"),
+                &format!(r#"{{"componentId":"t9","pinnedStepOutputs":{pinned}}}"#),
+            )
+        };
+
+    let accepted = vec![
+        ("null", serde_json::json!({})),
+        ("{}", serde_json::json!({})),
+        (
+            r#"{" t1 ":{"returnValues":{"v":1}},"t2":{"returnValues":{"v":2},"x":1},"t3":{"returnValues":[1]}}"#,
+            serde_json::json!({
+                "t1": { "v": 1 },
+                "t2": { "returnValues": { "v": 2 }, "x": 1 },
+                "t3": { "returnValues": [1] }
+            }),
+        ),
+    ];
+    for (pinned, expected) in accepted {
+        let answer = send(&app, step(pinned, WF_1)?).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{pinned}");
+        let job = f_job(&queue)?;
+        assert_eq!(
+            serde_json::to_value(&job.request.pinned_step_outputs)?,
+            expected,
+            "{pinned}"
+        );
+    }
+
+    let fifty_one: Map<String, Value> = (0..51)
+        .map(|i| (format!("s{i}"), serde_json::json!({})))
+        .collect();
+    let large = serde_json::json!({ "t1": { "text": "x".repeat(100 * 1024) } });
+    let not_object =
+        "Pinned step outputs must be a JSON object mapping step IDs to their return values.";
+    let bad_id = "Each key in pinnedStepOutputs must be a valid step ID.";
+    let refusals = vec![
+        (r#""x""#.to_string(), WF_1, not_object.to_string()),
+        ("[1]".to_string(), WF_1, not_object.to_string()),
+        (
+            Value::Object(fifty_one).to_string(),
+            WF_1,
+            "Pinned step outputs can include at most 50 upstream steps.".to_string(),
+        ),
+        (
+            large.to_string(),
+            WF_1,
+            "Pinned step outputs must be smaller than 100\u{a0}KB.".to_string(),
+        ),
+        (r#"{"  ":{}}"#.to_string(), WF_1, bad_id.to_string()),
+        (
+            format!(r#"{{"{}":{{}}}}"#, "k".repeat(201)),
+            WF_1,
+            bad_id.to_string(),
+        ),
+        (
+            r#"{" t1 ":5}"#.to_string(),
+            WF_1,
+            r#"Pinned output for step "t1" must be a JSON object."#.to_string(),
+        ),
+        (
+            r#"{"t1":[]}"#.to_string(),
+            WF_1,
+            r#"Pinned output for step "t1" must be a JSON object."#.to_string(),
+        ),
+        (
+            r#"{"t1":null}"#.to_string(),
+            WF_1,
+            r#"Pinned output for step "t1" must be a JSON object."#.to_string(),
+        ),
+        // Read before the workflow's archive is asked about.
+        (r#""x""#.to_string(), WF_MISSING, not_object.to_string()),
+    ];
+    for (pinned, workflow, sentence) in refusals {
+        let answer = send(&app, step(&pinned, workflow)?).await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{sentence}");
+        assert_eq!(answer.message()?, sentence);
+    }
+    assert!(queue.queued_jobs().is_empty());
+    Ok(())
+}
