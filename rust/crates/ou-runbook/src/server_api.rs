@@ -14,8 +14,8 @@ use crate::governance::{
 };
 use axum::{
     body::Bytes,
-    extract::{Path, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    extract::{ConnectInfo, FromRequestParts, Path, State},
+    http::{header, request::Parts, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
     Json, Router,
@@ -26,6 +26,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -45,6 +46,10 @@ pub const DEFAULT_WRONG_KEY_MAX_ATTEMPTS: usize = 5;
 pub const DEFAULT_WRONG_KEY_LOCKOUT_SECS: i64 = 300;
 /// Maximum bounded diagnostic log lines uploaded by a global Runner heartbeat.
 pub const MAX_GLOBAL_RUNNER_LOG_LINES: usize = 500;
+/// Reverse proxies assumed in front of the server (Node's `TRUSTED_PROXY_HOPS` default).
+pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
+/// Longest text read as an address (Node's `MAX_IP_CANDIDATE_LENGTH`, ClientIp.ts).
+const MAX_IP_CANDIDATE_LENGTH: usize = 64;
 /// Default `Retry-After` seconds when registration is refused due to live previous instance or AI agent.
 pub const REGISTRATION_REFUSAL_RETRY_AFTER_SECS: u64 = 30;
 
@@ -236,6 +241,9 @@ pub struct ServerSecurityConfig {
     pub wrong_key_max_attempts: usize,
     /// Lockout duration in seconds.
     pub wrong_key_lockout_secs: i64,
+    /// Reverse proxies in front of the server that append to `X-Forwarded-For`
+    /// (Node's `TRUSTED_PROXY_HOPS`); `0` reads only the connection's peer.
+    pub trusted_proxy_hops: usize,
 }
 
 impl Default for ServerSecurityConfig {
@@ -246,6 +254,7 @@ impl Default for ServerSecurityConfig {
             webhook_max_active_runs: RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS,
             wrong_key_max_attempts: DEFAULT_WRONG_KEY_MAX_ATTEMPTS,
             wrong_key_lockout_secs: DEFAULT_WRONG_KEY_LOCKOUT_SECS,
+            trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
         }
     }
 }
@@ -547,27 +556,33 @@ fn build_runner_ingest_router(is_legacy: bool) -> Router<Arc<RunbookServerState>
     Router::new()
         .route(
             "/heartbeat",
-            post(move |st, hdrs, body| handle_runner_heartbeat(st, hdrs, body, is_legacy)),
+            post(move |st, client, hdrs, body| {
+                handle_runner_heartbeat(st, client, hdrs, body, is_legacy)
+            }),
         )
         .route(
             "/claim-next-job",
-            post(move |st, hdrs, body| handle_runner_claim_next_job(st, hdrs, body, is_legacy)),
+            post(move |st, client, hdrs, body| {
+                handle_runner_claim_next_job(st, client, hdrs, body, is_legacy)
+            }),
         )
         .route(
             "/job/{jobId}/heartbeat",
-            post(move |st, path, hdrs, body| {
-                handle_runner_job_heartbeat(st, path, hdrs, body, is_legacy)
+            post(move |st, client, path, hdrs, body| {
+                handle_runner_job_heartbeat(st, client, path, hdrs, body, is_legacy)
             }),
         )
         .route(
             "/job/{jobId}/result",
-            post(move |st, path, hdrs, body| {
-                handle_runner_job_result(st, path, hdrs, body, is_legacy)
+            post(move |st, client, path, hdrs, body| {
+                handle_runner_job_result(st, client, path, hdrs, body, is_legacy)
             }),
         )
         .route(
             "/disconnect",
-            post(move |st, hdrs, body| handle_runner_disconnect(st, hdrs, body, is_legacy)),
+            post(move |st, client, hdrs, body| {
+                handle_runner_disconnect(st, client, hdrs, body, is_legacy)
+            }),
         )
         .route(
             "/register-kubernetes-agent",
@@ -621,15 +636,114 @@ fn extract_operator_principal(headers: &HeaderMap) -> Result<OperatorPrincipal, 
     })
 }
 
-fn extract_client_ip(headers: &HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("127.0.0.1")
-        .to_string()
+/// The address a request is attributed to for rate limits and lockouts, or
+/// `None` when none can be established (Node's `resolveClientIp`).
+struct ClientAddress(Option<String>);
+
+impl ClientAddress {
+    /// What a rate limit counts the caller as: its address, lower-cased, or
+    /// `"unknown"` for every caller that cannot be placed (Node's
+    /// `RunbookWebhookRateLimit.getAddressKey`).
+    fn key(&self) -> String {
+        self.0
+            .as_deref()
+            .map_or_else(|| "unknown".to_string(), str::to_lowercase)
+    }
+}
+
+impl FromRequestParts<Arc<RunbookServerState>> for ClientAddress {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<RunbookServerState>,
+    ) -> Result<Self, Self::Rejection> {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|info| info.0.ip());
+        Ok(Self(resolve_client_ip(
+            &parts.headers,
+            peer,
+            state.security.trusted_proxy_hops,
+        )))
+    }
+}
+
+/// Node's `resolveClientIp` (ClientIp.ts). Every proxy appends the peer it
+/// accepted the connection from to `X-Forwarded-For`, so only the
+/// right-hand end is trustworthy: the entry `trusted_proxy_hops` in from the
+/// right is the caller, and one there that is no address is no caller (the
+/// entries left of it are whatever the caller sent). With fewer entries
+/// than proxies the request did not come through them, and the
+/// connection's own peer is the caller.
+fn resolve_client_ip(
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+    trusted_proxy_hops: usize,
+) -> Option<String> {
+    let peer = peer.and_then(|ip| normalize_ip_candidate(&ip.to_string()));
+    if trusted_proxy_hops == 0 {
+        return peer;
+    }
+    // Repeated headers join in wire order; an entry is never dropped, so a
+    // caller cannot slide its own value into the position read.
+    let raw = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+        .collect::<Vec<_>>()
+        .join(",");
+    let entries: Vec<&str> = if raw.trim().is_empty() {
+        Vec::new()
+    } else {
+        raw.split(',').collect()
+    };
+    match entries.len().checked_sub(trusted_proxy_hops) {
+        Some(position) => entries
+            .get(position)
+            .and_then(|entry| normalize_ip_candidate(entry)),
+        None => peer,
+    }
+}
+
+/// Node's `normalizeIpCandidate`: one `X-Forwarded-For` entry or socket
+/// address as a bare IP literal (quotes, `[v6]:port`, `v4:port` and the
+/// `::ffff:` mapping of an IPv4 host taken off), or `None` for anything that
+/// is not an address, such as Nginx's `unknown`.
+fn normalize_ip_candidate(candidate: &str) -> Option<String> {
+    if candidate.is_empty() || candidate.len() > MAX_IP_CANDIDATE_LENGTH {
+        return None;
+    }
+    let trimmed = candidate.trim();
+    let unquoted = trimmed.strip_prefix('"').unwrap_or(trimmed);
+    let unquoted = unquoted.strip_suffix('"').unwrap_or(unquoted).trim();
+    let mut value = match unquoted
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+    {
+        Some((inside, "")) => inside,
+        Some((inside, port))
+            if port.strip_prefix(':').is_some_and(|digits| {
+                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+            }) =>
+        {
+            inside
+        }
+        _ => unquoted,
+    };
+    if value.contains('.') && value.matches(':').count() == 1 {
+        value = value.split(':').next().unwrap_or(value);
+    }
+    if let Some(mapped) = value
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("::ffff:"))
+        .and_then(|_| value.get(7..))
+        .filter(|tail| tail.parse::<Ipv4Addr>().is_ok())
+    {
+        value = mapped;
+    }
+    value.parse::<IpAddr>().ok().map(|_| value.to_string())
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
@@ -916,16 +1030,15 @@ async fn handle_webhook_get_refused() -> Response {
 /// 8. Start execution via `engine.start_execution`
 async fn handle_webhook_post(
     State(state): State<Arc<RunbookServerState>>,
+    client: ClientAddress,
     Path((runbook_id_str, secret_key)): Path<(String, String)>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let now = Utc::now();
-    let client_ip = extract_client_ip(&headers);
 
     // Step 1: IP rate-limit (even for wrong keys / missing runbooks).
     if let Err(retry_after) = state.webhook_limiter.try_consume(
-        &format!("ip:{client_ip}"),
+        &format!("ip:{}", client.key()),
         state.security.webhook_ip_per_minute,
         now,
     ) {
@@ -1013,7 +1126,7 @@ async fn handle_webhook_post(
                 runbook_id: runbook.id,
                 project_id: runbook.project_id,
                 trigger_type: crate::engine::RunbookTriggerType::Webhook,
-                trigger_details: Some(format!("webhook:{client_ip}")),
+                trigger_details: client.0.as_deref().map(|ip| format!("webhook:{ip}")),
                 inputs_body: parsed_inputs,
                 raw_body_len: Some(body.len()),
                 incident_id: None,
@@ -1175,6 +1288,7 @@ fn wrong_agent_keys_refusal(retry_after_secs: u64) -> Response {
 /// never counted.
 fn authenticate_runner(
     state: &RunbookServerState,
+    client: &ClientAddress,
     headers: &HeaderMap,
     body: &Value,
     is_legacy: bool,
@@ -1196,7 +1310,7 @@ fn authenticate_runner(
     };
 
     let now = Utc::now();
-    let bucket = format!("runner:{}:{id}", extract_client_ip(headers));
+    let bucket = format!("runner:{}:{id}", client.key());
     if let Some(retry_after) = state.key_lockout.check_locked(&bucket, now) {
         return Err(wrong_agent_keys_refusal(retry_after));
     }
@@ -1294,11 +1408,12 @@ async fn job_result_response(
 
 async fn handle_runner_heartbeat(
     State(state): State<Arc<RunbookServerState>>,
+    client: ClientAddress,
     headers: HeaderMap,
     Json(body): Json<Value>,
     is_legacy: bool,
 ) -> Response {
-    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+    let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
@@ -1381,11 +1496,12 @@ async fn handle_runner_heartbeat(
 
 async fn handle_runner_claim_next_job(
     State(state): State<Arc<RunbookServerState>>,
+    client: ClientAddress,
     headers: HeaderMap,
     Json(body): Json<Value>,
     is_legacy: bool,
 ) -> Response {
-    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+    let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
@@ -1602,12 +1718,13 @@ async fn handle_runner_claim_next_job(
 
 async fn handle_runner_job_heartbeat(
     State(state): State<Arc<RunbookServerState>>,
+    client: ClientAddress,
     Path(job_id_str): Path<String>,
     headers: HeaderMap,
     Json(body): Json<Value>,
     is_legacy: bool,
 ) -> Response {
-    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+    let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
@@ -1616,12 +1733,13 @@ async fn handle_runner_job_heartbeat(
 
 async fn handle_runner_job_result(
     State(state): State<Arc<RunbookServerState>>,
+    client: ClientAddress,
     Path(job_id_str): Path<String>,
     headers: HeaderMap,
     Json(body): Json<Value>,
     is_legacy: bool,
 ) -> Response {
-    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+    let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
@@ -1630,11 +1748,12 @@ async fn handle_runner_job_result(
 
 async fn handle_runner_disconnect(
     State(state): State<Arc<RunbookServerState>>,
+    client: ClientAddress,
     headers: HeaderMap,
     Json(body): Json<Value>,
     is_legacy: bool,
 ) -> Response {
-    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+    let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy) {
         Ok(r) => r,
         Err(resp) => return resp,
     };

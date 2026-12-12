@@ -98,6 +98,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
             webhook_max_active_runs: 2,
             wrong_key_max_attempts: 3,
             wrong_key_lockout_secs: 60,
+            ..ServerSecurityConfig::default()
         },
     ));
     let app = build_router(state.clone());
