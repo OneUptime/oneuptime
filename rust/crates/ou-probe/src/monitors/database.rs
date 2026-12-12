@@ -352,11 +352,13 @@ fn pg_cell_to_json(row: &sqlx::postgres::PgRow, idx: usize, type_name: &str) -> 
             .ok()
             .flatten()
             .map_or(Value::Null, |v| Value::Number(v.into())),
+        // node-postgres leaves a bigint as its text, so it never loses digits; the TS probe
+        // reported that text (`count(*)` is "5", not 5).
         "INT8" => row
             .try_get::<Option<i64>, _>(idx)
             .ok()
             .flatten()
-            .map_or(Value::Null, |v| Value::Number(v.into())),
+            .map_or(Value::Null, |v| Value::String(v.to_string())),
         "FLOAT4" => row
             .try_get::<Option<f32>, _>(idx)
             .ok()
@@ -1277,7 +1279,7 @@ mod tests {
                 "healthy": true,
                 "replicas": 3,
                 "connections": 42,
-                "bytes": 9_000_000_000i64,
+                "bytes": "9000000000",
                 "load": 1.5,
                 "lag_seconds": 2.25,
                 "role": "primary",
