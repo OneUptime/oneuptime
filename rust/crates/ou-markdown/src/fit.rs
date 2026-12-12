@@ -85,6 +85,15 @@ where
     FM: FnMut(&str, usize) -> usize,
     FN: FnMut(usize) -> &'static str,
 {
+    fit_texts_to_budget_with(texts, budget, &mut measure, &mut get_note)
+}
+
+fn fit_texts_to_budget_with(
+    texts: &[String],
+    budget: usize,
+    measure: &mut dyn FnMut(&str, usize) -> usize,
+    get_note: &mut dyn FnMut(usize) -> &'static str,
+) -> Vec<String> {
     let sizes: Vec<usize> = texts
         .iter()
         .enumerate()
@@ -105,11 +114,11 @@ where
             .enumerate()
             .map(|(i, t)| {
                 let sz = sizes[i];
-                if (sz as f64) <= level || sz == 0 {
+                if (sz as f64) <= level {
                     return t.clone();
                 }
-                let target = (((utf16_len(t) as f64) * level) / (sz as f64)).floor();
-                let max_len = if target <= 0.0 { 0 } else { target as usize };
+                // `level` is finite and not negative here, so the cast floors it.
+                let max_len = (((utf16_len(t) as f64) * level) / (sz as f64)) as usize;
                 fit_text_to_length(t, max_len, get_note(i))
             })
             .collect();
@@ -140,15 +149,19 @@ fn json_string_utf8_bytes(s: &str) -> usize {
     serde_json::to_string(s).map_or(s.len() + 2, |encoded| encoded.len())
 }
 
-/// Fits push notification fields (`title`, `body`, `data` string values) to
-/// `MAX_PUSH_TEXT_BYTES` (`3,072` UTF-8 JSON bytes), never truncating URLs.
+/// Fits push notification fields to `budget_bytes` UTF-8 JSON bytes, as Node's
+/// `PushNotificationService.fitMessage` does: `fields[0]` is the title and
+/// `fields[1]` the body, both always cut to fit; the rest are the texts of its
+/// data, of which an address (`https://`, `//`, `/...`) is never cut. The body
+/// ends with [`TRUNCATED_TEXT_NOTE`] when cut, every other text with
+/// [`TRUNCATED_NAME_NOTE`].
 pub fn fit_push_texts(fields: &[String], budget_bytes: usize) -> Vec<String> {
     let mut fixed_bytes = 0usize;
     let mut cuttable_indices = Vec::new();
     let mut cuttable_texts = Vec::new();
 
     for (idx, val) in fields.iter().enumerate() {
-        if is_push_address(val) {
+        if idx >= 2 && is_push_address(val) {
             fixed_bytes = fixed_bytes.saturating_add(json_string_utf8_bytes(val));
         } else {
             cuttable_indices.push(idx);
@@ -157,15 +170,16 @@ pub fn fit_push_texts(fields: &[String], budget_bytes: usize) -> Vec<String> {
     }
 
     let remaining = budget_bytes.saturating_sub(fixed_bytes);
+    // The title and the body are never left out, so they are the first two texts.
     let fitted = fit_texts_to_budget(
         &cuttable_texts,
         remaining,
         |s, _| json_string_utf8_bytes(s),
         |i| {
-            if i == 0 {
-                TRUNCATED_NAME_NOTE
-            } else {
+            if i == 1 {
                 TRUNCATED_TEXT_NOTE
+            } else {
+                TRUNCATED_NAME_NOTE
             }
         },
     );
@@ -205,6 +219,23 @@ fn telegram_tag_name(tag: &str) -> String {
         .collect()
 }
 
+/// The bytes the character reference at the start of `rest` (which starts with
+/// `&`) takes: through the `;` that ends it when that `;` is at most 32 UTF-16
+/// units after the `&` (Node: `referenceEnd - index <= 32`), else the `&` alone.
+fn telegram_reference_len(rest: &str) -> usize {
+    let mut units = 0usize;
+    for (pos, ch) in rest.char_indices() {
+        if ch == ';' {
+            return pos + 1;
+        }
+        units += ch.len_utf16();
+        if units > 32 {
+            break;
+        }
+    }
+    1
+}
+
 /// Fits Telegram HTML to `max_length` visible characters (UTF-16 units as Telegram
 /// counts them): tags take 0 characters, entities (`&amp;`, `&#...;`) count as 1,
 /// never splits tags/entities/emojis, and closes every still-open tag before the note.
@@ -220,11 +251,13 @@ pub fn fit_telegram_html(html: &str, max_length: usize) -> String {
     let mut tags_open_at_cut: Vec<String> = Vec::new();
     let mut cut_found = false;
 
-    let bytes = html.as_bytes();
     let mut idx = 0usize;
 
-    while idx < bytes.len() && text_len <= max_length {
-        if bytes[idx] == b'<' {
+    while text_len <= max_length {
+        let Some(ch) = html[idx..].chars().next() else {
+            break;
+        };
+        if ch == '<' {
             let Some(rel_gt) = html[idx..].find('>') else {
                 text_len += utf16_len(&html[idx..]);
                 break;
@@ -247,20 +280,11 @@ pub fn fit_telegram_html(html: &str, max_length: usize) -> String {
             continue;
         }
 
-        let (next, units) = if bytes[idx] == b'&' {
-            if let Some(rel_semi) = html[idx + 1..].find(';') {
-                if rel_semi < 32 {
-                    (idx + 1 + rel_semi + 1, 1)
-                } else {
-                    (idx + 1, 1)
-                }
-            } else {
-                (idx + 1, 1)
-            }
-        } else if let Some(ch) = html[idx..].chars().next() {
-            (idx + ch.len_utf8(), ch.len_utf16())
+        // A character reference is one character; anything else is itself.
+        let (next, units) = if ch == '&' {
+            (idx + telegram_reference_len(&html[idx..]), 1)
         } else {
-            break;
+            (idx + ch.len_utf8(), ch.len_utf16())
         };
 
         if !cut_found && text_len + units > budget {
@@ -343,7 +367,9 @@ pub fn fit_whatsapp_template_variables(
             *occurrences.entry(inner.to_owned()).or_insert(0) += 1;
             pos = close + 2;
         } else {
-            pos = open + 2;
+            // Node's pattern is tried again from the next character: "{{{a}}"
+            // holds "{{a}}".
+            pos = open + 1;
         }
     }
 
@@ -510,87 +536,238 @@ pub fn convert_markdown_tables_for_slack(markdown: &str) -> String {
     out.join("\n")
 }
 
-/// Splits Slack `mrkdwn` text into chunks `<= max_len` (default 3,000), cleanly
-/// closing and reopening `` ``` `` fenced code blocks when a boundary falls inside one.
+/// Most section blocks one Markdown payload is split into (Node's
+/// `SlackUtil.MAX_SECTIONS_PER_MARKDOWN_BLOCK`).
+pub const SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK: usize = 10;
+/// Ends the last section of a payload that did not fit in
+/// [`SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK`] sections (Node's
+/// `SlackUtil.TRUNCATED_SECTION_NOTE`).
+pub const SLACK_TRUNCATED_SECTION_NOTE: &str =
+    "\n\n_\u{2026} (truncated \u{2014} see OneUptime for the full text)_";
+
+const SLACK_CODE_FENCE: &str = "```";
+const SLACK_CODE_FENCE_CLOSE: &str = "\n```";
+const SLACK_CODE_FENCE_REOPEN: &str = "```\n";
+
+/// Splits Slack `mrkdwn` text into section texts of at most `max_len` UTF-16
+/// units, as Node's `SlackUtil.splitSectionText` (Server/Utils/Workspace/
+/// Slack/Slack.ts) does with `max_len` as its section length: between
+/// paragraphs where it can, else between groups of indented lines, else
+/// between lines, else in a line at its last space in the second half. A
+/// ``` code block that a section boundary cuts through is closed and opened
+/// again. Text that needs more than [`SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK`]
+/// sections keeps that many, the last ending with
+/// [`SLACK_TRUNCATED_SECTION_NOTE`]. Text that fits is returned as it is; empty
+/// text gives no section.
 pub fn chunk_slack_section_text(text: &str, max_len: usize) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
     }
-    if utf16_len(text) <= max_len {
+    split_section_text(text, max_len, SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK, false)
+}
+
+/// Splits Slack `mrkdwn` text into at most `max_sections` section texts (never
+/// fewer than one) of at most [`SLACK_SECTION_TEXT_MAX_LENGTH`] UTF-16 units,
+/// as Node's `SlackUtil.splitSectionText` does with its `maxSections` and
+/// `isCutShort`, at the places [`chunk_slack_section_text`] splits at. The last
+/// section ends with [`SLACK_TRUNCATED_SECTION_NOTE`] when the text needs more
+/// sections, or when it was cut short before it got here (`is_cut_short`) even
+/// though the rest fits: the note comes after the split, so no cap cuts it off.
+/// Text that fits and was not cut short is one section as it is, empty text
+/// included.
+pub fn split_slack_section_text(
+    text: &str,
+    max_sections: usize,
+    is_cut_short: bool,
+) -> Vec<String> {
+    split_section_text(
+        text,
+        SLACK_SECTION_TEXT_MAX_LENGTH,
+        max_sections,
+        is_cut_short,
+    )
+}
+
+/// Node's `splitSectionText` with `max_len` as its section length.
+fn split_section_text(
+    text: &str,
+    max_len: usize,
+    max_sections: usize,
+    is_cut_short: bool,
+) -> Vec<String> {
+    if utf16_len(text) <= max_len && !is_cut_short {
         return vec![text.to_owned()];
     }
 
-    let mut chunks = Vec::new();
-    let mut current = String::new();
-    let mut in_code_block = false;
-    let fence_reserve = 5; // "\n```" + safety
-
-    for line in text.split('\n') {
-        let trimmed = line.trim_start();
-        let toggles_fence = trimmed.starts_with("```");
-
-        let needed = if current.is_empty() {
-            utf16_len(line)
-        } else {
-            utf16_len(line) + 1
-        };
-        let limit = if in_code_block {
-            max_len.saturating_sub(fence_reserve)
-        } else {
-            max_len
-        };
-
-        if !current.is_empty() && utf16_len(&current) + needed > limit {
-            if in_code_block {
-                current.push_str("\n```");
-            }
-            chunks.push(std::mem::take(&mut current));
-            if in_code_block {
-                current.push_str("```\n");
-            }
-        }
-
-        if utf16_len(line) > limit {
-            let mut rem = line;
-            while utf16_len(rem) > limit {
-                let piece = cut_to_length(rem, limit.max(1));
-                let taken = if piece.is_empty() {
-                    rem.chars().next().map_or(0, char::len_utf8)
-                } else {
-                    piece.len()
-                };
-                if !current.is_empty() {
-                    current.push('\n');
-                }
-                current.push_str(&rem[..taken]);
-                if in_code_block {
-                    current.push_str("\n```");
-                }
-                chunks.push(std::mem::take(&mut current));
-                if in_code_block {
-                    current.push_str("```\n");
-                }
-                rem = &rem[taken..];
-            }
-            if !rem.is_empty() {
-                current.push_str(rem);
-            }
-        } else {
-            if !current.is_empty() && !current.ends_with('\n') {
-                current.push('\n');
-            }
-            current.push_str(line);
-        }
-
-        if toggles_fence {
-            in_code_block = !in_code_block;
-        }
+    let piece_max_len = if text.contains(SLACK_CODE_FENCE) {
+        max_len.saturating_sub(SLACK_CODE_FENCE_REOPEN.len() + SLACK_CODE_FENCE_CLOSE.len())
+    } else {
+        max_len
+    };
+    let mut pieces = split_slack_text_at_boundaries(text, piece_max_len);
+    if pieces.is_empty() {
+        // Nothing but white space: there is nothing to show.
+        return vec![String::new()];
     }
 
-    if !current.is_empty() {
-        chunks.push(current);
+    let max_sections = max_sections.max(1);
+    let is_truncated = pieces.len() > max_sections || is_cut_short;
+    if is_truncated {
+        // The last section shown keeps what fits before the note.
+        pieces.truncate(max_sections);
+        let last = pieces.pop().unwrap_or_default();
+        let note_len = utf16_len(SLACK_TRUNCATED_SECTION_NOTE);
+        pieces.push(
+            split_slack_text_at_boundaries(&last, piece_max_len.saturating_sub(note_len))
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+        );
     }
-    chunks
+
+    let count = pieces.len();
+    let mut is_inside_code_block = false;
+    pieces
+        .into_iter()
+        .enumerate()
+        .map(|(index, piece)| {
+            let is_last = index + 1 == count;
+            let mut section = if is_inside_code_block {
+                format!("{SLACK_CODE_FENCE_REOPEN}{piece}")
+            } else {
+                piece.clone()
+            };
+            // An odd number of fences opens or closes a code block.
+            if piece.matches(SLACK_CODE_FENCE).count() % 2 == 1 {
+                is_inside_code_block = !is_inside_code_block;
+            }
+            if is_inside_code_block && (!is_last || is_truncated) {
+                section.push_str(SLACK_CODE_FENCE_CLOSE);
+            }
+            if is_last && is_truncated {
+                section.push_str(SLACK_TRUNCATED_SECTION_NOTE);
+            }
+            section
+        })
+        .collect()
+}
+
+/// Node's `splitTextAtBoundaries`: paragraphs, then groups of indented lines,
+/// then lines, then cuts in a line, packed into pieces of at most `max_len`
+/// UTF-16 units, without the line breaks around them and leaving out pieces
+/// of nothing but white space.
+fn split_slack_text_at_boundaries(text: &str, max_len: usize) -> Vec<String> {
+    let mut cut_line = |line: &str| hard_cut_slack_line(line, max_len);
+    let mut split_group =
+        |group: &str| pack_slack_section_pieces(group.split('\n'), "\n", max_len, &mut cut_line);
+    let mut split_paragraph = |paragraph: &str| {
+        let groups = group_indented_slack_lines(paragraph);
+        pack_slack_section_pieces(
+            groups.iter().map(String::as_str),
+            "\n",
+            max_len,
+            &mut split_group,
+        )
+    };
+    pack_slack_section_pieces(text.split("\n\n"), "\n\n", max_len, &mut split_paragraph)
+        .into_iter()
+        .map(|piece| piece.trim_matches(['\n', '\r']).to_owned())
+        .filter(|piece| !piece.trim().is_empty())
+        .collect()
+}
+
+/// Node's `packSectionPieces`: joins units with `separator` while they fit in
+/// `max_len` UTF-16 units, and splits a unit that is longer on its own.
+fn pack_slack_section_pieces<'a>(
+    units: impl Iterator<Item = &'a str>,
+    separator: &str,
+    max_len: usize,
+    split_oversized_unit: &mut dyn FnMut(&str) -> Vec<String>,
+) -> Vec<String> {
+    let separator_len = utf16_len(separator);
+    let mut pieces = Vec::new();
+    // The piece being packed and its length; none until the first unit, so
+    // an empty unit still keeps its separator.
+    let mut current: Option<(String, usize)> = None;
+
+    for unit in units {
+        let unit_len = utf16_len(unit);
+        if let Some((mut piece, piece_len)) = current.take() {
+            if piece_len + separator_len + unit_len <= max_len {
+                piece.push_str(separator);
+                piece.push_str(unit);
+                current = Some((piece, piece_len + separator_len + unit_len));
+                continue;
+            }
+            pieces.push(piece);
+        }
+        if unit_len <= max_len {
+            current = Some((unit.to_owned(), unit_len));
+            continue;
+        }
+        let mut parts = split_oversized_unit(unit);
+        let last = parts.pop();
+        pieces.extend(parts);
+        current = last.map(|part| {
+            let part_len = utf16_len(&part);
+            (part, part_len)
+        });
+    }
+
+    pieces.extend(current.map(|(piece, _)| piece));
+    pieces
+}
+
+/// Node's `groupIndentedLines`: a line starting with a space or a tab goes
+/// with the line before it.
+fn group_indented_slack_lines(paragraph: &str) -> Vec<String> {
+    let mut groups: Vec<String> = Vec::new();
+    for line in paragraph.split('\n') {
+        if line.starts_with([' ', '\t']) {
+            if let Some(group) = groups.last_mut() {
+                group.push('\n');
+                group.push_str(line);
+                continue;
+            }
+        }
+        groups.push(line.to_owned());
+    }
+    groups
+}
+
+/// Node's `hardCutLine`: cuts a line into pieces of at most `max_len` UTF-16
+/// units, after its last space when that is in the second half, else between
+/// whole characters. A character wider than `max_len` is taken whole, so
+/// every cut moves on.
+fn hard_cut_slack_line(line: &str, max_len: usize) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut rest = line;
+
+    while utf16_len(rest) > max_len {
+        let mut units = 0usize;
+        let mut cut = 0usize;
+        let mut after_last_space = None;
+        for (idx, ch) in rest.char_indices() {
+            if units + ch.len_utf16() > max_len {
+                break;
+            }
+            units += ch.len_utf16();
+            cut = idx + ch.len_utf8();
+            if ch == ' ' {
+                after_last_space = Some((cut, units));
+            }
+        }
+        let cut = match after_last_space {
+            Some((space_cut, space_units)) if space_units >= max_len.div_ceil(2) => space_cut,
+            _ if cut == 0 => rest.chars().next().map_or(rest.len(), char::len_utf8),
+            _ => cut,
+        };
+        pieces.push(rest[..cut].to_owned());
+        rest = &rest[cut..];
+    }
+
+    pieces.push(rest.to_owned());
+    pieces
 }
 
 // ============================================================================
@@ -661,40 +838,50 @@ impl MicrosoftTeamsMessageSize {
     where
         F: FnMut(&str) -> usize,
     {
+        Self::fit_markdown_text_with(text, &mut measure_bytes, budget_in_bytes)
+    }
+
+    fn fit_markdown_text_with(
+        text: &str,
+        measure_bytes: &mut dyn FnMut(&str) -> usize,
+        budget_in_bytes: usize,
+    ) -> String {
         let max_units = budget_in_bytes / 2;
         let note_units = utf16_len(MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE);
         let text_units = utf16_len(text);
+        let cut = |length: usize| {
+            format!(
+                "{}{MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE}",
+                cut_to_length(text, length).trim_end()
+            )
+        };
+        // What fits of `length` characters that measured `size` bytes.
+        let shorter_length = |length: usize, size: usize| {
+            ((((length as f64) * (budget_in_bytes as f64)) / (size as f64) * FIT_MARGIN) as usize)
+                .max(1)
+        };
 
         let mut length = if text_units <= max_units {
             let sz = measure_bytes(text);
             if sz <= budget_in_bytes {
                 return text.to_owned();
             }
-            let scaled = (((text_units as f64) * (budget_in_bytes as f64)) / (sz as f64)
-                * FIT_MARGIN)
-                .floor() as usize;
-            scaled.saturating_sub(note_units).max(1)
+            shorter_length(text_units, sz)
+                .saturating_sub(note_units)
+                .max(1)
         } else {
             max_units.saturating_sub(note_units).max(1)
         };
 
-        let mut fitted = format!(
-            "{}{MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE}",
-            cut_to_length(text, length).trim_end()
-        );
+        let mut fitted = cut(length);
 
         for _ in 0..MAX_FIT_ATTEMPTS {
             let sz = measure_bytes(&fitted);
             if sz <= budget_in_bytes || length <= 1 {
                 break;
             }
-            let next_len = (((length as f64) * (budget_in_bytes as f64)) / (sz as f64) * FIT_MARGIN)
-                .floor() as usize;
-            length = next_len.max(1).min(length.saturating_sub(1).max(1));
-            fitted = format!(
-                "{}{MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE}",
-                cut_to_length(text, length).trim_end()
-            );
+            length = shorter_length(length, sz);
+            fitted = cut(length);
         }
 
         fitted
@@ -708,15 +895,18 @@ impl MicrosoftTeamsMessageSize {
             return card.clone();
         };
 
-        let measure_without_images = |candidate: &Value| -> usize {
-            let mut copy = candidate.clone();
-            if let Some(arr) = copy.get_mut("body").and_then(Value::as_array_mut) {
-                arr.retain(|el| el.get("type").and_then(Value::as_str) != Some("Image"));
-            }
-            Self::get_json_size_in_bytes(&copy)
+        // The card with `body` as its body: as Teams counts it, without its images.
+        let with_body = |body: &[Value], keep_images: bool| -> Value {
+            let mut copy = card.clone();
+            copy["body"] = body
+                .iter()
+                .filter(|el| keep_images || el.get("type").and_then(Value::as_str) != Some("Image"))
+                .cloned()
+                .collect();
+            copy
         };
 
-        let mut size_in_bytes = measure_without_images(card);
+        let mut size_in_bytes = Self::get_json_size_in_bytes(&with_body(body_arr, false));
         let text_indices: Vec<usize> = body_arr
             .iter()
             .enumerate()
@@ -760,31 +950,28 @@ impl MicrosoftTeamsMessageSize {
         let note_units = utf16_len(MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE);
 
         for _ in 0..MAX_FIT_ATTEMPTS {
-            let level = get_water_level(&text_sizes, text_budget.max(0.0));
+            let level = get_water_level(&text_sizes, text_budget);
             let mut next_body = body_arr.clone();
             for (t_idx, &body_idx) in text_indices.iter().enumerate() {
                 let sz = text_sizes[t_idx];
-                if (sz as f64) <= level || sz == 0 {
+                if (sz as f64) <= level {
                     continue;
                 }
                 let orig = &texts[t_idx];
                 let orig_units = utf16_len(orig);
-                let scaled = (((orig_units as f64) * level) / (sz as f64)).floor() as usize;
+                let scaled = (((orig_units as f64) * level) / (sz as f64)) as usize;
                 let cut_units = scaled.saturating_sub(note_units).max(1);
                 let cut_text = format!(
                     "{}{MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE}",
                     cut_to_length(orig, cut_units).trim_end()
                 );
+                // A text block is an object: `type` was read from it.
                 if utf16_len(&cut_text) < orig_units {
-                    if let Some(obj) = next_body[body_idx].as_object_mut() {
-                        obj.insert("text".to_owned(), Value::String(cut_text));
-                    }
+                    next_body[body_idx]["text"] = Value::String(cut_text);
                 }
             }
-            if let Some(obj) = fitted.as_object_mut() {
-                obj.insert("body".to_owned(), Value::Array(next_body));
-            }
-            size_in_bytes = measure_without_images(&fitted);
+            fitted = with_body(&next_body, true);
+            size_in_bytes = Self::get_json_size_in_bytes(&with_body(&next_body, false));
             if size_in_bytes <= budget_in_bytes {
                 break;
             }
@@ -795,7 +982,10 @@ impl MicrosoftTeamsMessageSize {
         fitted
     }
 
-    /// Fits a plain-text Teams reply to `budget_in_bytes` UTF-16 bytes.
+    /// Fits a plain-text Teams reply to `budget_in_bytes` UTF-16 bytes, as Node's
+    /// `MicrosoftTeamsMessageSize.fitTextToBudget`: cut at the last line break
+    /// that fits (anywhere after the first character), else mid-line - never
+    /// inside a surrogate pair - and followed by the note when the note fits.
     pub fn fit_text_to_budget(
         text: &str,
         budget_in_bytes: usize,
@@ -812,7 +1002,28 @@ impl MicrosoftTeamsMessageSize {
             ""
         };
         let max_len = max_units.saturating_sub(utf16_len(note));
-        let kept = cut_to_length(text, max_len).trim_end();
-        format!("{kept}{note}")
+        // The last line break at or before `max_len` (Node:
+        // `text.lastIndexOf("\n", maxLength)`, used when it is past 0), and
+        // where the first character that does not fit starts. The text is
+        // longer than `max_len`, so the loop always stops at that character.
+        let mut units = 0usize;
+        let mut last_line_break = 0usize;
+        let mut end = text.len();
+        for (idx, ch) in text.char_indices() {
+            if ch == '\n' {
+                last_line_break = idx;
+            }
+            units += ch.len_utf16();
+            if units > max_len {
+                end = idx;
+                break;
+            }
+        }
+        let kept = if last_line_break > 0 {
+            &text[..last_line_break]
+        } else {
+            &text[..end]
+        };
+        format!("{}{note}", kept.trim_end())
     }
 }

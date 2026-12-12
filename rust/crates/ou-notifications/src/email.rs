@@ -4,6 +4,7 @@
 //! BroadcastEmail (batches of 100), and SubscriberNotificationPreview.
 
 use async_trait::async_trait;
+use aws_lc_rs::hmac as lc_hmac;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{
     RsaKeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_ASN1,
@@ -12,7 +13,6 @@ use aws_lc_rs::signature::{
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, Mac};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use minijinja::{Environment, Value as JinjaValue};
 use ou_cache::CacheBackend;
@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -36,6 +37,7 @@ use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
+use tokio::time::{timeout_at, Instant};
 use tokio_rustls::TlsConnector;
 use url::Url;
 use uuid::Uuid;
@@ -237,7 +239,14 @@ impl EmailTemplateEngine {
         env.add_function(
             "concat",
             |parts: minijinja::value::Rest<JinjaValue>| -> String {
-                parts.0.iter().map(ToString::to_string).collect()
+                // A null or undefined part is written as nothing, as Node's
+                // `concat` helper writes it (Notification/Utils/Handlebars.ts).
+                parts
+                    .0
+                    .iter()
+                    .filter(|part| !part.is_none() && !part.is_undefined())
+                    .map(ToString::to_string)
+                    .collect()
             },
         );
         env.add_function(
@@ -253,14 +262,12 @@ impl EmailTemplateEngine {
             "t",
             move |key: String, rest: minijinja::value::Rest<JinjaValue>| -> String {
                 let mut text = locale_map.get(&key).cloned().unwrap_or(key);
-                if let Some(p) = rest.0.first() {
-                    if let Ok(iter) = p.try_iter() {
-                        for k in iter {
-                            if let Ok(v) = p.get_item(&k) {
-                                text = text.replace(&format!("{{{{{k}}}}}"), &v.to_string());
-                            }
-                        }
-                    }
+                // `{{name}}` placeholders are filled from a map argument; any
+                // other argument (a number, none) has no names to fill.
+                let params = rest.0.first().cloned().unwrap_or_default();
+                for name in params.try_iter().into_iter().flatten() {
+                    let value = params.get_item(&name).unwrap_or_default();
+                    text = text.replace(&format!("{{{{{name}}}}}"), &value.to_string());
                 }
                 text
             },
@@ -277,14 +284,10 @@ impl EmailTemplateEngine {
                 let include_logo = rest.0.get(1).map(|v| v.is_true()).unwrap_or(true);
                 let esc_name = safe_html_escape(&name);
                 let logo_html = if include_logo {
-                    let uri = EmailLogo::data_url();
-                    if !uri.is_empty() {
-                        format!(
-                            r#"<img src="{uri}" alt="{esc_name}" width="32" height="32" /><span aria-hidden="true">{esc_name}</span>"#
-                        )
-                    } else {
-                        format!("<span>{esc_name}</span>")
-                    }
+                    format!(
+                        r#"<img src="{}" alt="{esc_name}" width="32" height="32" /><span aria-hidden="true">{esc_name}</span>"#,
+                        EmailLogo::data_url()
+                    )
                 } else {
                     format!("<span>{esc_name}</span>")
                 };
@@ -309,13 +312,10 @@ impl EmailTemplateEngine {
             },
         );
 
-        env.add_template("email", template_source)
-            .map_err(|e| EmailError::Template(e.to_string()))?;
-        let tmpl = env
-            .get_template("email")
-            .map_err(|e| EmailError::Template(e.to_string()))?;
-        let html = tmpl
-            .render(vars)
+        // Parsing and rendering fail the same way: a template the engine
+        // cannot use, said as a template error.
+        let html = env
+            .render_str(template_source, vars)
             .map_err(|e| EmailError::Template(e.to_string()))?;
         let plain = EmailPlainText::from_html(&html, None);
         Ok((html, plain))
@@ -495,9 +495,81 @@ pub trait MailTransport: Send + Sync + std::fmt::Debug {
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError>;
 }
 
+/// The longest provider message id kept (Node's `MAX_PROVIDER_MESSAGE_ID_LENGTH`).
+const MAX_PROVIDER_MESSAGE_ID_LENGTH: usize = 250;
+
+/// A provider's message id as the Email Log keeps it, so a delivery event can find
+/// its email (Node's `MailProviderMessageId.normalize`): trimmed, without the angle
+/// brackets a Message-ID is written in, and `None` for anything that cannot be an
+/// id (empty, longer than 250 UTF-16 units, or with a space in it).
+fn normalize_message_id(value: &str) -> Option<String> {
+    let mut id = value.trim();
+    if id.starts_with('<') && id.ends_with('>') {
+        id = id.get(1..id.len() - 1).unwrap_or_default().trim();
+    }
+    let usable = !id.is_empty()
+        && id.encode_utf16().count() <= MAX_PROVIDER_MESSAGE_ID_LENGTH
+        && !id.chars().any(char::is_whitespace);
+    usable.then(|| id.to_owned())
+}
+
+/// The id under `field` of a provider's JSON answer (Node's
+/// `MailProviderMessageId.fromJsonAnswer`): Postmark's `MessageID`, Resend's `id`.
+fn json_answer_message_id(body: &str, field: &str) -> Option<String> {
+    let answer: Value = serde_json::from_str(body).ok()?;
+    normalize_message_id(answer.get(field)?.as_str()?)
+}
+
+/// The id an SMTP server's answer to the email names it by, else the Message-ID it
+/// was sent with (Node's `MailProviderMessageId.fromSmtpAnswer`): `250 Ok: queued
+/// as <id>` (SendGrid, Postmark, Postfix) or Amazon SES's `250 Ok <id>`.
+fn smtp_answer_message_id(reply: &str, sent_message_id: &str) -> Option<String> {
+    let reply = reply.trim();
+    queued_as_id(reply)
+        .or_else(|| amazon_ses_smtp_id(reply))
+        .and_then(normalize_message_id)
+        .or_else(|| normalize_message_id(sent_message_id))
+}
+
+/// The id after the first `queued as` (any case) that is followed by one, as
+/// Node's `/queued as\s+<?([^\s<>]+)>?/i` finds it.
+fn queued_as_id(reply: &str) -> Option<&str> {
+    let lower = reply.to_ascii_lowercase();
+    lower.match_indices("queued as").find_map(|(at, phrase)| {
+        let after = &reply[at + phrase.len()..];
+        let spaced = after.trim_start();
+        if spaced.len() == after.len() {
+            return None;
+        }
+        let id = spaced.strip_prefix('<').unwrap_or(spaced);
+        let end = id
+            .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
+            .unwrap_or(id.len());
+        (end > 0).then(|| &id[..end])
+    })
+}
+
+/// Amazon SES's `250 Ok 0100018c...-000000` id, as Node's
+/// `/^250 Ok ([0-9a-f]{16}-[0-9a-f-]{20,})$/i` reads it.
+fn amazon_ses_smtp_id(reply: &str) -> Option<&str> {
+    let prefix = reply.get(..7)?;
+    let id = &reply[7..];
+    let (head, tail) = id.split_at_checked(16)?;
+    let tail = tail.strip_prefix('-')?;
+    let hex = |c: char| c.is_ascii_hexdigit();
+    let well_formed = prefix.eq_ignore_ascii_case("250 ok ")
+        && head.chars().all(hex)
+        && tail.len() >= 20
+        && tail.chars().all(|c| hex(c) || c == '-');
+    well_formed.then_some(id)
+}
+
 /// Prepares HTML/CID attachments within `MAX_EMAIL_BYTES`, sends through `transport`,
-/// and if the provider refuses inline images (`refused_inline_images == true`),
-/// strips all inline images (`EmailInlineImages::leave_out`) and retries ONCE.
+/// and if the provider refuses the inline images the email carried
+/// (`refused_inline_images == true`), strips them all (`EmailInlineImages::leave_out`)
+/// and retries ONCE. An email that carried no inline images is not sent again:
+/// leaving out images it never had would not change the answer (Node's
+/// `MailService.sendEvenWithoutImages`).
 pub async fn send_even_without_images(
     transport: &dyn MailTransport,
     raw_message: &EmailMessage,
@@ -519,19 +591,10 @@ pub async fn send_even_without_images(
             sent_without_images: false,
             warning: None,
         }),
-        Err(err) if err.refused_inline_images() => {
+        Err(err) if err.refused_inline_images() && !first.inline_images.is_empty() => {
             let reason = err.to_string();
-            let mut stripped_html = EmailInlineImages::leave_out(&raw_message.html);
-            let logo_uri = EmailLogo::data_url();
-            if !logo_uri.is_empty() && stripped_html.contains(logo_uri) {
-                stripped_html = EmailInlineImages::replace_image_sources(&stripped_html, |src| {
-                    if src == logo_uri {
-                        Some(String::new())
-                    } else {
-                        None
-                    }
-                });
-            }
+            // Every inline `data:` image, the logo included, becomes a short note.
+            let stripped_html = EmailInlineImages::leave_out(&raw_message.html);
             let plain = EmailPlainText::from_html(&stripped_html, None);
             let mut retry_msg = raw_message.clone();
             retry_msg.html = stripped_html;
@@ -578,16 +641,36 @@ impl Default for HttpMailApi {
     }
 }
 
+/// A non-redirecting HTTP client with `timeout`, as every mail provider call uses.
+///
+/// reqwest's builder fails only when its TLS backend cannot start; `Client::default()`
+/// (`Client::new()`) fails the same way, so it is the fallback without a second path.
+fn no_redirect_client(timeout: Duration) -> Client {
+    Client::builder()
+        .redirect(redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+        .unwrap_or_default()
+}
+
+/// Cuts `text` to at most `max_units` UTF-16 code units, as JavaScript's
+/// `slice(0, max_units)` counts them, and marks the cut with `…`.
+fn cut_to_utf16_units(text: String, max_units: usize) -> String {
+    let mut units = 0usize;
+    for (index, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > max_units {
+            return format!("{}…", &text[..index]);
+        }
+    }
+    text
+}
+
 impl HttpMailApi {
     /// Builds a non-redirecting HTTP client for mail provider APIs.
     pub fn new(timeout: Duration) -> Self {
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .timeout(timeout)
-            .build()
-            .unwrap_or_else(|_| Client::new());
         Self {
-            client,
+            client: no_redirect_client(timeout),
             max_attempts: HTTP_MAIL_MAX_ATTEMPTS,
             base_delay: Duration::from_millis(200),
             max_retry_wait: Duration::from_secs(HTTP_MAIL_MAX_RETRY_WAIT_SECS),
@@ -602,21 +685,25 @@ impl HttpMailApi {
         hex::encode(Sha256::digest(input.as_bytes()))
     }
 
-    /// Redacts every non-empty secret (`len >= 4`) from provider error messages.
-    pub fn scrub_secrets(text: &str, secrets: &[&str]) -> String {
+    /// Replaces every non-empty secret (`len >= 4`, trimmed) in `text` with `[redacted]`.
+    fn redact_secrets(text: &str, secrets: &[&str]) -> String {
         let mut out = text.to_owned();
         for &sec in secrets {
             let trimmed = sec.trim();
             if trimmed.len() >= 4 {
-                out = out.replace(trimmed, "[REDACTED]");
+                out = out.replace(trimmed, "[redacted]");
             }
         }
-        if out.len() > MAX_PROVIDER_DETAIL_LENGTH {
-            let cut = ou_markdown::floor_char_boundary(&out, MAX_PROVIDER_DETAIL_LENGTH);
-            out.truncate(cut);
-            out.push('…');
-        }
         out
+    }
+
+    /// A provider's own words, made safe to show, as Node's `HttpMailApi.scrub` makes
+    /// them: every secret (`len >= 4`) replaced with `[redacted]`, whitespace collapsed,
+    /// and cut to [`MAX_PROVIDER_DETAIL_LENGTH`] characters followed by `…`.
+    pub fn scrub_secrets(text: &str, secrets: &[&str]) -> String {
+        let redacted = Self::redact_secrets(text, secrets);
+        let collapsed = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+        cut_to_utf16_units(collapsed, MAX_PROVIDER_DETAIL_LENGTH)
     }
 
     /// Returns `true` for transient HTTP statuses (`408`, `429`, `5xx`).
@@ -624,8 +711,50 @@ impl HttpMailApi {
         status == 408 || status == 429 || status >= 500
     }
 
+    /// The concurrency gate of one config slot, made on first use.
+    fn slot(&self, slot_key: &str) -> Arc<Semaphore> {
+        let mut map = self.slots.lock();
+        Arc::clone(
+            map.entry(slot_key.to_owned())
+                .or_insert_with(|| Arc::new(Semaphore::new(self.max_in_flight_per_config.max(1)))),
+        )
+    }
+
+    /// How long to wait before attempt `attempt + 1`: the provider's own wait
+    /// (`asked_secs`, else its `Retry-After` header), else an exponential backoff,
+    /// never more than `max_retry_wait`.
+    fn retry_wait(
+        &self,
+        asked_secs: Option<u64>,
+        headers: Option<&HeaderMap>,
+        attempt: u32,
+    ) -> Duration {
+        asked_secs
+            .map(Duration::from_secs)
+            .or_else(|| {
+                let raw = headers?.get(http::header::RETRY_AFTER)?.to_str().ok()?;
+                parse_retry_after(raw, Utc::now(), self.max_retry_wait)
+            })
+            .unwrap_or_else(|| {
+                self.base_delay
+                    .saturating_mul(1u32 << (attempt - 1).min(10))
+            })
+            .min(self.max_retry_wait)
+    }
+
+    /// The error a send ends with: a provider's words scrubbed of `secrets`.
+    fn scrub_error(mut err: EmailError, secrets: &[&str]) -> EmailError {
+        if let EmailError::Provider { message, .. } = &mut err {
+            *message = Self::scrub_secrets(message, secrets);
+        }
+        err
+    }
+
     /// Executes an HTTP mail API request with per-config concurrency gating,
     /// 4 attempts, `408 | 429 | 5xx` retries honoring `Retry-After <= 60s`, and secret scrubbing.
+    ///
+    /// `parse_response` reads the provider's answer with secrets already redacted
+    /// (never cut short, so a long JSON error still parses).
     #[allow(clippy::too_many_arguments)]
     pub async fn send<F, R>(
         &self,
@@ -640,90 +769,39 @@ impl HttpMailApi {
     where
         F: Fn(StatusCode, &HeaderMap, &str) -> Result<R, EmailError>,
     {
-        let sem =
-            {
-                let mut map = self.slots.lock();
-                Arc::clone(map.entry(slot_key.to_owned()).or_insert_with(|| {
-                    Arc::new(Semaphore::new(self.max_in_flight_per_config.max(1)))
-                }))
-            };
-        let _permit = sem
-            .acquire_owned()
-            .await
-            .map_err(|e| EmailError::Transport(e.to_string()))?;
+        // The gate is never closed, so a permit always comes.
+        let _permit = self.slot(slot_key).acquire_owned().await.ok();
 
         let attempts = self.max_attempts.max(1);
-        for attempt in 0..attempts {
-            let resp_res = self
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            let is_last = attempt >= attempts;
+            let answer = self
                 .client
                 .post(url)
                 .headers(headers.clone())
                 .body(body.clone())
                 .send()
                 .await;
-
-            match resp_res {
+            let (asked_secs, answer_headers) = match answer {
                 Ok(resp) => {
                     let status = resp.status();
                     let resp_headers = resp.headers().clone();
                     let body_text = resp.text().await.unwrap_or_default();
-                    let scrubbed = Self::scrub_secrets(&body_text, secrets);
-
-                    match parse_response(status, &resp_headers, &scrubbed) {
+                    let redacted = Self::redact_secrets(&body_text, secrets);
+                    match parse_response(status, &resp_headers, &redacted) {
                         Ok(val) => return Ok(val),
                         Err(EmailError::Provider {
-                            provider: p,
-                            status_code,
-                            message,
-                            is_retryable,
+                            is_retryable: true,
                             retry_after_secs,
-                            refused_inline_images,
-                        }) => {
-                            if is_retryable && attempt + 1 < attempts {
-                                let wait = retry_after_secs
-                                    .map(Duration::from_secs)
-                                    .or_else(|| {
-                                        resp_headers
-                                            .get(http::header::RETRY_AFTER)
-                                            .and_then(|v| v.to_str().ok())
-                                            .and_then(|raw| {
-                                                parse_retry_after(
-                                                    raw,
-                                                    Utc::now(),
-                                                    self.max_retry_wait,
-                                                )
-                                            })
-                                    })
-                                    .unwrap_or_else(|| {
-                                        self.base_delay
-                                            .saturating_mul(1u32 << attempt.min(10))
-                                            .min(self.max_retry_wait)
-                                    })
-                                    .min(self.max_retry_wait);
-                                tokio::time::sleep(wait).await;
-                                continue;
-                            }
-                            return Err(EmailError::Provider {
-                                provider: p,
-                                status_code,
-                                message: Self::scrub_secrets(&message, secrets),
-                                is_retryable,
-                                retry_after_secs,
-                                refused_inline_images,
-                            });
-                        }
-                        Err(other) => return Err(other),
+                            ..
+                        }) if !is_last => (retry_after_secs, Some(resp_headers)),
+                        Err(err) => return Err(Self::scrub_error(err, secrets)),
                     }
                 }
+                Err(_) if !is_last => (None, None),
                 Err(err) => {
-                    if attempt + 1 < attempts {
-                        let wait = self
-                            .base_delay
-                            .saturating_mul(1u32 << attempt.min(10))
-                            .min(self.max_retry_wait);
-                        tokio::time::sleep(wait).await;
-                        continue;
-                    }
                     return Err(EmailError::Provider {
                         provider: provider.to_owned(),
                         status_code: None,
@@ -731,14 +809,11 @@ impl HttpMailApi {
                         is_retryable: true,
                         retry_after_secs: None,
                         refused_inline_images: false,
-                    });
+                    })
                 }
-            }
+            };
+            tokio::time::sleep(self.retry_wait(asked_secs, answer_headers.as_ref(), attempt)).await;
         }
-
-        Err(EmailError::Transport(format!(
-            "{provider} request exhausted all attempts"
-        )))
     }
 }
 
@@ -746,14 +821,16 @@ impl HttpMailApi {
 // 4. RFC 5322 MIME Builder + Pure-Rust SMTP + XOAUTH2 OAuth Service
 // ============================================================================
 
+/// Wraps base64 text in CRLF-terminated lines of 76 characters (RFC 2045).
+///
+/// Counted in characters, so text that is not ASCII is wrapped as it is rather
+/// than losing the lines a byte count would split inside a character.
 fn wrap_base64_76(b64: &str) -> String {
     let mut out = String::with_capacity(b64.len() + (b64.len() / 76) * 2 + 2);
-    let bytes = b64.as_bytes();
-    for chunk in bytes.chunks(76) {
-        if let Ok(s) = std::str::from_utf8(chunk) {
-            out.push_str(s);
-            out.push_str("\r\n");
-        }
+    let mut chars = b64.chars().peekable();
+    while chars.peek().is_some() {
+        out.extend(chars.by_ref().take(76));
+        out.push_str("\r\n");
     }
     out
 }
@@ -762,22 +839,368 @@ fn sanitize_header_value(val: &str) -> String {
     val.replace(['\r', '\n'], " ").trim().to_owned()
 }
 
-/// Formats an RFC 5322 `From` mailbox header (`"Name" <email>` or `email`).
+/// Formats an RFC 5322 mailbox (`Name <email>`, `"Name" <email>` or `email`)
+/// as Node gives a sender to an HTTP mail API (`formatMailbox`): a name of
+/// atoms and spaces as it is, any other in quotes. A name in any script goes
+/// as it is: Postmark and Resend take it in their JSON's UTF-8.
 pub fn format_mailbox(email: &str, name: Option<&str>) -> String {
     let clean_email = sanitize_header_value(email);
     match name.map(sanitize_header_value).filter(|s| !s.is_empty()) {
-        Some(n) => {
-            let escaped = n.replace('\\', "\\\\").replace('"', "\\\"");
-            format!("\"{escaped}\" <{clean_email}>")
-        }
+        Some(n) if is_plain_phrase(&n) => format!("{n} <{clean_email}>"),
+        Some(n) => format!("{} <{clean_email}>", quoted_string(&n)),
         None => clean_email,
     }
+}
+
+/// Whether `name` is atoms and the spaces between them, a phrase that needs
+/// no quotes (Node's `isPlainPhrase`): letters, digits, anything beyond ASCII
+/// and the symbols RFC 5322 allows in an atom.
+fn is_plain_phrase(name: &str) -> bool {
+    name.chars().all(|c| {
+        c == ' ' || c.is_ascii_alphanumeric() || !c.is_ascii() || "!#$%&'*+-/=?^_`{|}~".contains(c)
+    })
+}
+
+/// `text` as an RFC 5322 quoted string, its quotes and backslashes escaped.
+fn quoted_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A display name as nodemailer writes it in an address header
+/// (`MimeNode._encodeAddressName`): letters, digits, `_` and spaces as they
+/// are, any other printable ASCII in quotes, and anything else as encoded
+/// words, outside quotes, where a reader decodes them (RFC 2047 5(3)).
+fn address_header_name(name: &str) -> String {
+    if name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ')
+    {
+        name.to_owned()
+    } else if name.chars().all(|c| matches!(c, ' '..='~')) {
+        quoted_string(name)
+    } else {
+        encoded_words(name, q_encoding_suits(name))
+    }
+}
+
+/// Whether nodemailer writes `text` as `Q` encoded words rather than `B`
+/// (`MimeNode._getTextEncoding`): when its Latin letters outnumber its UTF-16
+/// units that are control characters or not ASCII.
+fn q_encoding_suits(text: &str) -> bool {
+    let (mut latin, mut other) = (0usize, 0usize);
+    for unit in text.encode_utf16() {
+        match unit {
+            0x41..=0x5a | 0x61..=0x7a => latin += 1,
+            0x00..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f | 0x80.. => other += 1,
+            _ => {}
+        }
+    }
+    other < latin
+}
+
+/// One character as `Q` text, restricted to what a phrase may hold (RFC 2047
+/// 5(3)): letters, digits and `!*+-/` as they are, a space as `_`, and each
+/// byte of anything else as `=XX`. The text is trimmed, so a space is never
+/// last, where nodemailer would write `=20`.
+fn q_encoded(ch: char) -> String {
+    match ch {
+        'A'..='Z' | 'a'..='z' | '0'..='9' | '!' | '*' | '+' | '-' | '/' => ch.to_string(),
+        ' ' => "_".to_owned(),
+        _ => ch
+            .to_string()
+            .bytes()
+            .map(|b| format!("={b:02X}"))
+            .collect(),
+    }
+}
+
+/// `text` as RFC 2047 encoded words, `Q` if `q` else `B`, as nodemailer writes
+/// a header's text (`mimeFuncs.encodeWord(text, encoding, 52)`): words of whole
+/// characters, at most 52 characters each, separated by a space.
+fn encoded_words(text: &str, q: bool) -> String {
+    // 52 less the 12 of `=?UTF-8?Q?` and `?=`: 40 characters of `Q` text, or
+    // 30 bytes of text, which base64 writes in 40.
+    let budget = if q { 40 } else { 30 };
+    // Each word's `Q` text, or for `B` the text it encodes.
+    let mut words = vec![String::new()];
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let line_ends = chars.peek().is_none_or(|next| matches!(next, '\r' | '\n'));
+        let piece = if !q {
+            ch.to_string()
+        } else if ch == ' ' && line_ends {
+            // nodemailer runs quoted-printable first, which writes a space
+            // ending the text or a line as `=20`.
+            "=20".to_owned()
+        } else {
+            q_encoded(ch)
+        };
+        match words.last_mut() {
+            Some(word) if word.len() + piece.len() <= budget => word.push_str(&piece),
+            _ => words.push(piece),
+        }
+    }
+    let words: Vec<String> = words
+        .into_iter()
+        .map(|word| {
+            if q {
+                format!("=?UTF-8?Q?{word}?=")
+            } else {
+                format!("=?UTF-8?B?{}?=", STANDARD.encode(word))
+            }
+        })
+        .collect();
+    words.join(" ")
+}
+
+/// A header line folded as nodemailer folds every one (`mimeFuncs.foldLines(line,
+/// 76)`), so a line holding encoded words keeps within RFC 2047's 76 characters:
+/// while 76 or more are left, it breaks before the last run of blanks among the
+/// next 76, or, with none there but at their start, after the word running past
+/// them. Values hold no line breaks, so that is all of it.
+fn fold_header_line(line: &str) -> String {
+    const WIDTH: usize = 76;
+    let blank = |c: &char| matches!(c, ' ' | '\t');
+    let chars: Vec<char> = line.chars().collect();
+    let mut folded = String::new();
+    let mut pos = 0;
+    while chars.len() - pos >= WIDTH {
+        let window = &chars[pos..pos + WIDTH];
+        let run_start = window.iter().rposition(blank).map(|last| {
+            window[..last]
+                .iter()
+                .rposition(|c| !blank(c))
+                .map_or(0, |i| i + 1)
+        });
+        let cut = match run_start {
+            Some(start) if start > 0 => start,
+            _ => {
+                WIDTH
+                    + chars[pos + WIDTH..]
+                        .iter()
+                        .take_while(|c| !blank(c))
+                        .count()
+            }
+        };
+        folded.extend(&chars[pos..pos + cut]);
+        pos += cut;
+        if pos < chars.len() {
+            folded.push_str("\r\n");
+        }
+    }
+    folded.extend(&chars[pos..]);
+    folded
+}
+
+/// The header line `name: value` and its CRLF, folded as nodemailer folds
+/// every header line it writes.
+fn header_line(name: &str, value: &str) -> String {
+    format!("{}\r\n", fold_header_line(&format!("{name}: {value}")))
+}
+
+/// An unstructured header (`Subject`, a custom one) and its CRLF, as nodemailer
+/// writes it (`MimeNode._encodeHeaderText`): text holding a control character
+/// other than a tab, a quote, or anything beyond ASCII goes as encoded words,
+/// any other as it is.
+fn text_header(name: &str, value: &str) -> String {
+    let value = sanitize_header_value(value);
+    let as_words = value
+        .chars()
+        .any(|c| c == '"' || !c.is_ascii() || (c.is_ascii_control() && c != '\t'));
+    if as_words {
+        header_line(name, &encoded_words(&value, q_encoding_suits(&value)))
+    } else {
+        header_line(name, &value)
+    }
+}
+
+/// The `From` header and its CRLF, the name as nodemailer writes it.
+fn from_header(email: &str, name: Option<&str>) -> String {
+    let email = sanitize_header_value(email);
+    let from = match name.map(sanitize_header_value).filter(|n| !n.is_empty()) {
+        Some(name) => format!("{} <{email}>", address_header_name(&name)),
+        None => email,
+    };
+    header_line("From", &from)
+}
+
+/// The sender as Amazon SES reads `FromEmailAddress`, which asks for a name
+/// beyond ASCII as encoded words: always `B` then, as Node writes it
+/// (`formatMailbox` with `encodeNonAscii`); any other as [`format_mailbox`].
+fn ses_mailbox(email: &str, name: Option<&str>) -> String {
+    match name.map(sanitize_header_value).filter(|n| !n.is_ascii()) {
+        Some(name) => {
+            let words = encoded_words(&name, false);
+            format!("{words} <{}>", sanitize_header_value(email))
+        }
+        None => format_mailbox(email, name),
+    }
+}
+
+/// Whether a parameter value holds what nodemailer never writes in a parameter
+/// as it is (`isPlainText(value, true)`): a control character, a quote, or
+/// anything beyond ASCII.
+fn needs_encoding(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| c == '"' || !c.is_ascii() || c.is_ascii_control())
+}
+
+/// Whether a parameter value goes in quotes, as nodemailer has it
+/// (`/[\s'"\\;:/=(),<>@[\]?]|^-/`): it holds a blank or a special, or starts
+/// with a hyphen.
+fn needs_quotes(value: &str) -> bool {
+    value.starts_with('-')
+        || value
+            .chars()
+            .any(|c| c.is_ascii_whitespace() || "'\"\\;:/=(),<>@[]?".contains(c))
+}
+
+/// A part's `Content-Type`, named `name` as nodemailer names it
+/// (`MimeNode.buildHeaders`): a name that needs encoding as encoded words,
+/// then quoted, as is any name that needs quotes. A part without a name has
+/// no `name` parameter. A name is never cleaned first: whatever it holds
+/// that a header cannot, a line break included, goes encoded.
+fn named_content_type(mime_type: &str, name: &str) -> String {
+    if name.is_empty() {
+        return mime_type.to_owned();
+    }
+    let param = if needs_encoding(name) {
+        quoted_string(&encoded_words(name, q_encoding_suits(name)))
+    } else if needs_quotes(name) {
+        quoted_string(name)
+    } else {
+        name.to_owned()
+    };
+    format!("{mime_type}; name={param}")
+}
+
+/// A part's `Content-Disposition`, its `filename` as nodemailer writes the
+/// parameter (`mimeFuncs.buildHeaderValue`): plain ASCII under 75 characters
+/// as it is, or quoted; any other as RFC 2231 sections (`buildHeaderParam`),
+/// each of them quoted when it is not encoded and needs it. Text that looks
+/// like an encoded word (`=?`) is not plain (`isPlainParamValue`): a reader
+/// would decode it. A part without a name has no `filename` parameter.
+fn named_disposition(disposition: &str, name: &str) -> String {
+    if name.is_empty() {
+        return disposition.to_owned();
+    }
+    let plain = !needs_encoding(name) && !name.contains("=?");
+    if plain && name.len() < 75 {
+        let value = if needs_quotes(name) {
+            quoted_string(name)
+        } else {
+            name.to_owned()
+        };
+        return format!("{disposition}; filename={value}");
+    }
+    let sections = if plain {
+        let chars: Vec<char> = name.chars().collect();
+        let chunks = chars
+            .chunks(50)
+            .map(|chunk| (chunk.iter().collect(), false));
+        chunks.collect()
+    } else {
+        rfc2231_sections(name)
+    };
+    let params: Vec<String> = sections
+        .into_iter()
+        .enumerate()
+        .map(|(index, (text, encoded))| {
+            // nodemailer's `/[\s"\\;:/=(),<>@[\]?]|^[-']|'$/` for a section.
+            let quote = !encoded
+                && (text.starts_with(['-', '\''])
+                    || text.ends_with('\'')
+                    || text
+                        .chars()
+                        .any(|c| c.is_ascii_whitespace() || "\"\\;:/=(),<>@[]?".contains(c)));
+            let star = if encoded { "*" } else { "" };
+            let value = if quote { quoted_string(&text) } else { text };
+            format!("filename*{index}{star}={value}")
+        })
+        .collect();
+    format!("{disposition}; {}", params.join("; "))
+}
+
+/// One character as RFC 2231 extended text (nodemailer's
+/// `safeEncodeURIComponent`): `A-Z a-z 0-9 - _ . ! ~` as they are, each byte
+/// of anything else as `%XX`.
+fn percent_encoded(ch: char) -> String {
+    if ch.is_ascii_alphanumeric() || "-_.!~".contains(ch) {
+        ch.to_string()
+    } else {
+        ch.to_string()
+            .bytes()
+            .map(|b| format!("%{b:02X}"))
+            .collect()
+    }
+}
+
+/// `value` as the RFC 2231 sections nodemailer splits a parameter into
+/// (`mimeFuncs.buildHeaderParam(key, value, 50)`), each with whether it is
+/// percent-encoded: under 50 characters a section, the first one encoded and
+/// marked `utf-8''`; a section begun on a character that needs no encoding
+/// stays plain until one that does, which either starts a new section or, if
+/// the plain one has room, has it written again encoded.
+fn rfc2231_sections(value: &str) -> Vec<(String, bool)> {
+    const MAX: usize = 50;
+    let chars: Vec<char> = value.chars().collect();
+    let mut sections = Vec::new();
+    let mut line = String::from("utf-8''");
+    let mut encoded = true;
+    let mut line_start = 0;
+    let mut i = 0;
+    while let Some(&ch) = chars.get(i) {
+        let raw = ch.to_string();
+        let piece = if !encoded && ch == ' ' {
+            raw.clone()
+        } else {
+            percent_encoded(ch)
+        };
+        if !encoded && piece != raw {
+            let plain_as_encoded: usize = line.chars().map(|c| percent_encoded(c).len()).sum();
+            encoded = true;
+            if plain_as_encoded + piece.len() >= MAX {
+                sections.push((std::mem::take(&mut line), false));
+            } else {
+                line.clear();
+                i = line_start;
+                continue;
+            }
+        }
+        if line.len() + piece.len() >= MAX {
+            sections.push((std::mem::take(&mut line), encoded));
+            line = if ch == ' ' {
+                raw.clone()
+            } else {
+                percent_encoded(ch)
+            };
+            encoded = line != raw;
+            line_start = i;
+        } else {
+            line.push_str(&piece);
+        }
+        i += 1;
+    }
+    // Never empty: every pass leaves a character in it.
+    sections.push((line, encoded));
+    sections
 }
 
 /// Builds a standards-compliant RFC 5322 MIME message (`multipart/mixed` ->
 /// `multipart/related` -> `multipart/alternative` with UTF-8 plain text & HTML,
 /// inline CID images, and file attachments).
 pub fn build_mime_message(msg: &EmailMessage) -> String {
+    mime_message(msg, &new_message_id())
+}
+
+/// A new `Message-ID` header value.
+fn new_message_id() -> String {
+    format!("<{}@oneuptime>", Uuid::new_v4())
+}
+
+/// The MIME message of `msg`, sent with `message_id` as its `Message-ID`.
+fn mime_message(msg: &EmailMessage, message_id: &str) -> String {
     let text_part = msg
         .text
         .clone()
@@ -787,9 +1210,11 @@ pub fn build_mime_message(msg: &EmailMessage) -> String {
     let mix_boundary = format!("ou-mix-{}", Uuid::new_v4().simple());
 
     let mut alt = String::new();
-    alt.push_str(&format!(
-        "Content-Type: multipart/alternative; boundary=\"{alt_boundary}\"\r\n\r\n"
+    alt.push_str(&header_line(
+        "Content-Type",
+        &format!("multipart/alternative; boundary=\"{alt_boundary}\""),
     ));
+    alt.push_str("\r\n");
     alt.push_str(&format!(
         "--{alt_boundary}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
     ));
@@ -804,17 +1229,27 @@ pub fn build_mime_message(msg: &EmailMessage) -> String {
         alt
     } else {
         let mut rel = String::new();
-        rel.push_str(&format!(
-            "Content-Type: multipart/related; boundary=\"{rel_boundary}\"\r\n\r\n"
+        rel.push_str(&header_line(
+            "Content-Type",
+            &format!("multipart/related; boundary=\"{rel_boundary}\""),
         ));
-        rel.push_str(&format!("--{rel_boundary}\r\n{alt}"));
+        rel.push_str(&format!("\r\n--{rel_boundary}\r\n{alt}"));
         for img in &msg.inline_images {
-            let safe_name = sanitize_header_value(&img.file_name);
+            let name = &img.file_name;
             let safe_cid = sanitize_header_value(&img.content_id);
-            rel.push_str(&format!(
-                "--{rel_boundary}\r\nContent-Type: {}; name=\"{safe_name}\"\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <{safe_cid}>\r\nContent-Disposition: inline; filename=\"{safe_name}\"\r\n\r\n",
-                sanitize_header_value(&img.mime_type)
+            let mime_type = sanitize_header_value(&img.mime_type);
+            rel.push_str(&format!("--{rel_boundary}\r\n"));
+            rel.push_str(&header_line(
+                "Content-Type",
+                &named_content_type(&mime_type, name),
             ));
+            rel.push_str("Content-Transfer-Encoding: base64\r\n");
+            rel.push_str(&header_line("Content-ID", &format!("<{safe_cid}>")));
+            rel.push_str(&header_line(
+                "Content-Disposition",
+                &named_disposition("inline", name),
+            ));
+            rel.push_str("\r\n");
             rel.push_str(&wrap_base64_76(&img.base64));
         }
         rel.push_str(&format!("--{rel_boundary}--\r\n"));
@@ -825,16 +1260,25 @@ pub fn build_mime_message(msg: &EmailMessage) -> String {
         body_with_inline
     } else {
         let mut mix = String::new();
-        mix.push_str(&format!(
-            "Content-Type: multipart/mixed; boundary=\"{mix_boundary}\"\r\n\r\n"
+        mix.push_str(&header_line(
+            "Content-Type",
+            &format!("multipart/mixed; boundary=\"{mix_boundary}\""),
         ));
-        mix.push_str(&format!("--{mix_boundary}\r\n{body_with_inline}"));
+        mix.push_str(&format!("\r\n--{mix_boundary}\r\n{body_with_inline}"));
         for att in &msg.attachments {
-            let safe_name = sanitize_header_value(&att.file_name);
-            mix.push_str(&format!(
-                "--{mix_boundary}\r\nContent-Type: {}; name=\"{safe_name}\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"{safe_name}\"\r\n\r\n",
-                sanitize_header_value(&att.mime_type)
+            let name = &att.file_name;
+            let mime_type = sanitize_header_value(&att.mime_type);
+            mix.push_str(&format!("--{mix_boundary}\r\n"));
+            mix.push_str(&header_line(
+                "Content-Type",
+                &named_content_type(&mime_type, name),
             ));
+            mix.push_str("Content-Transfer-Encoding: base64\r\n");
+            mix.push_str(&header_line(
+                "Content-Disposition",
+                &named_disposition("attachment", name),
+            ));
+            mix.push_str("\r\n");
             mix.push_str(&wrap_base64_76(&att.base64));
         }
         mix.push_str(&format!("--{mix_boundary}--\r\n"));
@@ -842,25 +1286,19 @@ pub fn build_mime_message(msg: &EmailMessage) -> String {
     };
 
     let mut headers = String::new();
-    headers.push_str(&format!(
-        "From: {}\r\n",
-        format_mailbox(&msg.from_email, msg.from_name.as_deref())
-    ));
-    headers.push_str(&format!("To: {}\r\n", sanitize_header_value(&msg.to)));
+    headers.push_str(&from_header(&msg.from_email, msg.from_name.as_deref()));
+    headers.push_str(&header_line("To", &sanitize_header_value(&msg.to)));
     if let Some(reply) = &msg.reply_to {
-        headers.push_str(&format!("Reply-To: {}\r\n", sanitize_header_value(reply)));
+        headers.push_str(&header_line("Reply-To", &sanitize_header_value(reply)));
     }
-    headers.push_str(&format!(
-        "Subject: {}\r\n",
-        sanitize_header_value(&msg.subject)
-    ));
-    headers.push_str(&format!("Date: {}\r\n", Utc::now().to_rfc2822()));
-    headers.push_str(&format!("Message-ID: <{}@oneuptime>\r\n", Uuid::new_v4()));
+    headers.push_str(&text_header("Subject", &msg.subject));
+    headers.push_str(&header_line("Date", &Utc::now().to_rfc2822()));
+    headers.push_str(&header_line("Message-ID", message_id));
     headers.push_str("MIME-Version: 1.0\r\n");
     for (k, v) in &msg.headers {
         let ck = sanitize_header_value(k);
         if !ck.is_empty() {
-            headers.push_str(&format!("{ck}: {}\r\n", sanitize_header_value(v)));
+            headers.push_str(&text_header(&ck, v));
         }
     }
     headers.push_str(&full_body);
@@ -877,9 +1315,11 @@ pub enum SmtpOAuthGrant {
     },
     /// RFC 7523 `urn:ietf:params:oauth:grant-type:jwt-bearer` with RS256 private key PEM.
     JwtBearer {
-        /// PKCS#8 RSA private key PEM used to sign the RS256 JWT assertion.
+        /// RSA private key PEM (PKCS#8 `PRIVATE KEY` or PKCS#1 `RSA PRIVATE KEY`)
+        /// used to sign the RS256 JWT assertion.
         private_key_pem: String,
-        /// Optional subject (`sub`) for delegated impersonation (e.g. Google Workspace).
+        /// Subject (`sub`): the mailbox to impersonate (e.g. Google Workspace).
+        /// Required: [`SmtpOAuthService::get_access_token`] refuses a config without one.
         subject: Option<String>,
     },
 }
@@ -897,11 +1337,36 @@ pub struct SmtpOAuthConfig {
     pub grant: SmtpOAuthGrant,
 }
 
+/// An OAuth error saying `what` failed and why, for `map_err`.
+fn oauth_error<E: std::fmt::Display>(what: &'static str) -> impl FnOnce(E) -> EmailError {
+    move |e| EmailError::OAuth(format!("{what}: {e}"))
+}
+
+/// A transport error saying `what` failed and why, for `map_err`.
+fn transport_error<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> EmailError + '_ {
+    move |e| EmailError::Transport(format!("{what}: {e}"))
+}
+
+/// How long a `jwt-bearer` assertion is valid (`3600s`, Node's `JWT_EXPIRY_SECONDS`).
+const JWT_BEARER_LIFETIME_SECS: i64 = 3_600;
+/// How long before its expiry a cached token is dropped (`300s`, Node's `TOKEN_BUFFER_SECONDS`).
+const OAUTH_TOKEN_EXPIRY_BUFFER_SECS: u64 = 300;
+/// The shortest time a token is cached (`60s`, as Node caches it).
+const OAUTH_TOKEN_MIN_CACHE_SECS: u64 = 60;
+/// How long a token request may take (`30s`, Node's `FETCH_TIMEOUT_MS`).
+const OAUTH_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// OAuth2 access token manager for SMTP `AUTH XOAUTH2`, caching tokens in `ou-cache`.
+///
+/// The cache key covers everything that decides which token the provider issues,
+/// the client secret or private key included, and is an HMAC keyed by a secret of
+/// the service's, so the cache never holds a credential or a plain hash of one
+/// (Node's `SMTPOAuthService.getCacheKey`).
 #[derive(Clone)]
 pub struct SmtpOAuthService {
     client: Client,
     cache: Arc<dyn CacheBackend>,
+    cache_key_secret: lc_hmac::Key,
 }
 
 impl std::fmt::Debug for SmtpOAuthService {
@@ -911,17 +1376,30 @@ impl std::fmt::Debug for SmtpOAuthService {
 }
 
 impl SmtpOAuthService {
-    /// Creates a new `SmtpOAuthService` backed by an `ou-cache` backend.
+    /// Creates a new `SmtpOAuthService` backed by an `ou-cache` backend, keying its
+    /// token cache with a random secret of this process (its tokens are not shared
+    /// with other processes; see [`Self::with_cache_key_secret`]).
     pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_else(|_| Client::new());
-        Self { client, cache }
+        let secret = [*Uuid::new_v4().as_bytes(), *Uuid::new_v4().as_bytes()].concat();
+        Self::with_cache_key_secret(cache, &secret)
+    }
+
+    /// Creates a `SmtpOAuthService` whose token cache keys are HMAC'd with `secret`
+    /// (the instance's `ENCRYPTION_SECRET`), so every process sharing the cache
+    /// shares the tokens it fetched.
+    pub fn with_cache_key_secret(cache: Arc<dyn CacheBackend>, secret: &[u8]) -> Self {
+        Self {
+            client: no_redirect_client(OAUTH_TOKEN_TIMEOUT),
+            cache,
+            cache_key_secret: lc_hmac::Key::new(lc_hmac::HMAC_SHA256, secret),
+        }
     }
 
     /// Signs a compact RS256 JWT assertion for OAuth2 `jwt-bearer` grant using `aws-lc-rs`.
+    ///
+    /// The claims are Node's, in its order (`iss`, `sub`, `scope`, `aud`, `iat`,
+    /// `exp = iat + 3600`); `sub` falls back to `client_id` when `subject` is `None`.
+    /// `private_key_pem` is PKCS#8 (`PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE KEY`).
     pub fn sign_rs256_jwt_assertion(
         private_key_pem: &str,
         client_id: &str,
@@ -930,78 +1408,109 @@ impl SmtpOAuthService {
         subject: Option<&str>,
         now_secs: i64,
     ) -> Result<String, EmailError> {
-        let der = decode_pem_block(private_key_pem, "PRIVATE KEY")?;
-        let key_pair = RsaKeyPair::from_pkcs8(&der)
-            .map_err(|e| EmailError::OAuth(format!("invalid RSA PKCS#8 key: {e}")))?;
-
-        let header = json!({ "alg": "RS256", "typ": "JWT" });
-        let mut claims = json!({
-            "iss": client_id,
-            "sub": subject.unwrap_or(client_id),
-            "aud": token_url,
-            "iat": now_secs,
-            "exp": now_secs + 300,
-            "jti": Uuid::new_v4().to_string(),
-        });
-        if !scope.trim().is_empty() {
-            if let Some(obj) = claims.as_object_mut() {
-                obj.insert("scope".to_owned(), Value::String(scope.to_owned()));
-            }
+        let key_pair = if private_key_pem.contains("BEGIN RSA PRIVATE KEY") {
+            RsaKeyPair::from_der(&decode_pem_block(private_key_pem, "RSA PRIVATE KEY")?)
+        } else {
+            RsaKeyPair::from_pkcs8(&decode_pem_block(private_key_pem, "PRIVATE KEY")?)
         }
+        .map_err(oauth_error("invalid RSA private key"))?;
 
+        let header = r#"{"alg":"RS256","typ":"JWT"}"#;
+        let claims = format!(
+            r#"{{"iss":{},"sub":{},"scope":{},"aud":{},"iat":{now_secs},"exp":{}}}"#,
+            Value::from(client_id),
+            Value::from(subject.unwrap_or(client_id)),
+            Value::from(scope),
+            Value::from(token_url),
+            now_secs + JWT_BEARER_LIFETIME_SECS,
+        );
         let signing_input = format!(
             "{}.{}",
-            URL_SAFE_NO_PAD.encode(header.to_string().as_bytes()),
-            URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes()),
+            URL_SAFE_NO_PAD.encode(header.as_bytes()),
+            URL_SAFE_NO_PAD.encode(claims.as_bytes()),
         );
-        let rng = SystemRandom::new();
         let mut sig = vec![0u8; key_pair.public_modulus_len()];
-        key_pair
-            .sign(&RSA_PKCS1_SHA256, &rng, signing_input.as_bytes(), &mut sig)
-            .map_err(|e| EmailError::OAuth(format!("RS256 signing failed: {e}")))?;
+        // Fails only for a signature buffer of the wrong size or a broken RNG.
+        let signed = key_pair.sign(
+            &RSA_PKCS1_SHA256,
+            &SystemRandom::new(),
+            signing_input.as_bytes(),
+            &mut sig,
+        );
+        signed.map_err(oauth_error("RS256 signing failed"))?;
 
         Ok(format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(&sig)))
     }
 
-    /// Fetches (or returns cached) an OAuth2 access token for `AUTH XOAUTH2`.
-    pub async fn get_access_token(&self, cfg: &SmtpOAuthConfig) -> Result<String, EmailError> {
-        let cache_key = format!(
-            "smtp-oauth:{}",
-            hex::encode(Sha256::digest(
-                format!("{}:{}:{}", cfg.token_url, cfg.client_id, cfg.scope).as_bytes()
-            ))
-        );
-        if let Ok(Some(cached)) = self.cache.get(&cache_key).await {
-            return Ok(cached);
-        }
-
-        let mut form: Vec<(&str, String)> = Vec::new();
-        match &cfg.grant {
+    /// The token cache key of `cfg`: an HMAC of every field that decides the token.
+    fn cache_key(&self, cfg: &SmtpOAuthConfig) -> String {
+        let (grant_type, secret, subject) = match &cfg.grant {
             SmtpOAuthGrant::ClientCredentials { client_secret } => {
-                form.push(("grant_type", "client_credentials".to_owned()));
-                form.push(("client_id", cfg.client_id.clone()));
-                form.push(("client_secret", client_secret.clone()));
-                form.push(("scope", cfg.scope.clone()));
+                ("client_credentials", client_secret.as_str(), None)
             }
             SmtpOAuthGrant::JwtBearer {
                 private_key_pem,
                 subject,
-            } => {
-                let assertion = Self::sign_rs256_jwt_assertion(
-                    private_key_pem,
-                    &cfg.client_id,
-                    &cfg.token_url,
-                    &cfg.scope,
-                    subject.as_deref(),
-                    Utc::now().timestamp(),
-                )?;
-                form.push((
-                    "grant_type",
-                    "urn:ietf:params:oauth:grant-type:jwt-bearer".to_owned(),
+            } => ("jwt-bearer", private_key_pem.as_str(), subject.as_deref()),
+        };
+        // JSON-encoded, so a separator inside a value cannot make two tuples alike.
+        let tuple = json!([
+            grant_type,
+            cfg.token_url,
+            cfg.client_id,
+            secret,
+            cfg.scope,
+            subject
+        ]);
+        let mac = lc_hmac::sign(&self.cache_key_secret, tuple.to_string().as_bytes());
+        format!("smtp-oauth:{}", hex::encode(mac))
+    }
+
+    /// Fetches (or returns cached) an OAuth2 access token for `AUTH XOAUTH2`.
+    pub async fn get_access_token(&self, cfg: &SmtpOAuthConfig) -> Result<String, EmailError> {
+        // Checked before the cache, so a cache hit never skips it (Node's
+        // `assertConfigIsUsable`).
+        if let SmtpOAuthGrant::JwtBearer { subject, .. } = &cfg.grant {
+            if subject.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                return Err(EmailError::OAuth(
+                    "Username (subject) is required for JWT Bearer OAuth. This is typically the email address or user identifier to impersonate.".to_owned(),
                 ));
-                form.push(("assertion", assertion));
             }
         }
+
+        let cache_key = self.cache_key(cfg);
+        if let Ok(Some(cached)) = self.cache.get(&cache_key).await {
+            return Ok(cached);
+        }
+
+        let form: Vec<(&str, String)> = match &cfg.grant {
+            SmtpOAuthGrant::ClientCredentials { client_secret } => vec![
+                ("client_id", cfg.client_id.clone()),
+                ("client_secret", client_secret.clone()),
+                ("scope", cfg.scope.clone()),
+                ("grant_type", "client_credentials".to_owned()),
+            ],
+            SmtpOAuthGrant::JwtBearer {
+                private_key_pem,
+                subject,
+            } => vec![
+                (
+                    "grant_type",
+                    "urn:ietf:params:oauth:grant-type:jwt-bearer".to_owned(),
+                ),
+                (
+                    "assertion",
+                    Self::sign_rs256_jwt_assertion(
+                        private_key_pem,
+                        &cfg.client_id,
+                        &cfg.token_url,
+                        &cfg.scope,
+                        subject.as_deref(),
+                        Utc::now().timestamp(),
+                    )?,
+                ),
+            ],
+        };
 
         let resp = self
             .client
@@ -1011,20 +1520,21 @@ impl SmtpOAuthService {
             .await
             .map_err(|e| EmailError::OAuth(e.to_string()))?;
         let status = resp.status();
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| EmailError::OAuth(format!("invalid token JSON: {e}")))?;
+        let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let detail = parsed
+                .get("error_description")
+                .or_else(|| parsed.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or(&text);
             return Err(EmailError::OAuth(format!(
-                "token endpoint returned HTTP {}: {}",
+                "token endpoint returned HTTP {}: {detail}",
                 status.as_u16(),
-                body.get("error_description")
-                    .or_else(|| body.get("error"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown error")
             )));
         }
+        let body: Value = serde_json::from_str(&text)
+            .map_err(|e| EmailError::OAuth(format!("invalid token JSON: {e}")))?;
         let token = body
             .get("access_token")
             .and_then(Value::as_str)
@@ -1035,8 +1545,10 @@ impl SmtpOAuthService {
             .get("expires_in")
             .and_then(Value::as_u64)
             .unwrap_or(3600);
-        // Subtract 60s buffer so tokens refresh before expiry.
-        let ttl_secs = expires_in.saturating_sub(60).max(5);
+        // Dropped from the cache before the token expires, as Node caches it.
+        let ttl_secs = expires_in
+            .saturating_sub(OAUTH_TOKEN_EXPIRY_BUFFER_SECS)
+            .max(OAUTH_TOKEN_MIN_CACHE_SECS);
         let _ = self
             .cache
             .set(&cache_key, token.clone(), Duration::from_secs(ttl_secs))
@@ -1094,82 +1606,282 @@ pub struct SmtpTransport {
     pub ehlo_domain: String,
     /// Optional OAuth service for dynamic `AUTH XOAUTH2` tokens.
     pub oauth_service: Option<SmtpOAuthService>,
+    /// How long the session waits on the server.
+    pub timeouts: SmtpTimeouts,
 }
 
-fn build_tls_connector() -> TlsConnector {
+/// How long an SMTP session waits on the server before it fails the send, so
+/// a server that stalls cannot hold it forever. The defaults are what Node's
+/// MailService gives nodemailer's SMTP transport (`createTransporter`).
+#[derive(Debug, Clone, Copy)]
+pub struct SmtpTimeouts {
+    /// Connecting: the DNS lookup, the TCP connection and the handshake of an
+    /// implicit-TLS port. The greeting and a STARTTLS upgrade must be done by
+    /// then too (`connectionTimeout`, 60s).
+    pub connection: Duration,
+    /// Waiting for the greeting, and for the handshake of a STARTTLS upgrade
+    /// (`greetingTimeout`, 30s).
+    pub greeting: Duration,
+    /// Silence on the open connection: no reply arriving, or a write making no
+    /// progress (`socketTimeout`, 60s).
+    pub socket: Duration,
+}
+
+impl Default for SmtpTimeouts {
+    fn default() -> Self {
+        Self {
+            connection: Duration::from_secs(60),
+            greeting: Duration::from_secs(30),
+            socket: Duration::from_secs(60),
+        }
+    }
+}
+
+/// The most bytes one reply may take, its lines together: nodemailer's
+/// `maxResponseSize`, which stops a server that never ends a reply.
+const MAX_SMTP_REPLY_BYTES: usize = 1024 * 1024;
+
+/// The most bytes written at once, each lot within the socket timeout: as
+/// nodemailer's timer restarts whenever a write goes out, a large message to
+/// a slow server is not cut off for taking long overall.
+const SMTP_WRITE_CHUNK_BYTES: usize = 64 * 1024;
+
+/// A connection an SMTP session runs over: plain TCP, or TLS over it.
+trait SmtpStream: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> SmtpStream for T {}
+
+/// An SMTP connection, read a reply line at a time, that gives up on a server
+/// silent for `idle`.
+struct SmtpConnection {
+    reader: BufReader<Box<dyn SmtpStream>>,
+    idle: Duration,
+}
+
+/// The instant `wait` from now; for a `wait` too long to add to the clock
+/// (`Duration::MAX`, say), one a century off, which no session outlives.
+fn instant_after(wait: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(wait)
+        .unwrap_or_else(|| now + Duration::from_secs(100 * 365 * 24 * 60 * 60))
+}
+
+/// `io`, failed as timed out when it is not done by `deadline`.
+async fn by_deadline<T>(
+    deadline: Instant,
+    io: impl Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    timeout_at(deadline, io).await?
+}
+
+/// How an SMTP session is secured, with the TLS name checked before connecting.
+enum SmtpSecurity {
+    Plain,
+    ImplicitTls(ServerName<'static>),
+    StartTls(ServerName<'static>),
+}
+
+/// The login an SMTP session sends after `EHLO`, its token already fetched.
+enum SmtpLogin<'a> {
+    None,
+    Plain {
+        username: &'a str,
+        password: &'a str,
+    },
+    XOAuth2 {
+        username: &'a str,
+        token: String,
+    },
+}
+
+impl SmtpLogin<'_> {
+    /// The `AUTH` command of this login, if it has one.
+    fn auth_command(&self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Plain { username, password } => {
+                let raw = format!("\0{username}\0{password}");
+                Some(format!("AUTH PLAIN {}", STANDARD.encode(raw.as_bytes())))
+            }
+            Self::XOAuth2 { username, token } => {
+                let raw = format!("user={username}\x01auth=Bearer {token}\x01\x01");
+                Some(format!("AUTH XOAUTH2 {}", STANDARD.encode(raw.as_bytes())))
+            }
+        }
+    }
+}
+
+/// A TLS client trusting the web PKI roots, on aws-lc-rs named outright: with
+/// both of rustls' crypto providers built into the workspace (ring comes with
+/// reqwest), `ClientConfig::builder()` cannot pick one and panics.
+fn build_tls_connector() -> Result<TlsConnector, rustls::Error> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let cfg = ClientConfig::builder()
+    let cfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    TlsConnector::from(Arc::new(cfg))
+    Ok(TlsConnector::from(Arc::new(cfg)))
 }
 
-async fn smtp_read_reply<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-) -> Result<(u16, String), EmailError> {
-    let mut full = String::new();
-    let mut code = 0u16;
+/// Secures `stream` with TLS for `server_name` through `connector` (made by
+/// [`build_tls_connector`]), the handshake done by `deadline`, for a session
+/// that gives up on silence after `idle`; `what` names the step in an error.
+async fn smtp_tls(
+    connector: Result<TlsConnector, rustls::Error>,
+    server_name: ServerName<'static>,
+    stream: Box<dyn SmtpStream>,
+    what: &str,
+    deadline: Instant,
+    idle: Duration,
+) -> Result<SmtpConnection, EmailError> {
+    let handshake = async {
+        let connector = connector.map_err(std::io::Error::other)?;
+        by_deadline(deadline, connector.connect(server_name, stream)).await
+    };
+    let tls = handshake.await.map_err(transport_error(what))?;
+    Ok(SmtpConnection {
+        reader: BufReader::new(Box::new(tls)),
+        idle,
+    })
+}
+
+/// Reads one line of a reply, its line break included, as the server sends
+/// it, refusing a line that takes the reply past `room` more bytes.
+async fn smtp_read_line(conn: &mut SmtpConnection, room: usize) -> Result<Vec<u8>, EmailError> {
+    let mut line = Vec::new();
     loop {
-        let mut line = String::new();
-        let n = reader
-            .read_line(&mut line)
+        let chunk = by_deadline(instant_after(conn.idle), conn.reader.fill_buf())
             .await
-            .map_err(|e| EmailError::Transport(format!("SMTP read error: {e}")))?;
-        if n == 0 {
+            .map_err(transport_error("SMTP read error"))?;
+        if chunk.is_empty() {
             return Err(EmailError::Transport(
                 "SMTP connection closed unexpectedly".to_owned(),
             ));
         }
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.len() >= 3 {
-            if let Ok(c) = trimmed[..3].parse::<u16>() {
-                code = c;
-            }
+        let end = chunk
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(chunk.len(), |at| at + 1);
+        line.extend_from_slice(&chunk[..end]);
+        conn.reader.consume(end);
+        if line.len() > room {
+            return Err(EmailError::Transport(format!(
+                "SMTP reply over {MAX_SMTP_REPLY_BYTES} bytes"
+            )));
         }
+        if line.ends_with(b"\n") {
+            return Ok(line);
+        }
+    }
+}
+
+/// Reads one (possibly multi-line) SMTP reply: its code and its lines.
+async fn smtp_read_reply(conn: &mut SmtpConnection) -> Result<(u16, String), EmailError> {
+    let mut full = Vec::new();
+    let mut code = 0u16;
+    let mut room = MAX_SMTP_REPLY_BYTES;
+    loop {
+        let mut line = smtp_read_line(conn, room).await?;
+        room -= line.len();
+        while line.last().is_some_and(|b| matches!(b, b'\r' | b'\n')) {
+            line.pop();
+        }
+        // A reply whose first three bytes are not all digits has no code.
+        code = line
+            .get(..3)
+            .and_then(|c| std::str::from_utf8(c).ok())
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(code);
         if !full.is_empty() {
-            full.push('\n');
+            full.push(b'\n');
         }
-        full.push_str(trimmed);
-        if trimmed.as_bytes().get(3) != Some(&b'-') {
+        full.extend_from_slice(&line);
+        if !smtp_reply_continues(&line) {
             break;
         }
     }
-    Ok((code, full))
+    Ok((code, smtp_reply_text(&full)))
 }
 
-async fn smtp_command<S: AsyncRead + AsyncWrite + Unpin>(
-    reader: &mut BufReader<S>,
-    cmd: &str,
-    expected_prefix: u16,
-) -> Result<(u16, String), EmailError> {
-    reader
-        .get_mut()
-        .write_all(cmd.as_bytes())
-        .await
-        .map_err(|e| EmailError::Transport(format!("SMTP write error: {e}")))?;
-    reader
-        .get_mut()
-        .write_all(b"\r\n")
-        .await
-        .map_err(|e| EmailError::Transport(format!("SMTP write error: {e}")))?;
-    reader
-        .get_mut()
-        .flush()
-        .await
-        .map_err(|e| EmailError::Transport(format!("SMTP flush error: {e}")))?;
+/// Whether more of a reply follows `line`, as nodemailer tells
+/// (`isPartialLine`, `/^\d+-/`): it starts with digits, then a hyphen.
+fn smtp_reply_continues(line: &[u8]) -> bool {
+    let digits = line.iter().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && line.get(digits) == Some(&b'-')
+}
 
-    let (code, reply) = smtp_read_reply(reader).await?;
-    if code / 100 != expected_prefix {
-        let refused = InlineImageRefusal::is_smtp_refusal(Some(code), &reply);
+/// A reply's text as nodemailer reads it (`decodeServerResponse`): its bytes
+/// as UTF-8 when they are UTF-8 without U+FFFD, else each byte as the Latin-1
+/// character it stands for, so an 8-bit reply reads as the server wrote it
+/// and the send goes on.
+fn smtp_reply_text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) if !text.contains('\u{FFFD}') => text.to_owned(),
+        _ => bytes.iter().map(|&b| char::from(b)).collect(),
+    }
+}
+
+/// The error of an SMTP reply that was not the one expected.
+fn smtp_refusal(code: u16, reply: String) -> EmailError {
+    EmailError::Smtp {
+        response_code: Some(code),
+        refused_inline_images: InlineImageRefusal::is_smtp_refusal(Some(code), &reply),
+        response: reply.clone(),
+        message: reply,
+    }
+}
+
+/// Reads a reply and checks it is of `expected_class` (`2` for `2xx`).
+async fn smtp_expect(conn: &mut SmtpConnection, expected_class: u16) -> Result<String, EmailError> {
+    let (code, reply) = smtp_read_reply(conn).await?;
+    if code / 100 != expected_class {
+        return Err(smtp_refusal(code, reply));
+    }
+    Ok(reply)
+}
+
+/// Writes `bytes` to the server and flushes them (a TLS stream holds them
+/// until then), each lot of them taken by the server within the socket timeout.
+async fn smtp_write(conn: &mut SmtpConnection, bytes: &[u8]) -> Result<(), EmailError> {
+    let idle = conn.idle;
+    let stream = conn.reader.get_mut();
+    let written = async {
+        for chunk in bytes.chunks(SMTP_WRITE_CHUNK_BYTES) {
+            by_deadline(instant_after(idle), stream.write_all(chunk)).await?;
+        }
+        by_deadline(instant_after(idle), stream.flush()).await
+    }
+    .await;
+    written.map_err(|e| EmailError::Transport(format!("SMTP write error: {e}")))
+}
+
+/// Sends one command line and checks its reply is of `expected_class`.
+async fn smtp_command(
+    conn: &mut SmtpConnection,
+    cmd: &str,
+    expected_class: u16,
+) -> Result<String, EmailError> {
+    smtp_write(conn, format!("{cmd}\r\n").as_bytes()).await?;
+    smtp_expect(conn, expected_class).await
+}
+
+/// Reads the server's greeting, which must come by `deadline`. A server that
+/// will not talk refused the connection, never the email's images.
+async fn smtp_greeting(conn: &mut SmtpConnection, deadline: Instant) -> Result<(), EmailError> {
+    let (code, greeting) = timeout_at(deadline, smtp_read_reply(conn))
+        .await
+        .map_err(|_| EmailError::Transport("SMTP greeting: timed out".to_owned()))??;
+    if code / 100 != 2 {
         return Err(EmailError::Smtp {
             response_code: Some(code),
-            response: reply.clone(),
-            message: reply,
-            refused_inline_images: refused,
+            response: greeting.clone(),
+            message: greeting,
+            refused_inline_images: false,
         });
     }
-    Ok((code, reply))
+    Ok(())
 }
 
 fn dot_stuff_mime(mime: &str) -> String {
@@ -1185,68 +1897,70 @@ fn dot_stuff_mime(mime: &str) -> String {
     out
 }
 
-async fn run_smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
-    mut reader: BufReader<S>,
+async fn run_smtp_session(
+    mut conn: SmtpConnection,
     ehlo_domain: &str,
-    auth: &SmtpAuth,
-    oauth_token: Option<&str>,
+    login: &SmtpLogin<'_>,
     msg: &EmailMessage,
 ) -> Result<Option<String>, EmailError> {
-    let _ = smtp_command(&mut reader, &format!("EHLO {ehlo_domain}"), 2).await?;
-
-    match auth {
-        SmtpAuth::None => {}
-        SmtpAuth::Plain { username, password } => {
-            let mut raw = Vec::with_capacity(username.len() + password.len() + 2);
-            raw.push(0);
-            raw.extend_from_slice(username.as_bytes());
-            raw.push(0);
-            raw.extend_from_slice(password.as_bytes());
-            let b64 = STANDARD.encode(&raw);
-            let _ = smtp_command(&mut reader, &format!("AUTH PLAIN {b64}"), 2).await?;
-        }
-        SmtpAuth::XOAuth2 { username, .. } => {
-            let tok = oauth_token.ok_or_else(|| {
-                EmailError::OAuth("missing XOAUTH2 bearer access token".to_owned())
-            })?;
-            let xoauth_str = format!("user={username}\x01auth=Bearer {tok}\x01\x01");
-            let b64 = STANDARD.encode(xoauth_str.as_bytes());
-            let _ = smtp_command(&mut reader, &format!("AUTH XOAUTH2 {b64}"), 2).await?;
-        }
+    smtp_command(&mut conn, &format!("EHLO {ehlo_domain}"), 2).await?;
+    if let Some(auth) = login.auth_command() {
+        smtp_command(&mut conn, &auth, 2).await?;
     }
 
     let from_addr = sanitize_header_value(&msg.from_email);
     let to_addr = sanitize_header_value(&msg.to);
-    let _ = smtp_command(&mut reader, &format!("MAIL FROM:<{from_addr}>"), 2).await?;
-    let _ = smtp_command(&mut reader, &format!("RCPT TO:<{to_addr}>"), 2).await?;
-    let _ = smtp_command(&mut reader, "DATA", 3).await?;
+    smtp_command(&mut conn, &format!("MAIL FROM:<{from_addr}>"), 2).await?;
+    smtp_command(&mut conn, &format!("RCPT TO:<{to_addr}>"), 2).await?;
+    smtp_command(&mut conn, "DATA", 3).await?;
 
-    let mime = build_mime_message(msg);
-    let stuffed = dot_stuff_mime(&mime);
-    reader
-        .get_mut()
-        .write_all(stuffed.as_bytes())
-        .await
-        .map_err(|e| EmailError::Transport(format!("SMTP DATA write error: {e}")))?;
-    reader
-        .get_mut()
-        .flush()
-        .await
-        .map_err(|e| EmailError::Transport(format!("SMTP DATA flush error: {e}")))?;
+    let message_id = new_message_id();
+    let mime = mime_message(msg, &message_id);
+    smtp_write(&mut conn, dot_stuff_mime(&mime).as_bytes()).await?;
+    let reply = smtp_expect(&mut conn, 2).await?;
 
-    let (code, reply) = smtp_read_reply(&mut reader).await?;
-    if code / 100 != 2 {
-        let refused = InlineImageRefusal::is_smtp_refusal(Some(code), &reply);
-        return Err(EmailError::Smtp {
-            response_code: Some(code),
-            response: reply.clone(),
-            message: reply,
-            refused_inline_images: refused,
-        });
+    let _ = smtp_command(&mut conn, "QUIT", 2).await;
+    Ok(smtp_answer_message_id(&reply, &message_id))
+}
+
+impl SmtpTransport {
+    /// How the session is secured; a TLS host that is no TLS name is refused
+    /// before anything is sent.
+    fn security(&self) -> Result<SmtpSecurity, EmailError> {
+        let server_name = || {
+            ServerName::try_from(self.host.clone())
+                .map_err(|e| EmailError::Validation(format!("invalid TLS host: {e}")))
+        };
+        Ok(match self.tls_mode {
+            SmtpTlsMode::None => SmtpSecurity::Plain,
+            SmtpTlsMode::ImplicitTls => SmtpSecurity::ImplicitTls(server_name()?),
+            SmtpTlsMode::StartTls => SmtpSecurity::StartTls(server_name()?),
+        })
     }
 
-    let _ = smtp_command(&mut reader, "QUIT", 2).await;
-    Ok(Some(reply))
+    /// The login to send, fetching an XOAUTH2 token when the config asks for one.
+    async fn login(&self) -> Result<SmtpLogin<'_>, EmailError> {
+        Ok(match &self.auth {
+            SmtpAuth::None => SmtpLogin::None,
+            SmtpAuth::Plain { username, password } => SmtpLogin::Plain { username, password },
+            SmtpAuth::XOAuth2 {
+                username,
+                access_token,
+                oauth_config,
+            } => {
+                let token = if let Some(tok) = access_token {
+                    tok.clone()
+                } else if let (Some(svc), Some(cfg)) = (&self.oauth_service, oauth_config) {
+                    svc.get_access_token(cfg).await?
+                } else {
+                    return Err(EmailError::OAuth(
+                        "XOAUTH2 requires access_token or oauth_service + oauth_config".to_owned(),
+                    ));
+                };
+                SmtpLogin::XOAuth2 { username, token }
+            }
+        })
+    }
 }
 
 #[async_trait]
@@ -1256,107 +1970,59 @@ impl MailTransport for SmtpTransport {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        let resolved_oauth = match &self.auth {
-            SmtpAuth::XOAuth2 {
-                access_token,
-                oauth_config,
-                ..
-            } => {
-                if let Some(tok) = access_token {
-                    Some(tok.clone())
-                } else if let (Some(svc), Some(cfg)) = (&self.oauth_service, oauth_config) {
-                    Some(svc.get_access_token(cfg).await?)
-                } else {
-                    return Err(EmailError::OAuth(
-                        "XOAUTH2 requires access_token or oauth_service + oauth_config".to_owned(),
-                    ));
-                }
-            }
-            _ => None,
-        };
+        let security = self.security()?;
+        let login = self.login().await?;
+        let SmtpTimeouts {
+            connection,
+            greeting,
+            socket: idle,
+        } = self.timeouts;
+        // Setting the session up, from the DNS lookup to the end of a STARTTLS
+        // upgrade, is done by then, as nodemailer's connectionTimeout has it;
+        // the greeting and the upgrade each also get at most `greeting`.
+        let deadline = instant_after(connection);
+        let step_deadline = || instant_after(greeting).min(deadline);
 
         let addr = format!("{}:{}", self.host, self.port);
-        let tcp = TcpStream::connect(&addr)
-            .await
-            .map_err(|e| EmailError::Transport(format!("SMTP connect {addr}: {e}")))?;
-
-        match self.tls_mode {
-            SmtpTlsMode::None => {
-                let mut reader = BufReader::new(tcp);
-                let (code, greeting) = smtp_read_reply(&mut reader).await?;
-                if code / 100 != 2 {
-                    return Err(EmailError::Smtp {
-                        response_code: Some(code),
-                        response: greeting.clone(),
-                        message: greeting,
-                        refused_inline_images: false,
-                    });
-                }
-                run_smtp_session(
-                    reader,
-                    &self.ehlo_domain,
-                    &self.auth,
-                    resolved_oauth.as_deref(),
-                    message,
-                )
+        let tcp: Box<dyn SmtpStream> = Box::new(
+            by_deadline(deadline, TcpStream::connect(&addr))
                 .await
-            }
-            SmtpTlsMode::ImplicitTls => {
-                let server_name = ServerName::try_from(self.host.clone())
-                    .map_err(|e| EmailError::Validation(format!("invalid TLS host: {e}")))?;
-                let tls = build_tls_connector()
-                    .connect(server_name, tcp)
-                    .await
-                    .map_err(|e| EmailError::Transport(format!("SMTP TLS handshake: {e}")))?;
-                let mut reader = BufReader::new(tls);
-                let (code, greeting) = smtp_read_reply(&mut reader).await?;
-                if code / 100 != 2 {
-                    return Err(EmailError::Smtp {
-                        response_code: Some(code),
-                        response: greeting.clone(),
-                        message: greeting,
-                        refused_inline_images: false,
-                    });
-                }
-                run_smtp_session(
-                    reader,
-                    &self.ehlo_domain,
-                    &self.auth,
-                    resolved_oauth.as_deref(),
-                    message,
+                .map_err(|e| EmailError::Transport(format!("SMTP connect {addr}: {e}")))?,
+        );
+        let mut conn = match &security {
+            SmtpSecurity::ImplicitTls(name) => {
+                smtp_tls(
+                    build_tls_connector(),
+                    name.clone(),
+                    tcp,
+                    "SMTP TLS handshake",
+                    deadline,
+                    idle,
                 )
-                .await
+                .await?
             }
-            SmtpTlsMode::StartTls => {
-                let mut reader = BufReader::new(tcp);
-                let (code, greeting) = smtp_read_reply(&mut reader).await?;
-                if code / 100 != 2 {
-                    return Err(EmailError::Smtp {
-                        response_code: Some(code),
-                        response: greeting.clone(),
-                        message: greeting,
-                        refused_inline_images: false,
-                    });
-                }
-                let _ = smtp_command(&mut reader, &format!("EHLO {}", self.ehlo_domain), 2).await?;
-                let _ = smtp_command(&mut reader, "STARTTLS", 2).await?;
-                let tcp_stream = reader.into_inner();
-                let server_name = ServerName::try_from(self.host.clone())
-                    .map_err(|e| EmailError::Validation(format!("invalid TLS host: {e}")))?;
-                let tls = build_tls_connector()
-                    .connect(server_name, tcp_stream)
-                    .await
-                    .map_err(|e| EmailError::Transport(format!("STARTTLS handshake: {e}")))?;
-                run_smtp_session(
-                    BufReader::new(tls),
-                    &self.ehlo_domain,
-                    &self.auth,
-                    resolved_oauth.as_deref(),
-                    message,
-                )
-                .await
-            }
+            SmtpSecurity::Plain | SmtpSecurity::StartTls(_) => SmtpConnection {
+                reader: BufReader::new(tcp),
+                idle,
+            },
+        };
+        smtp_greeting(&mut conn, step_deadline()).await?;
+        if let SmtpSecurity::StartTls(name) = security {
+            smtp_command(&mut conn, &format!("EHLO {}", self.ehlo_domain), 2).await?;
+            smtp_command(&mut conn, "STARTTLS", 2).await?;
+            let tcp = conn.reader.into_inner();
+            let handshake_deadline = step_deadline();
+            conn = smtp_tls(
+                build_tls_connector(),
+                name,
+                tcp,
+                "STARTTLS handshake",
+                handshake_deadline,
+                idle,
+            )
+            .await?;
         }
+        run_smtp_session(conn, &self.ehlo_domain, &login, message).await
     }
 }
 
@@ -1364,19 +2030,22 @@ impl MailTransport for SmtpTransport {
 // 5. AWS SigV4 + Remaining 6 HTTP Email Transports
 // ============================================================================
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut mac = match Hmac::<Sha256>::new_from_slice(key) {
-        Ok(m) => m,
-        Err(_) => {
-            // HMAC accepts keys of any length; unreachable with Sha256.
-            return [0u8; 32];
-        }
-    };
-    mac.update(data);
-    let res = mac.finalize().into_bytes();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&res);
-    out
+/// What SigV4 percent-encodes in a canonical query: everything but the unreserved
+/// characters `A-Z a-z 0-9 - _ . ~` (AWS's `UriEncode`), so `2010-03-31` stays as it is.
+const AWS_URI_ENCODE_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> lc_hmac::Tag {
+    lc_hmac::sign(&lc_hmac::Key::new(lc_hmac::HMAC_SHA256, key), data)
+}
+
+/// A request header's value, or a validation error naming why it cannot be one
+/// (a line break or another control character in a credential).
+fn header_value(raw: &str) -> Result<HeaderValue, EmailError> {
+    HeaderValue::from_str(raw).map_err(|e| EmailError::Validation(e.to_string()))
 }
 
 /// Computes AWS Signature Version 4 headers (`Authorization`, `x-amz-date`,
@@ -1412,8 +2081,8 @@ pub fn sign_aws_sigv4(
         .map(|(k, v)| {
             format!(
                 "{}={}",
-                percent_encoding::utf8_percent_encode(k, percent_encoding::NON_ALPHANUMERIC),
-                percent_encoding::utf8_percent_encode(v, percent_encoding::NON_ALPHANUMERIC),
+                percent_encoding::utf8_percent_encode(k, AWS_URI_ENCODE_SET),
+                percent_encoding::utf8_percent_encode(v, AWS_URI_ENCODE_SET),
             )
         })
         .collect::<Vec<_>>()
@@ -1455,10 +2124,10 @@ pub fn sign_aws_sigv4(
         format!("AWS4{secret_access_key}").as_bytes(),
         date_stamp.as_bytes(),
     );
-    let k_region = hmac_sha256(&k_date, region.as_bytes());
-    let k_service = hmac_sha256(&k_region, service.as_bytes());
-    let k_signing = hmac_sha256(&k_service, b"aws4_request");
-    let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+    let k_region = hmac_sha256(k_date.as_ref(), region.as_bytes());
+    let k_service = hmac_sha256(k_region.as_ref(), service.as_bytes());
+    let k_signing = hmac_sha256(k_service.as_ref(), b"aws4_request");
+    let signature = hex::encode(hmac_sha256(k_signing.as_ref(), string_to_sign.as_bytes()));
 
     let auth_value = format!(
         "AWS4-HMAC-SHA256 Credential={access_key_id}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}"
@@ -1467,23 +2136,56 @@ pub fn sign_aws_sigv4(
     let mut headers = HeaderMap::new();
     headers.insert(
         HeaderName::from_static("x-amz-date"),
-        HeaderValue::from_str(&amz_date).map_err(|e| EmailError::Validation(e.to_string()))?,
+        header_value(&amz_date)?,
     );
     headers.insert(
         HeaderName::from_static("x-amz-content-sha256"),
-        HeaderValue::from_str(&payload_hash).map_err(|e| EmailError::Validation(e.to_string()))?,
+        header_value(&payload_hash)?,
     );
-    headers.insert(
-        http::header::AUTHORIZATION,
-        HeaderValue::from_str(&auth_value).map_err(|e| EmailError::Validation(e.to_string()))?,
-    );
+    headers.insert(http::header::AUTHORIZATION, header_value(&auth_value)?);
     if let Some(tok) = session_token {
         headers.insert(
             HeaderName::from_static("x-amz-security-token"),
-            HeaderValue::from_str(tok).map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(tok)?,
         );
     }
     Ok(headers)
+}
+
+/// Whether `value` is an AWS Region code: two or three letter groups and a number of
+/// at most two digits, such as `us-east-1` or `us-gov-west-1` (Node's `isAwsRegion`,
+/// `Common/Types/Cloud/AwsRegionCode.ts`).
+fn is_aws_region(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split('-').collect();
+    if !(3..=4).contains(&parts.len()) || value.len() > 25 {
+        return false;
+    }
+    let (number, words) = (parts[parts.len() - 1], &parts[..parts.len() - 1]);
+    (1..=2).contains(&number.len())
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && words
+            .iter()
+            .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+/// The SES v2 API origin of `region` (already trimmed and lowercased):
+/// `https://email.{region}.amazonaws.com`, or `.amazonaws.com.cn` in the China
+/// partition. The Region is checked first: it becomes part of a host name a tenant
+/// wrote (Node's `AmazonSesMailProvider.getHost`).
+fn amazon_ses_origin(region: &str) -> Result<String, EmailError> {
+    if !is_aws_region(region) {
+        let shown: String = region.chars().take(40).collect();
+        return Err(EmailError::Validation(format!(
+            "\"{shown}\" is not an AWS Region. Set the Amazon SES Region to a code such as us-east-1."
+        )));
+    }
+    let domain = if region.starts_with("cn-") {
+        "amazonaws.com.cn"
+    } else {
+        "amazonaws.com"
+    };
+    Ok(format!("https://email.{region}.{domain}"))
 }
 
 /// Amazon SES v2 outbound email transport (AWS SigV4 over `email.{region}.amazonaws.com`).
@@ -1510,14 +2212,13 @@ impl MailTransport for AmazonSesTransport {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        let base = self
-            .base_url
-            .clone()
-            .unwrap_or_else(|| format!("https://email.{}.amazonaws.com", self.region));
+        let region = self.region.trim().to_ascii_lowercase();
+        let origin = amazon_ses_origin(&region)?;
+        let base = self.base_url.as_deref().unwrap_or(&origin);
         let url = format!("{}/v2/email/outbound-emails", base.trim_end_matches('/'));
         let mime = build_mime_message(message);
         let payload = json!({
-            "FromEmailAddress": format_mailbox(&message.from_email, message.from_name.as_deref()),
+            "FromEmailAddress": ses_mailbox(&message.from_email, message.from_name.as_deref()),
             "Destination": { "ToAddresses": [message.to] },
             "Content": { "Raw": { "Data": STANDARD.encode(mime.as_bytes()) } }
         })
@@ -1527,7 +2228,7 @@ impl MailTransport for AmazonSesTransport {
         let mut headers = sign_aws_sigv4(
             "POST",
             &url,
-            &self.region,
+            &region,
             "ses",
             &self.access_key_id,
             &self.secret_access_key,
@@ -1552,11 +2253,7 @@ impl MailTransport for AmazonSesTransport {
                 &secrets,
                 |status, resp_hdrs, body| {
                     if status.is_success() {
-                        let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-                        return Ok(parsed
-                            .get("MessageId")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned));
+                        return Ok(json_answer_message_id(body, "MessageId"));
                     }
                     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                     let err_type = resp_hdrs
@@ -1656,8 +2353,7 @@ impl MailTransport for MicrosoftGraphTransport {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {}", self.access_token))
-                .map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(&format!("Bearer {}", self.access_token))?,
         );
         headers.insert(
             http::header::CONTENT_TYPE,
@@ -1674,13 +2370,11 @@ impl MailTransport for MicrosoftGraphTransport {
                 headers,
                 payload,
                 &secrets,
-                |status, resp_hdrs, body| {
-                    if status == StatusCode::ACCEPTED || status.is_success() {
-                        let req_id = resp_hdrs
-                            .get("request-id")
-                            .and_then(|v| v.to_str().ok())
-                            .map(str::to_owned);
-                        return Ok(req_id);
+                |status, _, body| {
+                    // Graph answers 202 with no id of the email, and posts no
+                    // delivery events to match one to (Node, #12950).
+                    if status.is_success() {
+                        return Ok(None);
                     }
                     let code = status.as_u16();
                     Err(EmailError::Provider {
@@ -1747,13 +2441,11 @@ impl MailTransport for MailgunTransport {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Basic {basic}"))
-                .map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(&format!("Basic {basic}"))?,
         );
         headers.insert(
             http::header::CONTENT_TYPE,
-            HeaderValue::from_str(&format!("multipart/form-data; boundary={boundary}"))
-                .map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(&format!("multipart/form-data; boundary={boundary}"))?,
         );
 
         let slot = HttpMailApi::slot_key("Mailgun", Some(&self.domain), &self.api_key);
@@ -1769,7 +2461,7 @@ impl MailTransport for MailgunTransport {
                 |status, _, body| {
                     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                     if status.is_success() {
-                        return Ok(parsed.get("id").and_then(Value::as_str).map(str::to_owned));
+                        return Ok(json_answer_message_id(body, "id"));
                     }
                     let code = status.as_u16();
                     let msg = parsed
@@ -1849,8 +2541,7 @@ impl MailTransport for PostmarkTransport {
         let mut headers = HeaderMap::new();
         headers.insert(
             HeaderName::from_static("x-postmark-server-token"),
-            HeaderValue::from_str(&self.server_token)
-                .map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(&self.server_token)?,
         );
         headers.insert(
             http::header::CONTENT_TYPE,
@@ -1870,10 +2561,7 @@ impl MailTransport for PostmarkTransport {
                 |status, _, body| {
                     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                     if status.is_success() {
-                        return Ok(parsed
-                            .get("MessageID")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned));
+                        return Ok(json_answer_message_id(body, "MessageID"));
                     }
                     let code = status.as_u16();
                     let err_code = parsed.get("ErrorCode").and_then(Value::as_i64);
@@ -1956,8 +2644,7 @@ impl MailTransport for ResendTransport {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {}", self.api_key))
-                .map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(&format!("Bearer {}", self.api_key))?,
         );
         headers.insert(
             http::header::CONTENT_TYPE,
@@ -1966,7 +2653,7 @@ impl MailTransport for ResendTransport {
         if let Some(key) = &message.idempotency_key {
             headers.insert(
                 HeaderName::from_static("idempotency-key"),
-                HeaderValue::from_str(key).map_err(|e| EmailError::Validation(e.to_string()))?,
+                header_value(key)?,
             );
         }
 
@@ -1983,7 +2670,7 @@ impl MailTransport for ResendTransport {
                 |status, _, body| {
                     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                     if status.is_success() {
-                        return Ok(parsed.get("id").and_then(Value::as_str).map(str::to_owned));
+                        return Ok(json_answer_message_id(body, "id"));
                     }
                     let code = status.as_u16();
                     let name = parsed
@@ -2083,8 +2770,7 @@ impl MailTransport for SendGridTransport {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {}", self.api_key))
-                .map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(&format!("Bearer {}", self.api_key))?,
         );
         headers.insert(
             http::header::CONTENT_TYPE,
@@ -2103,11 +2789,8 @@ impl MailTransport for SendGridTransport {
                 &secrets,
                 |status, resp_hdrs, body| {
                     if status.is_success() {
-                        let msg_id = resp_hdrs
-                            .get("x-message-id")
-                            .and_then(|v| v.to_str().ok())
-                            .map(str::to_owned);
-                        return Ok(msg_id);
+                        let msg_id = resp_hdrs.get("x-message-id").map(HeaderValue::to_str);
+                        return Ok(msg_id.and_then(Result::ok).and_then(normalize_message_id));
                     }
                     let code = status.as_u16();
                     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -2244,37 +2927,21 @@ pub fn extract_spki_bitstring(spki_der: &[u8]) -> Option<&[u8]> {
 /// Extracts the `SubjectPublicKeyInfo` `BIT STRING` bytes from a DER-encoded X.509 Certificate.
 pub fn extract_x509_cert_public_key_bitstring(cert_der: &[u8]) -> Option<&[u8]> {
     let (cert_tag, cert_body, _) = der_read_tlv(cert_der)?;
-    if cert_tag != 0x30 {
-        return None;
-    }
     let (tbs_tag, mut tbs_rest, _) = der_read_tlv(cert_body)?;
-    if tbs_tag != 0x30 {
+    if cert_tag != 0x30 || tbs_tag != 0x30 {
         return None;
     }
-    // Optional `[0] EXPLICIT version` tag = 0xA0
-    if tbs_rest.first() == Some(&0xA0) {
-        let (_, _, next) = der_read_tlv(tbs_rest)?;
-        tbs_rest = next;
+    // An optional `[0] EXPLICIT version` (absent in a v1 certificate), then
+    // serialNumber, signature, issuer, validity and subject come before the key.
+    let skipped = if tbs_rest.first() == Some(&0xA0) {
+        6
+    } else {
+        5
+    };
+    for _ in 0..skipped {
+        tbs_rest = der_read_tlv(tbs_rest)?.2;
     }
-    // Skip 5 fields: serialNumber, signature, issuer, validity, subject
-    for _ in 0..5 {
-        let (_, _, next) = der_read_tlv(tbs_rest)?;
-        tbs_rest = next;
-    }
-    // Next field is SubjectPublicKeyInfo SEQUENCE
-    let (spki_tag, spki_body, _) = der_read_tlv(tbs_rest)?;
-    if spki_tag != 0x30 {
-        return None;
-    }
-    let (alg_tag, _, rest) = der_read_tlv(spki_body)?;
-    if alg_tag != 0x30 {
-        return None;
-    }
-    let (bit_tag, bit_body, _) = der_read_tlv(rest)?;
-    if bit_tag != 0x03 || bit_body.len() < 2 || bit_body[0] != 0 {
-        return None;
-    }
-    Some(&bit_body[1..])
+    extract_spki_bitstring(tbs_rest)
 }
 
 /// Verifies SendGrid Signed Event Webhook (ECDSA P-256 SHA-256 over `timestamp + raw_body`).
@@ -2350,7 +3017,7 @@ pub fn verify_mailgun_event(signing_key: &str, body: &Value) -> EmailEventVerifi
         signing_key.trim().as_bytes(),
         format!("{ts}{tok}").as_bytes(),
     );
-    if bool::from(presented.as_slice().ct_eq(&expected)) {
+    if bool::from(presented.as_slice().ct_eq(expected.as_ref())) {
         EmailEventVerification::ok()
     } else {
         EmailEventVerification::refused("Mailgun signature mismatch.")
@@ -2452,10 +3119,7 @@ pub fn is_valid_sns_signing_cert_url(raw_url: &str) -> bool {
     {
         return false;
     }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    if !is_amazon_sns_host(host) {
+    if !parsed.host_str().is_some_and(is_amazon_sns_host) {
         return false;
     }
     let path = parsed.path();
@@ -2554,6 +3218,15 @@ pub fn verify_amazon_sns_event<F>(
 where
     F: FnMut(&str) -> Result<String, String>,
 {
+    verify_sns_message(message, allowed_topic_arns, &mut read_certificate_pem)
+}
+
+/// [`verify_amazon_sns_event`] for any certificate reader, compiled once.
+fn verify_sns_message(
+    message: &Value,
+    allowed_topic_arns: &[String],
+    read_certificate_pem: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> EmailEventVerification {
     let Some(topic_arn) = message.get("TopicArn").and_then(Value::as_str) else {
         return EmailEventVerification::refused("SNS message missing TopicArn.");
     };
@@ -2683,5 +3356,76 @@ pub async fn send_broadcast_email(
         batches,
         delivered,
         failures,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A self-signed certificate for 127.0.0.1, valid until 2126 (DER, base64).
+    const CERT_DER: &str = "MIIBtTCCAVqgAwIBAgIUaSpVTOANQ4JdryNx7KJkpEo2CqkwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJMTI3LjAuMC4xMCAXDTI2MTIxMjA3NTc0OVoYDzIxMjYxMTE4MDc1NzQ5WjAUMRIwEAYDVQQDDAkxMjcuMC4wLjEwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATitSFfxjXk4ElNwxYLAeN9VX/sflGCwtnohDsl/BY8HNdvfnpI86vbvsHpLo7+vUCKlKX8qmyREX3LWje20etto4GHMIGEMB0GA1UdDgQWBBTADSsCg6kBbZBNw/4i0FtDg/NEKDAfBgNVHSMEGDAWgBTADSsCg6kBbZBNw/4i0FtDg/NEKDAPBgNVHREECDAGhwR/AAABMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMAoGCCqGSM49BAMCA0kAMEYCIQD8hPCH2CCQ0zyB4aAKMHQozH8sfSkwWmKkbJDehNO2fwIhAMWddGPbAOQjZrJL/RSnXbBxyPhyMKbiX2ljZsAUwxL4";
+    /// Its P-256 private key (PKCS#8 DER, base64).
+    const KEY_DER: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgdNrNaljO47m56EaTH+VtsfLytwgOhDKaxNJCOFwdSAShRANCAATitSFfxjXk4ElNwxYLAeN9VX/sflGCwtnohDsl/BY8HNdvfnpI86vbvsHpLo7+vUCKlKX8qmyREX3LWje20ett";
+
+    /// A TLS client trusting only the test certificate.
+    fn client_trusting(cert: CertificateDer<'static>) -> Result<TlsConnector, rustls::Error> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut roots = RootCertStore::empty();
+        roots.add(cert)?;
+        let cfg = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(TlsConnector::from(Arc::new(cfg)))
+    }
+
+    #[tokio::test]
+    async fn smtp_replies_are_read_over_an_established_tls_connection() -> TestResult {
+        let cert = CertificateDer::from(STANDARD.decode(CERT_DER)?);
+        let key = PrivatePkcs8KeyDer::from(STANDARD.decode(KEY_DER)?);
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], PrivateKeyDer::Pkcs8(key))?;
+        let acceptor = TlsAcceptor::from(Arc::new(server));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let served = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await?;
+            let mut tls = acceptor.accept(tcp).await?;
+            tls.write_all(b"220 secure ESMTP\r\n").await?;
+            tls.shutdown().await
+        });
+
+        let tcp: Box<dyn SmtpStream> = Box::new(TcpStream::connect(addr).await?);
+        let name = ServerName::try_from("127.0.0.1")?;
+        let ten_seconds = Duration::from_secs(10);
+        let deadline = Instant::now() + ten_seconds;
+        let connector = client_trusting(cert);
+        let mut conn = smtp_tls(connector, name, tcp, "TLS", deadline, ten_seconds).await?;
+        let reply = smtp_read_reply(&mut conn).await?;
+        assert_eq!(reply, (220, "220 secure ESMTP".to_owned()));
+        served.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_command_to_a_server_that_hung_up_is_a_write_error() {
+        let (client, server) = tokio::io::duplex(64);
+        drop(server);
+        let mut conn = SmtpConnection {
+            reader: BufReader::new(Box::new(client)),
+            idle: Duration::from_secs(10),
+        };
+        let result = smtp_command(&mut conn, "NOOP", 2).await;
+        let message = result.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(message.starts_with("email transport error: SMTP write error:"));
     }
 }

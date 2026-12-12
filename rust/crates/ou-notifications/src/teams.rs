@@ -15,9 +15,10 @@ use ou_markdown::{
     TEAMS_MAX_IMAGE_BYTES_PER_CARD,
 };
 use parking_lot::Mutex;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::{redirect, Client};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -32,6 +33,18 @@ pub const TOKEN_REFRESH_BUFFER_SECS: u64 = 300;
 pub const JWKS_CACHE_TTL: Duration = Duration::from_secs(24 * 3_600);
 /// Minimum interval between forced unknown-`kid` JWKS refreshes (`1h`).
 pub const JWKS_UNKNOWN_KID_REFRESH_COOLDOWN: Duration = Duration::from_secs(3_600);
+
+/// What JavaScript's `encodeURIComponent` escapes: all but `A-Z a-z 0-9 - _ . ! ~ * ' ( )`.
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
 
 const TEAMS_INCOMING_WEBHOOK_DOMAINS: &[&str] = &[
     "office.com",
@@ -275,23 +288,18 @@ impl MicrosoftTeamsServiceUrl {
         let Ok(parsed) = Url::parse(trimmed) else {
             return false;
         };
-        if parsed.scheme() != "https"
-            || parsed.port().is_some()
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-        {
-            return false;
-        }
-        let Some(host) = parsed.host_str() else {
-            return false;
-        };
-        let lower = host.to_ascii_lowercase();
-        if lower == "smba.trafficmanager.net" {
-            return true;
-        }
-        lower.ends_with(".teams.microsoft.com")
-            || lower.ends_with(".teams.microsoft.us")
-            || lower.ends_with(".botapi.skype.com")
+        // An `https` URL always has a host, so the host check needs no other branch.
+        parsed.scheme() == "https"
+            && parsed.port().is_none()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.host_str().is_some_and(|host| {
+                let lower = host.to_ascii_lowercase();
+                lower == "smba.trafficmanager.net"
+                    || lower.ends_with(".teams.microsoft.com")
+                    || lower.ends_with(".teams.microsoft.us")
+                    || lower.ends_with(".botapi.skype.com")
+            })
     }
 
     /// Resolves a stored `serviceUrl`: returns the cloud's default when absent, or
@@ -308,20 +316,25 @@ impl MicrosoftTeamsServiceUrl {
     }
 }
 
-/// Validates that a Microsoft Graph `@odata.nextLink` URL stays on a trusted
-/// Microsoft Graph host over HTTPS with no custom port or credentials.
-pub fn validate_graph_next_link(next_link: &str) -> Result<Url, TeamsError> {
-    let parsed = Url::parse(next_link.trim())
-        .map_err(|_| TeamsError::UntrustedGraphNextLink(next_link.to_owned()))?;
+/// Validates that a Microsoft Graph `@odata.nextLink` URL stays on `cloud`'s own
+/// Microsoft Graph host over HTTPS with no custom port or credentials, so a
+/// Graph token is never sent to another cloud's hosts (Node
+/// `MicrosoftTeamsHosts.isGraphUrl`: a GCC High token never goes to
+/// `graph.microsoft.com`).
+pub fn validate_graph_next_link(
+    next_link: &str,
+    cloud: MicrosoftTeamsCloud,
+) -> Result<Url, TeamsError> {
+    let untrusted = || TeamsError::UntrustedGraphNextLink(next_link.to_owned());
+    let parsed = Url::parse(next_link.trim()).map_err(|_| untrusted())?;
+    let graph_host = cloud.hosts().graph_origin.trim_start_matches("https://");
     if parsed.scheme() != "https"
         || parsed.port().is_some()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
-        || !parsed
-            .host_str()
-            .is_some_and(MicrosoftTeamsCloud::is_graph_host)
+        || parsed.host_str() != Some(graph_host)
     {
-        return Err(TeamsError::UntrustedGraphNextLink(next_link.to_owned()));
+        return Err(untrusted());
     }
     Ok(parsed)
 }
@@ -332,20 +345,17 @@ pub fn is_valid_teams_incoming_webhook_url(raw_url: &str) -> bool {
     let Ok(parsed) = Url::parse(raw_url.trim()) else {
         return false;
     };
-    if parsed.scheme() != "https"
-        || parsed.port().is_some()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-    {
-        return false;
-    }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    TEAMS_INCOMING_WEBHOOK_DOMAINS
-        .iter()
-        .any(|d| lower == *d || lower.ends_with(&format!(".{d}")))
+    // An `https` URL always has a host, so the host check needs no other branch.
+    parsed.scheme() == "https"
+        && parsed.port().is_none()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.host_str().is_some_and(|host| {
+            let lower = host.trim_end_matches('.').to_ascii_lowercase();
+            TEAMS_INCOMING_WEBHOOK_DOMAINS
+                .iter()
+                .any(|d| lower == *d || lower.ends_with(&format!(".{d}")))
+        })
 }
 
 // ============================================================================
@@ -394,6 +404,12 @@ pub struct BotFrameworkTokenVerifier {
     pub openid_metadata_url: String,
     /// Whether `serviceurl` claim (when present) must satisfy [`MicrosoftTeamsServiceUrl::is_trusted`].
     pub enforce_trusted_service_url: bool,
+    /// How long fetched signing keys are used before the JWKS is fetched again
+    /// (default [`JWKS_CACHE_TTL`]).
+    pub jwks_cache_ttl: Duration,
+    /// Minimum interval between JWKS fetches for a `kid` the cached keys lack
+    /// (default [`JWKS_UNKNOWN_KID_REFRESH_COOLDOWN`]).
+    pub unknown_kid_refresh_cooldown: Duration,
     client: Client,
     cache: Arc<Mutex<Option<CachedJwks>>>,
     last_unknown_refresh: Arc<Mutex<Option<Instant>>>,
@@ -411,13 +427,15 @@ impl BotFrameworkTokenVerifier {
             .redirect(redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .unwrap_or_default();
         Self {
             cloud,
             expected_app_id: expected_app_id.into(),
             openid_metadata_url: openid_metadata_url
                 .unwrap_or_else(|| cloud.hosts().bot_openid_metadata_url.to_owned()),
             enforce_trusted_service_url: true,
+            jwks_cache_ttl: JWKS_CACHE_TTL,
+            unknown_kid_refresh_cooldown: JWKS_UNKNOWN_KID_REFRESH_COOLDOWN,
             client,
             cache: Arc::new(Mutex::new(None)),
             last_unknown_refresh: Arc::new(Mutex::new(None)),
@@ -498,7 +516,7 @@ impl BotFrameworkTokenVerifier {
         {
             let guard = self.cache.lock();
             if let Some(cached) = guard.as_ref() {
-                if now.duration_since(cached.fetched_at) < JWKS_CACHE_TTL {
+                if now.duration_since(cached.fetched_at) < self.jwks_cache_ttl {
                     if let Some(key) = cached.keys.get(kid) {
                         return Ok(key.clone());
                     }
@@ -512,7 +530,7 @@ impl BotFrameworkTokenVerifier {
         let needs_initial_or_expired = {
             let guard = self.cache.lock();
             match guard.as_ref() {
-                Some(cached) if now2.duration_since(cached.fetched_at) < JWKS_CACHE_TTL => {
+                Some(cached) if now2.duration_since(cached.fetched_at) < self.jwks_cache_ttl => {
                     if let Some(key) = cached.keys.get(kid) {
                         return Ok(key.clone());
                     }
@@ -525,7 +543,7 @@ impl BotFrameworkTokenVerifier {
         if !needs_initial_or_expired {
             let cooldown_active = {
                 let last = self.last_unknown_refresh.lock();
-                last.is_some_and(|t| now2.duration_since(t) < JWKS_UNKNOWN_KID_REFRESH_COOLDOWN)
+                last.is_some_and(|t| now2.duration_since(t) < self.unknown_kid_refresh_cooldown)
             };
             if cooldown_active {
                 return Err(TeamsError::InvalidBotToken(format!(
@@ -645,7 +663,9 @@ impl BotFrameworkTokenVerifier {
             .get("exp")
             .and_then(Value::as_i64)
             .ok_or_else(|| TeamsError::InvalidBotToken("JWT missing exp".to_owned()))?;
-        if now_secs > exp + BOT_JWT_CLOCK_TOLERANCE_SECS {
+        // Expired from `exp + 300s` on, as `jsonwebtoken` (the Bot Framework SDK's
+        // check) has it: `now >= exp + clockTolerance`.
+        if now_secs >= exp + BOT_JWT_CLOCK_TOLERANCE_SECS {
             return Err(TeamsError::InvalidBotToken("JWT has expired".to_owned()));
         }
         if let Some(nbf) = claims.get("nbf").and_then(Value::as_i64) {
@@ -779,17 +799,18 @@ pub fn build_adaptive_card_v15(
         }
     }
 
-    let mut card = json!({
-        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-        "type": "AdaptiveCard",
-        "version": "1.5",
-        "body": body,
-    });
+    let mut card = Map::new();
+    card.insert(
+        "$schema".to_owned(),
+        json!("http://adaptivecards.io/schemas/adaptive-card.json"),
+    );
+    card.insert("type".to_owned(), json!("AdaptiveCard"));
+    card.insert("version".to_owned(), json!("1.5"));
+    card.insert("body".to_owned(), Value::Array(body));
     if !actions.is_empty() {
-        if let Some(obj) = card.as_object_mut() {
-            obj.insert("actions".to_owned(), Value::Array(actions));
-        }
+        card.insert("actions".to_owned(), Value::Array(actions));
     }
+    let card = Value::Object(card);
 
     if budget_bytes > 0 {
         MicrosoftTeamsMessageSize::fit_adaptive_card(&card, budget_bytes)
@@ -843,6 +864,35 @@ pub struct TeamsActivityResult {
     pub stripped_images: bool,
 }
 
+/// One proactive card send: where it goes, and what the card is built from.
+struct ProactiveCard<'a> {
+    service_url: String,
+    conversation_id: &'a str,
+    bot_token: &'a str,
+    title: &'a str,
+    markdown: &'a str,
+    buttons: &'a [TeamsCardButton],
+}
+
+impl ProactiveCard<'_> {
+    fn card(&self, budget: usize, include_images: bool) -> Value {
+        build_adaptive_card_v15(
+            self.title,
+            self.markdown,
+            self.buttons,
+            budget,
+            include_images,
+        )
+    }
+}
+
+/// Whether an Adaptive Card's body shows an `Image` element.
+fn card_has_image(card: &Value) -> bool {
+    card["body"]
+        .as_array()
+        .is_some_and(|body| body.iter().any(|element| element["type"] == "Image"))
+}
+
 /// Microsoft Teams Bot Framework, Graph token exchange, and Incoming Webhook client.
 #[derive(Debug, Clone)]
 pub struct MicrosoftTeamsClient {
@@ -863,7 +913,7 @@ impl MicrosoftTeamsClient {
             .redirect(redirect::Policy::none())
             .timeout(Duration::from_secs(20))
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .unwrap_or_default();
         Self {
             cloud,
             sign_in_origin_override: None,
@@ -896,10 +946,12 @@ impl MicrosoftTeamsClient {
             .sign_in_origin_override
             .as_deref()
             .unwrap_or(self.cloud.hosts().sign_in_origin);
+        // The tenant is one path segment, escaped as Node's `encodeURIComponent`
+        // escapes it, so no tenant value can point the request elsewhere.
         let url = format!(
             "{}/{}/oauth2/v2.0/token",
             origin.trim_end_matches('/'),
-            tenant_id.trim()
+            utf8_percent_encode(tenant_id.trim(), URI_COMPONENT)
         );
         let resp = self
             .client
@@ -914,11 +966,10 @@ impl MicrosoftTeamsClient {
             .await
             .map_err(|e| TeamsError::TokenExchange(e.to_string()))?;
         let status = resp.status();
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| TeamsError::TokenExchange(format!("invalid token JSON: {e}")))?;
         if !status.is_success() {
+            // A refusal is its status and Entra ID's reason, when the body
+            // carries one (a proxy's HTML error page does not).
+            let body: Value = resp.json().await.unwrap_or_default();
             return Err(TeamsError::TokenExchange(format!(
                 "HTTP {}: {}",
                 status.as_u16(),
@@ -928,6 +979,10 @@ impl MicrosoftTeamsClient {
                     .unwrap_or("token request rejected")
             )));
         }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| TeamsError::TokenExchange(format!("invalid token JSON: {e}")))?;
         let token = body
             .get("access_token")
             .and_then(Value::as_str)
@@ -1025,9 +1080,67 @@ impl MicrosoftTeamsClient {
         })
     }
 
+    /// Where a proactive send goes: the stored `serviceUrl` (any URL when host
+    /// enforcement is off, for local mocks), else the cloud's default. With
+    /// enforcement on, a stored URL that is not a Teams host is refused.
+    fn resolve_service_url(&self, stored_url: Option<&str>) -> Result<String, TeamsError> {
+        match stored_url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(url) if !self.enforce_microsoft_hosts => Ok(url.to_owned()),
+            stored => MicrosoftTeamsServiceUrl::resolve(stored, self.cloud),
+        }
+    }
+
+    /// Posts `card` (built at `budget`). When Teams refuses a card that shows
+    /// images in a way the images can have caused (HTTP 400 / 413), the same
+    /// card with each image as its alt text is posted at the same budget, and
+    /// every later rung leaves the images out. `card` ends as the last card posted.
+    async fn post_card_at_budget(
+        &self,
+        send: &ProactiveCard<'_>,
+        budget: usize,
+        include_images: &mut bool,
+        card: &mut Value,
+    ) -> Result<TeamsActivityResult, TeamsError> {
+        match self.post_card(send, card).await {
+            Ok(activity_id) => Ok(TeamsActivityResult {
+                activity_id,
+                budget_used: budget,
+                stripped_images: !*include_images,
+            }),
+            Err(err) if card_has_image(card) && err.may_be_refused_for_images() => {
+                *include_images = false;
+                *card = send.card(budget, false);
+                let activity_id = self.post_card(send, card).await?;
+                Ok(TeamsActivityResult {
+                    activity_id,
+                    budget_used: budget,
+                    stripped_images: true,
+                })
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn post_card(
+        &self,
+        send: &ProactiveCard<'_>,
+        card: &Value,
+    ) -> Result<String, TeamsError> {
+        self.post_activity_once(
+            &send.service_url,
+            send.conversation_id,
+            send.bot_token,
+            card,
+        )
+        .await
+    }
+
     /// Sends a proactive Adaptive Card v1.5 activity stepping down the exact
     /// `[40 KiB, 20 KiB, 0]` UTF-16 budget retry ladder on HTTP `413` /
     /// `MessageSizeTooBig`, and stripping inline images if Teams rejects them.
+    /// Only a "too large" refusal moves on to the next rung; a rung whose card
+    /// is the one just refused is skipped, and the last refusal is the error
+    /// (Node `MicrosoftTeamsReplies.sendCardWithinSizeLimit`).
     pub async fn send_proactive_card(
         &self,
         service_url: Option<&str>,
@@ -1037,79 +1150,34 @@ impl MicrosoftTeamsClient {
         markdown: &str,
         buttons: &[TeamsCardButton],
     ) -> Result<TeamsActivityResult, TeamsError> {
-        let target_service_url = if self.enforce_microsoft_hosts {
-            MicrosoftTeamsServiceUrl::resolve(service_url, self.cloud)?
-        } else {
-            service_url
-                .map(str::to_owned)
-                .unwrap_or_else(|| self.cloud.hosts().default_service_url.to_owned())
+        let send = ProactiveCard {
+            service_url: self.resolve_service_url(service_url)?,
+            conversation_id,
+            bot_token,
+            title,
+            markdown,
+            buttons,
         };
-
+        let [first_budget, smaller_budgets @ ..] = MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES;
         let mut include_images = true;
-        let mut stripped_images = false;
-        let mut last_err = None;
-
-        for &budget in &MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES {
-            let card = build_adaptive_card_v15(title, markdown, buttons, budget, include_images);
-            let card_has_images = card
-                .get("body")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    arr.iter()
-                        .any(|el| el.get("type").and_then(Value::as_str) == Some("Image"))
-                });
-
-            match self
-                .post_activity_once(&target_service_url, conversation_id, bot_token, &card)
-                .await
-            {
-                Ok(activity_id) => {
-                    return Ok(TeamsActivityResult {
-                        activity_id,
-                        budget_used: budget,
-                        stripped_images,
-                    });
-                }
-                Err(err) if card_has_images && err.may_be_refused_for_images() => {
-                    // Retry at this same budget without inline images first.
-                    include_images = false;
-                    stripped_images = true;
-                    let card_no_img =
-                        build_adaptive_card_v15(title, markdown, buttons, budget, false);
-                    match self
-                        .post_activity_once(
-                            &target_service_url,
-                            conversation_id,
-                            bot_token,
-                            &card_no_img,
-                        )
-                        .await
-                    {
-                        Ok(activity_id) => {
-                            return Ok(TeamsActivityResult {
-                                activity_id,
-                                budget_used: budget,
-                                stripped_images: true,
-                            });
-                        }
-                        Err(e2) if e2.is_message_too_large() => {
-                            last_err = Some(e2);
-                        }
-                        Err(e2) => return Err(e2),
-                    }
-                }
-                Err(err) if err.is_message_too_large() => {
-                    last_err = Some(err);
-                }
-                Err(err) => return Err(err),
+        let mut card = send.card(first_budget, include_images);
+        let mut result = self
+            .post_card_at_budget(&send, first_budget, &mut include_images, &mut card)
+            .await;
+        for budget in smaller_budgets {
+            if !result.as_ref().is_err_and(TeamsError::is_message_too_large) {
+                break;
             }
+            let smaller = send.card(budget, include_images);
+            if smaller == card {
+                continue;
+            }
+            card = smaller;
+            result = self
+                .post_card_at_budget(&send, budget, &mut include_images, &mut card)
+                .await;
         }
-
-        Err(last_err.unwrap_or_else(|| TeamsError::Api {
-            status_code: 413,
-            code: Some("MessageSizeTooBig".to_owned()),
-            message: "Adaptive Card refused at all budget rungs".to_owned(),
-        }))
+        result
     }
 
     /// Sends a `MessageCard` (`<= 24 KiB`) to an allowlisted Teams Incoming Webhook URL.

@@ -477,6 +477,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use http_body_util::BodyExt;
+    use std::time::Duration;
     use tower::ServiceExt;
 
     async fn read_body(resp: Response) -> String {
@@ -492,8 +493,11 @@ mod tests {
     #[tokio::test]
     async fn startup_gate_and_health_endpoints() -> Result<(), Box<dyn std::error::Error>> {
         let state = RuntimeState::new("api", "OneUptime", "18.7.0", "abc1234");
-        let _ = format!("{state:?}");
         state.gate().set_waiting_for("postgres");
+        assert_eq!(
+            format!("{state:?}"),
+            r#"RuntimeState { app_name: "api", version: "18.7.0", commit: "abc1234", gate: Starting { waiting_for: "postgres" } }"#
+        );
         assert_eq!(
             state.gate().state(),
             GateState::Starting {
@@ -604,16 +608,10 @@ mod tests {
         assert!(metrics_text.contains("oneuptime_ready{app=\"api\"} 1"));
         assert!(metrics_text.contains("oneuptime_http_requests_total{app=\"api\"} 3"));
 
-        // Shutdown controller flips gate to ShuttingDown and resolves waiters
+        // Shutdown flips the gate to ShuttingDown; a signal taken afterwards resolves at once
         let shutdown = ShutdownController::default();
-        let waiter = shutdown.subscribe();
-        let waiter_task = tokio::spawn(waiter.wait());
-        // Let the waiter start waiting before shutdown begins.
-        tokio::task::yield_now().await;
         shutdown.trigger(state.gate());
-        waiter_task.await?;
-        // Waiting after already triggered returns immediately
-        shutdown.subscribe().wait().await;
+        tokio::time::timeout(Duration::from_secs(1), shutdown.subscribe().wait()).await?;
 
         let ready_shutting_down = app
             .oneshot(
@@ -670,10 +668,12 @@ mod tests {
         );
         assert_eq!(parse_vm_rss_bytes("VmRSS:\tinvalid\n"), 0);
         assert_eq!(parse_vm_rss_bytes("Name:\ttest\n"), 0);
-        let _ = read_process_rss_bytes();
         init_tracing(false);
+        assert!(tracing::dispatcher::has_been_set());
+        // A second call (e.g. JSON logs requested later) leaves the first subscriber in place.
         init_tracing(true);
         init_tracing_on(false, LogStream::Stderr);
+        assert!(tracing::dispatcher::has_been_set());
     }
 
     #[test]
@@ -682,5 +682,66 @@ mod tests {
             escape_html("A&B <\"c\"> 'd'"),
             "A&amp;B &lt;&quot;c&quot;&gt; &#39;d&#39;"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_rss_is_read_from_proc_self_status() {
+        assert!(read_process_rss_bytes() > 0);
+    }
+
+    #[tokio::test]
+    async fn shutdown_wakes_a_waiter_that_subscribed_before_the_trigger(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let gate = StartupGate::new("OneUptime", "startup");
+        gate.open();
+        let shutdown = ShutdownController::new();
+        let waiter = tokio::spawn(shutdown.subscribe().wait());
+
+        // The waiter parks on the watch channel and stays parked until the trigger.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished());
+        assert!(gate.is_open());
+
+        shutdown.trigger(&gate);
+        tokio::time::timeout(Duration::from_secs(1), waiter).await??;
+        assert_eq!(gate.state(), GateState::ShuttingDown);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn starting_page_escapes_the_product_name() -> Result<(), Box<dyn std::error::Error>> {
+        let state = RuntimeState::new("api", r#"R&D <"Ops"> 'Team'"#, "18.7.0", "sha");
+        let app = build_runtime_router(
+            state.clone(),
+            Router::new().route("/", get(|| async { "home" })),
+        );
+        let browser_get = || {
+            Request::builder()
+                .uri("/")
+                .header(header::ACCEPT, "text/html,application/xhtml+xml")
+                .body(Body::empty())
+        };
+
+        let page = app.clone().oneshot(browser_get()?).await?;
+        assert_eq!(page.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            page.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/html; charset=utf-8")
+        );
+        let html = read_body(page).await;
+        assert!(
+            html.contains("<h1>R&amp;D &lt;&quot;Ops&quot;&gt; &#39;Team&#39; is starting</h1>")
+        );
+        assert!(!html.contains(r#"<"Ops">"#));
+
+        // Once the gate opens the same request reaches the application route.
+        state.gate().open();
+        let home = app.oneshot(browser_get()?).await?;
+        assert_eq!(home.status(), StatusCode::OK);
+        assert_eq!(read_body(home).await, "home");
+        Ok(())
     }
 }

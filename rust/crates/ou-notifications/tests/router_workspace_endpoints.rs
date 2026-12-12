@@ -1,0 +1,603 @@
+//! The notification router's Slack, Microsoft Teams and Bot Framework endpoints,
+//! with Slack, Teams and the Bot Framework key endpoints faked on 127.0.0.1.
+
+mod router_support;
+
+use aws_lc_rs::encoding::AsDer;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+use aws_lc_rs::signature::{KeyPair, RsaKeyPair, RSA_PKCS1_SHA256};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use ou_notifications::router::NotificationRouterState;
+use ou_notifications::slack::SlackClient;
+use ou_notifications::teams::{
+    BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
+};
+use router_support::{post_json, router, send, FakeProvider, Reply, TestResult};
+use serde_json::{json, Value};
+use sha2::Sha256;
+use std::sync::Arc;
+
+// ----------------------------------------------------------------------------
+// Slack
+// ----------------------------------------------------------------------------
+
+const SLACK_SECRET: &str = "8f742231b10e8888abcd99yyyzzz85a5";
+
+fn slack_signature(
+    secret: &str,
+    timestamp: i64,
+    body: &str,
+) -> Result<String, hmac::digest::InvalidLength> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())?;
+    mac.update(format!("v0:{timestamp}:{body}").as_bytes());
+    Ok(format!("v0={}", hex::encode(mac.finalize().into_bytes())))
+}
+
+async fn slack_request(
+    configured_secret: Option<&str>,
+    path: &str,
+    body: &str,
+    signed_with: Option<(&str, i64)>,
+) -> Result<Reply, Box<dyn std::error::Error>> {
+    let app = router(NotificationRouterState {
+        slack_signing_secret: configured_secret.map(str::to_owned),
+        ..NotificationRouterState::default()
+    });
+    let mut request = Request::builder().method("POST").uri(path);
+    if let Some((secret, timestamp)) = signed_with {
+        request = request
+            .header("x-slack-request-timestamp", timestamp.to_string())
+            .header(
+                "x-slack-signature",
+                slack_signature(secret, timestamp, body)?,
+            );
+    }
+    send(&app, request.body(Body::from(body.to_owned()))?).await
+}
+
+#[tokio::test]
+async fn slack_url_verification_signed_by_slack_answers_the_challenge() -> TestResult {
+    let body = r#"{"type":"url_verification","challenge":"3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P"}"#;
+
+    let reply = slack_request(
+        Some(SLACK_SECRET),
+        "/api/slack/events",
+        body,
+        Some((SLACK_SECRET, Utc::now().timestamp())),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.json()?,
+        json!({ "challenge": "3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P" })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn slack_event_and_action_signed_by_slack_are_accepted() -> TestResult {
+    let now = Utc::now().timestamp();
+    let event = r#"{"type":"event_callback","event":{"type":"app_mention"}}"#;
+    let action = "payload=%7B%22type%22%3A%22block_actions%22%7D";
+
+    let event_reply = slack_request(
+        Some(SLACK_SECRET),
+        "/api/slack/events",
+        event,
+        Some((SLACK_SECRET, now)),
+    )
+    .await?;
+    let action_reply = slack_request(
+        Some(SLACK_SECRET),
+        "/api/slack/actions",
+        action,
+        Some((SLACK_SECRET, now)),
+    )
+    .await?;
+
+    for reply in [event_reply, action_reply] {
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.json()?, json!({ "ok": true }));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn slack_requests_not_signed_by_slack_just_now_are_400() -> TestResult {
+    let now = Utc::now().timestamp();
+    let body = r#"{"type":"event_callback"}"#;
+    let cases = [
+        None,
+        Some(("someone-elses-secret", now)),
+        // Replayed after Slack's five minutes.
+        Some((SLACK_SECRET, now - 301)),
+    ];
+    for path in ["/api/slack/events", "/api/slack/actions"] {
+        for signed_with in cases {
+            let reply = slack_request(Some(SLACK_SECRET), path, body, signed_with).await?;
+            assert_eq!(
+                reply.status,
+                StatusCode::BAD_REQUEST,
+                "{path} {signed_with:?}"
+            );
+            assert_eq!(reply.error()?, "invalid slack signature");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn slack_requests_are_refused_while_no_signing_secret_is_configured() -> TestResult {
+    // Without a secret nothing can be checked: the request is refused, not let through.
+    let now = Utc::now().timestamp();
+    for path in ["/api/slack/events", "/api/slack/actions"] {
+        for configured in [None, Some("")] {
+            let reply = slack_request(
+                configured,
+                path,
+                r#"{"type":"url_verification","challenge":"c"}"#,
+                Some(("", now)),
+            )
+            .await?;
+            assert_eq!(
+                reply.status,
+                StatusCode::BAD_REQUEST,
+                "{path} {configured:?}"
+            );
+            assert_eq!(reply.error()?, "slack signing secret not configured");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn slack_event_signed_by_slack_but_not_json_is_400() -> TestResult {
+    let reply = slack_request(
+        Some(SLACK_SECRET),
+        "/api/slack/events",
+        "token=abc",
+        Some((SLACK_SECRET, Utc::now().timestamp())),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error()?, "invalid json");
+    Ok(())
+}
+
+fn slack_send_body() -> Value {
+    json!({
+        "auth_token": "xoxb-bot-token",
+        "channel": "C0123",
+        "title": "Incident #7: Checkout API is down",
+        "markdown": "*Severity:* Critical",
+        "thread_ts": "1700000000.000100"
+    })
+}
+
+#[tokio::test]
+async fn slack_send_posts_the_message_in_its_thread_and_answers_the_ts() -> TestResult {
+    let slack = FakeProvider::start(
+        StatusCode::OK,
+        r#"{"ok":true,"ts":"1700000001.000200","channel":"C0123"}"#,
+    )
+    .await?;
+    let app = router(NotificationRouterState {
+        slack_client: Some(Arc::new(SlackClient::new(slack.base_url.clone(), false))),
+        ..NotificationRouterState::default()
+    });
+
+    let reply = post_json(&app, "/api/slack/send", &slack_send_body()).await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.json()?,
+        json!({
+            "ts": "1700000001.000200",
+            "channel": "C0123",
+            "retried_without_thread": false,
+            "retried_without_images": false
+        })
+    );
+    let request = slack.single_request()?;
+    assert_eq!(request.path, "/chat.postMessage");
+    assert_eq!(
+        request.header("authorization"),
+        Some("Bearer xoxb-bot-token")
+    );
+    let payload = request.json()?;
+    assert_eq!(payload["channel"], "C0123");
+    assert_eq!(payload["text"], "Incident #7: Checkout API is down");
+    assert_eq!(payload["thread_ts"], "1700000000.000100");
+    assert_eq!(payload["blocks"][0]["type"], "header");
+    assert!(payload["blocks"].to_string().contains("Severity:"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn slack_send_answers_502_with_slacks_error() -> TestResult {
+    let slack = FakeProvider::start(
+        StatusCode::OK,
+        r#"{"ok":false,"error":"channel_not_found"}"#,
+    )
+    .await?;
+    let app = router(NotificationRouterState {
+        slack_client: Some(Arc::new(SlackClient::new(slack.base_url.clone(), false))),
+        ..NotificationRouterState::default()
+    });
+
+    let reply = post_json(&app, "/api/slack/send", &slack_send_body()).await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        reply.error()?,
+        "Slack API error (channel_not_found): channel_not_found"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn slack_send_answers_503_without_a_slack_client() -> TestResult {
+    let app = router(NotificationRouterState::default());
+
+    let reply = post_json(&app, "/api/slack/send", &slack_send_body()).await?;
+
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reply.error()?, "slack client not configured");
+    Ok(())
+}
+
+// ----------------------------------------------------------------------------
+// Bot Framework
+// ----------------------------------------------------------------------------
+
+const BOT_APP_ID: &str = "00000000-0000-0000-0000-00000000b07";
+
+struct BotKeys {
+    key_pair: RsaKeyPair,
+    openid: FakeProvider,
+    _jwks: FakeProvider,
+}
+
+/// A Bot Framework signing key published at a fake OpenID metadata / JWKS pair.
+async fn bot_keys() -> Result<BotKeys, Box<dyn std::error::Error>> {
+    let private_key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+    let key_pair = RsaKeyPair::from_pkcs8(private_key.as_der()?.as_ref())?;
+    let public_key = key_pair.public_key();
+    let jwks = json!({
+        "keys": [{
+            "kid": "bot-key-1",
+            "kty": "RSA",
+            "n": URL_SAFE_NO_PAD.encode(public_key.modulus().big_endian_without_leading_zero()),
+            "e": URL_SAFE_NO_PAD.encode(public_key.exponent().big_endian_without_leading_zero()),
+            "endorsements": ["msteams"]
+        }]
+    });
+    let jwks = FakeProvider::start(StatusCode::OK, &jwks.to_string()).await?;
+    let metadata = json!({ "jwks_uri": format!("{}/keys", jwks.base_url) });
+    let openid = FakeProvider::start(StatusCode::OK, &metadata.to_string()).await?;
+    Ok(BotKeys {
+        key_pair,
+        openid,
+        _jwks: jwks,
+    })
+}
+
+fn bot_token(key_pair: &RsaKeyPair, audience: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let now = Utc::now().timestamp();
+    let header = json!({ "alg": "RS256", "kid": "bot-key-1", "typ": "JWT" });
+    let claims = json!({
+        "iss": "https://api.botframework.com",
+        "aud": audience,
+        "exp": now + 600,
+        "nbf": now - 60,
+        "serviceurl": "https://smba.trafficmanager.net/teams/"
+    });
+    let signing_input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header.to_string()),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    );
+    let mut signature = vec![0u8; key_pair.public_modulus_len()];
+    key_pair.sign(
+        &RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        signing_input.as_bytes(),
+        &mut signature,
+    )?;
+    Ok(format!(
+        "{signing_input}.{}",
+        URL_SAFE_NO_PAD.encode(signature)
+    ))
+}
+
+async fn bot_activity(
+    keys: &BotKeys,
+    authorization: Option<String>,
+    channel_id: &str,
+) -> Result<Reply, Box<dyn std::error::Error>> {
+    let app = router(NotificationRouterState {
+        bot_verifier: Some(Arc::new(BotFrameworkTokenVerifier::new(
+            MicrosoftTeamsCloud::Commercial,
+            BOT_APP_ID,
+            Some(format!("{}/openid", keys.openid.base_url)),
+        ))),
+        ..NotificationRouterState::default()
+    });
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/api/microsoft-bot/messages")
+        .header("content-type", "application/json");
+    if let Some(authorization) = authorization {
+        request = request.header("authorization", authorization);
+    }
+    let activity = json!({ "type": "message", "channelId": channel_id, "text": "ack" });
+    send(&app, request.body(Body::from(activity.to_string()))?).await
+}
+
+#[tokio::test]
+async fn bot_activity_with_a_token_bot_framework_signed_for_this_bot_is_accepted() -> TestResult {
+    let keys = bot_keys().await?;
+    let token = bot_token(&keys.key_pair, BOT_APP_ID)?;
+
+    let reply = bot_activity(&keys, Some(format!("Bearer {token}")), "msteams").await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.json()?,
+        json!({ "ok": true, "service_url": "https://smba.trafficmanager.net/teams/" })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn bot_activity_without_a_token_for_this_bot_is_401() -> TestResult {
+    let keys = bot_keys().await?;
+    let other_bot = bot_token(&keys.key_pair, "another-bot-app-id")?;
+    let ours = bot_token(&keys.key_pair, BOT_APP_ID)?;
+    let cases = [
+        (
+            Some(format!("Bearer {other_bot}")),
+            "msteams",
+            "Bot Framework JWT verification failed: BotAppIdMismatch: audience 'another-bot-app-id' does not match configured app ID",
+        ),
+        (
+            None,
+            "msteams",
+            "Bot Framework JWT verification failed: missing Bearer token",
+        ),
+        (
+            Some(format!("Bearer {ours}")),
+            "slack",
+            "Bot Framework JWT verification failed: unsupported channelId 'slack', expected 'msteams'",
+        ),
+    ];
+    for (authorization, channel_id, error) in cases {
+        let reply = bot_activity(&keys, authorization, channel_id).await?;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.error()?, error);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bot_activity_answers_503_without_a_verifier() -> TestResult {
+    let app = router(NotificationRouterState::default());
+
+    let reply = post_json(
+        &app,
+        "/api/microsoft-bot/messages",
+        &json!({ "type": "message", "channelId": "msteams" }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reply.error()?, "bot framework verifier not configured");
+    Ok(())
+}
+
+// ----------------------------------------------------------------------------
+// Microsoft Teams
+// ----------------------------------------------------------------------------
+
+fn teams_state(enforce_microsoft_hosts: bool) -> NotificationRouterState {
+    NotificationRouterState {
+        teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
+            MicrosoftTeamsCloud::Commercial,
+            enforce_microsoft_hosts,
+        ))),
+        ..NotificationRouterState::default()
+    }
+}
+
+fn teams_send_body(service_url: &str) -> Value {
+    json!({
+        "service_url": service_url,
+        "conversation_id": "19:incident-room@thread.tacv2",
+        "bot_token": "bot-access-token",
+        "title": "Incident #7",
+        "markdown": "**Checkout API** is down",
+        "buttons": [{ "title": "Open incident", "url": "https://oneuptime.example.com/incidents/7", "data": null }]
+    })
+}
+
+#[tokio::test]
+async fn teams_send_posts_an_adaptive_card_to_the_conversation() -> TestResult {
+    let teams = FakeProvider::start(StatusCode::CREATED, r#"{"id":"activity-1"}"#).await?;
+    let app = router(teams_state(false));
+
+    let reply = post_json(
+        &app,
+        "/api/microsoft-teams/send",
+        &teams_send_body(&teams.base_url),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.json()?,
+        json!({ "activity_id": "activity-1", "budget_used": 40960, "stripped_images": false })
+    );
+    let request = teams.single_request()?;
+    assert_eq!(
+        request.path,
+        "/v3/conversations/19:incident-room@thread.tacv2/activities"
+    );
+    assert_eq!(
+        request.header("authorization"),
+        Some("Bearer bot-access-token")
+    );
+    let activity = request.json()?;
+    assert_eq!(
+        activity["attachments"][0]["contentType"],
+        "application/vnd.microsoft.card.adaptive"
+    );
+    let card = activity["attachments"][0]["content"].to_string();
+    assert!(card.contains("Incident #7"));
+    assert!(card.contains("Open incident"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn teams_send_answers_502_when_teams_refuses() -> TestResult {
+    let teams = FakeProvider::start(
+        StatusCode::FORBIDDEN,
+        r#"{"error":{"code":"BotNotInConversationRoster","message":"The bot is not part of the conversation roster."}}"#,
+    )
+    .await?;
+    let app = router(teams_state(false));
+
+    let reply = post_json(
+        &app,
+        "/api/microsoft-teams/send",
+        &teams_send_body(&teams.base_url),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    let error = reply.error()?;
+    assert!(
+        error.starts_with("Microsoft Teams API returned HTTP 403"),
+        "{error}"
+    );
+    assert!(error.contains("BotNotInConversationRoster"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn teams_send_to_a_service_url_off_microsofts_hosts_is_refused_unsent() -> TestResult {
+    let elsewhere = FakeProvider::start(StatusCode::CREATED, r#"{"id":"activity-1"}"#).await?;
+    let app = router(teams_state(true));
+
+    let reply = post_json(
+        &app,
+        "/api/microsoft-teams/send",
+        &teams_send_body(&elsewhere.base_url),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        reply.error()?,
+        format!(
+            "untrusted Microsoft Teams serviceUrl '{}'",
+            elsewhere.base_url
+        )
+    );
+    assert!(elsewhere.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn teams_webhook_posts_a_message_card() -> TestResult {
+    let webhook = FakeProvider::start(StatusCode::OK, "1").await?;
+    let app = router(teams_state(false));
+
+    let reply = post_json(
+        &app,
+        "/api/microsoft-teams/webhook",
+        &json!({
+            "webhook_url": format!("{}/webhookb2/abc", webhook.base_url),
+            "title": "Incident #7",
+            "markdown": "**Checkout API** is down"
+        }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()?, json!({ "ok": true }));
+    let request = webhook.single_request()?;
+    assert_eq!(request.path, "/webhookb2/abc");
+    let card = request.json()?;
+    assert_eq!(card["@type"], "MessageCard");
+    assert_eq!(card["title"], "Incident #7");
+    assert_eq!(card["text"], "**Checkout API** is down");
+    Ok(())
+}
+
+#[tokio::test]
+async fn teams_webhook_answers_502_when_refused_or_off_microsofts_hosts() -> TestResult {
+    let webhook =
+        FakeProvider::start(StatusCode::BAD_REQUEST, "Summary or Text is required.").await?;
+    let body = json!({
+        "webhook_url": format!("{}/webhookb2/abc", webhook.base_url),
+        "title": "Incident #7",
+        "markdown": "down"
+    });
+
+    let refused = post_json(
+        &router(teams_state(false)),
+        "/api/microsoft-teams/webhook",
+        &body,
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        refused.error()?,
+        "Microsoft Teams API returned HTTP 400: Summary or Text is required."
+    );
+
+    let untrusted = post_json(
+        &router(teams_state(true)),
+        "/api/microsoft-teams/webhook",
+        &body,
+    )
+    .await?;
+    assert_eq!(untrusted.status, StatusCode::BAD_GATEWAY);
+    assert!(untrusted
+        .error()?
+        .starts_with("untrusted Microsoft Teams incoming webhook URL"));
+    assert_eq!(webhook.requests().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn teams_endpoints_answer_503_without_a_teams_client() -> TestResult {
+    let app = router(NotificationRouterState::default());
+
+    let send_reply = post_json(
+        &app,
+        "/api/microsoft-teams/send",
+        &teams_send_body("https://smba.trafficmanager.net/teams/"),
+    )
+    .await?;
+    let webhook_reply = post_json(
+        &app,
+        "/api/microsoft-teams/webhook",
+        &json!({ "webhook_url": "https://example.webhook.office.com/webhookb2/x", "title": "t", "markdown": "m" }),
+    )
+    .await?;
+
+    for reply in [send_reply, webhook_reply] {
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reply.error()?, "teams client not configured");
+    }
+    Ok(())
+}

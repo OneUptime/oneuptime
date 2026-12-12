@@ -19,7 +19,7 @@ use ou_notifications::messaging_push::{
     scrub_telegram_bot_token, send_discord_webhook, send_signed_webhook, send_unified_push,
     send_web_push, verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient,
     ExpoPushTarget, ExpoRelayOutcome, PushDeliveryLevel, PushEndpointOutcome, TelegramClient,
-    UnifiedPushDeviceKeys, WhatsAppClient, WhatsAppDeliveryStatus,
+    UnifiedPushDeviceKeys, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending,
 };
 use ou_notifications::router::{notification_router, EmailEventSecrets, NotificationRouterState};
 use ou_notifications::rules::{
@@ -96,15 +96,23 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         WhatsAppDeliveryStatus::Delivered
     ));
     assert_eq!(
-        whatsapp_unknown_id_http_status(60, false),
+        whatsapp_unknown_id_http_status(60, WhatsAppSending::OnItsWay),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    assert_eq!(whatsapp_unknown_id_http_status(400, false), StatusCode::OK);
+    // Node asks Meta again for a status up to 10 minutes old (API/WhatsApp.ts
+    // STATUS_SENT_AGAIN_WITHIN_MS), and only while a message is on its way.
     assert_eq!(
-        whatsapp_unknown_id_http_status(400, true),
+        whatsapp_unknown_id_http_status(400, WhatsAppSending::OnItsWay),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    assert_eq!(whatsapp_unknown_id_http_status(700, true), StatusCode::OK);
+    assert_eq!(
+        whatsapp_unknown_id_http_status(700, WhatsAppSending::OnItsWay),
+        StatusCode::OK
+    );
+    assert_eq!(
+        whatsapp_unknown_id_http_status(60, WhatsAppSending::NoneOnItsWay),
+        StatusCode::OK
+    );
 
     let wa_body = br#"{"statuses":[]}"#;
     let wa_sig = sign_oneuptime_webhook("wa-secret", wa_body);
@@ -129,7 +137,7 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
     // 4. Expo token scrubbing & critical vs standard payload
     assert_eq!(
         scrub_expo_push_tokens("failed ExponentPushToken[abc123XYZ_-] device"),
-        "failed [REDACTED_EXPO_TOKEN] device"
+        "failed [push token] device"
     );
     let crit = build_expo_message_json(&ExpoPushTarget {
         to: "ExponentPushToken[tok1]".to_owned(),
@@ -142,7 +150,7 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
     });
     assert_eq!(crit["priority"], "high");
     assert_eq!(crit["interruptionLevel"], "critical");
-    assert_eq!(crit["channelId"], "on-call-critical-alerts");
+    assert_eq!(crit["channelId"], "oncall_critical");
     let std_msg = build_expo_message_json(&ExpoPushTarget {
         to: "ExponentPushToken[tok2]".to_owned(),
         title: "Info".to_owned(),
@@ -152,7 +160,7 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         sound_name: None,
         volume: None,
     });
-    assert_eq!(std_msg["channelId"], "default");
+    assert_eq!(std_msg["channelId"], "oncall_high");
 
     // 5. Web Push 5-host allowlist + VAPID ES256
     assert!(is_allowed_web_push_endpoint(
@@ -274,11 +282,22 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         )
         .route(
             "/expo/relay-410",
-            post(|| async { (StatusCode::GONE, "relay retired") }),
+            // Node's relay answers (PushNotificationService.getRelayDeviceNotRegisteredAnswer, getRelayExpoRefusalAnswer).
+            post(|| async {
+                (
+                    StatusCode::GONE,
+                    Json(json!({ "message": "relay retired", "details": { "error": "DeviceNotRegistered" } })),
+                )
+            }),
         )
         .route(
             "/expo/relay-422",
-            post(|| async { (StatusCode::UNPROCESSABLE_ENTITY, "bad payload") }),
+            post(|| async {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({ "message": "bad payload", "details": { "error": "MessageTooBig" } })),
+                )
+            }),
         )
         .route(
             "/expo/receipts",
@@ -1196,6 +1215,9 @@ async fn send_json(
     Ok((status, val))
 }
 
+/// A Telegram webhook secret as Node mints one: 32 to 100 characters of `[A-Za-z0-9_-]`.
+const TELEGRAM_SECRET: &str = "tg_secret_0123456789abcdefghijklmnop";
+
 #[tokio::test]
 async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() -> TestResult {
     // Local mock upstream provider HTTP server
@@ -1282,7 +1304,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         gateway_client: Some(Arc::new(gw)),
         gateway_callback_token: Some("gw-cb-tok".to_owned()),
         telegram_client: Some(Arc::new(TelegramClient::new(&base))),
-        telegram_webhook_secret: Some("tg-sec".to_owned()),
+        telegram_webhook_secret: Some(TELEGRAM_SECRET.to_owned()),
         whatsapp_client: Some(Arc::new(WhatsAppClient::new(&base))),
         whatsapp_app_secret: Some("wa-sec".to_owned()),
         whatsapp_verify_token: Some("wa-verify".to_owned()),
@@ -1310,8 +1332,9 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
 
     let app = notification_router(Arc::new(state));
 
-    // Verify BOTH `/` and `/api/notification` prefixes!
-    for prefix in ["", "/api/notification"] {
+    // Verify BOTH `/` and `/api/notification` prefixes! Twilio is given the public
+    // URL, where `/api/notification` is served as `/notification`.
+    for (prefix, public_prefix) in [("", ""), ("/api/notification", "/notification")] {
         let (st, v) = send_json(
             &app,
             &format!("{prefix}/email/send"),
@@ -1425,14 +1448,13 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         ]);
         let tw_sig = compute_twilio_signature(
             "twilio-auth",
-            &format!("https://oneuptime.local{cb_path}"),
+            &format!("https://oneuptime.local{public_prefix}{cb_path}"),
             &cb_params,
         );
         let tw_req = Request::builder()
             .method("POST")
             .uri(format!("{prefix}{cb_path}"))
             .header("x-twilio-signature", tw_sig)
-            .header("x-forwarded-uri", cb_path)
             .body(Body::from(cb_form))?;
         assert_eq!(app.clone().oneshot(tw_req).await?.status(), StatusCode::OK);
 
@@ -1440,14 +1462,13 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         let inc_path = "/incoming-call/webhook";
         let inc_sig = compute_twilio_signature(
             "twilio-auth",
-            &format!("https://oneuptime.local{inc_path}"),
+            &format!("https://oneuptime.local{public_prefix}{inc_path}"),
             &BTreeMap::new(),
         );
         let inc_req = Request::builder()
             .method("POST")
             .uri(format!("{prefix}{inc_path}"))
             .header("x-twilio-signature", inc_sig)
-            .header("x-forwarded-uri", inc_path)
             .body(Body::empty())?;
         assert_eq!(app.clone().oneshot(inc_req).await?.status(), StatusCode::OK);
 
@@ -1519,7 +1540,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             .method("POST")
             .uri(format!("{prefix}/telegram/webhook"))
             .header("content-type", "application/json")
-            .header("x-telegram-bot-api-secret-token", "tg-sec")
+            .header("x-telegram-bot-api-secret-token", TELEGRAM_SECRET)
             .body(Body::from(r#"{"update_id":42}"#))?;
         assert_eq!(app.clone().oneshot(tg_wh).await?.status(), StatusCode::OK);
 
@@ -1549,7 +1570,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             .body(Body::empty())?;
         assert_eq!(app.clone().oneshot(wa_get).await?.status(), StatusCode::OK);
 
-        let wa_ev = br#"{"statuses":[{"id":"wamid.R1","status":"delivered"}]}"#;
+        let wa_ev = br#"{"object":"whatsapp_business_account","entry":[{"changes":[{"value":{"statuses":[{"id":"wamid.R1","status":"delivered"}]}}]}]}"#;
         let wa_post = Request::builder()
             .method("POST")
             .uri(format!("{prefix}/whatsapp/webhook"))
@@ -1558,7 +1579,12 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
                 sign_oneuptime_webhook("wa-sec", wa_ev),
             )
             .body(Body::from(&wa_ev[..]))?;
-        assert_eq!(app.clone().oneshot(wa_post).await?.status(), StatusCode::OK);
+        let wa_resp = app.clone().oneshot(wa_post).await?;
+        assert_eq!(wa_resp.status(), StatusCode::OK);
+        let wa_body = wa_resp.into_body().collect().await?.to_bytes();
+        let wa_ack: Value = serde_json::from_slice(&wa_body)?;
+        // The send above logged wamid.R1 as sent; Meta's delivery status advances it.
+        assert_eq!(wa_ack, json!({ "ok": true, "updated": 1 }));
 
         // Outgoing signed webhook
         let (st, _) = send_json(

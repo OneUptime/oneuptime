@@ -60,7 +60,8 @@ fn twiml_builder_speech_voices_and_4000_byte_fit() {
     assert!(xml.starts_with("<?xml"));
     assert!(xml.contains("<Response>"));
     assert!(xml.contains("&lt;critical&gt; &amp; urgent"));
-    assert!(xml.contains(r##"finishOnKey="#""##));
+    // No key ends a prompt early (Node CallKeypad.ts CALL_KEYPAD_FINISH_ON_KEY).
+    assert!(xml.contains(r#"finishOnKey="""#));
     assert!(xml.contains("<Dial callerId=\"+15550001111\"><Number>+15551234567</Number></Dial>"));
     assert!(xml.contains("<Hangup/>"));
     assert!(xml.len() <= MAX_CALL_TWIML_LENGTH);
@@ -170,23 +171,24 @@ fn keypad_tokens_twilio_signature_and_plivo_v3_signature() -> TestResult {
         None,
     ));
 
-    // Plivo v3 signature verification
+    // Plivo v3 signature verification: HMAC-SHA256 of "{url}.{nonce}" (Node PlivoWebhookSignature.ts)
     let plivo_token = "plivo-auth-token";
     let plivo_url = "https://oneuptime.example.com/plivo/cb";
     let nonce = "nonce-12345";
     let mut mac = Hmac::<Sha256>::new_from_slice(plivo_token.as_bytes())?;
-    mac.update(plivo_url.as_bytes());
-    mac.update(nonce.as_bytes());
+    mac.update(format!("{plivo_url}.{nonce}").as_bytes());
     let plivo_sig = STANDARD.encode(mac.finalize().into_bytes());
     assert!(verify_plivo_v3_signature(
         plivo_token,
         plivo_url,
+        &BTreeMap::new(),
         nonce,
         &plivo_sig
     ));
     assert!(!verify_plivo_v3_signature(
         plivo_token,
         plivo_url,
+        &BTreeMap::new(),
         nonce,
         "wrong"
     ));

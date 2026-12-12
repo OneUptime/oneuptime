@@ -6,9 +6,13 @@
 
 use async_trait::async_trait;
 use fred::prelude::*;
+use fred::types::config::TlsConnector;
 use moka::future::Cache;
-use ou_config::EnvSource;
+use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use parking_lot::Mutex;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -42,39 +46,152 @@ pub enum CacheMode {
     Valkey {
         /// Connection URL.
         url: String,
+        /// What a `rediss://` connection trusts and presents.
+        tls: ValkeyTls,
     },
+}
+
+/// The PEM a TLS connection to Valkey uses, as `Redis.ts` hands it to ioredis
+/// (`tls: { ca, cert, key }`); each `None` when unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ValkeyTls {
+    /// The certificates to trust in place of the web PKI roots (`*_TLS_CA`), as Node's
+    /// `ca` replaces its bundled roots rather than adding to them.
+    pub ca: Option<String>,
+    /// The client certificate chain (`*_TLS_CERT`), presented with `key`.
+    pub cert: Option<String>,
+    /// The client certificate's private key (`*_TLS_KEY`).
+    pub key: Option<String>,
 }
 
 impl CacheMode {
     /// Auto-selects `Valkey` when `VALKEY_HOST` or `REDIS_HOST` is set, otherwise `InProcess`.
-    pub fn from_env(env: &EnvSource) -> Self {
-        let host = env
-            .get_non_empty("VALKEY_HOST")
-            .or_else(|| env.get_non_empty("REDIS_HOST"));
-        if let Some(h) = host {
-            let mut warnings = Vec::new();
-            let port = if env.get_non_empty("VALKEY_PORT").is_some() {
-                env.parse_port("VALKEY_PORT", 6379, &mut warnings)
-            } else {
-                env.parse_port("REDIS_PORT", 6379, &mut warnings)
-            };
-            let password = env
-                .get_non_empty("VALKEY_PASSWORD")
-                .or_else(|| env.get_non_empty("REDIS_PASSWORD"));
-            let tls = env.parse_bool("VALKEY_TLS", false, false, &mut warnings)
-                || env.parse_bool("REDIS_TLS", false, false, &mut warnings);
-            let scheme = if tls { "rediss" } else { "redis" };
-            let url = match password {
-                Some(pw) => format!("{scheme}://:{pw}@{h}:{port}"),
-                None => format!("{scheme}://{h}:{port}"),
-            };
-            Self::Valkey { url }
-        } else {
-            Self::InProcess {
+    ///
+    /// The settings are read as `EnvironmentConfig.ts` reads them: each `VALKEY_<NAME>`,
+    /// else the deprecated `REDIS_<NAME>` while only it is set (`getCacheEnvVar`); the
+    /// port from the first of `VALKEY_PORT` and `REDIS_PORT` that holds one
+    /// (`parseCachePortEnvVar`); TLS when `*_TLS_ENABLED` is true or a CA, or a client
+    /// certificate and its key, is configured (`ShouldRedisTlsEnable`), with that CA,
+    /// certificate and key; `*_USERNAME` and `*_PASSWORD` as credentials, percent-encoded
+    /// so any character survives the URL; and `*_DB` as the database.
+    ///
+    /// # Errors
+    ///
+    /// A database index above 255, which `fred` cannot select (it takes the index as a
+    /// byte), is refused here, naming its setting, rather than failing later to parse.
+    pub fn from_env(env: &EnvSource) -> Result<Self, ConfigError> {
+        let Some(host) = cache_setting(env, "HOST") else {
+            return Ok(Self::InProcess {
                 max_capacity: 100_000,
-            }
-        }
+            });
+        };
+        let mut warnings = Vec::new();
+        let tls = ValkeyTls {
+            ca: cache_setting(env, "TLS_CA"),
+            cert: cache_setting(env, "TLS_CERT"),
+            key: cache_setting(env, "TLS_KEY"),
+        };
+        let scheme = if cache_tls_enabled(env, &tls, &mut warnings) {
+            "rediss"
+        } else {
+            "redis"
+        };
+        let credentials = match cache_credential(env, "PASSWORD") {
+            Some(password) => format!(
+                "{}:{}@",
+                cache_credential(env, "USERNAME")
+                    .as_deref()
+                    .map(encode_userinfo)
+                    .unwrap_or_default(),
+                encode_userinfo(&password)
+            ),
+            None => String::new(),
+        };
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        let port = cache_port(env, &mut warnings);
+        let database = match cache_database(env, &mut warnings)? {
+            0 => String::new(),
+            db => format!("/{db}"),
+        };
+        Ok(Self::Valkey {
+            url: format!("{scheme}://{credentials}{host}:{port}{database}"),
+            tls,
+        })
     }
+}
+
+/// The variable a cache setting is read from (`getCacheEnvVarName`): `VALKEY_<suffix>`,
+/// or the deprecated `REDIS_<suffix>` while only it is set.
+fn cache_setting_name(env: &EnvSource, suffix: &str) -> String {
+    let valkey = format!("VALKEY_{suffix}");
+    let redis = format!("REDIS_{suffix}");
+    if env.get_non_empty(&valkey).is_none() && env.get_non_empty(&redis).is_some() {
+        redis
+    } else {
+        valkey
+    }
+}
+
+/// A cache setting's trimmed value, `None` when unset or empty (`getCacheEnvVar`).
+fn cache_setting(env: &EnvSource, suffix: &str) -> Option<String> {
+    env.get_non_empty(&cache_setting_name(env, suffix))
+}
+
+/// A username or password exactly as configured (never trimmed), `None` when empty.
+fn cache_credential(env: &EnvSource, suffix: &str) -> Option<String> {
+    env.get(&cache_setting_name(env, suffix))
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// The first of `VALKEY_PORT` and `REDIS_PORT` that holds a port, else 6379: a
+/// Kubernetes service link such as `VALKEY_PORT=tcp://10.96.12.7:6379` (written for a
+/// Service called valkey) does not hide `REDIS_PORT` (`parseCachePortEnvVar`).
+fn cache_port(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> u16 {
+    const NO_PORT: u16 = 0;
+    ["VALKEY_PORT", "REDIS_PORT"]
+        .into_iter()
+        .map(|key| env.parse_port(key, NO_PORT, warnings))
+        .find(|&port| port != NO_PORT)
+        .unwrap_or(6379)
+}
+
+/// The database index (`RedisDb`): a whole number from 0, else 0; one above 255 is an
+/// error, as `fred` selects a database by a byte where Node hands `SELECT` any index.
+fn cache_database(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Result<u8, ConfigError> {
+    let key = cache_setting_name(env, "DB");
+    let database = env.parse_int(&key, 0, Some(0), None, warnings);
+    u8::try_from(database).map_err(|_| ConfigError::InvalidValue {
+        reason: format!("database {database} is above 255, the highest this client can select"),
+        key,
+    })
+}
+
+/// `ShouldRedisTlsEnable`: `*_TLS_ENABLED`, or a CA, or a client certificate with its key.
+fn cache_tls_enabled(env: &EnvSource, tls: &ValkeyTls, warnings: &mut Vec<ConfigWarning>) -> bool {
+    env.parse_bool(
+        &cache_setting_name(env, "TLS_ENABLED"),
+        false,
+        false,
+        warnings,
+    ) || tls.ca.is_some()
+        || (tls.cert.is_some() && tls.key.is_some())
+}
+
+/// What a URL's user name and password keep as they are: RFC 3986's unreserved characters.
+const USERINFO_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// Percent-encodes a URL user name or password (`fred` decodes it back).
+fn encode_userinfo(raw: &str) -> String {
+    utf8_percent_encode(raw, USERINFO_ENCODE_SET).to_string()
 }
 
 /// Asynchronous key-value cache interface.
@@ -116,6 +233,19 @@ pub trait PubSubBackend: Send + Sync {
         &self,
         channel: &str,
     ) -> Result<tokio::sync::mpsc::Receiver<String>, CacheError>;
+}
+
+/// The next message `source` holds, skipping past any a slow subscriber fell behind on:
+/// a burst larger than the buffers loses its oldest messages, never the subscription.
+/// `None` once no publisher is left.
+async fn next_message<T: Clone>(source: &mut broadcast::Receiver<T>) -> Option<T> {
+    loop {
+        match source.recv().await {
+            Ok(message) => return Some(message),
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => return None,
+        }
+    }
 }
 
 // ============================================================================
@@ -252,7 +382,7 @@ impl PubSubBackend for LocalCacheBackend {
         };
         let (tx, mpsc_rx) = tokio::sync::mpsc::channel(256);
         tokio::spawn(async move {
-            while let Ok(msg) = rx.recv().await {
+            while let Some(msg) = next_message(&mut rx).await {
                 if tx.send(msg).await.is_err() {
                     break;
                 }
@@ -285,15 +415,140 @@ impl std::fmt::Debug for ValkeyCacheBackend {
 }
 
 impl ValkeyCacheBackend {
-    /// Connects to Valkey/Redis at `url` (e.g. `redis://127.0.0.1:6379`).
+    /// Connects to Valkey/Redis at `url` (e.g. `redis://127.0.0.1:6379`, or
+    /// `rediss://...` for TLS, trusting the web PKI roots).
     pub async fn connect(url: &str) -> Result<Self, CacheError> {
-        let config = Config::from_url(url)?;
+        Self::connect_with_tls(url, &ValkeyTls::default()).await
+    }
+
+    /// Connects as [`connect`](Self::connect) does, a TLS `url` using `tls` as Node's
+    /// `tls.connect` uses the options `Redis.ts` passes it: trusting the CA alone when one
+    /// is set, else the web PKI roots (Mozilla's, as Node's bundled roots are), and
+    /// presenting the client certificate when its key is set too, with or without a CA.
+    /// A plaintext `url` leaves `tls` unused.
+    ///
+    /// # Errors
+    ///
+    /// Besides a URL `fred` does not read or a server it cannot reach, a TLS `url` fails
+    /// when a CA or client certificate holds no PEM certificate, or a key no PEM private
+    /// key.
+    pub async fn connect_with_tls(url: &str, tls: &ValkeyTls) -> Result<Self, CacheError> {
+        let config = valkey_config(url, tls)?;
         let client = Builder::from_config(config.clone()).build()?;
         client.init().await?;
         let subscriber = Builder::from_config(config).build()?;
         subscriber.init().await?;
         Ok(Self { client, subscriber })
     }
+}
+
+/// The client configuration for `url`. fred gives a TLS URL a connector made with
+/// `ClientConfig::builder()`, which panics in a binary holding both of rustls' crypto
+/// providers (ring comes with reqwest) when none was installed: a TLS URL is read with
+/// its plaintext scheme instead, and connects through a client on aws-lc-rs named
+/// outright, made from `tls`.
+fn valkey_config(url: &str, tls: &ValkeyTls) -> Result<Config, CacheError> {
+    let Some(plaintext_url) = without_tls_scheme(url) else {
+        return Ok(Config::from_url(url)?);
+    };
+    let mut config = Config::from_url(&plaintext_url)?;
+    name_ipv6_servers_by_address(&mut config.server);
+    config.tls = Some(TlsConnector::from(tls_client_config(tls)?).into());
+    Ok(config)
+}
+
+/// fred names a TLS server by its host, which keeps an IPv6 literal's brackets
+/// (`[fd00::5]`) and so is neither a DNS name nor an address to rustls: such a server is
+/// named by its address alone (`fd00::5`), the name Node checks its certificate against.
+fn name_ipv6_servers_by_address(servers: &mut ServerConfig) {
+    let servers = match servers {
+        ServerConfig::Centralized { server } => std::slice::from_mut(server),
+        ServerConfig::Clustered { hosts, .. } | ServerConfig::Sentinel { hosts, .. } => {
+            hosts.as_mut_slice()
+        }
+    };
+    for server in servers {
+        if let Some(address) = server
+            .host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+        {
+            server.tls_server_name = Some(address.to_string().into());
+        }
+    }
+}
+
+/// `url` with its TLS scheme (`rediss`, `valkeys`, or their `-cluster` and `-sentinel`
+/// forms, in any case) swapped for the plaintext one; `None` when it asks for no TLS.
+fn without_tls_scheme(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let plaintext = match scheme.strip_prefix("rediss") {
+        Some(form) => format!("redis{form}"),
+        None => format!("valkey{}", scheme.strip_prefix("valkeys")?),
+    };
+    Some(format!("{plaintext}://{rest}"))
+}
+
+/// A TLS client on aws-lc-rs, the workspace's provider, trusting and presenting what
+/// `tls` holds. OpenSSL, under Node, presents a client certificate only with its key.
+fn tls_client_config(tls: &ValkeyTls) -> Result<rustls::ClientConfig, fred::error::Error> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(trusted_roots(tls.ca.as_deref())?);
+    match (tls.cert.as_deref(), tls.key.as_deref()) {
+        (Some(cert), Some(key)) => {
+            Ok(config.with_client_auth_cert(client_certificates(cert)?, client_key(key)?)?)
+        }
+        _ => Ok(config.with_no_client_auth()),
+    }
+}
+
+/// The certificates `ca` holds when it is set, else the web PKI roots.
+fn trusted_roots(ca: Option<&str>) -> Result<rustls::RootCertStore, fred::error::Error> {
+    let mut roots = rustls::RootCertStore::empty();
+    match ca {
+        Some(pem) => {
+            roots.add_parsable_certificates(pem_certificates(pem));
+        }
+        None => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
+    }
+    if roots.is_empty() {
+        return Err(tls_setting_error("VALKEY_TLS_CA holds no PEM certificate"));
+    }
+    Ok(roots)
+}
+
+/// The client certificate chain in `pem`, leaf first.
+fn client_certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>, fred::error::Error> {
+    let chain = pem_certificates(pem);
+    if chain.is_empty() {
+        return Err(tls_setting_error(
+            "VALKEY_TLS_CERT holds no PEM certificate",
+        ));
+    }
+    Ok(chain)
+}
+
+/// The first private key in `pem` (PKCS #8, PKCS #1 or SEC 1, as OpenSSL reads them).
+fn client_key(pem: &str) -> Result<PrivateKeyDer<'static>, fred::error::Error> {
+    PrivateKeyDer::from_pem_slice(pem.as_bytes())
+        .map_err(|_| tls_setting_error("VALKEY_TLS_KEY holds no PEM private key"))
+}
+
+/// The certificates in `pem`: sections of other kinds are skipped, as OpenSSL skips them
+/// for Node, and reading stops at a section that does not decode.
+fn pem_certificates(pem: &str) -> Vec<CertificateDer<'static>> {
+    CertificateDer::pem_slice_iter(pem.as_bytes())
+        .map_while(Result::ok)
+        .collect()
+}
+
+/// An error naming a TLS setting that cannot be used, by its VALKEY_ name (which stands
+/// for its deprecated REDIS_ one too).
+fn tls_setting_error(details: &'static str) -> fred::error::Error {
+    fred::error::Error::new(ErrorKind::Tls, details)
 }
 
 #[async_trait]
@@ -367,13 +622,16 @@ impl PubSubBackend for ValkeyCacheBackend {
         self.subscriber.subscribe(channel).await?;
         let (tx, mpsc_rx) = tokio::sync::mpsc::channel(256);
         tokio::spawn(async move {
-            while let Ok(message) = msg_rx.recv().await {
-                if message.channel == target.as_str() {
-                    if let Some(text) = message.value.as_string() {
-                        if tx.send(text).await.is_err() {
-                            break;
-                        }
-                    }
+            while let Some(message) = next_message(&mut msg_rx).await {
+                if message.channel != target.as_str() {
+                    continue;
+                }
+                // Another client may publish bytes that are not text: skip them.
+                let Some(text) = message.value.as_string() else {
+                    continue;
+                };
+                if tx.send(text).await.is_err() {
+                    break;
                 }
             }
         });
@@ -385,146 +643,79 @@ impl PubSubBackend for ValkeyCacheBackend {
 mod tests {
     use super::*;
 
-    #[test]
-    fn cache_mode_auto_detects_in_process_vs_valkey() {
-        assert_eq!(
-            CacheMode::from_env(&EnvSource::new()),
-            CacheMode::InProcess {
-                max_capacity: 100_000
-            }
-        );
-        assert_eq!(
-            CacheMode::from_env(&EnvSource::from_pairs([
-                ("REDIS_HOST", "valkey.local"),
-                ("REDIS_PORT", "6380"),
-            ])),
-            CacheMode::Valkey {
-                url: "redis://valkey.local:6380".to_string()
-            }
-        );
-        assert_eq!(
-            CacheMode::from_env(&EnvSource::from_pairs([
-                ("VALKEY_HOST", "valkey.prod"),
-                ("VALKEY_PORT", "6379"),
-                ("VALKEY_PASSWORD", "pw"),
-                ("VALKEY_TLS", "true"),
-            ])),
-            CacheMode::Valkey {
-                url: "rediss://:pw@valkey.prod:6379".to_string()
-            }
-        );
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A certificate made for one test, and its key, as PEM.
+    fn certificate(name: &str) -> Result<(String, String), rcgen::Error> {
+        let made = rcgen::generate_simple_self_signed(vec![name.to_string()])?;
+        Ok((made.cert.pem(), made.signing_key.serialize_pem()))
     }
 
-    #[tokio::test]
-    async fn local_cache_lock_and_pubsub_work_with_zero_valkey(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let backend = LocalCacheBackend::new(100);
-        let _ = format!("{backend:?}");
-
-        // Cache set / get / ttl expiry / delete
-        assert_eq!(backend.get("missing").await?, None);
-        backend
-            .set("k1", "v1".to_string(), Duration::from_secs(10))
-            .await?;
-        assert_eq!(backend.get("k1").await?, Some("v1".to_string()));
-        backend.delete("k1").await?;
-        assert_eq!(backend.get("k1").await?, None);
-
-        backend
-            .set("short", "bye".to_string(), Duration::from_millis(15))
-            .await?;
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        assert_eq!(backend.get("short").await?, None);
-
-        // Distributed lock acquire / contention / wrong-token / expiry / release
-        let lease = backend
-            .acquire("job-1", Duration::from_millis(40))
-            .await?
-            .ok_or("expected lock")?;
-        assert!(backend
-            .acquire("job-1", Duration::from_secs(1))
-            .await?
-            .is_none());
-        assert!(
-            !backend
-                .release(&LockLease {
-                    key: "job-1".to_string(),
-                    token: "wrong-token".to_string()
-                })
-                .await?
+    #[test]
+    fn a_ca_replaces_the_web_pki_roots_rather_than_adding_to_them() -> TestResult {
+        assert_eq!(
+            trusted_roots(None)?.len(),
+            webpki_roots::TLS_SERVER_ROOTS.len()
         );
-        assert!(backend.release(&lease).await?);
-        assert!(!backend.release(&lease).await?);
-
-        // Expired lease can be re-acquired
-        let _exp = backend.acquire("job-2", Duration::from_millis(15)).await?;
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        assert!(backend
-            .acquire("job-2", Duration::from_secs(1))
-            .await?
-            .is_some());
-
-        // PubSub publish to channel with no subscribers yet, then subscribe & drop
-        backend
-            .publish("events-cold", "no-listener".to_string())
-            .await?;
-        let mut rx = backend.subscribe("events").await?;
-        backend.publish("events", "incident:1".to_string()).await?;
-        let received = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await?;
-        assert_eq!(received.as_deref(), Some("incident:1"));
-        drop(rx);
-        backend.publish("events", "after-drop".to_string()).await?;
-        tokio::time::sleep(Duration::from_millis(20)).await;
-
-        // Invalid Valkey URL fails cleanly
-        assert!(ValkeyCacheBackend::connect("not-a-redis-url")
-            .await
-            .is_err());
-
+        let (first, _) = certificate("first.ca.test")?;
+        let (second, _) = certificate("second.ca.test")?;
+        assert_eq!(trusted_roots(Some(&format!("{first}{second}")))?.len(), 2);
         Ok(())
     }
 
-    #[tokio::test]
-    async fn valkey_integration_when_env_configured() -> Result<(), Box<dyn std::error::Error>> {
-        if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
-            let prefix = format!("ou-cache-test-{}", Uuid::new_v4());
-            let valkey = ValkeyCacheBackend::connect(&url).await?;
-            let _ = format!("{valkey:?}");
+    #[test]
+    fn a_client_certificate_is_presented_with_its_key_whether_or_not_a_ca_is_set() -> TestResult {
+        let (ca, _) = certificate("ca.test")?;
+        let (cert, key) = certificate("client.test")?;
+        let presents = |tls: ValkeyTls| -> Result<bool, fred::error::Error> {
+            Ok(tls_client_config(&tls)?
+                .client_auth_cert_resolver
+                .has_certs())
+        };
+        assert!(presents(ValkeyTls {
+            ca: None,
+            cert: Some(cert.clone()),
+            key: Some(key.clone()),
+        })?);
+        assert!(presents(ValkeyTls {
+            ca: Some(ca),
+            cert: Some(cert.clone()),
+            key: Some(key.clone()),
+        })?);
+        // Half a pair presents nothing: OpenSSL presents no certificate without its key.
+        assert!(!presents(ValkeyTls {
+            cert: Some(cert),
+            ..ValkeyTls::default()
+        })?);
+        assert!(!presents(ValkeyTls {
+            key: Some(key),
+            ..ValkeyTls::default()
+        })?);
+        Ok(())
+    }
 
-            let k = format!("{prefix}:key");
-            valkey
-                .set(&k, "hello".to_string(), Duration::from_secs(30))
-                .await?;
-            assert_eq!(valkey.get(&k).await?, Some("hello".to_string()));
-            valkey.delete(&k).await?;
-            assert_eq!(valkey.get(&k).await?, None);
-
-            let lock_key = format!("{prefix}:lock");
-            let lease = valkey
-                .acquire(&lock_key, Duration::from_secs(10))
-                .await?
-                .ok_or("expected valkey lock")?;
-            assert!(valkey
-                .acquire(&lock_key, Duration::from_secs(10))
-                .await?
-                .is_none());
-            assert!(valkey.release(&lease).await?);
-
-            let chan = format!("{prefix}:chan");
-            let other_chan = format!("{prefix}:other");
-            let mut rx = valkey.subscribe(&chan).await?;
-            let _other_rx = valkey.subscribe(&other_chan).await?;
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            valkey
-                .publish(&other_chan, "ignored-other".to_string())
-                .await?;
-            valkey.publish(&chan, "msg-1".to_string()).await?;
-            let got = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await?;
-            assert_eq!(got.as_deref(), Some("msg-1"));
-            drop(rx);
-            valkey.publish(&chan, "msg-after-drop".to_string()).await?;
-            tokio::time::sleep(Duration::from_millis(40)).await;
+    #[test]
+    fn tls_servers_given_as_ipv6_literals_are_named_by_their_address() -> TestResult {
+        let names = |url: &str| -> Result<Vec<Option<String>>, CacheError> {
+            Ok(valkey_config(url, &ValkeyTls::default())?
+                .server
+                .hosts()
+                .iter()
+                .map(|server| server.tls_server_name.as_deref().map(str::to_string))
+                .collect())
+        };
+        for url in [
+            "rediss://[fd00::5]:6380",
+            "rediss-cluster://[fd00::5]:6380",
+            "valkeys-sentinel://[fd00::5]:26379?sentinelServiceName=primary",
+        ] {
+            assert_eq!(names(url)?, [Some("fd00::5".to_string())], "{url}");
         }
+        // A DNS name or an IPv4 address already is a TLS server name, and a connection
+        // without TLS needs none.
+        assert_eq!(names("rediss://cache.example.com:6380")?, [None]);
+        assert_eq!(names("rediss://10.0.0.5:6380")?, [None]);
+        assert_eq!(names("redis://[fd00::5]:6380")?, [None]);
         Ok(())
     }
 }

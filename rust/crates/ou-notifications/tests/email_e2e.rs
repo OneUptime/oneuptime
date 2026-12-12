@@ -21,7 +21,7 @@ use ou_notifications::email::{
     AmazonSesTransport, EmailError, EmailFileAttachment, EmailMessage, EmailTemplateEngine,
     HttpMailApi, InlineImageRefusal, MailTransport, MailgunTransport, MicrosoftGraphTransport,
     PostmarkTransport, ResendTransport, SendGridTransport, SmtpAuth, SmtpOAuthConfig,
-    SmtpOAuthGrant, SmtpOAuthService, SmtpTlsMode, SmtpTransport,
+    SmtpOAuthGrant, SmtpOAuthService, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
 };
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -423,7 +423,7 @@ async fn send_even_without_images_and_broadcast_batches() -> TestResult {
 async fn http_mail_api_retries_and_secret_scrubbing() -> TestResult {
     assert_eq!(
         HttpMailApi::scrub_secrets("token=super-secret-key failed", &["super-secret-key"]),
-        "token=[REDACTED] failed"
+        "token=[redacted] failed"
     );
     let slot = HttpMailApi::slot_key("Resend", Some("cfg-1"), "re_secret");
     assert_eq!(slot.len(), 64);
@@ -676,7 +676,8 @@ async fn all_six_http_mail_transports_against_local_mock_servers() -> TestResult
         api: HttpMailApi::new(Duration::from_secs(5)),
     };
     let r_mg = mg.send_mail(&msg).await?;
-    assert_eq!(r_mg.as_deref(), Some("<mg-1@example.com>"));
+    // Kept without its angle brackets, as Node keeps a Message-ID.
+    assert_eq!(r_mg.as_deref(), Some("mg-1@example.com"));
 
     // 4. Postmark
     let pm = PostmarkTransport {
@@ -877,6 +878,7 @@ async fn smtp_transport_plain_xoauth2_and_image_refusal_fallback() -> TestResult
         },
         ehlo_domain: "oneuptime.local".to_owned(),
         oauth_service: None,
+        timeouts: SmtpTimeouts::default(),
     };
     let img_html = format!("<p>Hi</p><img src=\"data:image/png;base64,{TINY_PNG_B64}\">");
     let res = send_even_without_images(&smtp_plain, &sample_message(&img_html), &[]).await?;
@@ -894,6 +896,7 @@ async fn smtp_transport_plain_xoauth2_and_image_refusal_fallback() -> TestResult
         },
         ehlo_domain: "oneuptime.local".to_owned(),
         oauth_service: Some(oauth_svc),
+        timeouts: SmtpTimeouts::default(),
     };
     let _res2 = smtp_oauth
         .send_mail(&sample_message("<p>OAuth</p>"))

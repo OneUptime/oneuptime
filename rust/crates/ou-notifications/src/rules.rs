@@ -312,11 +312,20 @@ pub struct PlannedUserDelivery {
 }
 
 /// An in-flight rule claim kept across crashes / failed give-backs.
+///
+/// Serialized exactly as Node keeps it in Redis (`OnCallRuleClaims.toCacheValue` in
+/// `Common/Server/Utils/OnCall/OnCallRuleClaimsInFlight.ts`):
+/// `{"claimKey", "ruleId", "claimedAt": <ms since epoch>, "owed"}`, with a missing
+/// `owed` read as `false`, so Node and Rust workers sharing one Valkey settle each
+/// other's claims.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OnCallRuleClaimInFlight {
     pub claim_key: String,
     pub rule_id: String,
+    #[serde(rename = "claimedAt")]
     pub claimed_at_ms: i64,
+    #[serde(default)]
     pub owed: bool,
 }
 
@@ -359,8 +368,10 @@ impl OnCallRuleClaimStore {
         }
     }
 
+    /// The Redis key Node keeps a log's claim under: `GlobalCache.formatKey` joins
+    /// namespace and key with `-`.
     fn cache_key(log_id: &str) -> String {
-        format!("{ON_CALL_RULE_CLAIM_CACHE_NAMESPACE}:{log_id}")
+        format!("{ON_CALL_RULE_CLAIM_CACHE_NAMESPACE}-{log_id}")
     }
 
     /// Atomically claim `(log_id, claim_key)` at `claimed_at`. Returns `true` if newly claimed.
@@ -414,34 +425,43 @@ impl OnCallRuleClaimStore {
 
     /// Keep an in-flight claim marker (best-effort Redis/cache + local mirror).
     pub async fn keep_in_flight(&self, log_id: &str, claim: OnCallRuleClaimInFlight) {
-        self.in_flight_local
-            .lock()
-            .insert(log_id.to_owned(), claim.clone());
         if let Some(cache) = &self.cache {
-            if let Ok(serialized) = serde_json::to_string(&claim) {
-                let _ = cache
-                    .set(
-                        &Self::cache_key(log_id),
-                        serialized,
-                        Duration::from_secs(ON_CALL_RULE_CLAIM_CACHE_TTL_SECS),
-                    )
-                    .await;
-            }
+            // Node's `OnCallRuleClaims.toCacheValue`. A cache that is down keeps nothing,
+            // as in Node: the local mirror still has it.
+            let kept = json!({
+                "claimKey": claim.claim_key,
+                "ruleId": claim.rule_id,
+                "claimedAt": claim.claimed_at_ms,
+                "owed": claim.owed,
+            });
+            let _ = cache
+                .set(
+                    &Self::cache_key(log_id),
+                    kept.to_string(),
+                    Duration::from_secs(ON_CALL_RULE_CLAIM_CACHE_TTL_SECS),
+                )
+                .await;
         }
+        self.in_flight_local.lock().insert(log_id.to_owned(), claim);
     }
 
-    /// Read an in-flight claim marker if present.
+    /// Read an in-flight claim marker if present: the cache's, else the local mirror's.
     pub async fn read_in_flight(&self, log_id: &str) -> Option<OnCallRuleClaimInFlight> {
         if let Some(cache) = &self.cache {
-            if let Ok(Some(raw)) = cache.get(&Self::cache_key(log_id)).await {
-                if let Ok(parsed) = serde_json::from_str::<OnCallRuleClaimInFlight>(&raw) {
-                    if !parsed.claim_key.is_empty() && parsed.claimed_at_ms > 0 {
-                        return Some(parsed);
-                    }
-                }
+            let kept = cache.get(&Self::cache_key(log_id)).await.ok().flatten();
+            if let Some(claim) = kept.as_deref().and_then(Self::from_cache_value) {
+                return Some(claim);
             }
         }
         self.in_flight_local.lock().get(log_id).cloned()
+    }
+
+    /// Node's `OnCallRuleClaims.fromCacheValue`: the kept claim, or `None` for anything
+    /// that is not one (no claim key, no positive claim moment, not JSON).
+    fn from_cache_value(value: &str) -> Option<OnCallRuleClaimInFlight> {
+        serde_json::from_str::<OnCallRuleClaimInFlight>(value)
+            .ok()
+            .filter(|claim| !claim.claim_key.is_empty() && claim.claimed_at_ms > 0)
     }
 
     /// Forget an in-flight claim marker after send handoff or give-back.
@@ -452,7 +472,15 @@ impl OnCallRuleClaimStore {
         }
     }
 
-    /// Settle a potentially orphaned in-flight claim on a subsequent tick.
+    /// Settle a potentially orphaned in-flight claim on a subsequent tick, as Node's
+    /// `UserOnCallLogService.settleRuleClaimInFlight` does:
+    ///
+    /// - a claim younger than the settle window and not owed back may still be on its way
+    ///   (it is kept *before* the claim is taken): left alone, `NotYet`;
+    /// - one whose rule wrote a notification since it was taken may have been sent: it
+    ///   stands, `Settled`;
+    /// - any other is given back when the log still holds it at the same moment
+    ///   (`GivenBack`, so the rule is sent again), and stands when it does not (`Settled`).
     pub async fn settle_in_flight_claim(
         &self,
         log_id: &str,
@@ -463,37 +491,25 @@ impl OnCallRuleClaimStore {
             return OnCallRuleClaimSettlement::Settled;
         };
 
-        let log_holds_same_claim = self
-            .claims
-            .lock()
-            .get(log_id)
-            .and_then(|m| m.get(&claim.claim_key))
-            .copied()
-            == Some(claim.claimed_at_ms);
-
-        if !log_holds_same_claim {
-            self.forget_in_flight(log_id).await;
-            return OnCallRuleClaimSettlement::Settled;
+        if !claim.owed {
+            let elapsed_ms = now.timestamp_millis() - claim.claimed_at_ms;
+            if elapsed_ms < ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS * 1_000 {
+                return OnCallRuleClaimSettlement::NotYet;
+            }
+            if notification_row_exists_since_claim {
+                self.forget_in_flight(log_id).await;
+                return OnCallRuleClaimSettlement::Settled;
+            }
         }
 
-        if claim.owed {
-            self.release_claim(log_id, &claim.claim_key, claim.claimed_at_ms);
-            self.forget_in_flight(log_id).await;
-            return OnCallRuleClaimSettlement::GivenBack;
-        }
-
-        let elapsed_ms = now.timestamp_millis() - claim.claimed_at_ms;
-        if elapsed_ms < ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS * 1_000 {
-            return OnCallRuleClaimSettlement::NotYet;
-        }
-
-        if notification_row_exists_since_claim {
-            self.forget_in_flight(log_id).await;
-            OnCallRuleClaimSettlement::Settled
-        } else {
-            self.release_claim(log_id, &claim.claim_key, claim.claimed_at_ms);
-            self.forget_in_flight(log_id).await;
+        // `release_claim` gives the claim back only while the log holds it at the very
+        // moment it was taken: Node's `isClaimTakenAt` and `releaseNotificationRuleClaim`.
+        let released = self.release_claim(log_id, &claim.claim_key, claim.claimed_at_ms);
+        self.forget_in_flight(log_id).await;
+        if released {
             OnCallRuleClaimSettlement::GivenBack
+        } else {
+            OnCallRuleClaimSettlement::Settled
         }
     }
 }
@@ -522,12 +538,25 @@ impl OnCallRunDescriptor {
         self.policy_id.is_none()
     }
 
+    /// Whether a person sent this page from a chat (Node's `isOnCallPersonPage`): a direct
+    /// page started by a person with no workflow behind it. A workflow's direct page
+    /// records who ran the workflow too, and is the workflow's page.
     pub fn is_person_page(&self) -> bool {
-        self.is_direct_page() && self.triggered_by_user_id.is_some()
+        self.is_direct_page()
+            && self.triggered_by_user_id.is_some()
+            && self.triggered_by_workflow_id.is_none()
     }
 
+    /// Whether a person started this policy by hand (Node's `isOnCallPolicyStartedByHand`):
+    /// a policy run started by a person with no workflow behind it, that is not a page
+    /// again, an observer's page or a test page.
     pub fn is_started_by_hand(&self) -> bool {
-        !self.is_direct_page() && self.triggered_by_user_id.is_some()
+        !self.is_direct_page()
+            && self.triggered_by_user_id.is_some()
+            && self.triggered_by_workflow_id.is_none()
+            && self.page_again_number == 0
+            && !self.is_observer_page
+            && !self.is_test_page()
     }
 
     pub fn is_ended_only_by_answer(&self) -> bool {
@@ -692,7 +721,25 @@ pub fn get_on_call_page_merge_taken_over_message(
     }
 }
 
-/// Find the earliest open cover page from another run about the same record & event type.
+/// Whether a person's page is open (Node's `OnCallPageMerge.isOpen`): not answered, and
+/// its notifications still going out, or all sent while its run is still paging.
+fn is_page_open(page: &UserOnCallPageRecord) -> bool {
+    let sending = matches!(
+        page.status,
+        UserOnCallPageStatus::Scheduled
+            | UserOnCallPageStatus::Started
+            | UserOnCallPageStatus::Executing
+    );
+    let run_paging = matches!(
+        page.run_status,
+        PolicyRunStatus::Scheduled | PolicyRunStatus::Started | PolicyRunStatus::Executing
+    );
+    page.acknowledged_at.is_none()
+        && (sending || (page.status == UserOnCallPageStatus::Completed && run_paging))
+}
+
+/// Find the earliest open cover page from another run about the same record & event type
+/// (Node's `OnCallPageMerge.findCovers`, for one person).
 pub fn find_cover_page(
     incoming_run: &OnCallRunDescriptor,
     user_id: &str,
@@ -703,33 +750,19 @@ pub fn find_cover_page(
         return None;
     }
 
+    // Another run's page about the same record: Node compares user and run ids lower-cased.
     let mut candidates: Vec<&UserOnCallPageRecord> = existing_pages
         .iter()
         .filter(|page| {
             page.user_id.eq_ignore_ascii_case(user_id)
                 && page.record_key == record_key
-                && page.run.execution_log_id != incoming_run.execution_log_id
+                && !page
+                    .run
+                    .execution_log_id
+                    .eq_ignore_ascii_case(&incoming_run.execution_log_id)
                 && page.run.event_type == incoming_run.event_type
                 && is_on_call_page_a_cover(&page.run)
-                && page.acknowledged_at.is_none()
-                && !matches!(
-                    page.status,
-                    UserOnCallPageStatus::Acknowledged
-                        | UserOnCallPageStatus::Escalated
-                        | UserOnCallPageStatus::Error
-                        | UserOnCallPageStatus::AlreadyPaged
-                )
-                && (matches!(
-                    page.status,
-                    UserOnCallPageStatus::Scheduled
-                        | UserOnCallPageStatus::Started
-                        | UserOnCallPageStatus::Executing
-                ) || matches!(
-                    page.run_status,
-                    PolicyRunStatus::Scheduled
-                        | PolicyRunStatus::Started
-                        | PolicyRunStatus::Executing
-                ))
+                && is_page_open(page)
         })
         .filter(|page| {
             let cover = get_on_call_page_cover_name(&page.run);
@@ -777,20 +810,7 @@ pub fn evaluate_merged_page_standing(
         };
     }
 
-    let still_open = !matches!(
-        cover.status,
-        UserOnCallPageStatus::Escalated | UserOnCallPageStatus::Error
-    ) && (matches!(
-        cover.status,
-        UserOnCallPageStatus::Scheduled
-            | UserOnCallPageStatus::Started
-            | UserOnCallPageStatus::Executing
-    ) || matches!(
-        cover.run_status,
-        PolicyRunStatus::Scheduled | PolicyRunStatus::Started | PolicyRunStatus::Executing
-    ));
-
-    if still_open {
+    if is_page_open(cover) {
         return OnCallMergedPageReading {
             standing: OnCallMergedPageStanding::Waits,
             acknowledged_at: None,
@@ -800,10 +820,10 @@ pub fn evaluate_merged_page_standing(
     }
 
     let cover_name = get_on_call_page_cover_name(&cover.run);
-    // When the cover page failed, import NO claims so every rule goes out fresh.
-    let claims_to_import = if cover.status == UserOnCallPageStatus::Error
-        || cover.run_status == PolicyRunStatus::Error
-    {
+    // When the cover PAGE failed, import NO claims so every rule goes out fresh. A page
+    // that sent its notifications counts them as sent even when its run failed later
+    // (Node's `OnCallPageMerge.readMergedPage`), so nobody is paged twice for them.
+    let claims_to_import = if cover.status == UserOnCallPageStatus::Error {
         HashMap::new()
     } else {
         cover.executed_claims.clone()
@@ -869,7 +889,11 @@ impl UserNotificationRuleEngine {
         let methods_by_id: HashMap<&str, &UserNotificationMethod> =
             input.methods.iter().map(|m| (m.id.as_str(), m)).collect();
 
-        // Scope rules to this user, project, event type, and severity.
+        // Scope rules to this user, project and event type and, when the event has a
+        // severity, to the rules of exactly that severity. Node's `getPagingRulesQuery`
+        // (and its opt-out lookup) filters `incidentSeverityId` / `alertSeverityId` by
+        // equality, which a rule without one never meets, and filters nothing when the
+        // event has no severity.
         let scoped_rules: Vec<&UserNotificationRule> = input
             .rules
             .iter()
@@ -877,11 +901,9 @@ impl UserNotificationRuleEngine {
                 r.project_id == input.project_id
                     && r.user_id == input.user_id
                     && r.event_type == input.event_type
-                    && match (r.severity_id.as_deref(), input.severity_id) {
-                        (None, _) => true,
-                        (Some(rule_sev), Some(event_sev)) => rule_sev == event_sev,
-                        (Some(_), None) => false,
-                    }
+                    && input
+                        .severity_id
+                        .is_none_or(|event_sev| r.severity_id.as_deref() == Some(event_sev))
             })
             .collect();
 
@@ -898,7 +920,7 @@ impl UserNotificationRuleEngine {
             if explicitly_opted_out {
                 return Vec::new();
             }
-            return Self::plan_zero_rule_fallback(input, claim_store, &executed_keys)
+            return Self::plan_zero_rule_fallback(input, claim_store)
                 .into_iter()
                 .collect();
         }
@@ -971,15 +993,12 @@ impl UserNotificationRuleEngine {
         planned
     }
 
+    /// The fallback for a person with no rule for the page: once per log, under the
+    /// reserved claim key. The atomic claim alone decides whether it was sent already.
     fn plan_zero_rule_fallback(
         input: &UserNotificationTickInput<'_>,
         claim_store: &OnCallRuleClaimStore,
-        executed_keys: &HashSet<String>,
     ) -> Option<PlannedUserDelivery> {
-        if executed_keys.contains(FALLBACK_CLAIM_KEY) {
-            return None;
-        }
-
         const PRIORITY: &[NotificationChannel] = &[
             NotificationChannel::Email,
             NotificationChannel::Sms,
@@ -993,26 +1012,24 @@ impl UserNotificationRuleEngine {
             NotificationChannel::Webhook,
         ];
 
-        let mut chosen: Option<UserNotificationMethod> = None;
-        for channel in PRIORITY {
-            if let Some(method) = input.methods.iter().find(|m| {
-                m.project_id == input.project_id
-                    && m.user_id == input.user_id
-                    && m.channel == *channel
-                    && is_method_eligible_for_delivery(m, input.policy)
-            }) {
-                chosen = Some(method.clone());
-                break;
-            }
-        }
-
-        if chosen.is_none() {
-            if let Some(email) = input
-                .fallback_account_email
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                chosen = Some(UserNotificationMethod {
+        // Their first eligible method by channel priority, else their account's email.
+        let method = PRIORITY
+            .iter()
+            .find_map(|channel| {
+                input.methods.iter().find(|m| {
+                    m.project_id == input.project_id
+                        && m.user_id == input.user_id
+                        && m.channel == *channel
+                        && is_method_eligible_for_delivery(m, input.policy)
+                })
+            })
+            .cloned()
+            .or_else(|| {
+                let email = input
+                    .fallback_account_email
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                Some(UserNotificationMethod {
                     id: format!("account-email:{}", input.user_id),
                     project_id: input.project_id.to_owned(),
                     user_id: input.user_id.to_owned(),
@@ -1021,11 +1038,8 @@ impl UserNotificationRuleEngine {
                     is_verified: true,
                     added_by_admin: false,
                     is_critical_alert_enabled: false,
-                });
-            }
-        }
-
-        let method = chosen?;
+                })
+            })?;
         if !claim_store.try_claim(input.log_id, FALLBACK_CLAIM_KEY, input.now) {
             return None;
         }
@@ -1179,15 +1193,23 @@ fn parse_moment_value(val: &Value, field: &str) -> Result<DateTime<Utc>, RuleErr
 impl RestrictionTimes {
     /// Serialize for API responses (includes both `restrictionType` and legacy `restictionType`).
     pub fn to_api_json(&self) -> Value {
+        self.to_json(&[RESTRICTION_TYPE_KEY, LEGACY_RESTRICTION_TYPE_KEY])
+    }
+
+    /// Serialize for database storage (canonical `restrictionType` key alone).
+    pub fn to_database_json(&self) -> Value {
+        self.to_json(&[RESTRICTION_TYPE_KEY])
+    }
+
+    /// The wrapped value, with the type under each of `type_keys`.
+    fn to_json(&self, type_keys: &[&str]) -> Value {
         let mut inner = Map::new();
-        inner.insert(
-            RESTRICTION_TYPE_KEY.to_owned(),
-            Value::String(self.restriction_type.as_str().to_owned()),
-        );
-        inner.insert(
-            LEGACY_RESTRICTION_TYPE_KEY.to_owned(),
-            Value::String(self.restriction_type.as_str().to_owned()),
-        );
+        for key in type_keys {
+            inner.insert(
+                (*key).to_owned(),
+                Value::String(self.restriction_type.as_str().to_owned()),
+            );
+        }
         inner.insert(
             "dayRestrictionTimes".to_owned(),
             match &self.day_restriction_times {
@@ -1220,15 +1242,6 @@ impl RestrictionTimes {
         })
     }
 
-    /// Serialize for database storage (canonical `restrictionType` key alone).
-    pub fn to_database_json(&self) -> Value {
-        let mut api = self.to_api_json();
-        if let Some(val) = api.get_mut("value").and_then(Value::as_object_mut) {
-            val.remove(LEGACY_RESTRICTION_TYPE_KEY);
-        }
-        api
-    }
-
     /// Parse and strictly validate a written `RestrictionTimes` JSON payload,
     /// accepting both `restrictionType` and legacy `restictionType`.
     pub fn from_written_json(
@@ -1251,12 +1264,6 @@ impl RestrictionTimes {
         let legacy_raw = value_obj
             .get(LEGACY_RESTRICTION_TYPE_KEY)
             .filter(|v| !v.is_null());
-
-        if named_raw.is_none() && legacy_raw.is_none() {
-            return Err(RuleError::Validation(format!(
-                "restrictionTimes.value.{RESTRICTION_TYPE_KEY} is missing"
-            )));
-        }
 
         let named =
             match named_raw {
@@ -1300,9 +1307,9 @@ impl RestrictionTimes {
             (Some(n), _) => n,
             (None, Some(l)) => l,
             (None, None) => {
-                return Err(RuleError::Validation(
-                    "restrictionTimes has no restriction type".to_owned(),
-                ));
+                return Err(RuleError::Validation(format!(
+                    "restrictionTimes.value.{RESTRICTION_TYPE_KEY} is missing"
+                )));
             }
         };
 
@@ -1569,26 +1576,63 @@ pub struct PlannedWorkspaceAction {
     pub matched_rule_ids: Vec<String>,
 }
 
+/// A text as Node's `Number(text)` reads it, `None` where that is `NaN`, so that the two
+/// compare as numbers exactly where `doesConditionMatch` does: a blank text is 0,
+/// `Infinity` is a number, and so are `0x`, `0o` and `0b` integers.
+pub(crate) fn js_number(text: &str) -> Option<f64> {
+    // JavaScript's white space and line ends: Unicode's, less U+0085 and with U+FEFF.
+    let trimmed =
+        text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+    if trimmed.is_empty() {
+        return Some(0.0);
+    }
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ] {
+        if let Some(digits) = trimmed.strip_prefix(prefix) {
+            if digits.is_empty() {
+                return None;
+            }
+            return digits.chars().try_fold(0.0, |number: f64, digit| {
+                digit
+                    .to_digit(radix)
+                    .map(|d| number * f64::from(radix) + f64::from(d))
+            });
+        }
+    }
+    let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    if unsigned == "Infinity" {
+        return Some(if trimmed.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    // Rust also reads `inf`, `infinity` and `NaN` in any case, which Node does not.
+    if !unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    trimmed.parse().ok()
+}
+
 /// Evaluate a single condition matching OneUptime's `doesConditionMatch` semantics.
 pub fn does_condition_match(
     record_values: &[String],
     condition: ConditionType,
     filter_values: &[String],
 ) -> bool {
-    let parse_f64 = |s: &str| -> Option<f64> {
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        trimmed.parse::<f64>().ok().filter(|n| n.is_finite())
-    };
-
+    // Two numbers compare as numbers; anything else as text.
     let compare_pair = |val: &str,
                         fval: &str,
                         by_num: fn(f64, f64) -> bool,
                         by_str: fn(&str, &str) -> bool|
      -> bool {
-        if let (Some(a), Some(b)) = (parse_f64(val), parse_f64(fval)) {
+        if let (Some(a), Some(b)) = (js_number(val), js_number(fval)) {
             by_num(a, b)
         } else {
             by_str(val, fval)
@@ -1613,7 +1657,7 @@ pub fn does_condition_match(
     };
 
     match condition {
-        ConditionType::EqualTo => every_pair(|a, b| (a - b).abs() == 0.0, |a, b| a == b),
+        ConditionType::EqualTo => every_pair(|a, b| a == b, |a, b| a == b),
         ConditionType::NotEqualTo => {
             if record_values.is_empty() {
                 return true;

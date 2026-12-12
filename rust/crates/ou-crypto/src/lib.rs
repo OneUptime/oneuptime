@@ -646,18 +646,19 @@ mod tests {
         let mut raw_short = Vec::from(&b"Salted__12345678"[..]);
         raw_short.extend_from_slice(&[1, 2, 3]);
         let short_b64 = format!("{}!", STANDARD.encode(&raw_short).trim_end_matches('='));
-        let _ = decrypt(&short_b64, "k");
+        assert_eq!(decrypt(&short_b64, "k")?, "");
 
         // Lenient decrypt on valid ciphertext whose trailing '=' padding was stripped
         let stripped = encrypt("lenient-ok", "k").trim_end_matches('=').to_string();
         assert_eq!(decrypt(&stripped, "k")?, "lenient-ok");
 
-        // Lenient decrypt on ciphertext with wrong key (invalid PKCS#7 / UTF-8 or oversized pad)
-        let valid_other = encrypt("hello", "key-a");
-        let _ = decrypt(&valid_other, "key-b");
+        // Lenient decrypt with the wrong key reads "" as crypto-js does (oversized pad byte)
+        let valid_other = encrypt_with_salt("hello", "key-a", b"saltsalt");
+        assert_eq!(decrypt_strict(&valid_other, "key-b"), None);
+        assert_eq!(decrypt(&valid_other, "key-b")?, "");
         let mut big_pad_raw = Vec::from(&b"Salted__12345678"[..]);
         big_pad_raw.extend_from_slice(&[0u8; 16]);
-        let _ = decrypt(&STANDARD.encode(&big_pad_raw), "k");
+        assert_eq!(decrypt(&STANDARD.encode(&big_pad_raw), "k")?, "");
 
         // Non-plausible control char text falls back gracefully
         assert!(is_plausible_text("hello\tworld\r\n"));
@@ -736,10 +737,16 @@ mod tests {
         assert!(decrypt("AAAAA", "secret").is_err());
         assert!(derive_scrypt_hex("pw", "salt", "sec", 2, 0, 1).is_err());
 
-        // Exercise ParsedScryptHash & CryptoError debug/display
-        let parsed_scrypt = parse_scrypt_hash("scrypt$N=16384,r=8,p=1$deadbeef");
-        assert!(parsed_scrypt.is_some());
-        let _ = format!("{parsed_scrypt:?}");
+        // A well-formed scrypt hash parses into its parameters; malformed ones do not
+        assert_eq!(
+            parse_scrypt_hash("scrypt$N=16384,r=8,p=1$deadbeef"),
+            Some(ParsedScryptHash {
+                n: 16384,
+                r: 8,
+                p: 1,
+                derived_key: "deadbeef".to_string(),
+            })
+        );
         assert!(parse_scrypt_hash("scrypt$bad").is_none());
         assert!(parse_scrypt_hash("scrypt$N=16384,r=8$deadbeef").is_none());
         assert!(parse_scrypt_hash("scrypt$N=x,r=8,p=1$deadbeef").is_none());
@@ -776,6 +783,56 @@ mod tests {
         }
         assert!(sign_hs256_jwt(&FailingSerialize, "jwt-secret").is_err());
 
+        Ok(())
+    }
+
+    /// A one-block value both keys read strictly, neither as text: the current key reads
+    /// "\u{1}00000003005899" (what it wrote), the previous key reads bytes full of control
+    /// characters. Found by trying plaintexts "\u{1}<14 digits>" under the salt "OUsalt01"
+    /// until the previous key's reading had valid PKCS#7 padding and UTF-8 (about one value
+    /// in millions, which is why a wrong key almost never reads a value at all).
+    const READ_BY_BOTH_KEYS: &str = "U2FsdGVkX19PVXNhbHQwMZ9YcT+25ljFsYY6jgya1vk=";
+
+    #[test]
+    fn rotation_takes_the_current_keys_text_when_neither_key_reads_plausible_text(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let current = decrypt_strict(READ_BY_BOTH_KEYS, "current-secret")
+            .ok_or("the current key reads the fixture")?;
+        let previous = decrypt_strict(READ_BY_BOTH_KEYS, "previous-secret")
+            .ok_or("the previous key reads the fixture")?;
+        assert_eq!(current, "\u{1}00000003005899");
+        assert_ne!(previous, current);
+        assert!(!is_plausible_text(&current));
+        assert!(!is_plausible_text(&previous));
+
+        // KeyOfCiphertext.textOf: with nothing to tell the keys apart, the current key's text.
+        assert_eq!(
+            decrypt_with_rotation(READ_BY_BOTH_KEYS, "current-secret", Some("previous-secret"))?,
+            current
+        );
+        assert_eq!(
+            decrypt_with_rotation(READ_BY_BOTH_KEYS, "previous-secret", Some("current-secret"))?,
+            previous
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rotation_without_a_distinct_previous_key_reads_leniently_with_the_current_key(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Stripping the "=" padding makes the value unreadable strictly; crypto-js still reads it.
+        let unpadded = encrypt_with_salt("lenient-ok", "k", b"saltsalt")
+            .trim_end_matches('=')
+            .to_string();
+        assert_eq!(decrypt_strict(&unpadded, "k"), None);
+
+        // Encryption.getPreviousSecret: unset, empty, or ENCRYPTION_SECRET itself is no previous key.
+        for previous in [None, Some(""), Some("k")] {
+            assert_eq!(
+                decrypt_with_rotation(&unpadded, "k", previous)?,
+                "lenient-ok"
+            );
+        }
         Ok(())
     }
 }

@@ -3,6 +3,7 @@
 //! `ChatInlineImages`, `MarkdownImageSize`, and `MarkdownVideo`.
 
 use crate::escape::escape_markdown_inline;
+use crate::fit::utf16_len;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -89,29 +90,27 @@ fn is_valid_standard_base64(base64: &str) -> bool {
     }
     let mut end = bytes.len();
     let mut pad = 0;
-    while pad < 2 && end > 0 && bytes[end - 1] == b'=' {
+    // At least two characters are left: the length is a multiple of four
+    // that is not zero, and at most two "=" are taken off its end.
+    while pad < 2 && bytes[end - 1] == b'=' {
         end -= 1;
         pad += 1;
-    }
-    if end == 0 {
-        return false;
     }
     bytes[..end].iter().all(|&b| is_base64_byte(b))
 }
 
-fn decode_leading_bytes(base64: &str, max_bytes: usize) -> Vec<u8> {
+/// Decodes up to `max_bytes` bytes from the start of `base64`, stopping at the
+/// first `=`; `None` when a character before that is out of the alphabet.
+fn decode_leading_bytes(base64: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(max_bytes);
     let mut bits: u32 = 0;
     let mut bit_count: u32 = 0;
 
-    for &b in base64.as_bytes() {
+    for &b in base64 {
         if out.len() >= max_bytes || b == b'=' {
             break;
         }
-        let Some(v) = base64_val(b) else {
-            return Vec::new();
-        };
-        bits = (bits << 6) | v;
+        bits = (bits << 6) | base64_val(b)?;
         bit_count += 6;
         if bit_count >= 8 {
             bit_count -= 8;
@@ -119,7 +118,7 @@ fn decode_leading_bytes(base64: &str, max_bytes: usize) -> Vec<u8> {
             bits &= (1u32 << bit_count) - 1;
         }
     }
-    out
+    Some(out)
 }
 
 /// Sniffs magic bytes on the first `<= 12` decoded image bytes.
@@ -141,18 +140,10 @@ pub fn sniff_raster_image_magic(bytes: &[u8]) -> Option<InlineImageMimeType> {
 
 /// Detects the raster image type from the first 16 base64 characters in `O(1)` time.
 pub fn get_inline_image_type_of_base64(base64: &str) -> Option<InlineImageMimeType> {
-    let lead_len = base64.len().min(16);
-    let leading = &base64.as_bytes()[..lead_len];
-    for &b in leading {
-        if b == b'=' {
-            break;
-        }
-        if !is_base64_byte(b) {
-            return None;
-        }
-    }
-    let decoded = decode_leading_bytes(&base64[..lead_len], 12);
-    sniff_raster_image_magic(&decoded)
+    // Sixteen characters decode to the twelve bytes the signatures need; one
+    // out of the alphabet before any "=" makes it no image.
+    let leading = &base64.as_bytes()[..base64.len().min(16)];
+    sniff_raster_image_magic(&decode_leading_bytes(leading, 12)?)
 }
 
 fn match_inline_image_prefix(url: &str) -> Option<usize> {
@@ -188,7 +179,8 @@ pub fn parse_inline_image_data_uri(url: &str) -> Option<InlineImageDataUri> {
     if !is_valid_standard_base64(base64) {
         return None;
     }
-    let decoded_head = decode_leading_bytes(base64, 12);
+    // Valid base64 decodes: no character is out of the alphabet.
+    let decoded_head = decode_leading_bytes(base64.as_bytes(), 12).unwrap_or_default();
     let mime_type = sniff_raster_image_magic(&decoded_head)?;
     let padding = if base64.ends_with("==") {
         2
@@ -258,6 +250,10 @@ pub fn hold_back_base64_data<F>(text: &str, mut hold: F) -> String
 where
     F: FnMut(&str) -> String,
 {
+    hold_back_base64_data_with(text, &mut hold)
+}
+
+fn hold_back_base64_data_with(text: &str, hold: &mut dyn FnMut(&str) -> String) -> String {
     if text.len() < HELD_BASE64_MIN_LENGTH {
         return text.to_owned();
     }
@@ -268,7 +264,8 @@ where
     let mut out = String::with_capacity(text.len().min(64 * 1024));
     let mut copied_up_to = 0usize;
     for run in runs {
-        let held_end = run.end.saturating_sub(1);
+        // A held run has at least HELD_BASE64_MIN_LENGTH characters.
+        let held_end = run.end - 1;
         out.push_str(&text[copied_up_to..run.start]);
         out.push_str(&hold(&text[run.start..held_end]));
         copied_up_to = held_end;
@@ -281,9 +278,13 @@ where
 // 2. OverLongText
 // ============================================================================
 
+// Every length below is in UTF-16 code units, as JavaScript counts a string's
+// length and Node's OverLongText.ts measures: a line of CJK text is held back
+// at the same length there and here.
+
 /// Lines longer than this have their middle held back before parsing.
 pub const OVER_LONG_LINE_LENGTH: usize = 65_536;
-/// Number of bytes/characters kept at the start and end of an over-long line.
+/// Number of characters kept at the start and end of an over-long line.
 pub const OVER_LONG_LINE_KEPT_LENGTH: usize = 1_024;
 /// Non-blank line runs longer than this have continuation line groups held back.
 pub const OVER_LONG_RUN_LENGTH: usize = 65_536;
@@ -294,9 +295,14 @@ pub const MAX_OPEN_LABELS: usize = 1_024;
 /// Maximum CommonMark link reference label length preserved across cuts.
 pub const MAX_LABEL_LENGTH: usize = 999;
 
+// The bytes read for labels before an over-long line's start cut can open no
+// more labels than are tracked.
+const _: () = assert!(OVER_LONG_LINE_KEPT_LENGTH <= MAX_OPEN_LABELS);
+
 const CUT_SEARCH_LENGTH: usize = 64;
 
-/// Quick `O(1)` length check for whether `text` could have anything held back.
+/// Quick `O(1)` length check for whether `text` could have anything held back:
+/// a text holds at least as many bytes as UTF-16 code units.
 #[inline]
 pub const fn may_hold_back(text: &str) -> bool {
     text.len() > OVER_LONG_LINE_LENGTH
@@ -339,6 +345,12 @@ pub fn cut_to_length(text: &str, max_utf16_units: usize) -> &str {
     }
 
     let prefix = &text[..cut_byte];
+    // Node looks for the last line break at or before the cut
+    // (`text.lastIndexOf("\n", maxLength)`): one right at the cut keeps
+    // everything before it.
+    if text[cut_byte..].starts_with('\n') {
+        return prefix;
+    }
     if let Some(nl) = prefix.rfind('\n') {
         if prefix[..nl].encode_utf16().count() > max_utf16_units / 2 {
             return &text[..nl];
@@ -394,41 +406,67 @@ pub fn is_continuation_line(line: &str) -> bool {
     true
 }
 
-fn find_word_cut(text: &str, target: usize) -> usize {
-    let pos = floor_char_boundary(text, target);
-    let bytes = text.as_bytes();
-    let search_start = pos.saturating_sub(CUT_SEARCH_LENGTH);
-    let mut i = pos;
-    while i > search_start {
-        i -= 1;
-        if bytes[i] == b' ' || bytes[i] == b'\t' {
-            return i + 1;
-        }
-    }
-    pos
+/// Where JavaScript's index `units` UTF-16 code units after the byte offset
+/// `from` falls in `text`: the byte offset of the character boundary there, or
+/// of the surrogate pair (a character past U+FFFF) that index would part, and
+/// the code units between that boundary and the index (0, or 1 inside a pair).
+/// The end of `text` when it holds fewer units.
+fn utf16_boundary_after(text: &str, from: usize, units: usize) -> (usize, usize) {
+    let mut taken = 0usize;
+    let found = text[from..].char_indices().find(|&(_, ch)| {
+        taken += ch.len_utf16();
+        taken > units
+    });
+    found.map_or((text.len(), 0), |(at, ch)| {
+        (from + at, units + ch.len_utf16() - taken)
+    })
 }
 
-/// Holds back the middle of an over-long line (`len > OVER_LONG_LINE_LENGTH`),
-/// preserving its first/last `OVER_LONG_LINE_KEPT_LENGTH` bytes and splitting
+/// Where JavaScript's index `units` (at least one) UTF-16 code units before
+/// the byte offset `to` falls in `text`, as [`utf16_boundary_after`] reads it.
+/// The start of `text` when it holds fewer units.
+fn utf16_boundary_before(text: &str, to: usize, units: usize) -> (usize, usize) {
+    let mut taken = 0usize;
+    let found = text[..to].char_indices().rev().find(|&(_, ch)| {
+        taken += ch.len_utf16();
+        taken >= units
+    });
+    found.map_or((0, 0), |(at, _)| (at, taken - units))
+}
+
+/// Node's `getCut`: where to cut `line` near a UTF-16 code unit index - right
+/// after the last space or tab in the `CUT_SEARCH_LENGTH` code units before it,
+/// else at it, or before the surrogate pair it would part. `(at, short)` is
+/// where the index falls ([`utf16_boundary_after`]).
+fn word_cut(line: &str, (at, short): (usize, usize)) -> usize {
+    let mut back = short;
+    for (start, ch) in line[..at].char_indices().rev() {
+        back += ch.len_utf16();
+        if back > CUT_SEARCH_LENGTH {
+            break;
+        }
+        if ch == ' ' || ch == '\t' {
+            return start + 1;
+        }
+    }
+    at
+}
+
+/// Holds back the middle of an over-long line (longer than `OVER_LONG_LINE_LENGTH`),
+/// preserving its first/last `OVER_LONG_LINE_KEPT_LENGTH` code units and splitting
 /// cleanly around inline links `[text](url "title")` and autolinks `<url>`
 /// crossing the start/end cut boundaries (bounded by `MAX_OPEN_LABELS` and
-/// `MAX_LABEL_LENGTH`).
-fn hold_back_over_long_line<F>(line: &str, hold: &mut F) -> String
-where
-    F: FnMut(&str) -> String,
-{
-    let has_cr = line.ends_with('\r');
-    let body = if has_cr {
-        &line[..line.len() - 1]
-    } else {
-        line
-    };
-    if body.len() <= OVER_LONG_LINE_LENGTH {
-        return line.to_owned();
-    }
-
-    let mut start_cut = find_word_cut(body, OVER_LONG_LINE_KEPT_LENGTH);
-    let mut end_cut = find_word_cut(body, body.len().saturating_sub(OVER_LONG_LINE_KEPT_LENGTH));
+/// `MAX_LABEL_LENGTH`). As in Node's `holdBackOverLongLines`, the line runs up
+/// to its `\n`: a `\r` before it is part of the line and of its kept end.
+fn hold_back_over_long_line(body: &str, hold: &mut dyn FnMut(&str) -> String) -> String {
+    let mut start_cut = word_cut(
+        body,
+        utf16_boundary_after(body, 0, OVER_LONG_LINE_KEPT_LENGTH),
+    );
+    let mut end_cut = word_cut(
+        body,
+        utf16_boundary_before(body, body.len(), OVER_LONG_LINE_KEPT_LENGTH),
+    );
 
     // Preserve a link `[text](url)` or reference `[label]` crossing start_cut if label <= MAX_LABEL_LENGTH.
     let bytes = body.as_bytes();
@@ -445,9 +483,9 @@ where
         }
         if !in_destination {
             if b == b'[' {
-                if open_labels.len() < MAX_OPEN_LABELS {
-                    open_labels.push(i);
-                }
+                // At most OVER_LONG_LINE_KEPT_LENGTH code units are read before
+                // the start cut, so no more than MAX_OPEN_LABELS labels are open.
+                open_labels.push(i);
             } else if b == b']' {
                 open_labels.pop();
                 if bytes.get(i + 1) == Some(&b'(') {
@@ -508,67 +546,59 @@ where
             }
         }
         out.push_str(&body[end_cut..]);
-        if has_cr {
-            out.push('\r');
-        }
         return out;
     }
 
     // If a short shortcut/collapsed reference label (`<= MAX_LABEL_LENGTH`) spans start_cut,
-    // adjust start_cut backward to before its `[` so the label stays intact.
+    // move start_cut forward past its `]` so the label stays intact.
     if let Some(&last_open) = open_labels.last() {
-        if start_cut - last_open <= MAX_LABEL_LENGTH {
-            if let Some(close_rel) =
-                body[start_cut..body.len().min(last_open + MAX_LABEL_LENGTH + 2)].find(']')
-            {
-                let close_pos = start_cut + close_rel + 1;
-                if close_pos < end_cut {
-                    start_cut = close_pos;
-                }
+        if utf16_len(&body[last_open..start_cut]) <= MAX_LABEL_LENGTH {
+            // Its `]` is at most MAX_LABEL_LENGTH + 1 code units after its `[`
+            // (Node's `readLabelClose`), so label_end is past start_cut.
+            let (label_end, _) = utf16_boundary_after(body, last_open + 1, MAX_LABEL_LENGTH + 1);
+            if let Some(close_rel) = body[start_cut..label_end].find(']') {
+                // Far before end_cut: the line is longer than OVER_LONG_LINE_LENGTH.
+                start_cut = start_cut + close_rel + 1;
             }
         }
     }
 
     // If end_cut lands inside an inline link `](url)` that started in the middle,
-    // look backward up to MAX_LABEL_LENGTH for its `[` so the link keeps its brackets.
-    if let Some(rel_close) = body[end_cut..].find(')') {
-        let search_back_start = end_cut.saturating_sub(MAX_LABEL_LENGTH);
+    // look backward up to MAX_LABEL_LENGTH code units for its `[` so the link keeps
+    // its brackets. Its `[` is still far past start_cut, which is near the start of
+    // a line longer than OVER_LONG_LINE_LENGTH.
+    if body[end_cut..].contains(')') {
+        let (search_back_start, _) = utf16_boundary_before(body, end_cut, MAX_LABEL_LENGTH);
         if let Some(rel_mid) = body[search_back_start..end_cut].rfind("](") {
             let link_mid = search_back_start + rel_mid;
-            let label_search_start = link_mid.saturating_sub(MAX_LABEL_LENGTH);
+            let (label_search_start, _) = utf16_boundary_before(body, link_mid, MAX_LABEL_LENGTH);
             if let Some(rel_open) = body[label_search_start..link_mid].rfind('[') {
                 let open_pos = label_search_start + rel_open;
-                let kept_open = if open_pos > 0 && bytes[open_pos - 1] == b'!' {
+                end_cut = if bytes[open_pos - 1] == b'!' {
                     open_pos - 1
                 } else {
                     open_pos
                 };
-                if kept_open > start_cut && end_cut + rel_close < body.len() {
-                    end_cut = kept_open;
-                }
             }
         }
-    }
-
-    if start_cut >= end_cut {
-        return line.to_owned();
     }
 
     out.push_str(&body[..start_cut]);
     out.push_str(&hold(&body[start_cut..end_cut]));
     out.push_str(&body[end_cut..]);
-    if has_cr {
-        out.push('\r');
-    }
     out
 }
 
-/// Holds back over-long lines (`> 65_536` bytes) and long continuation-line
-/// groups inside over-long non-blank runs (`> 65_536` bytes), strictly in `O(n)` time.
+/// Holds back over-long lines (`> 65_536` UTF-16 code units) and long continuation-line
+/// groups inside over-long non-blank runs (`> 65_536` code units), strictly in `O(n)` time.
 pub fn hold_back_over_long_text<F>(text: &str, mut hold: F) -> String
 where
     F: FnMut(&str) -> String,
 {
+    hold_back_over_long_text_with(text, &mut hold)
+}
+
+fn hold_back_over_long_text_with(text: &str, hold: &mut dyn FnMut(&str) -> String) -> String {
     if !may_hold_back(text) {
         return text.to_owned();
     }
@@ -584,13 +614,13 @@ where
             .find('\n')
             .map_or(bytes.len(), |rel| cursor + rel);
         let line = &text[cursor..line_end];
-        if line.len() > OVER_LONG_LINE_LENGTH {
+        if line.len() > OVER_LONG_LINE_LENGTH && utf16_len(line) > OVER_LONG_LINE_LENGTH {
             if !line_held {
                 pass1.reserve(text.len().min(128 * 1024));
                 pass1.push_str(&text[..cursor]);
                 line_held = true;
             }
-            pass1.push_str(&hold_back_over_long_line(line, &mut hold));
+            pass1.push_str(&hold_back_over_long_line(line, hold));
             if line_end < bytes.len() {
                 pass1.push('\n');
             }
@@ -644,7 +674,7 @@ where
         let run_end_idx = i;
         let run_byte_start = lines[run_start_idx].0;
         let run_byte_end = lines[run_end_idx - 1].1;
-        if run_byte_end - run_byte_start <= OVER_LONG_RUN_LENGTH {
+        if utf16_len(&source[run_byte_start..run_byte_end]) <= OVER_LONG_RUN_LENGTH {
             continue;
         }
 
@@ -662,7 +692,7 @@ where
             let group_end = g;
             let byte_start = lines[group_start].0;
             let byte_end = lines[group_end - 1].1;
-            if byte_end - byte_start < OVER_LONG_GROUP_MIN_LENGTH {
+            if utf16_len(&source[byte_start..byte_end]) < OVER_LONG_GROUP_MIN_LENGTH {
                 continue;
             }
 
@@ -835,65 +865,110 @@ fn is_ws_or_none(b: Option<u8>) -> bool {
     matches!(b, None | Some(b' ' | b'\t' | b'\n' | b'\r'))
 }
 
-/// Counts quote (`>`) and list (`- `, `* `, `+ `, `1. `, `1) `) nesting markers
-/// at the start of `line`, plus whether the line starts a new list item or heading.
-fn measure_line_prefix(line: &str) -> (usize, bool) {
-    let bytes = line.as_bytes();
-    let mut i = 0usize;
-    let mut depth = 0usize;
-    let mut starts_unit = false;
-
-    while i < bytes.len() {
-        let mut spaces = 0usize;
-        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-            spaces += 1;
-            i += 1;
+/// Whether `line` is a thematic break: three or more `*`, `-` or `_`, all
+/// the same, with only spaces and tabs between them (Node's `isThematicBreak`).
+fn is_thematic_break(line: &str) -> bool {
+    let mut marker = 0u8;
+    let mut count = 0usize;
+    for b in line.bytes() {
+        if b == b' ' || b == b'\t' {
+            continue;
         }
-        if spaces >= 4 || i >= bytes.len() {
+        if !matches!(b, b'*' | b'-' | b'_') || (count > 0 && b != marker) {
+            return false;
+        }
+        marker = b;
+        count += 1;
+    }
+    count >= 3
+}
+
+/// Where the content of `line` starts after its markers, how deep it nests -
+/// its quote (`>`) and list (`- `, `* `, `+ `, `1. `, `1) `) markers, or its
+/// indentation in fours once it has one - and whether it starts a list item
+/// or a heading, as Node's `readLineStart` reads it. A thematic break is all
+/// markers and nests nothing.
+fn measure_line_prefix(line: &str) -> (usize, usize, bool) {
+    if is_thematic_break(line) {
+        return (line.len(), 0, false);
+    }
+    let bytes = line.as_bytes();
+    // The character after a marker: a space, a tab or the end of the line.
+    let ends_marker = |pos: usize| bytes.get(pos).is_none_or(|&b| b == b' ' || b == b'\t');
+    let mut index = 0usize;
+    let mut depth = 0usize;
+    // The indentation of the first list marker or heading, once there is one.
+    let mut first_marker_indentation: Option<usize> = None;
+    // The columns of white space before and between the markers (a tab is 4).
+    let mut columns = 0usize;
+
+    loop {
+        let mut after = index;
+        while after < bytes.len() && (bytes[after] == b' ' || bytes[after] == b'\t') {
+            columns += if bytes[after] == b'\t' { 4 } else { 1 };
+            after += 1;
+        }
+        if after >= bytes.len() {
+            index = after;
             break;
         }
-        let b = bytes[i];
-        if b == b'>' {
+        let indentation = after - index;
+        let b = bytes[after];
+        if b == b'>' && first_marker_indentation.is_none() && indentation <= 3 {
             depth += 1;
-            i += 1;
-            if bytes.get(i) == Some(&b' ') {
-                i += 1;
+            index = after + 1;
+            if bytes.get(index).is_some_and(|&c| c == b' ' || c == b'\t') {
+                index += 1;
             }
             continue;
         }
-        if matches!(b, b'-' | b'*' | b'+') {
-            let next = bytes.get(i + 1).copied();
-            if next.is_none() || matches!(next, Some(b' ' | b'\t')) {
-                depth += 1;
-                starts_unit = true;
-                i += 1;
-                if i < bytes.len() {
-                    i += 1;
-                }
-                continue;
+        if b == b'>' && first_marker_indentation.is_some() {
+            // A quote inside a list item: it nests as deep.
+            depth += 1;
+            index = after + 1;
+            continue;
+        }
+        if matches!(b, b'-' | b'*' | b'+') && ends_marker(after + 1) {
+            depth += 1;
+            first_marker_indentation.get_or_insert(indentation);
+            index = after + 1;
+            continue;
+        }
+        let mut digits_end = after;
+        while digits_end < bytes.len()
+            && digits_end - after < 9
+            && bytes[digits_end].is_ascii_digit()
+        {
+            digits_end += 1;
+        }
+        if digits_end > after
+            && matches!(bytes.get(digits_end), Some(b'.' | b')'))
+            && ends_marker(digits_end + 1)
+        {
+            depth += 1;
+            first_marker_indentation.get_or_insert(indentation);
+            index = digits_end + 1;
+            continue;
+        }
+        if b == b'#' && first_marker_indentation.is_none() && indentation <= 3 {
+            let hashes = bytes[after..].iter().take_while(|&&c| c == b'#').count();
+            if hashes <= 6 && ends_marker(after + hashes) {
+                first_marker_indentation = Some(indentation);
             }
         }
-        if b.is_ascii_digit() {
-            let mut d = i;
-            while d < bytes.len() && d - i < 9 && bytes[d].is_ascii_digit() {
-                d += 1;
-            }
-            if matches!(bytes.get(d), Some(b'.' | b')'))
-                && matches!(bytes.get(d + 1), None | Some(b' ' | b'\t'))
-            {
-                depth += 1;
-                starts_unit = true;
-                i = (d + 2).min(bytes.len());
-                continue;
-            }
-        }
-        if b == b'#' {
-            starts_unit = true;
-        }
+        index = after;
         break;
     }
 
-    (depth, starts_unit)
+    let has_text = index < bytes.len();
+    let nesting_depth = match first_marker_indentation {
+        Some(_) => depth.max(columns / 4),
+        None if depth > 0 => depth.max(columns / 4),
+        None => depth,
+    };
+    let starts_unit =
+        first_marker_indentation.is_some_and(|indentation| indentation <= 3) && has_text;
+    (index, nesting_depth, starts_unit)
 }
 
 /// Counts inline Markdown starter characters in `slice` in linear time.
@@ -970,7 +1045,7 @@ pub fn get_word_punctuation_work(slice: &str) -> usize {
 fn has_line_nested_deeper_than(text: &str, max_depth: usize) -> bool {
     for line in text.split('\n') {
         let stripped = line.strip_suffix('\r').unwrap_or(line);
-        let (depth, _) = measure_line_prefix(stripped);
+        let (_, depth, _) = measure_line_prefix(stripped);
         if depth > max_depth {
             return true;
         }
@@ -1085,9 +1160,6 @@ fn read_segments(text: &str, limits: SlowMarkdownLimits) -> Vec<Segment> {
                           longest_u: &mut usize,
                           longest_ul: &mut usize,
                           total_work: &mut usize| {
-            if *u_lines == 0 {
-                return;
-            }
             *longest_u = (*longest_u).max(*u_chars);
             *longest_ul = (*longest_ul).max(*u_lines);
             let unit_work = u_starters
@@ -1106,7 +1178,8 @@ fn read_segments(text: &str, limits: SlowMarkdownLimits) -> Vec<Segment> {
             if l_raw.bytes().all(|b| b == b' ' || b == b'\t') {
                 break;
             }
-            let (depth, starts_unit) = measure_line_prefix(l_raw);
+            let (content_start, depth, starts_unit) = measure_line_prefix(l_raw);
+            let content = &l_raw[content_start..];
             if starts_unit && unit_lines > 0 {
                 flush_unit(
                     &mut unit_chars,
@@ -1119,15 +1192,25 @@ fn read_segments(text: &str, limits: SlowMarkdownLimits) -> Vec<Segment> {
                 );
             }
             max_depth = max_depth.max(depth);
-            let pipes = l_raw.bytes().filter(|&b| b == b'|').count();
+            // The "|" no backslash escapes, after the line's markers (Node's
+            // getPipeCount).
+            let pipes = content
+                .bytes()
+                .enumerate()
+                .filter(|&(at, b)| {
+                    b == b'|'
+                        && (at + content_start == 0
+                            || l_raw.as_bytes()[at + content_start - 1] != b'\\')
+                })
+                .count();
             max_cells = max_cells.max(pipes);
 
             let line_starters = get_inline_character_count(
-                l_raw,
+                content,
                 limits.count_url_literals,
                 limits.count_word_underscores,
             );
-            let line_word_work = get_word_punctuation_work(l_raw);
+            let line_word_work = get_word_punctuation_work(content);
             unit_chars = unit_chars.saturating_add(l_raw.len() + 1);
             unit_inline_starters = unit_inline_starters.saturating_add(line_starters);
             unit_word_work = unit_word_work.saturating_add(line_word_work);
@@ -1164,11 +1247,13 @@ fn read_segments(text: &str, limits: SlowMarkdownLimits) -> Vec<Segment> {
 fn segment_lines(seg: Segment, hold_code_content: bool) -> usize {
     match seg {
         Segment::Run(r) => r.lines,
+        // Its fences, and its content: one line when that is held back, as in
+        // Node's getCodeBlockLines.
         Segment::Code(c) => {
-            if hold_code_content {
-                3
+            2 + if hold_code_content {
+                c.content_lines.min(1)
             } else {
-                c.content_lines.saturating_add(2)
+                c.content_lines
             }
         }
     }
@@ -1219,7 +1304,9 @@ fn choose_segments_to_hold_back(
                 }
             })
             .collect();
-        candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
+        // The costliest first and, of those that cost the same, the last
+        // first: the start of the text stays in view, as in Node.
+        candidates.sort_by_key(|&(idx, work)| std::cmp::Reverse((work, idx)));
         for (idx, work) in candidates {
             if total_inline_work <= limits.max_inline_work {
                 break;
@@ -1244,7 +1331,7 @@ fn choose_segments_to_hold_back(
             .filter(|(idx, _)| !held.contains(idx))
             .map(|(idx, &s)| (idx, segment_lines(s, limits.hold_back_code_block_content)))
             .collect();
-        candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
+        candidates.sort_by_key(|&(idx, lines)| std::cmp::Reverse((lines, idx)));
         for (idx, lines) in candidates {
             if total_lines <= limits.max_lines {
                 break;
@@ -1283,6 +1370,15 @@ where
     FL: FnMut(&str) -> String,
     FC: FnMut(&str) -> String,
 {
+    hold_back_slow_markdown_with(text, limits, &mut hold_lines, &mut hold_code)
+}
+
+fn hold_back_slow_markdown_with(
+    text: &str,
+    limits: SlowMarkdownLimits,
+    hold_lines: &mut dyn FnMut(&str) -> String,
+    hold_code: &mut dyn FnMut(&str) -> String,
+) -> String {
     let mut applied = limits;
     if text.len() <= SLOW_MARKDOWN_MIN_LENGTH {
         if !has_line_nested_deeper_than(text, limits.max_nesting_depth) {
@@ -1327,7 +1423,7 @@ where
                          out: &mut String,
                          changed: &mut bool,
                          copied_up_to: &mut usize,
-                         hold_lines: &mut FL| {
+                         hold_lines: &mut dyn FnMut(&str) -> String| {
         if let Some((ss, se)) = stretch.take() {
             if !*changed {
                 out.reserve(text.len().min(64 * 1024));
@@ -1353,7 +1449,7 @@ where
             &mut out,
             &mut changed,
             &mut copied_up_to,
-            &mut hold_lines,
+            hold_lines,
         );
 
         if let Segment::Code(block) = seg {
@@ -1374,7 +1470,7 @@ where
         &mut out,
         &mut changed,
         &mut copied_up_to,
-        &mut hold_lines,
+        hold_lines,
     );
 
     if !changed {
@@ -1467,8 +1563,12 @@ struct DataUse {
 /// `<data:image/...>` outside fenced code blocks and inline code spans.
 fn scan_data_url_uses(markdown: &str) -> (Vec<DataUse>, Vec<(usize, usize)>, Vec<String>) {
     let mut uses = Vec::new();
+    let mut data_defs = Vec::new();
     let mut non_data_def_ranges = Vec::new();
     let mut non_data_defs = Vec::new();
+    // Every link reference definition, in order: what it holds is no inline
+    // content, as Node reads it.
+    let mut definition_ranges: Vec<(usize, usize)> = Vec::new();
     let bytes = markdown.as_bytes();
 
     // Precompute fenced code line byte ranges.
@@ -1515,26 +1615,33 @@ fn scan_data_url_uses(markdown: &str) -> (Vec<DataUse>, Vec<(usize, usize)>, Vec
             }
         }
 
-        // Check link reference definition `[label]: url`.
+        // Check link reference definition `[label]: url`. Like Node's, it runs
+        // from its `[` to the end of its line, without the line ending.
         let trimmed = raw.trim_start_matches([' ', '\t']);
+        let (def_start, def_end) = (ls + raw.len() - trimmed.len(), ls + raw.len());
         if let Some(after_bracket) = trimmed.strip_prefix('[') {
             if let Some(close) = after_bracket.find("]:") {
                 let label = &after_bracket[..close];
                 let dest = after_bracket[close + 2..].trim();
                 let dest_word = dest.split_whitespace().next().unwrap_or("");
+                // A definition needs a label and an address.
+                if label.is_empty() || dest_word.is_empty() {
+                    continue;
+                }
+                definition_ranges.push((def_start, def_end));
                 if dest_word.len() >= 5 && dest_word.as_bytes()[..5].eq_ignore_ascii_case(b"data:")
                 {
-                    uses.push(DataUse {
-                        start: ls,
-                        end: (le + 1).min(bytes.len()),
+                    data_defs.push(DataUse {
+                        start: def_start,
+                        end: def_end,
                         is_image: false,
                         alt_or_text: String::new(),
                         url: dest_word.to_owned(),
                         image: None,
                         standalone_line: None,
                     });
-                } else if !dest_word.is_empty() && !label.is_empty() {
-                    non_data_def_ranges.push((ls, (le + 1).min(bytes.len())));
+                } else {
+                    non_data_def_ranges.push((def_start, def_end));
                     non_data_defs.push(format!("[{label}]: {dest_word}"));
                 }
             }
@@ -1551,10 +1658,22 @@ fn scan_data_url_uses(markdown: &str) -> (Vec<DataUse>, Vec<(usize, usize)>, Vec
             .is_some_and(|&(st, en)| pos >= st && pos < en)
     };
 
+    let definition_end = |pos: usize| -> Option<usize> {
+        let idx = definition_ranges.partition_point(|&(_, e)| e <= pos);
+        definition_ranges
+            .get(idx)
+            .filter(|&&(st, _)| pos >= st)
+            .map(|&(_, en)| en)
+    };
+
     let mut i = 0usize;
     while i < bytes.len() {
         if in_fenced(i) {
             i += 1;
+            continue;
+        }
+        if let Some(end) = definition_end(i) {
+            i = end;
             continue;
         }
         // Skip inline code spans.
@@ -1746,8 +1865,24 @@ fn scan_data_url_uses(markdown: &str) -> (Vec<DataUse>, Vec<(usize, usize)>, Vec
         i = cp + 1;
     }
 
+    // A definition inside a link's text is that text: in Node it cannot
+    // interrupt the paragraph. The inline uses were found in order.
+    let inside_inline_use = |pos: usize| {
+        let idx = uses.partition_point(|u: &DataUse| u.start <= pos);
+        idx > 0 && pos < uses[idx - 1].end
+    };
+    let data_defs: Vec<DataUse> = data_defs
+        .into_iter()
+        .filter(|d| !inside_inline_use(d.start))
+        .collect();
+    let (def_ranges, defs): (Vec<(usize, usize)>, Vec<String>) = non_data_def_ranges
+        .into_iter()
+        .zip(non_data_defs)
+        .filter(|&((start, _), _)| !inside_inline_use(start))
+        .unzip();
+    uses.extend(data_defs);
     uses.sort_by_key(|u| u.start);
-    (uses, non_data_def_ranges, non_data_defs)
+    (uses, def_ranges, defs)
 }
 
 /// Inline `data:` image extractor and sanitizer for Slack and Microsoft Teams.
@@ -1773,10 +1908,9 @@ impl ChatInlineImages {
         let placeholder_md = escape_markdown_inline(CHAT_IMAGE_PLACEHOLDER);
         let mut out = String::with_capacity(markdown.len().min(64 * 1024));
         let mut cursor = 0usize;
+        // The uses do not overlap: a use is not looked for inside another,
+        // nor inside a definition.
         for u in uses {
-            if u.start < cursor {
-                continue;
-            }
             out.push_str(&markdown[cursor..u.start]);
             let replacement = if u.is_image {
                 let escaped_alt = to_chat_text(&u.alt_or_text);
@@ -1840,51 +1974,33 @@ impl ChatInlineImages {
         let mut deferred_images: Vec<ChatInlineImage> = Vec::new();
         let mut cursor = 0usize;
 
+        // A text piece is pushed only before an image piece and at the end, so
+        // it never follows another text piece. Taking blank lines off the start
+        // and line breaks off the end leaves whatever is not white space.
         let push_text_piece = |pieces: &mut Vec<ChatMarkdownPiece>, buf: &mut String| {
             let text = std::mem::take(buf);
             if text.trim().is_empty() {
                 return;
             }
             let cleaned = strip_leading_blank_lines(&text).trim_end_matches(['\r', '\n']);
-            if cleaned.trim().is_empty() {
-                return;
-            }
-            if let Some(ChatMarkdownPiece::Markdown(prev)) = pieces.last_mut() {
-                prev.push_str("\n\n");
-                prev.push_str(cleaned);
-            } else {
-                pieces.push(ChatMarkdownPiece::Markdown(cleaned.to_owned()));
-            }
+            pieces.push(ChatMarkdownPiece::Markdown(cleaned.to_owned()));
         };
 
         let mut def_idx = 0usize;
+        // Each definition lies inside one of the slices between the uses and
+        // the image lines: none is inside a use or on an image's line.
         let append_slice_without_defs =
             |buf: &mut String, start: usize, end: usize, def_idx: &mut usize| {
                 let mut pos = start;
-                while *def_idx < def_ranges.len() && def_ranges[*def_idx].1 <= start {
+                while let Some(&(ds, de)) = def_ranges.get(*def_idx).filter(|&&(ds, _)| ds < end) {
+                    buf.push_str(&markdown[pos..ds]);
+                    pos = de;
                     *def_idx += 1;
                 }
-                while *def_idx < def_ranges.len() && def_ranges[*def_idx].0 < end {
-                    let (ds, de) = def_ranges[*def_idx];
-                    if ds > pos {
-                        buf.push_str(&markdown[pos..ds]);
-                    }
-                    pos = de.min(end);
-                    if de <= end {
-                        *def_idx += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if pos < end {
-                    buf.push_str(&markdown[pos..end]);
-                }
+                buf.push_str(&markdown[pos..end]);
             };
 
         for u in uses {
-            if u.start < cursor {
-                continue;
-            }
             if let (Some(img), Some((ls, le))) = (&u.image, u.standalone_line) {
                 append_slice_without_defs(&mut pending_text, cursor, ls, &mut def_idx);
                 push_text_piece(&mut pieces, &mut pending_text);
@@ -1991,7 +2107,10 @@ pub fn parse_markdown_image_width(raw: &str) -> Option<u32> {
     if trimmed.is_empty() || trimmed.len() > 5 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let val: u32 = trimmed.parse().ok()?;
+    // At most five digits: the number always fits.
+    let val = trimmed
+        .bytes()
+        .fold(0u32, |val, digit| val * 10 + u32::from(digit - b'0'));
     if (MIN_MARKDOWN_IMAGE_WIDTH_PX..=MAX_MARKDOWN_IMAGE_WIDTH_PX).contains(&val) {
         Some(val)
     } else {
@@ -2004,21 +2123,17 @@ pub fn clamp_markdown_image_width(width: f64, min: Option<u32>, max: Option<u32>
     let lo = min
         .unwrap_or(MIN_MARKDOWN_IMAGE_WIDTH_PX)
         .max(MIN_MARKDOWN_IMAGE_WIDTH_PX);
+    // Node: Math.min(MAX, Math.max(min, max)) - the maximum wins over a
+    // minimum above it.
     let hi = max
         .unwrap_or(MAX_MARKDOWN_IMAGE_WIDTH_PX)
-        .min(MAX_MARKDOWN_IMAGE_WIDTH_PX)
-        .max(lo);
+        .max(lo)
+        .min(MAX_MARKDOWN_IMAGE_WIDTH_PX);
     if !width.is_finite() {
         return lo;
     }
-    let rounded = width.round();
-    if rounded <= f64::from(lo) {
-        lo
-    } else if rounded >= f64::from(hi) {
-        hi
-    } else {
-        rounded as u32
-    }
+    // Node: Math.min(max, Math.max(min, Math.round(width))).
+    width.round().max(f64::from(lo)).min(f64::from(hi)) as u32
 }
 
 /// Extracts `#width=24..4096` from a Markdown image URL while preserving other fragment params.
@@ -2047,8 +2162,10 @@ pub fn parse_markdown_image_size(raw_url: &str) -> ParsedMarkdownImageSize {
     let mut kept = Vec::new();
     let mut width = None;
     for part in fragment.split('&') {
+        // Node: /^width=(\d{1,5})$/ - digits only, no white space around them.
         if let Some(val_str) = part.strip_prefix("width=") {
-            if let Some(w) = parse_markdown_image_width(val_str) {
+            let digits_only = val_str.bytes().all(|b| b.is_ascii_digit());
+            if let Some(w) = parse_markdown_image_width(val_str).filter(|_| digits_only) {
                 width = Some(w);
                 continue;
             }

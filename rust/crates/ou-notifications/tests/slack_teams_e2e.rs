@@ -354,10 +354,16 @@ async fn teams_four_cloud_table_ssrf_jwks_rs256_and_card_retry_ladder() -> TestR
     );
 
     // @odata.nextLink and Incoming Webhook allowlists
-    assert!(
-        validate_graph_next_link("https://graph.microsoft.com/v1.0/teams?$skiptoken=1").is_ok()
-    );
-    assert!(validate_graph_next_link("https://evil.com/v1.0/teams").is_err());
+    assert!(validate_graph_next_link(
+        "https://graph.microsoft.com/v1.0/teams?$skiptoken=1",
+        MicrosoftTeamsCloud::Commercial
+    )
+    .is_ok());
+    assert!(validate_graph_next_link(
+        "https://evil.com/v1.0/teams",
+        MicrosoftTeamsCloud::Commercial
+    )
+    .is_err());
     assert!(is_valid_teams_incoming_webhook_url(
         "https://contoso.webhook.office.com/webhookb2/abc"
     ));
@@ -601,8 +607,11 @@ async fn teams_four_cloud_table_ssrf_jwks_rs256_and_card_retry_ladder() -> TestR
         .await?;
     assert_eq!(graph_tok, "ms-access-tok");
 
+    // Long enough that the 20 KiB rung's card is cut shorter than the refused
+    // 40 KiB one: a rung whose card is the one just refused is skipped.
+    let ladder_md = format!("{img_md}\n\n{}", "word ".repeat(3_000));
     let sent = teams
-        .send_proactive_card(Some(&base), "conv-1", &bot_tok, "DB Alert", &img_md, &[])
+        .send_proactive_card(Some(&base), "conv-1", &bot_tok, "DB Alert", &ladder_md, &[])
         .await?;
     assert_eq!(sent.activity_id, "act-999");
     assert!(sent.stripped_images);

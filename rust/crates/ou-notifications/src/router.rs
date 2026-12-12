@@ -4,10 +4,12 @@ use crate::email::{
     verify_sendgrid_event, EmailMessage, EmailTemplateEngine, MailTransport,
 };
 use crate::messaging_push::{
-    can_transition_whatsapp_status, send_signed_webhook, verify_whatsapp_signature,
-    whatsapp_unknown_id_http_status, ExpoPushClient, ExpoPushTarget, TelegramClient,
-    WhatsAppClient, WhatsAppDeliveryStatus,
+    can_transition_whatsapp_status, is_valid_telegram_secret_token, send_signed_webhook,
+    verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient, ExpoPushTarget,
+    ExpoRelayOutcome, TelegramClient, WhatsAppClient, WhatsAppDeliveryStatus,
+    WhatsAppSendsOnTheirWay,
 };
+use crate::rules::js_number;
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use crate::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsClient, TeamsCardButton};
 use crate::voice_sms::{
@@ -17,8 +19,9 @@ use crate::voice_sms::{
     GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput, TwilioClient, TwimlStep,
 };
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{OriginalUri, Path, Query, State};
+use axum::http::uri::PathAndQuery;
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -30,7 +33,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
 /// Provider secrets used by `POST /email/events/{provider}`.
@@ -63,6 +66,8 @@ pub struct NotificationRouterState {
     pub whatsapp_app_secret: Option<String>,
     pub whatsapp_verify_token: Option<String>,
     pub whatsapp_statuses: Mutex<HashMap<String, WhatsAppDeliveryStatus>>,
+    /// The `/whatsapp/send` requests Meta has not answered yet.
+    pub whatsapp_sends: WhatsAppSendsOnTheirWay,
     pub expo_client: Option<Arc<ExpoPushClient>>,
     pub slack_client: Option<Arc<SlackClient>>,
     pub slack_signing_secret: Option<String>,
@@ -108,6 +113,7 @@ impl Default for NotificationRouterState {
             whatsapp_app_secret: None,
             whatsapp_verify_token: None,
             whatsapp_statuses: Mutex::new(HashMap::new()),
+            whatsapp_sends: WhatsAppSendsOnTheirWay::default(),
             expo_client: None,
             slack_client: None,
             slack_signing_secret: None,
@@ -140,13 +146,35 @@ fn parse_form_params(body: &[u8]) -> BTreeMap<String, Vec<String>> {
     map
 }
 
-fn candidate_twilio_urls(base_url: &str, path: &str) -> Vec<String> {
-    let base = base_url.trim_end_matches('/');
-    let rewritten = rewrite_twilio_public_path(path);
-    let mut urls = vec![format!("{base}{path}")];
-    let alt = format!("{base}{rewritten}");
-    if !urls.contains(&alt) {
-        urls.push(alt);
+/// The first value of a forwarded header: a chain of proxies lists one per hop
+/// (`https, http`), the first being what the caller used.
+fn first_forwarded_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    header_str(headers, name)
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// The public URLs Twilio may have signed a webhook request at, as Node's
+/// `getTwilioWebhookUrls` (`Common/Server/Utils/TwilioWebhookSignature.ts`) builds
+/// them: the request's own path and query, behind the ingress's `/api/notification`
+/// to `/notification` rewrite, at the scheme and host the request names and at the
+/// configured public base URL, each once. Twilio signs the exact URL it called, so
+/// the path is never taken from anything but the request itself.
+fn twilio_webhook_urls(public_base_url: &str, headers: &HeaderMap, uri: &Uri) -> Vec<String> {
+    let path = rewrite_twilio_public_path(uri.path_and_query().map_or("/", PathAndQuery::as_str));
+    let mut urls = Vec::with_capacity(2);
+    let host = first_forwarded_value(headers, "x-forwarded-host")
+        .or_else(|| first_forwarded_value(headers, header::HOST.as_str()));
+    if let Some(host) = host {
+        let scheme = first_forwarded_value(headers, "x-forwarded-proto")
+            .or(uri.scheme_str())
+            .unwrap_or("http");
+        urls.push(format!("{scheme}://{host}{path}"));
+    }
+    let configured = format!("{}{path}", public_base_url.trim_end_matches('/'));
+    if !urls.contains(&configured) {
+        urls.push(configured);
     }
     urls
 }
@@ -369,73 +397,85 @@ async fn handle_subscriber_preview(
     }
 }
 
+/// A secret saved to check a mail service's events with: `None` when unset or empty
+/// (Node's `EmailEventIntake.isSetUp` reads both as "not set up").
+fn saved_secret(secret: &Option<String>) -> Option<&str> {
+    secret.as_deref().filter(|value| !value.is_empty())
+}
+
+/// `POST /email/events/{provider}`, answered as Node's `API/EmailEvents.ts` and
+/// `Services/EmailEvents/EmailEventIntake.ts` answer it: `404` for a provider whose
+/// events the server does not read, `403` while nothing is saved to check its events
+/// with, `401` for a post not signed with what is saved, `200` once verified.
 async fn handle_email_events(
     State(state): State<Arc<NotificationRouterState>>,
     Path(provider): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let now = Utc::now().timestamp();
-    let verification = match provider.to_ascii_lowercase().as_str() {
+    let secrets = &state.email_event_secrets;
+    let not_set_up = || {
+        json_error(
+            StatusCode::FORBIDDEN,
+            "nothing is saved to check this mail service's events with",
+        )
+    };
+    let verification = match provider.as_str() {
         "sendgrid" => {
-            let Some(key) = state
-                .email_event_secrets
-                .sendgrid_verification_key
-                .as_deref()
-            else {
-                return json_error(StatusCode::UNAUTHORIZED, "sendgrid key not configured");
+            let Some(key) = saved_secret(&secrets.sendgrid_verification_key) else {
+                return not_set_up();
             };
             let sig = header_str(&headers, "x-twilio-email-event-webhook-signature");
             let ts = header_str(&headers, "x-twilio-email-event-webhook-timestamp");
-            let raw_body = String::from_utf8_lossy(&body);
-            verify_sendgrid_event(key, sig, ts, &raw_body)
+            verify_sendgrid_event(key, sig, ts, &String::from_utf8_lossy(&body))
         }
         "mailgun" => {
-            let Some(key) = state.email_event_secrets.mailgun_signing_key.as_deref() else {
-                return json_error(StatusCode::UNAUTHORIZED, "mailgun key not configured");
+            let Some(key) = saved_secret(&secrets.mailgun_signing_key) else {
+                return not_set_up();
             };
-            let parsed: Value = match serde_json::from_slice(&body) {
-                Ok(v) => v,
-                Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid json"),
+            let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
+                return json_error(StatusCode::BAD_REQUEST, "invalid json");
             };
             verify_mailgun_event(key, &parsed)
         }
         "postmark" => {
-            let Some(user) = state.email_event_secrets.postmark_basic_username.as_deref() else {
-                return json_error(StatusCode::UNAUTHORIZED, "postmark auth not configured");
+            let (Some(user), Some(pass)) = (
+                saved_secret(&secrets.postmark_basic_username),
+                saved_secret(&secrets.postmark_basic_password),
+            ) else {
+                return not_set_up();
             };
-            let Some(pass) = state.email_event_secrets.postmark_basic_password.as_deref() else {
-                return json_error(StatusCode::UNAUTHORIZED, "postmark auth not configured");
-            };
-            let auth = header_str(&headers, "authorization");
-            verify_postmark_event(user, pass, auth)
+            verify_postmark_event(user, pass, header_str(&headers, "authorization"))
         }
         "resend" => {
-            let Some(sec) = state.email_event_secrets.resend_webhook_secret.as_deref() else {
-                return json_error(StatusCode::UNAUTHORIZED, "resend secret not configured");
+            let Some(secret) = saved_secret(&secrets.resend_webhook_secret) else {
+                return not_set_up();
             };
             let id = header_str(&headers, "svix-id").unwrap_or("");
             let ts = header_str(&headers, "svix-timestamp").unwrap_or("");
             let sig = header_str(&headers, "svix-signature").unwrap_or("");
-            verify_resend_event(sec, id, ts, sig, &body, now)
+            verify_resend_event(secret, id, ts, sig, &body, Utc::now().timestamp())
         }
-        "amazon-ses" | "ses" | "sns" => {
-            let parsed: Value = match serde_json::from_slice(&body) {
-                Ok(v) => v,
-                Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid json"),
+        "amazon-ses" => {
+            if secrets.sns_allowed_topic_arns.is_empty() {
+                return not_set_up();
+            }
+            let Some(message) = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .filter(Value::is_object)
+            else {
+                return json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "the message is not signed the way Amazon SNS signs one",
+                );
             };
-            verify_amazon_sns_event(
-                &parsed,
-                &state.email_event_secrets.sns_allowed_topic_arns,
-                |cert_url| {
-                    state
-                        .email_event_secrets
-                        .sns_cert_pem_by_url
-                        .get(cert_url)
-                        .cloned()
-                        .ok_or_else(|| "certificate not cached".to_owned())
-                },
-            )
+            verify_amazon_sns_event(&message, &secrets.sns_allowed_topic_arns, |cert_url| {
+                secrets
+                    .sns_cert_pem_by_url
+                    .get(cert_url)
+                    .cloned()
+                    .ok_or_else(|| "certificate not cached".to_owned())
+            })
         }
         _ => return json_error(StatusCode::NOT_FOUND, "unknown email event provider"),
     };
@@ -447,11 +487,10 @@ async fn handle_email_events(
         )
             .into_response()
     } else {
+        // Every refusal carries its reason (`EmailEventVerification::refused`).
         json_error(
             StatusCode::UNAUTHORIZED,
-            verification
-                .message
-                .unwrap_or_else(|| "signature verification failed".to_owned()),
+            verification.message.unwrap_or_default(),
         )
     }
 }
@@ -588,48 +627,55 @@ async fn handle_call_gather_input(
         .into_response()
 }
 
+/// A Twilio delivery-status callback, held to both locks Node's `API/SMS.ts` and
+/// `API/Call.ts` status callbacks hold it to: the URL token and Twilio's signature of
+/// the URL it called. A request failing either is refused with `403`.
 async fn handle_twilio_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path(token): Path<String>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let Some(expected_token) = state.twilio_callback_token.as_deref() else {
-        return json_error(StatusCode::UNAUTHORIZED, "callback token not configured");
+        return json_error(StatusCode::FORBIDDEN, "callback token not configured");
     };
     let Some(auth_token) = state.twilio_webhook_auth_token.as_deref() else {
-        return json_error(StatusCode::UNAUTHORIZED, "twilio auth token not configured");
+        return json_error(StatusCode::FORBIDDEN, "twilio auth token not configured");
     };
     let sig = header_str(&headers, "x-twilio-signature").unwrap_or("");
-    let path_hdr = header_str(&headers, "x-forwarded-uri").unwrap_or("/sms/status-callback");
-    let candidates = candidate_twilio_urls(&state.twilio_public_base_url, path_hdr);
+    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
     let params = parse_form_params(&body);
     if !verify_twilio_webhook_signature(
         auth_token,
         sig,
-        &candidates,
+        &urls,
         &params,
         Some(expected_token),
         Some(&token),
     ) {
-        return json_error(StatusCode::UNAUTHORIZED, "invalid twilio signature");
+        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
+/// An incoming call, answered only when Twilio signed it (Node's `API/IncomingCall.ts`,
+/// `TwilioCallProvider.validateWebhookSignature`): no auth token to check the signature
+/// with refuses the call rather than skipping the check.
 async fn handle_incoming_call_webhook(
     State(state): State<Arc<NotificationRouterState>>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(auth_token) = state.twilio_webhook_auth_token.as_deref() {
-        let sig = header_str(&headers, "x-twilio-signature").unwrap_or("");
-        let path_hdr = header_str(&headers, "x-forwarded-uri").unwrap_or("/incoming-call/webhook");
-        let candidates = candidate_twilio_urls(&state.twilio_public_base_url, path_hdr);
-        let params = parse_form_params(&body);
-        if !verify_twilio_webhook_signature(auth_token, sig, &candidates, &params, None, None) {
-            return json_error(StatusCode::UNAUTHORIZED, "invalid twilio signature");
-        }
+    let Some(auth_token) = state.twilio_webhook_auth_token.as_deref() else {
+        return json_error(StatusCode::FORBIDDEN, "twilio auth token not configured");
+    };
+    let sig = header_str(&headers, "x-twilio-signature").unwrap_or("");
+    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
+    let params = parse_form_params(&body);
+    if !verify_twilio_webhook_signature(auth_token, sig, &urls, &params, None, None) {
+        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
     }
     let keypad_tok = sign_keypad_token(
         &state.keypad_signing_secret,
@@ -712,6 +758,9 @@ async fn handle_call_and_sms_gateway_test(
     handle_call_and_sms_gateway_send(State(state), Json(req)).await
 }
 
+/// A Call & SMS Gateway status callback, held to the URL token and the gateway's
+/// `X-OneUptime-Signature`; Node's `API/CallAndSmsGateway.ts` refuses a request
+/// failing either with `403`.
 async fn handle_gateway_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path(token): Path<String>,
@@ -720,19 +769,16 @@ async fn handle_gateway_status_callback(
 ) -> Response {
     let Some(expected_token) = state.gateway_callback_token.as_deref() else {
         return json_error(
-            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
             "gateway callback token not configured",
         );
     };
     let Some(client) = &state.gateway_client else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "call and sms gateway not configured",
-        );
+        return json_error(StatusCode::FORBIDDEN, "call and sms gateway not configured");
     };
     let sig = header_str(&headers, "x-oneuptime-signature").unwrap_or("");
     if !verify_gateway_status_callback(&client.secret, sig, &body, expected_token, &token) {
-        return json_error(StatusCode::UNAUTHORIZED, "invalid gateway callback");
+        return json_error(StatusCode::FORBIDDEN, "invalid gateway callback");
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -844,18 +890,34 @@ async fn handle_telegram_send(
     }
 }
 
+/// Telegram's webhook, as Node's `API/Telegram.ts` serves it: a missing or weak
+/// configured secret disables the webhook (`503`) instead of turning authentication
+/// off, and an update not carrying the exact secret is refused (`403`) before its
+/// body is read.
 async fn handle_telegram_webhook(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
-    Json(payload): Json<Value>,
+    body: Bytes,
 ) -> Response {
-    if let Some(expected) = state.telegram_webhook_secret.as_deref() {
-        let got = header_str(&headers, "x-telegram-bot-api-secret-token").unwrap_or("");
-        if !constant_time_str_eq(got, expected) {
-            return json_error(StatusCode::UNAUTHORIZED, "invalid telegram secret token");
-        }
+    let Some(expected) = state
+        .telegram_webhook_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|secret| is_valid_telegram_secret_token(secret))
+    else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "telegram webhook secret not configured",
+        );
+    };
+    let got = header_str(&headers, "x-telegram-bot-api-secret-token").unwrap_or("");
+    if !constant_time_str_eq(got, expected) {
+        return json_error(StatusCode::FORBIDDEN, "invalid telegram secret token");
     }
-    let update_id = payload.get("update_id").and_then(Value::as_i64);
+    let Ok(update) = serde_json::from_slice::<Value>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid json");
+    };
+    let update_id = update.get("update_id").and_then(Value::as_i64);
     (
         StatusCode::OK,
         Json(json!({ "ok": true, "update_id": update_id })),
@@ -885,10 +947,13 @@ async fn handle_whatsapp_send(
             "whatsapp client not configured",
         );
     };
+    // On its way until Meta answers and the message's id is written: a status Meta
+    // sends before then is asked for again. Dropped at the end, after the id is in.
+    let _on_its_way = state.whatsapp_sends.start();
     match client
         .send_template_message(
-            &req.phone_number_id,
             &req.access_token,
+            &req.phone_number_id,
             &req.to,
             &req.template_name,
             &req.language_code,
@@ -919,71 +984,142 @@ struct WhatsAppVerifyQuery {
     challenge: Option<String>,
 }
 
+/// Meta's webhook verification, as Node's `API/WhatsApp.ts` (`GET /webhook`) answers
+/// it: only a `subscribe` request carrying a challenge is answered (`400` otherwise),
+/// echoing the challenge when the verify token matches the configured one (`403`
+/// otherwise, and always while none is configured).
 async fn handle_whatsapp_webhook_verify(
     State(state): State<Arc<NotificationRouterState>>,
     Query(q): Query<WhatsAppVerifyQuery>,
 ) -> Response {
-    let expected = state.whatsapp_verify_token.as_deref().unwrap_or("");
-    if q.mode.as_deref() == Some("subscribe")
-        && !expected.is_empty()
-        && constant_time_str_eq(q.verify_token.as_deref().unwrap_or(""), expected)
-    {
-        return (StatusCode::OK, q.challenge.unwrap_or_default()).into_response();
+    let (Some("subscribe"), Some(challenge)) = (
+        q.mode.as_deref(),
+        q.challenge.filter(|challenge| !challenge.is_empty()),
+    ) else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "not a whatsapp webhook verification request",
+        );
+    };
+    let expected = state.whatsapp_verify_token.as_deref().map_or("", str::trim);
+    let provided = q.verify_token.as_deref().map_or("", str::trim);
+    if expected.is_empty() || !constant_time_str_eq(provided, expected) {
+        return json_error(StatusCode::FORBIDDEN, "whatsapp verification failed");
     }
-    json_error(StatusCode::FORBIDDEN, "whatsapp verification failed")
+    (StatusCode::OK, challenge).into_response()
 }
 
+/// The statuses of a Meta webhook event: `entry[].changes[].value.statuses[]` of a
+/// `whatsapp_business_account` event, where Meta puts them (Node's `API/WhatsApp.ts`).
+fn whatsapp_status_items(event: &Value) -> Vec<&Value> {
+    if event.get("object").and_then(Value::as_str) != Some("whatsapp_business_account") {
+        return Vec::new();
+    }
+    event
+        .get("entry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("changes").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|change| change.pointer("/value/statuses").and_then(Value::as_array))
+        .flatten()
+        .collect()
+}
+
+/// A status's `timestamp` in seconds, as Node's `Number()` reads it, or `None` where
+/// that is no finite number. Meta sends a string of Unix seconds. `true` and `false`
+/// would be 1 and 0, in 1970 and so never recent, as no time at all is; an array is
+/// read as its one item.
+fn whatsapp_status_seconds(timestamp: &Value) -> Option<f64> {
+    match timestamp {
+        Value::String(text) => js_number(text),
+        Value::Number(number) => number.as_f64(),
+        Value::Array(items) => match items.as_slice() {
+            [item] => whatsapp_status_seconds(item),
+            _ => None,
+        },
+        Value::Bool(_) | Value::Null | Value::Object(_) => None,
+    }
+    .filter(|seconds| seconds.is_finite())
+}
+
+/// How long before `now_ms` Meta says a status happened, in seconds rounded up, so that
+/// it is at most `WHATSAPP_UNKNOWN_ID_HARD_WINDOW_SECS` exactly when Node's
+/// `isRecentStatus` (`API/WhatsApp.ts`) finds `timestamp * 1000 >= now - 10m` in
+/// milliseconds. A status without a timestamp that is a number is never recent.
+fn whatsapp_status_age_secs(item: &Value, now_ms: i64) -> Option<i64> {
+    let seconds = whatsapp_status_seconds(item.get("timestamp")?)?;
+    Some(((now_ms as f64 - seconds * 1_000.0) / 1_000.0).ceil() as i64)
+}
+
+/// Meta's delivery statuses, authenticated as Node's `WhatsAppAuthorization` does it
+/// (the signature is the only authentication, so an unset app secret refuses every
+/// event, with `400` as every refusal there). Every status is applied before the
+/// answer, and `503` asks Meta to send the event again when a recent status names a
+/// message not known yet while a message is on its way to Meta
+/// ([`whatsapp_unknown_id_http_status`]).
 async fn handle_whatsapp_webhook_event(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(secret) = state.whatsapp_app_secret.as_deref() {
-        let sig = header_str(&headers, "x-hub-signature-256").unwrap_or("");
-        if !verify_whatsapp_signature(secret, &body, sig) {
-            return json_error(StatusCode::UNAUTHORIZED, "invalid whatsapp signature");
-        }
-    }
-    let parsed: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid json"),
+    let Some(secret) = state
+        .whatsapp_app_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|secret| !secret.is_empty())
+    else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "whatsapp app secret not configured",
+        );
     };
+    let sig = header_str(&headers, "x-hub-signature-256").unwrap_or("");
+    if !verify_whatsapp_signature(secret, &body, sig) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid whatsapp signature");
+    }
+    let Ok(event) = serde_json::from_slice::<Value>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid json");
+    };
+    let now_ms = Utc::now().timestamp_millis();
     let mut updated = 0usize;
-    if let Some(statuses) = parsed.get("statuses").and_then(Value::as_array) {
+    let mut send_again = false;
+    {
         let mut store = state.whatsapp_statuses.lock();
-        let now = Utc::now().timestamp();
-        for item in statuses {
-            let Some(msg_id) = item.get("id").and_then(Value::as_str) else {
+        for item in whatsapp_status_items(&event) {
+            let (Some(msg_id), Some(next)) = (
+                item.get("id").and_then(Value::as_str),
+                item.get("status")
+                    .and_then(|raw| WhatsAppDeliveryStatus::deserialize(raw).ok()),
+            ) else {
                 continue;
             };
-            let Some(status_str) = item.get("status").and_then(Value::as_str) else {
-                continue;
-            };
-            let next = match status_str {
-                "sent" => WhatsAppDeliveryStatus::Sent,
-                "delivered" => WhatsAppDeliveryStatus::Delivered,
-                "read" => WhatsAppDeliveryStatus::Read,
-                "failed" => WhatsAppDeliveryStatus::Failed,
-                _ => continue,
-            };
-            if let Some(&current) = store.get(msg_id) {
-                if can_transition_whatsapp_status(Some(current), next) {
-                    store.insert(msg_id.to_owned(), next);
-                    updated += 1;
+            match store.get(msg_id).copied() {
+                Some(current) => {
+                    if can_transition_whatsapp_status(Some(current), next) {
+                        store.insert(msg_id.to_owned(), next);
+                        updated += 1;
+                    }
                 }
-            } else {
-                let ts = item.get("timestamp").and_then(Value::as_i64).unwrap_or(now);
-                let age = (now - ts).max(0);
-                let status = whatsapp_unknown_id_http_status(age, false);
-                if status == StatusCode::SERVICE_UNAVAILABLE {
-                    return (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({ "retry": true, "unknown_id": msg_id })),
-                    )
-                        .into_response();
+                None => {
+                    // Looked at while the statuses are locked: a send that ends now
+                    // writes its message's id first, so a status finds one or the other.
+                    send_again |= whatsapp_status_age_secs(item, now_ms).is_some_and(|age| {
+                        let sending = state.whatsapp_sends.at(Instant::now());
+                        whatsapp_unknown_id_http_status(age, sending)
+                            == StatusCode::SERVICE_UNAVAILABLE
+                    });
                 }
             }
         }
+    }
+    if send_again {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "retry": true, "updated": updated })),
+        )
+            .into_response();
     }
     (
         StatusCode::OK,
@@ -1022,6 +1158,27 @@ async fn handle_outgoing_webhook_send(
     }
 }
 
+/// The words Node's relay answers a gone device's push with
+/// (`PushNotificationService.getRelayDeviceNotRegisteredAnswer`). A sender stops
+/// pushing to the token only on a `410` whose `details.error` says
+/// `DeviceNotRegistered` (`isRelayDeviceNotRegisteredAnswer`).
+const EXPO_DEVICE_NOT_REGISTERED_EXPLANATION: &str = "Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid.";
+
+/// Expo's refusal of a push as Node's relay answers it
+/// (`PushNotificationService.getRelayExpoRefusalAnswer`): Expo's message, and its code
+/// in `details.error` when it names one.
+fn expo_refusal_answer(refusal: &str) -> Value {
+    let refusal_json: Value = serde_json::from_str(refusal).unwrap_or(Value::Null);
+    let details = refusal_json
+        .pointer("/details/error")
+        .and_then(Value::as_str)
+        .map_or_else(|| json!({}), |code| json!({ "error": code }));
+    json!({
+        "message": refusal_json.get("message").and_then(Value::as_str).unwrap_or(refusal),
+        "details": details,
+    })
+}
+
 #[derive(Debug, Deserialize)]
 struct PushRelaySendRequest {
     targets: Vec<ExpoPushTarget>,
@@ -1037,10 +1194,26 @@ async fn handle_push_relay_send(
             "expo push client not configured",
         );
     };
+    // Answered as Node's relay (`API/PushRelay.ts`) answers: `410` when Expo says the
+    // device's token is gone, so the sender stops pushing to it, and `422` when Expo
+    // refused the push itself.
     match client.send_batch(&req.targets).await {
-        Ok(outcome) => (
+        Ok(ExpoRelayOutcome::Tickets(tickets)) => (
             StatusCode::OK,
-            Json(json!({ "outcome": format!("{outcome:?}") })),
+            Json(json!({ "success": true, "tickets": tickets })),
+        )
+            .into_response(),
+        Ok(ExpoRelayOutcome::GoneDeactivate(_)) => (
+            StatusCode::GONE,
+            Json(json!({
+                "message": EXPO_DEVICE_NOT_REGISTERED_EXPLANATION,
+                "details": { "error": "DeviceNotRegistered" },
+            })),
+        )
+            .into_response(),
+        Ok(ExpoRelayOutcome::InvalidPayload(refusal)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(expo_refusal_answer(&refusal)),
         )
             .into_response(),
         Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
@@ -1138,17 +1311,43 @@ async fn handle_server_test_send(
 // Workspace Handlers: Slack & Microsoft Teams / Bot Framework
 // ============================================================================
 
+/// Why a request to a Slack webhook is refused, as Node's `SlackAuthorization`
+/// refuses one (`400`): while no signing secret is set every request is, signed or
+/// not, and otherwise one whose signature or timestamp does not verify.
+fn slack_request_refusal(
+    state: &NotificationRouterState,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Option<Response> {
+    let Some(secret) = state
+        .slack_signing_secret
+        .as_deref()
+        .filter(|secret| !secret.is_empty())
+    else {
+        return Some(json_error(
+            StatusCode::BAD_REQUEST,
+            "slack signing secret not configured",
+        ));
+    };
+    let ts = header_str(headers, "x-slack-request-timestamp").unwrap_or("");
+    let sig = header_str(headers, "x-slack-signature").unwrap_or("");
+    if verify_slack_signature(secret, body, ts, sig, Utc::now().timestamp(), 300) {
+        None
+    } else {
+        Some(json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid slack signature",
+        ))
+    }
+}
+
 async fn handle_slack_events(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(secret) = state.slack_signing_secret.as_deref() {
-        let ts = header_str(&headers, "x-slack-request-timestamp").unwrap_or("");
-        let sig = header_str(&headers, "x-slack-signature").unwrap_or("");
-        if !verify_slack_signature(secret, &body, ts, sig, Utc::now().timestamp(), 300) {
-            return json_error(StatusCode::UNAUTHORIZED, "invalid slack signature");
-        }
+    if let Some(refusal) = slack_request_refusal(&state, &headers, &body) {
+        return refusal;
     }
     let parsed: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -1169,12 +1368,8 @@ async fn handle_slack_actions(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(secret) = state.slack_signing_secret.as_deref() {
-        let ts = header_str(&headers, "x-slack-request-timestamp").unwrap_or("");
-        let sig = header_str(&headers, "x-slack-signature").unwrap_or("");
-        if !verify_slack_signature(secret, &body, ts, sig, Utc::now().timestamp(), 300) {
-            return json_error(StatusCode::UNAUTHORIZED, "invalid slack signature");
-        }
+    if let Some(refusal) = slack_request_refusal(&state, &headers, &body) {
+        return refusal;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }

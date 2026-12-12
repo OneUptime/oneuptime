@@ -23,6 +23,26 @@ const IMAGE_LINK_LABEL_MAX_LENGTH: usize = 80;
 const IMAGE_LINK_FALLBACK_LABEL: &str = "image";
 const IMAGE_ADDRESS_SCAN_MAX_LENGTH: usize = 2048;
 
+/// Whether JavaScript reads `ch` as white space: what `\s` matches and
+/// `String.prototype.trim` removes (ECMAScript's WhiteSpace and
+/// LineTerminator). That is Unicode's White_Space less NEXT LINE (U+0085),
+/// plus the byte order mark (U+FEFF) - not what `char::is_whitespace` reads.
+fn is_js_whitespace(ch: char) -> bool {
+    ch == '\u{FEFF}' || (ch.is_whitespace() && ch != '\u{85}')
+}
+
+/// `text` without the white space around it, as JavaScript's `trim()` has it.
+fn js_trim(text: &str) -> &str {
+    text.trim_matches(is_js_whitespace)
+}
+
+/// Whether `text` holds a line terminator JavaScript's `.` does not match -
+/// `\r`, U+2028 or U+2029 (no line holds a `\n`) - so that a pattern ending
+/// in `.*$` cannot read it to its end.
+fn holds_js_line_terminator(text: &str) -> bool {
+    text.contains(['\r', '\u{2028}', '\u{2029}'])
+}
+
 /// Escapes the five HTML characters (`&`, `<`, `>`, `"`, `'`) in linear time.
 pub fn safe_html_escape(text: &str) -> String {
     let bytes = text.as_bytes();
@@ -230,42 +250,37 @@ fn replace_line_breaks(value: &str, replacement: &str) -> String {
 pub fn escape_markdown_inline(value: &str) -> String {
     let single_line = replace_line_breaks(value, " ");
     let neutralized = neutralize_chat_control_sequences(&single_line);
-    let bytes = neutralized.as_bytes();
-    let mut out = String::new();
-    let mut pending = 0;
+    backslash_escape(&neutralized, |ch| {
+        matches!(
+            ch,
+            '\\' | '`'
+                | '*'
+                | '_'
+                | '['
+                | ']'
+                | '('
+                | ')'
+                | '#'
+                | '+'
+                | '-'
+                | '!'
+                | '|'
+                | '<'
+                | '>'
+        )
+    })
+}
 
-    for (i, &b) in bytes.iter().enumerate() {
-        if matches!(
-            b,
-            b'\\'
-                | b'`'
-                | b'*'
-                | b'_'
-                | b'['
-                | b']'
-                | b'('
-                | b')'
-                | b'#'
-                | b'+'
-                | b'-'
-                | b'!'
-                | b'|'
-                | b'<'
-                | b'>'
-        ) {
-            if out.is_empty() {
-                out.reserve(neutralized.len() + 16);
-            }
-            out.push_str(&neutralized[pending..i]);
+/// `text` with a backslash before every character `is_special` picks, as
+/// `text.replace(/[...]/g, (c) => "\\" + c)` writes it in Node.
+fn backslash_escape(text: &str, is_special: fn(char) -> bool) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    for ch in text.chars() {
+        if is_special(ch) {
             out.push('\\');
-            pending = i;
         }
+        out.push(ch);
     }
-
-    if pending == 0 {
-        return neutralized;
-    }
-    out.push_str(&neutralized[pending..]);
     out
 }
 
@@ -274,27 +289,7 @@ pub fn escape_markdown_inline(value: &str) -> String {
 /// line breaks (keeping `\n` when `keep_line_breaks` is true, else `' '`).
 pub fn escape_markdown_value(value: &str, keep_line_breaks: bool) -> String {
     let neutralized = neutralize_chat_control_sequences(value);
-    let bytes = neutralized.as_bytes();
-    let mut out = String::new();
-    let mut pending = 0;
-
-    for (i, &b) in bytes.iter().enumerate() {
-        if matches!(b, b'\\' | b'[' | b']' | b'<') {
-            if out.is_empty() {
-                out.reserve(neutralized.len() + 16);
-            }
-            out.push_str(&neutralized[pending..i]);
-            out.push('\\');
-            pending = i;
-        }
-    }
-
-    let escaped = if pending == 0 {
-        neutralized
-    } else {
-        out.push_str(&neutralized[pending..]);
-        out
-    };
+    let escaped = backslash_escape(&neutralized, |ch| matches!(ch, '\\' | '[' | ']' | '<'));
 
     if keep_line_breaks {
         replace_line_breaks(&escaped, "\n")
@@ -303,21 +298,22 @@ pub fn escape_markdown_value(value: &str, keep_line_breaks: bool) -> String {
     }
 }
 
-/// Collapses any run of whitespace containing a line break (`\r` or `\n`) into
-/// a single `' '` in linear time.
+/// Collapses any run of whitespace (as JavaScript's `\s` reads it) containing a
+/// line break (`\r` or `\n`) into a single `' '` in linear time, as Node's
+/// `collapseLineBreakRuns` (`Common/Utils/LineBreakRuns.ts`) does.
 fn collapse_line_break_runs(value: &str) -> String {
     let mut out = String::new();
     let mut pending = 0;
     let mut iter = value.char_indices().peekable();
 
     while let Some((start, ch)) = iter.next() {
-        if !ch.is_whitespace() {
+        if !is_js_whitespace(ch) {
             continue;
         }
         let mut has_break = ch == '\r' || ch == '\n';
         let mut end = start + ch.len_utf8();
         while let Some(&(idx, next_ch)) = iter.peek() {
-            if !next_ch.is_whitespace() {
+            if !is_js_whitespace(next_ch) {
                 break;
             }
             if next_ch == '\r' || next_ch == '\n' {
@@ -343,32 +339,23 @@ fn collapse_line_break_runs(value: &str) -> String {
     out
 }
 
-/// Inserts [`WORD_JOINER`] after every `<` that is followed by a character
-/// other than whitespace or [`WORD_JOINER`].
+/// Inserts [`WORD_JOINER`] after every `<` that is not followed by whitespace
+/// or [`WORD_JOINER`] - a `<` that ends the text included - as Node's
+/// `/<(?![\s\u2060])/g` does (`MarkdownEscape.ts`, `FeedMarkdown.ts`).
 fn break_open_angle_brackets(value: &str) -> String {
-    let mut out = String::new();
-    let mut pending = 0;
-    let mut iter = value.char_indices().peekable();
+    let mut out = String::with_capacity(value.len() + 16);
+    let mut chars = value.chars().peekable();
 
-    while let Some((idx, ch)) = iter.next() {
-        if ch == '<' {
-            if let Some(&(_, next_ch)) = iter.peek() {
-                if !next_ch.is_whitespace() && next_ch != WORD_JOINER {
-                    if out.is_empty() {
-                        out.reserve(value.len() + 16);
-                    }
-                    out.push_str(&value[pending..=idx]);
-                    out.push(WORD_JOINER);
-                    pending = idx + 1;
-                }
-            }
+    while let Some(ch) = chars.next() {
+        out.push(ch);
+        let is_left_alone = chars
+            .peek()
+            .is_some_and(|&next| is_js_whitespace(next) || next == WORD_JOINER);
+        if ch == '<' && !is_left_alone {
+            out.push(WORD_JOINER);
         }
     }
 
-    if pending == 0 {
-        return value.to_owned();
-    }
-    out.push_str(&value[pending..]);
     out
 }
 
@@ -378,7 +365,7 @@ fn break_open_angle_brackets(value: &str) -> String {
 /// Teams HTML cannot trigger inside code spans. Returns `""` when empty.
 pub fn markdown_code_span(value: &str) -> String {
     let collapsed = collapse_line_break_runs(value);
-    let trimmed = collapsed.trim();
+    let trimmed = js_trim(&collapsed);
     if trimmed.is_empty() {
         return String::new();
     }
@@ -498,9 +485,10 @@ impl MarkdownText {
         self.0.is_empty()
     }
 
-    /// Returns a trimmed copy as `MarkdownText`.
+    /// Returns a copy without the white space around it, as JavaScript's
+    /// `trim()` (Node's `MarkdownText.trim`) removes it.
     pub fn trim(&self) -> Self {
-        Self(self.0.trim().to_owned())
+        Self(js_trim(&self.0).to_owned())
     }
 }
 
@@ -578,8 +566,8 @@ enum RewrittenRunKind {
         length: usize,
         opening_line_start: usize,
         opening_line_end: usize,
-        closing_line_start: Option<usize>,
-        closing_line_end: Option<usize>,
+        /// `[start, end)` of the closing fence line, when the block is closed.
+        closing_line: Option<(usize, usize)>,
     },
 }
 
@@ -614,8 +602,11 @@ fn byte_run_len(bytes: &[u8], start: usize, end: usize) -> usize {
     i - start
 }
 
-/// Parses an opening/closing fence line matching `^( {0,3})(`{3,}|~{3,})(.*)$`.
-/// Returns `(indent_len, fence_char, fence_len, rest_slice)`.
+/// Parses an opening/closing fence line as Node's `FENCE_LINE_PATTERN`
+/// (`/^( {0,3})(`{3,}(?!`)|~{3,}(?!~))(.*)$/`, `FeedMarkdown.ts`) reads one.
+/// JavaScript's `.` matches no line terminator, so a line whose rest holds a
+/// `\r`, U+2028 or U+2029 is not a fence line.
+/// Returns `(indent, fence_char, fence_len, rest)`.
 fn parse_fence_line(line: &str) -> Option<(&str, u8, usize, &str)> {
     let bytes = line.as_bytes();
     let mut indent = 0;
@@ -631,10 +622,11 @@ fn parse_fence_line(line: &str) -> Option<(&str, u8, usize, &str)> {
         end += 1;
     }
     let fence_len = end - indent;
-    if fence_len < 3 {
+    let rest = &line[end..];
+    if fence_len < 3 || holds_js_line_terminator(rest) {
         return None;
     }
-    Some((&line[..indent], ch, fence_len, &line[end..]))
+    Some((&line[..indent], ch, fence_len, rest))
 }
 
 /// Checks whether `prefix` (the slice of a line before a value) consists only of
@@ -904,7 +896,7 @@ fn read_template(literals: &[&str]) -> TemplateReading {
         let mut closing_line = None;
         for (cand_idx, &(cs, ce)) in lines.iter().enumerate().skip(line_idx + 1) {
             if let Some((_, c_ch, c_len, c_rest)) = parse_fence_line(&text[cs..ce]) {
-                if c_ch == fence_char && c_len >= fence_len && c_rest.trim().is_empty() {
+                if c_ch == fence_char && c_len >= fence_len && js_trim(c_rest).is_empty() {
                     closing_line = Some(cand_idx);
                     break;
                 }
@@ -921,12 +913,10 @@ fn read_template(literals: &[&str]) -> TemplateReading {
         let range = values_between(&value_positions, block_start, block_end);
         for vi in range.clone() {
             let pos = value_positions[vi];
+            // A value on the opening fence line is in its language. (A
+            // closing fence line holds none: what follows its run is blank.)
             let on_opening = pos >= ls && pos < le;
-            let on_closing = closing_line.is_some_and(|cl| {
-                let (cs, ce) = lines[cl];
-                pos >= cs && pos < ce
-            });
-            places[vi].place = if on_opening || on_closing {
+            places[vi].place = if on_opening {
                 ValuePlace::FenceLine
             } else {
                 ValuePlace::FencedCode
@@ -944,8 +934,7 @@ fn read_template(literals: &[&str]) -> TemplateReading {
                         length: fence_len,
                         opening_line_start: ls,
                         opening_line_end: le,
-                        closing_line_start: closing_line.map(|cl| lines[cl].0),
-                        closing_line_end: closing_line.map(|cl| lines[cl].1),
+                        closing_line: closing_line.map(|cl| lines[cl]),
                     },
                 },
             );
@@ -1052,9 +1041,13 @@ fn find_bare_web_addresses(text: &str) -> Vec<(usize, usize)> {
             continue;
         };
 
+        // `[^\s<]*`, white space as JavaScript reads it.
         let mut end = i + prefix_len;
-        while end < bytes.len() && !bytes[end].is_ascii_whitespace() && bytes[end] != b'<' {
-            end += 1;
+        for ch in text[end..].chars() {
+            if is_js_whitespace(ch) || ch == '<' {
+                break;
+            }
+            end += ch.len_utf8();
         }
         while end > i + prefix_len && is_bare_web_address_trailing_punct(bytes[end - 1]) {
             end -= 1;
@@ -1104,6 +1097,193 @@ fn starts_character_reference_after_amp(rest: &str) -> bool {
     false
 }
 
+/// The characters of the Basic Multilingual Plane that Unicode (17.0, as both
+/// `char::is_alphanumeric` and Node's ICU read it) calls Alphabetic but that
+/// are neither a letter nor a number: the vowel signs and other marks of
+/// `Other_Alphabetic`, and the circled letters. Inclusive ranges, in order;
+/// generated by comparing `char::is_alphanumeric` with Node's
+/// `/[\p{L}\p{N}]/u` over every code point of the plane.
+const ALPHABETIC_NEITHER_LETTER_NOR_NUMBER: &[(u16, u16)] = &[
+    (0x0345, 0x0345),
+    (0x0363, 0x036F),
+    (0x0558, 0x0558),
+    (0x058B, 0x058C),
+    (0x05B0, 0x05BD),
+    (0x05BF, 0x05BF),
+    (0x05C1, 0x05C2),
+    (0x05C4, 0x05C5),
+    (0x05C7, 0x05C9),
+    (0x0610, 0x061A),
+    (0x064B, 0x0657),
+    (0x0659, 0x065F),
+    (0x0670, 0x0670),
+    (0x06D6, 0x06DC),
+    (0x06E1, 0x06E4),
+    (0x06E7, 0x06E8),
+    (0x06ED, 0x06ED),
+    (0x0711, 0x0711),
+    (0x0730, 0x073F),
+    (0x07A6, 0x07B0),
+    (0x0816, 0x0817),
+    (0x081B, 0x0823),
+    (0x0825, 0x0827),
+    (0x0829, 0x082C),
+    (0x0897, 0x0897),
+    (0x08D4, 0x08DF),
+    (0x08E3, 0x08E9),
+    (0x08F0, 0x0903),
+    (0x093A, 0x093B),
+    (0x093E, 0x094C),
+    (0x094E, 0x094F),
+    (0x0955, 0x0957),
+    (0x0962, 0x0963),
+    (0x0981, 0x0983),
+    (0x09BE, 0x09C4),
+    (0x09C7, 0x09C8),
+    (0x09CB, 0x09CC),
+    (0x09D7, 0x09D7),
+    (0x09E2, 0x09E3),
+    (0x0A01, 0x0A03),
+    (0x0A3E, 0x0A42),
+    (0x0A47, 0x0A48),
+    (0x0A4B, 0x0A4C),
+    (0x0A51, 0x0A51),
+    (0x0A70, 0x0A71),
+    (0x0A75, 0x0A75),
+    (0x0A81, 0x0A83),
+    (0x0ABE, 0x0AC5),
+    (0x0AC7, 0x0AC9),
+    (0x0ACB, 0x0ACC),
+    (0x0AE2, 0x0AE3),
+    (0x0AFA, 0x0AFC),
+    (0x0B01, 0x0B03),
+    (0x0B3E, 0x0B44),
+    (0x0B47, 0x0B48),
+    (0x0B4B, 0x0B4C),
+    (0x0B56, 0x0B57),
+    (0x0B62, 0x0B63),
+    (0x0B82, 0x0B82),
+    (0x0BBE, 0x0BC2),
+    (0x0BC6, 0x0BC8),
+    (0x0BCA, 0x0BCC),
+    (0x0BD7, 0x0BD7),
+    (0x0C00, 0x0C04),
+    (0x0C3E, 0x0C44),
+    (0x0C46, 0x0C48),
+    (0x0C4A, 0x0C4C),
+    (0x0C55, 0x0C56),
+    (0x0C62, 0x0C63),
+    (0x0C81, 0x0C83),
+    (0x0CBE, 0x0CC4),
+    (0x0CC6, 0x0CC8),
+    (0x0CCA, 0x0CCC),
+    (0x0CD5, 0x0CD6),
+    (0x0CE2, 0x0CE3),
+    (0x0CF3, 0x0CF3),
+    (0x0D00, 0x0D03),
+    (0x0D3E, 0x0D44),
+    (0x0D46, 0x0D48),
+    (0x0D4A, 0x0D4C),
+    (0x0D57, 0x0D57),
+    (0x0D62, 0x0D63),
+    (0x0D81, 0x0D83),
+    (0x0DCF, 0x0DD4),
+    (0x0DD6, 0x0DD6),
+    (0x0DD8, 0x0DDF),
+    (0x0DF2, 0x0DF3),
+    (0x0E31, 0x0E31),
+    (0x0E34, 0x0E3A),
+    (0x0E4D, 0x0E4D),
+    (0x0EB1, 0x0EB1),
+    (0x0EB4, 0x0EB9),
+    (0x0EBB, 0x0EBC),
+    (0x0ECD, 0x0ECD),
+    (0x0F71, 0x0F83),
+    (0x0F8D, 0x0F97),
+    (0x0F99, 0x0FBC),
+    (0x102B, 0x1036),
+    (0x1038, 0x1038),
+    (0x103B, 0x103E),
+    (0x1056, 0x1059),
+    (0x105E, 0x1060),
+    (0x1062, 0x1064),
+    (0x1067, 0x106D),
+    (0x1071, 0x1074),
+    (0x1082, 0x108D),
+    (0x108F, 0x108F),
+    (0x109A, 0x109D),
+    (0x1712, 0x1713),
+    (0x1732, 0x1733),
+    (0x1752, 0x1753),
+    (0x1772, 0x1773),
+    (0x17B6, 0x17C8),
+    (0x1885, 0x1886),
+    (0x18A9, 0x18A9),
+    (0x1920, 0x192B),
+    (0x1930, 0x1938),
+    (0x1A17, 0x1A1B),
+    (0x1A55, 0x1A5E),
+    (0x1A61, 0x1A74),
+    (0x1ABF, 0x1AC0),
+    (0x1ACC, 0x1ACE),
+    (0x1B00, 0x1B04),
+    (0x1B35, 0x1B43),
+    (0x1B80, 0x1B82),
+    (0x1BA1, 0x1BA9),
+    (0x1BAC, 0x1BAD),
+    (0x1BE7, 0x1BF1),
+    (0x1C24, 0x1C36),
+    (0x1DD3, 0x1DF4),
+    (0x208F, 0x208F),
+    (0x209D, 0x209F),
+    (0x24B6, 0x24E9),
+    (0x2DE0, 0x2DFF),
+    (0xA674, 0xA67B),
+    (0xA69E, 0xA69F),
+    (0xA7DD, 0xA7DD),
+    (0xA7E2, 0xA7E2),
+    (0xA802, 0xA802),
+    (0xA80B, 0xA80B),
+    (0xA823, 0xA827),
+    (0xA880, 0xA881),
+    (0xA8B4, 0xA8C3),
+    (0xA8C5, 0xA8C5),
+    (0xA8FF, 0xA8FF),
+    (0xA926, 0xA92A),
+    (0xA947, 0xA952),
+    (0xA980, 0xA983),
+    (0xA9B4, 0xA9BF),
+    (0xA9E5, 0xA9E5),
+    (0xAA29, 0xAA36),
+    (0xAA43, 0xAA43),
+    (0xAA4C, 0xAA4D),
+    (0xAA7B, 0xAA7D),
+    (0xAAB0, 0xAAB0),
+    (0xAAB2, 0xAAB4),
+    (0xAAB7, 0xAAB8),
+    (0xAABE, 0xAABE),
+    (0xAAEB, 0xAAEF),
+    (0xAAF5, 0xAAF5),
+    (0xAB6C, 0xAB6D),
+    (0xABE3, 0xABEA),
+    (0xFB1E, 0xFB1E),
+];
+
+/// Whether Node's `WORD_CHARACTER_PATTERN` (`/[\p{L}\p{N}]/u`,
+/// `FeedMarkdown.ts`) matches `ch` as `escapeSentenceStyle` tests it - as
+/// one UTF-16 code unit, `text[index]`, so never a character beyond the
+/// Basic Multilingual Plane (Node sees half of its surrogate pair).
+fn is_js_word_code_unit(ch: char) -> bool {
+    let Ok(unit) = u16::try_from(u32::from(ch)) else {
+        return false;
+    };
+    let range = ALPHABETIC_NEITHER_LETTER_NOR_NUMBER.partition_point(|&(_, last)| last < unit);
+    let is_neither = ALPHABETIC_NEITHER_LETTER_NOR_NUMBER
+        .get(range)
+        .is_some_and(|&(first, _)| first <= unit);
+    ch.is_alphanumeric() && !is_neither
+}
+
 fn escape_sentence_style(text: &str) -> String {
     if !text
         .bytes()
@@ -1135,8 +1315,10 @@ fn escape_sentence_style(text: &str) -> String {
                 out.push(ch);
             }
             '_' => {
-                let next_is_word = chars.peek().is_some_and(|&(_, nc)| nc.is_alphanumeric());
-                let prev_is_word = prev_char.is_some_and(char::is_alphanumeric);
+                let next_is_word = chars
+                    .peek()
+                    .is_some_and(|&(_, nc)| is_js_word_code_unit(nc));
+                let prev_is_word = prev_char.is_some_and(is_js_word_code_unit);
                 if prev_is_word && next_is_word {
                     out.push('_');
                 } else {
@@ -1251,7 +1433,7 @@ fn extract_url_scheme(s: &str) -> Option<&str> {
 /// addresses (no scheme); any other scheme (`javascript:`, `data:`, `vbscript:`)
 /// becomes `"#"`. Percent-encodes delimiters, whitespace, and control chars.
 pub fn encode_link_address(address: &str) -> String {
-    let trimmed = address.trim();
+    let trimmed = js_trim(address);
     if let Some(scheme) = extract_url_scheme(trimmed) {
         if !scheme.eq_ignore_ascii_case("http")
             && !scheme.eq_ignore_ascii_case("https")
@@ -1273,7 +1455,7 @@ pub fn encode_link_address(address: &str) -> String {
             '`' => out.push_str("%60"),
             '"' => out.push_str("%22"),
             '\'' => out.push_str("%27"),
-            c if c.is_whitespace() || c.is_control() => {
+            c if is_js_whitespace(c) || c.is_control() => {
                 let mut buf = [0u8; 4];
                 let encoded = c.encode_utf8(&mut buf);
                 for b in encoded.as_bytes() {
@@ -1369,16 +1551,13 @@ fn render_run(
     let content_of = |start: usize, end: usize| -> String {
         let mut content = String::new();
         let mut idx = start;
-        while idx < end {
+        while let Some(ch) = original[idx..end].chars().next() {
             if let Some(&vi) = value_index_at.get(&idx) {
                 content.push_str(&render_value(values[vi], reading.places[vi]));
-                idx += VALUE_STAND_IN_STR.len();
-            } else if let Some(ch) = original[idx..end].chars().next() {
-                content.push(ch);
-                idx += ch.len_utf8();
             } else {
-                break;
+                content.push(ch);
             }
+            idx += ch.len_utf8();
         }
         content
     };
@@ -1399,15 +1578,11 @@ fn render_run(
             length,
             opening_line_start,
             opening_line_end,
-            closing_line_start,
-            closing_line_end,
+            closing_line,
         } => {
             let opening = content_of(opening_line_start, opening_line_end);
             let body_start = opening_line_end + 1;
-            let body_end = match closing_line_start {
-                Some(cs) => cs.saturating_sub(1),
-                None => run.end,
-            };
+            let body_end = closing_line.map_or(run.end, |(cs, _)| cs.saturating_sub(1));
             let has_body = body_start <= body_end && body_start <= run.end;
             let body = if has_body {
                 content_of(body_start, body_end)
@@ -1424,24 +1599,35 @@ fn render_run(
                 }
             }
 
-            let new_fence = (character as char).to_string().repeat(longest);
-            let mut parts = Vec::with_capacity(3);
-            if let Some((indent, _, _, rest)) = parse_fence_line(&opening) {
-                parts.push(format!("{indent}{new_fence}{rest}"));
-            } else {
-                parts.push(opening);
-            }
+            // Node reads each fence line again with FENCE_LINE_PATTERN and
+            // writes its indentation, the new fence, and what follows the
+            // run, taken whole. Neither the indentation nor the run can hold
+            // a value, and what follows a closing run is blank.
+            let fence_char = character as char;
+            let new_fence = fence_char.to_string().repeat(longest);
+            let (indent, after_indent) = opening.split_at(leading_spaces(&opening));
+            let mut parts = vec![format!(
+                "{indent}{new_fence}{}",
+                after_indent.trim_start_matches(fence_char)
+            )];
             if has_body {
                 parts.push(body);
             }
-            if let (Some(cs), Some(ce)) = (closing_line_start, closing_line_end) {
+            if let Some((cs, ce)) = closing_line {
                 let closing = content_of(cs, ce);
-                let indent = parse_fence_line(&closing).map_or("", |(ind, _, _, _)| ind);
-                parts.push(format!("{indent}{new_fence}"));
+                parts.push(format!(
+                    "{}{new_fence}",
+                    &closing[..leading_spaces(&closing)]
+                ));
             }
             parts.join("\n")
         }
     }
+}
+
+/// How many spaces `line` starts with.
+fn leading_spaces(line: &str) -> usize {
+    line.bytes().take_while(|&b| b == b' ').count()
 }
 
 fn render_template(
@@ -1466,7 +1652,7 @@ fn render_template(
     let mut trailing_backslashes = 0usize;
 
     let mut idx = 0usize;
-    while idx < original.len() {
+    while let Some(ch) = original[idx..].chars().next() {
         if let Some(run) = reading.runs_by_start.get(&idx) {
             let rendered = render_run(run, &original, reading, values, &value_index_at);
             write_piece_with_slashes(&mut output, &mut trailing_backslashes, &rendered);
@@ -1486,17 +1672,13 @@ fn render_template(
             idx += VALUE_STAND_IN_STR.len();
             continue;
         }
-        if let Some(ch) = original[idx..].chars().next() {
-            let mut buf = [0u8; 4];
-            write_piece_with_slashes(
-                &mut output,
-                &mut trailing_backslashes,
-                ch.encode_utf8(&mut buf),
-            );
-            idx += ch.len_utf8();
-        } else {
-            break;
-        }
+        let mut buf = [0u8; 4];
+        write_piece_with_slashes(
+            &mut output,
+            &mut trailing_backslashes,
+            ch.encode_utf8(&mut buf),
+        );
+        idx += ch.len_utf8();
     }
 
     output
@@ -1874,7 +2056,13 @@ fn find_trusted_code(source: &str, lines: &[(usize, usize)]) -> TrustedCode {
                 let run_len = byte_run_len(bytes, 0, bytes.len());
                 let ch = bytes[0];
                 let rest = &text[run_len..];
-                if run_len >= 3 && (ch == b'~' || !rest.contains('`')) {
+                // OPENING_FENCE_PATTERN: `{3,}(?!`)[^`]* or ~{3,}(?!~).*
+                let is_opening = if ch == b'`' {
+                    !rest.contains('`')
+                } else {
+                    !holds_js_line_terminator(rest)
+                };
+                if run_len >= 3 && is_opening {
                     open_fence = Some((ch, run_len));
                     let info_ws = rest
                         .bytes()
@@ -1905,43 +2093,32 @@ fn is_escaped_at(bytes: &[u8], pos: usize) -> bool {
     backslashes % 2 == 1
 }
 
-/// Parses a numeric character reference at the start of `s` (`&#109;` or `&#x6d;`).
-/// Returns `(decoded_char, consumed_bytes)`.
+/// A numeric character reference at the start of `s`, as Node's
+/// `NUMERIC_CHARACTER_REFERENCE_PATTERN`
+/// (`/^&#(?:[xX]([0-9a-fA-F]{1,32})|([0-9]{1,32}));/`) reads one and
+/// `findMermaidWords` decodes it - anything but a Unicode scalar value as
+/// U+FFFD: `(decoded_char, consumed_bytes)`.
 fn parse_numeric_char_ref(s: &str) -> Option<(char, usize)> {
-    let bytes = s.as_bytes();
-    if bytes.len() < 4 || bytes[0] != b'&' || bytes[1] != b'#' {
-        return None;
-    }
-    let (is_hex, digit_start) = if bytes[2] == b'x' || bytes[2] == b'X' {
-        (true, 3)
-    } else {
-        (false, 2)
+    let rest = s.strip_prefix("&#")?;
+    let (prefix_len, radix) = match rest.as_bytes().first() {
+        Some(b'x' | b'X') => (1, 16),
+        _ => (0, 10),
     };
-    let mut end = digit_start;
-    while end < bytes.len() && end - digit_start < 32 {
-        let b = bytes[end];
-        let ok = if is_hex {
-            b.is_ascii_hexdigit()
-        } else {
-            b.is_ascii_digit()
-        };
-        if ok {
-            end += 1;
-        } else {
-            break;
-        }
-    }
-    if end == digit_start || bytes.get(end) != Some(&b';') {
+    let digits_len = rest[prefix_len..]
+        .chars()
+        .take(33)
+        .take_while(|ch| ch.is_digit(radix))
+        .count();
+    let digits = &rest[prefix_len..prefix_len + digits_len];
+    if !(1..=32).contains(&digits_len) || !rest[prefix_len + digits_len..].starts_with(';') {
         return None;
     }
-    let digits = &s[digit_start..end];
-    let radix = if is_hex { 16 } else { 10 };
     let decoded = u32::from_str_radix(digits, radix)
         .ok()
         .filter(|&cp| cp > 0)
         .and_then(char::from_u32)
         .unwrap_or('\u{FFFD}');
-    Some((decoded, end + 1))
+    Some((decoded, 2 + prefix_len + digits_len + 1))
 }
 
 struct DiagramInfoString {
@@ -1958,22 +2135,12 @@ fn find_mermaid_words(source: &str, start: usize, end: usize) -> Vec<usize> {
     let mut starts: Vec<usize> = Vec::new();
     let mut pos = start;
 
-    while pos < end {
-        if source.as_bytes()[pos] == b'&' {
-            if let Some((decoded, consumed)) = parse_numeric_char_ref(&source[pos..end]) {
-                chars.push(decoded);
-                starts.push(pos);
-                pos += consumed;
-                continue;
-            }
-        }
-        if let Some(ch) = source[pos..end].chars().next() {
-            chars.push(ch);
-            starts.push(pos);
-            pos += ch.len_utf8();
-        } else {
-            break;
-        }
+    while let Some(ch) = source[pos..end].chars().next() {
+        let (decoded, consumed) =
+            parse_numeric_char_ref(&source[pos..end]).unwrap_or((ch, ch.len_utf8()));
+        chars.push(decoded);
+        starts.push(pos);
+        pos += consumed;
     }
 
     const TARGET: [char; 7] = ['m', 'e', 'r', 'm', 'a', 'i', 'd'];
@@ -2030,53 +2197,47 @@ fn find_diagram_info_strings(source: &str, lines: &[(usize, usize)]) -> Vec<Diag
     infos
 }
 
+/// How much of `line` Node's `REFERENCE_DEFINITION_PREFIX_PATTERN`
+/// (`/^(?:[ \t>*+\-.)0-9\uFEFF]|\[[^\]\n]\][ \t]*|\[\^[^\]\n]*\]:)*/`,
+/// `UntrustedMarkdown.ts`) takes: what may come before a link reference
+/// definition's `[` on its line.
 fn reference_definition_prefix_len(line: &str) -> usize {
     let mut rest = line;
-    let mut consumed = 0usize;
-    while !rest.is_empty() {
-        if let Some(after_bom) = rest.strip_prefix('\u{FEFF}') {
-            consumed += '\u{FEFF}'.len_utf8();
-            rest = after_bom;
-            continue;
-        }
-        let b = rest.as_bytes()[0];
-        if matches!(
-            b,
-            b' ' | b'\t' | b'>' | b'*' | b'+' | b'-' | b'.' | b')' | b'0'..=b'9'
-        ) {
-            consumed += 1;
-            rest = &rest[1..];
-            continue;
-        }
-        if b == b'[' {
-            // Task list box: `[x] ` or `[ ]`
-            let mut chs = rest[1..].chars();
-            if let (Some(inner), Some(']')) = (chs.next(), chs.next()) {
-                if inner != ']' && inner != '\n' {
-                    let mut step = 1 + inner.len_utf8() + 1;
-                    while matches!(rest.as_bytes().get(step), Some(b' ' | b'\t')) {
-                        step += 1;
-                    }
-                    consumed += step;
-                    rest = &rest[step..];
-                    continue;
-                }
-            }
-            // Footnote label: `[^...]:`
-            if rest.starts_with("[^") {
-                if let Some(close) = rest[2..].find("]:") {
-                    if !rest[2..2 + close].contains([']', '\n']) {
-                        let step = 2 + close + 2;
-                        consumed += step;
-                        rest = &rest[step..];
-                        continue;
-                    }
-                }
-            }
-        }
-        break;
+    while let Some(step) = reference_definition_prefix_step(rest) {
+        rest = &rest[step..];
     }
-    consumed
+    line.len() - rest.len()
+}
+
+/// The length of one repetition of `REFERENCE_DEFINITION_PREFIX_PATTERN`'s
+/// group at the start of `rest`, its alternatives tried in order.
+fn reference_definition_prefix_step(rest: &str) -> Option<usize> {
+    let mut chars = rest.chars();
+    match chars.next()? {
+        ch @ (' ' | '\t' | '>' | '*' | '+' | '-' | '.' | ')' | '0'..='9' | '\u{FEFF}') => {
+            Some(ch.len_utf8())
+        }
+        '[' => {
+            // A task list item's box. JavaScript reads [^\]\n] as one UTF-16
+            // code unit, so a box never holds a character beyond the Basic
+            // Multilingual Plane.
+            if let (Some(inner), Some(']')) = (chars.next(), chars.next()) {
+                if inner != ']' && inner.len_utf16() == 1 {
+                    let boxed = 1 + inner.len_utf8() + 1;
+                    let spaces = rest[boxed..]
+                        .bytes()
+                        .take_while(|&b| b == b' ' || b == b'\t')
+                        .count();
+                    return Some(boxed + spaces);
+                }
+            }
+            // A footnote definition's label: no "]" before its "]:".
+            let label = rest.strip_prefix("[^")?;
+            let close = label.find(']')?;
+            label[close..].starts_with("]:").then_some(2 + close + 2)
+        }
+        _ => None,
+    }
 }
 
 fn has_possible_reference_definition(
@@ -2116,11 +2277,8 @@ fn has_possible_reference_definition(
             continue;
         }
 
-        while line_idx < lines.len() && lines[line_idx].1 < open_pos {
+        while lines[line_idx].1 < open_pos {
             line_idx += 1;
-        }
-        if line_idx >= lines.len() {
-            break;
         }
         let prefix_end = match cached_line {
             Some((li, pe)) if li == line_idx => pe,
@@ -2138,98 +2296,211 @@ fn has_possible_reference_definition(
     false
 }
 
-/// Checks if `source` contains a `](` or `][` completion before the next blank line.
-fn has_image_completion_before_blank_line(source: &str, from: usize) -> bool {
+/// Where each `byte` in `source` starts that spaces or tabs and then
+/// something `follows` accepts come after (`None`: the end of the text).
+fn positions_followed_by(source: &str, byte: u8, follows: fn(Option<u8>) -> bool) -> Vec<usize> {
     let bytes = source.as_bytes();
-    let mut i = from;
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
-            let mut j = i + 1;
-            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
-                j += 1;
-            }
-            if j == bytes.len() || bytes[j] == b'\n' {
-                return false;
-            }
-        } else if bytes[i] == b']' && !is_escaped_at(bytes, i) {
-            let mut j = i + 1;
-            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
-                j += 1;
-            }
-            if matches!(bytes.get(j), Some(b'(' | b'[')) {
-                return true;
-            }
+    let mut positions = Vec::new();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != byte {
+            continue;
         }
-        i += 1;
+        let after = bytes[idx + 1..]
+            .iter()
+            .position(|&next| next != b' ' && next != b'\t')
+            .map(|offset| bytes[idx + 1 + offset]);
+        if follows(after) {
+            positions.push(idx);
+        }
     }
-    false
+    positions
 }
 
-fn is_position_in_inline_code_span(line: &str, offset_in_line: usize) -> bool {
-    let ranges = read_line_inline(line, 0, line.len());
-    ranges
-        .code_spans
-        .iter()
-        .any(|&(s, e)| offset_in_line >= s && offset_in_line < e)
+/// Node's `getLineCodeSpans` (`UntrustedMarkdown.ts`): the code spans of the
+/// line `source[start..end]`, as `[start, end)` offsets. A backtick run opens
+/// one that the next run of the same length on the line closes; a backslash
+/// before a run does not keep it from opening or closing one.
+fn line_code_spans(source: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let bytes = source.as_bytes();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut idx = start;
+    while idx < end {
+        if bytes[idx] == b'`' {
+            let len = byte_run_len(bytes, idx, end);
+            runs.push((idx, len));
+            idx += len;
+        } else {
+            idx += 1;
+        }
+    }
+
+    // For each run, the next run of the same length, found from the end.
+    let mut next_of_same_length = vec![None; runs.len()];
+    let mut last_by_length: HashMap<usize, usize> = HashMap::new();
+    for (run_idx, &(_, len)) in runs.iter().enumerate().rev() {
+        next_of_same_length[run_idx] = last_by_length.insert(len, run_idx);
+    }
+
+    let mut spans = Vec::new();
+    let mut run_idx = 0usize;
+    while run_idx < runs.len() {
+        match next_of_same_length[run_idx] {
+            Some(closer) => {
+                let (closer_start, closer_len) = runs[closer];
+                spans.push((runs[run_idx].0, closer_start + closer_len));
+                run_idx = closer + 1;
+            }
+            None => run_idx += 1,
+        }
+    }
+    spans
 }
 
-fn extract_empty_alt_image_label(source: &str, bang_pos: usize) -> Option<String> {
-    let rest = source.get(bang_pos..)?;
-    if !rest.starts_with("![](") {
-        return None;
+/// The byte offset in `text` that `units` UTF-16 code units after `from`
+/// reach, as JavaScript counts a length: the last character boundary within
+/// them (or the end of `text`).
+fn advance_utf16(text: &str, from: usize, units: usize) -> usize {
+    let mut taken = 0usize;
+    for (offset, ch) in text[from..].char_indices() {
+        taken += ch.len_utf16();
+        if taken > units {
+            return from + offset;
+        }
     }
-    let after_open = &rest[4..];
-    let limit = after_open.len().min(IMAGE_ADDRESS_SCAN_MAX_LENGTH);
-    let scan = &after_open[..limit];
-    let bytes = scan.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-        i += 1;
-    }
-    if i >= bytes.len() {
-        return None;
-    }
-    let addr_raw = if bytes[i] == b'<' {
-        let start = i + 1;
-        let close = scan[start..].find('>')?;
-        &scan[start..start + close]
+    text.len()
+}
+
+/// Node's `readImageAddress` (`UntrustedMarkdown.ts`): the address of an
+/// image whose `![](` ends at `start`, read no further than `limit` -
+/// `<...>` or a run without spaces (its parentheses balanced), then an
+/// optional title, then `)` - with the backslash before ASCII punctuation
+/// dropped. `None` when that cannot be read before `limit`.
+fn read_image_address(source: &str, start: usize, limit: usize) -> Option<String> {
+    let bytes = source.as_bytes();
+    let skip_spaces = |mut pos: usize| {
+        while pos < limit && matches!(bytes[pos], b' ' | b'\t') {
+            pos += 1;
+        }
+        pos
+    };
+    let find_before_limit = |byte: u8, from: usize| (from..limit).find(|&idx| bytes[idx] == byte);
+
+    let mut pos = skip_spaces(start);
+    let address = if bytes.get(pos) == Some(&b'<') {
+        let close = find_before_limit(b'>', pos + 1)?;
+        let address = &source[pos + 1..close];
+        if address.contains('<') {
+            return None;
+        }
+        pos = close + 1;
+        address
     } else {
-        let start = i;
+        let address_start = pos;
         let mut depth = 0usize;
-        let mut end = start;
-        while end < bytes.len() {
-            let b = bytes[end];
-            if b == b'\\' && end + 1 < bytes.len() {
-                end += 2;
-                continue;
-            }
-            if b.is_ascii_whitespace() {
-                break;
-            }
-            if b == b'(' {
-                depth += 1;
-            } else if b == b')' {
-                if depth == 0 {
-                    break;
+        while pos < limit {
+            match bytes[pos] {
+                b' ' | b'\t' => break,
+                // The backslash and what it escapes, whatever that is.
+                b'\\' => {
+                    pos += 1 + source[pos + 1..].chars().next().map_or(1, char::len_utf8);
+                    continue;
                 }
-                depth -= 1;
+                b'(' => depth += 1,
+                b')' if depth == 0 => break,
+                b')' => depth -= 1,
+                _ => {}
             }
-            end += 1;
+            pos += 1;
         }
-        &scan[start..end]
+        if depth != 0 || pos > limit {
+            return None;
+        }
+        &source[address_start..pos]
     };
 
-    let trimmed = addr_raw.trim();
-    if trimmed.is_empty() {
-        return Some(IMAGE_LINK_FALLBACK_LABEL.to_owned());
+    pos = skip_spaces(pos);
+    if let Some(&opener @ (b'"' | b'\'' | b'(')) = bytes.get(pos) {
+        let closer = if opener == b'(' { b')' } else { opener };
+        pos = skip_spaces(find_before_limit(closer, pos + 1)? + 1);
     }
-    let label = if trimmed.chars().count() > IMAGE_LINK_LABEL_MAX_LENGTH {
-        let truncated: String = trimmed.chars().take(IMAGE_LINK_LABEL_MAX_LENGTH).collect();
-        format!("{truncated}…")
-    } else {
-        trimmed.to_owned()
-    };
-    Some(escape_markdown_inline(&label))
+    if pos >= limit || bytes[pos] != b')' {
+        return None;
+    }
+    Some(unescape_ascii_punctuation(address))
+}
+
+/// `text` with the backslash before each ASCII punctuation character dropped,
+/// as Node's `ESCAPED_PUNCTUATION_PATTERN` (`/\\([!-/:-@[-`{-~])/g`) does.
+fn unescape_ascii_punctuation(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if let Some(&next) = chars
+            .peek()
+            .filter(|next| ch == '\\' && next.is_ascii_punctuation())
+        {
+            out.push(next);
+            chars.next();
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// `text` without the markers Node's lexer probe puts into a text
+/// (`MARKER_PATTERN`, `/\uE000(\d+)\uE001/g`): Node takes them out of an
+/// image's address, wherever the address was read from.
+fn strip_probe_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(marker) = rest.find('\u{E000}') {
+        out.push_str(&rest[..marker]);
+        let after = &rest[marker + '\u{E000}'.len_utf8()..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        match after[digits..].strip_prefix('\u{E001}') {
+            Some(tail) if digits > 0 => rest = tail,
+            _ => {
+                out.push('\u{E000}');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Node's `getImageLinkLabel` (`UntrustedMarkdown.ts`): the text of the link
+/// an image without alt text becomes - its address, shortened to
+/// `IMAGE_LINK_LABEL_MAX_LENGTH` UTF-16 code units and "..." and escaped, or
+/// a plain word when it has none.
+///
+/// Where the cut falls inside a surrogate pair, Node's label ends in a lone
+/// high surrogate, which no Rust string holds: it is written as U+FFFD, what
+/// encoding Node's string as UTF-8 gives.
+fn image_link_label(address: &str) -> String {
+    let address = strip_probe_markers(address);
+    let address = js_trim(&address);
+    if address.is_empty() {
+        return IMAGE_LINK_FALLBACK_LABEL.to_owned();
+    }
+    if address.encode_utf16().count() <= IMAGE_LINK_LABEL_MAX_LENGTH {
+        return escape_markdown_inline(address);
+    }
+    let mut label = String::new();
+    let mut units = 0usize;
+    for ch in address.chars() {
+        units += ch.len_utf16();
+        if units > IMAGE_LINK_LABEL_MAX_LENGTH {
+            if units - ch.len_utf16() < IMAGE_LINK_LABEL_MAX_LENGTH {
+                label.push('\u{FFFD}');
+            }
+            break;
+        }
+        label.push(ch);
+    }
+    label.push_str("...");
+    escape_markdown_inline(&label)
 }
 
 struct Edit {
@@ -2238,20 +2509,26 @@ struct Edit {
     insert: String,
 }
 
-/// Neutralizes externally authored / untrusted Markdown in strictly linear time:
-/// - Neutralizes Slack chat control sequences (`<!here>`, `<@U123>`, `<#C123>`).
+/// Neutralizes externally authored / untrusted Markdown, as Node's
+/// `neutralizeUntrustedMarkdown` (`UntrustedMarkdown.ts`) does: images and
+/// diagrams first ([`neutralize_markdown_images_and_diagrams`]), then Slack
+/// chat control sequences (`<!here>`, `<@U123>`, `<#C123>`).
+pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
+    neutralize_chat_control_sequences(&neutralize_markdown_images_and_diagrams(markdown))
+}
+
+/// Node's `neutralizeMarkdownImagesAndDiagrams` (`UntrustedMarkdown.ts`), as
+/// it reads text too long for its lexer:
 /// - Demotes `![alt](url)` and reference images to plain links (inserting a
 ///   visible URL label when alt text is empty; using [`WORD_JOINER`] inside
 ///   inline code spans / indented code lines; leaving trusted fenced code intact).
 /// - Demotes `mermaid` fences (including numeric character references like
 ///   `&#109;ermaid`) to `text` (or inserts [`WORD_JOINER`] before `mermaid`).
-pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
-    if markdown.is_empty() {
-        return String::new();
-    }
-
-    let normalized = replace_line_breaks(markdown, "\n");
-    let source = neutralize_chat_control_sequences(&normalized);
+///
+/// Text with neither comes back unchanged; otherwise its line endings come
+/// back as `\n`.
+fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
+    let source = replace_line_breaks(markdown, "\n");
     let lines = split_line_bounds(&source);
     let trusted_code = find_trusted_code(&source, &lines);
     let has_ref_def = has_possible_reference_definition(&source, &lines, &trusted_code);
@@ -2259,28 +2536,24 @@ pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
 
     let mut edits: Vec<Edit> = Vec::new();
 
+    // Node's getEdits: a fence every renderer reads as one is given the
+    // language "text" when its language holds "mermaid"; every other
+    // "mermaid" - in trusted code too - is broken.
     for info in diagram_infos {
-        if trusted_code.contains(info.start) {
-            continue;
-        }
-        let first_word_is_mermaid = info.mermaid_words.first().is_some_and(|&w| w == info.start);
-        if trusted_code.opening_info_starts.contains(&info.start) && first_word_is_mermaid {
+        let is_renamed = trusted_code.opening_info_starts.contains(&info.start)
+            && info
+                .mermaid_words
+                .first()
+                .is_some_and(|&word| word < info.language_end);
+        if is_renamed {
             edits.push(Edit {
                 position: info.start,
                 delete_len: info.language_end - info.start,
                 insert: "text".to_owned(),
             });
-            for &word_pos in info.mermaid_words.iter().skip(1) {
-                if word_pos >= info.language_end {
-                    edits.push(Edit {
-                        position: word_pos,
-                        delete_len: 0,
-                        insert: WORD_JOINER_STR.to_owned(),
-                    });
-                }
-            }
-        } else {
-            for &word_pos in &info.mermaid_words {
+        }
+        for &word_pos in &info.mermaid_words {
+            if !is_renamed || word_pos >= info.language_end {
                 edits.push(Edit {
                     position: word_pos,
                     delete_len: 0,
@@ -2290,8 +2563,20 @@ pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
         }
     }
 
+    // Node's findCandidates: what can complete an image after its "![" -
+    // IMAGE_COMPLETION_PATTERN, /\][ \t]*[([]/g, escaped or not - and where
+    // each paragraph ends (BLANK_LINE_PATTERN, /\n[ \t]*(?=\n|$)/g), found
+    // once and walked forward with the openers, so the text is read once.
+    let completions =
+        positions_followed_by(&source, b']', |after| matches!(after, Some(b'(' | b'[')));
+    let mut paragraph_ends =
+        positions_followed_by(&source, b'\n', |after| matches!(after, None | Some(b'\n')));
+    paragraph_ends.push(source.len());
+    let mut next_completion = 0usize;
+    let mut next_paragraph_end = 0usize;
+
     let bytes = source.as_bytes();
-    let mut line_idx = 0usize;
+    let mut images: Vec<usize> = Vec::new();
     let mut search_from = 0usize;
     while let Some(rel) = source[search_from..].find("![") {
         let bang = search_from + rel;
@@ -2300,17 +2585,44 @@ pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
         if is_escaped_at(bytes, bang) || trusted_code.contains(bang) {
             continue;
         }
-        if !has_ref_def && !has_image_completion_before_blank_line(&source, bang + 2) {
-            continue;
+        while completions.get(next_completion).is_some_and(|&c| c <= bang) {
+            next_completion += 1;
         }
+        while paragraph_ends[next_paragraph_end] <= bang {
+            next_paragraph_end += 1;
+        }
+        let is_completable = has_ref_def
+            || completions
+                .get(next_completion)
+                .is_some_and(|&c| c < paragraph_ends[next_paragraph_end]);
+        if is_completable {
+            images.push(bang);
+        }
+    }
 
-        while line_idx < lines.len() && lines[line_idx].1 < bang {
+    // Node's findWithoutLexing: the line of the last opener, its code spans,
+    // and the first of them that does not end before the opener - all only
+    // move forward, as the openers do.
+    let mut line_idx = 0usize;
+    let mut spans_of_line = None;
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut span_idx = 0usize;
+    for (order, &bang) in images.iter().enumerate() {
+        while lines[line_idx].1 < bang {
             line_idx += 1;
         }
         let (ls, le) = lines[line_idx];
+        if spans_of_line != Some(line_idx) {
+            spans = line_code_spans(&source, ls, le);
+            spans_of_line = Some(line_idx);
+            span_idx = 0;
+        }
+        while spans.get(span_idx).is_some_and(|&(_, end)| end <= bang) {
+            span_idx += 1;
+        }
         let line_str = &source[ls..le];
         let is_indented = line_str.starts_with("    ") || line_str.starts_with('\t');
-        let in_code = is_indented || is_position_in_inline_code_span(line_str, bang - ls);
+        let in_code = is_indented || spans.get(span_idx).is_some_and(|&(start, _)| start < bang);
 
         if in_code {
             edits.push(Edit {
@@ -2324,18 +2636,25 @@ pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
                 delete_len: 0,
                 insert: "\\".to_owned(),
             });
-            if let Some(label) = extract_empty_alt_image_label(&source, bang) {
-                edits.push(Edit {
-                    position: bang + 2,
-                    delete_len: 0,
-                    insert: label,
-                });
+            // "![](": an image with no alt text, whose link would have no
+            // text to see or click, gets its address - read on its line,
+            // before the next image - as its text.
+            if source[bang..].starts_with("![](") {
+                let end = images.get(order + 1).map_or(le, |&next| next.min(le));
+                let limit = advance_utf16(&source[..end], bang + 4, IMAGE_ADDRESS_SCAN_MAX_LENGTH);
+                if let Some(address) = read_image_address(&source, bang + 4, limit) {
+                    edits.push(Edit {
+                        position: bang + 2,
+                        delete_len: 0,
+                        insert: image_link_label(&address),
+                    });
+                }
             }
         }
     }
 
     if edits.is_empty() {
-        return source;
+        return markdown.to_owned();
     }
 
     edits.sort_by_key(|e| e.position);
@@ -2353,26 +2672,108 @@ pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
     out
 }
 
-/// Neutralizes AI-authored Markdown: applies [`neutralize_untrusted_markdown`]
-/// and additionally neutralizes Slack link sequences (`<https://...|label>`)
-/// inside fenced code blocks.
+/// Node's `findFencedCode` (`UntrustedMarkdown.ts`): the lines inside every
+/// fenced code block, read as leniently as anything that shows the text
+/// (`LENIENT_FENCE_PATTERN`, `/^[ \t]*(`{3,}|~{3,})/`: after any
+/// indentation), an unclosed fence running to the end.
+fn find_fenced_code(source: &str, lines: &[(usize, usize)]) -> TrustedCode {
+    let mut code = TrustedCode {
+        ranges: Vec::new(),
+        opening_info_starts: HashSet::new(),
+    };
+    let mut open_run: Option<(u8, usize)> = None;
+    for &(ls, le) in lines {
+        let fence = lenient_fence(&source[ls..le]);
+        match open_run {
+            None => {
+                // A backtick fence's info string has no backtick in it.
+                if let Some((ch, len, rest)) = fence {
+                    if ch == b'~' || !rest.contains('`') {
+                        open_run = Some((ch, len));
+                    }
+                }
+            }
+            Some((open_ch, open_len)) => {
+                if fence.is_some_and(|(ch, len, rest)| {
+                    ch == open_ch && len >= open_len && is_blank_ascii(rest)
+                }) {
+                    open_run = None;
+                } else {
+                    code.ranges.push((ls, le));
+                }
+            }
+        }
+    }
+    code
+}
+
+/// A fence run after any spaces or tabs at the start of `line`, as Node's
+/// `LENIENT_FENCE_PATTERN` reads one: `(fence_char, run_len, rest)`.
+fn lenient_fence(line: &str) -> Option<(u8, usize, &str)> {
+    let bytes = line.as_bytes();
+    let indent = bytes
+        .iter()
+        .take_while(|&&b| b == b' ' || b == b'\t')
+        .count();
+    let ch = *bytes.get(indent)?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let len = byte_run_len(bytes, indent, bytes.len());
+    (len >= 3).then(|| (ch, len, &line[indent + len..]))
+}
+
+/// Whether the byte at `idx` is where a link or HTML goes on from, as Node's
+/// `LINK_TAIL_OR_HTML_START_PATTERN` (`/\](?=[([:])|<(?=[A-Za-z!?]|\/[A-Za-z])/g`)
+/// reads it: a `]` a link, a reference or a definition goes on from, or a
+/// `<` that starts a tag, a comment, a declaration or a processing
+/// instruction.
+fn is_link_tail_or_html_start(bytes: &[u8], idx: usize) -> bool {
+    let next = bytes.get(idx + 1).copied();
+    match bytes[idx] {
+        b']' => matches!(next, Some(b'(' | b'[' | b':')),
+        b'<' => match next {
+            Some(b'!' | b'?') => true,
+            Some(b'/') => bytes.get(idx + 2).is_some_and(u8::is_ascii_alphabetic),
+            Some(b) => b.is_ascii_alphabetic(),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Neutralizes Markdown OneUptime AI wrote, as Node's
+/// `neutralizeAiWrittenMarkdown` (`UntrustedMarkdown.ts`) does. It stays
+/// Markdown, but nothing in it acts on its own: images and diagrams are
+/// neutralized as in untrusted Markdown; a word joiner goes after every `]`
+/// a link goes on from and every `<` that starts HTML - except a `]` in
+/// trusted code and a `<` in any fenced code, so that code copied out of it
+/// runs; and chat control and Slack link sequences are broken everywhere,
+/// code included. Line endings come back as `\n`.
 pub fn neutralize_ai_written_markdown(markdown: &str) -> String {
-    let base = neutralize_untrusted_markdown(markdown);
-    if !base.contains('<') {
-        return base;
+    // Fences are found line by line, and a "\r" left at the end of a line
+    // would keep a closing fence from closing.
+    let source = neutralize_markdown_images_and_diagrams(&replace_line_breaks(markdown, "\n"));
+    let lines = split_line_bounds(&source);
+    let trusted_code = find_trusted_code(&source, &lines);
+    let fenced_code = find_fenced_code(&source, &lines);
+
+    let bytes = source.as_bytes();
+    let mut broken = String::with_capacity(source.len() + 16);
+    let mut pending = 0usize;
+    for idx in 0..bytes.len() {
+        if !is_link_tail_or_html_start(bytes, idx) {
+            continue;
+        }
+        let is_code =
+            trusted_code.contains(idx) || (bytes[idx] == b'<' && fenced_code.contains(idx));
+        if !is_code {
+            broken.push_str(&source[pending..=idx]);
+            broken.push(WORD_JOINER);
+            pending = idx + 1;
+        }
     }
-    let lines = split_line_bounds(&base);
-    let trusted = find_trusted_code(&base, &lines);
-    if trusted.ranges.is_empty() {
-        return base;
-    }
-    let mut out = String::with_capacity(base.len());
-    let mut cursor = 0usize;
-    for (start, end) in trusted.ranges {
-        out.push_str(&base[cursor..start]);
-        out.push_str(&neutralize_chat_link_sequences(&base[start..end]));
-        cursor = end;
-    }
-    out.push_str(&base[cursor..]);
-    out
+    broken.push_str(&source[pending..]);
+
+    neutralize_chat_link_sequences(&neutralize_chat_control_sequences(&broken))
 }

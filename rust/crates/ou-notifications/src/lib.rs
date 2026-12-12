@@ -27,6 +27,7 @@ pub use messaging_push::{
     ExpoPushReceipt, ExpoPushTarget, ExpoPushTicket, ExpoRelayOutcome, MessagingError,
     PushDeliveryLevel, PushEndpointOutcome, SignedWebhookDelivery, TelegramClient,
     UnifiedPushDeviceKeys, UnifiedPushSubscription, WhatsAppClient, WhatsAppDeliveryStatus,
+    WhatsAppSendOnItsWay, WhatsAppSending, WhatsAppSendsOnTheirWay,
 };
 pub use router::{notification_router, EmailEventSecrets, NotificationRouterState};
 pub use rules::{

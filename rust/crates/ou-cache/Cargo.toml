@@ -13,6 +13,17 @@ fred.workspace = true
 moka.workspace = true
 ou-config.workspace = true
 parking_lot.workspace = true
+percent-encoding.workspace = true
+rustls.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+# Certificates for the TLS tests are made when they run: no key is committed.
+rcgen.workspace = true
+# The binaries hold both of rustls' crypto providers (ring comes with reqwest), so the
+# tests do too: a TLS connection must not depend on rustls choosing one by itself.
+rustls = { workspace = true, features = ["ring"] }
+tokio-rustls.workspace = true

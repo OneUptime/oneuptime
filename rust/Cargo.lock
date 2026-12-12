@@ -2044,9 +2044,14 @@ dependencies = [
  "moka",
  "ou-config",
  "parking_lot",
+ "percent-encoding",
+ "rcgen",
+ "rustls",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "uuid",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

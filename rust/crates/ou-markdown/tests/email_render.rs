@@ -1,0 +1,171 @@
+//! `render_email_markdown`: Markdown as the HTML of an email field.
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use ou_markdown::guards::OVER_LONG_LINE_KEPT_LENGTH;
+use ou_markdown::{
+    render_email_markdown, EMAIL_TRUNCATED_TEXT_NOTE_HTML, MAX_MARKED_EMAIL_MARKDOWN_LENGTH,
+};
+
+/// An inline PNG image's data: URL whose base64 is long enough to be held back from the
+/// Markdown parser.
+fn screenshot_data_url() -> String {
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    png.extend([0u8; 1500]);
+    format!("data:image/png;base64,{}", STANDARD.encode(png))
+}
+
+// ---------------------------------------------------------------------------
+// What is held back from the parser, and put back.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_token_the_markdown_writes_itself_is_never_put_back() {
+    // Written like the token of the screenshot held back before it - with a character
+    // reference, or the marks themselves - it put the screenshot's data back in its place:
+    // a few bytes of Markdown, each a copy of megabytes of held text.
+    let data_url = screenshot_data_url();
+    for forged in ["&#xE010;HELD0&#xE011;", "\u{E010}HELD0\u{E011}"] {
+        let html = render_email_markdown(&format!("![s]({data_url})\n\n{forged}"));
+        assert_eq!(html.matches(&data_url).count(), 1, "{forged}");
+        assert!(
+            html.ends_with("<p>\u{E010}HELD0\u{E011}</p>\n"),
+            "{forged}: {}",
+            &html[html.len().saturating_sub(80)..]
+        );
+    }
+}
+
+#[test]
+fn a_token_mark_with_no_close_after_it_is_text() {
+    let data_url = screenshot_data_url();
+    let html = render_email_markdown(&format!("![s]({data_url}) \u{E010}HELD"));
+    assert!(html.contains(&format!(r#"<img src="{data_url}""#)));
+    assert!(html.ends_with(" \u{E010}HELD</p>\n"));
+}
+
+#[test]
+fn a_token_close_with_no_open_before_it_is_text() {
+    let data_url = screenshot_data_url();
+    assert_eq!(
+        render_email_markdown(&format!("![s]({data_url}) a\u{E011}b")),
+        format!(
+            "<p><img src=\"{data_url}\" alt=\"s\" style=\"max-width:100%;height:auto;\" /> a\u{E011}b</p>\n"
+        )
+    );
+}
+
+#[test]
+fn markdown_cut_at_its_longest_never_shows_part_of_a_token() {
+    // The middle of the over-long line is held back: its token starts 5 bytes before the
+    // Markdown is cut, and goes whole, never as "\u{E010}HELD...".
+    let markdown = format!(
+        "{}{}\n\nafter\n",
+        "\n".repeat(MAX_MARKED_EMAIL_MARKDOWN_LENGTH - OVER_LONG_LINE_KEPT_LENGTH - 5),
+        "a".repeat(70_000)
+    );
+    assert_eq!(
+        render_email_markdown(&markdown),
+        format!(
+            "<p>{}</p>\n{EMAIL_TRUNCATED_TEXT_NOTE_HTML}",
+            "a".repeat(OVER_LONG_LINE_KEPT_LENGTH)
+        )
+    );
+}
+
+#[test]
+fn a_bracket_before_a_line_of_wide_characters_renders_as_text() {
+    // 90,031 bytes, but 30,031 UTF-16 code units: nothing is held back, as in Node. Its "["
+    // once had the end of a label looked for inside a character, which killed the process.
+    let markdown = format!("{}[{}", "a".repeat(30), "中".repeat(30000));
+    assert_eq!(
+        render_email_markdown(&markdown),
+        format!("<p>{markdown}</p>\n")
+    );
+}
+
+#[test]
+fn an_over_long_line_of_wide_characters_renders_as_written() {
+    // Its middle is held back from the parser and put back, as in Node.
+    let markdown = format!("{}[{}", "a".repeat(30), "中".repeat(70_000));
+    assert_eq!(
+        render_email_markdown(&markdown),
+        format!("<p>{markdown}</p>\n")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// What the parser reads, as HTML.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_html_block_is_shown_as_text() {
+    assert_eq!(
+        render_email_markdown("<div>\nhi\n</div>"),
+        "&lt;div&gt;\nhi\n&lt;/div&gt;"
+    );
+}
+
+#[test]
+fn a_table_column_is_aligned_only_as_its_delimiter_row_says() {
+    assert_eq!(
+        render_email_markdown("| a | b |\n|---|:-:|\n| 1 | 2 |"),
+        concat!(
+            r#"<table><thead><tr><th>a</th><th align="center">b</th></tr></thead><tbody>"#,
+            "\n",
+            r#"<tr><td>1</td><td align="center">2</td></tr>"#,
+            "\n</tbody></table>\n"
+        )
+    );
+}
+
+#[test]
+fn a_thematic_break_is_a_rule() {
+    assert_eq!(
+        render_email_markdown("a\n\n---\n\nb"),
+        "<p>a</p>\n<hr />\n<p>b</p>\n"
+    );
+}
+
+#[test]
+fn an_image_from_anywhere_but_the_web_is_its_alt_text() {
+    assert_eq!(
+        render_email_markdown("![x](javascript:alert(1))"),
+        "<p>x</p>\n"
+    );
+    assert_eq!(
+        render_email_markdown("![](javascript:alert(1))"),
+        "<p></p>\n"
+    );
+}
+
+#[test]
+fn alt_text_keeps_the_words_of_its_emphasis() {
+    assert_eq!(
+        render_email_markdown("![*bold* move](https://x.y/a.png)"),
+        "<p><img src=\"https://x.y/a.png\" alt=\"bold move\" style=\"max-width:100%;height:auto;\" /></p>\n"
+    );
+}
+
+#[test]
+fn text_of_many_token_opens_before_one_close_renders_in_linear_time() {
+    // 100,000 opens of the Markdown's own, then one close: each open was searched from to
+    // that close, 80 GB of reading for 800 KB of Markdown - some 12 seconds of a worker's
+    // time. It takes milliseconds now; seconds are left for a slow machine.
+    let line = "\u{E010}HELD ".repeat(50);
+    let markdown = format!(
+        "![s]({})\n\n{}\u{E011}\n",
+        screenshot_data_url(),
+        format!("{line}\n").repeat(2000)
+    );
+    let started = std::time::Instant::now();
+    let html = render_email_markdown(&markdown);
+    let took = started.elapsed();
+    assert!(took.as_secs() < 4, "{took:?}");
+    // Over the field's 256 KiB, so the screenshot is a note, and the text is cut.
+    assert!(html.starts_with(concat!(
+        r#"<p><span style="color:#64748b;font-style:italic;">[s: image too large to include in this email]</span></p>"#,
+        "\n<p>\u{E010}HELD \u{E010}HELD "
+    )));
+    assert!(html.ends_with(EMAIL_TRUNCATED_TEXT_NOTE_HTML));
+}

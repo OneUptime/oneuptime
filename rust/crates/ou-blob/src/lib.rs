@@ -337,7 +337,7 @@ mod tests {
             root_dir: dir.path().join("blobs"),
         };
         let local = BlobStore::from_config(&local_cfg)?;
-        let _ = format!("{local:?}");
+        assert_eq!(format!("{local:?}"), r#"BlobStore { backend: "local-fs" }"#);
         assert_eq!(local.backend_name(), "local-fs");
 
         let mem = BlobStore::from_config(&BlobBackendConfig::Memory)?;
@@ -384,6 +384,38 @@ mod tests {
                 ));
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn keys_with_control_characters_are_refused_before_reaching_the_store(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+        // `object_store` refuses a path segment holding an ASCII control character; the
+        // caller gets the same InvalidKey as for a traversal, never a storage error.
+        for key in ["logs/line\nbreak.txt", "tab\tkey", "bell\u{7}", "del\u{7f}"] {
+            assert!(matches!(
+                store.put(key, Bytes::from_static(b"x")).await,
+                Err(BlobError::InvalidKey(k)) if k == key
+            ));
+            assert!(matches!(
+                store.get(key).await,
+                Err(BlobError::InvalidKey(_))
+            ));
+            assert!(matches!(
+                store.head(key).await,
+                Err(BlobError::InvalidKey(_))
+            ));
+            assert!(matches!(
+                store.delete(key).await,
+                Err(BlobError::InvalidKey(_))
+            ));
+            assert!(matches!(
+                store.list_prefix(key).await,
+                Err(BlobError::InvalidKey(_))
+            ));
+        }
+        assert!(store.list_prefix("").await?.is_empty());
         Ok(())
     }
 
@@ -487,8 +519,7 @@ mod tests {
             root_dir: blocking_file.join("sub"),
         })
         .is_err());
-        let gcs_res = BlobStore::from_config(&gcs_cfg);
-        assert!(gcs_res.is_ok() || gcs_res.is_err());
+        assert_eq!(BlobStore::from_config(&gcs_cfg)?.backend_name(), "gcs");
         let io_err = BlobError::from(object_store::Error::Generic {
             store: "test",
             source: Box::new(std::io::Error::other("boom")),

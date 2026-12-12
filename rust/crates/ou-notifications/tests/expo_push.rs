@@ -1,0 +1,369 @@
+//! Pushes to the OneUptime app through Expo or the push relay, against a local fake:
+//! the message Node's `PushNotificationService` sends (`getExpoDeliveryOptions`,
+//! `buildExpoDataPayload`), its tickets and receipts, and push tokens kept out of
+//! everything a person reads.
+
+mod support;
+
+use ou_notifications::{
+    build_expo_message_json, ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome, MessagingError,
+    PushDeliveryLevel,
+};
+use serde_json::{json, Value};
+use support::{refused_url, Answer, FakeServer, TestResult};
+
+const TOKEN: &str = "ExponentPushToken[abcDEF123]";
+
+fn target(level: PushDeliveryLevel) -> ExpoPushTarget {
+    ExpoPushTarget {
+        to: TOKEN.to_owned(),
+        title: "Incident #7".to_owned(),
+        body: "API is down".to_owned(),
+        url: Some("https://oneuptime.example/incidents/7".to_owned()),
+        level,
+        sound_name: None,
+        volume: None,
+    }
+}
+
+fn critical_with(sound_name: Option<&str>, volume: Option<f32>) -> Value {
+    build_expo_message_json(&ExpoPushTarget {
+        sound_name: sound_name.map(str::to_owned),
+        volume,
+        ..target(PushDeliveryLevel::Critical)
+    })
+}
+
+// ---------------------------------------------------------------- the message
+
+#[test]
+fn standard_push_plays_the_default_sound_on_the_high_channel() {
+    assert_eq!(
+        build_expo_message_json(&target(PushDeliveryLevel::Standard)),
+        json!({
+            "to": TOKEN,
+            "title": "Incident #7",
+            "body": "API is down",
+            "data": { "url": "https://oneuptime.example/incidents/7" },
+            "sound": "default",
+            "priority": "high",
+            "channelId": "oncall_high"
+        })
+    );
+}
+
+#[test]
+fn push_without_a_link_still_carries_data() {
+    let message = build_expo_message_json(&ExpoPushTarget {
+        url: None,
+        ..target(PushDeliveryLevel::Standard)
+    });
+    assert_eq!(message["data"], json!({}));
+}
+
+#[test]
+fn critical_push_breaks_through_focus_with_its_alarm_sound() {
+    assert_eq!(
+        critical_with(None, None),
+        json!({
+            "to": TOKEN,
+            "title": "Incident #7",
+            "body": "API is down",
+            "data": { "url": "https://oneuptime.example/incidents/7" },
+            "sound": { "critical": true, "name": "default", "volume": 1.0 },
+            "priority": "high",
+            "channelId": "oncall_critical",
+            "interruptionLevel": "critical"
+        })
+    );
+}
+
+#[test]
+fn critical_alarm_sound_names_its_ios_file_and_its_android_channel() {
+    // Node CriticalAlertSound.ts: Android plays a channel's sound, not the payload's.
+    for (sound, ios_file, android_channel) in [
+        ("default", "default", "oncall_critical"),
+        ("klaxon", "oneuptime_klaxon.wav", "oncall_critical_klaxon"),
+        ("siren", "oneuptime_siren.wav", "oncall_critical_siren"),
+        (
+            "digital",
+            "oneuptime_digital.wav",
+            "oncall_critical_digital",
+        ),
+        (
+            "smoke_alarm",
+            "oneuptime_smoke_alarm.wav",
+            "oncall_critical_smoke_alarm",
+        ),
+        ("rising", "oneuptime_rising.wav", "oncall_critical_rising"),
+        ("air_horn", "default", "oncall_critical"),
+    ] {
+        let message = critical_with(Some(sound), None);
+        assert_eq!(message["sound"]["name"], ios_file, "{sound}");
+        assert_eq!(message["channelId"], android_channel, "{sound}");
+    }
+}
+
+#[test]
+fn critical_volume_is_a_tenth_to_full() {
+    assert_eq!(
+        critical_with(None, Some(0.0))["sound"]["volume"],
+        json!(0.1)
+    );
+    assert_eq!(
+        critical_with(None, Some(0.3))["sound"]["volume"],
+        json!(0.3)
+    );
+    assert_eq!(
+        critical_with(None, Some(7.5))["sound"]["volume"],
+        json!(1.0)
+    );
+}
+
+#[test]
+fn push_texts_are_fitted_keeping_the_link_whole() {
+    let link = "https://oneuptime.example/incidents/7";
+    let message = build_expo_message_json(&ExpoPushTarget {
+        title: "T".repeat(3_000),
+        body: "B".repeat(3_000),
+        ..target(PushDeliveryLevel::Standard)
+    });
+    let size = |field: &str| message[field].as_str().map_or(0, str::len);
+    assert!(size("title") + size("body") + link.len() <= 3_072);
+    assert_eq!(message["data"]["url"], link);
+}
+
+// ---------------------------------------------------------------- sending
+
+#[tokio::test]
+async fn pushes_go_in_chunks_of_100_with_the_access_token() -> TestResult {
+    let tickets: Vec<Value> = (0..100)
+        .map(|i| json!({ "status": "ok", "id": format!("t-{i}") }))
+        .collect();
+    let server = FakeServer::start(vec![
+        Answer::json(200, &json!({ "data": tickets })),
+        Answer::json(200, &json!({ "data": [{ "status": "ok", "id": "t-100" }] })),
+    ])
+    .await?;
+    let client = ExpoPushClient::new(
+        format!("{}/push/send", server.base),
+        format!("{}/push/getReceipts", server.base),
+        Some("expo-access".to_owned()),
+    );
+    let targets: Vec<ExpoPushTarget> = (0..101)
+        .map(|_| target(PushDeliveryLevel::Standard))
+        .collect();
+    let ExpoRelayOutcome::Tickets(tickets) = client.send_batch(&targets).await? else {
+        return Err("tickets".into());
+    };
+    assert_eq!(tickets.len(), 101);
+    assert_eq!(tickets[100].id.as_deref(), Some("t-100"));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].path, "/push/send");
+    assert_eq!(requests[0].header("authorization"), "Bearer expo-access");
+    assert_eq!(requests[0].json()?.as_array().map(Vec::len), Some(100));
+    assert_eq!(requests[1].json()?.as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        requests[0].json()?[0],
+        build_expo_message_json(&target(PushDeliveryLevel::Standard))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn tickets_carry_expos_status_id_code_and_words() -> TestResult {
+    let server = FakeServer::start(vec![Answer::json(
+        200,
+        &json!({ "data": [
+            { "status": "ok", "id": "0f0e0d0c-0b0a-4000-8000-000000000001" },
+            {
+                "status": "error",
+                "message": "\"ExponentPushToken[abcDEF123]\" is not a registered push notification recipient",
+                "details": { "error": "DeviceNotRegistered" }
+            },
+            {}
+        ]}),
+    )])
+    .await?;
+    let client = ExpoPushClient::new(&server.base, &server.base, None);
+    let ExpoRelayOutcome::Tickets(tickets) = client
+        .send_batch(&[target(PushDeliveryLevel::Standard)])
+        .await?
+    else {
+        return Err("tickets".into());
+    };
+    assert_eq!(tickets[0].status, "ok");
+    assert_eq!(
+        tickets[0].id.as_deref(),
+        Some("0f0e0d0c-0b0a-4000-8000-000000000001"),
+        "a ticket's id is kept for its receipt"
+    );
+    assert_eq!(
+        tickets[1].error_code.as_deref(),
+        Some("DeviceNotRegistered")
+    );
+    let words = tickets[1].message.as_deref().unwrap_or_default();
+    assert!(words.ends_with("is not a registered push notification recipient"));
+    assert!(!words.contains("abcDEF123"), "{words}");
+    assert_eq!(tickets[2].status, "error");
+    assert_eq!(tickets[2].id, None);
+    assert!(server.request(0)?.header("authorization").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_without_tickets_has_none() -> TestResult {
+    let server = FakeServer::start(vec![Answer::json(200, &json!({ "errors": [] }))]).await?;
+    let client = ExpoPushClient::new(&server.base, &server.base, None);
+    assert_eq!(
+        client
+            .send_batch(&[target(PushDeliveryLevel::Standard)])
+            .await?,
+        ExpoRelayOutcome::Tickets(Vec::new())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn relay_says_the_token_is_gone() -> TestResult {
+    // Node PushNotificationService.getRelayDeviceNotRegisteredAnswer.
+    let server = FakeServer::start(vec![Answer::json(
+        410,
+        &json!({
+            "message": "Expo says this device is no longer registered for push notifications (DeviceNotRegistered).",
+            "details": { "error": "DeviceNotRegistered" }
+        }),
+    )])
+    .await?;
+    let client = ExpoPushClient::new(&server.base, &server.base, None);
+    assert!(matches!(
+        client.send_batch(&[target(PushDeliveryLevel::Critical)]).await?,
+        ExpoRelayOutcome::GoneDeactivate(words) if words.contains("no longer registered")
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn relay_passes_on_expos_refusal() -> TestResult {
+    // Node PushNotificationService.getRelayExpoRefusalAnswer.
+    let server = FakeServer::start(vec![Answer::json(
+        422,
+        &json!({ "message": "Message too big", "details": { "error": "MessageTooBig" } }),
+    )])
+    .await?;
+    let client = ExpoPushClient::new(&server.base, &server.base, None);
+    assert!(matches!(
+        client.send_batch(&[target(PushDeliveryLevel::Standard)]).await?,
+        ExpoRelayOutcome::InvalidPayload(words) if words.contains("MessageTooBig")
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_send_is_a_provider_error_without_tokens() -> TestResult {
+    let server =
+        FakeServer::start(vec![Answer::new(500, format!("Server Error for {TOKEN}"))]).await?;
+    let client = ExpoPushClient::new(&server.base, &server.base, None);
+    let error = client
+        .send_batch(&[target(PushDeliveryLevel::Standard)])
+        .await
+        .err()
+        .ok_or("failed")?;
+    assert!(matches!(
+        &error,
+        MessagingError::Provider { provider, status_code: 500, message }
+            if provider == "ExpoPush" && message.starts_with("Server Error for ") && !message.contains("abcDEF123")
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unreachable_expo_is_a_transport_error_without_tokens() -> TestResult {
+    let refused = refused_url().await?;
+    let client = ExpoPushClient::new(format!("{refused}/send/{TOKEN}"), refused.to_string(), None);
+    let error = client
+        .send_batch(&[target(PushDeliveryLevel::Standard)])
+        .await
+        .err()
+        .ok_or("unreachable")?;
+    assert!(matches!(&error, MessagingError::Transport(m) if !m.contains("abcDEF123")));
+    Ok(())
+}
+
+// ---------------------------------------------------------------- receipts
+
+#[tokio::test]
+async fn receipts_are_asked_for_300_ids_at_a_time() -> TestResult {
+    let server = FakeServer::start(vec![
+        Answer::json(
+            200,
+            &json!({ "data": {
+                "0f0e0d0c-0b0a-4000-8000-000000000001": { "status": "ok" },
+                "r-1": { "status": "error", "details": { "error": "MessageRateExceeded" } },
+                "r-2": {}
+            }}),
+        ),
+        Answer::json(200, &json!({})),
+    ])
+    .await?;
+    let client = ExpoPushClient::new(
+        format!("{}/send", server.base),
+        format!("{}/receipts", server.base),
+        Some("expo-access".to_owned()),
+    );
+    let ids: Vec<String> = (0..301).map(|i| format!("r-{i}")).collect();
+    let mut receipts = client.poll_receipts(&ids).await?;
+    receipts.sort_by(|a, b| a.ticket_id.cmp(&b.ticket_id));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].path, "/receipts");
+    assert_eq!(requests[0].header("authorization"), "Bearer expo-access");
+    assert_eq!(
+        requests[0].json()?["ids"].as_array().map(Vec::len),
+        Some(300)
+    );
+    assert_eq!(requests[1].json()?, json!({ "ids": ["r-300"] }));
+    assert_eq!(receipts.len(), 3);
+    assert_eq!(
+        receipts[0].ticket_id,
+        "0f0e0d0c-0b0a-4000-8000-000000000001"
+    );
+    assert_eq!(receipts[0].status, "ok");
+    assert_eq!(
+        receipts[1].error_code.as_deref(),
+        Some("MessageRateExceeded")
+    );
+    assert_eq!(receipts[2].status, "error");
+    assert_eq!(receipts[2].error_code, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_receipt_request_is_a_provider_error_without_tokens() -> TestResult {
+    let server = FakeServer::start(vec![Answer::new(503, format!("unavailable: {TOKEN}"))]).await?;
+    let client = ExpoPushClient::new(&server.base, &server.base, None);
+    let error = client
+        .poll_receipts(&["r-1".to_owned()])
+        .await
+        .err()
+        .ok_or("failed")?;
+    assert!(matches!(
+        &error,
+        MessagingError::Provider { provider, status_code: 503, message }
+            if provider == "ExpoReceipts" && !message.contains("abcDEF123")
+    ));
+    assert!(server.request(0)?.header("authorization").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn unreachable_receipts_are_a_transport_error() -> TestResult {
+    let refused = refused_url().await?;
+    let client = ExpoPushClient::new(refused.to_string(), refused.to_string(), None);
+    assert!(matches!(
+        client.poll_receipts(&["r-1".to_owned()]).await,
+        Err(MessagingError::Transport(_))
+    ));
+    Ok(())
+}

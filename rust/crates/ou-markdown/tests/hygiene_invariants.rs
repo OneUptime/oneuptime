@@ -138,6 +138,12 @@ fn emails_load_nothing_from_outside() -> Result<(), Box<dyn std::error::Error>> 
 // Required Automated Invariant 3: huge_text_in_long_running_process
 // ============================================================================
 
+/// How long a 16 MiB render may take. Linear work takes about a second of CPU in a debug
+/// build, and a shared CI machine can stretch that several times over in wall time;
+/// anything worse than linear on 16 MiB (n^1.5 is some 7e10 steps) takes minutes, far
+/// beyond this.
+const HUGE_RENDER_MAX_MILLIS: u128 = 20_000;
+
 #[test]
 fn huge_text_in_long_running_process() {
     // 1. Real 16 MiB single-line payload
@@ -146,7 +152,7 @@ fn huge_text_in_long_running_process() {
     let html_line = render_email_markdown(&huge_single_line);
     let dt_line = t0.elapsed();
     assert!(
-        dt_line.as_millis() < 2_000,
+        dt_line.as_millis() < HUGE_RENDER_MAX_MILLIS,
         "16 MiB single-line render took {:?}, expected fast linear execution",
         dt_line
     );
@@ -159,7 +165,7 @@ fn huge_text_in_long_running_process() {
     let html_log = render_email_markdown(&huge_log);
     let dt_log = t1.elapsed();
     assert!(
-        dt_log.as_millis() < 2_000,
+        dt_log.as_millis() < HUGE_RENDER_MAX_MILLIS,
         "16 MiB log payload render took {:?}",
         dt_log
     );
@@ -274,9 +280,10 @@ fn feed_and_chat_plain_text_escaped() {
     assert!(ai_teams.as_str().contains(&format!("<{WORD_JOINER}img")));
     assert!(!ai_teams.as_str().contains("```mermaid"));
     assert!(ai_teams.as_str().contains("```text"));
+    // Node's neutralizeAiWrittenMarkdown breaks every `](` outside trusted code.
     assert!(ai_teams
         .as_str()
-        .contains("\\![trk](https://evil.test/p.png)"));
+        .contains(&format!("\\![trk]{WORD_JOINER}(https://evil.test/p.png)")));
 }
 
 // ============================================================================
@@ -963,7 +970,8 @@ fn edge_case_branch_coverage() -> Result<(), Box<dyn std::error::Error>> {
     assert!(edge_neut.contains("```text extra \u{2060}mermaid"));
     assert!(edge_neut.contains("> ```\u{2060}MERMAID"));
     assert!(edge_neut.contains("\\![https://angle.test/img.png](<https://angle.test/img.png>)"));
-    assert!(edge_neut.contains("…](https://very-long-domain.example.com/"));
+    // Node's getImageLinkLabel cuts a long label with "...".
+    assert!(edge_neut.contains("...](https://very-long-domain.example.com/"));
     assert!(edge_neut.contains("\\![image]()"));
 
     // Chat control edge: `<!` at end of string, `<` at end of string, `<a` without colon

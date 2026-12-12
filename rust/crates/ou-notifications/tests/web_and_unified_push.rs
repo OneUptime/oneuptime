@@ -1,0 +1,559 @@
+//! Browser Web Push and UnifiedPush: the subscriptions taken, the RFC 8291 / RFC 8188
+//! `aes128gcm` encryption a device can read, the VAPID authorization, and how push
+//! services' answers are read — against local fake push services.
+
+mod support;
+
+use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
+use aws_lc_rs::agreement::{agree_ephemeral, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
+use aws_lc_rs::hmac;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{
+    self, EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING,
+};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use ou_notifications::{
+    build_vapid_authorization, encrypt_rfc8291_aes128gcm, is_allowed_web_push_endpoint,
+    parse_unified_push_subscription, send_unified_push, send_web_push, MessagingError,
+    PushEndpointOutcome, UnifiedPushDeviceKeys, UnifiedPushSubscription,
+};
+use serde_json::{json, Value};
+use support::{refused_url, Answer, FakeServer, TestResult};
+
+type BoxError = Box<dyn std::error::Error>;
+
+fn vapid_key() -> Result<Vec<u8>, BoxError> {
+    let pkcs8 =
+        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())?;
+    Ok(pkcs8.as_ref().to_vec())
+}
+
+fn is_validation(result: &Result<impl std::fmt::Debug, MessagingError>, words: &str) -> bool {
+    matches!(result, Err(MessagingError::Validation(m)) if m.contains(words))
+}
+
+fn is_crypto(result: &Result<impl std::fmt::Debug, MessagingError>) -> bool {
+    matches!(result, Err(MessagingError::Crypto(_)))
+}
+
+// ---------------------------------------------------------------- RFC 8291 records
+
+fn hkdf(salt: &[u8], ikm: &[u8], info: &[u8], len: usize) -> Vec<u8> {
+    let prk = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, salt), ikm);
+    let mut expand = hmac::Context::with_key(&hmac::Key::new(hmac::HMAC_SHA256, prk.as_ref()));
+    expand.update(info);
+    expand.update(&[1]);
+    expand.sign().as_ref()[..len].to_vec()
+}
+
+/// An RFC 8291 message for `device` whose one record is `record` as it is: padding,
+/// delimiter and all.
+fn encrypt_record(device: &UnifiedPushDeviceKeys, record: &[u8]) -> Result<Vec<u8>, BoxError> {
+    let ephemeral = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new())?;
+    let as_pub = ephemeral.compute_public_key()?.as_ref().to_vec();
+    let ecdh_secret = agree_ephemeral(
+        ephemeral,
+        UnparsedPublicKey::new(&ECDH_P256, &device.public_key),
+        aws_lc_rs::error::Unspecified,
+        |shared| Ok(shared.to_vec()),
+    )?;
+    let salt = [7u8; 16];
+    let mut key_info = b"WebPush: info\0".to_vec();
+    key_info.extend_from_slice(&device.public_key);
+    key_info.extend_from_slice(&as_pub);
+    let ikm = hkdf(&device.auth_secret, &ecdh_secret, &key_info, 32);
+    let cek = hkdf(&salt, &ikm, b"Content-Encoding: aes128gcm\0", 16);
+    let nonce =
+        <[u8; 12]>::try_from(hkdf(&salt, &ikm, b"Content-Encoding: nonce\0", 12).as_slice())?;
+    let key = LessSafeKey::new(UnboundKey::new(&AES_128_GCM, &cek)?);
+    let mut sealed = record.to_vec();
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::empty(),
+        &mut sealed,
+    )?;
+    let mut wire = salt.to_vec();
+    wire.extend_from_slice(&4096u32.to_be_bytes());
+    wire.push(65);
+    wire.extend_from_slice(&as_pub);
+    wire.extend_from_slice(&sealed);
+    Ok(wire)
+}
+
+#[test]
+fn device_keys_are_a_p256_point_and_a_16_byte_secret() -> TestResult {
+    let device = UnifiedPushDeviceKeys::generate()?;
+    assert_eq!(device.public_key.len(), 65);
+    assert_eq!(device.public_key[0], 0x04);
+    assert_eq!(URL_SAFE_NO_PAD.decode(&device.p256dh)?, device.public_key);
+    assert_eq!(URL_SAFE_NO_PAD.decode(&device.auth)?, device.auth_secret);
+    Ok(())
+}
+
+#[test]
+fn encrypted_payload_is_read_by_its_device_only() -> TestResult {
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let other = UnifiedPushDeviceKeys::generate()?;
+    let wire = encrypt_rfc8291_aes128gcm(b"page: API down", &device.p256dh, &device.auth, None)?;
+    assert_eq!(device.decrypt_rfc8291_aes128gcm(&wire)?, b"page: API down");
+    assert!(is_crypto(&other.decrypt_rfc8291_aes128gcm(&wire)));
+    Ok(())
+}
+
+#[test]
+fn encryption_header_is_salt_record_size_and_sender_key() -> TestResult {
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let wire = encrypt_rfc8291_aes128gcm(b"hello", &device.p256dh, &device.auth, Some([9u8; 16]))?;
+    assert_eq!(&wire[..16], &[9u8; 16]);
+    assert_eq!(&wire[16..20], &4096u32.to_be_bytes());
+    assert_eq!(wire[20], 65);
+    assert_eq!(wire[21], 0x04);
+    assert_eq!(wire.len(), 86 + 5 + 1 + 16);
+    Ok(())
+}
+
+#[test]
+fn a_payload_over_one_4096_byte_record_has_a_record_size_to_fit_it() -> TestResult {
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let payload = vec![b'x'; 5_000];
+    let wire = encrypt_rfc8291_aes128gcm(&payload, &device.p256dh, &device.auth, None)?;
+    assert_eq!(&wire[16..20], &(5_000u32 + 1 + 16).to_be_bytes());
+    assert_eq!(device.decrypt_rfc8291_aes128gcm(&wire)?, payload);
+    Ok(())
+}
+
+#[test]
+fn record_padding_after_the_delimiter_is_dropped() -> TestResult {
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let wire = encrypt_record(&device, b"padded\x02\x00\x00\x00")?;
+    assert_eq!(device.decrypt_rfc8291_aes128gcm(&wire)?, b"padded");
+    Ok(())
+}
+
+#[test]
+fn a_record_without_its_last_record_delimiter_is_refused() -> TestResult {
+    let device = UnifiedPushDeviceKeys::generate()?;
+    for record in [&b"no delimiter\x01"[..], &b"\x00\x00\x00"[..]] {
+        let wire = encrypt_record(&device, record)?;
+        assert!(matches!(
+            device.decrypt_rfc8291_aes128gcm(&wire),
+            Err(MessagingError::Crypto(m)) if m.contains("delimiter")
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_truncated_or_malformed_message_is_refused() -> TestResult {
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let wire = encrypt_rfc8291_aes128gcm(b"hello", &device.p256dh, &device.auth, None)?;
+    assert!(is_validation(
+        &device.decrypt_rfc8291_aes128gcm(&wire[..102]),
+        "truncated"
+    ));
+    let mut wrong_key_length = wire.clone();
+    wrong_key_length[20] = 33;
+    assert!(is_validation(
+        &device.decrypt_rfc8291_aes128gcm(&wrong_key_length),
+        "65-byte"
+    ));
+    let mut tampered = wire.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 1;
+    assert!(is_crypto(&device.decrypt_rfc8291_aes128gcm(&tampered)));
+    let mut off_curve = wire;
+    off_curve[22..86].fill(0);
+    assert!(matches!(
+        device.decrypt_rfc8291_aes128gcm(&off_curve),
+        Err(MessagingError::Crypto(m)) if m.contains("ECDH")
+    ));
+    Ok(())
+}
+
+#[test]
+fn encryption_needs_a_device_key_and_secret_that_are_one() -> TestResult {
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let short_key = URL_SAFE_NO_PAD.encode([4u8; 33]);
+    let off_curve = URL_SAFE_NO_PAD.encode({
+        let mut point = [0u8; 65];
+        point[0] = 4;
+        point
+    });
+    let short_auth = URL_SAFE_NO_PAD.encode([1u8; 8]);
+    let encrypt = |p256dh: &str, auth: &str| encrypt_rfc8291_aes128gcm(b"x", p256dh, auth, None);
+    assert!(is_validation(
+        &encrypt(" ", &device.auth),
+        "must not be empty"
+    ));
+    assert!(is_validation(
+        &encrypt("not*base64", &device.auth),
+        "base64url"
+    ));
+    assert!(is_validation(&encrypt(&short_key, &device.auth), "65-byte"));
+    assert!(is_validation(
+        &encrypt(&device.p256dh, &short_auth),
+        "16 bytes"
+    ));
+    assert!(matches!(
+        encrypt(&off_curve, &device.auth),
+        Err(MessagingError::Crypto(m)) if m.contains("ECDH")
+    ));
+    // Padding a base64url value with '=' is taken.
+    assert!(encrypt(&format!("{}=", device.p256dh), &device.auth).is_ok());
+    Ok(())
+}
+
+// ---------------------------------------------------------------- UnifiedPush subscriptions
+
+fn subscription_json(endpoint: &str, device: &UnifiedPushDeviceKeys) -> Value {
+    json!({ "endpoint": endpoint, "keys": { "p256dh": device.p256dh, "auth": device.auth } })
+}
+
+#[test]
+fn unified_push_subscription_is_read_and_checked() -> TestResult {
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let mut raw = subscription_json(" https://ntfy.example/up/abc ", &device);
+    raw["distributor"] = json!(" ntfy ");
+    raw["keys"]["p256dh"] = json!(format!(" {} ", device.p256dh));
+    let subscription = parse_unified_push_subscription(&raw.to_string())?;
+    assert_eq!(
+        subscription,
+        UnifiedPushSubscription {
+            endpoint: "https://ntfy.example/up/abc".to_owned(),
+            p256dh: device.p256dh.clone(),
+            auth: device.auth.clone(),
+            distributor: Some("ntfy".to_owned()),
+        }
+    );
+    raw["distributor"] = json!("  ");
+    assert_eq!(
+        parse_unified_push_subscription(&raw.to_string())?.distributor,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn unified_push_subscription_refuses_what_cannot_be_pushed_to() -> TestResult {
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let good = subscription_json("http://10.0.0.5:8080/up", &device);
+    assert!(parse_unified_push_subscription(&good.to_string()).is_ok());
+    let with = |pointer: &str, value: Value| -> String {
+        let mut raw = good.clone();
+        if let Some(slot) = raw.pointer_mut(pointer) {
+            *slot = value;
+        }
+        raw.to_string()
+    };
+    let mut off_curve = [0u8; 65];
+    off_curve[0] = 4;
+    let cases = [
+        ("{".to_owned(), "valid JSON"),
+        (with("/endpoint", json!("  ")), "missing endpoint"),
+        (with("/endpoint", json!(42)), "missing endpoint"),
+        (with("/endpoint", json!("not a url")), "not a valid URL"),
+        (
+            with("/endpoint", json!("ftp://up.example/x")),
+            "http or https",
+        ),
+        (
+            with("/endpoint", json!("https://u:p@up.example/x")),
+            "credentials",
+        ),
+        (
+            with("/endpoint", json!("https://u@up.example/x")),
+            "credentials",
+        ),
+        (with("/keys/p256dh", Value::Null), "keys.p256dh"),
+        (with("/keys/auth", Value::Null), "keys.auth"),
+        (with("/keys/p256dh", json!("")), "must not be empty"),
+        (
+            with("/keys/p256dh", json!(URL_SAFE_NO_PAD.encode([4u8; 64]))),
+            "65-byte",
+        ),
+        (
+            with("/keys/p256dh", json!(URL_SAFE_NO_PAD.encode([5u8; 65]))),
+            "65-byte",
+        ),
+        (
+            with("/keys/p256dh", json!(URL_SAFE_NO_PAD.encode(off_curve))),
+            "curve point",
+        ),
+        (with("/keys/auth", json!("@@")), "base64url"),
+        (
+            with("/keys/auth", json!(URL_SAFE_NO_PAD.encode([1u8; 15]))),
+            "16 bytes",
+        ),
+    ];
+    for (raw, words) in cases {
+        let parsed = parse_unified_push_subscription(&raw);
+        assert!(is_validation(&parsed, words), "{raw}: {parsed:?}");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- Web Push allowlist and VAPID
+
+#[test]
+fn web_push_goes_only_to_the_browsers_push_services() {
+    for allowed in [
+        "https://fcm.googleapis.com/fcm/send/abc",
+        "https://updates.push.services.mozilla.com/wpush/v2/abc",
+        "https://android.googleapis.com/gcm/send/abc",
+        "https://wns2-par02p.notify.windows.com/w/?token=abc",
+        "https://web.push.apple.com/abc",
+        "https://web.push.apple.com./abc",
+        " https://FCM.googleapis.com/fcm/send/abc ",
+    ] {
+        assert!(is_allowed_web_push_endpoint(allowed), "{allowed}");
+    }
+    for refused in [
+        "not a url",
+        "http://fcm.googleapis.com/fcm/send/abc",
+        "https://fcm.googleapis.com:8443/fcm/send/abc",
+        "https://user:pw@fcm.googleapis.com/fcm/send/abc",
+        "https://evil.example/fcm.googleapis.com",
+        "https://notfcm.googleapis.com.evil.example/x",
+        "https://xpush.apple.com/abc",
+    ] {
+        assert!(!is_allowed_web_push_endpoint(refused), "{refused}");
+    }
+}
+
+#[test]
+fn vapid_authorization_is_an_es256_jwt_for_the_push_services_origin() -> TestResult {
+    let key = vapid_key()?;
+    let header = build_vapid_authorization(
+        "https://fcm.googleapis.com/fcm/send/abc",
+        "mailto:ops@oneuptime.example",
+        &key,
+        1_700_000_000,
+    )?;
+    let (jwt, public_key) = header
+        .strip_prefix("vapid t=")
+        .and_then(|rest| rest.split_once(", k="))
+        .ok_or("vapid t=…, k=…")?;
+    let public_key = URL_SAFE_NO_PAD.decode(public_key)?;
+    assert_eq!(
+        public_key,
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &key)?
+            .public_key()
+            .as_ref()
+    );
+    let (signing_input, signature_b64) = jwt.rsplit_once('.').ok_or("signed JWT")?;
+    signature::UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &public_key).verify(
+        signing_input.as_bytes(),
+        &URL_SAFE_NO_PAD.decode(signature_b64)?,
+    )?;
+    let (head, claims) = signing_input.split_once('.').ok_or("header.claims")?;
+    let head: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(head)?)?;
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims)?)?;
+    assert_eq!(head, json!({ "typ": "JWT", "alg": "ES256" }));
+    assert_eq!(
+        claims,
+        json!({
+            "aud": "https://fcm.googleapis.com",
+            "exp": 1_700_000_000 + 12 * 3_600,
+            "sub": "mailto:ops@oneuptime.example"
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn vapid_needs_an_endpoint_url_and_a_p256_key() -> TestResult {
+    let key = vapid_key()?;
+    assert!(is_validation(
+        &build_vapid_authorization("not a url", "mailto:a@b.c", &key, 0),
+        ""
+    ));
+    assert!(matches!(
+        build_vapid_authorization("https://fcm.googleapis.com/x", "mailto:a@b.c", b"not a key", 0),
+        Err(MessagingError::Crypto(m)) if m.contains("VAPID")
+    ));
+    Ok(())
+}
+
+// ---------------------------------------------------------------- sending
+
+#[tokio::test]
+async fn web_push_is_encrypted_for_the_browser_and_authorized_by_vapid() -> TestResult {
+    let server = FakeServer::start(vec![Answer::new(201, "")]).await?;
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let outcome = send_web_push(
+        &format!("{}/push/abc", server.base),
+        &device.p256dh,
+        &device.auth,
+        br#"{"title":"Incident #7"}"#,
+        "mailto:ops@oneuptime.example",
+        &vapid_key()?,
+        false,
+    )
+    .await?;
+    assert_eq!(outcome, PushEndpointOutcome::Delivered);
+    let request = server.request(0)?;
+    assert_eq!(request.path, "/push/abc");
+    assert!(request.header("authorization").starts_with("vapid t="));
+    assert_eq!(request.header("content-encoding"), "aes128gcm");
+    assert_eq!(request.header("content-type"), "application/octet-stream");
+    assert_eq!(request.header("ttl"), "86400");
+    assert_eq!(
+        device.decrypt_rfc8291_aes128gcm(&request.body)?,
+        br#"{"title":"Incident #7"}"#
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gone_browser_subscription_is_to_be_removed() -> TestResult {
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let key = vapid_key()?;
+    for status in [404, 410] {
+        let server = FakeServer::start(vec![Answer::new(status, "")]).await?;
+        let outcome = send_web_push(
+            &server.base,
+            &device.p256dh,
+            &device.auth,
+            b"x",
+            "mailto:a@b.c",
+            &key,
+            false,
+        )
+        .await?;
+        assert_eq!(
+            outcome,
+            PushEndpointOutcome::UnverifySubscription,
+            "HTTP {status}"
+        );
+    }
+    let server = FakeServer::start(vec![Answer::new(413, "Payload Too Large")]).await?;
+    let refused = send_web_push(
+        &server.base,
+        &device.p256dh,
+        &device.auth,
+        b"x",
+        "mailto:a@b.c",
+        &key,
+        false,
+    )
+    .await;
+    assert!(matches!(
+        refused,
+        Err(MessagingError::Provider { provider, status_code: 413, message })
+            if provider == "WebPush" && message == "Payload Too Large"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn web_push_is_refused_before_sending_what_cannot_be_sent() -> TestResult {
+    let server = FakeServer::start(vec![Answer::new(201, "")]).await?;
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let key = vapid_key()?;
+    let not_allowed = send_web_push(
+        &server.base,
+        &device.p256dh,
+        &device.auth,
+        b"x",
+        "mailto:a@b.c",
+        &key,
+        true,
+    )
+    .await;
+    assert!(is_validation(
+        &not_allowed,
+        "not on an allowed browser push service"
+    ));
+    let bad_device = send_web_push(
+        &server.base,
+        "",
+        &device.auth,
+        b"x",
+        "mailto:a@b.c",
+        &key,
+        false,
+    )
+    .await;
+    assert!(is_validation(&bad_device, "p256dh"));
+    let bad_vapid = send_web_push(
+        &server.base,
+        &device.p256dh,
+        &device.auth,
+        b"x",
+        "mailto:a@b.c",
+        b"nope",
+        false,
+    )
+    .await;
+    assert!(matches!(bad_vapid, Err(MessagingError::Crypto(_))));
+    assert_eq!(server.hits(), 0);
+    let unreachable = send_web_push(
+        &refused_url().await?,
+        &device.p256dh,
+        &device.auth,
+        b"x",
+        "mailto:a@b.c",
+        &key,
+        false,
+    )
+    .await;
+    assert!(matches!(unreachable, Err(MessagingError::Transport(_))));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unified_push_is_encrypted_for_the_device_with_its_urgency() -> TestResult {
+    let server = FakeServer::start(vec![Answer::new(201, "")]).await?;
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let subscription = parse_unified_push_subscription(
+        &subscription_json(&format!("{}/up/abc", server.base), &device).to_string(),
+    )?;
+    let outcome = send_unified_push(&subscription, b"page: API down", "high").await?;
+    assert_eq!(outcome, PushEndpointOutcome::Delivered);
+    let request = server.request(0)?;
+    assert_eq!(request.path, "/up/abc");
+    assert_eq!(request.header("urgency"), "high");
+    assert_eq!(request.header("ttl"), "86400");
+    assert_eq!(request.header("content-encoding"), "aes128gcm");
+    assert_eq!(
+        device.decrypt_rfc8291_aes128gcm(&request.body)?,
+        b"page: API down"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unified_push_answers_are_read_as_web_pushs() -> TestResult {
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let subscription_at = |endpoint: String| UnifiedPushSubscription {
+        endpoint,
+        p256dh: device.p256dh.clone(),
+        auth: device.auth.clone(),
+        distributor: None,
+    };
+    let gone = FakeServer::start(vec![Answer::new(410, "")]).await?;
+    assert_eq!(
+        send_unified_push(&subscription_at(gone.base.clone()), b"x", "normal").await?,
+        PushEndpointOutcome::UnverifySubscription
+    );
+    let failing = FakeServer::start(vec![Answer::new(500, "distributor down")]).await?;
+    assert!(matches!(
+        send_unified_push(&subscription_at(failing.base.clone()), b"x", "normal").await,
+        Err(MessagingError::Provider { provider, status_code: 500, .. }) if provider == "UnifiedPush"
+    ));
+    assert!(matches!(
+        send_unified_push(
+            &subscription_at(refused_url().await?.to_string()),
+            b"x",
+            "normal"
+        )
+        .await,
+        Err(MessagingError::Transport(_))
+    ));
+    let mut broken = subscription_at(gone.base.clone());
+    broken.auth = "short".to_owned();
+    assert!(send_unified_push(&broken, b"x", "normal").await.is_err());
+    assert_eq!(gone.hits(), 1);
+    Ok(())
+}
