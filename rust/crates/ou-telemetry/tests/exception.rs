@@ -636,6 +636,12 @@ fn folds_keep_numbers_run_into_words_as_node_does() {
         fold_separated_numbers_v4("call +44 20 7946 0958 failed"),
         "call <PHONE> failed"
     );
+    // A number that opens the message has nothing before it to run into.
+    assert_eq!(
+        fold_separated_numbers_v4("+44 20 7946 0958 failed"),
+        "<PHONE> failed"
+    );
+    assert_eq!(fold_separated_numbers_v3("555-123-4567 failed"), "<PHONE> failed");
 }
 
 #[test]
