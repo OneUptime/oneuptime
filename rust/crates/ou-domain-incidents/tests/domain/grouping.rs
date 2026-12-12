@@ -264,7 +264,14 @@ fn an_episode_resolves_itself_when_quiet_or_once_its_members_are_resolved() -> T
         None,
         t0 + m(30)
     ));
-    // A timeout of 0 is none; members resolved resolve it after the delay.
+    // No timeout, or one of 0, is none; members resolved resolve it after the delay.
+    quiet.inactivity_timeout_minutes = None;
+    assert!(!Engine::should_auto_resolve_episode(
+        &ep,
+        &quiet,
+        None,
+        t0 + m(999)
+    ));
     quiet.inactivity_timeout_minutes = Some(0);
     quiet.resolve_delay_minutes = Some(5);
     assert!(!Engine::should_auto_resolve_episode(
@@ -547,14 +554,14 @@ async fn a_record_waits_until_enough_like_it_arrive_inside_the_window() -> TestR
     Ok(())
 }
 
-/// Moves an incident episode into the resolved state now, as a person resolving it does.
-async fn resolve(domain: &IncidentsDomainState, ep_id: &str) -> TestResult {
+/// Moves an episode into the resolved state now, as a person resolving it does.
+async fn resolve(domain: &IncidentsDomainState, kind: Kind, ep_id: &str) -> TestResult {
     domain
         .timeline_engine
         .transition_state(
             StateTransitionRequest {
                 project_id: PROJ.to_string(),
-                record_kind: Kind::IncidentEpisode,
+                record_kind: kind,
                 record_id: ep_id.to_string(),
                 target_state_id: ST_RES.to_string(),
                 starts_at: None,
@@ -586,7 +593,7 @@ async fn a_recently_resolved_episode_is_reopened_and_flaps_when_it_keeps_reopeni
     for (n, minutes) in [(1, 10), (2, 20)] {
         // Resolved a minute before the next record comes.
         clock.set(t0 + Duration::minutes(minutes - 1));
-        resolve(&domain, &ep_id).await?;
+        resolve(&domain, Kind::IncidentEpisode, &ep_id).await?;
         clock.set(t0 + Duration::minutes(minutes));
         let outcome = engine
             .process_record(
@@ -612,12 +619,57 @@ async fn a_recently_resolved_episode_is_reopened_and_flaps_when_it_keeps_reopeni
     }
     // Resolved longer ago than the reopen window: a new episode.
     clock.set(t0 + Duration::minutes(21));
-    resolve(&domain, &ep_id).await?;
+    resolve(&domain, Kind::IncidentEpisode, &ep_id).await?;
     clock.set(t0 + Duration::minutes(52));
     let outcome = engine
         .process_record(std::slice::from_ref(&reopening), record("i9", "CPU", t0))
         .await?;
     assert_ne!(created_episode(&outcome)?, ep_id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_alert_episode_is_reopened_into_its_own_created_state() -> TestResult {
+    let (domain, store, _, _, _, clock) = seeded(false).await?;
+    let t0 = at(2026, 5, 1, 9, 0)?;
+    clock.set(t0);
+    let engine = &domain.grouping_engine;
+    let mut reopening = rule("r", 1);
+    reopening.reopen_window_minutes = Some(30);
+    let alert = |id: &str| {
+        let mut rec = record(id, "CPU", t0);
+        rec.kind = EpisodeKind::Alert;
+        rec
+    };
+    let ep_id = created_episode(
+        &engine
+            .process_record(std::slice::from_ref(&reopening), alert("a1"))
+            .await?,
+    )?;
+    clock.set(t0 + Duration::minutes(5));
+    resolve(&domain, Kind::AlertEpisode, &ep_id).await?;
+    clock.set(t0 + Duration::minutes(6));
+    assert_eq!(
+        engine
+            .process_record(std::slice::from_ref(&reopening), alert("a2"))
+            .await?,
+        GroupingOutcome::ReopenedEpisode {
+            episode_id: ep_id.clone(),
+            rule_id: "r".to_string(),
+            is_flapping: false,
+        }
+    );
+    let rows = store.list_timeline_rows(Kind::AlertEpisode, &ep_id).await?;
+    let states: Vec<&str> = rows.iter().map(|r| r.state_id.as_str()).collect();
+    assert_eq!(states, vec![ST_CREATED, ST_RES, ST_CREATED]);
+    let ep = store
+        .get_episode(EpisodeKind::Alert, &ep_id)
+        .await?
+        .ok_or("episode")?;
+    assert_eq!(
+        (ep.current_state_id.as_str(), ep.resolved_at),
+        (ST_CREATED, None)
+    );
     Ok(())
 }
 
