@@ -870,7 +870,48 @@ fn json_answer(
 mod tests {
     use super::*;
     use http_body_util::BodyExt;
+    use std::cell::RefCell;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+
+    thread_local! {
+        /// The messages logged on this thread while a capture runs.
+        static CAPTURED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    /// Hands every event to the capture running on the thread that logged it, if any.
+    struct CaptureLayer;
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            let mut message = String::new();
+            event.record(
+                &mut |_: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    message.push_str(&format!("{value:?}"));
+                },
+            );
+            CAPTURED.with_borrow_mut(|captured| captured.as_mut().map(|lines| lines.push(message)));
+        }
+    }
+
+    /// Runs `work` and returns what it logged on this thread.
+    ///
+    /// The capturing subscriber is the global one, set once, so every callsite is always of
+    /// interest to it. A per-test `set_default` subscriber can lose events instead: a callsite
+    /// another test thread registers while no subscriber wants it is cached as never enabled.
+    async fn capture_logs<F: std::future::Future>(work: F) -> (F::Output, Vec<String>) {
+        static INSTALLED: OnceLock<()> = OnceLock::new();
+        INSTALLED.get_or_init(|| {
+            let subscriber = tracing_subscriber::registry().with(CaptureLayer);
+            let _ = tracing::subscriber::set_global_default(subscriber);
+        });
+        // A callsite cached as never enabled before the subscriber was set is asked again.
+        tracing::callsite::rebuild_interest_cache();
+        CAPTURED.set(Some(Vec::new()));
+        let output = work.await;
+        (output, CAPTURED.take().unwrap_or_default())
+    }
 
     #[test]
     fn rate_limiter_evicts_oldest_and_resets_window_and_buckets_ipv6(
@@ -1273,12 +1314,6 @@ mod tests {
     #[tokio::test]
     async fn only_the_first_overall_refusal_in_a_window_is_logged(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let logs = tempfile::NamedTempFile::new()?;
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(logs.reopen()?)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
         let ok_sender: ResellerMailSender = Arc::new(|_payload| Box::pin(async { Ok(()) }));
         let svc = ResellerInquiryService::with_sender(
             "sales@oneuptime.com".into(),
@@ -1301,10 +1336,14 @@ mod tests {
             "regions": "EU"
         }))?;
 
-        let mut statuses = Vec::new();
-        for ip in ["10.0.0.1", "10.0.0.2", "10.0.0.3"] {
-            statuses.push(svc.handle_post(&json_hdrs, Some(ip), &body).await.status());
-        }
+        let (statuses, logged) = capture_logs(async {
+            let mut statuses = Vec::new();
+            for ip in ["10.0.0.1", "10.0.0.2", "10.0.0.3"] {
+                statuses.push(svc.handle_post(&json_hdrs, Some(ip), &body).await.status());
+            }
+            statuses
+        })
+        .await;
 
         assert_eq!(
             statuses,
@@ -1314,8 +1353,7 @@ mod tests {
                 StatusCode::TOO_MANY_REQUESTS
             ]
         );
-        let logged = std::fs::read_to_string(logs.path())?;
-        assert_eq!(logged.matches("exceeded overall hourly limit").count(), 1);
+        assert_eq!(logged, [OVERALL_LIMIT_WARNING]);
         Ok(())
     }
 }
