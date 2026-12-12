@@ -906,3 +906,79 @@ async fn a_ladder_and_a_holiday_calendar_ask_who_may_change_them() -> TestResult
     assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
 }
+
+// ============================================================================
+// Wire values, in Node's words (UserNotificationExecutionStatus.ts,
+// OnCalDutyExecutionLogTimelineStatus.ts)
+// ============================================================================
+
+/// The statuses of a run's timeline lines about `user_id`, in order.
+async fn line_statuses(
+    w: &World,
+    run_id: &str,
+    user_id: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    Ok(w.store
+        .list_execution_log_timelines(run_id)
+        .await?
+        .into_iter()
+        .filter(|line| line.alerted_user_id.as_deref() == Some(user_id))
+        .map(|line| line.status)
+        .collect())
+}
+
+#[tokio::test]
+async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    let first = w.start(INCIDENT).await?;
+    // A second run about the same incident finds MEMBER paged already.
+    let second = w.start(INCIDENT).await?;
+    let merged = w.pages(&second.id).await?;
+    assert_eq!(merged.len(), 1);
+    assert_eq!(serde_json::to_value(merged[0].status)?, "Already Paged");
+    assert_eq!(
+        line_statuses(&w, &second.id, MEMBER).await?,
+        ["Already Paged"]
+    );
+
+    // MEMBER passes the first run on: their page says so, and THIRD is paged.
+    w.state
+        .escalation_engine
+        .pass_on_execution(&first.id, MEMBER, None)
+        .await?;
+    let pages = w.pages(&first.id).await?;
+    let member_page = pages
+        .iter()
+        .find(|p| p.user_id == MEMBER)
+        .ok_or("no page")?;
+    assert_eq!(serde_json::to_value(member_page.status)?, "Passed On");
+    assert_eq!(
+        line_statuses(&w, &first.id, MEMBER).await?,
+        ["Notification Sent", "Passed On"]
+    );
+
+    // THIRD acknowledges: their page is completed, with when it was acknowledged.
+    w.state
+        .escalation_engine
+        .acknowledge_execution(&first.id, THIRD)
+        .await?;
+    let pages = w.pages(&first.id).await?;
+    let third_page = pages.iter().find(|p| p.user_id == THIRD).ok_or("no page")?;
+    let wire = serde_json::to_value(third_page)?;
+    assert_eq!(wire["status"], "Completed");
+    assert_eq!(wire["acknowledgedAt"], json!(t0()));
+    assert_eq!(
+        line_statuses(&w, &first.id, THIRD).await?,
+        ["Notification Sent", "Successfully Acknowledged"]
+    );
+
+    // A page that cannot be delivered is an error.
+    w.dispatcher.set_user_undeliverable(MEMBER, true);
+    let third = w.start("99999999-9999-4999-8999-999999999992").await?;
+    let pages = w.pages(&third.id).await?;
+    assert_eq!(serde_json::to_value(pages[0].status)?, "Error");
+    Ok(())
+}

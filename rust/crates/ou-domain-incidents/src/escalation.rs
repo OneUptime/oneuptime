@@ -105,26 +105,28 @@ impl OnCallDutyPolicyStatus {
     }
 }
 
-/// Execution state for one `UserOnCallLog` page to a single user.
+/// Execution state of one person's page, a `UserOnCallLog` row, stored and sent in Node's
+/// words (`UserNotificationExecutionStatus.ts`). An acknowledged page is `Completed` with its
+/// `acknowledged_at` set, as Node keeps it; a page none of whose notifications could be
+/// delivered is `Error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UserNotificationExecutionStatus {
-    /// Page queued / sending.
+    /// Page queued.
     Scheduled,
-    /// Actively paging user across notification ladder.
+    /// Page starting.
+    Started,
+    /// Actively paging the person across their notification rules.
     Executing,
-    /// User acknowledged the page.
-    Acknowledged,
-    /// User passed the page on to another escalation level.
+    /// Every notification went out (or the page was acknowledged: `acknowledged_at`).
+    Completed,
+    /// The page could not be delivered.
+    Error,
+    /// The person passed the page on to another escalation level.
+    #[serde(rename = "Passed On")]
     PassedOn,
-    /// Suppressed because the same user already has an active primary page for this record.
+    /// Suppressed because the same person already has an open page for this record.
     #[serde(rename = "Already Paged")]
     AlreadyPaged,
-    /// Notification attempts failed delivery.
-    Undelivered,
-    /// Completed without acknowledgement.
-    Completed,
-    /// Execution error.
-    Error,
 }
 
 /// One `OnCallDutyPolicyExecutionLog` row.
@@ -196,7 +198,9 @@ pub struct ExecutionLogTimelineRecord {
     pub escalation_rule_order: Option<i32>,
     /// Optional alerted user UUID.
     pub alerted_user_id: Option<String>,
-    /// Timeline event status (`"Started"`, `"Executing"`, `"Skipped"`, `"NotificationSent"`, `"Acknowledged"`, `"PassedOn"`, `"Seen"`, `"Error"`).
+    /// Timeline event status, in Node's words (`OnCalDutyExecutionLogTimelineStatus.ts`):
+    /// `"Skipped"`, `"Started"`, `"Executing"`, `"Successfully Acknowledged"`,
+    /// `"Notification Sent"`, `"Error"`, `"Passed On"`, `"Already Paged"`.
     pub status: String,
     /// Human-readable detail message.
     pub status_message: String,
@@ -231,6 +235,9 @@ pub struct UserOnCallLogRecord {
     /// Whether this page was explicitly marked seen by an observer (does NOT ack record).
     #[serde(default)]
     pub seen_at: Option<DateTime<Utc>>,
+    /// When the person acknowledged this page (`UserOnCallLog.acknowledgedAt`).
+    #[serde(default)]
+    pub acknowledged_at: Option<DateTime<Utc>>,
     /// Creation timestamp.
     pub created_at: DateTime<Utc>,
     /// Last update timestamp.
@@ -253,7 +260,8 @@ pub struct UserOnCallLogTimelineRecord {
     pub user_on_call_log_id: String,
     /// Notification channel (`"Call"`, `"SMS"`, `"Push"`, `"Email"`, `"Slack"`, etc.).
     pub channel: String,
-    /// Delivery status (`"Sending"`, `"Sent"`, `"Delivered"`, `"Acknowledged"`, `"PassedOn"`, `"Error"`, `"Skipped"`).
+    /// Delivery status, in Node's words (`UserNotificationStatus.ts`): `"Sending"`, `"Sent"`,
+    /// `"Acknowledged"`, `"Error"`, `"Skipped"`, `"Passed On"`, `"Not Answered"`.
     pub status: String,
     /// Optional status message.
     pub status_message: String,
@@ -874,6 +882,7 @@ impl EscalationEngine {
                         status: UserNotificationExecutionStatus::AlreadyPaged,
                         merged_into_user_on_call_log_id: Some(primary.id.clone()),
                         seen_at: None,
+                        acknowledged_at: None,
                         created_at: now,
                         updated_at: now,
                     };
@@ -890,7 +899,7 @@ impl EscalationEngine {
                             escalation_rule_id: Some(rule.id.clone()),
                             escalation_rule_order: Some(rule.order),
                             alerted_user_id: Some(uid),
-                            status: "AlreadyPaged".to_string(),
+                            status: "Already Paged".to_string(),
                             status_message: "User already paged for this record; merged."
                                 .to_string(),
                             is_skipped: false,
@@ -912,6 +921,7 @@ impl EscalationEngine {
                     status: UserNotificationExecutionStatus::Executing,
                     merged_into_user_on_call_log_id: None,
                     seen_at: None,
+                    acknowledged_at: None,
                     created_at: now,
                     updated_at: now,
                 };
@@ -958,13 +968,14 @@ impl EscalationEngine {
                             escalation_rule_id: Some(rule.id.clone()),
                             record_kind: cur_log.record_kind,
                             record_id: cur_log.record_id.clone(),
-                            status: UserNotificationExecutionStatus::Undelivered,
+                            status: UserNotificationExecutionStatus::Error,
                             merged_into_user_on_call_log_id: None,
                             seen_at: None,
+                            acknowledged_at: None,
                             created_at: now,
                             updated_at: now,
                         });
-                    failed_ul.status = UserNotificationExecutionStatus::Undelivered;
+                    failed_ul.status = UserNotificationExecutionStatus::Error;
                     failed_ul.updated_at = now;
                     self.oncall_store.upsert_user_on_call_log(failed_ul).await?;
                 }
@@ -981,7 +992,7 @@ impl EscalationEngine {
                         escalation_rule_id: Some(rule.id.clone()),
                         escalation_rule_order: Some(rule.order),
                         alerted_user_id: Some(uid),
-                        status: "NotificationSent".to_string(),
+                        status: "Notification Sent".to_string(),
                         status_message: format!("Notification sent on level '{}'.", rule.name),
                         is_skipped: false,
                         created_at: now,
@@ -1087,7 +1098,7 @@ impl EscalationEngine {
                     .as_deref()
                     .is_some_and(|r| r.eq_ignore_ascii_case(rule_id))
             {
-                ul.status = UserNotificationExecutionStatus::Undelivered;
+                ul.status = UserNotificationExecutionStatus::Error;
                 ul.updated_at = now;
                 self.oncall_store
                     .upsert_user_on_call_log(ul.clone())
@@ -1155,7 +1166,7 @@ impl EscalationEngine {
                     escalation_rule_id: log.last_executed_escalation_rule_id.clone(),
                     escalation_rule_order: Some(log.last_executed_escalation_rule_order),
                     alerted_user_id: Some(user_id.to_lowercase()),
-                    status: "Acknowledged".to_string(),
+                    status: "Successfully Acknowledged".to_string(),
                     status_message: "Page acknowledged.".to_string(),
                     is_skipped: false,
                     created_at: now,
@@ -1171,7 +1182,8 @@ impl EscalationEngine {
             if ul.execution_log_id.eq_ignore_ascii_case(&log.id)
                 && ul.user_id.eq_ignore_ascii_case(user_id)
             {
-                ul.status = UserNotificationExecutionStatus::Acknowledged;
+                ul.status = UserNotificationExecutionStatus::Completed;
+                ul.acknowledged_at = Some(now);
                 ul.updated_at = now;
                 self.oncall_store.upsert_user_on_call_log(ul).await?;
             }
@@ -1227,7 +1239,7 @@ impl EscalationEngine {
                 escalation_rule_id: log.last_executed_escalation_rule_id.clone(),
                 escalation_rule_order: Some(log.last_executed_escalation_rule_order),
                 alerted_user_id: Some(uid_norm.clone()),
-                status: "PassedOn".to_string(),
+                status: "Passed On".to_string(),
                 status_message: "User passed page on.".to_string(),
                 is_skipped: false,
                 created_at: now,

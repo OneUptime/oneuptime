@@ -1197,6 +1197,7 @@ async fn test_page_person(
             status: UserNotificationExecutionStatus::Executing,
             merged_into_user_on_call_log_id: None,
             seen_at: None,
+            acknowledged_at: None,
             created_at: now,
             updated_at: now,
         })
