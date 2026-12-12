@@ -2232,56 +2232,100 @@ fn build_anthropic_request_body(
     Value::Object(data)
 }
 
+/// Node's `OLLAMA_RESERVED_REQUEST_KEYS`: Additional Parameters never sent
+/// to Ollama (its `options` are merged into the body's own).
+const OLLAMA_RESERVED_REQUEST_KEYS: [&str; 5] = ["model", "messages", "tools", "stream", "options"];
+
+/// Node's Ollama request body (`getOllamaCompletion`). Node takes no
+/// parameter out for Ollama on a 400, so the adaptation only gives room
+/// for thinking.
 fn build_ollama_request_body(
     request: &LLMCompletionRequest,
     model: &str,
     adaptation: &RequestAdaptation,
 ) -> Value {
-    let mut body = Map::new();
-    body.insert("model".to_string(), Value::String(model.to_string()));
-    body.insert("stream".to_string(), Value::Bool(false));
+    let max_tokens = request.max_tokens.filter(|n| *n > 0);
+    let temperature = json!(request.temperature.unwrap_or(0.7));
     let messages: Vec<Value> = request
         .messages
         .iter()
-        .map(|m| {
-            json!({
-                "role": m.role,
-                "content": m.content
-            })
+        .map(|m| match &m.tool_calls {
+            Some(calls) if m.role == MessageRole::Assistant && !calls.is_empty() => json!({
+                "role": "assistant",
+                "content": m.content,
+                "tool_calls": calls
+                    .iter()
+                    .map(|c| json!({ "function": { "name": c.name, "arguments": c.arguments } }))
+                    .collect::<Vec<Value>>(),
+            }),
+            _ => json!({ "role": m.role, "content": m.content }),
         })
         .collect();
-    body.insert("messages".to_string(), Value::Array(messages));
     let mut options = Map::new();
-    if let Some(temp) = request.temperature {
-        if !adaptation.unsupported_params.contains("temperature") {
-            options.insert("temperature".to_string(), json!(temp));
-        }
+    options.insert("temperature".to_string(), temperature.clone());
+    if let Some(n) = max_tokens {
+        options.insert("num_predict".to_string(), json!(n));
     }
-    if let Some(max_tokens) = request.max_tokens {
-        options.insert("num_predict".to_string(), json!(max_tokens));
-    }
-    if !options.is_empty() {
-        body.insert("options".to_string(), Value::Object(options));
-    }
-    if let Some(ref tools) = request.tools {
-        if !tools.is_empty() {
-            let arr: Vec<Value> = tools
-                .iter()
-                .map(|t| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": t.name,
-                            "description": t.description,
-                            "parameters": t.input_schema
-                        }
-                    })
+    let mut data = Map::new();
+    data.insert("model".to_string(), Value::String(model.to_string()));
+    data.insert("messages".to_string(), Value::Array(messages));
+    data.insert("stream".to_string(), Value::Bool(false));
+    if let Some(tools) = request.tools.as_ref().filter(|t| !t.is_empty()) {
+        let tools: Vec<Value> = tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.input_schema
+                    }
                 })
-                .collect();
-            body.insert("tools".to_string(), Value::Array(arr));
+            })
+            .collect();
+        data.insert("tools".to_string(), Value::Array(tools));
+    }
+
+    let params = request.additional_params.as_ref();
+    for (key, value) in params.into_iter().flatten() {
+        if !OLLAMA_RESERVED_REQUEST_KEYS.contains(&key.as_str())
+            && (!request.protect_request_parameters
+                || PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST.contains(&key.as_str()))
+        {
+            data.insert(key.clone(), value.clone());
         }
     }
-    Value::Object(body)
+    // The operator's options are merged in whole; a protected provider's
+    // temperature and cap are the caller's.
+    let operator_options = params
+        .and_then(|params| params.get("options"))
+        .and_then(Value::as_object);
+    let mut operator_sets_num_predict = false;
+    if let Some(operator_options) = operator_options {
+        operator_sets_num_predict =
+            !request.protect_request_parameters && operator_options.contains_key("num_predict");
+        options.extend(operator_options.clone());
+        if request.protect_request_parameters {
+            options.insert("temperature".to_string(), temperature);
+            if let Some(n) = max_tokens {
+                options.insert("num_predict".to_string(), json!(n));
+            }
+        }
+    }
+    if let Some(n) = max_tokens {
+        if !operator_sets_num_predict
+            && adaptation.reserves_thinking_room
+            && data.get("think") != Some(&Value::Bool(false))
+        {
+            options.insert(
+                "num_predict".to_string(),
+                json!(n.saturating_add(THINKING_ROOM_TOKENS)),
+            );
+        }
+    }
+    data.insert("options".to_string(), Value::Object(options));
+    Value::Object(data)
 }
 
 /// Node's `REASONING_WITHOUT_ANSWER_ERROR`: the reply was only its reasoning.

@@ -413,3 +413,85 @@ fn anthropic_parameters_and_token_cap_are_set_as_node_sets_them() -> TestResult 
     assert_eq!(cap(&req, &thinking), 1000);
     Ok(())
 }
+
+#[test]
+fn an_ollama_body_is_built_as_node_builds_it() -> TestResult {
+    let plain = RequestAdaptation::default();
+    let mut req = request(LlmType::Ollama);
+    req.messages = vec![
+        LLMMessage::system("Be brief."),
+        LLMMessage {
+            role: MessageRole::Assistant,
+            content: String::new(),
+            tool_calls: Some(vec![tool_call("ignored-id")]),
+            tool_call_id: None,
+        },
+        LLMMessage::tool("ignored-id", "3 errors"),
+    ];
+    req.tools = Some(vec![search_tool()]);
+    assert_eq!(
+        body(&req, &plain),
+        json!({
+            "model": "gpt-test",
+            "stream": false,
+            "options": {"temperature": 0.7},
+            "messages": [
+                {"role": "system", "content": "Be brief."},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"function": {"name": "search_logs", "arguments": {"query": "error"}}}
+                ]},
+                {"role": "tool", "content": "3 errors"}
+            ],
+            "tools": [{"type": "function", "function": {
+                "name": "search_logs", "description": "Search logs", "parameters": {"type": "object"}
+            }}]
+        })
+    );
+
+    // Unprotected: every parameter but the reserved ones, the operator's
+    // options merged in whole, their num_predict kept as it is.
+    req.max_tokens = Some(300);
+    req.temperature = Some(0.1);
+    req.additional_params = params(json!({
+        "model": "x", "stream": true, "keep_alive": "5m", "think": true,
+        "options": {"num_ctx": 8192, "num_predict": 50, "temperature": 0.9}
+    }));
+    let thinking = RequestAdaptation {
+        reserves_thinking_room: true,
+        // Node takes nothing out for Ollama.
+        unsupported_params: ["temperature".to_string()].into_iter().collect(),
+        ..RequestAdaptation::default()
+    };
+    let sent = body(&req, &thinking);
+    assert_eq!(sent["model"], "gpt-test");
+    assert_eq!(sent["stream"], false);
+    assert_eq!(sent["keep_alive"], "5m");
+    assert_eq!(
+        sent["options"],
+        json!({"num_ctx": 8192, "num_predict": 50, "temperature": 0.9})
+    );
+
+    // Protected: only the allowlist, all options merged but temperature and
+    // the cap the caller's, with room for thinking.
+    req.protect_request_parameters = true;
+    let sent = body(&req, &thinking);
+    assert_eq!(sent.get("keep_alive"), None);
+    assert_eq!(sent.get("think"), None);
+    assert_eq!(
+        sent["options"],
+        json!({"num_ctx": 8192, "num_predict": 300 + 8192, "temperature": 0.1})
+    );
+    let sent = body(&req, &plain);
+    assert_eq!(sent["options"]["num_predict"], 300);
+
+    // No room when the operator turns thinking off, and options that are no
+    // object are not merged.
+    req.protect_request_parameters = false;
+    req.additional_params = params(json!({"think": false, "options": [1]}));
+    let sent = body(&req, &thinking);
+    assert_eq!(
+        sent["options"],
+        json!({"num_predict": 300, "temperature": 0.1})
+    );
+    Ok(())
+}
