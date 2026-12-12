@@ -2093,3 +2093,114 @@ async fn acme_orders_wait_out_the_cooldown_and_lets_encrypts_budget() -> TestRes
         if message.starts_with("invalid ACME_DIRECTORY_URL: ")));
     Ok(())
 }
+
+/// An own certificate that does not validate is not installed: the one served stays.
+#[test]
+fn an_invalid_own_certificate_never_replaces_a_valid_one() -> TestResult {
+    let now = Utc::now();
+    let resolver = SniCertResolver::new(HOST)?;
+    let own = pair_for_days(now, 90)?;
+    let installed = resolver.install_own_cert_pem(&own.certificate_pem, &own.private_key_pem, now);
+    let own_key = installed
+        .certified_key
+        .ok_or("the own certificate is valid")?;
+
+    let expired = pair(
+        &[HOST],
+        now - ChronoDuration::days(30),
+        now - ChronoDuration::days(1),
+    )?;
+    let refused =
+        resolver.install_own_cert_pem(&expired.certificate_pem, &expired.private_key_pem, now);
+    assert!(refused.has_finding("own-certificate-expired"));
+    assert!(refused.certified_key.is_none());
+    assert!(resolver.has_own_cert());
+    assert!(Arc::ptr_eq(&resolver.resolve_for_host(None), &own_key));
+    Ok(())
+}
+
+/// A customer's certificate replaces the one before it from a source of the same or lower
+/// precedence.
+#[test]
+fn a_certificate_replaces_one_of_the_same_or_lower_precedence() -> TestResult {
+    let now = Utc::now();
+    let resolver = SniCertResolver::new(HOST)?;
+    let first = pair(&["shop.example.com"], now, now + ChronoDuration::days(90))?;
+    let second = pair(&["shop.example.com"], now, now + ChronoDuration::days(90))?;
+    let third = pair(&["shop.example.com"], now, now + ChronoDuration::days(90))?;
+    for (source, issued) in [
+        (CertificateSource::StatusPageDomain, &first),
+        (CertificateSource::StatusPageDomain, &second),
+        (CertificateSource::FormDomain, &third),
+    ] {
+        assert!(resolver.upsert_domain_cert(
+            "shop.example.com",
+            source,
+            &issued.certificate_pem,
+            &issued.private_key_pem
+        )?);
+        let served = resolver.resolve_for_host(Some("shop.example.com"));
+        assert_eq!(
+            served.cert[0].as_ref(),
+            first_der(&issued.certificate_pem)?.as_slice()
+        );
+    }
+    Ok(())
+}
+
+/// A DNS-01 provider that answers as told, and counts what it was asked to delete.
+#[derive(Debug, Default)]
+struct RecordingDnsProvider {
+    deleted: parking_lot::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl Dns01Provider for RecordingDnsProvider {
+    async fn create_txt_record(&self, domain: &str, txt_value: &str) -> Result<String, TlsError> {
+        Ok(format!("{domain}={txt_value}"))
+    }
+
+    async fn verify_txt_record(&self, _domain: &str, _txt_value: &str) -> Result<bool, TlsError> {
+        Ok(true)
+    }
+
+    async fn delete_txt_record(&self, _domain: &str, record_id: &str) -> Result<(), TlsError> {
+        self.deleted.lock().push(record_id.to_string());
+        Ok(())
+    }
+}
+
+/// An order is refused for a name that is none, and waits for a peer holding the domain's
+/// lock; the DNS-01 record is created, checked and deleted again.
+#[tokio::test]
+async fn acme_orders_need_a_domain_and_its_lock() -> TestResult {
+    let lock = Arc::new(LocalCacheBackend::new(64));
+    let provider = Arc::new(RecordingDnsProvider::default());
+    let acme = AcmeClient::new(
+        AcmeConfig::default(),
+        AcmeChallengeStore::new(),
+        lock.clone(),
+        Some(provider.clone()),
+    )?;
+    let now = Instant::now();
+    assert!(matches!(
+        acme.try_begin_order("not a domain!", now).await,
+        Err(TlsError::Acme(message)) if message == "invalid ACME domain 'not a domain!'"
+    ));
+    let peer = lock
+        .acquire("acme:order:held.example.com", Duration::from_secs(60))
+        .await?
+        .ok_or("the peer's lease")?;
+    let (decision, lease) = acme.try_begin_order("held.example.com", now).await?;
+    assert_eq!(decision, AcmeOrderDecision::LockedByPeer);
+    assert!(lease.is_none());
+    lock.release(&peer).await?;
+
+    assert!(
+        acme.run_dns01_lifecycle("a.example.com", "key-authorization")
+            .await?
+    );
+    let txt = ou_frontend_host::tls::acme_dns01_txt_value("key-authorization");
+    assert_eq!(*provider.deleted.lock(), [format!("a.example.com={txt}")]);
+    Ok(())
+}
