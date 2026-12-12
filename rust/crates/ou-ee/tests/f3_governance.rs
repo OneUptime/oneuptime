@@ -3,11 +3,96 @@
 //! `ee/Server/SessionLength`, `ee/Server/HelpAndSupport`, `ee/Server/Backup`,
 //! `ee/Server/CustomNotificationChannels`, `ee/Server/AdminHealth`).
 
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use ou_ee::governance::{is_safe_svg, validate_branding_image_data_url, SniffedImageKind};
+use chrono::{Duration as ChronoDuration, Utc};
+use http_body_util::BodyExt;
+use ou_ee::governance::{
+    build_governance_api_router, is_safe_svg, validate_branding_image_data_url, AuditLogRecorder,
+    BrandingSettings, GovernanceApiState, HelpAndSupportSettings, SniffedImageKind,
+};
+use ou_ee::license::{
+    InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
+};
+use parking_lot::RwLock;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const INTERNAL_SECRET: &str = "f3-internal-service-secret";
+
+/// A trial license: every Enterprise feature is active.
+fn trial_license() -> Arc<LicenseProvider> {
+    license_first_seen(Utc::now())
+}
+
+/// A trial that ended weeks ago: no Enterprise feature is active.
+fn lapsed_license() -> Arc<LicenseProvider> {
+    license_first_seen(Utc::now() - ChronoDuration::days(30))
+}
+
+fn license_first_seen(first_seen: chrono::DateTime<Utc>) -> Arc<LicenseProvider> {
+    Arc::new(LicenseProvider::new(
+        Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs {
+            enterprise_edition_first_seen_at: Some(first_seen),
+            ..Default::default()
+        })),
+        TrustedLicenseKeyRing::empty(),
+    ))
+}
+
+fn gov_state(license: Arc<LicenseProvider>, is_billing_enabled: bool) -> Arc<GovernanceApiState> {
+    Arc::new(GovernanceApiState {
+        is_billing_enabled,
+        license,
+        internal_service_secret: INTERNAL_SECRET.to_string(),
+        branding: RwLock::new(BrandingSettings::default()),
+        audit_recorder: Arc::new(AuditLogRecorder::default()),
+        teams: RwLock::new(HashMap::new()),
+        active_sessions: RwLock::new(BTreeMap::new()),
+        help_and_support: RwLock::new(HelpAndSupportSettings::default()),
+        backup_runs: RwLock::new(Vec::new()),
+        custom_channel_sends: RwLock::new(Vec::new()),
+    })
+}
+
+/// Sends `request`, returning the status, headers and body (`Null` when
+/// empty, a string when not JSON).
+async fn send(
+    router: &Router,
+    request: Request<Body>,
+) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+    let response = router.clone().oneshot(request).await?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    Ok((status, headers, body))
+}
+
+fn request(
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Result<Request<Body>, axum::http::Error> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    builder.body(Body::from(body.to_string()))
+}
 
 fn svg_data_url(svg: &str) -> String {
     format!("data:image/svg+xml;base64,{}", BASE64_STD.encode(svg))
@@ -33,6 +118,82 @@ fn svgs_that_declare_entities_or_stylesheets_are_refused() -> TestResult {
     assert_eq!(
         validate_branding_image_data_url(&svg_data_url(plain), false)?.kind,
         SniffedImageKind::Svg
+    );
+    Ok(())
+}
+
+/// Node reads a project export's `entriesLostAt` from that project's export
+/// alone (`AuditLogExportEntriesLostAt.readProjectExport`): a project never
+/// learns anything of another project's audit log. The instance route, for
+/// master admins, covers every entry.
+#[tokio::test]
+async fn entries_lost_at_reads_only_the_callers_project() -> TestResult {
+    let state = gov_state(trial_license(), false);
+    let recorder = &state.audit_recorder;
+    let now = Utc::now();
+    recorder.set_project_retention_days("project-a", 30);
+    recorder.set_project_retention_days("project-b", 1);
+    let a = recorder.record(
+        Some("project-a".into()),
+        "create",
+        "Monitor",
+        &json!({}),
+        now,
+    );
+    let b = recorder.record(
+        Some("project-b".into()),
+        "create",
+        "Monitor",
+        &json!({}),
+        now,
+    );
+    recorder.record(None, "update", "GlobalConfig", &json!({}), now);
+    let router = build_governance_api_router(Arc::clone(&state));
+
+    let lost_at = |headers: &'static [(&'static str, &'static str)], uri: &'static str| {
+        request(Method::POST, uri, headers, "{}")
+    };
+    let (status, _, body) = send(
+        &router,
+        lost_at(
+            &[("projectid", "project-a")],
+            "/audit-log-export/entries-lost-at",
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, &body["entriesLostAt"]),
+        (StatusCode::OK, &json!(a.retention_date))
+    );
+    let (status, _, body) = send(
+        &router,
+        lost_at(
+            &[("projectid", "project-c")],
+            "/audit-log-export/entries-lost-at",
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, &body["entriesLostAt"]),
+        (StatusCode::OK, &Value::Null)
+    );
+    let (status, _, _) = send(
+        &router,
+        lost_at(&[("projectid", "  ")], "/audit-log-export/entries-lost-at")?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, body) = send(
+        &router,
+        lost_at(
+            &[("x-master-admin", "true")],
+            "/audit-log-export/instance/entries-lost-at",
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, &body["entriesLostAt"]),
+        (StatusCode::OK, &json!(b.retention_date))
     );
     Ok(())
 }

@@ -922,13 +922,21 @@ async fn audit_export_project_lost_at(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if !headers.contains_key("projectid") {
+    let Some(project_id) = headers
+        .get("projectid")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
+    // Only the caller's project's entries: a project learns nothing of
+    // another's audit log (Node reads the project's own export).
     let oldest = state
         .audit_recorder
         .entries()
         .into_iter()
+        .filter(|e| e.project_id.as_deref() == Some(project_id))
         .map(|e| e.retention_date)
         .min();
     (
