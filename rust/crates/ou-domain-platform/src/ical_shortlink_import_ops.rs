@@ -151,73 +151,56 @@ fn strip_line_breaks(s: &str) -> String {
     s.chars().filter(|&c| c != '\r' && c != '\n').collect()
 }
 
-/// Validates an ISO 8601 duration (e.g. `PT1H`, `P1D`, `PT15M`, `P1W`).
+/// Validates an ISO 8601 duration (e.g. `PT1H`, `P1D`, `PT15M`, `P1W`) as
+/// `ICalendar.validateDuration` does: trimmed and upper-cased as JavaScript
+/// does, matching `ISO_8601_DURATION_REGEX`, and not `P` or `PT` alone.
 pub fn validate_iso_duration(raw: &str) -> Result<String, PlatformError> {
-    let trimmed = raw.trim().to_ascii_uppercase();
-    if !trimmed.starts_with('P') || trimmed == "P" || trimmed == "PT" {
+    let duration = js_trim(raw).to_uppercase();
+    if duration == "P" || duration == "PT" || !is_iso_8601_duration(&duration) {
         return Err(PlatformError::BadData(format!(
             "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
         )));
     }
-    let body = &trimmed[1..];
+    Ok(duration)
+}
+
+/// `String.prototype.trim`: Unicode white space and U+FEFF, but not U+0085.
+fn js_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+}
+
+/// `^P(?:\d+W|(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+S)?)?)$`
+fn is_iso_8601_duration(duration: &str) -> bool {
+    let Some(body) = duration.strip_prefix('P') else {
+        return false;
+    };
     if let Some(weeks) = body.strip_suffix('W') {
-        if !weeks.is_empty() && weeks.bytes().all(|b| b.is_ascii_digit()) {
-            return Ok(trimmed);
-        }
-        return Err(PlatformError::BadData(format!(
-            "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
-        )));
+        return is_ascii_number(weeks);
     }
-    let (date_part, time_part) = match body.split_once('T') {
-        Some((d, t)) => (d, Some(t)),
+    let (days, time) = match body.split_once('T') {
+        Some((days, time)) => (days, Some(time)),
         None => (body, None),
     };
-    if !date_part.is_empty() {
-        let Some(days) = date_part.strip_suffix('D') else {
-            return Err(PlatformError::BadData(format!(
-                "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
-            )));
-        };
-        if days.is_empty() || !days.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(PlatformError::BadData(format!(
-                "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
-            )));
-        }
-    }
-    if let Some(tp) = time_part {
-        if tp.is_empty() {
-            return Err(PlatformError::BadData(format!(
-                "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
-            )));
-        }
-        let mut digits = 0usize;
-        let mut stage = 0u8;
-        for ch in tp.chars() {
-            if ch.is_ascii_digit() {
-                digits += 1;
-            } else {
-                let next_stage = match ch {
-                    'H' => 1,
-                    'M' => 2,
-                    'S' => 3,
-                    _ => 0,
-                };
-                if digits == 0 || next_stage <= stage {
-                    return Err(PlatformError::BadData(format!(
-                        "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
-                    )));
-                }
-                stage = next_stage;
-                digits = 0;
+    let days_match = days.is_empty() || days.strip_suffix('D').is_some_and(is_ascii_number);
+    days_match && time.is_none_or(is_hours_minutes_seconds)
+}
+
+/// `(?:\d+H)?(?:\d+M)?(?:\d+S)?`, the whole of `time`.
+fn is_hours_minutes_seconds(time: &str) -> bool {
+    let mut rest = time;
+    for unit in ['H', 'M', 'S'] {
+        if let Some((number, after)) = rest.split_once(unit) {
+            if is_ascii_number(number) {
+                rest = after;
             }
         }
-        if digits > 0 {
-            return Err(PlatformError::BadData(format!(
-                "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
-            )));
-        }
     }
-    Ok(trimmed)
+    rest.is_empty()
+}
+
+/// `\d+`
+fn is_ascii_number(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Folds a single logical RFC 5545 content line at **75 octets** on valid UTF-8

@@ -1108,7 +1108,7 @@ where
 async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult {
     // 1. iCalendar unfold tab continuation + duration invalid forms
     assert_eq!(ics_unfold("SUMMARY:abc\r\n\tdef\r\n"), "SUMMARY:abcdef\r\n");
-    for bad in ["P1X", "PXD", "P1DT", "P1DT10X", "P1DT1H2H", "P1DW", "P0W1D"] {
+    for bad in ["P1X", "PXD", "P1DT10X", "P1DT1H2H", "P1DW", "P0W1D"] {
         assert!(
             validate_iso_duration(bad).is_err(),
             "expected invalid duration {bad}"
@@ -2204,4 +2204,45 @@ fn request_slis_are_the_ones_counted_from_traces() {
     assert!(SliType::RequestLatency.is_request_sli());
     assert!(!SliType::Metric.is_request_sli());
     assert!(!SliType::MonitorUptime.is_request_sli());
+}
+
+/// ICalendar.validateDuration: trimmed as String.trim, upper-cased as
+/// toUpperCase, then ISO_8601_DURATION_REGEX, never "P" or "PT" alone.
+#[test]
+fn a_refresh_interval_is_validated_as_icalendar_ts_does() -> TestResult {
+    for (raw, normalized) in [
+        ("P1D", "P1D"),
+        ("p2d", "P2D"),
+        (" PT5M ", "PT5M"),
+        ("P1DT", "P1DT"),
+        ("P1DT0S", "P1DT0S"),
+        ("\u{feff}PT5M", "PT5M"),
+        ("PT1\u{17f}", "PT1S"),
+        ("P0W", "P0W"),
+    ] {
+        assert_eq!(validate_iso_duration(raw)?, normalized, "{raw:?}");
+    }
+    for bad in [
+        "",
+        "P",
+        "PT",
+        " pt ",
+        "PTT",
+        "P1W1",
+        "P1WT1H",
+        "PT1M1H",
+        "P1H",
+        "PD",
+        "\u{85}PT5M",
+        "P１D",
+    ] {
+        match validate_iso_duration(bad) {
+            Err(PlatformError::BadData(message)) => assert_eq!(
+                message,
+                format!("iCalendar refresh interval must be an ISO 8601 duration, got \"{bad}\"")
+            ),
+            other => return Err(format!("{bad:?} gave {other:?}").into()),
+        }
+    }
+    Ok(())
 }
