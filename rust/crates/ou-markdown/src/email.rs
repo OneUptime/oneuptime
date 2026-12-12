@@ -844,17 +844,11 @@ impl EmailLogo {
 
     /// Moves every `<img src="<logo data URL>">` into a CID attachment named `oneuptime-logo.png`.
     pub fn attach(html: &str) -> EmailHtmlWithInlineImages {
-        let data_uri = Self::data_url();
-        if data_uri.is_empty() {
-            return EmailHtmlWithInlineImages {
-                html: html.to_owned(),
-                inline_images: Vec::new(),
-            };
-        }
+        // A logo that could not be read is "", which attach_image() leaves the HTML without.
         EmailInlineImages::attach_image(
             html,
             &EmailOwnImage {
-                data_uri: data_uri.to_owned(),
+                data_uri: Self::data_url().to_owned(),
                 file_name: EMAIL_LOGO_FILE_NAME.to_owned(),
             },
         )
