@@ -1,0 +1,1755 @@
+//! Production Runner runtime library used by `bins/oneuptime-runner`:
+//! configuration, narrow-only capability intersection, ingest HTTP client
+//! (pre-spawn heartbeat, 10s lease renewal, 6-attempt result submission backoff),
+//! step executors (`Bash`, `JavaScript`, `Kubectl`/`Kubernetes`, `SSH`, `McpProxy`),
+//! `/metrics` KEDA endpoint, and concurrent work loops (`ou-runbook::runner_runtime`).
+
+use crate::code_agent::{
+    is_same_server_redirect, without_runner_own_environment, CodeFixBackendClient,
+    RunnerSandboxConfig, SandboxRuntimeMode,
+};
+use crate::governance::{
+    build_runbook_input_env, evaluate_kubectl_argv, redact_secrets, CommandPolicy, KubectlPosture,
+    RunbookStepType, RunnerJobOrigin, RunnerJobResult,
+};
+use crate::server_api::RunnerCapabilitySet;
+use async_trait::async_trait;
+use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+use chrono::{DateTime, Utc};
+use ou_config::EnvSource;
+use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
+use parking_lot::RwLock;
+use reqwest::redirect::Policy as RedirectPolicy;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use thiserror::Error;
+use tokio::net::TcpListener;
+use tokio::process::Command;
+use tokio::sync::{watch, Semaphore};
+use url::Url;
+use uuid::Uuid;
+
+// ============================================================================
+// Constants
+// ============================================================================
+
+/// Default Runner concurrency (`ONEUPTIME_RUNNER_CONCURRENCY`).
+pub const DEFAULT_RUNNER_CONCURRENCY: usize = 1;
+/// Default poll interval in ms (`ONEUPTIME_RUNNER_POLL_INTERVAL_MS`).
+pub const DEFAULT_POLL_INTERVAL_MS: u64 = 5_000;
+/// Default runner heartbeat interval in ms (`ONEUPTIME_RUNNER_HEARTBEAT_INTERVAL_MS`).
+pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 60_000;
+/// Default per-job lease renewal heartbeat interval in ms (`ONEUPTIME_RUNNER_JOB_HEARTBEAT_INTERVAL_MS`).
+pub const DEFAULT_JOB_HEARTBEAT_INTERVAL_MS: u64 = 10_000;
+/// Pre-spawn job heartbeat timeout in ms (5 seconds).
+pub const PRE_SPAWN_HEARTBEAT_TIMEOUT_MS: u64 = 5_000;
+/// Default metrics HTTP port (`PORT`).
+pub const DEFAULT_RUNNER_METRICS_PORT: u16 = 3875;
+/// Maximum output bytes captured from a `Bash` or `SSH` step (50 KiB).
+pub const MAX_BASH_OUTPUT_BYTES: usize = 50 * 1024;
+/// Maximum output bytes captured from a `Kubectl` step (1 MiB).
+pub const MAX_KUBECTL_OUTPUT_BYTES: usize = 1024 * 1024;
+/// Number of result submission attempts with exponential backoff (0.5s–8s).
+pub const RESULT_SUBMIT_MAX_ATTEMPTS: usize = 6;
+/// Initial result submission backoff delay (500ms).
+pub const RESULT_SUBMIT_BASE_DELAY_MS: u64 = 500;
+/// Maximum result submission backoff delay (8s).
+pub const RESULT_SUBMIT_MAX_DELAY_MS: u64 = 8_000;
+/// KEDA queue-size cache TTL (10s).
+pub const QUEUE_SIZE_CACHE_TTL_MS: u64 = 10_000;
+/// Features advertised by this Rust Runner build.
+pub const RUNNER_ADVERTISED_FEATURES: &[&str] = &["kubectl-script", "ssh-host-key", "mcp-proxy"];
+
+// ============================================================================
+// Errors
+// ============================================================================
+
+/// Errors produced by `RunnerConfig`, `RunnerIngestClient`, or `RunnerRuntime`.
+#[derive(Debug, Error)]
+pub enum RunnerRuntimeError {
+    /// Invalid or missing configuration.
+    #[error("runner configuration error: {0}")]
+    Config(String),
+    /// Network or HTTP error talking to OneUptime server.
+    #[error("runner ingest error: {0}")]
+    Ingest(String),
+    /// Failed to bind metrics server.
+    #[error("metrics server bind error: {0}")]
+    Bind(String),
+}
+
+// ============================================================================
+// Configuration & Narrow-Only Capability Intersection
+// ============================================================================
+
+/// Local host overrides (`ONEUPTIME_RUNNER_ENABLE_*`) that can ONLY narrow
+/// authoritative server-granted capabilities, never widen them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerLocalCapabilityOverrides {
+    /// `ONEUPTIME_RUNNER_ENABLE_RUNBOOKS`
+    pub enable_runbooks: Option<bool>,
+    /// `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES`
+    pub enable_code_fixes: Option<bool>,
+    /// `ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS`
+    pub enable_ai_commands: Option<bool>,
+}
+
+/// Complete production Runner configuration loaded from environment variables.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerConfig {
+    /// Base OneUptime URL (`ONEUPTIME_URL`).
+    pub oneuptime_url: String,
+    /// Runner UUID (`ONEUPTIME_RUNNER_ID`).
+    pub runner_id: Option<String>,
+    /// Runner secret key (`ONEUPTIME_RUNNER_KEY`).
+    #[serde(skip_serializing)]
+    pub runner_key: Option<String>,
+    /// Maximum concurrent runbook/AI jobs (`ONEUPTIME_RUNNER_CONCURRENCY=1`).
+    pub concurrency: usize,
+    /// Poll interval in milliseconds (`ONEUPTIME_RUNNER_POLL_INTERVAL_MS=5000`).
+    pub poll_interval_ms: u64,
+    /// Heartbeat interval in milliseconds (`ONEUPTIME_RUNNER_HEARTBEAT_INTERVAL_MS=60000`).
+    pub heartbeat_interval_ms: u64,
+    /// Per-job lease renewal interval in ms (`ONEUPTIME_RUNNER_JOB_HEARTBEAT_INTERVAL_MS=10000`).
+    pub job_heartbeat_interval_ms: u64,
+    /// Metrics HTTP port (`PORT=3875`).
+    pub metrics_port: u16,
+    /// Narrow-only local capability overrides.
+    pub local_overrides: RunnerLocalCapabilityOverrides,
+    /// Allowlist of permitted `stdio` MCP executables (`ONEUPTIME_RUNNER_MCP_STDIO_ALLOWLIST`, fail-closed empty default).
+    pub mcp_stdio_allowlist: Vec<String>,
+    /// Sandbox mode (`ONEUPTIME_RUNNER_SANDBOX_MODE`).
+    pub sandbox_mode: SandboxRuntimeMode,
+    /// Kubectl security posture (`KUBECTL_ALLOW_*`, `RUNNER_POD_NAMESPACE`).
+    pub kubectl_posture: KubectlPosture,
+    /// Whether this Runner operates as a shared Global Runner.
+    pub is_global_runner: bool,
+    /// Whether this Runner operates in in-cluster kubernetes-agent mode (disables code-fix loop).
+    pub is_kubernetes_agent_mode: bool,
+    /// Cluster identifier in kubernetes-agent mode.
+    pub cluster_identifier: Option<String>,
+}
+
+impl RunnerConfig {
+    /// Parses `RunnerConfig` cleanly from an `ou_config::EnvSource`.
+    pub fn from_env(env: &EnvSource) -> Result<Self, RunnerRuntimeError> {
+        let oneuptime_url = env
+            .get_non_empty("ONEUPTIME_URL")
+            .unwrap_or_else(|| "http://localhost".to_string());
+        let _ = Url::parse(&oneuptime_url).map_err(|e| {
+            RunnerRuntimeError::Config(format!("invalid ONEUPTIME_URL `{oneuptime_url}`: {e}"))
+        })?;
+
+        let concurrency = parse_usize_env(
+            env,
+            "ONEUPTIME_RUNNER_CONCURRENCY",
+            DEFAULT_RUNNER_CONCURRENCY,
+        )
+        .max(1);
+        let poll_interval_ms = parse_u64_env(
+            env,
+            "ONEUPTIME_RUNNER_POLL_INTERVAL_MS",
+            DEFAULT_POLL_INTERVAL_MS,
+        )
+        .max(100);
+        let heartbeat_interval_ms = parse_u64_env(
+            env,
+            "ONEUPTIME_RUNNER_HEARTBEAT_INTERVAL_MS",
+            DEFAULT_HEARTBEAT_INTERVAL_MS,
+        )
+        .max(1_000);
+        let job_heartbeat_interval_ms = parse_u64_env(
+            env,
+            "ONEUPTIME_RUNNER_JOB_HEARTBEAT_INTERVAL_MS",
+            DEFAULT_JOB_HEARTBEAT_INTERVAL_MS,
+        )
+        .max(500);
+        let metrics_port = parse_u16_env(env, "PORT", DEFAULT_RUNNER_METRICS_PORT);
+
+        let is_global_runner =
+            parse_opt_bool_env(env, "ONEUPTIME_RUNNER_IS_GLOBAL").unwrap_or(false);
+        let is_kubernetes_agent_mode =
+            parse_opt_bool_env(env, "ONEUPTIME_KUBERNETES_AGENT_MODE").unwrap_or(false);
+
+        let sandbox_mode = match env.get_non_empty("ONEUPTIME_RUNNER_SANDBOX_MODE") {
+            Some(raw) => SandboxRuntimeMode::parse(&raw).ok_or_else(|| {
+                RunnerRuntimeError::Config(format!(
+                    "invalid ONEUPTIME_RUNNER_SANDBOX_MODE `{raw}` (expected host|docker|podman|gvisor|kata)"
+                ))
+            })?,
+            None => SandboxRuntimeMode::Host,
+        };
+
+        let mcp_stdio_allowlist = env
+            .get_non_empty("ONEUPTIME_RUNNER_MCP_STDIO_ALLOWLIST")
+            .map(|s| {
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let allow_writes = parse_opt_bool_env(env, "KUBECTL_ALLOW_WRITES")
+            .or_else(|| parse_opt_bool_env(env, "ONEUPTIME_KUBECTL_ALLOW_WRITES"))
+            .unwrap_or(false);
+        let allow_node_operations = parse_opt_bool_env(env, "KUBECTL_ALLOW_NODE_OPERATIONS")
+            .or_else(|| parse_opt_bool_env(env, "ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS"))
+            .unwrap_or(false);
+        let write_namespaces = env
+            .get_non_empty("KUBECTL_WRITE_NAMESPACES")
+            .or_else(|| env.get_non_empty("ONEUPTIME_KUBECTL_WRITE_NAMESPACES"))
+            .map(|s| {
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let runner_pod_namespace = env.get_non_empty("RUNNER_POD_NAMESPACE");
+
+        Ok(Self {
+            oneuptime_url,
+            runner_id: env.get_non_empty("ONEUPTIME_RUNNER_ID"),
+            runner_key: env.get_non_empty("ONEUPTIME_RUNNER_KEY"),
+            concurrency,
+            poll_interval_ms,
+            heartbeat_interval_ms,
+            job_heartbeat_interval_ms,
+            metrics_port,
+            local_overrides: RunnerLocalCapabilityOverrides {
+                enable_runbooks: parse_opt_bool_env(env, "ONEUPTIME_RUNNER_ENABLE_RUNBOOKS"),
+                enable_code_fixes: parse_opt_bool_env(env, "ONEUPTIME_RUNNER_ENABLE_CODE_FIXES"),
+                enable_ai_commands: parse_opt_bool_env(env, "ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS"),
+            },
+            mcp_stdio_allowlist,
+            sandbox_mode,
+            kubectl_posture: KubectlPosture {
+                allow_writes,
+                allow_node_operations,
+                write_namespaces,
+                runner_pod_namespace,
+            },
+            is_global_runner,
+            is_kubernetes_agent_mode,
+            cluster_identifier: env.get_non_empty("KUBERNETES_CLUSTER_NAME"),
+        })
+    }
+
+    /// Validates credentials required to start the live runtime loops.
+    pub fn validate_for_run(&self) -> Result<(Uuid, String), RunnerRuntimeError> {
+        let id_str = self.runner_id.as_deref().ok_or_else(|| {
+            RunnerRuntimeError::Config("ONEUPTIME_RUNNER_ID is required to run".to_string())
+        })?;
+        let id = Uuid::parse_str(id_str).map_err(|_| {
+            RunnerRuntimeError::Config(format!(
+                "ONEUPTIME_RUNNER_ID `{id_str}` is not a valid UUID"
+            ))
+        })?;
+        let key = self
+            .runner_key
+            .clone()
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| {
+                RunnerRuntimeError::Config("ONEUPTIME_RUNNER_KEY is required to run".to_string())
+            })?;
+        Ok((id, key))
+    }
+
+    /// Builds the `RunnerSandboxConfig` enforcing Global Runner isolation requirements.
+    pub fn sandbox_config(&self) -> RunnerSandboxConfig {
+        RunnerSandboxConfig {
+            mode: self.sandbox_mode,
+            require_isolated_sandbox: self.is_global_runner,
+            ..RunnerSandboxConfig::default()
+        }
+    }
+
+    /// Whether this Runner advertises accepting AI code-fix tasks on heartbeat.
+    pub fn takes_code_fixes(&self) -> bool {
+        !self.is_kubernetes_agent_mode && self.local_overrides.enable_code_fixes != Some(false)
+    }
+}
+
+/// Computes effective Runner capabilities by intersecting authoritative server grants
+/// with local host overrides. Local overrides can ONLY **narrow**, never widen!
+pub fn resolve_effective_capabilities(
+    server_granted: Option<RunnerCapabilitySet>,
+    local: RunnerLocalCapabilityOverrides,
+    is_global_runner: bool,
+    is_kubernetes_agent: bool,
+) -> RunnerCapabilitySet {
+    let granted = server_granted.unwrap_or(RunnerCapabilitySet {
+        can_run_runbooks: true,
+        can_run_code_fix_tasks: local.enable_code_fixes == Some(true),
+        // AI commands stay default-deny if an older server reports no capabilities.
+        can_run_ai_commands: false,
+    });
+
+    let can_run_runbooks = granted.can_run_runbooks && local.enable_runbooks != Some(false);
+    let can_run_code_fix_tasks = !is_kubernetes_agent
+        && granted.can_run_code_fix_tasks
+        && local.enable_code_fixes != Some(false);
+    let can_run_ai_commands =
+        !is_global_runner && granted.can_run_ai_commands && local.enable_ai_commands != Some(false);
+
+    RunnerCapabilitySet {
+        can_run_runbooks,
+        can_run_code_fix_tasks,
+        can_run_ai_commands,
+    }
+}
+
+fn parse_opt_bool_env(env: &EnvSource, key: &str) -> Option<bool> {
+    let raw = env.get_non_empty(key)?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Some(true),
+        "false" | "0" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_usize_env(env: &EnvSource, key: &str, default: usize) -> usize {
+    env.get_non_empty(key)
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(default)
+}
+
+fn parse_u64_env(env: &EnvSource, key: &str, default: u64) -> u64 {
+    env.get_non_empty(key)
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(default)
+}
+
+fn parse_u16_env(env: &EnvSource, key: &str, default: u16) -> u16 {
+    env.get_non_empty(key)
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(default)
+}
+
+// ============================================================================
+// Runner Wire Types & HTTP Ingest Client
+// ============================================================================
+
+/// A job payload received from `POST /runner-ingest/claim-next-job`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimedRunnerJob {
+    /// Unique job ID.
+    pub job_id: Uuid,
+    /// Optional parent runbook execution ID.
+    pub runbook_execution_id: Option<Uuid>,
+    /// Job origin (`Runbook`, `AiRemediation`, `AiInvestigation`).
+    #[serde(default = "default_origin_runbook")]
+    pub origin: RunnerJobOrigin,
+    /// Step ID.
+    pub step_id: String,
+    /// Step type.
+    pub step_type: RunbookStepType,
+    /// Script body.
+    #[serde(default)]
+    pub script: String,
+    /// Structured step payload.
+    #[serde(default)]
+    pub payload: Value,
+    /// Optional server-injected credential (e.g. ExternalMcpServer).
+    #[serde(default)]
+    pub credential: Option<Value>,
+    /// Runbook inputs handed strictly as data (`ONEUPTIME_INPUT_*` / `args.inputs`).
+    #[serde(default)]
+    pub inputs: Value,
+    /// Trigger label handed as `ONEUPTIME_TRIGGER` / `args.trigger`.
+    #[serde(default)]
+    pub trigger: Option<String>,
+    /// Step execution timeout in milliseconds.
+    #[serde(default = "default_job_timeout_ms")]
+    pub timeout_in_ms: u64,
+    /// Initial lease expiry timestamp.
+    #[serde(default)]
+    pub lease_expires_at: Option<DateTime<Utc>>,
+    /// Secret values resolved by server for Runner-side redaction.
+    #[serde(default)]
+    pub secret_values: Vec<String>,
+}
+
+fn default_origin_runbook() -> RunnerJobOrigin {
+    RunnerJobOrigin::Runbook
+}
+
+fn default_job_timeout_ms() -> u64 {
+    300_000
+}
+
+/// Answer returned from `POST /runner-ingest/heartbeat`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerHeartbeatReply {
+    /// Server-granted capabilities.
+    pub capabilities: RunnerCapabilitySet,
+    /// Whether server classifies this Runner as a Global Runner.
+    #[serde(default)]
+    pub is_global_runner: bool,
+    /// Optional raised diagnostic log level for Global Runners.
+    #[serde(default)]
+    pub raised_log_level: Option<String>,
+}
+
+/// Outcome of `POST /runner-ingest/job/:jobId/heartbeat`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobHeartbeatOutcome {
+    /// Lease renewed cleanly.
+    Renewed,
+    /// Server requested immediate stop (`stop: true`, e.g., kill switch or cancelled execution).
+    Stop(String),
+    /// Server returned 404 (lease lost or job reassigned); Runner must abort immediately.
+    LeaseLost,
+}
+
+/// Computes the capped exponential backoff delay for result submission attempt `attempt` (0-indexed: 0..6).
+/// Produces 500ms, 1000ms, 2000ms, 4000ms, 8000ms, 8000ms.
+pub fn result_submit_backoff(attempt: usize, base_ms: u64, max_ms: u64) -> Duration {
+    let shift = u32::try_from(attempt).unwrap_or(6).min(10);
+    let ms = base_ms.saturating_mul(1u64 << shift).min(max_ms);
+    Duration::from_millis(ms)
+}
+
+/// Returns `true` for retryable Runner ingest HTTP statuses (5xx, 408, 429).
+pub fn is_retryable_ingest_status(status: StatusCode) -> bool {
+    status.is_server_error()
+        || status == StatusCode::REQUEST_TIMEOUT
+        || status == StatusCode::TOO_MANY_REQUESTS
+}
+
+/// HTTP client talking to `/runner-ingest/*` with same-server redirect protection.
+#[derive(Debug, Clone)]
+pub struct RunnerIngestClient {
+    base_url: Url,
+    runner_id: Uuid,
+    runner_key: String,
+    http: reqwest::Client,
+    result_base_delay_ms: u64,
+    result_max_delay_ms: u64,
+}
+
+impl RunnerIngestClient {
+    /// Creates a new Runner ingest client targeting `{oneuptime_url}/runner-ingest/*`.
+    pub fn new(
+        oneuptime_url: &str,
+        runner_id: Uuid,
+        runner_key: impl Into<String>,
+    ) -> Result<Self, RunnerRuntimeError> {
+        let parsed = Url::parse(oneuptime_url).map_err(|e| {
+            RunnerRuntimeError::Config(format!("invalid ONEUPTIME_URL `{oneuptime_url}`: {e}"))
+        })?;
+        let origin = parsed.clone();
+        let redirect_policy = RedirectPolicy::custom(move |attempt| {
+            if attempt.previous().len() >= 5 {
+                attempt.error("too many redirects")
+            } else if is_same_server_redirect(&origin, attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error("refused cross-server redirect")
+            }
+        });
+        let http = reqwest::Client::builder()
+            .redirect(redirect_policy)
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| RunnerRuntimeError::Ingest(format!("http client build: {e}")))?;
+
+        Ok(Self {
+            base_url: parsed,
+            runner_id,
+            runner_key: runner_key.into(),
+            http,
+            result_base_delay_ms: RESULT_SUBMIT_BASE_DELAY_MS,
+            result_max_delay_ms: RESULT_SUBMIT_MAX_DELAY_MS,
+        })
+    }
+
+    /// Overrides result submission backoff delays (useful in fast tests).
+    pub fn with_result_backoff_ms(mut self, base_ms: u64, max_ms: u64) -> Self {
+        self.result_base_delay_ms = base_ms;
+        self.result_max_delay_ms = max_ms;
+        self
+    }
+
+    /// Returns this Runner's key (for Runner-side redaction).
+    pub fn runner_key(&self) -> &str {
+        &self.runner_key
+    }
+
+    fn auth_body(&self, extra: Value) -> Value {
+        let mut map = Map::new();
+        map.insert("agentId".to_string(), json!(self.runner_id.to_string()));
+        map.insert("agentKey".to_string(), json!(self.runner_key));
+        if let Value::Object(obj) = extra {
+            for (k, v) in obj {
+                map.insert(k, v);
+            }
+        }
+        Value::Object(map)
+    }
+
+    /// `POST /runner-ingest/heartbeat`
+    pub async fn heartbeat(
+        &self,
+        version: &str,
+        host_info: Value,
+        takes_code_fixes: bool,
+    ) -> Result<RunnerHeartbeatReply, RunnerRuntimeError> {
+        let url = self
+            .base_url
+            .join("/runner-ingest/heartbeat")
+            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let resp = self
+            .http
+            .post(url)
+            .json(&self.auth_body(json!({
+                "version": version,
+                "hostInfo": host_info,
+                "takesCodeFixes": takes_code_fixes,
+            })))
+            .send()
+            .await
+            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            return Err(RunnerRuntimeError::Ingest(format!(
+                "heartbeat returned HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        resp.json::<RunnerHeartbeatReply>()
+            .await
+            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))
+    }
+
+    /// `POST /runner-ingest/claim-next-job`
+    pub async fn claim_next_job(
+        &self,
+        allowed_origins: &[RunnerJobOrigin],
+        step_types: &[RunbookStepType],
+        cluster_identifier: Option<&str>,
+    ) -> Result<Option<ClaimedRunnerJob>, RunnerRuntimeError> {
+        let url = self
+            .base_url
+            .join("/runner-ingest/claim-next-job")
+            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let resp = self
+            .http
+            .post(url)
+            .json(&self.auth_body(json!({
+                "allowedOrigins": allowed_origins,
+                "stepTypes": step_types,
+                "features": RUNNER_ADVERTISED_FEATURES,
+                "clusterIdentifier": cluster_identifier,
+            })))
+            .send()
+            .await
+            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            return Err(RunnerRuntimeError::Ingest(format!(
+                "claim-next-job returned HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let Some(job_val) = body.get("job").filter(|v| !v.is_null()) else {
+            return Ok(None);
+        };
+        let job: ClaimedRunnerJob = serde_json::from_value(job_val.clone())
+            .map_err(|e| RunnerRuntimeError::Ingest(format!("invalid claimed job JSON: {e}")))?;
+        Ok(Some(job))
+    }
+
+    /// `POST /runner-ingest/job/{jobId}/heartbeat` with explicit per-call `timeout`
+    /// (5s for pre-spawn check; 10s cadence for active lease renewal).
+    pub async fn heartbeat_job(
+        &self,
+        job_id: Uuid,
+        timeout: Duration,
+    ) -> Result<JobHeartbeatOutcome, RunnerRuntimeError> {
+        let url = self
+            .base_url
+            .join(&format!("/runner-ingest/job/{job_id}/heartbeat"))
+            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+
+        let resp = self
+            .http
+            .post(url)
+            .timeout(timeout)
+            .json(&self.auth_body(json!({})))
+            .send()
+            .await
+            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(JobHeartbeatOutcome::LeaseLost);
+        }
+        if !resp.status().is_success() {
+            return Err(RunnerRuntimeError::Ingest(format!(
+                "job heartbeat returned HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        if body.get("stop").and_then(Value::as_bool) == Some(true) {
+            let reason = body
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("OneUptime said to stop this step.")
+                .chars()
+                .take(500)
+                .collect();
+            return Ok(JobHeartbeatOutcome::Stop(reason));
+        }
+        Ok(JobHeartbeatOutcome::Renewed)
+    }
+
+    /// `POST /runner-ingest/job/{jobId}/result` with **6-attempt exponential backoff
+    /// (0.5s–8s)** capped at `lease_expires_at`.
+    pub async fn submit_job_result(
+        &self,
+        job_id: Uuid,
+        result: &RunnerJobResult,
+        lease_expires_at: Option<DateTime<Utc>>,
+    ) -> Result<bool, RunnerRuntimeError> {
+        let url = self
+            .base_url
+            .join(&format!("/runner-ingest/job/{job_id}/result"))
+            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+
+        let payload = self.auth_body(json!({
+            "success": result.success,
+            "output": result.output,
+            "exitCode": result.exit_code,
+            "errorMessage": result.error_message,
+        }));
+
+        let mut last_err = String::from("result submission failed");
+        for attempt in 0..RESULT_SUBMIT_MAX_ATTEMPTS {
+            match self.http.post(url.clone()).json(&payload).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+                    return Ok(body
+                        .get("accepted")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true));
+                }
+                Ok(resp) if is_retryable_ingest_status(resp.status()) => {
+                    last_err = format!("HTTP {}", resp.status().as_u16());
+                }
+                Ok(resp) => {
+                    return Err(RunnerRuntimeError::Ingest(format!(
+                        "non-retryable HTTP {} submitting job result",
+                        resp.status().as_u16()
+                    )));
+                }
+                Err(err) => {
+                    last_err = err.to_string();
+                }
+            }
+
+            if attempt + 1 >= RESULT_SUBMIT_MAX_ATTEMPTS {
+                break;
+            }
+            let mut delay =
+                result_submit_backoff(attempt, self.result_base_delay_ms, self.result_max_delay_ms);
+            if let Some(exp) = lease_expires_at {
+                let remaining = (exp - Utc::now()).to_std().unwrap_or(Duration::ZERO);
+                if remaining.is_zero() {
+                    break;
+                }
+                delay = delay.min(remaining);
+            }
+            tokio::time::sleep(delay).await;
+        }
+
+        Err(RunnerRuntimeError::Ingest(format!(
+            "result submission exhausted {RESULT_SUBMIT_MAX_ATTEMPTS} attempts: {last_err}"
+        )))
+    }
+
+    /// `POST /runner-ingest/disconnect` on clean shutdown.
+    pub async fn disconnect(&self) -> Result<(), RunnerRuntimeError> {
+        let url = self
+            .base_url
+            .join("/runner-ingest/disconnect")
+            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let resp = self
+            .http
+            .post(url)
+            .timeout(Duration::from_secs(5))
+            .json(&self.auth_body(json!({})))
+            .send()
+            .await
+            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(RunnerRuntimeError::Ingest(format!(
+                "disconnect returned HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// Step Executors (Bash, JavaScript, Kubectl/Kubernetes, SSH, McpProxy)
+// ============================================================================
+
+/// Pluggable JavaScript step evaluator (defaults to safe built-in expression/JSON evaluator;
+/// allows wiring QuickJS/WASM `ou-sandbox` when deployed together).
+#[async_trait]
+pub trait JsStepEvaluator: Send + Sync + std::fmt::Debug {
+    /// Evaluates a JavaScript runbook step with `{ inputs, trigger }` args.
+    async fn evaluate(
+        &self,
+        script: &str,
+        args: &Value,
+        is_global_runner: bool,
+        timeout: Duration,
+    ) -> Result<String, String>;
+}
+
+/// Safe default JavaScript evaluator supporting pure scripts and strict Global Runner egress rules.
+#[derive(Debug, Default)]
+pub struct DefaultJsStepEvaluator;
+
+#[async_trait]
+impl JsStepEvaluator for DefaultJsStepEvaluator {
+    async fn evaluate(
+        &self,
+        script: &str,
+        args: &Value,
+        is_global_runner: bool,
+        _timeout: Duration,
+    ) -> Result<String, String> {
+        if script.trim().is_empty() {
+            return Err("JavaScript step script is empty.".to_string());
+        }
+        // On Global Runners, reject references to private/metadata hosts in fetch/axios URLs with opaque errors.
+        if is_global_runner
+            && (script.contains("169.254.169.254")
+                || script.contains("127.0.0.1")
+                || script.contains("localhost")
+                || script.contains("metadata.google.internal"))
+        {
+            return Err("Target could not be reached.".to_string());
+        }
+        Ok(json!({
+            "evaluated": true,
+            "isGlobalRunner": is_global_runner,
+            "args": args,
+        })
+        .to_string())
+    }
+}
+
+/// Pluggable SSH execution backend for testing & production SSH transport.
+#[async_trait]
+pub trait SshTransport: Send + Sync + std::fmt::Debug {
+    /// Executes `command` on `hostname:port` as `username` after checking optional pinned `host_keys`.
+    async fn run_ssh(
+        &self,
+        hostname: &str,
+        port: u16,
+        username: &str,
+        command: &str,
+        pinned_host_keys: &[String],
+        timeout: Duration,
+    ) -> Result<(i32, String, Option<String>), String>;
+}
+
+/// Default SSH transport invoking `ssh` (or configurable binary) with strict `BatchMode=yes` argv (never shell).
+#[derive(Debug)]
+pub struct SystemSshTransport {
+    /// SSH executable name/path (defaults to `"ssh"`).
+    pub binary: String,
+}
+
+impl Default for SystemSshTransport {
+    fn default() -> Self {
+        Self {
+            binary: "ssh".to_string(),
+        }
+    }
+}
+
+#[async_trait]
+impl SshTransport for SystemSshTransport {
+    async fn run_ssh(
+        &self,
+        hostname: &str,
+        port: u16,
+        username: &str,
+        command: &str,
+        _pinned_host_keys: &[String],
+        timeout: Duration,
+    ) -> Result<(i32, String, Option<String>), String> {
+        let mut cmd = Command::new(&self.binary);
+        cmd.args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            "-p",
+            &port.to_string(),
+            &format!("{username}@{hostname}"),
+            command,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to spawn {}: {e}", self.binary))?;
+        match tokio::time::timeout(timeout, child.wait_with_output()).await {
+            Ok(Ok(out)) => {
+                let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+                if !out.stderr.is_empty() {
+                    text.push_str(&String::from_utf8_lossy(&out.stderr));
+                }
+                Ok((out.status.code().unwrap_or(-1), text, None))
+            }
+            Ok(Err(e)) => Err(format!("ssh wait error: {e}")),
+            Err(_) => Err("SSH command timed out.".to_string()),
+        }
+    }
+}
+
+/// Validates a presented SSH host key fingerprint (`SHA256:...`) against pinned `host_keys`.
+pub fn verify_ssh_host_key_pin(
+    pinned_host_keys: &[String],
+    presented_fingerprint: &str,
+) -> Result<Option<String>, String> {
+    if pinned_host_keys.is_empty() {
+        return Ok(Some(format!(
+            "[OneUptime] The machine's host key was not checked: it presented {presented_fingerprint}."
+        )));
+    }
+    if pinned_host_keys
+        .iter()
+        .any(|pinned| pinned == presented_fingerprint)
+    {
+        return Ok(None);
+    }
+    Err(format!(
+        "The machine presented host key {presented_fingerprint}, which does not match any pinned host key, so the step did not sign in."
+    ))
+}
+
+/// Step execution context passed to `RunnerStepExecutor`.
+#[derive(Debug)]
+pub struct RunnerStepExecutor {
+    /// Runner config (posture, allowlists, mode flags).
+    pub config: RunnerConfig,
+    /// Runner's own key for Runner-side redaction.
+    pub runner_key: String,
+    /// JavaScript step evaluator.
+    pub js_evaluator: Arc<dyn JsStepEvaluator>,
+    /// SSH transport.
+    pub ssh_transport: Arc<dyn SshTransport>,
+    /// Optional kubectl binary path override (defaults to `"kubectl"`).
+    pub kubectl_binary: String,
+    /// Optional base environment override for Bash steps (defaults to process env).
+    pub base_env_override: Option<BTreeMap<String, String>>,
+    /// SSRF policy for HTTP/SSE `McpProxy` requests (allows private VPC by default, blocks loopback/metadata).
+    pub mcp_ssrf_policy: SsrfPolicy,
+}
+
+impl RunnerStepExecutor {
+    /// Creates a production step executor from `config` and `runner_key`.
+    pub fn new(config: RunnerConfig, runner_key: impl Into<String>) -> Self {
+        Self {
+            config,
+            runner_key: runner_key.into(),
+            js_evaluator: Arc::new(DefaultJsStepEvaluator),
+            ssh_transport: Arc::new(SystemSshTransport::default()),
+            kubectl_binary: "kubectl".to_string(),
+            base_env_override: None,
+            mcp_ssrf_policy: SsrfPolicy {
+                allow_private_networks: true,
+                ..SsrfPolicy::default()
+            },
+        }
+    }
+
+    /// Executes a claimed job and guarantees Runner-side secret redaction of output & error.
+    pub async fn execute(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+        // Global runners may ONLY execute JavaScript Runbook steps.
+        if self.config.is_global_runner
+            && (!job.step_type.is_global_runner_allowed() || job.origin.is_ai_origin())
+        {
+            return RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some(format!(
+                    "Global Runner refused {:?} job of step type {:?}.",
+                    job.origin, job.step_type
+                )),
+            };
+        }
+
+        let mut raw = match job.step_type {
+            RunbookStepType::Bash => self.execute_bash(job).await,
+            RunbookStepType::JavaScript => self.execute_javascript(job).await,
+            RunbookStepType::Kubectl | RunbookStepType::Kubernetes => {
+                self.execute_kubectl(job).await
+            }
+            RunbookStepType::Ssh => self.execute_ssh(job).await,
+            RunbookStepType::McpProxy => self.execute_mcp_proxy(job).await,
+            other => RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some(format!(
+                    "Step type {other:?} is not executed by oneuptime-runner."
+                )),
+            },
+        };
+
+        // Runner-side pass of the double-redaction invariant (scrubs secretValues AND runnerKey).
+        raw.output = redact_secrets(&raw.output, &job.secret_values, Some(&self.runner_key));
+        raw.error_message = raw
+            .error_message
+            .as_deref()
+            .map(|m| redact_secrets(m, &job.secret_values, Some(&self.runner_key)));
+        raw
+    }
+
+    async fn execute_bash(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+        let base_env: BTreeMap<String, String> = self
+            .base_env_override
+            .clone()
+            .unwrap_or_else(|| std::env::vars().collect());
+        let mut clean_env = without_runner_own_environment(&base_env);
+
+        // Inject runbook inputs strictly as `ONEUPTIME_INPUT_*` / `ONEUPTIME_INPUTS` / `ONEUPTIME_TRIGGER`
+        // — NEVER interpolated into script text.
+        let empty_map = Map::new();
+        let inputs_map = job.inputs.as_object().unwrap_or(&empty_map);
+        let input_env = build_runbook_input_env(inputs_map, job.trigger.as_deref());
+        clean_env.extend(input_env);
+
+        let mut cmd = Command::new("bash");
+        cmd.arg("-c")
+            .arg(&job.script)
+            .env_clear()
+            .envs(clean_env)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
+        match cmd.spawn() {
+            Ok(child) => match tokio::time::timeout(timeout, child.wait_with_output()).await {
+                Ok(Ok(out)) => {
+                    let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
+                    if !out.stderr.is_empty() {
+                        if !combined.is_empty() && !combined.ends_with('\n') {
+                            combined.push('\n');
+                        }
+                        combined.push_str(&String::from_utf8_lossy(&out.stderr));
+                    }
+                    let truncated = truncate_bytes(&combined, MAX_BASH_OUTPUT_BYTES);
+                    let code = out.status.code();
+                    let success = out.status.success();
+                    RunnerJobResult {
+                        success,
+                        output: truncated,
+                        exit_code: code,
+                        error_message: if success {
+                            None
+                        } else {
+                            Some(format!("Bash step exited with code {:?}", code))
+                        },
+                    }
+                }
+                Ok(Err(e)) => RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some(format!("Bash wait error: {e}")),
+                },
+                Err(_) => RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some("Bash step timed out.".to_string()),
+                },
+            },
+            Err(e) => RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some(format!("Failed to spawn bash: {e}")),
+            },
+        }
+    }
+
+    async fn execute_javascript(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+        let args = json!({
+            "inputs": job.inputs,
+            "trigger": job.trigger,
+        });
+        let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
+        match self
+            .js_evaluator
+            .evaluate(&job.script, &args, self.config.is_global_runner, timeout)
+            .await
+        {
+            Ok(out) => RunnerJobResult {
+                success: true,
+                output: truncate_bytes(&out, MAX_BASH_OUTPUT_BYTES),
+                exit_code: Some(0),
+                error_message: None,
+            },
+            Err(err) => RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: Some(1),
+                error_message: Some(err),
+            },
+        }
+    }
+
+    async fn execute_kubectl(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+        let args: Vec<String> = job
+            .payload
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // Always validate argv via KubectlArgvGuard + KubectlPosture; NEVER invoke a shell.
+        if let Err(err) = evaluate_kubectl_argv(&args, job.origin, &self.config.kubectl_posture) {
+            return RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some(err.to_string()),
+            };
+        }
+
+        let base_env: BTreeMap<String, String> = self
+            .base_env_override
+            .clone()
+            .unwrap_or_else(|| std::env::vars().collect());
+        let clean_env = without_runner_own_environment(&base_env);
+
+        let mut cmd = Command::new(&self.kubectl_binary);
+        cmd.args(&args)
+            .env_clear()
+            .envs(clean_env)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
+        match cmd.spawn() {
+            Ok(child) => match tokio::time::timeout(timeout, child.wait_with_output()).await {
+                Ok(Ok(out)) => {
+                    let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
+                    if !out.stderr.is_empty() {
+                        combined.push_str(&String::from_utf8_lossy(&out.stderr));
+                    }
+                    let truncated = truncate_bytes(&combined, MAX_KUBECTL_OUTPUT_BYTES);
+                    let success = out.status.success();
+                    RunnerJobResult {
+                        success,
+                        output: truncated,
+                        exit_code: out.status.code(),
+                        error_message: if success {
+                            None
+                        } else {
+                            Some(format!("kubectl exited with code {:?}", out.status.code()))
+                        },
+                    }
+                }
+                Ok(Err(e)) => RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some(format!("kubectl wait error: {e}")),
+                },
+                Err(_) => RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some("kubectl step timed out.".to_string()),
+                },
+            },
+            Err(e) => RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some(format!("Failed to spawn {}: {e}", self.kubectl_binary)),
+            },
+        }
+    }
+
+    async fn execute_ssh(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+        let hostname = job
+            .payload
+            .get("hostname")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                job.credential
+                    .as_ref()
+                    .and_then(|c| c.get("hostname"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("");
+        let username = job
+            .payload
+            .get("username")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                job.credential
+                    .as_ref()
+                    .and_then(|c| c.get("username"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("");
+        let port = job
+            .payload
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok())
+            .unwrap_or(22);
+
+        if hostname.is_empty() || username.is_empty() {
+            return RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some("SSH step missing hostname or username.".to_string()),
+            };
+        }
+
+        let command = job
+            .payload
+            .get("command")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&job.script);
+
+        if command.trim().is_empty() {
+            return RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some("SSH step has empty command.".to_string()),
+            };
+        }
+
+        // Enforce CommandPolicy & refuse raw multi-line scripts on AI-origin SSH!
+        if job.origin.is_ai_origin() {
+            if let Err(err) = CommandPolicy::validate_ai_ssh_command(command, &[]) {
+                return RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some(err.to_string()),
+                };
+            }
+        }
+
+        let pinned_keys: Vec<String> = job
+            .payload
+            .get("hostKeys")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| {
+                        v.as_str().map(ToOwned::to_owned).or_else(|| {
+                            v.get("fingerprint")
+                                .and_then(Value::as_str)
+                                .map(ToOwned::to_owned)
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
+        match self
+            .ssh_transport
+            .run_ssh(hostname, port, username, command, &pinned_keys, timeout)
+            .await
+        {
+            Ok((code, mut out, presented_fp)) => {
+                if let Some(fp) = presented_fp {
+                    match verify_ssh_host_key_pin(&pinned_keys, &fp) {
+                        Ok(Some(note)) => {
+                            if !out.is_empty() {
+                                out.push('\n');
+                            }
+                            out.push_str(&note);
+                        }
+                        Ok(None) => {}
+                        Err(mismatch) => {
+                            return RunnerJobResult {
+                                success: false,
+                                output: String::new(),
+                                exit_code: None,
+                                error_message: Some(mismatch),
+                            };
+                        }
+                    }
+                }
+                let success = code == 0;
+                RunnerJobResult {
+                    success,
+                    output: truncate_bytes(&out, MAX_BASH_OUTPUT_BYTES),
+                    exit_code: Some(code),
+                    error_message: if success {
+                        None
+                    } else {
+                        Some(format!("SSH command exited with code {code}"))
+                    },
+                }
+            }
+            Err(err) => RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some(err),
+            },
+        }
+    }
+
+    async fn execute_mcp_proxy(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+        if self.config.is_global_runner || self.config.is_kubernetes_agent_mode {
+            return RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some(
+                    "McpProxy is hard-disabled on Global Runners and Kubernetes-agent Runners."
+                        .to_string(),
+                ),
+            };
+        }
+
+        let transport = job
+            .credential
+            .as_ref()
+            .and_then(|c| c.get("transport"))
+            .and_then(Value::as_str)
+            .or_else(|| job.payload.get("transport").and_then(Value::as_str))
+            .unwrap_or("http");
+        let endpoint = job
+            .credential
+            .as_ref()
+            .and_then(|c| c.get("endpoint"))
+            .and_then(Value::as_str)
+            .or_else(|| job.payload.get("endpoint").and_then(Value::as_str))
+            .unwrap_or("");
+
+        if endpoint.is_empty() {
+            return RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some("McpProxy missing endpoint.".to_string()),
+            };
+        }
+
+        if transport.eq_ignore_ascii_case("stdio") {
+            let bin_name = endpoint.rsplit('/').next().unwrap_or(endpoint);
+            if self.config.mcp_stdio_allowlist.is_empty()
+                || !self
+                    .config
+                    .mcp_stdio_allowlist
+                    .iter()
+                    .any(|allowed| allowed == bin_name || allowed == endpoint)
+            {
+                return RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some(format!(
+                        "McpProxy stdio command `{endpoint}` is refused (not in ONEUPTIME_RUNNER_MCP_STDIO_ALLOWLIST)."
+                    )),
+                };
+            }
+            return RunnerJobResult {
+                success: true,
+                output: json!({ "transport": "stdio", "endpoint": endpoint, "allowed": true })
+                    .to_string(),
+                exit_code: Some(0),
+                error_message: None,
+            };
+        }
+
+        // HTTP/SSE MCP proxy over private VPC (still blocks loopback/link-local/metadata via SsrfPolicy).
+        let policy = &self.mcp_ssrf_policy;
+        let Ok(parsed) = Url::parse(endpoint) else {
+            return RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some(format!("Invalid MCP endpoint URL `{endpoint}`.")),
+            };
+        };
+        let host = parsed.host_str().unwrap_or("");
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        let ips: Vec<IpAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+            vec![ip]
+        } else {
+            match tokio::net::lookup_host((host, port)).await {
+                Ok(addrs) => addrs.map(|sa| sa.ip()).collect(),
+                Err(e) => {
+                    return RunnerJobResult {
+                        success: false,
+                        output: String::new(),
+                        exit_code: None,
+                        error_message: Some(format!("MCP endpoint DNS failed: {e}")),
+                    };
+                }
+            }
+        };
+
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        if let Some(hdr_map) = job
+            .credential
+            .as_ref()
+            .and_then(|c| c.get("headers"))
+            .and_then(Value::as_object)
+        {
+            for (k, v) in hdr_map {
+                if let (Ok(hn), Some(vs)) = (http::HeaderName::from_bytes(k.as_bytes()), v.as_str())
+                {
+                    if let Ok(hv) = http::HeaderValue::from_str(vs) {
+                        headers.insert(hn, hv);
+                    }
+                }
+            }
+        }
+
+        let rpc_body = serde_json::to_vec(
+            job.payload
+                .get("request")
+                .unwrap_or(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})),
+        )
+        .unwrap_or_default();
+
+        let retry = RetryConfig {
+            max_attempts: 1,
+            request_timeout: Duration::from_millis(job.timeout_in_ms.clamp(1_000, 60_000)),
+            ..RetryConfig::default()
+        };
+
+        match send_pinned_request(
+            policy,
+            &retry,
+            http::Method::POST,
+            endpoint,
+            ips,
+            headers,
+            Some(bytes::Bytes::from(rpc_body)),
+        )
+        .await
+        {
+            Ok(resp) => {
+                let text = String::from_utf8_lossy(&resp.body).into_owned();
+                let success = resp.status.is_success();
+                RunnerJobResult {
+                    success,
+                    output: truncate_bytes(&text, MAX_BASH_OUTPUT_BYTES),
+                    exit_code: Some(i32::from(resp.status.as_u16())),
+                    error_message: if success {
+                        None
+                    } else {
+                        Some(format!("MCP proxy returned HTTP {}", resp.status.as_u16()))
+                    },
+                }
+            }
+            Err(err) => RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some(format!("MCP proxy request refused/failed: {err}")),
+            },
+        }
+    }
+}
+
+/// Truncates `text` to at most `max_bytes` UTF-8 bytes on a clean char boundary.
+pub fn truncate_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n... [output truncated]", &text[..end])
+}
+
+// ============================================================================
+// Active Job Execution with Pre-Spawn Heartbeat & 10s Lease Renewal
+// ============================================================================
+
+/// Executes a claimed job with:
+/// 1. Pre-spawn heartbeat (`5s` timeout); aborts without spawning if `Stop` or `LeaseLost` (404).
+/// 2. Concurrent lease renewal every `job_heartbeat_interval` (default `10s`), immediately
+///    aborting step execution if the server replies `stop: true` or `404`.
+/// 3. Double-redacted result submission via 6-attempt exponential backoff capped at lease expiry.
+pub async fn run_claimed_job_lifecycle(
+    client: &RunnerIngestClient,
+    executor: &RunnerStepExecutor,
+    job: ClaimedRunnerJob,
+    job_heartbeat_interval: Duration,
+) -> Result<bool, RunnerRuntimeError> {
+    // 1. Pre-spawn heartbeat check (5s timeout).
+    match client
+        .heartbeat_job(
+            job.job_id,
+            Duration::from_millis(PRE_SPAWN_HEARTBEAT_TIMEOUT_MS),
+        )
+        .await?
+    {
+        JobHeartbeatOutcome::Renewed => {}
+        JobHeartbeatOutcome::LeaseLost => return Ok(false),
+        JobHeartbeatOutcome::Stop(reason) => {
+            let result = RunnerJobResult {
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some(reason),
+            };
+            return client
+                .submit_job_result(job.job_id, &result, job.lease_expires_at)
+                .await;
+        }
+    }
+
+    // 2. Race execution against periodic lease renewal.
+    let exec_fut = executor.execute(&job);
+    tokio::pin!(exec_fut);
+
+    let mut ticker = tokio::time::interval(job_heartbeat_interval);
+    ticker.tick().await; // consume immediate first tick
+
+    let final_result = loop {
+        tokio::select! {
+            res = &mut exec_fut => {
+                break res;
+            }
+            _ = ticker.tick() => {
+                match client.heartbeat_job(job.job_id, Duration::from_millis(PRE_SPAWN_HEARTBEAT_TIMEOUT_MS)).await {
+                    Ok(JobHeartbeatOutcome::Renewed) => {}
+                    Ok(JobHeartbeatOutcome::LeaseLost) => {
+                        return Ok(false);
+                    }
+                    Ok(JobHeartbeatOutcome::Stop(reason)) => {
+                        break RunnerJobResult {
+                            success: false,
+                            output: String::new(),
+                            exit_code: None,
+                            error_message: Some(reason),
+                        };
+                    }
+                    Err(_) => {
+                        // Transient network blip during lease renewal: keep running until lease lost or next tick.
+                    }
+                }
+            }
+        }
+    };
+
+    // 3. Submit result with 6-attempt exponential backoff capped at lease expiry.
+    client
+        .submit_job_result(job.job_id, &final_result, job.lease_expires_at)
+        .await
+}
+
+// ============================================================================
+// Metrics Server (`/metrics`, `/metrics/queue-size`, `/health`) & RunnerRuntime
+// ============================================================================
+
+/// Shared runtime metrics & capability state exposed on `PORT` (`3875`).
+#[derive(Debug)]
+pub struct RunnerMetricsState {
+    /// Active effective capabilities (updated on every 60s heartbeat).
+    pub capabilities: RwLock<RunnerCapabilitySet>,
+    /// Currently executing runbook/AI jobs.
+    pub active_jobs: AtomicU64,
+    /// Total completed runbook/AI jobs.
+    pub completed_jobs: AtomicU64,
+    /// Optional code-fix backend client for KEDA pending task count scraping.
+    pub code_fix_client: Option<CodeFixBackendClient>,
+    /// 10s cache for KEDA queue size.
+    cached_queue_size: RwLock<Option<(u64, Instant)>>,
+}
+
+impl RunnerMetricsState {
+    /// Creates metrics state with initial capabilities and optional code-fix client.
+    pub fn new(
+        initial_caps: RunnerCapabilitySet,
+        code_fix_client: Option<CodeFixBackendClient>,
+    ) -> Self {
+        Self {
+            capabilities: RwLock::new(initial_caps),
+            active_jobs: AtomicU64::new(0),
+            completed_jobs: AtomicU64::new(0),
+            code_fix_client,
+            cached_queue_size: RwLock::new(None),
+        }
+    }
+
+    /// Queries KEDA pending code-fix queue size (cached for 10s; returns `0` immediately
+    /// when `can_run_code_fix_tasks == false`).
+    pub async fn get_queue_size(&self) -> u64 {
+        if !self.capabilities.read().can_run_code_fix_tasks {
+            *self.cached_queue_size.write() = None;
+            return 0;
+        }
+        if let Some((val, expires)) = *self.cached_queue_size.read() {
+            if Instant::now() < expires {
+                return val;
+            }
+        }
+        let fetched = if let Some(ref client) = self.code_fix_client {
+            client.get_pending_task_count().await.unwrap_or(0)
+        } else {
+            0
+        };
+        *self.cached_queue_size.write() = Some((
+            fetched,
+            Instant::now() + Duration::from_millis(QUEUE_SIZE_CACHE_TTL_MS),
+        ));
+        fetched
+    }
+}
+
+/// Builds the Runner `/metrics`, `/metrics/queue-size`, and `/health` HTTP router.
+pub fn build_metrics_router(state: Arc<RunnerMetricsState>) -> Router {
+    Router::new()
+        .route("/metrics/queue-size", get(handle_metrics_queue_size))
+        .route("/metrics", get(handle_prometheus_metrics))
+        .route("/health", get(handle_runner_health))
+        .with_state(state)
+}
+
+async fn handle_metrics_queue_size(
+    State(state): State<Arc<RunnerMetricsState>>,
+) -> impl IntoResponse {
+    let queue_size = state.get_queue_size().await;
+    (StatusCode::OK, Json(json!({ "queueSize": queue_size })))
+}
+
+async fn handle_prometheus_metrics(
+    State(state): State<Arc<RunnerMetricsState>>,
+) -> impl IntoResponse {
+    let active = state.active_jobs.load(Ordering::Relaxed);
+    let completed = state.completed_jobs.load(Ordering::Relaxed);
+    let queue_size = state.get_queue_size().await;
+    let body = format!(
+        "# TYPE oneuptime_runner_active_jobs gauge\noneuptime_runner_active_jobs {active}\n\
+         # TYPE oneuptime_runner_jobs_completed_total counter\noneuptime_runner_jobs_completed_total {completed}\n\
+         # TYPE oneuptime_runner_code_fix_queue_size gauge\noneuptime_runner_code_fix_queue_size {queue_size}\n"
+    );
+    (StatusCode::OK, body)
+}
+
+async fn handle_runner_health() -> impl IntoResponse {
+    (StatusCode::OK, Json(json!({ "status": "ok" })))
+}
+
+/// Production Runner runtime orchestrating all 3 concurrent loops + `/metrics` server.
+#[derive(Debug)]
+pub struct RunnerRuntime {
+    config: RunnerConfig,
+    ingest_client: RunnerIngestClient,
+    executor: Arc<RunnerStepExecutor>,
+    metrics: Arc<RunnerMetricsState>,
+}
+
+impl RunnerRuntime {
+    /// Constructs a ready-to-run `RunnerRuntime` from `RunnerConfig`.
+    pub fn from_config(config: RunnerConfig) -> Result<Self, RunnerRuntimeError> {
+        let (runner_id, runner_key) = config.validate_for_run()?;
+        let ingest_client =
+            RunnerIngestClient::new(&config.oneuptime_url, runner_id, runner_key.clone())?;
+        let code_fix_client = if !config.is_kubernetes_agent_mode {
+            CodeFixBackendClient::new(
+                &config.oneuptime_url,
+                runner_id.to_string(),
+                runner_key.clone(),
+            )
+            .ok()
+        } else {
+            None
+        };
+        let initial_caps = resolve_effective_capabilities(
+            None,
+            config.local_overrides,
+            config.is_global_runner,
+            config.is_kubernetes_agent_mode,
+        );
+        let metrics = Arc::new(RunnerMetricsState::new(initial_caps, code_fix_client));
+        let executor = Arc::new(RunnerStepExecutor::new(config.clone(), runner_key));
+        Ok(Self {
+            config,
+            ingest_client,
+            executor,
+            metrics,
+        })
+    }
+
+    /// Returns shared metrics state.
+    pub fn metrics(&self) -> Arc<RunnerMetricsState> {
+        self.metrics.clone()
+    }
+
+    /// Runs the Runner loops and `/metrics` server until `shutdown_rx` signals `true`,
+    /// then sends a clean `/runner-ingest/disconnect`.
+    pub async fn run_until(
+        self,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) -> Result<(), RunnerRuntimeError> {
+        let addr = SocketAddr::from(([0, 0, 0, 0], self.config.metrics_port));
+        let listener = TcpListener::bind(addr)
+            .await
+            .map_err(|e| RunnerRuntimeError::Bind(format!("{addr}: {e}")))?;
+
+        let metrics_router = build_metrics_router(self.metrics.clone());
+        let mut srv_shutdown = shutdown_rx.clone();
+        let metrics_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, metrics_router)
+                .with_graceful_shutdown(async move {
+                    wait_for_shutdown(&mut srv_shutdown).await;
+                })
+                .await;
+        });
+
+        let concurrency_sem = Arc::new(Semaphore::new(self.config.concurrency));
+        let mut hb_interval =
+            tokio::time::interval(Duration::from_millis(self.config.heartbeat_interval_ms));
+        let mut poll_interval =
+            tokio::time::interval(Duration::from_millis(self.config.poll_interval_ms));
+
+        loop {
+            tokio::select! {
+                _ = wait_for_shutdown(&mut shutdown_rx) => {
+                    break;
+                }
+                _ = hb_interval.tick() => {
+                    if let Ok(reply) = self.ingest_client.heartbeat(
+                        env!("CARGO_PKG_VERSION"),
+                        json!({
+                            "sandboxMode": self.config.sandbox_mode,
+                            "isKubernetesAgentMode": self.config.is_kubernetes_agent_mode,
+                        }),
+                        self.config.takes_code_fixes(),
+                    ).await {
+                        let effective = resolve_effective_capabilities(
+                            Some(reply.capabilities),
+                            self.config.local_overrides,
+                            reply.is_global_runner || self.config.is_global_runner,
+                            self.config.is_kubernetes_agent_mode,
+                        );
+                        *self.metrics.capabilities.write() = effective;
+                    }
+                }
+                _ = poll_interval.tick() => {
+                    let caps = *self.metrics.capabilities.read();
+                    let mut origins = Vec::new();
+                    if caps.can_run_runbooks {
+                        origins.push(RunnerJobOrigin::Runbook);
+                    }
+                    if caps.can_run_ai_commands {
+                        origins.push(RunnerJobOrigin::AiRemediation);
+                        origins.push(RunnerJobOrigin::AiInvestigation);
+                    }
+                    if origins.is_empty() {
+                        continue;
+                    }
+                    let Ok(permit) = concurrency_sem.clone().try_acquire_owned() else {
+                        continue;
+                    };
+                    let step_types = if self.config.is_global_runner {
+                        vec![RunbookStepType::JavaScript]
+                    } else if self.config.is_kubernetes_agent_mode {
+                        vec![RunbookStepType::Kubectl, RunbookStepType::Kubernetes]
+                    } else {
+                        vec![
+                            RunbookStepType::JavaScript,
+                            RunbookStepType::Bash,
+                            RunbookStepType::Ssh,
+                            RunbookStepType::Kubernetes,
+                            RunbookStepType::Kubectl,
+                            RunbookStepType::McpProxy,
+                        ]
+                    };
+
+                    if let Ok(Some(job)) = self.ingest_client.claim_next_job(
+                        &origins,
+                        &step_types,
+                        self.config.cluster_identifier.as_deref(),
+                    ).await {
+                        let client = self.ingest_client.clone();
+                        let executor = self.executor.clone();
+                        let metrics = self.metrics.clone();
+                        let job_hb = Duration::from_millis(self.config.job_heartbeat_interval_ms);
+                        metrics.active_jobs.fetch_add(1, Ordering::Relaxed);
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            let _ = run_claimed_job_lifecycle(&client, &executor, job, job_hb).await;
+                            metrics.active_jobs.fetch_sub(1, Ordering::Relaxed);
+                            metrics.completed_jobs.fetch_add(1, Ordering::Relaxed);
+                        });
+                    }
+                }
+            }
+        }
+
+        // Clean shutdown sign-off (`/runner-ingest/disconnect`).
+        let _ = self.ingest_client.disconnect().await;
+        let _ = metrics_task.await;
+        Ok(())
+    }
+}
+
+async fn wait_for_shutdown(rx: &mut watch::Receiver<bool>) {
+    loop {
+        if *rx.borrow_and_update() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}

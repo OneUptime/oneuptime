@@ -1,0 +1,63 @@
+//! Clean Rust implementation of the OneUptime Runbook Execution Engine,
+//! RunnerJob Governance, Public Webhooks, Runner/AI-Agent HTTP Ingress,
+//! Production Runner Runtime, `InHouseCodeAgent`, and fail-closed `RunnerSandboxDriver`
+//! (`ou-runbook`, Phase 6.4 / `#13749`).
+
+pub mod code_agent;
+pub mod engine;
+pub mod governance;
+pub mod runner_runtime;
+pub mod server_api;
+
+pub use code_agent::{
+    code_fix_command_environment, compact_messages, fingerprint_text, is_runner_own_env_name,
+    is_same_server_redirect, run_build_verification, without_runner_own_environment,
+    AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict, BuildVerificationReport,
+    CodeAgentError, CodeAgentRunOutcome, CodeAgentServer, CodeAgentWorkspaceGuard,
+    CodeFixBackendClient, CodeFixTaskContext, CodeFixTaskType, FixReproductionStatus,
+    InHouseCodeAgent, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
+    OpenPullRequestRequest, PullRequestMetadata, ReproductionPhaseState, ReproductionStateMachine,
+    RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult, SandboxNetworkPolicy,
+    SandboxRuntimeMode, TaskHandlerRegistry, TaskHandlerSpec, TestWeakeningFinding,
+    TestWeakeningGuard, WorkspaceTarget, WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES,
+    BACKEND_AI_AGENT_ENDPOINTS, RUNNER_CODE_FIX_CAPABILITIES, UNSANDBOXED_GLOBAL_RUNNER_REFUSAL,
+    WORKSPACE_TOOL_NAMES,
+};
+pub use engine::{
+    clamp_claim_timeout_ms, DefaultWorkerStepExecutor, EngineError, InMemoryRunbookQueue,
+    ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob, ResolvedJobSecrets, Runbook,
+    RunbookAuditEntry, RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus,
+    RunbookQueueDispatcher, RunbookStep, RunbookStepExecutionState, RunbookStepExecutionStatus,
+    RunbookTriggerType, RunnerConnectionStatus, StartRunbookRequest, SweeperSummary,
+    WorkerStepExecutor, DEFAULT_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS,
+    RUNBOOK_QUEUE_NAME,
+};
+pub use governance::{
+    build_runbook_input_env, evaluate_kubectl_argv, extract_kubectl_namespace,
+    generate_webhook_secret_key, glob_match, is_webhook_secret_key_shape, redact_secrets,
+    redact_secrets_with_env, runbook_input_variable_name, validate_runbook_inputs,
+    AiCommandKillSwitch, AiCommandQuotaKind, CommandPolicy, CommandPolicyResult,
+    CommandPolicyVerdict, GovernanceError, HourlyAiQuotaTracker, KubectlArgvGuard,
+    KubectlCommandTier, KubectlPosture, RunbookInputsRefusal, RunbookStepType, RunnerJob,
+    RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, SecretRedactor, CLAIM_NEXT_RUNNER_JOB_SQL,
+    JOB_LEASE_MS, KUBECTL_DENIED_LONG_FLAGS, MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR,
+    MAX_AI_INVESTIGATION_KUBECTL_PER_HOUR, MAX_AI_INVESTIGATION_RESOURCE_COMMAND_PER_HOUR,
+    MAX_AI_REMEDIATION_PER_HOUR, MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR,
+    RUNBOOK_INPUTS_MAX_BYTES, RUNBOOK_INPUTS_MAX_DEPTH,
+};
+pub use runner_runtime::{
+    build_metrics_router, is_retryable_ingest_status, resolve_effective_capabilities,
+    result_submit_backoff, run_claimed_job_lifecycle, truncate_bytes, verify_ssh_host_key_pin,
+    ClaimedRunnerJob, DefaultJsStepEvaluator, JobHeartbeatOutcome, JsStepEvaluator, RunnerConfig,
+    RunnerHeartbeatReply, RunnerIngestClient, RunnerLocalCapabilityOverrides, RunnerMetricsState,
+    RunnerRuntime, RunnerRuntimeError, RunnerStepExecutor, SshTransport, SystemSshTransport,
+    MAX_BASH_OUTPUT_BYTES, MAX_KUBECTL_OUTPUT_BYTES, PRE_SPAWN_HEARTBEAT_TIMEOUT_MS,
+    RESULT_SUBMIT_MAX_ATTEMPTS,
+};
+pub use server_api::{
+    build_router, DatabaseAgentWorkItem, ExternalMcpServerConfig, RegisteredKubernetesAiAgent,
+    RegisteredResourceAiAgent, RegisteredRunner, RunbookServerState, RunnerCapabilitySet,
+    ServerSecurityConfig, TelemetryIngestKeyRecord, WrongComponentKeyLimit,
+    RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE, RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS,
+    RUNBOOK_WEBHOOK_RUNS_PER_MINUTE,
+};

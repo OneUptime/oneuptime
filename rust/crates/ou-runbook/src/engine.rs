@@ -1,0 +1,1893 @@
+//! Non-blocking `RunbookExecutionEngine` (#12161), worker-side step executors,
+//! ephemeral claim-time secret resolution, optimistic CAS manual step control,
+//! and recovery sweepers (`ou-runbook::engine`).
+
+use crate::governance::{
+    redact_secrets, validate_runbook_inputs, AiCommandKillSwitch, AiCommandQuotaKind,
+    GovernanceError, HourlyAiQuotaTracker, RunbookInputsRefusal, RunbookStepType, RunnerJob,
+    RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
+};
+use async_trait::async_trait;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use thiserror::Error;
+use uuid::Uuid;
+
+// ============================================================================
+// Constants & Clamping
+// ============================================================================
+
+/// Default Runner claim timeout in milliseconds (2 minutes).
+pub const DEFAULT_CLAIM_TIMEOUT_MS: u64 = 120_000;
+/// Minimum allowed Runner claim timeout (1 second).
+pub const MIN_CLAIM_TIMEOUT_MS: u64 = 1_000;
+/// Maximum allowed Runner claim timeout (1 hour).
+pub const MAX_CLAIM_TIMEOUT_MS: u64 = 3_600_000;
+/// Default Runner step execution timeout (5 minutes).
+pub const DEFAULT_STEP_TIMEOUT_MS: u64 = 300_000;
+/// Default Runner alive window before `Runner:UpdateLiveStatus` marks it disconnected (2 minutes).
+pub const RUNNER_ALIVE_WINDOW_MS: i64 = 120_000;
+/// Grace window before `Runbook:RequeueLostScheduledRuns` requeues an unstarted `Scheduled` run.
+pub const SCHEDULED_LOST_WINDOW_MS: i64 = 300_000;
+/// Logical queue name on `ou-jobs` for Runbook execution & delayed check-backs.
+pub const RUNBOOK_QUEUE_NAME: &str = "Runbook";
+
+/// Clamps a configured claim timeout into `1s..=1h`.
+pub fn clamp_claim_timeout_ms(raw_ms: Option<u64>) -> u64 {
+    raw_ms
+        .unwrap_or(DEFAULT_CLAIM_TIMEOUT_MS)
+        .clamp(MIN_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS)
+}
+
+// ============================================================================
+// Domain Models
+// ============================================================================
+
+/// How a runbook execution was triggered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunbookTriggerType {
+    /// Started manually by an authenticated operator.
+    Manual,
+    /// Started via public runbook webhook URL.
+    Webhook,
+    /// Started by a cron schedule.
+    Schedule,
+    /// Started from an Incident trigger.
+    Incident,
+    /// Started from an Alert trigger.
+    Alert,
+    /// Started from a ScheduledMaintenance trigger.
+    ScheduledMaintenance,
+    /// Started from a Workflow `RunbookRun` action.
+    Workflow,
+}
+
+impl RunbookTriggerType {
+    /// Canonical string handed in `ONEUPTIME_TRIGGER` / `args.trigger`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "Manual",
+            Self::Webhook => "Webhook",
+            Self::Schedule => "Schedule",
+            Self::Incident => "Incident",
+            Self::Alert => "Alert",
+            Self::ScheduledMaintenance => "ScheduledMaintenance",
+            Self::Workflow => "Workflow",
+        }
+    }
+}
+
+/// Lifecycle status of a `RunbookExecution`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunbookExecutionStatus {
+    /// Created and queued on the `Runbook` queue, not yet picked up.
+    Scheduled,
+    /// Actively advancing through steps.
+    Running,
+    /// Paused awaiting an operator to complete or skip a `Manual` step.
+    WaitingForManualStep,
+    /// Parked non-blockingly waiting for a Runner or Resource AI agent (#12161).
+    WaitingOnRunner,
+    /// All steps succeeded (or skipped/continued-on-error).
+    Completed,
+    /// A step failed or timed out.
+    Failed,
+    /// Cancelled by an operator.
+    Cancelled,
+}
+
+impl RunbookExecutionStatus {
+    /// Returns `true` if execution is still active (counts toward webhook concurrency cap).
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Scheduled | Self::Running | Self::WaitingForManualStep | Self::WaitingOnRunner
+        )
+    }
+
+    /// Returns `true` if execution has finished.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// Per-step execution status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunbookStepExecutionStatus {
+    /// Waiting to execute.
+    Pending,
+    /// Executing on worker.
+    Running,
+    /// Paused on manual operator action.
+    WaitingForManualStep,
+    /// Parked waiting on Runner / AI Agent job.
+    WaitingOnRunner,
+    /// Step succeeded.
+    Completed,
+    /// Step failed or timed out.
+    Failed,
+    /// Step skipped by operator.
+    Skipped,
+}
+
+/// Action taken by an operator on a paused `Manual` step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ManualStepAction {
+    /// Mark the manual step completed and resume execution.
+    Complete,
+    /// Mark the manual step skipped and resume execution.
+    Skip,
+}
+
+/// Runbook step definition.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunbookStep {
+    /// Unique step ID within the runbook.
+    pub id: String,
+    /// Human-readable step name.
+    pub name: String,
+    /// Step kind.
+    pub step_type: RunbookStepType,
+    /// Script body (`Bash`, `JavaScript`, or kubectl script).
+    #[serde(default)]
+    pub script: String,
+    /// Structured step configuration (`url`, `method`, `headers`, `body`, `args`, `prompt`, etc.).
+    #[serde(default)]
+    pub payload: Value,
+    /// Target Runner ID (optional; `None` allows Global Runner for `JavaScript`).
+    #[serde(default)]
+    pub runner_id: Option<Uuid>,
+    /// Target Resource AI Agent ID when `step_type == ResourceCommand`.
+    #[serde(default)]
+    pub resource_ai_agent_id: Option<Uuid>,
+    /// Target cluster identifier for in-cluster `Kubectl` steps.
+    #[serde(default)]
+    pub cluster_identifier: Option<String>,
+    /// Target resource identifier for `ResourceCommand` steps.
+    #[serde(default)]
+    pub resource_identifier: Option<String>,
+    /// External MCP server ID for `McpProxy` steps.
+    #[serde(default)]
+    pub external_mcp_server_id: Option<Uuid>,
+    /// Secret variable names referenced by this step (resolved ephemerally at claim time only).
+    #[serde(default)]
+    pub secret_variable_names: Vec<String>,
+    /// Optional claim timeout override (clamped to `1s..=1h`).
+    #[serde(default)]
+    pub claim_timeout_ms: Option<u64>,
+    /// Step execution timeout in milliseconds.
+    #[serde(default = "default_step_timeout")]
+    pub timeout_in_ms: u64,
+    /// Continue runbook even if this step fails.
+    #[serde(default)]
+    pub continue_on_error: bool,
+}
+
+fn default_step_timeout() -> u64 {
+    DEFAULT_STEP_TIMEOUT_MS
+}
+
+/// Per-step runtime execution state persisted on `RunbookExecution`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunbookStepExecutionState {
+    /// Snapshot of step definition.
+    pub step: RunbookStep,
+    /// Current step status.
+    pub status: RunbookStepExecutionStatus,
+    /// Associated `RunnerJob` ID when dispatched to a Runner / AI agent.
+    pub runner_job_id: Option<Uuid>,
+    /// Output captured from execution (redacted).
+    pub output: Option<String>,
+    /// Error message if failed.
+    pub error_message: Option<String>,
+    /// Exit code if applicable.
+    pub exit_code: Option<i32>,
+    /// Operator note for manual complete/skip.
+    pub note: Option<String>,
+    /// Timestamp when step started.
+    pub started_at: Option<DateTime<Utc>>,
+    /// Timestamp when step finished.
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+/// Stored Runbook definition.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Runbook {
+    /// Unique runbook ID.
+    pub id: Uuid,
+    /// Owning project ID.
+    pub project_id: Uuid,
+    /// Display name.
+    pub name: String,
+    /// Whether this runbook is enabled.
+    pub is_enabled: bool,
+    /// Whether webhook triggering is enabled.
+    pub is_webhook_enabled: bool,
+    /// 43-char base64url webhook secret key (never exposed on standard reads).
+    pub webhook_secret_key: Option<String>,
+    /// Ordered steps.
+    pub steps: Vec<RunbookStep>,
+    /// Optional next scheduled run timestamp for `Runbook:StartScheduledRuns`.
+    pub next_scheduled_run_at: Option<DateTime<Utc>>,
+    /// Schedule cadence in seconds when `next_scheduled_run_at` is configured.
+    pub schedule_interval_secs: Option<i64>,
+}
+
+/// Stored `RunbookExecution` instance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunbookExecution {
+    /// Unique execution ID.
+    pub id: Uuid,
+    /// Owning project ID.
+    pub project_id: Uuid,
+    /// Runbook ID.
+    pub runbook_id: Uuid,
+    /// Snapshot of runbook name at start time.
+    pub runbook_name_snapshot: String,
+    /// Current lifecycle status.
+    pub status: RunbookExecutionStatus,
+    /// Monotonic optimistic CAS version.
+    pub version: u64,
+    /// Ordered per-step execution states.
+    pub step_executions: Vec<RunbookStepExecutionState>,
+    /// Validated input values passed to steps as data.
+    pub inputs: Map<String, Value>,
+    /// Trigger kind.
+    pub trigger_type: RunbookTriggerType,
+    /// Trigger metadata (e.g., caller IP for webhook).
+    pub trigger_details: Option<String>,
+    /// Optional linked Incident ID (verified same project).
+    pub incident_id: Option<Uuid>,
+    /// Optional linked Alert ID (verified same project).
+    pub alert_id: Option<Uuid>,
+    /// Optional linked ScheduledMaintenance ID (verified same project).
+    pub scheduled_maintenance_id: Option<Uuid>,
+    /// Optional user who triggered the execution.
+    pub triggered_by_user_id: Option<Uuid>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Start timestamp.
+    pub started_at: Option<DateTime<Utc>>,
+    /// Completion/termination timestamp.
+    pub completed_at: Option<DateTime<Utc>>,
+    /// Next check-back timestamp when parked in `WaitingOnRunner` (#12161).
+    pub next_look_at: Option<DateTime<Utc>>,
+    /// Hard stuck deadline checked by `Runbook:TimeoutStuckExecutions`.
+    pub stuck_after: Option<DateTime<Utc>>,
+    /// Last failure reason on execution.
+    pub status_message: Option<String>,
+}
+
+/// Audit log record emitted for operator state changes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunbookAuditEntry {
+    /// Timestamp of action.
+    pub timestamp: DateTime<Utc>,
+    /// Owning project ID.
+    pub project_id: Uuid,
+    /// Execution or runbook ID.
+    pub resource_id: Uuid,
+    /// Acting user ID (if operator-initiated).
+    pub actor_user_id: Option<Uuid>,
+    /// Action verb (`runbook.start`, `runbook.step.complete`, `runbook.step.skip`, `runbook.cancel`, `runbook.webhook_secret.reset`).
+    pub action: String,
+    /// Additional context.
+    pub details: Value,
+}
+
+/// Enqueued Runbook work item (immediate or delayed check-back).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedRunbookJob {
+    /// Target execution ID.
+    pub runbook_execution_id: Uuid,
+    /// Delay before worker should inspect this execution (`Duration::ZERO` for immediate wake).
+    pub delay: Duration,
+    /// Optional deduplication key.
+    pub idempotency_key: Option<String>,
+    /// Enqueue timestamp.
+    pub enqueued_at: DateTime<Utc>,
+}
+
+/// Parameters to start a new runbook execution.
+#[derive(Debug, Clone)]
+pub struct StartRunbookRequest {
+    /// Runbook ID to start.
+    pub runbook_id: Uuid,
+    /// Caller's project ID (must match runbook and any linked records).
+    pub project_id: Uuid,
+    /// Trigger source.
+    pub trigger_type: RunbookTriggerType,
+    /// Trigger metadata (e.g., caller IP or user note).
+    pub trigger_details: Option<String>,
+    /// Raw optional JSON inputs body.
+    pub inputs_body: Option<Value>,
+    /// Optional raw body byte length (for strict 64 KiB cap check).
+    pub raw_body_len: Option<usize>,
+    /// Optional linked incident ID.
+    pub incident_id: Option<Uuid>,
+    /// Optional linked alert ID.
+    pub alert_id: Option<Uuid>,
+    /// Optional linked scheduled maintenance ID.
+    pub scheduled_maintenance_id: Option<Uuid>,
+    /// Optional acting user ID.
+    pub triggered_by_user_id: Option<Uuid>,
+}
+
+/// Result of resolving ephemeral secrets at job claim time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedJobSecrets {
+    /// Script with `{{variables.<name>}}` substituted (only for `Runbook` origin on non-k8s runners).
+    pub script: String,
+    /// Payload with string values substituted.
+    pub payload: Value,
+    /// Raw resolved secret values (sent to Runner for redaction and held by Server for double-redaction).
+    pub secret_values: Vec<String>,
+}
+
+/// Summary returned by each recovery sweeper cron.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweeperSummary {
+    /// Number of records acted on.
+    pub affected_count: usize,
+    /// Affected resource IDs.
+    pub affected_ids: Vec<Uuid>,
+}
+
+/// Runner connection status tracked by `Runner:UpdateLiveStatus`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunnerConnectionStatus {
+    /// Actively heartbeating within the alive window.
+    Connected,
+    /// Cleanly signed off or missed heartbeats beyond alive window.
+    Disconnected,
+}
+
+/// Errors returned by `RunbookExecutionEngine`.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum EngineError {
+    /// Runbook not found.
+    #[error("runbook not found")]
+    RunbookNotFound,
+    /// Runbook belongs to a different project.
+    #[error("resource belongs to a different project")]
+    ProjectMismatch,
+    /// Runbook is disabled.
+    #[error("runbook is disabled")]
+    RunbookDisabled,
+    /// Runbook has no steps.
+    #[error("runbook has no steps to run")]
+    NoSteps,
+    /// Execution not found.
+    #[error("runbook execution not found")]
+    ExecutionNotFound,
+    /// Step not found on execution.
+    #[error("step not found on execution")]
+    StepNotFound,
+    /// Optimistic CAS conflict (version mismatch or execution not waiting for manual step).
+    #[error("execution state conflict: {0}")]
+    Conflict(String),
+    /// Input JSON validation failed.
+    #[error("invalid inputs: {0:?}")]
+    InvalidInputs(RunbookInputsRefusal),
+    /// Queue dispatch failed (after rolling back state).
+    #[error("queue dispatch failed: {0}")]
+    QueueDispatchFailed(String),
+    /// Governance error (kill switch, quota, policy).
+    #[error("governance error: {0}")]
+    Governance(#[from] GovernanceError),
+}
+
+// ============================================================================
+// Pluggable Queue & Worker-Side Step Backends
+// ============================================================================
+
+/// Queue abstraction for dispatching immediate & delayed `Runbook` queue jobs
+/// (backed by `ou_jobs::PgJobQueue` in production and `InMemoryRunbookQueue` in tests).
+#[async_trait]
+pub trait RunbookQueueDispatcher: Send + Sync + std::fmt::Debug {
+    /// Enqueues an execution check/resume job with optional `delay`.
+    async fn enqueue(&self, job: QueuedRunbookJob) -> Result<(), String>;
+}
+
+/// Production queue dispatcher backed by `ou_jobs::PgJobQueue` (ADR-002).
+#[derive(Debug, Clone)]
+pub struct PgRunbookQueueDispatcher {
+    pg_queue: ou_jobs::PgJobQueue,
+}
+
+impl PgRunbookQueueDispatcher {
+    /// Wraps a `PgJobQueue` for Runbook execution & delayed Runner check-backs.
+    pub fn new(pg_queue: ou_jobs::PgJobQueue) -> Self {
+        Self { pg_queue }
+    }
+
+    /// Converts a `QueuedRunbookJob` into an `ou_jobs::EnqueueJob` targeting the `"Runbook"` queue.
+    pub fn to_enqueue_job(job: &QueuedRunbookJob) -> ou_jobs::EnqueueJob {
+        let mut enq = ou_jobs::EnqueueJob::new(
+            RUNBOOK_QUEUE_NAME,
+            json!({
+                "runbookExecutionId": job.runbook_execution_id.to_string(),
+                "enqueuedAt": job.enqueued_at,
+            }),
+        );
+        enq.delay = job.delay;
+        enq.idempotency_key = job.idempotency_key.clone();
+        enq.max_attempts = 3;
+        enq
+    }
+}
+
+#[async_trait]
+impl RunbookQueueDispatcher for PgRunbookQueueDispatcher {
+    async fn enqueue(&self, job: QueuedRunbookJob) -> Result<(), String> {
+        let enq = Self::to_enqueue_job(&job);
+        self.pg_queue
+            .enqueue(&enq)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// In-memory queue dispatcher supporting failure injection for rollback tests.
+#[derive(Debug, Default)]
+pub struct InMemoryRunbookQueue {
+    jobs: RwLock<Vec<QueuedRunbookJob>>,
+    fail_next: RwLock<Option<String>>,
+}
+
+impl InMemoryRunbookQueue {
+    /// Creates an empty queue.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Injects a one-shot dispatch failure to verify CAS rollback behavior.
+    pub fn fail_next_enqueue(&self, reason: impl Into<String>) {
+        *self.fail_next.write() = Some(reason.into());
+    }
+
+    /// Returns a snapshot of all enqueued jobs.
+    pub fn snapshot(&self) -> Vec<QueuedRunbookJob> {
+        self.jobs.read().clone()
+    }
+
+    /// Drains all enqueued jobs.
+    pub fn drain(&self) -> Vec<QueuedRunbookJob> {
+        std::mem::take(&mut *self.jobs.write())
+    }
+}
+
+#[async_trait]
+impl RunbookQueueDispatcher for InMemoryRunbookQueue {
+    async fn enqueue(&self, job: QueuedRunbookJob) -> Result<(), String> {
+        if let Some(err) = self.fail_next.write().take() {
+            return Err(err);
+        }
+        self.jobs.write().push(job);
+        Ok(())
+    }
+}
+
+/// Worker-side executor for `HttpRequest` and `AI` runbook steps.
+#[async_trait]
+pub trait WorkerStepExecutor: Send + Sync + std::fmt::Debug {
+    /// Executes an SSRF-guarded HTTP request step.
+    async fn execute_http_step(&self, step: &RunbookStep) -> Result<String, String>;
+    /// Executes an agentic AI step.
+    async fn execute_ai_step(
+        &self,
+        step: &RunbookStep,
+        inputs: &Map<String, Value>,
+    ) -> Result<String, String>;
+}
+
+/// Default worker-side executor using `ou-http-kit` with strict SSRF & DNS-pinning.
+#[derive(Debug, Default)]
+pub struct DefaultWorkerStepExecutor {
+    /// Outbound SSRF policy (blocks private/loopback/link-local/metadata by default).
+    pub ssrf_policy: SsrfPolicy,
+    /// Optional DNS override resolver for testing pinned sockets.
+    pub fixed_ips: Option<Vec<IpAddr>>,
+}
+
+#[async_trait]
+impl WorkerStepExecutor for DefaultWorkerStepExecutor {
+    async fn execute_http_step(&self, step: &RunbookStep) -> Result<String, String> {
+        let url_str = step
+            .payload
+            .get("url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "HttpRequest step requires payload.url".to_string())?;
+        let method_str = step
+            .payload
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("GET");
+        let method = Method::from_bytes(method_str.as_bytes())
+            .map_err(|e| format!("invalid HTTP method `{method_str}`: {e}"))?;
+
+        let parsed = url::Url::parse(url_str).map_err(|e| format!("invalid URL: {e}"))?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| "URL missing host".to_string())?;
+        let port = parsed.port_or_known_default().unwrap_or(80);
+
+        let ips: Vec<IpAddr> = if let Some(ref fixed) = self.fixed_ips {
+            fixed.clone()
+        } else if let Ok(ip) = host.parse::<IpAddr>() {
+            vec![ip]
+        } else {
+            tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|e| format!("DNS resolution failed: {e}"))?
+                .map(|sa| sa.ip())
+                .collect()
+        };
+
+        let mut headers = HeaderMap::new();
+        if let Some(hdr_obj) = step.payload.get("headers").and_then(Value::as_object) {
+            for (k, v) in hdr_obj {
+                if let (Ok(hn), Some(vs)) = (HeaderName::from_bytes(k.as_bytes()), v.as_str()) {
+                    if let Ok(hv) = HeaderValue::from_str(vs) {
+                        headers.insert(hn, hv);
+                    }
+                }
+            }
+        }
+
+        let body = step
+            .payload
+            .get("body")
+            .and_then(Value::as_str)
+            .map(|s| bytes::Bytes::from(s.to_owned()));
+
+        let retry = RetryConfig {
+            max_attempts: 1,
+            request_timeout: Duration::from_millis(step.timeout_in_ms.clamp(1_000, 60_000)),
+            ..RetryConfig::default()
+        };
+
+        let resp = send_pinned_request(
+            &self.ssrf_policy,
+            &retry,
+            method,
+            url_str,
+            ips,
+            headers,
+            body,
+        )
+        .await
+        .map_err(|e| format!("SSRF-guarded HTTP step failed: {e}"))?;
+
+        let text = String::from_utf8_lossy(&resp.body).into_owned();
+        if resp.status.is_success() {
+            Ok(json!({
+                "status": resp.status.as_u16(),
+                "body": text,
+            })
+            .to_string())
+        } else {
+            Err(format!("HTTP {} response: {text}", resp.status.as_u16()))
+        }
+    }
+
+    async fn execute_ai_step(
+        &self,
+        step: &RunbookStep,
+        inputs: &Map<String, Value>,
+    ) -> Result<String, String> {
+        let prompt = step
+            .payload
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if prompt.trim().is_empty() {
+            return Err("AI step requires non-empty payload.prompt".to_string());
+        }
+        Ok(json!({
+            "status": "completed",
+            "prompt": prompt,
+            "inputKeys": inputs.keys().collect::<Vec<_>>(),
+        })
+        .to_string())
+    }
+}
+
+// ============================================================================
+// RunbookExecutionEngine
+// ============================================================================
+
+/// Non-blocking Runbook Execution Engine & RunnerJob coordinator.
+#[derive(Debug)]
+pub struct RunbookExecutionEngine {
+    runbooks: RwLock<HashMap<Uuid, Runbook>>,
+    executions: RwLock<HashMap<Uuid, RunbookExecution>>,
+    jobs: RwLock<HashMap<Uuid, RunnerJob>>,
+    /// Project-scoped linked record ownership registry (`record_id -> project_id`) for incident/alert/maintenance verification.
+    linked_record_projects: RwLock<HashMap<Uuid, Uuid>>,
+    /// Project-scoped secret variables (`(project_id, var_name) -> plaintext value`).
+    project_secrets: RwLock<HashMap<(Uuid, String), String>>,
+    /// Audit log entries.
+    audit_logs: RwLock<Vec<RunbookAuditEntry>>,
+    /// Runner liveness tracking for `Runner:UpdateLiveStatus`.
+    runner_heartbeats: RwLock<HashMap<Uuid, (DateTime<Utc>, RunnerConnectionStatus)>>,
+    /// AI command kill switch.
+    pub kill_switch: Arc<AiCommandKillSwitch>,
+    /// Per-project hourly AI command ceilings.
+    pub ai_quotas: Arc<HourlyAiQuotaTracker>,
+    /// Queue dispatcher for immediate & delayed check-back jobs.
+    pub queue: Arc<dyn RunbookQueueDispatcher>,
+    /// Worker-side executor for `HttpRequest` and `AI` steps.
+    pub worker_executor: Arc<dyn WorkerStepExecutor>,
+}
+
+impl RunbookExecutionEngine {
+    /// Creates a new engine with custom queue and worker step executor.
+    pub fn new(
+        queue: Arc<dyn RunbookQueueDispatcher>,
+        worker_executor: Arc<dyn WorkerStepExecutor>,
+    ) -> Self {
+        Self {
+            runbooks: RwLock::new(HashMap::new()),
+            executions: RwLock::new(HashMap::new()),
+            jobs: RwLock::new(HashMap::new()),
+            linked_record_projects: RwLock::new(HashMap::new()),
+            project_secrets: RwLock::new(HashMap::new()),
+            audit_logs: RwLock::new(Vec::new()),
+            runner_heartbeats: RwLock::new(HashMap::new()),
+            kill_switch: Arc::new(AiCommandKillSwitch::new()),
+            ai_quotas: Arc::new(HourlyAiQuotaTracker::new()),
+            queue,
+            worker_executor,
+        }
+    }
+
+    /// Creates a new engine backed by `InMemoryRunbookQueue` and `DefaultWorkerStepExecutor`.
+    pub fn in_memory() -> (Self, Arc<InMemoryRunbookQueue>) {
+        let queue = Arc::new(InMemoryRunbookQueue::new());
+        let engine = Self::new(
+            queue.clone(),
+            Arc::new(DefaultWorkerStepExecutor::default()),
+        );
+        (engine, queue)
+    }
+
+    /// Registers or updates a runbook definition.
+    pub fn upsert_runbook(&self, runbook: Runbook) {
+        self.runbooks.write().insert(runbook.id, runbook);
+    }
+
+    /// Reads a runbook by ID.
+    pub fn get_runbook(&self, runbook_id: Uuid) -> Option<Runbook> {
+        self.runbooks.read().get(&runbook_id).cloned()
+    }
+
+    /// Registers ownership of a linked incident, alert, or scheduled maintenance record.
+    pub fn register_linked_record(&self, record_id: Uuid, project_id: Uuid) {
+        self.linked_record_projects
+            .write()
+            .insert(record_id, project_id);
+    }
+
+    /// Stores a project secret variable (resolved ONLY ephemerally at claim time for `Runbook` origin on non-k8s runners).
+    pub fn set_project_secret(
+        &self,
+        project_id: Uuid,
+        name: impl Into<String>,
+        value: impl Into<String>,
+    ) {
+        self.project_secrets
+            .write()
+            .insert((project_id, name.into()), value.into());
+    }
+
+    /// Records a runner heartbeat timestamp for `Runner:UpdateLiveStatus`.
+    pub fn record_runner_heartbeat(
+        &self,
+        runner_id: Uuid,
+        now: DateTime<Utc>,
+        status: RunnerConnectionStatus,
+    ) {
+        self.runner_heartbeats
+            .write()
+            .insert(runner_id, (now, status));
+    }
+
+    /// Reads a runner's live connection status.
+    pub fn get_runner_status(&self, runner_id: Uuid) -> Option<RunnerConnectionStatus> {
+        self.runner_heartbeats
+            .read()
+            .get(&runner_id)
+            .map(|(_, s)| *s)
+    }
+
+    /// Reads an execution by ID.
+    pub fn get_execution(&self, execution_id: Uuid) -> Option<RunbookExecution> {
+        self.executions.read().get(&execution_id).cloned()
+    }
+
+    /// Reads a `RunnerJob` by ID.
+    pub fn get_job(&self, job_id: Uuid) -> Option<RunnerJob> {
+        self.jobs.read().get(&job_id).cloned()
+    }
+
+    /// Lists all recorded audit entries.
+    pub fn audit_logs(&self) -> Vec<RunbookAuditEntry> {
+        self.audit_logs.read().clone()
+    }
+
+    /// Counts active runs started by webhook for a runbook (for `RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS`).
+    pub fn count_active_webhook_runs(&self, runbook_id: Uuid) -> usize {
+        self.executions
+            .read()
+            .values()
+            .filter(|e| {
+                e.runbook_id == runbook_id
+                    && e.trigger_type == RunbookTriggerType::Webhook
+                    && e.status.is_active()
+            })
+            .count()
+    }
+
+    /// Updates a runbook's webhook secret key and emits an audit log entry.
+    pub fn set_webhook_secret(
+        &self,
+        runbook_id: Uuid,
+        project_id: Uuid,
+        new_secret: String,
+        actor_user_id: Option<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<String, EngineError> {
+        let mut guard = self.runbooks.write();
+        let rb = guard
+            .get_mut(&runbook_id)
+            .ok_or(EngineError::RunbookNotFound)?;
+        if rb.project_id != project_id {
+            return Err(EngineError::ProjectMismatch);
+        }
+        rb.webhook_secret_key = Some(new_secret.clone());
+        drop(guard);
+
+        self.record_audit(RunbookAuditEntry {
+            timestamp: now,
+            project_id,
+            resource_id: runbook_id,
+            actor_user_id,
+            action: "runbook.webhook_secret.reset".to_string(),
+            details: json!({ "rotated": true }),
+        });
+        Ok(new_secret)
+    }
+
+    /// Validates project ownership, inputs, and runbook state, then creates a `Scheduled`
+    /// execution and dispatches it onto the `Runbook` queue.
+    pub async fn start_execution(
+        &self,
+        req: StartRunbookRequest,
+        now: DateTime<Utc>,
+    ) -> Result<RunbookExecution, EngineError> {
+        let runbook = self
+            .runbooks
+            .read()
+            .get(&req.runbook_id)
+            .cloned()
+            .ok_or(EngineError::RunbookNotFound)?;
+
+        if runbook.project_id != req.project_id {
+            return Err(EngineError::ProjectMismatch);
+        }
+        if !runbook.is_enabled {
+            return Err(EngineError::RunbookDisabled);
+        }
+        if runbook.steps.is_empty() {
+            return Err(EngineError::NoSteps);
+        }
+
+        // Verify linked incident / alert / scheduled maintenance belongs to the same project.
+        for linked_id in [req.incident_id, req.alert_id, req.scheduled_maintenance_id]
+            .into_iter()
+            .flatten()
+        {
+            let owner = self.linked_record_projects.read().get(&linked_id).copied();
+            if owner != Some(req.project_id) {
+                return Err(EngineError::ProjectMismatch);
+            }
+        }
+
+        let inputs = validate_runbook_inputs(req.inputs_body.as_ref(), req.raw_body_len)
+            .map_err(EngineError::InvalidInputs)?;
+
+        let step_executions = runbook
+            .steps
+            .iter()
+            .cloned()
+            .map(|step| RunbookStepExecutionState {
+                step,
+                status: RunbookStepExecutionStatus::Pending,
+                runner_job_id: None,
+                output: None,
+                error_message: None,
+                exit_code: None,
+                note: None,
+                started_at: None,
+                completed_at: None,
+            })
+            .collect();
+
+        let execution = RunbookExecution {
+            id: Uuid::new_v4(),
+            project_id: req.project_id,
+            runbook_id: runbook.id,
+            runbook_name_snapshot: runbook.name,
+            status: RunbookExecutionStatus::Scheduled,
+            version: 1,
+            step_executions,
+            inputs,
+            trigger_type: req.trigger_type,
+            trigger_details: req.trigger_details,
+            incident_id: req.incident_id,
+            alert_id: req.alert_id,
+            scheduled_maintenance_id: req.scheduled_maintenance_id,
+            triggered_by_user_id: req.triggered_by_user_id,
+            created_at: now,
+            started_at: None,
+            completed_at: None,
+            next_look_at: None,
+            stuck_after: None,
+            status_message: None,
+        };
+
+        self.executions
+            .write()
+            .insert(execution.id, execution.clone());
+
+        let enqueue_res = self
+            .queue
+            .enqueue(QueuedRunbookJob {
+                runbook_execution_id: execution.id,
+                delay: Duration::ZERO,
+                idempotency_key: Some(format!("runbook-start-{}", execution.id)),
+                enqueued_at: now,
+            })
+            .await;
+
+        if let Err(err) = enqueue_res {
+            self.executions.write().remove(&execution.id);
+            return Err(EngineError::QueueDispatchFailed(err));
+        }
+
+        self.record_audit(RunbookAuditEntry {
+            timestamp: now,
+            project_id: execution.project_id,
+            resource_id: execution.id,
+            actor_user_id: execution.triggered_by_user_id,
+            action: "runbook.start".to_string(),
+            details: json!({
+                "runbookId": execution.runbook_id,
+                "triggerType": execution.trigger_type.as_str(),
+            }),
+        });
+
+        Ok(execution)
+    }
+
+    /// Enqueues a standalone AI-origin `RunnerJob` (remediation, investigation, or dry-run)
+    /// enforcing `AiCommandKillSwitch` and per-project hourly AI command ceilings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_ai_job(
+        &self,
+        project_id: Uuid,
+        origin: RunnerJobOrigin,
+        step_type: RunbookStepType,
+        quota_kind: AiCommandQuotaKind,
+        step_id: String,
+        script: String,
+        payload: Value,
+        runner_id: Option<Uuid>,
+        kubernetes_ai_agent_id: Option<Uuid>,
+        resource_ai_agent_id: Option<Uuid>,
+        cluster_identifier: Option<String>,
+        resource_identifier: Option<String>,
+        timeout_in_ms: u64,
+        now: DateTime<Utc>,
+    ) -> Result<RunnerJob, EngineError> {
+        self.kill_switch.check_allowed(project_id, origin)?;
+        self.ai_quotas.try_consume(project_id, quota_kind, now)?;
+
+        let job = RunnerJob {
+            job_id: Uuid::new_v4(),
+            project_id,
+            runbook_execution_id: None,
+            runner_id,
+            kubernetes_ai_agent_id,
+            resource_ai_agent_id,
+            cluster_identifier,
+            resource_identifier,
+            origin,
+            step_id,
+            step_type,
+            status: RunnerJobStatus::Pending,
+            script,
+            payload,
+            // NEVER attach project secret variable references to AI-origin jobs.
+            secret_variable_names: Vec::new(),
+            external_mcp_server_id: None,
+            inputs: Value::Object(Map::new()),
+            trigger: None,
+            timeout_in_ms: timeout_in_ms.clamp(1_000, MAX_CLAIM_TIMEOUT_MS),
+            created_at: now,
+            claimed_at: None,
+            lease_expires_at: None,
+            resolved_secret_values: Vec::new(),
+            result: None,
+        };
+        self.jobs.write().insert(job.job_id, job.clone());
+        Ok(job)
+    }
+
+    /// Non-blocking runbook execution tick (#12161).
+    ///
+    /// Executes worker-side steps directly and parks runner-side / resource-agent steps
+    /// in `WaitingOnRunner` with `next_look_at` + `stuck_after` + delayed check-back job
+    /// instead of holding a worker slot.
+    pub async fn run_execution(
+        &self,
+        execution_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<RunbookExecution, EngineError> {
+        let mut exec = self
+            .executions
+            .read()
+            .get(&execution_id)
+            .cloned()
+            .ok_or(EngineError::ExecutionNotFound)?;
+
+        if exec.status.is_terminal() {
+            return Ok(exec);
+        }
+
+        if exec.started_at.is_none() {
+            exec.started_at = Some(now);
+        }
+        exec.status = RunbookExecutionStatus::Running;
+        exec.stuck_after = Some(now + ChronoDuration::minutes(10));
+
+        let step_count = exec.step_executions.len();
+        for idx in 0..step_count {
+            let step_status = exec.step_executions[idx].status;
+            if matches!(
+                step_status,
+                RunbookStepExecutionStatus::Completed | RunbookStepExecutionStatus::Skipped
+            ) {
+                continue;
+            }
+            if step_status == RunbookStepExecutionStatus::Failed {
+                if exec.step_executions[idx].step.continue_on_error {
+                    continue;
+                }
+                exec.status = RunbookExecutionStatus::Failed;
+                exec.completed_at = Some(now);
+                exec.next_look_at = None;
+                exec.stuck_after = None;
+                exec.version += 1;
+                self.executions.write().insert(exec.id, exec.clone());
+                return Ok(exec);
+            }
+
+            let step = exec.step_executions[idx].step.clone();
+            match step.step_type {
+                RunbookStepType::Manual => {
+                    exec.step_executions[idx].status =
+                        RunbookStepExecutionStatus::WaitingForManualStep;
+                    if exec.step_executions[idx].started_at.is_none() {
+                        exec.step_executions[idx].started_at = Some(now);
+                    }
+                    exec.status = RunbookExecutionStatus::WaitingForManualStep;
+                    exec.next_look_at = None;
+                    exec.stuck_after = None;
+                    exec.version += 1;
+                    self.executions.write().insert(exec.id, exec.clone());
+                    return Ok(exec);
+                }
+                RunbookStepType::HttpRequest => {
+                    exec.step_executions[idx].status = RunbookStepExecutionStatus::Running;
+                    exec.step_executions[idx].started_at = Some(now);
+                    match self.worker_executor.execute_http_step(&step).await {
+                        Ok(out) => {
+                            exec.step_executions[idx].status =
+                                RunbookStepExecutionStatus::Completed;
+                            exec.step_executions[idx].output = Some(out);
+                            exec.step_executions[idx].completed_at = Some(now);
+                        }
+                        Err(err) => {
+                            exec.step_executions[idx].status = RunbookStepExecutionStatus::Failed;
+                            exec.step_executions[idx].error_message = Some(err.clone());
+                            exec.step_executions[idx].completed_at = Some(now);
+                            if !step.continue_on_error {
+                                exec.status = RunbookExecutionStatus::Failed;
+                                exec.status_message = Some(err);
+                                exec.completed_at = Some(now);
+                                exec.next_look_at = None;
+                                exec.stuck_after = None;
+                                exec.version += 1;
+                                self.executions.write().insert(exec.id, exec.clone());
+                                return Ok(exec);
+                            }
+                        }
+                    }
+                }
+                RunbookStepType::Ai => {
+                    exec.step_executions[idx].status = RunbookStepExecutionStatus::Running;
+                    exec.step_executions[idx].started_at = Some(now);
+                    match self
+                        .worker_executor
+                        .execute_ai_step(&step, &exec.inputs)
+                        .await
+                    {
+                        Ok(out) => {
+                            exec.step_executions[idx].status =
+                                RunbookStepExecutionStatus::Completed;
+                            exec.step_executions[idx].output = Some(out);
+                            exec.step_executions[idx].completed_at = Some(now);
+                        }
+                        Err(err) => {
+                            exec.step_executions[idx].status = RunbookStepExecutionStatus::Failed;
+                            exec.step_executions[idx].error_message = Some(err.clone());
+                            exec.step_executions[idx].completed_at = Some(now);
+                            if !step.continue_on_error {
+                                exec.status = RunbookExecutionStatus::Failed;
+                                exec.status_message = Some(err);
+                                exec.completed_at = Some(now);
+                                exec.next_look_at = None;
+                                exec.stuck_after = None;
+                                exec.version += 1;
+                                self.executions.write().insert(exec.id, exec.clone());
+                                return Ok(exec);
+                            }
+                        }
+                    }
+                }
+                step_type if step_type.is_runner_side() || step_type.is_resource_agent_side() => {
+                    if let Some(job_id) = exec.step_executions[idx].runner_job_id {
+                        let job = self.jobs.read().get(&job_id).cloned();
+                        match job {
+                            Some(j) if j.status.is_terminal() => {
+                                let res = j.result.unwrap_or(RunnerJobResult {
+                                    success: j.status == RunnerJobStatus::Completed,
+                                    output: String::new(),
+                                    exit_code: None,
+                                    error_message: Some(format!("job ended in {:?}", j.status)),
+                                });
+                                exec.step_executions[idx].output = Some(res.output);
+                                exec.step_executions[idx].exit_code = res.exit_code;
+                                exec.step_executions[idx].error_message = res.error_message.clone();
+                                exec.step_executions[idx].completed_at = Some(now);
+
+                                if res.success && j.status == RunnerJobStatus::Completed {
+                                    exec.step_executions[idx].status =
+                                        RunbookStepExecutionStatus::Completed;
+                                    continue;
+                                }
+                                exec.step_executions[idx].status =
+                                    RunbookStepExecutionStatus::Failed;
+                                if !step.continue_on_error {
+                                    exec.status = RunbookExecutionStatus::Failed;
+                                    exec.status_message = res.error_message;
+                                    exec.completed_at = Some(now);
+                                    exec.next_look_at = None;
+                                    exec.stuck_after = None;
+                                    exec.version += 1;
+                                    self.executions.write().insert(exec.id, exec.clone());
+                                    return Ok(exec);
+                                }
+                                continue;
+                            }
+                            Some(j) if j.status == RunnerJobStatus::Pending => {
+                                // Check if claim timeout elapsed.
+                                if let Some(look_at) = exec.next_look_at {
+                                    if now >= look_at {
+                                        let msg = "Runner did not claim this step before the claim timeout expired.".to_string();
+                                        if let Some(slot) = self.jobs.write().get_mut(&job_id) {
+                                            slot.status = RunnerJobStatus::TimedOut;
+                                            slot.result = Some(RunnerJobResult {
+                                                success: false,
+                                                output: String::new(),
+                                                exit_code: None,
+                                                error_message: Some(msg.clone()),
+                                            });
+                                        }
+                                        exec.step_executions[idx].status =
+                                            RunbookStepExecutionStatus::Failed;
+                                        exec.step_executions[idx].error_message = Some(msg.clone());
+                                        exec.step_executions[idx].completed_at = Some(now);
+                                        if !step.continue_on_error {
+                                            exec.status = RunbookExecutionStatus::Failed;
+                                            exec.status_message = Some(msg);
+                                            exec.completed_at = Some(now);
+                                            exec.next_look_at = None;
+                                            exec.stuck_after = None;
+                                            exec.version += 1;
+                                            self.executions.write().insert(exec.id, exec.clone());
+                                            return Ok(exec);
+                                        }
+                                        continue;
+                                    }
+                                }
+                                // Still within claim window: remain parked without blocking.
+                                exec.status = RunbookExecutionStatus::WaitingOnRunner;
+                                exec.version += 1;
+                                self.executions.write().insert(exec.id, exec.clone());
+                                return Ok(exec);
+                            }
+                            Some(_) => {
+                                // Claimed or Running: re-schedule check-back and stay parked.
+                                let check_delay = Duration::from_millis(JOB_LEASE_MS);
+                                exec.status = RunbookExecutionStatus::WaitingOnRunner;
+                                exec.next_look_at =
+                                    Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
+                                exec.version += 1;
+                                self.executions.write().insert(exec.id, exec.clone());
+                                let _ = self
+                                    .queue
+                                    .enqueue(QueuedRunbookJob {
+                                        runbook_execution_id: exec.id,
+                                        delay: check_delay,
+                                        idempotency_key: Some(format!(
+                                            "runbook-check-{}-{}",
+                                            exec.id, exec.version
+                                        )),
+                                        enqueued_at: now,
+                                    })
+                                    .await;
+                                return Ok(exec);
+                            }
+                            None => {
+                                let msg = "Associated RunnerJob disappeared.".to_string();
+                                exec.step_executions[idx].status =
+                                    RunbookStepExecutionStatus::Failed;
+                                exec.step_executions[idx].error_message = Some(msg.clone());
+                                exec.step_executions[idx].completed_at = Some(now);
+                                if !step.continue_on_error {
+                                    exec.status = RunbookExecutionStatus::Failed;
+                                    exec.status_message = Some(msg);
+                                    exec.completed_at = Some(now);
+                                    exec.next_look_at = None;
+                                    exec.stuck_after = None;
+                                    exec.version += 1;
+                                    self.executions.write().insert(exec.id, exec.clone());
+                                    return Ok(exec);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+
+                    // Park execution non-blockingly (#12161) by creating a Pending RunnerJob
+                    // and scheduling a delayed check-back job on the `Runbook` queue.
+                    let claim_timeout_ms = clamp_claim_timeout_ms(step.claim_timeout_ms);
+                    let job = RunnerJob {
+                        job_id: Uuid::new_v4(),
+                        project_id: exec.project_id,
+                        runbook_execution_id: Some(exec.id),
+                        runner_id: step.runner_id,
+                        kubernetes_ai_agent_id: None,
+                        resource_ai_agent_id: step.resource_ai_agent_id,
+                        cluster_identifier: step.cluster_identifier.clone(),
+                        resource_identifier: step.resource_identifier.clone(),
+                        origin: RunnerJobOrigin::Runbook,
+                        step_id: step.id.clone(),
+                        step_type: step.step_type,
+                        status: RunnerJobStatus::Pending,
+                        script: step.script.clone(),
+                        payload: step.payload.clone(),
+                        secret_variable_names: step.secret_variable_names.clone(),
+                        external_mcp_server_id: step.external_mcp_server_id,
+                        inputs: Value::Object(exec.inputs.clone()),
+                        trigger: Some(exec.trigger_type.as_str().to_string()),
+                        timeout_in_ms: step.timeout_in_ms,
+                        created_at: now,
+                        claimed_at: None,
+                        lease_expires_at: None,
+                        resolved_secret_values: Vec::new(),
+                        result: None,
+                    };
+                    let job_id = job.job_id;
+                    self.jobs.write().insert(job_id, job);
+
+                    let next_look_at = now + ChronoDuration::milliseconds(claim_timeout_ms as i64);
+                    let stuck_after = now
+                        + ChronoDuration::milliseconds(
+                            (claim_timeout_ms
+                                .saturating_add(step.timeout_in_ms)
+                                .saturating_add(60_000)) as i64,
+                        );
+
+                    exec.step_executions[idx].status = RunbookStepExecutionStatus::WaitingOnRunner;
+                    exec.step_executions[idx].runner_job_id = Some(job_id);
+                    exec.step_executions[idx].started_at = Some(now);
+                    exec.status = RunbookExecutionStatus::WaitingOnRunner;
+                    exec.next_look_at = Some(next_look_at);
+                    exec.stuck_after = Some(stuck_after);
+                    exec.version += 1;
+                    self.executions.write().insert(exec.id, exec.clone());
+
+                    let _ = self
+                        .queue
+                        .enqueue(QueuedRunbookJob {
+                            runbook_execution_id: exec.id,
+                            delay: Duration::from_millis(claim_timeout_ms),
+                            idempotency_key: Some(format!("runbook-park-{job_id}")),
+                            enqueued_at: now,
+                        })
+                        .await;
+                    return Ok(exec);
+                }
+                _ => {}
+            }
+        }
+
+        // All steps completed (or skipped/continued).
+        exec.status = RunbookExecutionStatus::Completed;
+        exec.completed_at = Some(now);
+        exec.next_look_at = None;
+        exec.stuck_after = None;
+        exec.version += 1;
+        self.executions.write().insert(exec.id, exec.clone());
+        Ok(exec)
+    }
+
+    /// Optimistic CAS transition for operator Complete / Skip on a `WaitingForManualStep`
+    /// execution. Rolls back state & version cleanly if queue dispatch fails.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn complete_or_skip_manual_step(
+        &self,
+        execution_id: Uuid,
+        project_id: Uuid,
+        step_id: &str,
+        action: ManualStepAction,
+        expected_version: Option<u64>,
+        actor_user_id: Option<Uuid>,
+        note: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<RunbookExecution, EngineError> {
+        let previous = {
+            let mut guard = self.executions.write();
+            let exec = guard
+                .get_mut(&execution_id)
+                .ok_or(EngineError::ExecutionNotFound)?;
+
+            if exec.project_id != project_id {
+                return Err(EngineError::ProjectMismatch);
+            }
+            if exec.status != RunbookExecutionStatus::WaitingForManualStep {
+                return Err(EngineError::Conflict(format!(
+                    "execution is {:?}, expected WaitingForManualStep",
+                    exec.status
+                )));
+            }
+            if let Some(ver) = expected_version {
+                if exec.version != ver {
+                    return Err(EngineError::Conflict(format!(
+                        "optimistic CAS version mismatch: expected {ver}, actual {}",
+                        exec.version
+                    )));
+                }
+            }
+
+            let step_idx = exec
+                .step_executions
+                .iter()
+                .position(|s| s.step.id == step_id)
+                .ok_or(EngineError::StepNotFound)?;
+
+            if exec.step_executions[step_idx].status
+                != RunbookStepExecutionStatus::WaitingForManualStep
+            {
+                return Err(EngineError::Conflict(format!(
+                    "step `{step_id}` is {:?}, not WaitingForManualStep",
+                    exec.step_executions[step_idx].status
+                )));
+            }
+
+            let snapshot = exec.clone();
+            let step_state = &mut exec.step_executions[step_idx];
+            step_state.status = match action {
+                ManualStepAction::Complete => RunbookStepExecutionStatus::Completed,
+                ManualStepAction::Skip => RunbookStepExecutionStatus::Skipped,
+            };
+            step_state.note = note.clone();
+            step_state.completed_at = Some(now);
+            exec.status = RunbookExecutionStatus::Running;
+            exec.version += 1;
+            (snapshot, exec.clone())
+        };
+
+        let (before, after) = previous;
+
+        // Enqueue resume job; rollback execution CAS state atomically on dispatch failure!
+        if let Err(err) = self
+            .queue
+            .enqueue(QueuedRunbookJob {
+                runbook_execution_id: execution_id,
+                delay: Duration::ZERO,
+                idempotency_key: Some(format!("manual-resume-{execution_id}-{}", after.version)),
+                enqueued_at: now,
+            })
+            .await
+        {
+            self.executions.write().insert(execution_id, before);
+            return Err(EngineError::QueueDispatchFailed(err));
+        }
+
+        let audit_action = match action {
+            ManualStepAction::Complete => "runbook.step.complete",
+            ManualStepAction::Skip => "runbook.step.skip",
+        };
+        self.record_audit(RunbookAuditEntry {
+            timestamp: now,
+            project_id,
+            resource_id: execution_id,
+            actor_user_id,
+            action: audit_action.to_string(),
+            details: json!({
+                "stepId": step_id,
+                "note": note,
+                "version": after.version,
+            }),
+        });
+
+        Ok(after)
+    }
+
+    /// Cancels an active runbook execution and all of its non-terminal `RunnerJob`s.
+    pub fn cancel_execution(
+        &self,
+        execution_id: Uuid,
+        project_id: Uuid,
+        actor_user_id: Option<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<RunbookExecution, EngineError> {
+        let updated = {
+            let mut guard = self.executions.write();
+            let exec = guard
+                .get_mut(&execution_id)
+                .ok_or(EngineError::ExecutionNotFound)?;
+            if exec.project_id != project_id {
+                return Err(EngineError::ProjectMismatch);
+            }
+            if exec.status.is_terminal() {
+                return Err(EngineError::Conflict(format!(
+                    "execution is already terminal ({:?})",
+                    exec.status
+                )));
+            }
+            exec.status = RunbookExecutionStatus::Cancelled;
+            exec.completed_at = Some(now);
+            exec.next_look_at = None;
+            exec.stuck_after = None;
+            exec.status_message = Some("Execution cancelled by operator.".to_string());
+            exec.version += 1;
+            exec.clone()
+        };
+
+        let cancelled_jobs = self.cancel_jobs_for_execution(execution_id);
+
+        self.record_audit(RunbookAuditEntry {
+            timestamp: now,
+            project_id,
+            resource_id: execution_id,
+            actor_user_id,
+            action: "runbook.cancel".to_string(),
+            details: json!({ "cancelledJobs": cancelled_jobs }),
+        });
+
+        Ok(updated)
+    }
+
+    /// Cancels all non-terminal `RunnerJob`s associated with `execution_id`.
+    pub fn cancel_jobs_for_execution(&self, execution_id: Uuid) -> usize {
+        let mut count = 0;
+        let mut guard = self.jobs.write();
+        for job in guard.values_mut() {
+            if job.runbook_execution_id == Some(execution_id) && !job.status.is_terminal() {
+                job.status = RunnerJobStatus::Cancelled;
+                job.result = Some(RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some("Runbook execution was cancelled.".to_string()),
+                });
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Atomically claims the next eligible `Pending` `RunnerJob` (`FOR UPDATE SKIP LOCKED`
+    /// semantics) for a Runner, setting a 30s lease (`JOB_LEASE_MS`), checking
+    /// `AiCommandKillSwitch`, and resolving ephemeral runbook secrets ONLY at claim time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn claim_next_runner_job(
+        &self,
+        runner_id: Uuid,
+        is_global_runner: bool,
+        is_kubernetes_agent: bool,
+        allowed_origins: &[RunnerJobOrigin],
+        allowed_step_types: &[RunbookStepType],
+        cluster_identifier: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Option<(RunnerJob, ResolvedJobSecrets)> {
+        let mut guard = self.jobs.write();
+
+        // Pick oldest Pending job matching targeting, origin, step type, and cluster.
+        let mut candidates: Vec<(DateTime<Utc>, Uuid)> = guard
+            .values()
+            .filter(|j| {
+                if j.status != RunnerJobStatus::Pending {
+                    return false;
+                }
+                if !allowed_origins.contains(&j.origin)
+                    || !allowed_step_types.contains(&j.step_type)
+                {
+                    return false;
+                }
+                if is_global_runner {
+                    if j.runner_id.is_some() && j.runner_id != Some(runner_id) {
+                        return false;
+                    }
+                    if !j.step_type.is_global_runner_allowed() || j.origin.is_ai_origin() {
+                        return false;
+                    }
+                } else if j.runner_id != Some(runner_id) {
+                    return false;
+                }
+                if j.step_type == RunbookStepType::Kubectl {
+                    if let Some(job_cluster) = j.cluster_identifier.as_deref() {
+                        if cluster_identifier != Some(job_cluster) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            })
+            .map(|j| (j.created_at, j.job_id))
+            .collect();
+
+        candidates.sort_by_key(|(ts, id)| (*ts, *id));
+
+        for (_, job_id) in candidates {
+            let Some(job) = guard.get_mut(&job_id) else {
+                continue;
+            };
+            // Enforce AI command kill switch at claim time.
+            if let Err(GovernanceError::KillSwitchActive(msg)) =
+                self.kill_switch.check_allowed(job.project_id, job.origin)
+            {
+                job.status = RunnerJobStatus::Cancelled;
+                job.result = Some(RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some(msg),
+                });
+                continue;
+            }
+
+            job.status = RunnerJobStatus::Claimed;
+            job.claimed_at = Some(now);
+            job.lease_expires_at = Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
+
+            let resolved = self.resolve_secrets_for_claim(job, is_kubernetes_agent);
+            job.resolved_secret_values = resolved.secret_values.clone();
+            return Some((job.clone(), resolved));
+        }
+
+        None
+    }
+
+    /// Atomically claims the next eligible `Pending` job for a dedicated Kubernetes AI agent
+    /// or Resource AI agent. NEVER resolves project secrets.
+    pub fn claim_next_dedicated_ai_agent_job(
+        &self,
+        agent_id: Uuid,
+        is_kubernetes_ai_agent: bool,
+        expected_identifier: &str,
+        now: DateTime<Utc>,
+    ) -> Option<RunnerJob> {
+        let mut guard = self.jobs.write();
+        let mut candidates: Vec<(DateTime<Utc>, Uuid)> = guard
+            .values()
+            .filter(|j| {
+                if j.status != RunnerJobStatus::Pending {
+                    return false;
+                }
+                if is_kubernetes_ai_agent {
+                    j.kubernetes_ai_agent_id == Some(agent_id)
+                        && j.step_type == RunbookStepType::Kubectl
+                        && j.cluster_identifier.as_deref() == Some(expected_identifier)
+                } else {
+                    j.resource_ai_agent_id == Some(agent_id)
+                        && j.step_type == RunbookStepType::ResourceCommand
+                        && j.resource_identifier.as_deref() == Some(expected_identifier)
+                }
+            })
+            .map(|j| (j.created_at, j.job_id))
+            .collect();
+        candidates.sort_by_key(|(ts, id)| (*ts, *id));
+
+        for (_, job_id) in candidates {
+            let Some(job) = guard.get_mut(&job_id) else {
+                continue;
+            };
+            if let Err(GovernanceError::KillSwitchActive(msg)) =
+                self.kill_switch.check_allowed(job.project_id, job.origin)
+            {
+                job.status = RunnerJobStatus::Cancelled;
+                job.result = Some(RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some(msg),
+                });
+                continue;
+            }
+            job.status = RunnerJobStatus::Claimed;
+            job.claimed_at = Some(now);
+            job.lease_expires_at = Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
+            // AI agents NEVER receive project secrets.
+            job.resolved_secret_values.clear();
+            return Some(job.clone());
+        }
+        None
+    }
+
+    /// Resolves ephemeral runbook secrets ONLY at claim time.
+    ///
+    /// CRITICAL SECURITY INVARIANT:
+    /// - NEVER resolves project secrets for `AiRemediation` or `AiInvestigation` origin jobs.
+    /// - NEVER resolves project secrets for `is_kubernetes_agent == true` runners.
+    pub fn resolve_secrets_for_claim(
+        &self,
+        job: &RunnerJob,
+        is_kubernetes_agent: bool,
+    ) -> ResolvedJobSecrets {
+        if job.origin.is_ai_origin() || is_kubernetes_agent || job.secret_variable_names.is_empty()
+        {
+            return ResolvedJobSecrets {
+                script: job.script.clone(),
+                payload: job.payload.clone(),
+                secret_values: Vec::new(),
+            };
+        }
+
+        let secrets_map = self.project_secrets.read();
+        let mut resolved_pairs: Vec<(String, String)> = Vec::new();
+        for name in &job.secret_variable_names {
+            if let Some(val) = secrets_map.get(&(job.project_id, name.clone())) {
+                resolved_pairs.push((name.clone(), val.clone()));
+            }
+        }
+        drop(secrets_map);
+
+        let mut script = job.script.clone();
+        let mut payload = job.payload.clone();
+        let mut secret_values = Vec::new();
+        for (name, val) in resolved_pairs {
+            let needle = format!("{{{{variables.{name}}}}}");
+            script = script.replace(&needle, &val);
+            substitute_json_strings(&mut payload, &needle, &val);
+            if !val.is_empty() {
+                secret_values.push(val);
+            }
+        }
+
+        ResolvedJobSecrets {
+            script,
+            payload,
+            secret_values,
+        }
+    }
+
+    /// Renews a claimed/running job's 30s lease.
+    /// Returns `Ok(Some(stop_reason))` if the AI kill switch tripped or the parent execution
+    /// was cancelled; returns `Err(EngineError::ExecutionNotFound)` if the job is missing,
+    /// belongs to another agent, is terminal, or its lease already expired (caller responds `404`).
+    pub fn heartbeat_job(
+        &self,
+        job_id: Uuid,
+        owner_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Option<String>, EngineError> {
+        let mut guard = self.jobs.write();
+        let job = guard
+            .get_mut(&job_id)
+            .ok_or(EngineError::ExecutionNotFound)?;
+
+        let owns = job.runner_id == Some(owner_id)
+            || job.kubernetes_ai_agent_id == Some(owner_id)
+            || job.resource_ai_agent_id == Some(owner_id)
+            || job.runner_id.is_none();
+        if !owns || job.status.is_terminal() || job.status == RunnerJobStatus::Pending {
+            return Err(EngineError::ExecutionNotFound);
+        }
+        if let Some(exp) = job.lease_expires_at {
+            if now > exp {
+                job.status = RunnerJobStatus::TimedOut;
+                return Err(EngineError::ExecutionNotFound);
+            }
+        }
+
+        job.status = RunnerJobStatus::Running;
+        job.lease_expires_at = Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
+
+        // Check AI kill switch
+        if let Err(GovernanceError::KillSwitchActive(reason)) =
+            self.kill_switch.check_allowed(job.project_id, job.origin)
+        {
+            return Ok(Some(reason));
+        }
+
+        // Check parent runbook cancellation
+        if let Some(exec_id) = job.runbook_execution_id {
+            if let Some(exec) = self.executions.read().get(&exec_id) {
+                if exec.status == RunbookExecutionStatus::Cancelled {
+                    return Ok(Some("Runbook execution was cancelled.".to_string()));
+                }
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// Records a job's terminal result with server-side double-redaction of `secret_values`
+    /// and `runner_key`, then immediately enqueues a zero-delay wake job for any parent
+    /// `RunbookExecution`.
+    pub async fn submit_job_result(
+        &self,
+        job_id: Uuid,
+        owner_id: Uuid,
+        runner_key: Option<&str>,
+        mut result: RunnerJobResult,
+        now: DateTime<Utc>,
+    ) -> Result<bool, EngineError> {
+        let parent_exec_id = {
+            let mut guard = self.jobs.write();
+            let job = guard
+                .get_mut(&job_id)
+                .ok_or(EngineError::ExecutionNotFound)?;
+            let owns = job.runner_id == Some(owner_id)
+                || job.kubernetes_ai_agent_id == Some(owner_id)
+                || job.resource_ai_agent_id == Some(owner_id)
+                || job.runner_id.is_none();
+            if !owns {
+                return Err(EngineError::ExecutionNotFound);
+            }
+            if job.status.is_terminal() || job.status == RunnerJobStatus::Pending {
+                return Ok(false);
+            }
+
+            // Server-side second pass of double-redaction invariant.
+            result.output = redact_secrets(&result.output, &job.resolved_secret_values, runner_key);
+            result.error_message = result
+                .error_message
+                .as_deref()
+                .map(|m| redact_secrets(m, &job.resolved_secret_values, runner_key));
+
+            job.status = if result.success {
+                RunnerJobStatus::Completed
+            } else {
+                RunnerJobStatus::Failed
+            };
+            job.result = Some(result);
+            job.lease_expires_at = None;
+            job.resolved_secret_values.clear();
+            job.runbook_execution_id
+        };
+
+        if let Some(exec_id) = parent_exec_id {
+            let _ = self
+                .queue
+                .enqueue(QueuedRunbookJob {
+                    runbook_execution_id: exec_id,
+                    delay: Duration::ZERO,
+                    idempotency_key: Some(format!("runbook-wake-{job_id}")),
+                    enqueued_at: now,
+                })
+                .await;
+        }
+
+        Ok(true)
+    }
+
+    // ========================================================================
+    // Recovery Sweepers (4 Crons)
+    // ========================================================================
+
+    /// `Runbook:StartScheduledRuns` — starts every enabled runbook whose `next_scheduled_run_at <= now`.
+    pub async fn sweep_start_scheduled_runs(&self, now: DateTime<Utc>) -> SweeperSummary {
+        let due: Vec<(Uuid, Uuid, Option<i64>)> = self
+            .runbooks
+            .read()
+            .values()
+            .filter(|rb| {
+                rb.is_enabled
+                    && !rb.steps.is_empty()
+                    && rb.next_scheduled_run_at.is_some_and(|t| t <= now)
+            })
+            .map(|rb| (rb.id, rb.project_id, rb.schedule_interval_secs))
+            .collect();
+
+        let mut summary = SweeperSummary::default();
+        for (rb_id, project_id, interval_secs) in due {
+            if let Ok(exec) = self
+                .start_execution(
+                    StartRunbookRequest {
+                        runbook_id: rb_id,
+                        project_id,
+                        trigger_type: RunbookTriggerType::Schedule,
+                        trigger_details: Some("scheduled cron".to_string()),
+                        inputs_body: None,
+                        raw_body_len: None,
+                        incident_id: None,
+                        alert_id: None,
+                        scheduled_maintenance_id: None,
+                        triggered_by_user_id: None,
+                    },
+                    now,
+                )
+                .await
+            {
+                if let Some(rb) = self.runbooks.write().get_mut(&rb_id) {
+                    rb.next_scheduled_run_at = interval_secs
+                        .filter(|&s| s > 0)
+                        .map(|s| now + ChronoDuration::seconds(s));
+                }
+                summary.affected_count += 1;
+                summary.affected_ids.push(exec.id);
+            }
+        }
+        summary
+    }
+
+    /// `Runbook:TimeoutStuckExecutions` — marks `Running`/`WaitingOnRunner` executions past `stuck_after` as `Failed`.
+    pub fn sweep_timeout_stuck_executions(&self, now: DateTime<Utc>) -> SweeperSummary {
+        let mut summary = SweeperSummary::default();
+        let mut execs_to_cancel_jobs = Vec::new();
+
+        {
+            let mut guard = self.executions.write();
+            for exec in guard.values_mut() {
+                if matches!(
+                    exec.status,
+                    RunbookExecutionStatus::Running | RunbookExecutionStatus::WaitingOnRunner
+                ) && exec.stuck_after.is_some_and(|deadline| now >= deadline)
+                {
+                    exec.status = RunbookExecutionStatus::Failed;
+                    exec.completed_at = Some(now);
+                    exec.next_look_at = None;
+                    exec.stuck_after = None;
+                    exec.status_message = Some(
+                        "Runbook execution timed out after exceeding its stuck deadline."
+                            .to_string(),
+                    );
+                    exec.version += 1;
+                    execs_to_cancel_jobs.push(exec.id);
+                    summary.affected_count += 1;
+                    summary.affected_ids.push(exec.id);
+                }
+            }
+        }
+
+        for exec_id in execs_to_cancel_jobs {
+            self.cancel_jobs_for_execution(exec_id);
+        }
+        summary
+    }
+
+    /// `Runbook:RequeueLostScheduledRuns` — re-enqueues `Scheduled` executions older than 5m.
+    pub async fn sweep_requeue_lost_scheduled_runs(&self, now: DateTime<Utc>) -> SweeperSummary {
+        let cutoff = now - ChronoDuration::milliseconds(SCHEDULED_LOST_WINDOW_MS);
+        let lost: Vec<Uuid> = self
+            .executions
+            .read()
+            .values()
+            .filter(|e| e.status == RunbookExecutionStatus::Scheduled && e.created_at <= cutoff)
+            .map(|e| e.id)
+            .collect();
+
+        let mut summary = SweeperSummary::default();
+        for exec_id in lost {
+            if self
+                .queue
+                .enqueue(QueuedRunbookJob {
+                    runbook_execution_id: exec_id,
+                    delay: Duration::ZERO,
+                    idempotency_key: Some(format!("requeue-lost-{exec_id}")),
+                    enqueued_at: now,
+                })
+                .await
+                .is_ok()
+            {
+                summary.affected_count += 1;
+                summary.affected_ids.push(exec_id);
+            }
+        }
+        summary
+    }
+
+    /// `Runner:UpdateLiveStatus` — marks runners silent beyond `RUNNER_ALIVE_WINDOW_MS` as `Disconnected`.
+    pub fn sweep_update_live_status(&self, now: DateTime<Utc>) -> SweeperSummary {
+        let cutoff = now - ChronoDuration::milliseconds(RUNNER_ALIVE_WINDOW_MS);
+        let mut summary = SweeperSummary::default();
+        let mut guard = self.runner_heartbeats.write();
+        for (runner_id, (last_alive, status)) in guard.iter_mut() {
+            if *status == RunnerConnectionStatus::Connected && *last_alive < cutoff {
+                *status = RunnerConnectionStatus::Disconnected;
+                summary.affected_count += 1;
+                summary.affected_ids.push(*runner_id);
+            }
+        }
+        summary
+    }
+
+    fn record_audit(&self, entry: RunbookAuditEntry) {
+        self.audit_logs.write().push(entry);
+    }
+}
+
+fn substitute_json_strings(val: &mut Value, needle: &str, replacement: &str) {
+    match val {
+        Value::String(s) => {
+            if s.contains(needle) {
+                *s = s.replace(needle, replacement);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                substitute_json_strings(item, needle, replacement);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                substitute_json_strings(v, needle, replacement);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}

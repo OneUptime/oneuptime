@@ -29,6 +29,7 @@ members = [
     "crates/ou-workers",
     "crates/ou-sandbox",
     "crates/ou-workflow",
+    "crates/ou-runbook",
     "crates/ou-markdown",
     "crates/ou-notifications",
     "crates/ou-domain-platform",
@@ -124,6 +125,7 @@ ou-http-kit = { version = "18.7.0", path = "crates/ou-http-kit" }
 ou-jobs = { version = "18.7.0", path = "crates/ou-jobs" }
 ou-markdown = { version = "18.7.0", path = "crates/ou-markdown" }
 ou-probe = { version = "18.7.0", path = "crates/ou-probe" }
+ou-runbook = { version = "18.7.0", path = "crates/ou-runbook" }
 ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
 ou-sandbox = { version = "18.7.0", path = "crates/ou-sandbox" }
 ou-schema-ir = { version = "18.7.0", path = "crates/ou-schema-ir" }
