@@ -1048,9 +1048,9 @@ async fn runner_runtime_edge_paths_mid_run_stop_system_ssh_http_mcp_and_metrics_
         },
         Some(cf_client),
     );
-    assert_eq!(ms.get_queue_size().await, 12);
+    assert_eq!(ms.get_queue_size().await?, 12);
     // Second call returns cached value immediately
-    assert_eq!(ms.get_queue_size().await, 12);
+    assert_eq!(ms.get_queue_size().await?, 12);
 
     mcp_srv.abort();
     Ok(())

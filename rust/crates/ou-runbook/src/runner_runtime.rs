@@ -1949,8 +1949,11 @@ pub struct RunnerMetricsState {
     pub completed_jobs: AtomicU64,
     /// Optional code-fix backend client for KEDA pending task count scraping.
     pub code_fix_client: Option<CodeFixBackendClient>,
-    /// 10s cache for KEDA queue size.
-    cached_queue_size: RwLock<Option<(u64, Instant)>>,
+    /// The queue size OneUptime last gave and until when it is kept (10s).
+    /// Held while OneUptime is asked, so requests that arrive meanwhile
+    /// wait for that answer instead of asking again (Node's
+    /// `inFlightQueueSizeFetch`).
+    cached_queue_size: tokio::sync::Mutex<Option<(u64, Instant)>>,
 }
 
 impl RunnerMetricsState {
@@ -1964,32 +1967,39 @@ impl RunnerMetricsState {
             active_jobs: AtomicU64::new(0),
             completed_jobs: AtomicU64::new(0),
             code_fix_client,
-            cached_queue_size: RwLock::new(None),
+            cached_queue_size: tokio::sync::Mutex::new(None),
         }
     }
 
-    /// Queries KEDA pending code-fix queue size (cached for 10s; returns `0` immediately
-    /// when `can_run_code_fix_tasks == false`).
-    pub async fn get_queue_size(&self) -> u64 {
+    /// The number of code-fix tasks waiting, which KEDA scales the code-fix
+    /// lane by, as Node's `/metrics/queue-size` (API/Metrics.ts): `0`,
+    /// without asking, when the Runner takes no code fixes (and the kept
+    /// count is forgotten); else the count OneUptime gave less than 10s ago,
+    /// or a fresh one, kept for 10s. A count OneUptime does not give is an
+    /// error, and nothing is kept.
+    pub async fn get_queue_size(&self) -> Result<u64, RunnerRuntimeError> {
+        let mut cached = self.cached_queue_size.lock().await;
         if !self.capabilities.read().can_run_code_fix_tasks {
-            *self.cached_queue_size.write() = None;
-            return 0;
+            *cached = None;
+            return Ok(0);
         }
-        if let Some((val, expires)) = *self.cached_queue_size.read() {
+        if let Some((value, expires)) = *cached {
             if Instant::now() < expires {
-                return val;
+                return Ok(value);
             }
         }
-        let fetched = if let Some(ref client) = self.code_fix_client {
-            client.get_pending_task_count().await.unwrap_or(0)
-        } else {
-            0
+        let fetched = match &self.code_fix_client {
+            Some(client) => client
+                .get_pending_task_count()
+                .await
+                .map_err(|err| RunnerRuntimeError::Ingest(err.to_string()))?,
+            None => 0,
         };
-        *self.cached_queue_size.write() = Some((
+        *cached = Some((
             fetched,
             Instant::now() + Duration::from_millis(QUEUE_SIZE_CACHE_TTL_MS),
         ));
-        fetched
+        Ok(fetched)
     }
 }
 
@@ -2005,8 +2015,13 @@ pub fn build_metrics_router(state: Arc<RunnerMetricsState>) -> Router {
 async fn handle_metrics_queue_size(
     State(state): State<Arc<RunnerMetricsState>>,
 ) -> impl IntoResponse {
-    let queue_size = state.get_queue_size().await;
-    (StatusCode::OK, Json(json!({ "queueSize": queue_size })))
+    match state.get_queue_size().await {
+        Ok(queue_size) => (StatusCode::OK, Json(json!({ "queueSize": queue_size }))),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err.to_string() })),
+        ),
+    }
 }
 
 async fn handle_prometheus_metrics(
@@ -2014,12 +2029,16 @@ async fn handle_prometheus_metrics(
 ) -> impl IntoResponse {
     let active = state.active_jobs.load(Ordering::Relaxed);
     let completed = state.completed_jobs.load(Ordering::Relaxed);
-    let queue_size = state.get_queue_size().await;
-    let body = format!(
+    let mut body = format!(
         "# TYPE oneuptime_runner_active_jobs gauge\noneuptime_runner_active_jobs {active}\n\
-         # TYPE oneuptime_runner_jobs_completed_total counter\noneuptime_runner_jobs_completed_total {completed}\n\
-         # TYPE oneuptime_runner_code_fix_queue_size gauge\noneuptime_runner_code_fix_queue_size {queue_size}\n"
+         # TYPE oneuptime_runner_jobs_completed_total counter\noneuptime_runner_jobs_completed_total {completed}\n"
     );
+    // A queue size OneUptime does not give is left out, not reported as 0.
+    if let Ok(queue_size) = state.get_queue_size().await {
+        body.push_str(&format!(
+            "# TYPE oneuptime_runner_code_fix_queue_size gauge\noneuptime_runner_code_fix_queue_size {queue_size}\n"
+        ));
+    }
     (StatusCode::OK, body)
 }
 
