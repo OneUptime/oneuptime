@@ -1111,42 +1111,26 @@ pub fn evaluate_kubectl_argv(
                     "kubectl writes are disabled (KUBECTL_ALLOW_WRITES=false)".to_string(),
                 ));
             }
-            // Node's KubectlWriteScope: namespaces compare trimmed and
-            // lower-case, and a write with no -n lands where kubectl puts it
-            // in-cluster, the Runner pod's own namespace.
-            let own_ns = posture
+            // Node's KubectlWriteScope: where the write lands, judged
+            // against the namespaces this Runner may change.
+            let write_namespaces: Vec<String> = posture
+                .write_namespaces
+                .iter()
+                .map(|ns| normalize_kubectl_namespace(ns))
+                .filter(|ns| !ns.is_empty())
+                .collect();
+            let pod_namespace = posture
                 .runner_pod_namespace
                 .as_deref()
                 .map(normalize_kubectl_namespace)
                 .unwrap_or_default();
-            let default_ns = if uses_credential {
-                "default".to_string()
-            } else {
-                own_ns.clone()
-            };
-            // `-n` as the last token, or a blank one, names none either.
-            let target_ns = namespaces
-                .first()
-                .map_or(default_ns, |ns| normalize_kubectl_namespace(ns));
-            if target_ns.is_empty() {
-                return Err(GovernanceError::KubectlRefused(
-                    "the command names no namespace and this Runner cannot tell which one it would change; name the namespace with -n <namespace>".to_string(),
-                ));
-            }
-            if target_ns == own_ns {
-                return Err(GovernanceError::KubectlRefused(format!(
-                    "writes to the Runner's own namespace `{own_ns}` (RUNNER_POD_NAMESPACE) are forbidden"
-                )));
-            }
-            if !posture.write_namespaces.is_empty()
-                && !posture
-                    .write_namespaces
-                    .iter()
-                    .any(|allowed| normalize_kubectl_namespace(allowed) == target_ns)
-            {
-                return Err(GovernanceError::KubectlRefused(format!(
-                    "namespace `{target_ns}` is not in KUBECTL_WRITE_NAMESPACES"
-                )));
+            if let Some(reason) = crate::kubectl_write_scope::write_scope_refusal(
+                args,
+                &write_namespaces,
+                &pod_namespace,
+                uses_credential,
+            ) {
+                return Err(GovernanceError::KubectlRefused(reason));
             }
             Ok(tier)
         }

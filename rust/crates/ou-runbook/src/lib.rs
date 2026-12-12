@@ -7,6 +7,7 @@ pub mod code_agent;
 pub mod engine;
 pub mod governance;
 pub mod kubectl_step;
+mod kubectl_write_scope;
 pub mod runner_runtime;
 pub mod server_api;
 pub mod ssh_step;
