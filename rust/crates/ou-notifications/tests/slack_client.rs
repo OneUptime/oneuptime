@@ -18,6 +18,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -542,6 +543,62 @@ async fn an_upload_is_remembered_for_its_token_only() -> TestResult {
         Some("F51")
     );
     assert_eq!(fake.seen("/files.getUploadURLExternal").len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_upload_past_its_ttl_is_uploaded_again() -> TestResult {
+    let (fake, base) = FakeSlack::start().await?;
+    script_ticket(&fake, &base, "F60");
+    script_ticket(&fake, &base, "F61");
+    let mut client = SlackClient::new(&base, false);
+    client.upload_cache_ttl = Duration::ZERO;
+    let shot = png(60);
+
+    let first = client.upload_inline_images("xoxb-a", &[(&shot, "a")]).await;
+    let again = client.upload_inline_images("xoxb-a", &[(&shot, "a")]).await;
+    assert_eq!(first.get(&shot.base64).map(String::as_str), Some("F60"));
+    assert_eq!(again.get(&shot.base64).map(String::as_str), Some("F61"));
+    assert_eq!(fake.seen("/files.getUploadURLExternal").len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_upload_cache_forgets_only_its_oldest_upload() -> TestResult {
+    let (fake, base) = FakeSlack::start().await?;
+    for id in ["F70", "F71", "F72", "F73"] {
+        script_ticket(&fake, &base, id);
+    }
+    let mut client = SlackClient::new(&base, false);
+    client.max_cached_uploads = 2;
+    let (oldest, middle, newest) = (png(70), png(71), png(72));
+
+    client
+        .upload_inline_images("xoxb-a", &[(&oldest, "a"), (&middle, "b"), (&newest, "c")])
+        .await;
+    assert_eq!(fake.seen("/files.getUploadURLExternal").len(), 3);
+
+    let recalled = client
+        .upload_inline_images("xoxb-a", &[(&middle, "b"), (&newest, "c")])
+        .await;
+    assert_eq!(
+        recalled.get(&middle.base64).map(String::as_str),
+        Some("F71")
+    );
+    assert_eq!(
+        recalled.get(&newest.base64).map(String::as_str),
+        Some("F72")
+    );
+    assert_eq!(fake.seen("/files.getUploadURLExternal").len(), 3);
+
+    let forgotten = client
+        .upload_inline_images("xoxb-a", &[(&oldest, "a")])
+        .await;
+    assert_eq!(
+        forgotten.get(&oldest.base64).map(String::as_str),
+        Some("F73")
+    );
+    assert_eq!(fake.seen("/files.getUploadURLExternal").len(), 4);
     Ok(())
 }
 

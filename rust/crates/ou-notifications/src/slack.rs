@@ -380,7 +380,7 @@ pub fn is_valid_slack_upload_url(raw_url: &str) -> bool {
 #[derive(Debug, Clone)]
 struct CachedUpload {
     file_id: String,
-    expires_at: Instant,
+    remembered_at: Instant,
 }
 
 /// Result of posting a message to Slack.
@@ -435,6 +435,12 @@ pub struct SlackClient {
     /// When `true` (default in production), strictly enforces `slack.com` on upload URLs
     /// and `https://hooks.slack.com/services/...` on incoming webhooks.
     pub enforce_slack_hosts: bool,
+    /// How long an uploaded image's file ID is reused for the same token and
+    /// bytes (default one hour).
+    pub upload_cache_ttl: Duration,
+    /// How many uploads are remembered; past it the oldest is forgotten
+    /// (default 1,000).
+    pub max_cached_uploads: usize,
     client: Client,
     upload_cache: Arc<Mutex<HashMap<String, CachedUpload>>>,
 }
@@ -456,6 +462,8 @@ impl SlackClient {
         Self {
             api_base_url: api_base_url.into(),
             enforce_slack_hosts,
+            upload_cache_ttl: UPLOAD_CACHE_TTL,
+            max_cached_uploads: MAX_CACHED_UPLOADS,
             client,
             upload_cache: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -472,7 +480,7 @@ impl SlackClient {
     fn recall_upload(&self, key: &str) -> Option<String> {
         let mut cache = self.upload_cache.lock();
         if let Some(entry) = cache.get(key) {
-            if entry.expires_at > Instant::now() {
+            if entry.remembered_at.elapsed() < self.upload_cache_ttl {
                 return Some(entry.file_id.clone());
             }
         }
@@ -482,20 +490,27 @@ impl SlackClient {
 
     fn remember_upload(&self, key: String, file_id: String) {
         let mut cache = self.upload_cache.lock();
-        if cache.len() >= MAX_CACHED_UPLOADS {
-            let now = Instant::now();
-            cache.retain(|_, v| v.expires_at > now);
-            if cache.len() >= MAX_CACHED_UPLOADS {
-                cache.clear();
-            }
-        }
         cache.insert(
             key,
             CachedUpload {
                 file_id,
-                expires_at: Instant::now() + UPLOAD_CACHE_TTL,
+                remembered_at: Instant::now(),
             },
         );
+        // Past the limit, the uploads remembered longest ago are forgotten
+        // first, as Node's `SlackInlineImages.remember` evicts its oldest key
+        // (a full cache is not emptied, so recent uploads are still reused).
+        let excess = cache.len().saturating_sub(self.max_cached_uploads);
+        if excess > 0 {
+            let mut by_age: Vec<(Instant, String)> = cache
+                .iter()
+                .map(|(key, upload)| (upload.remembered_at, key.clone()))
+                .collect();
+            by_age.sort_unstable();
+            for (_, key) in by_age.into_iter().take(excess) {
+                cache.remove(&key);
+            }
+        }
     }
 
     /// Uploads inline raster images via Slack's 3-step private upload flow
