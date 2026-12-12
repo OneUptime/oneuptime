@@ -194,6 +194,10 @@ fn names_a_user(url: &Url) -> bool {
     !url.username().is_empty() || url.password().is_some()
 }
 
+/// The most redirects a request to OneUptime follows: as many as Node's HTTP client
+/// (follow-redirects, under axios) follows by default.
+pub const MAX_FOLLOWED_REDIRECTS: usize = 21;
+
 /// Client for all 13+ OneUptime `/api/ai-agent*` backend endpoints.
 ///
 /// Uses same-server-only redirect policy and attaches `{ aiAgentId, aiAgentKey, runnerCodeFixCapabilities }`
@@ -217,7 +221,8 @@ impl CodeFixBackendClient {
             .map_err(|e| CodeAgentError::BackendError(format!("invalid URL: {e}")))?;
         let origin_for_redirect = parsed.clone();
         let redirect_policy = RedirectPolicy::custom(move |attempt| {
-            if attempt.previous().len() >= 5 {
+            // `previous` holds the address first asked for and each one redirected to.
+            if attempt.previous().len() > MAX_FOLLOWED_REDIRECTS {
                 attempt.error("too many redirects")
             } else if is_same_server_redirect(&origin_for_redirect, attempt.url()) {
                 attempt.follow()
