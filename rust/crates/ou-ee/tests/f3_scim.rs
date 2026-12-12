@@ -252,3 +252,43 @@ async fn client_secrets_change_only_for_the_callers_own_project() -> TestResult 
     assert_eq!((status, body), (StatusCode::NO_CONTENT, Value::Null));
     Ok(())
 }
+
+/// Node's `LicensedFeatureGate.SCIM_UNAVAILABLE_MESSAGE`.
+const SCIM_UNAVAILABLE: &str = "SCIM provisioning is unavailable because this OneUptime installation's Enterprise license has lapsed or does not include it. Nothing was changed. Provisioning resumes as soon as a OneUptime administrator renews the license.";
+
+/// Node (`LicensedFeatureGate.forScim`) refuses every SCIM route of a lapsed
+/// license with 403 and says why, before the bearer token or the id is read.
+#[tokio::test]
+async fn a_lapsed_license_refuses_scim_saying_why() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "client-a", "secret-a");
+    let id = conn.id;
+    let state = state_with(lapsed_license(), vec![conn.clone()], vec![conn]);
+    let identity = build_scim_identity_router(state);
+    for uri in [
+        format!("/scim/v2/{id}/Users"),
+        "/scim/v2/not-a-uuid/Groups".to_string(),
+        format!("/status-page-scim/v2/{id}/Users"),
+    ] {
+        let request = Request::builder()
+            .uri(&uri)
+            .header(header::AUTHORIZATION, "Bearer bearer-a")
+            .body(Body::empty())?;
+        let (status, headers, body) = send(&identity, request).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        assert_eq!(
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/scim+json")
+        );
+        assert_eq!(
+            body,
+            json!({
+                "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+                "status": "403",
+                "detail": SCIM_UNAVAILABLE,
+            })
+        );
+    }
+    Ok(())
+}

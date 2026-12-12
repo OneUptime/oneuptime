@@ -47,6 +47,10 @@ pub const SCIM_CONTENT_TYPE: &str = "application/scim+json";
 /// Zero-permission default team automatically managed for users pushed without groups.
 pub const UNASSIGNED_TEAM_NAME: &str = "Unassigned";
 
+/// Why every SCIM route refuses while the Enterprise license is not active
+/// (`LicensedFeatureGate.SCIM_UNAVAILABLE_MESSAGE`).
+pub const SCIM_UNAVAILABLE_MESSAGE: &str = "SCIM provisioning is unavailable because this OneUptime installation's Enterprise license has lapsed or does not include it. Nothing was changed. Provisioning resumes as soon as a OneUptime administrator renews the license.";
+
 /// Errors from SCIM filter parsing.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ScimFilterError {
@@ -749,10 +753,13 @@ async fn gate_and_auth_scim(
         .is_feature_active(EnterpriseFeature::Scim, now)
         .await
     {
+        // Node sends this body as `application/json`; it goes out as
+        // `application/scim+json` here, as every other SCIM answer does
+        // (RFC 7644 §8.1).
         return Err(scim_error_response(
             StatusCode::FORBIDDEN,
             None,
-            "SCIM requires an active Enterprise license",
+            SCIM_UNAVAILABLE_MESSAGE,
         ));
     }
 
