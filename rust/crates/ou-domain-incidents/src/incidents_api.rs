@@ -593,6 +593,36 @@ async fn assert_project_ai_enabled(
     Ok(())
 }
 
+/// `UserMiddleware.requireUserAuthentication`, then `ServerProductRoutes.refuseWhileOff`: a
+/// request with no credentials is refused, then one while the product is off, before the
+/// route reads anything.
+async fn require_credentials_while_on(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    product: &str,
+) -> Result<(), DomainError> {
+    assert_credentials_present(props)?;
+    let tenant_id = props.tenant_id.as_deref().map(str::to_lowercase);
+    state
+        .assert_product_enabled(tenant_id.as_deref(), product)
+        .await
+}
+
+/// `IncidentEpisode` read permissions.
+pub(crate) const INCIDENT_EPISODE_READ: TableAccess = TableAccess {
+    records: "incident episodes",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("IncidentAdmin", "Incident Admin"),
+        ("IncidentMember", "Incident Member"),
+        ("IncidentViewer", "Incident Viewer"),
+        ("ReadIncidentEpisode", "Read Incident Episode"),
+    ],
+};
+
 // ============================================================================
 // IncidentAPI Handlers
 // ============================================================================
@@ -652,7 +682,6 @@ async fn generate_incident_postmortem_from_ai(
     Path(incident_id_raw): Path<String>,
     body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
-    let incident_id = parse_uuid(&incident_id_raw, "Invalid Incident ID")?;
     let body_map = parse_body_obj(body);
     let props = authenticate_http(
         state.auth_resolver.as_ref(),
@@ -662,10 +691,11 @@ async fn generate_incident_postmortem_from_ai(
         Some(body_map.clone()),
     )
     .await?;
+    require_credentials_while_on(&state, &props, "Incidents").await?;
+    // Node takes any text for the ID (`new ObjectID`) and its read then fails; this answers
+    // what Node's check of it says.
+    let incident_id = parse_uuid(&incident_id_raw, "Invalid Incident ID")?;
     let project_id = assert_tenant_scoped(&props)?;
-    state
-        .assert_product_enabled(Some(&project_id), "Incidents")
-        .await?;
 
     if !holds_any_permission(
         &props,
@@ -678,6 +708,8 @@ async fn generate_incident_postmortem_from_ai(
         ));
     }
 
+    // `findOneById` with the caller's props.
+    INCIDENT_READ.assert_held(&props, &project_id, "read")?;
     let incident = state
         .incidents_store
         .get_incident(&incident_id)
@@ -706,7 +738,6 @@ async fn generate_incident_note_from_ai(
     Path(incident_id_raw): Path<String>,
     body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
-    let incident_id = parse_uuid(&incident_id_raw, "Invalid Incident ID")?;
     let body_map = parse_body_obj(body);
     let props = authenticate_http(
         state.auth_resolver.as_ref(),
@@ -716,10 +747,11 @@ async fn generate_incident_note_from_ai(
         Some(body_map.clone()),
     )
     .await?;
+    require_credentials_while_on(&state, &props, "Incidents").await?;
+    // Node takes any text for the ID (`new ObjectID`) and its read then fails; this answers
+    // what Node's check of it says.
+    let incident_id = parse_uuid(&incident_id_raw, "Invalid Incident ID")?;
     let project_id = assert_tenant_scoped(&props)?;
-    state
-        .assert_product_enabled(Some(&project_id), "Incidents")
-        .await?;
 
     if !holds_any_permission(
         &props,
@@ -752,6 +784,8 @@ async fn generate_incident_note_from_ai(
         ));
     }
 
+    // `findOneById` with the caller's props.
+    INCIDENT_READ.assert_held(&props, &project_id, "read")?;
     let incident = state
         .incidents_store
         .get_incident(&incident_id)
@@ -1151,7 +1185,6 @@ async fn generate_episode_postmortem_from_ai(
     Path(episode_id_raw): Path<String>,
     body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
-    let episode_id = parse_uuid(&episode_id_raw, "Invalid Episode ID")?;
     let body_map = parse_body_obj(body);
     let props = authenticate_http(
         state.auth_resolver.as_ref(),
@@ -1161,10 +1194,11 @@ async fn generate_episode_postmortem_from_ai(
         Some(body_map.clone()),
     )
     .await?;
+    require_credentials_while_on(&state, &props, "Incidents").await?;
+    // Node takes any text for the ID (`new ObjectID`) and its read then fails; this answers
+    // what Node's check of it says.
+    let episode_id = parse_uuid(&episode_id_raw, "Invalid Episode ID")?;
     let project_id = assert_tenant_scoped(&props)?;
-    state
-        .assert_product_enabled(Some(&project_id), "Incidents")
-        .await?;
 
     if !holds_any_permission(
         &props,
@@ -1177,6 +1211,8 @@ async fn generate_episode_postmortem_from_ai(
         ));
     }
 
+    // `findOneById` with the caller's props.
+    INCIDENT_EPISODE_READ.assert_held(&props, &project_id, "read")?;
     let episode = state
         .incidents_store
         .get_episode(EpisodeKind::Incident, &episode_id)
@@ -1396,12 +1432,8 @@ async fn add_records_to_episode(
         EpisodeKind::Incident => &INCIDENT_EPISODE_MEMBERS,
         EpisodeKind::Alert => &ALERT_EPISODE_MEMBERS,
     };
-    // `requireUserAuthentication` and `refuseWhileOff` come before the body is read.
-    assert_credentials_present(&props)?;
+    require_credentials_while_on(&state, &props, members.product).await?;
     let tenant_id = props.tenant_id.as_deref().map(str::to_lowercase);
-    state
-        .assert_product_enabled(tenant_id.as_deref(), members.product)
-        .await?;
 
     let episode_id = parse_episode_id(body_map.get(members.episode_key), members.episode_key)?;
     let record_ids = parse_episode_member_ids(body_map.get(members.ids_key), members)?;
@@ -1507,7 +1539,6 @@ async fn generate_alert_note_from_ai(
     Path(alert_id_raw): Path<String>,
     body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
-    let alert_id = parse_uuid(&alert_id_raw, "Invalid Alert ID")?;
     let body_map = parse_body_obj(body);
     let props = authenticate_http(
         state.auth_resolver.as_ref(),
@@ -1517,10 +1548,11 @@ async fn generate_alert_note_from_ai(
         Some(body_map.clone()),
     )
     .await?;
+    require_credentials_while_on(&state, &props, "Alerts").await?;
+    // Node takes any text for the ID (`new ObjectID`) and its read then fails; this answers
+    // what Node's check of it says.
+    let alert_id = parse_uuid(&alert_id_raw, "Invalid Alert ID")?;
     let project_id = assert_tenant_scoped(&props)?;
-    state
-        .assert_product_enabled(Some(&project_id), "Alerts")
-        .await?;
 
     if !holds_any_permission(
         &props,
@@ -1537,6 +1569,8 @@ async fn generate_alert_note_from_ai(
         ));
     }
 
+    // `findOneById` with the caller's props.
+    ALERT_READ.assert_held(&props, &project_id, "read")?;
     let alert = state
         .incidents_store
         .get_alert(&alert_id)

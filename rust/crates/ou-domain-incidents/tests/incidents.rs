@@ -2792,3 +2792,82 @@ fn ids_of_notes(body: &Value) -> Vec<String> {
         })
         .unwrap_or_default()
 }
+
+// ============================================================================
+// AI drafts: who may ask, in Node's order
+// ============================================================================
+
+/// The AI draft routes (`IncidentAPI`, `IncidentEpisodeAPI`, `AlertAPI`) run
+/// `requireUserAuthentication` and `refuseWhileOff` before reading the ID, and read the
+/// record with the caller's props (`findOneById`): a caller who may write the draft's note but
+/// not read the record is refused as the database layer refuses the read.
+#[tokio::test]
+async fn ai_drafts_read_the_record_with_the_callers_permissions() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store.upsert_alert(alert(ALERT_1)).await?;
+    w.store
+        .upsert_episode(episode(EP_1, EpisodeKind::Incident))
+        .await?;
+    let anonymous = Caller::anonymous();
+    for uri in [
+        "/incident/generate-postmortem-from-ai/not-an-id",
+        "/incident/generate-note-from-ai/not-an-id",
+        "/incident-episode/generate-postmortem-from-ai/not-an-id",
+        "/alert/generate-note-from-ai/not-an-id",
+    ] {
+        assert_eq!(
+            w.post(uri, &anonymous, json!({})).await?.0,
+            StatusCode::UNAUTHORIZED,
+            "{uri}"
+        );
+    }
+
+    let read_alerts = refusal("read", "alerts", "Project Owner, Project Admin, Project Member, Viewer, Alert Admin, Alert Member, Alert Viewer, Read Alert");
+    let read_episodes = refusal("read", "incident episodes", "Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident Episode");
+    for (permission, uri, expected) in [
+        (
+            "EditProjectIncident",
+            format!("/incident/generate-postmortem-from-ai/{INC_1}"),
+            READ_INCIDENTS_REFUSAL.to_string(),
+        ),
+        (
+            "CreateIncidentPublicNote",
+            format!("/incident/generate-note-from-ai/{INC_1}"),
+            READ_INCIDENTS_REFUSAL.to_string(),
+        ),
+        (
+            "EditIncidentEpisode",
+            format!("/incident-episode/generate-postmortem-from-ai/{EP_1}"),
+            read_episodes,
+        ),
+        (
+            "CreateAlertInternalNote",
+            format!("/alert/generate-note-from-ai/{ALERT_1}"),
+            read_alerts,
+        ),
+    ] {
+        let writer = w.sign_in(LIMITED, &[permission])?;
+        assert_refused(
+            &w.post(&uri, &writer, json!({})).await?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &expected,
+        );
+    }
+
+    // While Incidents is off, an ID is not even read.
+    w.state
+        .server_disabled_products
+        .write()
+        .insert("Incidents".to_string());
+    let (status, body) = w
+        .post(
+            "/incident/generate-postmortem-from-ai/not-an-id",
+            &w.owner()?,
+            json!({}),
+        )
+        .await?;
+    assert!(status.is_client_error());
+    assert_ne!(body["message"], "Invalid Incident ID");
+    Ok(())
+}
