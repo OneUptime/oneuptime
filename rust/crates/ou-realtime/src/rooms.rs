@@ -245,9 +245,12 @@ pub fn parse_room_id(room: &str) -> Option<ParsedRoom> {
     })
 }
 
-/// Extracts the lowercased tenant ID prefix from a room name, if valid.
+/// The project a room belongs to, lowercased (`getTenantIdOfRoom`): every room is named after its
+/// project first, an id and `-`, whatever follows it.
 pub fn room_tenant_id(room: &str) -> Option<String> {
-    parse_room_id(room).map(|r| r.tenant_id_lower())
+    let tenant_id = room.get(..36).filter(|id| is_object_id(id))?;
+    (room.len() > 37 && room.as_bytes().get(36) == Some(&b'-'))
+        .then(|| tenant_id.to_ascii_lowercase())
 }
 
 /// Client payload for `ListenToModelEvent` and `StopListenToModelEvent`.

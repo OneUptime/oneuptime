@@ -3658,3 +3658,59 @@ fn a_realtime_request_is_read_as_node_reads_it() {
         Ok(MAX_POSTMORTEM_AWARENESS_BYTES)
     );
 }
+
+#[test]
+fn a_room_is_its_project_s_by_the_id_its_name_begins_with() {
+    // Realtime.getTenantIdOfRoom: the room's first 36 characters, an id, then "-" and more.
+    // Whatever follows: a model's name is the page's to choose.
+    let odd_rooms = [
+        format!("{TENANT_1}--Create"),
+        format!("{TENANT_1}-A-Create-B-Create"),
+        format!("{}-Incident-Create", TENANT_1.to_ascii_uppercase()),
+    ];
+    for room in &odd_rooms {
+        assert_eq!(room_tenant_id(room), Some(TENANT_1.to_string()), "{room}");
+    }
+    for no_project in [
+        format!("{TENANT_1}-"),
+        format!("{TENANT_1}x-Incident-Create"),
+        "lobby".to_string(),
+        format!("{}-Incident-Create", TENANT_1.replace('-', "")),
+    ] {
+        assert_eq!(room_tenant_id(&no_project), None, "{no_project}");
+    }
+
+    // A room the server names parses to its kind, which names its project alike.
+    let upper = TENANT_1.to_ascii_uppercase();
+    for room in [
+        model_room_id(&upper, "Incident", ModelEventType::Delete),
+        record_room_id(&upper, "Incident", INCIDENT_1),
+        project_usage_room_id(&upper),
+        postmortem_document_room_id(&upper, INCIDENT_1),
+    ] {
+        let parsed = parse_room_id(&room);
+        assert_eq!(
+            parsed.map(|parsed| parsed.tenant_id_lower()),
+            Some(TENANT_1.to_string()),
+            "{room}"
+        );
+    }
+
+    let registry = ActiveRoomRegistry::default();
+    for room in &odd_rooms {
+        registry.join("s", room);
+    }
+    registry.join("s", "lobby");
+    assert_eq!(registry.projects_of_socket("s"), vec![TENANT_1.to_string()]);
+    assert_eq!(
+        registry.sockets_in_project(Some(TENANT_1)),
+        vec!["s".to_string()]
+    );
+    let mut left = registry.leave_project_rooms("s", TENANT_1);
+    left.sort();
+    let mut expected = odd_rooms.to_vec();
+    expected.sort();
+    assert_eq!(left, expected);
+    assert!(registry.is_in_room("s", "lobby"));
+    assert!(registry.projects_of_socket("s").is_empty());
+}
