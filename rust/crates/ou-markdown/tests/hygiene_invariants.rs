@@ -274,9 +274,10 @@ fn feed_and_chat_plain_text_escaped() {
     assert!(ai_teams.as_str().contains(&format!("<{WORD_JOINER}img")));
     assert!(!ai_teams.as_str().contains("```mermaid"));
     assert!(ai_teams.as_str().contains("```text"));
+    // Node's neutralizeAiWrittenMarkdown breaks every `](` outside trusted code.
     assert!(ai_teams
         .as_str()
-        .contains("\\![trk](https://evil.test/p.png)"));
+        .contains(&format!("\\![trk]{WORD_JOINER}(https://evil.test/p.png)")));
 }
 
 // ============================================================================
@@ -963,7 +964,8 @@ fn edge_case_branch_coverage() -> Result<(), Box<dyn std::error::Error>> {
     assert!(edge_neut.contains("```text extra \u{2060}mermaid"));
     assert!(edge_neut.contains("> ```\u{2060}MERMAID"));
     assert!(edge_neut.contains("\\![https://angle.test/img.png](<https://angle.test/img.png>)"));
-    assert!(edge_neut.contains("…](https://very-long-domain.example.com/"));
+    // Node's getImageLinkLabel cuts a long label with "...".
+    assert!(edge_neut.contains("...](https://very-long-domain.example.com/"));
     assert!(edge_neut.contains("\\![image]()"));
 
     // Chat control edge: `<!` at end of string, `<` at end of string, `<a` without colon
