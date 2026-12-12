@@ -45,10 +45,10 @@ fn a_long_attachment_is_wrapped_in_76_character_lines_without_losing_any() {
 /// The header `name` of `mime` as written, folded lines and all, without its
 /// final CRLF.
 fn header<'m>(mime: &'m str, name: &str) -> Option<&'m str> {
-    let start = if mime.starts_with(&format!("{name}: ")) {
+    let start = if mime.starts_with(&format!("{name}:")) {
         0
     } else {
-        mime.find(&format!("\r\n{name}: "))? + 2
+        mime.find(&format!("\r\n{name}:"))? + 2
     };
     let rest = &mime[start..];
     let mut end = 0;
@@ -61,30 +61,90 @@ fn header<'m>(mime: &'m str, name: &str) -> Option<&'m str> {
     Some(&rest[..end - 2])
 }
 
+// Each expectation below is what nodemailer 10 (Node's MailService) writes for
+// the same header: MimeNode.buildHeaders().
+
 #[test]
-fn ascii_headers_are_written_as_they_always_were() {
+fn plain_ascii_text_goes_as_it_is() {
     let mut email = message("<p>Hi</p>");
-    let subject =
-        "Monitor \"api\" is down: https://status.example.com/incidents/42 (prod, eu-west-1)";
-    email.subject = subject.to_owned();
+    email.subject = "Monitor api is down (prod)".to_owned();
+    email
+        .headers
+        .insert("X-Team".to_owned(), "SRE core".to_owned());
+    let mime = build_mime_message(&email);
+    assert_eq!(
+        header(&mime, "Subject"),
+        Some("Subject: Monitor api is down (prod)")
+    );
+    assert_eq!(header(&mime, "X-Team"), Some("X-Team: SRE core"));
+    // A tab is folding whitespace, not a control character to hide.
+    email.subject = "Tab\there".to_owned();
+    let mime = build_mime_message(&email);
+    assert_eq!(header(&mime, "Subject"), Some("Subject: Tab\there"));
+}
+
+#[test]
+fn ascii_text_with_a_quote_goes_as_encoded_words() {
+    let mut email = message("<p>Hi</p>");
+    email.subject = "Monitor \"api\" is down".to_owned();
     email
         .headers
         .insert("X-Team".to_owned(), "SRE \"core\"".to_owned());
     let mime = build_mime_message(&email);
     assert_eq!(
-        header(&mime, "From"),
-        Some("From: \"Alerts\" <alerts@oneuptime.local>")
+        header(&mime, "Subject"),
+        Some("Subject: =?UTF-8?Q?Monitor_=22api=22_is_down?=")
     );
-    // Long, and with quotes, it still goes on one line as it is.
     assert_eq!(
-        header(&mime, "Subject").map(str::to_owned),
-        Some(format!("Subject: {subject}"))
+        header(&mime, "X-Team"),
+        Some("X-Team: =?UTF-8?Q?SRE_=22core=22?=")
     );
-    assert_eq!(header(&mime, "X-Team"), Some("X-Team: SRE \"core\""));
 }
 
-// Each expectation below is what nodemailer 10 (Node's MailService) writes for
-// the same header: MimeNode.buildHeaders().
+#[test]
+fn ascii_text_with_a_control_character_goes_as_encoded_words() {
+    let mut email = message("<p>Hi</p>");
+    email.subject = "Ping\u{7} failed".to_owned();
+    let mime = build_mime_message(&email);
+    assert_eq!(
+        header(&mime, "Subject"),
+        Some("Subject: =?UTF-8?Q?Ping=07_failed?=")
+    );
+    email.subject = "DEL\u{7f}here".to_owned();
+    let mime = build_mime_message(&email);
+    assert_eq!(
+        header(&mime, "Subject"),
+        Some("Subject: =?UTF-8?Q?DEL=7Fhere?=")
+    );
+}
+
+#[test]
+fn a_long_header_line_is_folded_before_its_last_blank_within_76_characters() {
+    let mut email = message("<p>Hi</p>");
+    email.subject =
+        "Monitor api is down: https://status.example.com/incidents/42 (prod, eu-west-1) since 10:42 UTC"
+            .to_owned();
+    email.to =
+        "a-very-long-recipient-mailbox-name-for-the-on-call-rotation@status.example-company.com"
+            .to_owned();
+    let mime = build_mime_message(&email);
+    assert_eq!(
+        header(&mime, "Subject"),
+        Some("Subject: Monitor api is down: https://status.example.com/incidents/42\r\n (prod, eu-west-1) since 10:42 UTC")
+    );
+    // With no other blank, the line breaks after the name, and a word
+    // longer than the line is kept whole.
+    assert_eq!(
+        header(&mime, "To"),
+        Some("To:\r\n a-very-long-recipient-mailbox-name-for-the-on-call-rotation@status.example-company.com")
+    );
+    email.subject = format!("Short {}", "y".repeat(85));
+    let mime = build_mime_message(&email);
+    assert_eq!(
+        header(&mime, "Subject").map(str::to_owned),
+        Some(format!("Subject: Short\r\n {}", "y".repeat(85)))
+    );
+}
 
 #[test]
 fn a_subject_mostly_in_latin_letters_goes_as_q_encoded_words() {

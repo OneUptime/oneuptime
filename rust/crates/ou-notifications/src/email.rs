@@ -962,20 +962,25 @@ fn fold_header_line(line: &str) -> String {
     folded
 }
 
-/// `name: value`, folded as nodemailer folds it, and its CRLF.
-fn folded_header(name: &str, value: &str) -> String {
+/// The header line `name: value` and its CRLF, folded as nodemailer folds
+/// every header line it writes.
+fn header_line(name: &str, value: &str) -> String {
     format!("{}\r\n", fold_header_line(&format!("{name}: {value}")))
 }
 
-/// An unstructured header (`Subject`, a custom one) and its CRLF. Text that is
-/// not all ASCII goes as encoded words, as nodemailer writes it
-/// (`MimeNode._encodeWords`), folded; ASCII text as it is, on one line.
+/// An unstructured header (`Subject`, a custom one) and its CRLF, as nodemailer
+/// writes it (`MimeNode._encodeHeaderText`): text holding a control character
+/// other than a tab, a quote, or anything beyond ASCII goes as encoded words,
+/// any other as it is.
 fn text_header(name: &str, value: &str) -> String {
     let value = sanitize_header_value(value);
-    if value.is_ascii() {
-        format!("{name}: {value}\r\n")
+    let as_words = value
+        .chars()
+        .any(|c| c == '"' || !c.is_ascii() || (c.is_ascii_control() && c != '\t'));
+    if as_words {
+        header_line(name, &encoded_words(&value, q_encoding_suits(&value)))
     } else {
-        folded_header(name, &encoded_words(&value, q_encoding_suits(&value)))
+        header_line(name, &value)
     }
 }
 
@@ -989,13 +994,12 @@ fn encoded_mailbox(email: &str, name: Option<&str>, q_suits: fn(&str) -> bool) -
 }
 
 /// The `From` header and its CRLF. A name that is not all ASCII goes as
-/// encoded words, as nodemailer writes it (`MimeNode._encodeAddressName`),
-/// folded; any other as [`format_mailbox`] writes it.
+/// encoded words, as nodemailer writes it (`MimeNode._encodeAddressName`);
+/// any other as [`format_mailbox`] writes it.
 fn from_header(email: &str, name: Option<&str>) -> String {
-    match encoded_mailbox(email, name, q_encoding_suits) {
-        Some(from) => folded_header("From", &from),
-        None => format!("From: {}\r\n", format_mailbox(email, name)),
-    }
+    let from = encoded_mailbox(email, name, q_encoding_suits)
+        .unwrap_or_else(|| format_mailbox(email, name));
+    header_line("From", &from)
 }
 
 /// The sender as Amazon SES reads `FromEmailAddress`, which asks for a name
@@ -1028,9 +1032,11 @@ fn mime_message(msg: &EmailMessage, message_id: &str) -> String {
     let mix_boundary = format!("ou-mix-{}", Uuid::new_v4().simple());
 
     let mut alt = String::new();
-    alt.push_str(&format!(
-        "Content-Type: multipart/alternative; boundary=\"{alt_boundary}\"\r\n\r\n"
+    alt.push_str(&header_line(
+        "Content-Type",
+        &format!("multipart/alternative; boundary=\"{alt_boundary}\""),
     ));
+    alt.push_str("\r\n");
     alt.push_str(&format!(
         "--{alt_boundary}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
     ));
@@ -1045,17 +1051,27 @@ fn mime_message(msg: &EmailMessage, message_id: &str) -> String {
         alt
     } else {
         let mut rel = String::new();
-        rel.push_str(&format!(
-            "Content-Type: multipart/related; boundary=\"{rel_boundary}\"\r\n\r\n"
+        rel.push_str(&header_line(
+            "Content-Type",
+            &format!("multipart/related; boundary=\"{rel_boundary}\""),
         ));
-        rel.push_str(&format!("--{rel_boundary}\r\n{alt}"));
+        rel.push_str(&format!("\r\n--{rel_boundary}\r\n{alt}"));
         for img in &msg.inline_images {
             let safe_name = sanitize_header_value(&img.file_name);
             let safe_cid = sanitize_header_value(&img.content_id);
-            rel.push_str(&format!(
-                "--{rel_boundary}\r\nContent-Type: {}; name=\"{safe_name}\"\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <{safe_cid}>\r\nContent-Disposition: inline; filename=\"{safe_name}\"\r\n\r\n",
-                sanitize_header_value(&img.mime_type)
+            let mime_type = sanitize_header_value(&img.mime_type);
+            rel.push_str(&format!("--{rel_boundary}\r\n"));
+            rel.push_str(&header_line(
+                "Content-Type",
+                &format!("{mime_type}; name=\"{safe_name}\""),
             ));
+            rel.push_str("Content-Transfer-Encoding: base64\r\n");
+            rel.push_str(&header_line("Content-ID", &format!("<{safe_cid}>")));
+            rel.push_str(&header_line(
+                "Content-Disposition",
+                &format!("inline; filename=\"{safe_name}\""),
+            ));
+            rel.push_str("\r\n");
             rel.push_str(&wrap_base64_76(&img.base64));
         }
         rel.push_str(&format!("--{rel_boundary}--\r\n"));
@@ -1066,16 +1082,25 @@ fn mime_message(msg: &EmailMessage, message_id: &str) -> String {
         body_with_inline
     } else {
         let mut mix = String::new();
-        mix.push_str(&format!(
-            "Content-Type: multipart/mixed; boundary=\"{mix_boundary}\"\r\n\r\n"
+        mix.push_str(&header_line(
+            "Content-Type",
+            &format!("multipart/mixed; boundary=\"{mix_boundary}\""),
         ));
-        mix.push_str(&format!("--{mix_boundary}\r\n{body_with_inline}"));
+        mix.push_str(&format!("\r\n--{mix_boundary}\r\n{body_with_inline}"));
         for att in &msg.attachments {
             let safe_name = sanitize_header_value(&att.file_name);
-            mix.push_str(&format!(
-                "--{mix_boundary}\r\nContent-Type: {}; name=\"{safe_name}\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"{safe_name}\"\r\n\r\n",
-                sanitize_header_value(&att.mime_type)
+            let mime_type = sanitize_header_value(&att.mime_type);
+            mix.push_str(&format!("--{mix_boundary}\r\n"));
+            mix.push_str(&header_line(
+                "Content-Type",
+                &format!("{mime_type}; name=\"{safe_name}\""),
             ));
+            mix.push_str("Content-Transfer-Encoding: base64\r\n");
+            mix.push_str(&header_line(
+                "Content-Disposition",
+                &format!("attachment; filename=\"{safe_name}\""),
+            ));
+            mix.push_str("\r\n");
             mix.push_str(&wrap_base64_76(&att.base64));
         }
         mix.push_str(&format!("--{mix_boundary}--\r\n"));
@@ -1084,13 +1109,13 @@ fn mime_message(msg: &EmailMessage, message_id: &str) -> String {
 
     let mut headers = String::new();
     headers.push_str(&from_header(&msg.from_email, msg.from_name.as_deref()));
-    headers.push_str(&format!("To: {}\r\n", sanitize_header_value(&msg.to)));
+    headers.push_str(&header_line("To", &sanitize_header_value(&msg.to)));
     if let Some(reply) = &msg.reply_to {
-        headers.push_str(&format!("Reply-To: {}\r\n", sanitize_header_value(reply)));
+        headers.push_str(&header_line("Reply-To", &sanitize_header_value(reply)));
     }
     headers.push_str(&text_header("Subject", &msg.subject));
-    headers.push_str(&format!("Date: {}\r\n", Utc::now().to_rfc2822()));
-    headers.push_str(&format!("Message-ID: {message_id}\r\n"));
+    headers.push_str(&header_line("Date", &Utc::now().to_rfc2822()));
+    headers.push_str(&header_line("Message-ID", message_id));
     headers.push_str("MIME-Version: 1.0\r\n");
     for (k, v) in &msg.headers {
         let ck = sanitize_header_value(k);
