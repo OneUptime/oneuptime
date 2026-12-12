@@ -28,3 +28,46 @@ fn comments_and_trailing_commas_are_stripped_as_node_strips_them() -> TestResult
     assert_eq!(parsed, json!({"a": 1, "b": 2}));
     Ok(())
 }
+
+#[test]
+fn structured_output_is_asked_for_and_repaired_in_node_words() -> TestResult {
+    let schema = json!({"type": "object", "required": ["a"]});
+    assert_eq!(
+        build_structured_output_instructions(&schema),
+        "# Structured Output Requirement\n\
+         Your final response MUST be a single valid JSON value conforming strictly to this JSON Schema.\n\
+         Return ONLY raw JSON with no markdown code fences, no preamble, and no trailing commentary.\n\
+         {\n  \"required\": [\n    \"a\"\n  ],\n  \"type\": \"object\"\n}"
+    );
+
+    let errors: Vec<JsonSchemaValidationError> = (0..9)
+        .map(|i| JsonSchemaValidationError {
+            path: format!("$.f{i}"),
+            message: "is wrong".to_string(),
+        })
+        .collect();
+    let formatted = format_schema_validation_errors(&errors);
+    // Only the first eight, joined by "; ".
+    assert!(formatted.starts_with("$.f0: is wrong; $.f1: is wrong"));
+    assert!(formatted.ends_with("$.f7: is wrong"));
+    assert_eq!(
+        format_schema_validation_errors(&[]),
+        "Output did not match the configured JSON schema."
+    );
+
+    // The validation errors when there are any, else the error.
+    let repair =
+        build_structured_output_repair_prompt("ignored", &errors[..1], &json!({"type": "string"}));
+    assert_eq!(
+        repair,
+        "Your previous response could not be accepted as valid structured JSON: $.f0: is wrong\n\
+         Return ONLY a single valid JSON value that strictly satisfies the required JSON Schema, with no markdown code fences or extra text.\n\
+         {\n  \"type\": \"string\"\n}"
+    );
+    let repair = build_structured_output_repair_prompt("no JSON found", &[], &json!({}));
+    assert!(repair.starts_with(
+        "Your previous response could not be accepted as valid structured JSON: no JSON found\n"
+    ));
+    assert!(repair.ends_with("\n{}"));
+    Ok(())
+}

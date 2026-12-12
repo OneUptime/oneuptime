@@ -214,8 +214,7 @@ pub struct ExtractedJson {
 
 /// Validates that `schema` is a well-formed JSON Schema within `MAX_OUTPUT_SCHEMA_BYTES` and `MAX_SCHEMA_DEPTH`.
 pub fn parse_output_json_schema(schema: &Value) -> Result<Value, String> {
-    let serialized = serde_json::to_string(schema)
-        .map_err(|e| format!("failed to serialize outputSchema: {e}"))?;
+    let serialized = schema.to_string();
     if serialized.len() > MAX_OUTPUT_SCHEMA_BYTES {
         return Err(format!(
             "outputSchema exceeds maximum allowed size of {MAX_OUTPUT_SCHEMA_BYTES} bytes ({} bytes)",
@@ -735,23 +734,41 @@ fn json_type_name(value: &Value) -> &'static str {
     }
 }
 
-/// Builds system instructions requesting JSON conforming to `schema`.
+/// Node's `buildStructuredOutputInstructions`: the system turn asking for
+/// JSON conforming to `schema`.
 pub fn build_structured_output_instructions(schema: &Value) -> String {
-    let pretty = serde_json::to_string_pretty(schema).unwrap_or_else(|_| "{}".to_string());
     format!(
-        "Return ONLY valid JSON matching this JSON Schema (no markdown prose outside the JSON):\n```json\n{pretty}\n```"
+        "# Structured Output Requirement\nYour final response MUST be a single valid JSON value conforming strictly to this JSON Schema.\nReturn ONLY raw JSON with no markdown code fences, no preamble, and no trailing commentary.\n{schema:#}"
     )
 }
 
-/// Builds a concise repair turn prompt enumerating schema validation errors.
-pub fn build_structured_output_repair_prompt(errors: &[JsonSchemaValidationError]) -> String {
-    let details: Vec<String> = errors
+/// Node's `formatSchemaValidationErrors`: the first eight, joined by "; ".
+pub fn format_schema_validation_errors(errors: &[JsonSchemaValidationError]) -> String {
+    if errors.is_empty() {
+        return "Output did not match the configured JSON schema.".to_string();
+    }
+    errors
         .iter()
-        .map(|e| format!("- {}: {}", e.path, e.message))
-        .collect();
+        .take(8)
+        .map(|e| format!("{}: {}", e.path, e.message))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Node's `buildStructuredOutputRepairPrompt`: the validation errors, or the
+/// error when there are none, and the schema again.
+pub fn build_structured_output_repair_prompt(
+    error: &str,
+    validation_errors: &[JsonSchemaValidationError],
+    schema: &Value,
+) -> String {
+    let detail = if validation_errors.is_empty() {
+        error.to_string()
+    } else {
+        format_schema_validation_errors(validation_errors)
+    };
     format!(
-        "Your previous response did not match the required JSON Schema:\n{}\nReply again with ONLY corrected JSON that satisfies every constraint.",
-        details.join("\n")
+        "Your previous response could not be accepted as valid structured JSON: {detail}\nReturn ONLY a single valid JSON value that strictly satisfies the required JSON Schema, with no markdown code fences or extra text.\n{schema:#}"
     )
 }
 
@@ -1338,10 +1355,12 @@ impl AgenticStepRunner {
                         };
                     }
                     messages.push(LLMMessage::user(build_structured_output_repair_prompt(
-                        &errors,
+                        "", &errors, &schema,
                     )));
                 }
                 Err(parse_err) => {
+                    let repair_prompt =
+                        build_structured_output_repair_prompt(&parse_err, &[], &schema);
                     let errs = vec![JsonSchemaValidationError {
                         path: "$".to_string(),
                         message: parse_err,
@@ -1365,9 +1384,7 @@ impl AgenticStepRunner {
                             redaction_count,
                         };
                     }
-                    messages.push(LLMMessage::user(build_structured_output_repair_prompt(
-                        &errs,
-                    )));
+                    messages.push(LLMMessage::user(repair_prompt));
                 }
             }
 

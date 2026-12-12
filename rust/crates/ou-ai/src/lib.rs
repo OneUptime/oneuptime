@@ -27,15 +27,16 @@ use thiserror::Error;
 
 pub use agentic::{
     build_observability_toolbox_definitions, build_structured_output_instructions,
-    build_structured_output_repair_prompt, extract_json_from_text, parse_output_json_schema,
-    strip_json_comments_and_trailing_commas, validate_against_json_schema, AgenticStepRunRequest,
-    AgenticStepRunResult, AgenticStepRunner, AgenticStepToolExecutionSummary, AgenticToolSource,
-    ExternalMcpToolExecutor, ExternalReadOnlyMcpTool, ExtractedJson, InMemoryObservabilityExecutor,
-    JsonExtractionMethod, JsonSchemaValidationError, LlmCompletionBackend,
-    ObservabilityToolExecutor, ToolExecutionOutcome, AGENTIC_OBSERVABILITY_TOOL_NAMES,
-    DEFAULT_AGENTIC_MAX_STEPS, DEFAULT_AGENTIC_MAX_TOOL_CALLS, DEFAULT_SCHEMA_REPAIR_ATTEMPTS,
-    MAX_AGENTIC_MAX_STEPS, MAX_OUTPUT_SCHEMA_BYTES, MAX_SCHEMA_DEPTH, MAX_SCHEMA_REPAIR_ATTEMPTS,
-    MAX_VALIDATION_DEPTH, MAX_VALIDATION_ERRORS, MIN_AGENTIC_MAX_STEPS,
+    build_structured_output_repair_prompt, extract_json_from_text, format_schema_validation_errors,
+    parse_output_json_schema, strip_json_comments_and_trailing_commas,
+    validate_against_json_schema, AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner,
+    AgenticStepToolExecutionSummary, AgenticToolSource, ExternalMcpToolExecutor,
+    ExternalReadOnlyMcpTool, ExtractedJson, InMemoryObservabilityExecutor, JsonExtractionMethod,
+    JsonSchemaValidationError, LlmCompletionBackend, ObservabilityToolExecutor,
+    ToolExecutionOutcome, AGENTIC_OBSERVABILITY_TOOL_NAMES, DEFAULT_AGENTIC_MAX_STEPS,
+    DEFAULT_AGENTIC_MAX_TOOL_CALLS, DEFAULT_SCHEMA_REPAIR_ATTEMPTS, MAX_AGENTIC_MAX_STEPS,
+    MAX_OUTPUT_SCHEMA_BYTES, MAX_SCHEMA_DEPTH, MAX_SCHEMA_REPAIR_ATTEMPTS, MAX_VALIDATION_DEPTH,
+    MAX_VALIDATION_ERRORS, MIN_AGENTIC_MAX_STEPS,
 };
 pub use governance::{
     agent_loop_result_key, canonical_arguments, escape_untrusted_context, fingerprint_text,
