@@ -2086,6 +2086,53 @@ fn build_ollama_request_body(
     Value::Object(body)
 }
 
+/// Node's `REASONING_WITHOUT_ANSWER_ERROR`: the reply was only its reasoning.
+pub const REASONING_WITHOUT_ANSWER_ERROR: &str = "The model stopped without an answer: its reply was only its reasoning. Try again, or choose another model for this LLM provider.";
+
+/// What a provider answered, before its text is read for reasoning.
+struct ProviderAnswer {
+    text: String,
+    /// Reasoning the provider sent apart from the text, in order.
+    separate_reasoning: Vec<String>,
+    had_separate_reasoning: bool,
+    tool_calls: Option<Vec<LLMToolCall>>,
+    stop_reason: StopReason,
+    usage: Option<LLMUsage>,
+}
+
+/// Node's `toAnswer`: the text read for reasoning, and a stop that is only
+/// reasoning (no answer, no tool call) refused.
+fn to_answer(model_name: &str, answer: ProviderAnswer) -> Result<LLMCompletionResponse, LlmError> {
+    let reading = ModelReasoning::read(&answer.text);
+    let had_reasoning = reading.had_reasoning || answer.had_separate_reasoning;
+    if had_reasoning
+        && answer.stop_reason == StopReason::Stop
+        && reading.answer.trim_matches(is_js_white_space).is_empty()
+        && answer.tool_calls.is_none()
+    {
+        return Err(LlmError::Unanswered(
+            REASONING_WITHOUT_ANSWER_ERROR.to_string(),
+        ));
+    }
+    let mut reasoning_parts = answer.separate_reasoning;
+    if !reading.reasoning.is_empty() {
+        reasoning_parts.push(reading.reasoning);
+    }
+    let reasoning = had_reasoning.then(|| LLMReplyReasoning {
+        started_inside_reasoning: reading.closed_block_it_never_opened,
+        text: join_reasoning(&reasoning_parts),
+        ended_inside_reasoning: reading.ended_inside_reasoning,
+    });
+    Ok(LLMCompletionResponse {
+        content: reading.answer,
+        tool_calls: answer.tool_calls,
+        stop_reason: Some(answer.stop_reason),
+        usage: answer.usage,
+        model_name: Some(model_name.to_string()),
+        reasoning,
+    })
+}
+
 /// Parses a raw HTTP response body from any of the 7 providers into `LLMCompletionResponse`.
 pub fn parse_provider_response(
     llm_type: LlmType,
@@ -2143,6 +2190,7 @@ fn parse_openai_response(
 
     let mut raw_content = String::new();
     let mut external_reasoning = Vec::new();
+    let mut had_separate_reasoning = false;
     match message.get("content") {
         Some(Value::String(s)) => raw_content.push_str(s),
         Some(Value::Array(parts)) => {
@@ -2152,6 +2200,7 @@ fn parse_openai_response(
                     Value::Object(obj) => {
                         let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
                         if ty == "thinking" || ty == "reasoning" {
+                            had_separate_reasoning = true;
                             let r = read_part_text(obj);
                             if !r.is_empty() {
                                 external_reasoning.push(r);
@@ -2173,24 +2222,10 @@ fn parse_openai_response(
             .and_then(Value::as_str)
             .filter(|s| !s.trim_matches(is_js_white_space).is_empty())
         {
+            had_separate_reasoning = true;
             external_reasoning.push(r.to_string());
         }
     }
-
-    let reading = ModelReasoning::read(&raw_content);
-    let mut reasoning_parts = external_reasoning;
-    if !reading.reasoning.is_empty() {
-        reasoning_parts.push(reading.reasoning.clone());
-    }
-    let reasoning = if reading.had_reasoning || !reasoning_parts.is_empty() {
-        Some(LLMReplyReasoning {
-            started_inside_reasoning: reading.closed_block_it_never_opened,
-            text: join_reasoning(&reasoning_parts),
-            ended_inside_reasoning: reading.ended_inside_reasoning,
-        })
-    } else {
-        None
-    };
 
     let tool_calls = parse_openai_tool_calls(message.get("tool_calls"));
     // Node: cut off is "length"; otherwise any tool call makes it tool use.
@@ -2223,15 +2258,24 @@ fn parse_openai_response(
             cache_creation_tokens,
         }
     });
+    // Node: reasoning tokens in the usage mean the model reasoned.
+    let reasoning_tokens = token_count(
+        root.get("usage")
+            .and_then(|u| u.get("completion_tokens_details"))
+            .and_then(|d| d.get("reasoning_tokens")),
+    );
 
-    Ok(LLMCompletionResponse {
-        content: reading.answer,
-        tool_calls,
-        stop_reason: Some(stop_reason),
-        usage,
-        model_name: Some(model_name),
-        reasoning,
-    })
+    to_answer(
+        &model_name,
+        ProviderAnswer {
+            text: raw_content,
+            had_separate_reasoning: had_separate_reasoning || reasoning_tokens.is_some(),
+            separate_reasoning: external_reasoning,
+            tool_calls,
+            stop_reason,
+            usage,
+        },
+    )
 }
 
 /// Node's `readTokenCount`: a count above 0, rounded down; anything else is none.
@@ -2400,16 +2444,6 @@ fn parse_anthropic_response(
             "No text content in Anthropic response".to_string(),
         ));
     }
-    let reading = ModelReasoning::read(&joined_text);
-    if !reading.reasoning.is_empty() {
-        thinking_parts.push(reading.reasoning);
-    }
-    let reasoning = (reading.had_reasoning || had_thinking).then(|| LLMReplyReasoning {
-        started_inside_reasoning: reading.closed_block_it_never_opened,
-        text: join_reasoning(&thinking_parts),
-        ended_inside_reasoning: reading.ended_inside_reasoning,
-    });
-
     let stop_reason = if anthropic_stop_reason == "tool_use" {
         StopReason::ToolUse
     } else if is_truncated {
@@ -2439,14 +2473,17 @@ fn parse_anthropic_response(
         }
     });
 
-    Ok(LLMCompletionResponse {
-        content: reading.answer,
-        tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
-        stop_reason: Some(stop_reason),
-        usage,
-        model_name: Some(model_name),
-        reasoning,
-    })
+    to_answer(
+        &model_name,
+        ProviderAnswer {
+            text: joined_text,
+            separate_reasoning: thinking_parts,
+            had_separate_reasoning: had_thinking,
+            tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
+            stop_reason,
+            usage,
+        },
+    )
 }
 
 fn parse_ollama_response(
@@ -2468,27 +2505,13 @@ fn parse_ollama_response(
         .ok_or_else(|| LlmError::InvalidResponse("missing Ollama message object".to_string()))?;
 
     let raw_content = message.get("content").and_then(Value::as_str).unwrap_or("");
-    let reading = ModelReasoning::read(raw_content);
-    let mut reasoning_parts = Vec::new();
-    if let Some(thinking) = message
+    let thinking: Vec<String> = message
         .get("thinking")
         .and_then(Value::as_str)
         .filter(|s| !s.trim_matches(is_js_white_space).is_empty())
-    {
-        reasoning_parts.push(thinking.to_string());
-    }
-    if !reading.reasoning.is_empty() {
-        reasoning_parts.push(reading.reasoning);
-    }
-    let reasoning = if reading.had_reasoning || !reasoning_parts.is_empty() {
-        Some(LLMReplyReasoning {
-            started_inside_reasoning: reading.closed_block_it_never_opened,
-            text: join_reasoning(&reasoning_parts),
-            ended_inside_reasoning: reading.ended_inside_reasoning,
-        })
-    } else {
-        None
-    };
+        .map(ToString::to_string)
+        .into_iter()
+        .collect();
 
     let tool_calls = parse_ollama_tool_calls(message.get("tool_calls"));
     let stop_reason = match root.get("done_reason").and_then(Value::as_str) {
@@ -2514,14 +2537,17 @@ fn parse_ollama_response(
         None
     };
 
-    Ok(LLMCompletionResponse {
-        content: reading.answer,
-        tool_calls,
-        stop_reason: Some(stop_reason),
-        usage,
-        model_name: Some(model_name),
-        reasoning,
-    })
+    to_answer(
+        &model_name,
+        ProviderAnswer {
+            text: raw_content.to_string(),
+            had_separate_reasoning: !thinking.is_empty(),
+            separate_reasoning: thinking,
+            tool_calls,
+            stop_reason,
+            usage,
+        },
+    )
 }
 
 /// Node's Ollama branch: every call kept and named by its place

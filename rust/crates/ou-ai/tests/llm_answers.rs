@@ -258,3 +258,71 @@ fn an_answer_names_the_model_that_was_asked_for() -> TestResult {
     }
     Ok(())
 }
+
+const ONLY_REASONING: &str = "The model stopped without an answer: its reply was only its reasoning. Try again, or choose another model for this LLM provider.";
+
+#[test]
+fn a_stop_with_only_reasoning_is_refused_as_node_refuses_it() -> TestResult {
+    let only_reasoning = [
+        (
+            LlmType::OpenAI,
+            json!({"choices": [{"finish_reason": "stop", "message": {"content": "<think>plan</think>  "}}]}),
+        ),
+        (
+            LlmType::Groq,
+            json!({"choices": [{"message": {"content": "", "reasoning": "plan"}}]}),
+        ),
+        (
+            LlmType::Anthropic,
+            json!({"stop_reason": "end_turn", "content": [
+                {"type": "thinking", "thinking": "plan"}, {"type": "text", "text": " \n"}
+            ]}),
+        ),
+        (
+            LlmType::Ollama,
+            json!({"message": {"content": "", "thinking": "plan"}}),
+        ),
+    ];
+    for (llm_type, body) in only_reasoning {
+        assert_eq!(
+            refusal(llm_type, &body).as_deref(),
+            Some(ONLY_REASONING),
+            "{llm_type:?}"
+        );
+    }
+
+    // Cut off, or calling a tool, it is an answer.
+    let cut_off =
+        json!({"choices": [{"finish_reason": "length", "message": {"content": "<think>plan"}}]});
+    assert_eq!(
+        read(LlmType::OpenAI, &cut_off)?.stop_reason,
+        Some(StopReason::Length)
+    );
+    let calling = json!({"message": {"content": "", "thinking": "plan",
+                                      "tool_calls": [{"function": {"name": "a", "arguments": {}}}]}});
+    assert_eq!(
+        read(LlmType::Ollama, &calling)?.stop_reason,
+        Some(StopReason::ToolUse)
+    );
+    Ok(())
+}
+
+#[test]
+fn reasoning_tokens_or_a_reasoning_part_with_no_text_are_reasoning() -> TestResult {
+    let answer = read(
+        LlmType::OpenAI,
+        &json!({"choices": [{"message": {"content": "The answer."}}], "usage": {
+            "prompt_tokens": 1, "completion_tokens": 9,
+            "completion_tokens_details": {"reasoning_tokens": 8}
+        }}),
+    )?;
+    assert_eq!(answer.content, "The answer.");
+    assert_eq!(answer.reasoning.map(|r| r.text), Some(String::new()));
+
+    let answer = read(
+        LlmType::Mistral,
+        &json!({"choices": [{"message": {"content": [{"type": "reasoning"}, {"type": "text", "text": "Done."}]}}]}),
+    )?;
+    assert_eq!(answer.reasoning.map(|r| r.text), Some(String::new()));
+    Ok(())
+}
