@@ -645,9 +645,26 @@ async fn a_telemetry_read_that_names_no_project_is_refused_as_node_refuses_it(
         );
     }
 
-    // The anonymous are asked who they are first.
-    let (status, _) = send_json(&router, Method::POST, path, &[], Some(json!({}))).await?;
+    // The anonymous are asked who they are first, in Node's words.
+    let (status, body) = send_json(&router, Method::POST, path, &[], Some(json!({}))).await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        refusal(&body)?,
+        "Authentication required. Please sign in to access this resource."
+    );
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/logs/get-list",
+        &[project_only()],
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        refusal(&body)?,
+        "Authentication required. Please sign in to access this resource."
+    );
     assert_eq!(mock.request_count(), 0);
     Ok(())
 }
@@ -860,6 +877,11 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
             "sessionId is required",
         ),
         (
+            "/telemetry/rum/session-replay/resolve",
+            json!({}),
+            "sessionId is required",
+        ),
+        (
             "/telemetry/rum/product-analytics/person",
             json!({}),
             "personKey is required",
@@ -959,4 +981,9 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         );
     }
     Ok(())
+}
+
+/// A request naming a project and nobody: a tenant header proves nothing.
+fn project_only() -> (&'static str, &'static str) {
+    ("tenantid", TEST_TENANT_ID)
 }

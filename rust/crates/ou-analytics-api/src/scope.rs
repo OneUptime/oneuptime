@@ -960,9 +960,11 @@ pub fn authorize_and_scope_query(
         return Ok(TelemetryReadScope::unrestricted());
     }
 
+    // Node's one refusal of the anonymous, guards and CRUD alike
+    // (`DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
     if caller.is_anonymous() {
         return Err(ScopeError::NotAuthenticated(
-            "Authentication is required to access this resource.".to_string(),
+            "Authentication required. Please sign in to access this resource.".to_string(),
         ));
     }
 
