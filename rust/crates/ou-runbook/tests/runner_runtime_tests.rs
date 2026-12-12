@@ -594,7 +594,9 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
 
     // Graceful shutdown triggers `/runner-ingest/disconnect`
     let _ = shutdown_tx.send(true);
-    rt_task.await??;
+    tokio::time::timeout(Duration::from_secs(20), rt_task)
+        .await
+        .map_err(|_| "the Runner did not stop")???;
     assert_eq!(
         server_state
             .get_runner(live_runner_id)

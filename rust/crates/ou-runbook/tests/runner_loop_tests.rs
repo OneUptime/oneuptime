@@ -98,7 +98,9 @@ async fn run(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     stop.send(true)?;
-    running.await??;
+    tokio::time::timeout(Duration::from_secs(20), running)
+        .await
+        .map_err(|_| "the Runner did not stop")???;
     Ok(calls)
 }
 
