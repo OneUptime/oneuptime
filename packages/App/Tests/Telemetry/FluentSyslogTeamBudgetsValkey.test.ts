@@ -34,11 +34,19 @@ import {
  *   - A host (#10101): an OTLP batch filed under a host its team owns
  *     counts against the team's budget as a service's does.
  *   - Usage as metrics: Fluent's and syslog's logs are in the usage
- *     counters, at what the request path counted.
+ *     counters, at what their stored rows bill.
  *   - Syslog a probe forwards (#10716): each device's lines count against
  *     its project's day and its team's budget; a project over its own
  *     budget has its share dropped, which Security Events reads as refused;
  *     and the lines are in the usage counters.
+ *
+ * What a batch counts (#13793): the request path counts it at its size as
+ * it arrives. Once the worker has built its rows, the project's day is
+ * settled to what those rows bill as ClickHouse stores them
+ * (TelemetryUsageIngestTracker, as the bill counts them), and a team's
+ * budget and the usage counters are charged what the team's own rows
+ * bill. A line a team's budget drops was never stored: it counts at its
+ * share of the request.
  *
  * Only Postgres and ClickHouse are stood in for: the ingestion key's
  * policy, the budget settings, the budget rows, the owners and labels, the
@@ -175,6 +183,8 @@ import TelemetryIngestionBudgetSettings, {
   TelemetryIngestionBudgetInstanceSettings,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetSettings";
 import TelemetryIngestRefusalRecorder from "Common/Server/Utils/Telemetry/TelemetryIngestRefusalRecorder";
+import TelemetryUsageIngestTracker from "Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import { JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import ObjectID from "Common/Types/ObjectID";
@@ -471,6 +481,29 @@ const bodies: () => Array<unknown> = (): Array<unknown> => {
   });
 };
 
+// What rows bill as ClickHouse stores them: what a budget settles to (#13793).
+const billedBytesOf: (rows: Array<JSONObject>) => number = (
+  rows: Array<JSONObject>,
+): number => {
+  return TelemetryUsageIngestTracker.estimateBillableRowsBytes({
+    tableName: AnalyticsTableName.Log,
+    rows: rows,
+  });
+};
+
+// The rows whose body is one of `wanted`.
+const rowsWithBody: (
+  rows: Array<JSONObject>,
+  wanted: Array<string>,
+) => Array<JSONObject> = (
+  rows: Array<JSONObject>,
+  wanted: Array<string>,
+): Array<JSONObject> => {
+  return rows.filter((row: JSONObject): boolean => {
+    return wanted.includes(row["body"] as string);
+  });
+};
+
 beforeAll(async () => {
   await Redis.connect();
 });
@@ -677,20 +710,20 @@ describe("syslog, through real ingest, against its team's budget", () => {
 
     expect(bodies()).toEqual(["first paid", "first added"]);
 
-    const firstShares: Array<number> = shareTelemetryIngestBytes(
-      firstBytes,
-      [1, 1],
+    const firstStoredBytes: number = billedBytesOf(storedRows);
+    const checkoutStoredBytes: number = billedBytesOf(
+      rowsWithBody(storedRows, ["first paid"]),
     );
     let days: {
       team: TelemetryIngestionBudgetDayCounters;
       project: TelemetryIngestionBudgetDayCounters;
     } = await teamAndProjectDays();
 
-    // Checkout's line, its share of the batch, is the team's.
-    expect(days.team.usedBytes).toBe(firstShares[0]);
+    // Checkout's line, as it is stored, is the team's; the project's day is what both lines bill.
+    expect(days.team.usedBytes).toBe(checkoutStoredBytes);
     expect(days.team.usedBytes).toBeGreaterThanOrEqual(TEAM_BUDGET_BYTES);
     expect(days.team.droppedBytes).toBe(0);
-    expect(days.project.usedBytes).toBe(firstBytes);
+    expect(days.project.usedBytes).toBe(firstStoredBytes);
 
     // The next batch: checkout's line is dropped, cart's is stored.
     storedRows = [];
@@ -703,7 +736,10 @@ describe("syslog, through real ingest, against its team's budget", () => {
 
     expect(bodies()).toEqual(["second added"]);
 
-    // Admitted first, then dropped: cart's share, then checkout's.
+    /*
+     * Checkout's line was never stored: it counts at its share of the
+     * request. Admitted first, then dropped: cart's share, then checkout's.
+     */
     const [, checkoutShare]: Array<number> = shareTelemetryIngestBytes(
       secondBytes,
       [1, 1],
@@ -711,13 +747,13 @@ describe("syslog, through real ingest, against its team's budget", () => {
 
     days = await teamAndProjectDays();
 
-    expect(days.team.usedBytes).toBe(firstShares[0]);
+    expect(days.team.usedBytes).toBe(checkoutStoredBytes);
     expect(days.team.droppedBytes).toBe(checkoutShare);
     expect(days.team.droppedRequests).toBe(1);
     expect(days.team.exhaustedAt).not.toBe(null);
-    // Not counted against the project: one team's runaway service is its own.
+    // Not counted against the project: one team's runaway service is its own. Its day is what was stored.
     expect(days.project.usedBytes).toBe(
-      firstBytes + secondBytes - checkoutShare!,
+      firstStoredBytes + billedBytesOf(storedRows),
     );
 
     // Security Events names the team's budget as what refused them.
@@ -775,13 +811,15 @@ describe("Fluent Bit and Fluentd, through real ingest, against their team's budg
 
     expect(bodies()).toEqual(["first paid", "first shipped"]);
 
+    // Both lines are checkout's: the team's, and the project's, at what they bill as stored.
+    const firstStoredBytes: number = billedBytesOf(storedRows);
     let days: {
       team: TelemetryIngestionBudgetDayCounters;
       project: TelemetryIngestionBudgetDayCounters;
     } = await teamAndProjectDays();
 
-    expect(days.team.usedBytes).toBe(firstBytes);
-    expect(days.project.usedBytes).toBe(firstBytes);
+    expect(days.team.usedBytes).toBe(firstStoredBytes);
+    expect(days.project.usedBytes).toBe(firstStoredBytes);
 
     storedRows = [];
     TelemetryIngestAttribution.clearState();
@@ -795,10 +833,11 @@ describe("Fluent Bit and Fluentd, through real ingest, against their team's budg
 
     days = await teamAndProjectDays();
 
-    expect(days.team.usedBytes).toBe(firstBytes);
+    // Never stored, the batch counts at its size as it arrived.
+    expect(days.team.usedBytes).toBe(firstStoredBytes);
     expect(days.team.droppedBytes).toBe(secondBytes);
     expect(days.team.droppedRequests).toBe(1);
-    expect(days.project.usedBytes).toBe(firstBytes);
+    expect(days.project.usedBytes).toBe(firstStoredBytes);
   });
 });
 
@@ -924,13 +963,19 @@ describe("a host, through real OTLP ingest, against its team's budget (#10101)",
       [world.hostId.toString(), ServiceType.Host],
     ]);
 
+    // The request path counted the export at its size; the worker settled it to what its rows bill.
+    expect((first["data"] as JSONObject)["ingestionBudgetCharge"]).toEqual(
+      expect.objectContaining({ countedBytes: firstBody.length }),
+    );
+
+    const firstStoredBytes: number = billedBytesOf(storedRows);
     let days: {
       team: TelemetryIngestionBudgetDayCounters;
       project: TelemetryIngestionBudgetDayCounters;
     } = await teamAndProjectDays();
 
-    expect(days.team.usedBytes).toBe(firstBody.length);
-    expect(days.project.usedBytes).toBe(firstBody.length);
+    expect(days.team.usedBytes).toBe(firstStoredBytes);
+    expect(days.project.usedBytes).toBe(firstStoredBytes);
 
     storedRows = [];
     TelemetryIngestAttribution.clearState();
@@ -946,12 +991,12 @@ describe("a host, through real OTLP ingest, against its team's budget (#10101)",
 
     expect(days.team.droppedBytes).toBe(secondBody.length);
     expect(days.team.droppedRequests).toBe(1);
-    expect(days.project.usedBytes).toBe(firstBody.length);
+    expect(days.project.usedBytes).toBe(firstStoredBytes);
   });
 });
 
 describe("usage as metrics, for Fluent's and syslog's logs", () => {
-  test("each service's share is in the usage counters, at what the request path counted", async () => {
+  test("each service's stored lines are in the usage counters, at what they bill as stored", async () => {
     budgetRows = [];
     usageProjects = [world.projectId];
 
@@ -966,9 +1011,12 @@ describe("usage as metrics, for Fluent's and syslog's logs", () => {
       { message: "paid" },
     ]);
 
-    // No team budget: the request path's count rides on the job all the same.
-    expect((syslog["data"] as JSONObject)["ingestionBudgetCharge"]).toBe(
-      undefined,
+    /*
+     * No team budget, but the project's is in force: the request path's
+     * count rides on the job, for the worker to settle to what is stored.
+     */
+    expect((syslog["data"] as JSONObject)["ingestionBudgetCharge"]).toEqual(
+      expect.objectContaining({ countedBytes: countedBytesOf(syslog) }),
     );
 
     await work(syslog);
@@ -1008,14 +1056,11 @@ describe("usage as metrics, for Fluent's and syslog's logs", () => {
       ]);
     }
 
-    const syslogShares: Array<number> = shareTelemetryIngestBytes(
-      countedBytesOf(syslog),
-      [1, 2],
-    );
-
+    // Checkout's lines are syslog's "paid" and Fluent's; cart's, syslog's other two.
+    expect(bodies()).toEqual(["paid", "added", "removed", "paid"]);
     expect(Object.fromEntries(totals)).toEqual({
-      checkout: syslogShares[0]! + countedBytesOf(fluent),
-      cart: syslogShares[1],
+      checkout: billedBytesOf(rowsWithBody(storedRows, ["paid"])),
+      cart: billedBytesOf(rowsWithBody(storedRows, ["added", "removed"])),
     });
   });
 });
@@ -1025,7 +1070,8 @@ describe("usage as metrics, for Fluent's and syslog's logs", () => {
  * it met no budget at all. Its batch is decided project by project - each
  * project's share against its day, in Drop mode - and attributed per device
  * service, through the same attribution and Lua scripts as the syslog
- * endpoint's lines, against the same Valkey.
+ * endpoint's lines, against the same Valkey. Each project's day is then
+ * settled to what its stored lines bill (#13793).
  */
 describe("syslog a probe forwards, against each device's project's budgets", () => {
   const probeId: ObjectID = ObjectID.generate();
@@ -1212,8 +1258,6 @@ describe("syslog a probe forwards, against each device's project's budgets", () 
 
     // The first batch: every line is stored, and counted.
     const first: ProbeSyslogIngestResult = await forward("first");
-    const [checkout1, cart1, edge1]: Array<[string, string]> = lines("first");
-    const shopShare1: number = bytesOf(checkout1![0]) + bytesOf(cart1![0]);
 
     expect(first).toMatchObject({ written: 3, droppedByBudget: 0 });
     expect(probeBodies()).toEqual([
@@ -1222,20 +1266,25 @@ describe("syslog a probe forwards, against each device's project's budgets", () 
       "first routed",
     ]);
 
-    const [checkoutShare1]: Array<number> = shareTelemetryIngestBytes(
-      shopShare1,
-      [1, 1],
+    const shopStoredBytes1: number = billedBytesOf(
+      rowsWithBody(probeRows, ["first paid", "first added"]),
+    );
+    const checkoutStoredBytes1: number = billedBytesOf(
+      rowsWithBody(probeRows, ["first paid"]),
+    );
+    const edgeStoredBytes1: number = billedBytesOf(
+      rowsWithBody(probeRows, ["first routed"]),
     );
     let days: {
       team: TelemetryIngestionBudgetDayCounters;
       project: TelemetryIngestionBudgetDayCounters;
     } = await teamAndProjectDays();
 
-    // The shop's share, exactly; checkout's line, its share of it, the team's.
-    expect(days.project.usedBytes).toBe(shopShare1);
-    expect(days.team.usedBytes).toBe(checkoutShare1);
+    // What the shop's lines bill as stored, exactly; checkout's line's, the team's.
+    expect(days.project.usedBytes).toBe(shopStoredBytes1);
+    expect(days.team.usedBytes).toBe(checkoutStoredBytes1);
     expect(days.team.usedBytes).toBeGreaterThanOrEqual(TEAM_BUDGET_BYTES);
-    expect((await warehouseDay()).usedBytes).toBe(bytesOf(edge1![0]));
+    expect((await warehouseDay()).usedBytes).toBe(edgeStoredBytes1);
 
     // The second batch: checkout's line and the warehouse's are dropped, cart's stored.
     probeRows = [];
@@ -1248,7 +1297,10 @@ describe("syslog a probe forwards, against each device's project's budgets", () 
     expect(second).toMatchObject({ written: 1, droppedByBudget: 2 });
     expect(probeBodies()).toEqual(["second added"]);
 
-    // Admitted first, then dropped: cart's share, then checkout's.
+    /*
+     * Checkout's line was never stored: it counts at its share of the
+     * shop's. Admitted first, then dropped: cart's share, then checkout's.
+     */
     const [, checkoutShare2]: Array<number> = shareTelemetryIngestBytes(
       shopShare2,
       [1, 1],
@@ -1256,17 +1308,17 @@ describe("syslog a probe forwards, against each device's project's budgets", () 
 
     days = await teamAndProjectDays();
 
-    expect(days.team.usedBytes).toBe(checkoutShare1);
+    expect(days.team.usedBytes).toBe(checkoutStoredBytes1);
     expect(days.team.droppedBytes).toBe(checkoutShare2);
     expect(days.team.droppedRequests).toBe(1);
-    // Not counted against the shop: one team's device is its own.
+    // Not counted against the shop: one team's device is its own. Its day is what was stored.
     expect(days.project.usedBytes).toBe(
-      shopShare1 + shopShare2 - checkoutShare2!,
+      shopStoredBytes1 + billedBytesOf(probeRows),
     );
 
     const warehouse: TelemetryIngestionBudgetDayCounters = await warehouseDay();
 
-    expect(warehouse.usedBytes).toBe(bytesOf(edge1![0]));
+    expect(warehouse.usedBytes).toBe(edgeStoredBytes1);
     expect(warehouse.droppedBytes).toBe(bytesOf(edge2![0]));
     expect(warehouse.droppedRequests).toBe(1);
     expect(warehouse.exhaustedAt).not.toBe(null);
@@ -1295,7 +1347,7 @@ describe("syslog a probe forwards, against each device's project's budgets", () 
     ]);
   });
 
-  test("each device's stored lines are in the usage counters, at its project's share", async () => {
+  test("each device's stored lines are in the usage counters, at what they bill as stored", async () => {
     budgetRows = [];
     usageProjects = [world.projectId];
 
@@ -1303,11 +1355,11 @@ describe("syslog a probe forwards, against each device's project's budgets", () 
 
     await forward("usage");
 
-    const [checkout, cart]: Array<[string, string]> = lines("usage");
-    const shares: Array<number> = shareTelemetryIngestBytes(
-      bytesOf(checkout![0]) + bytesOf(cart![0]),
-      [1, 1],
-    );
+    expect(probeBodies()).toEqual([
+      "usage paid",
+      "usage added",
+      "usage routed",
+    ]);
 
     const buckets: Array<string> = Array.from(
       new Set([
@@ -1345,8 +1397,8 @@ describe("syslog a probe forwards, against each device's project's budgets", () 
 
     // The warehouse publishes no usage: only the shop's devices are in it.
     expect(Object.fromEntries(totals)).toEqual({
-      checkout: shares[0],
-      cart: shares[1],
+      checkout: billedBytesOf(rowsWithBody(probeRows, ["usage paid"])),
+      cart: billedBytesOf(rowsWithBody(probeRows, ["usage added"])),
     });
   });
 });
