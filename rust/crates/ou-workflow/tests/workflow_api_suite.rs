@@ -101,13 +101,13 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
     let (state, store, queue, models) = setup_state();
     let app = build_router(Arc::clone(&state));
 
-    let mut sched_wf = make_wf("wf-sched", "schedule");
+    let mut sched_wf = make_wf("00000000-0000-4000-8000-00000000005c", "schedule");
     sched_wf
         .trigger_arguments
         .insert("schedule".to_string(), json!("*/5 * * * *"));
     store.upsert_workflow(sched_wf);
 
-    let inc_wf = make_wf("wf-inc", "incident-on-create");
+    let inc_wf = make_wf("00000000-0000-4000-8000-0000000000ec", "incident-on-create");
     store.upsert_workflow(inc_wf);
 
     // 1. POST /workflow/update/{workflowId} requires valid ClusterKey (Node's
@@ -117,7 +117,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/update/wf-sched")
+                .uri("/workflow/update/00000000-0000-4000-8000-00000000005c")
                 .body(Body::empty())?,
         )
         .await?;
@@ -128,7 +128,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/update/wf-sched")
+                .uri("/workflow/update/00000000-0000-4000-8000-00000000005c")
                 .header(CLUSTER_KEY_HEADER, "wrong-key")
                 .body(Body::empty())?,
         )
@@ -140,14 +140,14 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/update/wf-sched")
+                .uri("/workflow/update/00000000-0000-4000-8000-00000000005c")
                 .header(CLUSTER_KEY_HEADER, encoded_ck()?)
                 .body(Body::empty())?,
         )
         .await?;
     assert_eq!(ok_upd.status(), StatusCode::OK);
     assert_eq!(
-        state.reconciled_schedule("wf-sched"),
+        state.reconciled_schedule("00000000-0000-4000-8000-00000000005c"),
         Some(Some("*/5 * * * *".to_string()))
     );
 
@@ -157,7 +157,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::GET)
-                .uri("/workflow/manual/run/wf-sched")
+                .uri("/workflow/manual/run/00000000-0000-4000-8000-00000000005c")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
                 .header("tenantid", "proj-1")
                 .body(Body::empty())?,
@@ -171,7 +171,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/manual/run/wf-sched")
+                .uri("/workflow/manual/run/00000000-0000-4000-8000-00000000005c")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"data":{}}"#))?,
         )
@@ -183,7 +183,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/manual/run/wf-sched")
+                .uri("/workflow/manual/run/00000000-0000-4000-8000-00000000005c")
                 .header(header::AUTHORIZATION, "Bearer tok-viewer")
                 .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
@@ -197,7 +197,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/manual/run/wf-sched")
+                .uri("/workflow/manual/run/00000000-0000-4000-8000-00000000005c")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
                 .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
@@ -217,7 +217,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .save_log(WorkflowLogRecord {
             id: "log-prev-1".to_string(),
             project_id: "proj-1".to_string(),
-            workflow_id: "wf-sched".to_string(),
+            workflow_id: "00000000-0000-4000-8000-00000000005c".to_string(),
             workflow_status: WorkflowStatus::Success,
             logs: String::new(),
             step_trace: vec![WorkflowStepTraceEntry {
@@ -266,7 +266,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/run-step/wf-sched")
+                .uri("/workflow/run-step/00000000-0000-4000-8000-00000000005c")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
                 .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
@@ -289,7 +289,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/step-samples/wf-sched")
+                .uri("/workflow/step-samples/00000000-0000-4000-8000-00000000005c")
                 .header(header::AUTHORIZATION, "Bearer tok-viewer")
                 .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
@@ -324,7 +324,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/run-records/wf-inc")
+                .uri("/workflow/run-records/00000000-0000-4000-8000-0000000000ec")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
                 .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")

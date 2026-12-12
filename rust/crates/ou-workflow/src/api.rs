@@ -929,6 +929,8 @@ async fn step_samples(
     raw_body: &[u8],
 ) -> Result<Response, Response> {
     let request = member_request(state, headers, raw_body, false)?;
+    validate_uuid(workflow_id)?;
+    let wanted = parse_component_ids(request.body.get("componentIds"))?;
     let member = assert_project_member(&request, raw_query, headers)?;
     if !member.can_read_logs {
         return Err(json_err(
@@ -943,16 +945,10 @@ async fn step_samples(
         .await
         .map_err(error_answer)?;
 
-    let wanted: BTreeSet<&str> = request
-        .body
-        .get("componentIds")
-        .and_then(Value::as_array)
-        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
     let mut samples: BTreeMap<String, Value> = BTreeMap::new();
     for log in &logs {
         for entry in &log.step_trace {
-            if !wanted.is_empty() && !wanted.contains(entry.node_id.as_str()) {
+            if !wanted.is_empty() && !wanted.contains(&entry.node_id) {
                 continue;
             }
             samples
@@ -963,6 +959,91 @@ async fn step_samples(
 
     Ok((StatusCode::OK, Json(json!({ "samples": samples }))).into_response())
 }
+
+/// `ObjectID.validateUUID`: an id that is no UUID is refused, quoting at most 80 of its
+/// UTF-16 units (`refusedValue`).
+fn validate_uuid(id: &str) -> Result<(), Response> {
+    let is_uuid = id.len() == 36
+        && id.char_indices().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    if is_uuid {
+        return Ok(());
+    }
+    Err(bad_request(&format!(
+        "Invalid ID format: \"{}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
+        refused_value(id)
+    )))
+}
+
+/// The most of a refused value a refusal quotes (`MAX_REFUSED_VALUE_LENGTH`).
+const MAX_REFUSED_VALUE_LENGTH: usize = 80;
+
+/// `refusedValue`: `text` when it is at most [`MAX_REFUSED_VALUE_LENGTH`] UTF-16 units,
+/// else that many (one fewer rather than half a surrogate pair) and `…`.
+fn refused_value(text: &str) -> String {
+    if crate::js::utf16_len(text) <= MAX_REFUSED_VALUE_LENGTH {
+        return text.to_string();
+    }
+    let mut units = 0;
+    let kept: String = text
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= MAX_REFUSED_VALUE_LENGTH
+        })
+        .collect();
+    format!("{kept}\u{2026}")
+}
+
+/// The most steps one request for step samples names (`STEP_SAMPLES_MAX_COMPONENT_IDS`).
+const STEP_SAMPLES_MAX_COMPONENT_IDS: usize = 200;
+
+/// `StepSamplesAPI.parseComponentIds`: the steps asked for, each named once, in order.
+fn parse_component_ids(value: Option<&Value>) -> Result<Vec<String>, Response> {
+    const NOT_A_LIST: &str = "componentIds must be a list of step IDs.";
+    let ids = match value {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(ids)) => ids,
+        Some(_) => return Err(bad_request(NOT_A_LIST)),
+    };
+    if ids.len() > STEP_SAMPLES_MAX_COMPONENT_IDS {
+        return Err(bad_request("componentIds can name at most 200 steps."));
+    }
+    let mut wanted: Vec<String> = Vec::new();
+    for id in ids {
+        let Some(id) = id.as_str().filter(|id| {
+            !crate::js::js_trim(id).is_empty() && crate::js::utf16_len(id) <= MAX_STEP_ID_LENGTH
+        }) else {
+            return Err(bad_request(NOT_A_LIST));
+        };
+        if !wanted.iter().any(|seen| seen == id) {
+            wanted.push(id.to_string());
+        }
+    }
+    Ok(wanted)
+}
+
+/// The longest search a run-record lookup takes (`RUN_RECORD_SEARCH_MAX_LENGTH`).
+const RUN_RECORD_SEARCH_MAX_LENGTH: usize = 200;
+
+/// `RunRecordsAPI.parseSearch`.
+fn parse_search(value: Option<&Value>) -> Result<String, Response> {
+    let search = match value {
+        None | Some(Value::Null) => return Ok(String::new()),
+        Some(Value::String(search)) => search,
+        Some(_) => return Err(bad_request("search must be text.")),
+    };
+    if crate::js::utf16_len(search) > RUN_RECORD_SEARCH_MAX_LENGTH {
+        return Err(bad_request("Type at most 200 characters."));
+    }
+    Ok(search.clone())
+}
+
+/// `RunRecordMessages.notARecordTrigger` (Common/Types/Workflow/RunRecord.ts).
+const NOT_A_RECORD_TRIGGER_MESSAGE: &str =
+    "This workflow's trigger doesn't run on a record, so there is nothing to look up.";
 
 fn redact_preview_secret_keys(val: &Value) -> Value {
     match val {
@@ -1018,13 +1099,14 @@ async fn run_records(
     raw_body: &[u8],
 ) -> Result<Response, Response> {
     let request = member_request(state, headers, raw_body, true)?;
+    validate_uuid(workflow_id)?;
+    let search = parse_search(request.body.get("search"))?;
     let member = assert_project_member(&request, raw_query, headers)?;
     assert_may_run(&member)?;
     let wf = workflow_in_project(state, &member, workflow_id).await?;
 
-    let trigger_id = wf.trigger_id.as_deref().unwrap_or("");
-    let Some(table) = resolve_table_for_trigger_id(trigger_id) else {
-        return Ok((StatusCode::OK, Json(json!({ "records": [] }))).into_response());
+    let Some((table, _)) = wf.trigger_id.as_deref().and_then(record_trigger) else {
+        return Err(bad_request(NOT_A_RECORD_TRIGGER_MESSAGE));
     };
 
     let all = state
@@ -1033,8 +1115,10 @@ async fn run_records(
         .await
         .map_err(error_answer)?;
 
-    let search = request.body.get("search").and_then(Value::as_str);
-    let q = search.unwrap_or_default().trim().to_ascii_lowercase();
+    // Not ported: RunRecordSearch, which looks records up by number, ID or name with the
+    // member's own permissions and answers RunRecordOptions; this answers the project's
+    // records whose JSON holds the search.
+    let q = search.trim().to_ascii_lowercase();
     let filtered: Vec<Value> = all
         .into_iter()
         .filter(|rec| q.is_empty() || rec.to_string().to_ascii_lowercase().contains(&q))
@@ -1050,15 +1134,37 @@ async fn run_records(
         .into_response())
 }
 
-fn resolve_table_for_trigger_id(trigger_id: &str) -> Option<&'static PgTableDescriptor> {
-    let model_prefix = trigger_id
-        .strip_suffix("-on-create-or-update")
-        .or_else(|| trigger_id.strip_suffix("-on-create"))
-        .or_else(|| trigger_id.strip_suffix("-on-update"))
-        .or_else(|| trigger_id.strip_suffix("-on-delete"))?;
-    pg_tables()
-        .iter()
-        .find(|t| pascal_case_to_dashes(t.table_name) == model_prefix)
+/// The record trigger events, the combined one first so its suffix is not read as
+/// `on-update`'s.
+const RECORD_TRIGGER_EVENTS: [&str; 4] =
+    ["on-create-or-update", "on-create", "on-update", "on-delete"];
+
+/// The table and event of a record trigger (`getRunRecordTrigger`): `<table>-<event>`, for
+/// a table whose `enableWorkflowOn` gives it that trigger.
+fn record_trigger(trigger_id: &str) -> Option<(&'static PgTableDescriptor, &'static str)> {
+    RECORD_TRIGGER_EVENTS.into_iter().find_map(|event| {
+        let model_id = trigger_id.strip_suffix(event)?.strip_suffix('-')?;
+        let table = find_model_table(model_id, event)?;
+        Some((table, event))
+    })
+}
+
+/// The table whose name in dashes is `model_id`, if it has the trigger `event`.
+fn find_model_table(model_id: &str, event: &str) -> Option<&'static PgTableDescriptor> {
+    pg_tables().iter().find(|table| {
+        pascal_case_to_dashes(table.table_name) == model_id && has_workflow_trigger(table, event)
+    })
+}
+
+/// Whether `table`'s `enableWorkflowOn` gives it the trigger for `event`: on-create-or-update
+/// takes both create and update (`hasCreateOrUpdateTrigger`).
+fn has_workflow_trigger(table: &PgTableDescriptor, event: &str) -> bool {
+    match event {
+        "on-create" => table.workflow_create,
+        "on-update" => table.workflow_update,
+        "on-delete" => table.workflow_delete,
+        _ => table.workflow_create && table.workflow_update,
+    }
 }
 
 #[derive(Debug, Serialize)]

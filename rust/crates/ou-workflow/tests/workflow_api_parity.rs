@@ -1450,3 +1450,99 @@ async fn run_step_reads_pinned_outputs_as_node_does() -> TestResult {
     assert!(queue.queued_jobs().is_empty());
     Ok(())
 }
+
+// App/FeatureSet/Workflow/API/StepSamples.ts parseComponentIds and RunRecords.ts
+// parseSearch, ObjectID.validateUUID, and Utils/RunRecordTrigger.ts: what the two
+// lookups read before they look anything up.
+#[tokio::test]
+async fn step_samples_and_run_records_read_their_input_as_node_does() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let models = Arc::new(InMemoryBaseModelStore::default());
+    let triggers = [
+        ("manual", false),
+        ("email-log-on-update", false),
+        ("incoming-call-log-on-delete", false),
+        ("data-asset-on-create-or-update", false),
+        ("no-such-table-on-create", false),
+        ("incident-on-create-or-update", true),
+        ("incident-on-update", true),
+        ("incident-on-delete", true),
+        ("email-log-on-create", true),
+    ];
+    for (at, (trigger, _)) in triggers.iter().enumerate() {
+        store.upsert_workflow(make_wf(
+            &format!("6f9b2c1e-0000-4000-8000-1000000000{at:02}"),
+            trigger,
+        ));
+    }
+    let app = build_router(Arc::new(member_state(&store, &queue, &models)));
+    let runner = |uri: &str, body: &str| member_post(uri, Some("tok-runner"), Some("proj-1"), body);
+
+    for (at, (trigger, is_record_trigger)) in triggers.iter().enumerate() {
+        let uri = format!("/workflow/run-records/6f9b2c1e-0000-4000-8000-1000000000{at:02}");
+        let answer = send(&app, runner(&uri, "")?).await?;
+        if *is_record_trigger {
+            assert_eq!(answer.status, StatusCode::OK, "{trigger}");
+        } else {
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{trigger}");
+            assert_eq!(
+                answer.message()?,
+                "This workflow's trigger doesn't run on a record, so there is nothing to look up.",
+                "{trigger}"
+            );
+        }
+    }
+    // A UUID in capitals is a UUID (the in-memory store keeps ids as text, so finds none).
+    let capitals = send(
+        &app,
+        runner(
+            "/workflow/run-records/6F9B2C1E-0000-4000-8000-100000000005",
+            "",
+        )?,
+    )
+    .await?;
+    assert_eq!(capitals.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let record_workflow = "/workflow/run-records/6f9b2c1e-0000-4000-8000-100000000005";
+    assert_eq!(
+        send(&app, runner(record_workflow, r#"{"search":null}"#)?)
+            .await?
+            .status,
+        StatusCode::OK
+    );
+
+    let long_id = "x".repeat(100);
+    let samples = "/workflow/step-samples/6f9b2c1e-0000-4000-8000-100000000005";
+    let not_a_list = "componentIds must be a list of step IDs.";
+    let too_many: Vec<String> = (0..201).map(|i| format!("s{i}")).collect();
+    let refusals = vec![
+        // The id is checked before the session's member.
+        (member_post("/workflow/step-samples/not-a-uuid", None, None, "")?, r#"Invalid ID format: "not-a-uuid". Expected a valid UUID (e.g., "550e8400-e29b-41d4-a716-446655440000")."#.to_string()),
+        (member_post(&format!("/workflow/run-records/{long_id}"), None, None, "")?, format!(r#"Invalid ID format: "{}…". Expected a valid UUID (e.g., "550e8400-e29b-41d4-a716-446655440000")."#, "x".repeat(80))),
+        (member_post(&format!("/workflow/run-records/{}", "\u{1f600}".repeat(41)), None, None, "")?, format!(r#"Invalid ID format: "{}…". Expected a valid UUID (e.g., "550e8400-e29b-41d4-a716-446655440000")."#, "\u{1f600}".repeat(40))),
+        (member_post(samples, None, None, r#"{"componentIds":"t1"}"#)?, not_a_list.to_string()),
+        (member_post(samples, None, None, &serde_json::json!({ "componentIds": too_many }).to_string())?, "componentIds can name at most 200 steps.".to_string()),
+        (member_post(samples, None, None, r#"{"componentIds":["t1"," "]}"#)?, not_a_list.to_string()),
+        (member_post(samples, None, None, r#"{"componentIds":[5]}"#)?, not_a_list.to_string()),
+        (member_post(samples, None, None, &format!(r#"{{"componentIds":["{}"]}}"#, "k".repeat(201)))?, not_a_list.to_string()),
+        (member_post(record_workflow, None, None, r#"{"search":5}"#)?, "search must be text.".to_string()),
+        (member_post(record_workflow, None, None, &format!(r#"{{"search":"{}"}}"#, "s".repeat(201)))?, "Type at most 200 characters.".to_string()),
+    ];
+    for (request, sentence) in refusals {
+        let answer = send(&app, request).await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{sentence}");
+        assert_eq!(answer.message()?, sentence);
+    }
+    let wanted = send(
+        &app,
+        member_post(
+            samples,
+            Some("tok-runner"),
+            Some("proj-1"),
+            r#"{"componentIds":["t1","t1"," t2"]}"#,
+        )?,
+    )
+    .await?;
+    assert_eq!(wanted.status, StatusCode::OK);
+    Ok(())
+}
