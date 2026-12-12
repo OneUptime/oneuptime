@@ -1583,6 +1583,7 @@ impl RunnerStepExecutor {
             RunbookStepType::JavaScript => self.execute_javascript(job).await,
             RunbookStepType::Ssh => self.execute_ssh(job).await,
             RunbookStepType::McpProxy => self.execute_mcp_proxy(job).await,
+            RunbookStepType::Kubernetes => self.execute_kubernetes(job).await,
             // `refusal` leaves only runner-side step types; the rest run kubectl.
             _ => self.execute_kubectl(job).await,
         };
@@ -1623,6 +1624,60 @@ impl RunnerStepExecutor {
     /// and reported as `[stdout]` then `[stderr]`; at its timeout (none for
     /// 0) the whole group is killed.
     async fn execute_bash(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+        self.run_bash_script(job, &job.script, None).await
+    }
+
+    /// A Kubernetes step, as Node's `prepareStep` routes one: its kubectl
+    /// script run as a Bash step is (`KubectlScriptExecutor`), with
+    /// KUBECONFIG pointing at the kubeconfig the server sent, written to a
+    /// private file of the step's own, or with this Runner's own access when
+    /// it sent none; a credential that is no kubeconfig is refused rather
+    /// than ignored. A step written as a Kubernetes API action
+    /// (`KubernetesExecutor`) is refused: this Runner does not run those.
+    async fn execute_kubernetes(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+        let failure = |message: String| RunnerJobResult {
+            success: false,
+            output: String::new(),
+            exit_code: None,
+            error_message: Some(message),
+        };
+        let Some(script) = kubernetes_script(&job.payload) else {
+            return failure(KUBERNETES_ACTION_NOT_RUN_MESSAGE.to_string());
+        };
+        let credential = job
+            .credential
+            .as_ref()
+            .filter(|credential| !credential.is_null());
+        let kubeconfig = kubeconfig_from_credential(credential);
+        if kubeconfig.trim().is_empty() {
+            if credential.is_some() {
+                return failure(
+                    "This kubectl step was handed a credential that is not a kubeconfig, so it was not run."
+                        .to_string(),
+                );
+            }
+            return self.run_bash_script(job, script, None).await;
+        }
+        let parent = self.work_dir.clone().unwrap_or_else(std::env::temp_dir);
+        let written = PrivateDir::create_in(&parent, "oneuptime-kubectl-job-")
+            .and_then(|dir| Ok((dir.write_file("config", kubeconfig, 0o600)?, dir)));
+        match written {
+            Ok((path, _dir)) => self.run_bash_script(job, script, Some(&path)).await,
+            Err(err) => failure(format!(
+                "Could not prepare the kubeconfig for this step: {err}"
+            )),
+        }
+    }
+
+    /// `script` run with bash as Node's `runBash` runs a step's, in the
+    /// step's environment (`getBashEnvironment`), and with KUBECONFIG set
+    /// to `kubeconfig` when given.
+    async fn run_bash_script(
+        &self,
+        job: &ClaimedRunnerJob,
+        script: &str,
+        kubeconfig: Option<&Path>,
+    ) -> RunnerJobResult {
         let base_env = self.base_environment();
         let mut clean_env = without_runner_own_environment(&base_env);
 
@@ -1635,13 +1690,15 @@ impl RunnerStepExecutor {
             let inputs_map = job.inputs.as_object().unwrap_or(&empty_map);
             clean_env.extend(build_runbook_input_env(inputs_map, job.trigger.as_deref()));
         }
+        if let Some(kubeconfig) = kubeconfig {
+            clean_env.insert(
+                "KUBECONFIG".to_string(),
+                kubeconfig.to_string_lossy().into_owned(),
+            );
+        }
 
         let mut command = Command::new("bash");
-        command
-            .arg("-c")
-            .arg(&job.script)
-            .env_clear()
-            .envs(clean_env);
+        command.arg("-c").arg(script).env_clear().envs(clean_env);
 
         let (stdout, stderr, exit_code, killed) = match run_command(
             command,
@@ -2177,33 +2234,38 @@ impl RunnerStepExecutor {
 
 /// Why a job whose step lacks a part it needs is refused before any
 /// executor sees it, in Node's words (`prepareStep`): an MCP call or a
-/// kubectl step without its instructions, and an SSH step, which acts on
-/// another machine, without its instructions or the credential the server
-/// resolved for it. A missing credential means the server declined to hand
-/// one over: a refusal, never a reason to sign in some other way.
+/// kubectl step without its instructions, and an SSH step or a Kubernetes
+/// step that is no kubectl script, which act on another system, without
+/// their instructions or the credential the server resolved for them. A
+/// missing credential means the server declined to hand one over: a
+/// refusal, never a reason to sign in some other way.
 fn missing_part_refusal(job: &ClaimedRunnerJob, step_type: &str) -> Option<String> {
     let has_payload = !job.payload.is_null();
     let has_credential = job
         .credential
         .as_ref()
         .is_some_and(|credential| !credential.is_null());
-    match job.step_type {
+    let acts_with_credential = match job.step_type {
         RunbookStepType::McpProxy if !has_payload => {
-            Some("MCP proxy job arrived without its request payload.".to_string())
+            return Some("MCP proxy job arrived without its request payload.".to_string());
         }
         RunbookStepType::Kubectl if !has_payload => {
-            Some("Kubectl step arrived without its instructions.".to_string())
+            return Some("Kubectl step arrived without its instructions.".to_string());
         }
-        RunbookStepType::Ssh if !has_payload || !has_credential => Some(format!(
+        RunbookStepType::Ssh => true,
+        RunbookStepType::Kubernetes => kubernetes_script(&job.payload).is_none(),
+        _ => false,
+    };
+    (acts_with_credential && !(has_payload && has_credential)).then(|| {
+        format!(
             "{step_type} step arrived without its {}.",
             if has_payload {
                 "credential"
             } else {
                 "instructions"
             }
-        )),
-        _ => None,
-    }
+        )
+    })
 }
 
 /// A step type as a job names it (`Bash`, `SSH`, ...).
@@ -2214,6 +2276,27 @@ fn step_type_name(step_type: RunbookStepType) -> String {
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_string()
+}
+
+/// Why a Kubernetes step written as an API action is not run.
+const KUBERNETES_ACTION_NOT_RUN_MESSAGE: &str = "This Runner runs a Kubernetes step written as a kubectl script, and not yet one written as a Kubernetes API action. Write the step as a kubectl script.";
+
+/// A Kubernetes step's kubectl script (`payload.script`), when it has one
+/// that is not blank.
+fn kubernetes_script(payload: &Value) -> Option<&str> {
+    ssh_script(payload)
+}
+
+/// Node's `getKubeconfigFromCredential`: the kubeconfig a credential of
+/// type `Kubeconfig` carries, else nothing (the Runner's own access).
+fn kubeconfig_from_credential(credential: Option<&Value>) -> &str {
+    credential
+        .filter(|credential| {
+            credential.get("credentialType").and_then(Value::as_str) == Some("Kubeconfig")
+        })
+        .and_then(|credential| credential.get("kubeconfig"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
 }
 
 /// An SSH step's script (`payload.script`), when it has one that is not blank.
