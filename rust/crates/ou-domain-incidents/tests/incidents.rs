@@ -35,6 +35,7 @@ const ALERT_1: &str = "e1111111-1111-4111-8111-111111111111";
 const EP_1: &str = "f1111111-1111-4111-8111-111111111111";
 const NOTE_1: &str = "b1111111-1111-4111-8111-111111111111";
 const FILE_1: &str = "a1111111-1111-4111-8111-111111111111";
+const FILE_2: &str = "a2222222-2222-4222-8222-222222222222";
 
 const OWNER_PERMS: &[&str] = &["ProjectOwner", "ProjectAdmin"];
 
@@ -121,6 +122,15 @@ fn episode(id: &str, kind: EpisodeKind) -> EpisodeRecord {
         resolved_at: None,
         reopen_timestamps: Vec::new(),
         is_flapping: false,
+    }
+}
+
+/// A private record that only `owner_user_ids` (and members of `owner_team_ids`) may read.
+fn private_to(owner_user_ids: &[&str], owner_team_ids: &[&str]) -> PrivacyScope {
+    PrivacyScope {
+        is_private: true,
+        owner_user_ids: owner_user_ids.iter().map(ToString::to_string).collect(),
+        owner_team_ids: owner_team_ids.iter().map(ToString::to_string).collect(),
     }
 }
 
@@ -532,6 +542,96 @@ async fn attachments_are_read_with_the_callers_permissions() -> TestResult {
         let reader = w.sign_in(MEMBER, &[reader_permission])?;
         let (status, _, bytes) = w.send(Method::GET, &uri, &reader, None).await?;
         assert_eq!(status, StatusCode::OK, "{base}");
+        assert_eq!(bytes, b"%PDF-1.7 timeline");
+    }
+    Ok(())
+}
+
+/// Every way an attachment is not there answers 404 "Attachment not found", as Node masks
+/// them (`FileOwnership.findProjectAttachment`): a malformed id, a record of another
+/// project or one the caller may not see, a file the record does not list, and a listed
+/// file uploaded in another project.
+#[tokio::test]
+async fn attachments_mask_everything_missing_as_not_found() -> TestResult {
+    let w = World::new().await?;
+    let mut inc = incident(INC_1);
+    inc.postmortem_attachment_ids = vec![FILE_1.to_string(), FILE_2.to_string()];
+    w.store.upsert_incident(inc.clone()).await?;
+    let mut secret = incident(INC_2);
+    secret.privacy = private_to(&[OWNER], &[]);
+    secret.postmortem_attachment_ids = vec![FILE_1.to_string()];
+    w.store.upsert_incident(secret).await?;
+    let mut elsewhere = incident("d3333333-3333-4333-8333-333333333333");
+    elsewhere.project_id = OTHER_PROJ.to_string();
+    elsewhere.postmortem_attachment_ids = vec![FILE_1.to_string()];
+    w.store.upsert_incident(elsewhere).await?;
+    let mut odd_type = file(FILE_1, PROJ);
+    odd_type.file_type = "text/plain\nX-Injected: 1".to_string();
+    w.store.upsert_file(odd_type).await?;
+    w.store.upsert_file(file(FILE_2, OTHER_PROJ)).await?;
+    let reader = w.sign_in(MEMBER, &["IncidentViewer"])?;
+    let not_found = |answer: (StatusCode, Value)| {
+        assert_refused(&answer, StatusCode::NOT_FOUND, "Attachment not found");
+    };
+
+    for uri in [
+        format!("/incident/postmortem/attachment/not-a-project/{INC_1}/{FILE_1}"),
+        format!("/incident/postmortem/attachment/{PROJ}/not-an-incident/{FILE_1}"),
+        format!("/incident/postmortem/attachment/{PROJ}/{INC_1}/not-a-file"),
+        format!(
+            "/incident/postmortem/attachment/{PROJ}/d3333333-3333-4333-8333-333333333333/{FILE_1}"
+        ),
+        format!("/incident/postmortem/attachment/{PROJ}/{INC_2}/{FILE_1}"),
+        format!("/incident/postmortem/attachment/{PROJ}/{INC_1}/{NOTE_1}"),
+        format!("/incident/postmortem/attachment/{PROJ}/{INC_1}/{FILE_2}"),
+    ] {
+        not_found(w.get(&uri, &reader).await?);
+    }
+
+    // A file type that is no header value leaves the bytes' default type.
+    let (status, headers, bytes) = w
+        .send(
+            Method::GET,
+            &format!("/incident/postmortem/attachment/{PROJ}/{INC_1}/{FILE_1}"),
+            &reader,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "application/octet-stream");
+    assert_eq!(bytes, b"%PDF-1.7 timeline");
+
+    // Notes: malformed ids, a missing note, and a note on a record the caller may not see.
+    let mut private_alert = alert(ALERT_1);
+    private_alert.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_alert(private_alert).await?;
+    let mut on_private_incident = note(NOTE_1, NoteKind::IncidentInternalNote, INC_2);
+    on_private_incident.attachment_ids = vec![FILE_1.to_string()];
+    w.store.upsert_note(on_private_incident).await?;
+    let mut on_private_alert = note(NOTE_1, NoteKind::AlertInternalNote, ALERT_1);
+    on_private_alert.attachment_ids = vec![FILE_1.to_string()];
+    w.store.upsert_note(on_private_alert).await?;
+    let alert_reader = w.sign_in(LIMITED, &["AlertViewer", "IncidentViewer"])?;
+    for uri in [
+        format!("/incident-public-note/attachment/not-a-project/{NOTE_1}/{FILE_1}"),
+        format!("/incident-public-note/attachment/{PROJ}/not-a-note/{FILE_1}"),
+        format!("/incident-public-note/attachment/{PROJ}/{NOTE_1}/not-a-file"),
+        format!("/incident-public-note/attachment/{PROJ}/{NOTE_1}/{FILE_1}"),
+        format!("/incident-internal-note/attachment/{PROJ}/{NOTE_1}/{FILE_1}"),
+        format!("/alert-internal-note/attachment/{PROJ}/{NOTE_1}/{FILE_1}"),
+    ] {
+        not_found(w.get(&uri, &alert_reader).await?);
+    }
+
+    // The owners of the private records do get the files.
+    let owner = w.owner()?;
+    for uri in [
+        format!("/incident/postmortem/attachment/{PROJ}/{INC_2}/{FILE_1}"),
+        format!("/incident-internal-note/attachment/{PROJ}/{NOTE_1}/{FILE_1}"),
+        format!("/alert-internal-note/attachment/{PROJ}/{NOTE_1}/{FILE_1}"),
+    ] {
+        let (status, _, bytes) = w.send(Method::GET, &uri, &owner, None).await?;
+        assert_eq!(status, StatusCode::OK, "{uri}");
         assert_eq!(bytes, b"%PDF-1.7 timeline");
     }
     Ok(())
