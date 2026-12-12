@@ -11,7 +11,8 @@ import type { User } from "./User";
  * OpenStack Project Notice: a record of the Postgres table `OpenStackProjectNotice`, with the API at `/api/openstack-project-notice`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface OpenStackProjectNotice {
   _id?: string | null;
@@ -30,8 +31,6 @@ export interface OpenStackProjectNotice {
   openStackProjectId?: string;
   previewSeenAt?: Date | null;
   previewSeenByUserId?: string | null;
-  previewToken?: string | null;
-  previewedRecipient?: string | null;
   projectId?: string;
   statusPageId?: string | null;
   statusPageRows?: JSONValue | null;
@@ -63,8 +62,6 @@ export type OpenStackProjectNoticeColumn =
   | "openStackProjectId"
   | "previewSeenAt"
   | "previewSeenByUserId"
-  | "previewToken"
-  | "previewedRecipient"
   | "projectId"
   | "statusPageId"
   | "statusPageRows"
@@ -129,8 +126,6 @@ export const OpenStackProjectNoticeDescriptor: DatabaseModelDescriptor<
     openStackProjectId: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ } },
     previewSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     previewSeenByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    previewToken: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, secret: true, length: 100 },
-    previewedRecipient: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     statusPageRows: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },

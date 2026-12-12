@@ -8,14 +8,14 @@ import type { User } from "./User";
  * Scheduled Maintenance External Calendar: a record of the Postgres table `ScheduledMaintenanceExternalCalendar`, with the API at `/api/scheduled-maintenance-external-calendar`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface ScheduledMaintenanceExternalCalendar {
   _id?: string | null;
   calendarHost?: string | null;
   calendarUrl?: string;
   color?: string;
-  contentDigest?: string | null;
   createdAt?: Date | null;
   createdByActorId?: string | null;
   createdByActorType?: string | null;
@@ -49,7 +49,6 @@ export type ScheduledMaintenanceExternalCalendarColumn =
   | "calendarHost"
   | "calendarUrl"
   | "color"
-  | "contentDigest"
   | "createdAt"
   | "createdByActorId"
   | "createdByActorType"
@@ -116,7 +115,6 @@ export const ScheduledMaintenanceExternalCalendarDescriptor: DatabaseModelDescri
     calendarHost: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     calendarUrl: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, encrypted: true, access: { create: TABLE_CREATE, update: TABLE_UPDATE } },
     color: { type: "Color", sqlType: "varchar", tsType: "string", readOnRelation: true, length: 10, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    contentDigest: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },

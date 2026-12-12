@@ -8,7 +8,8 @@ import type { User } from "./User";
  * Phone Number for SMS Notifications: a record of the Postgres table `UserSMS`, with the API at `/api/user-sms`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface UserSMS {
   _id?: string | null;
@@ -27,10 +28,6 @@ export interface UserSMS {
   projectId?: string;
   updatedAt?: Date | null;
   userId?: string | null;
-  verificationCode?: string;
-  verificationCodeExpiresAt?: Date | null;
-  verificationCodeSentAt?: Date | null;
-  verificationFailedAttempts?: number;
   version?: number | null;
   createdByUser?: User | null;
   lastModifiedByUser?: User | null;
@@ -56,10 +53,6 @@ export type UserSMSColumn =
   | "projectId"
   | "updatedAt"
   | "userId"
-  | "verificationCode"
-  | "verificationCodeExpiresAt"
-  | "verificationCodeSentAt"
-  | "verificationFailedAttempts"
   | "version";
 
 /** The names of UserSMS's relations. */
@@ -118,10 +111,6 @@ export const UserSMSDescriptor: DatabaseModelDescriptor<
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     userId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    verificationCode: { type: "Text", sqlType: "varchar", tsType: "string", required: true, computed: true, length: 100 },
-    verificationCodeExpiresAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
-    verificationCodeSentAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
-    verificationFailedAttempts: { type: "Number", sqlType: "integer", tsType: "number", computed: true },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {

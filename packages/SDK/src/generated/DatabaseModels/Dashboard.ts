@@ -11,7 +11,8 @@ import type { User } from "./User";
  * Dashboard: a record of the Postgres table `Dashboard`, with the API at `/api/dashboard`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface Dashboard {
   _id?: string | null;
@@ -36,7 +37,6 @@ export interface Dashboard {
   lastModifiedByUserId?: string | null;
   logoFileId?: string | null;
   masterPassword?: string | null;
-  masterPasswordSalt?: string | null;
   name?: string;
   pageDescription?: string | null;
   pageTitle?: string | null;
@@ -81,7 +81,6 @@ export type DashboardColumn =
   | "lastModifiedByUserId"
   | "logoFileId"
   | "masterPassword"
-  | "masterPasswordSalt"
   | "name"
   | "pageDescription"
   | "pageTitle"
@@ -159,7 +158,6 @@ export const DashboardDescriptor: DatabaseModelDescriptor<
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     logoFileId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     masterPassword: { type: "Hashed String", sqlType: "varchar", tsType: "string", nullable: true, hashed: true, length: 255, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    masterPasswordSalt: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     pageDescription: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     pageTitle: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

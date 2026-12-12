@@ -11,13 +11,13 @@ import type { User } from "./User";
  * Data Asset: a record of the Postgres table `DataAsset`, with the API at `/api/data-asset`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface DataAsset {
   _id?: string | null;
   assetKey?: string;
   assetKind?: string;
-  collectionState?: JSONValue | null;
   columnCount?: number | null;
   columns?: JSONValue | null;
   createdAt?: Date | null;
@@ -67,7 +67,6 @@ export type DataAssetColumn =
   | "_id"
   | "assetKey"
   | "assetKind"
-  | "collectionState"
   | "columnCount"
   | "columns"
   | "createdAt"
@@ -150,7 +149,6 @@ export const DataAssetDescriptor: DatabaseModelDescriptor<
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     assetKey: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ } },
     assetKind: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    collectionState: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     columnCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     columns: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

@@ -14,15 +14,14 @@ import type { User } from "./User";
  * Data Security Issue: a record of the Postgres table `DataSecurityIssue`, with the API at `/api/data-security-issue`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface DataSecurityIssue {
   _id?: string | null;
   acceptedByUserId?: string | null;
   acceptedReason?: string | null;
   acceptedUntil?: Date | null;
-  aiAnalysis?: JSONValue | null;
-  aiAnalysisInputHash?: string | null;
   aiAnalysisLlmLogId?: string | null;
   aiAnalyzedAt?: Date | null;
   aiVerdict?: string | null;
@@ -51,7 +50,6 @@ export interface DataSecurityIssue {
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
   notAnIssueReason?: string | null;
-  pendingResolution?: JSONValue | null;
   projectId?: string;
   recheckRequestedAt?: Date | null;
   reopenCount?: number;
@@ -84,8 +82,6 @@ export type DataSecurityIssueColumn =
   | "acceptedByUserId"
   | "acceptedReason"
   | "acceptedUntil"
-  | "aiAnalysis"
-  | "aiAnalysisInputHash"
   | "aiAnalysisLlmLogId"
   | "aiAnalyzedAt"
   | "aiVerdict"
@@ -114,7 +110,6 @@ export type DataSecurityIssueColumn =
   | "lastModifiedByActorType"
   | "lastModifiedByUserId"
   | "notAnIssueReason"
-  | "pendingResolution"
   | "projectId"
   | "recheckRequestedAt"
   | "reopenCount"
@@ -180,8 +175,6 @@ export const DataSecurityIssueDescriptor: DatabaseModelDescriptor<
     acceptedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     acceptedReason: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 500, serverOwned: "shared", access: { read: TABLE_READ, update: TABLE_UPDATE } },
     acceptedUntil: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: true, serverOwned: "shared", access: { read: TABLE_READ, update: TABLE_UPDATE } },
-    aiAnalysis: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
-    aiAnalysisInputHash: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
     aiAnalysisLlmLogId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     aiAnalyzedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     aiVerdict: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
@@ -210,7 +203,6 @@ export const DataSecurityIssueDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     notAnIssueReason: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 500, serverOwned: "shared", access: { read: TABLE_READ, update: TABLE_UPDATE } },
-    pendingResolution: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
     recheckRequestedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     reopenCount: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },

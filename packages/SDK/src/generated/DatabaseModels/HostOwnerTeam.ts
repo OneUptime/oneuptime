@@ -10,7 +10,8 @@ import type { User } from "./User";
  * Host Team Owner: a record of the Postgres table `HostOwnerTeam`, with the API at `/api/host-owner-team`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface HostOwnerTeam {
   _id?: string | null;

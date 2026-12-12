@@ -8,7 +8,8 @@ import type { User } from "./User";
  * User Session: a record of the Postgres table `UserSession`, with the API at `/api/user-session`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface UserSession {
   _id?: string | null;
@@ -21,7 +22,6 @@ export interface UserSession {
   deviceName?: string | null;
   deviceOS?: string | null;
   deviceType?: string | null;
-  identityProviderSignOut?: JSONValue | null;
   ipAddress?: string | null;
   isRevoked?: boolean;
   lastActiveAt?: Date | null;
@@ -29,8 +29,6 @@ export interface UserSession {
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
-  refreshToken?: string;
-  refreshTokenExpiresAt?: Date;
   revokedAt?: Date | null;
   revokedReason?: string | null;
   updatedAt?: Date | null;
@@ -53,7 +51,6 @@ export type UserSessionColumn =
   | "deviceName"
   | "deviceOS"
   | "deviceType"
-  | "identityProviderSignOut"
   | "ipAddress"
   | "isRevoked"
   | "lastActiveAt"
@@ -61,8 +58,6 @@ export type UserSessionColumn =
   | "lastModifiedByActorId"
   | "lastModifiedByActorType"
   | "lastModifiedByUserId"
-  | "refreshToken"
-  | "refreshTokenExpiresAt"
   | "revokedAt"
   | "revokedReason"
   | "updatedAt"
@@ -118,7 +113,6 @@ export const UserSessionDescriptor: DatabaseModelDescriptor<
     deviceName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     deviceOS: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     deviceType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
-    identityProviderSignOut: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, encrypted: true },
     ipAddress: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     isRevoked: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
     lastActiveAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
@@ -126,8 +120,6 @@ export const UserSessionDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    refreshToken: { type: "Hashed String", sqlType: "varchar", tsType: "string", required: true, unique: true, length: 255 },
-    refreshTokenExpiresAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", required: true },
     revokedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     revokedReason: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

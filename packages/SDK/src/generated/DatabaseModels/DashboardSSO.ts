@@ -9,7 +9,8 @@ import type { User } from "./User";
  * Dashboard SSO: a record of the Postgres table `DashboardSSO`, with the API at `/api/dashboard-sso`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface DashboardSSO {
   _id?: string | null;
@@ -31,7 +32,6 @@ export interface DashboardSSO {
   name?: string;
   projectId?: string;
   publicCertificate?: string;
-  signInsEndedAt?: Date | null;
   signOnURL?: string;
   signatureMethod?: string;
   updatedAt?: Date | null;
@@ -63,7 +63,6 @@ export type DashboardSSOColumn =
   | "name"
   | "projectId"
   | "publicCertificate"
-  | "signInsEndedAt"
   | "signOnURL"
   | "signatureMethod"
   | "updatedAt"
@@ -128,7 +127,6 @@ export const DashboardSSODescriptor: DatabaseModelDescriptor<
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     publicCertificate: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardSSO"], update: TABLE_UPDATE } },
-    signInsEndedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     signOnURL: { type: "URL", sqlType: "text", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     signatureMethod: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardSSO"], update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

@@ -10,7 +10,8 @@ import type { Workflow } from "./Workflow";
  * Workflow Variable: a record of the Postgres table `WorkflowVariable`, with the API at `/api/workflow-variable`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface WorkflowVariable {
   _id?: string | null;
@@ -27,7 +28,6 @@ export interface WorkflowVariable {
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
   name?: string;
-  oauthAccessToken?: string | null;
   oauthAccessTokenExpiresAt?: Date | null;
   oauthAdditionalParameters?: JSONValue | null;
   oauthClientAuthenticationMethod?: string | null;
@@ -67,7 +67,6 @@ export type WorkflowVariableColumn =
   | "lastModifiedByActorType"
   | "lastModifiedByUserId"
   | "name"
-  | "oauthAccessToken"
   | "oauthAccessTokenExpiresAt"
   | "oauthAdditionalParameters"
   | "oauthClientAuthenticationMethod"
@@ -140,7 +139,6 @@ export const WorkflowVariableDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    oauthAccessToken: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true },
     oauthAccessTokenExpiresAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     oauthAdditionalParameters: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     oauthClientAuthenticationMethod: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

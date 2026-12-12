@@ -9,12 +9,12 @@ import type { User } from "./User";
  * Data Pipeline: a record of the Postgres table `DataPipeline`, with the API at `/api/data-pipeline`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface DataPipeline {
   _id?: string | null;
   circuitBreakerCheckedAt?: Date | null;
-  circuitBreakerReasons?: JSONValue | null;
   circuitBreakerStoppedAt?: Date | null;
   circuitBreakerStopsOnLateTables?: boolean;
   createdAt?: Date | null;
@@ -57,7 +57,6 @@ export interface DataPipeline {
 export type DataPipelineColumn =
   | "_id"
   | "circuitBreakerCheckedAt"
-  | "circuitBreakerReasons"
   | "circuitBreakerStoppedAt"
   | "circuitBreakerStopsOnLateTables"
   | "createdAt"
@@ -133,7 +132,6 @@ export const DataPipelineDescriptor: DatabaseModelDescriptor<
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     circuitBreakerCheckedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    circuitBreakerReasons: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     circuitBreakerStoppedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     circuitBreakerStopsOnLateTables: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ, update: TABLE_UPDATE } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },

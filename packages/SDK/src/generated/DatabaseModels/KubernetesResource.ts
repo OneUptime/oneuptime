@@ -10,7 +10,8 @@ import type { User } from "./User";
  * Kubernetes Resource: a record of the Postgres table `KubernetesResource`, with the API at `/api/kubernetes-resource`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface KubernetesResource {
   _id?: string | null;
@@ -54,15 +55,9 @@ export interface KubernetesResource {
   ownerReferences?: JSONValue | null;
   phase?: string | null;
   projectId?: string;
-  refreshIntervalMinutes?: number | null;
   resourceCreationTimestamp?: Date | null;
-  resourceVersion?: string | null;
-  snapshotWrittenAt?: Date | null;
   spec?: JSONValue | null;
-  specChangedAt?: Date | null;
-  specFingerprint?: string | null;
   status?: JSONValue | null;
-  statusFingerprint?: string | null;
   uid?: string | null;
   updatedAt?: Date | null;
   version?: number | null;
@@ -115,15 +110,9 @@ export type KubernetesResourceColumn =
   | "ownerReferences"
   | "phase"
   | "projectId"
-  | "refreshIntervalMinutes"
   | "resourceCreationTimestamp"
-  | "resourceVersion"
-  | "snapshotWrittenAt"
   | "spec"
-  | "specChangedAt"
-  | "specFingerprint"
   | "status"
-  | "statusFingerprint"
   | "uid"
   | "updatedAt"
   | "version";
@@ -209,15 +198,9 @@ export const KubernetesResourceDescriptor: DatabaseModelDescriptor<
     ownerReferences: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     phase: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
-    refreshIntervalMinutes: { type: "Number", sqlType: "integer", tsType: "number", nullable: true },
     resourceCreationTimestamp: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
-    resourceVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
-    snapshotWrittenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     spec: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
-    specChangedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
-    specFingerprint: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
     status: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
-    statusFingerprint: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
     uid: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },

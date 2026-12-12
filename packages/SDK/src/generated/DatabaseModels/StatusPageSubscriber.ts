@@ -11,7 +11,8 @@ import type { User } from "./User";
  * Status Page Subscriber: a record of the Postgres table `StatusPageSubscriber`, with the API at `/api/status-page-subscriber`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface StatusPageSubscriber {
   _id?: string | null;
@@ -43,7 +44,6 @@ export interface StatusPageSubscriber {
   subscriberPhone?: string | null;
   subscriberWebhook?: string | null;
   subscriptionConfirmationToken?: string | null;
-  unsubscribeToken?: string | null;
   unsubscribedAt?: Date | null;
   updatedAt?: Date | null;
   version?: number | null;
@@ -85,7 +85,6 @@ export type StatusPageSubscriberColumn =
   | "subscriberPhone"
   | "subscriberWebhook"
   | "subscriptionConfirmationToken"
-  | "unsubscribeToken"
   | "unsubscribedAt"
   | "updatedAt"
   | "version";
@@ -160,7 +159,6 @@ export const StatusPageSubscriberDescriptor: DatabaseModelDescriptor<
     subscriberPhone: { type: "Phone", sqlType: "varchar", tsType: "string", nullable: true, length: 30, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberWebhook: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     subscriptionConfirmationToken: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, secret: true, serverOwned: "always", access: { create: ["CreateStatusPageSubscriber", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"] } },
-    unsubscribeToken: { type: "Text", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true, secret: true },
     unsubscribedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },

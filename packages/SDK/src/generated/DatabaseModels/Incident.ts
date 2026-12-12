@@ -42,12 +42,11 @@ import type { XcpNgPool } from "./XcpNgPool";
  * Incident: a record of the Postgres table `Incident`, with the API at `/api/incident`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface Incident {
   _id?: string | null;
-  aiInvestigationDecision?: JSONValue | null;
-  aiInvestigationWaitUntil?: Date | null;
   alertIncidentGroupingKey?: string | null;
   alertIncidentRuleId?: string | null;
   changeMonitorStatusToId?: string | null;
@@ -58,7 +57,6 @@ export interface Incident {
   createdByUserId?: string | null;
   createdCriteriaId?: string | null;
   createdIncidentTemplateId?: string | null;
-  createdNotificationHeldAt?: Date | null;
   createdStateLog?: JSONValue | null;
   currentIncidentStateId?: string;
   customFields?: JSONValue | null;
@@ -68,7 +66,6 @@ export interface Incident {
   enableReminders?: boolean | null;
   evaluationDetails?: JSONValue | null;
   firstPagedAt?: Date | null;
-  groupingWaitKey?: string | null;
   holdsMonitors?: boolean | null;
   impactStartedAt?: Date | null;
   incidentEpisodeId?: string | null;
@@ -89,9 +86,7 @@ export interface Incident {
   monitorSummary?: JSONValue | null;
   nextReminderNotificationAt?: Date | null;
   notifySubscribersOnPostmortemPublished?: boolean | null;
-  onCallPoliciesStartedAt?: Date | null;
   pauseMonitoring?: boolean;
-  postUpdatesToWorkspaceChannels?: JSONValue | null;
   postmortemDraftWaitingSince?: Date | null;
   postmortemNote?: string | null;
   postmortemPostedAt?: Date | null;
@@ -107,8 +102,6 @@ export interface Incident {
   showPostmortemOnStatusPage?: boolean | null;
   slug?: string;
   statusPagesNotifiedOnCreation?: JSONValue | null;
-  subscriberNotificationClaimedAtOnIncidentCreated?: Date | null;
-  subscriberNotificationClaimedAtOnPostmortemPublished?: Date | null;
   subscriberNotificationStatusMessage?: string | null;
   subscriberNotificationStatusMessageOnPostmortemPublished?: string | null;
   subscriberNotificationStatusOnIncidentCreated?: string | null;
@@ -158,8 +151,6 @@ export interface Incident {
 /** The names of Incident's columns. */
 export type IncidentColumn =
   | "_id"
-  | "aiInvestigationDecision"
-  | "aiInvestigationWaitUntil"
   | "alertIncidentGroupingKey"
   | "alertIncidentRuleId"
   | "changeMonitorStatusToId"
@@ -170,7 +161,6 @@ export type IncidentColumn =
   | "createdByUserId"
   | "createdCriteriaId"
   | "createdIncidentTemplateId"
-  | "createdNotificationHeldAt"
   | "createdStateLog"
   | "currentIncidentStateId"
   | "customFields"
@@ -180,7 +170,6 @@ export type IncidentColumn =
   | "enableReminders"
   | "evaluationDetails"
   | "firstPagedAt"
-  | "groupingWaitKey"
   | "holdsMonitors"
   | "impactStartedAt"
   | "incidentEpisodeId"
@@ -201,9 +190,7 @@ export type IncidentColumn =
   | "monitorSummary"
   | "nextReminderNotificationAt"
   | "notifySubscribersOnPostmortemPublished"
-  | "onCallPoliciesStartedAt"
   | "pauseMonitoring"
-  | "postUpdatesToWorkspaceChannels"
   | "postmortemDraftWaitingSince"
   | "postmortemNote"
   | "postmortemPostedAt"
@@ -219,8 +206,6 @@ export type IncidentColumn =
   | "showPostmortemOnStatusPage"
   | "slug"
   | "statusPagesNotifiedOnCreation"
-  | "subscriberNotificationClaimedAtOnIncidentCreated"
-  | "subscriberNotificationClaimedAtOnPostmortemPublished"
   | "subscriberNotificationStatusMessage"
   | "subscriberNotificationStatusMessageOnPostmortemPublished"
   | "subscriberNotificationStatusOnIncidentCreated"
@@ -303,8 +288,6 @@ export const IncidentDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    aiInvestigationDecision: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
-    aiInvestigationWaitUntil: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     alertIncidentGroupingKey: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 500, access: { read: TABLE_READ } },
     alertIncidentRuleId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     changeMonitorStatusToId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -315,7 +298,6 @@ export const IncidentDescriptor: DatabaseModelDescriptor<
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdCriteriaId: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     createdIncidentTemplateId: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, access: { read: TABLE_READ } },
-    createdNotificationHeldAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
     createdStateLog: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     currentIncidentStateId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, serverOwned: "after-create", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     customFields: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "shared", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -325,7 +307,6 @@ export const IncidentDescriptor: DatabaseModelDescriptor<
     enableReminders: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     evaluationDetails: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     firstPagedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    groupingWaitKey: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
     holdsMonitors: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, computed: true, access: { read: TABLE_READ } },
     impactStartedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     incidentEpisodeId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { read: TABLE_READ } },
@@ -346,9 +327,7 @@ export const IncidentDescriptor: DatabaseModelDescriptor<
     monitorSummary: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     nextReminderNotificationAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     notifySubscribersOnPostmortemPublished: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    onCallPoliciesStartedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
     pauseMonitoring: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    postUpdatesToWorkspaceChannels: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     postmortemDraftWaitingSince: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     postmortemNote: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, serverOwned: "shared", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     postmortemPostedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -364,8 +343,6 @@ export const IncidentDescriptor: DatabaseModelDescriptor<
     showPostmortemOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
     statusPagesNotifiedOnCreation: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
-    subscriberNotificationClaimedAtOnIncidentCreated: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
-    subscriberNotificationClaimedAtOnPostmortemPublished: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
     subscriberNotificationStatusMessage: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberNotificationStatusMessageOnPostmortemPublished: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberNotificationStatusOnIncidentCreated: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },

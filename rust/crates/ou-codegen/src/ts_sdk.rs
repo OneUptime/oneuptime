@@ -23,9 +23,11 @@
 //! left out is typed `JSONObject`: the API answers with what the relation may read of the record
 //! (its id, and the columns it shows on a related row).
 //!
-//! Who may do what with a Postgres column is decided as the server decides it: the lists the
-//! model declares, merged as Common's `DatabaseBaseModel` merges them
-//! (`DatabaseModelSpec::merge_column_access`).
+//! So is a Postgres column no permission may set, read or change - a reset token, a key's hash,
+//! a challenge only OneUptime reads - unless a create answers it once or a relation read may
+//! return it, and so is a relation stored in such a column. Who may do what with a column is
+//! decided as the server decides it: the lists the model declares, merged as Common's
+//! `DatabaseBaseModel` merges them (`DatabaseModelSpec::merge_column_access`).
 
 use crate::files::GeneratedFiles;
 use ou_schema_ir::{ChTableDescriptor, PgTableDescriptor, CH_TABLES, PG_TABLES};
@@ -386,6 +388,13 @@ impl DatabaseColumnSpec {
     /// Whether some permission may set, read or change the column.
     pub fn has_access(&self) -> bool {
         !(self.create.is_empty() && self.read.is_empty() && self.update.is_empty())
+    }
+
+    /// Whether the API ever takes or hands out a value of the column: some permission may set,
+    /// read or change it, a create answers it once, or a relation read may return it. A column
+    /// that is none of these only OneUptime reads and writes, and the SDK leaves it out.
+    pub fn is_used(&self) -> bool {
+        self.has_access() || self.shown_once || self.read_on_relation
     }
 }
 
@@ -1176,10 +1185,29 @@ fn render_database_model(
         });
     }
 
+    // The columns the API takes or hands out, and the relations not stored in a column nobody
+    // may set, read or change.
+    let columns: Vec<&DatabaseColumnSpec> = model.columns.iter().filter(|c| c.is_used()).collect();
+    let closed: BTreeSet<&str> = model
+        .columns
+        .iter()
+        .filter(|c| !c.has_access())
+        .map(|c| c.name.as_str())
+        .collect();
+    let relations: Vec<&RelationSpec> = model
+        .relations
+        .iter()
+        .filter(|r| {
+            r.join_column
+                .as_deref()
+                .is_none_or(|column| !closed.contains(column))
+        })
+        .collect();
+
     let mut json_imports: BTreeSet<&str> = BTreeSet::new();
     let mut model_imports: BTreeSet<String> = BTreeSet::new();
     let mut fields = String::new();
-    for column in &model.columns {
+    for column in &columns {
         let ts = pg_ts_type(column.column_type.as_deref(), &column.sql_type);
         json_imports.extend(ts.json_import());
         let null = if column.nullable { " | null" } else { "" };
@@ -1190,7 +1218,7 @@ fn render_database_model(
             ts.as_typescript()
         );
     }
-    for relation in &model.relations {
+    for relation in &relations {
         let (ts, import, uses_json) = relation_type(relation, &names.type_name, by_table);
         model_imports.extend(import);
         if uses_json {
@@ -1217,30 +1245,26 @@ fn render_database_model(
     );
     let _ = write!(
         out,
-        "\n/**\n * {}: a record of the Postgres table `{}`, with {}.\n *\n * Every field is optional: a read returns the fields it selected, and a write sends the\n * fields it sets. A field that can hold null says so.\n */\nexport interface {} {{\n{fields}}}\n\n",
+        "\n/**\n * {}: a record of the Postgres table `{}`, with {}.\n *\n * Every field is optional: a read returns the fields it selected, and a write sends the\n * fields it sets. A field that can hold null says so. A column no permission may set, read\n * or change is not here, nor a relation stored in one: only OneUptime uses them.\n */\nexport interface {} {{\n{fields}}}\n\n",
         comment_text(&model.singular_name),
         comment_text(&model.table_name),
         comment_text(&path),
         names.type_name,
     );
 
-    let columns: Vec<&str> = model.columns.iter().map(|c| c.name.as_str()).collect();
-    let relations: Vec<&str> = model
-        .relations
-        .iter()
-        .map(|r| r.property_name.as_str())
-        .collect();
+    let column_names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+    let relation_names: Vec<&str> = relations.iter().map(|r| r.property_name.as_str()).collect();
     render_union(
         &mut out,
         &names.column(),
         &format!("The names of {}'s columns.", names.type_name),
-        &columns,
+        &column_names,
     );
     render_union(
         &mut out,
         &names.relation(),
         &format!("The names of {}'s relations.", names.type_name),
-        &relations,
+        &relation_names,
     );
 
     let tables = [
@@ -1268,19 +1292,30 @@ fn render_database_model(
         names.relation(),
     );
     let _ = writeln!(out, "  kind: \"Database\",");
+    // A column or relation left out is named by none of the descriptor's fields either.
+    let is_described = |name: &&str| column_names.contains(name) || relation_names.contains(name);
     for (key, value) in [
         ("className", Some(model.class_name.as_str())),
         ("tableName", Some(model.table_name.as_str())),
         ("singularName", Some(model.singular_name.as_str())),
         ("pluralName", Some(model.plural_name.as_str())),
         ("crudApiPath", model.crud_api_path.as_deref()),
-        ("tenantColumn", model.tenant_column.as_deref()),
+        (
+            "tenantColumn",
+            model.tenant_column.as_deref().filter(&is_described),
+        ),
         (
             "accessControlColumn",
-            model.access_control_column.as_deref(),
+            model.access_control_column.as_deref().filter(&is_described),
         ),
-        ("slugifyColumn", model.slugify_column.as_deref()),
-        ("saveSlugToColumn", model.save_slug_to_column.as_deref()),
+        (
+            "slugifyColumn",
+            model.slugify_column.as_deref().filter(&is_described),
+        ),
+        (
+            "saveSlugToColumn",
+            model.save_slug_to_column.as_deref().filter(&is_described),
+        ),
     ] {
         let _ = writeln!(out, "  {key}: {},", optional_literal(value));
     }
@@ -1317,7 +1352,7 @@ fn render_database_model(
     );
 
     out.push_str("  columns: {\n");
-    for column in &model.columns {
+    for column in &columns {
         let _ = writeln!(
             out,
             "    {}: {},",
@@ -1326,7 +1361,7 @@ fn render_database_model(
         );
     }
     out.push_str("  },\n  relations: {\n");
-    for relation in &model.relations {
+    for relation in &relations {
         let _ = writeln!(
             out,
             "    {}: {},",
@@ -1571,7 +1606,7 @@ fn render_index(
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "{GENERATED_HEADER}\n");
-    out.push_str("/*\n * The models some permission may use through the API. Left out are those no permission may\n * create, read, update or delete - their table access lists are all empty, so the API lets only\n * OneUptime itself and a server admin reach them. A relation to one of them is typed `JSONObject`.\n *\n");
+    out.push_str("/*\n * The models some permission may use through the API. Left out are those no permission may\n * create, read, update or delete - their table access lists are all empty, so the API lets only\n * OneUptime itself and a server admin reach them. A relation to one of them is typed `JSONObject`.\n * Left out of a model are the columns no permission may set, read or change - unless a create\n * answers one once, or a relation read may return it - and the relations stored in them.\n *\n");
     render_left_out(&mut out, "Postgres", left_out_database);
     out.push_str(" *\n");
     render_left_out(&mut out, "ClickHouse", left_out_analytics);
@@ -2066,9 +2101,9 @@ mod tests {
         assert!(plan.contains("    settings: { type: \"jsonb\", sqlType: \"jsonb\", tsType: \"JSONValue\", nullable: true, required: true, primary: true, unique: true, computed: true, encrypted: true, hashed: true, secret: true, shownOnce: true, serverOwned: \"always\", relationColumn: \"settingsId\" },"));
         assert!(plan.contains("    parent: { type: \"many-to-one\", target: \"Reseller \\\"Plan\\\"\", joinColumn: \"parentId\", nullable: true, onDelete: \"CASCADE\" },"));
         assert!(plan.contains("    elsewhere: { type: \"many-to-many\", target: \"NotAModel\", joinTable: \"PlanElsewhere\" },"));
-        assert!(plan.contains(
-            "  crudApiPath: null,\n  tenantColumn: \"projectId\",\n  accessControlColumn: null,"
-        ));
+        // The tenant column it names is no column of its own, so no field of the descriptor does.
+        assert!(plan
+            .contains("  crudApiPath: null,\n  tenantColumn: null,\n  accessControlColumn: null,"));
 
         let user = files
             .get_text("src/generated/DatabaseModels/User.ts")
@@ -2325,6 +2360,90 @@ mod tests {
         }
     }
 
+    fn many_to_one(property_name: &str, target_table: &str, join_column: &str) -> RelationSpec {
+        RelationSpec {
+            property_name: property_name.to_string(),
+            relation_type: "many-to-one".to_string(),
+            target_table: target_table.to_string(),
+            join_column: Some(join_column.to_string()),
+            ..RelationSpec::default()
+        }
+    }
+
+    #[test]
+    fn columns_no_permission_may_use_are_left_out_with_the_relations_stored_in_them() -> TestResult
+    {
+        let members: &[&str] = &["ProjectMember"];
+        let vault = DatabaseModelSpec {
+            class_name: "Vault".to_string(),
+            table_name: "Vault".to_string(),
+            access: readable(),
+            // The descriptor names a column or relation it describes, and none it leaves out.
+            tenant_column: Some("managerId".to_string()),
+            access_control_column: Some("owner".to_string()),
+            slugify_column: Some("name".to_string()),
+            save_slug_to_column: Some("resetToken".to_string()),
+            columns: vec![
+                column("name", [members, members, members]),
+                // Only OneUptime sets or reads it.
+                column("resetToken", [NOBODY, NOBODY, NOBODY]),
+                // The create that makes the record answers it, once.
+                DatabaseColumnSpec {
+                    shown_once: true,
+                    ..column("apiKey", [NOBODY, NOBODY, NOBODY])
+                },
+                // Read through a relation to the vault, whoever its own lists name.
+                DatabaseColumnSpec {
+                    read_on_relation: true,
+                    ..column("isGlobal", [NOBODY, NOBODY, NOBODY])
+                },
+                // Who owns it is OneUptime's alone; who manages it, its readers'.
+                column("ownerId", [NOBODY, NOBODY, NOBODY]),
+                column("managerId", [NOBODY, members, NOBODY]),
+            ],
+            relations: vec![
+                many_to_one("owner", "User", "ownerId"),
+                many_to_one("manager", "User", "managerId"),
+                RelationSpec {
+                    property_name: "labels".to_string(),
+                    relation_type: "many-to-many".to_string(),
+                    target_table: "Label".to_string(),
+                    join_table: Some("VaultLabel".to_string()),
+                    ..RelationSpec::default()
+                },
+            ],
+            ..DatabaseModelSpec::default()
+        };
+        let files = generate_ts_sdk(&[vault, user_model()], &[])?;
+        let text = files
+            .get_text("src/generated/DatabaseModels/Vault.ts")
+            .ok_or("Vault.ts")?;
+        for kept in [
+            "  name?: string;\n",
+            "  apiKey?: string;\n",
+            "  isGlobal?: string;\n",
+            "  managerId?: string;\n",
+            "  manager?: User;\n",
+            "  labels?: Array<JSONObject>;\n",
+            "export type VaultColumn =\n  | \"name\"\n  | \"apiKey\"\n  | \"isGlobal\"\n  | \"managerId\";",
+            "export type VaultRelation =\n  | \"manager\"\n  | \"labels\";",
+            "    apiKey: { type: \"Text\", sqlType: \"varchar\", tsType: \"string\", shownOnce: true },",
+            "    isGlobal: { type: \"Text\", sqlType: \"varchar\", tsType: \"string\", readOnRelation: true },",
+            "    managerId: { type: \"Text\", sqlType: \"varchar\", tsType: \"string\", access: { read: TABLE_READ } },",
+            "A column no permission may set, read\n * or change is not here, nor a relation stored in one",
+            "  tenantColumn: \"managerId\",\n  accessControlColumn: null,\n  slugifyColumn: \"name\",\n  saveSlugToColumn: null,\n",
+        ] {
+            assert!(text.contains(kept), "Vault.ts lacks {kept:?}");
+        }
+        for left_out in ["resetToken", "ownerId", "owner?:", "owner:", "\"owner\""] {
+            assert!(!text.contains(left_out), "Vault.ts names {left_out:?}");
+        }
+        let index = files.get_text("src/generated/Index.ts").ok_or("Index.ts")?;
+        assert!(index
+            .contains("Left out of a model are the columns no permission may set, read or change"));
+        Ok(())
+    }
+
     /// A column's lists after the merge: create, read, update.
     fn lists_of(model: &DatabaseModelSpec, name: &str) -> Option<[Vec<String>; 3]> {
         model
@@ -2484,7 +2603,7 @@ mod tests {
         // A person's reset and sign-in tokens are OneUptime's alone.
         let user = schema_ir_spec("User")?;
         for token in ["resetPasswordToken", "magicLinkToken"] {
-            assert!(!column_of(&user, token)?.has_access(), "{token}");
+            assert!(!column_of(&user, token)?.is_used(), "{token}");
         }
         // Project API Key reads when a project was created, in the SSO marker's place.
         let project = schema_ir_spec("Project")?;
@@ -2523,7 +2642,7 @@ mod tests {
         );
         // A probe's being global is read through relations alone.
         let is_global = column_of(&schema_ir_spec("Probe")?, "isGlobalProbe")?;
-        assert!(!is_global.has_access() && is_global.read_on_relation);
+        assert!(!is_global.has_access() && is_global.is_used());
         Ok(())
     }
 
@@ -2665,6 +2784,19 @@ mod tests {
         ] {
             assert!(incident.contains(expected), "Incident.ts lacks {expected:?}");
         }
+
+        // A person's tokens are OneUptime's alone; the relation that names who created a chat
+        // message is stored in a column no permission may read.
+        let user = first
+            .get_text("src/generated/DatabaseModels/User.ts")
+            .ok_or("User.ts")?;
+        for token in ["resetPasswordToken", "magicLinkToken"] {
+            assert!(!user.contains(token), "User.ts names {token}");
+        }
+        let message = first
+            .get_text("src/generated/DatabaseModels/AIConversationMessage.ts")
+            .ok_or("AIConversationMessage.ts")?;
+        assert!(!message.contains("createdByUser"));
 
         // The table whose name has a space is exported under its class name.
         let plan = first

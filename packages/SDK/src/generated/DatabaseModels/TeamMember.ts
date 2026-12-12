@@ -9,30 +9,22 @@ import type { User } from "./User";
  * Team Member: a record of the Postgres table `TeamMember`, with the API at `/api/team-member`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface TeamMember {
   _id?: string | null;
   createdAt?: Date | null;
-  createdByActorId?: string | null;
-  createdByActorType?: string | null;
-  createdByUserId?: string | null;
   deletedAt?: Date | null;
   hasAcceptedInvitation?: boolean;
   invitationAcceptedAt?: Date | null;
   inviteeEmail?: string | null;
   inviteeName?: string | null;
-  lastModifiedAt?: Date | null;
-  lastModifiedByActorId?: string | null;
-  lastModifiedByActorType?: string | null;
-  lastModifiedByUserId?: string | null;
   projectId?: string;
   teamId?: string | null;
   updatedAt?: Date | null;
   userId?: string;
   version?: number | null;
-  createdByUser?: User | null;
-  lastModifiedByUser?: User | null;
   project?: Project | null;
   team?: Team | null;
   user?: User;
@@ -42,18 +34,11 @@ export interface TeamMember {
 export type TeamMemberColumn =
   | "_id"
   | "createdAt"
-  | "createdByActorId"
-  | "createdByActorType"
-  | "createdByUserId"
   | "deletedAt"
   | "hasAcceptedInvitation"
   | "invitationAcceptedAt"
   | "inviteeEmail"
   | "inviteeName"
-  | "lastModifiedAt"
-  | "lastModifiedByActorId"
-  | "lastModifiedByActorType"
-  | "lastModifiedByUserId"
   | "projectId"
   | "teamId"
   | "updatedAt"
@@ -62,8 +47,6 @@ export type TeamMemberColumn =
 
 /** The names of TeamMember's relations. */
 export type TeamMemberRelation =
-  | "createdByUser"
-  | "lastModifiedByUser"
   | "project"
   | "team"
   | "user";
@@ -103,18 +86,11 @@ export const TeamMemberDescriptor: DatabaseModelDescriptor<
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     hasAcceptedInvitation: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["CurrentUser"] } },
     invitationAcceptedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadProjectTeam"], update: ["CurrentUser"] } },
     inviteeEmail: { type: "Email", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     inviteeName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["InviteProjectTeamMembers", "ProjectAdmin", "ProjectOwner"] } },
-    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
-    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     teamId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -122,8 +98,6 @@ export const TeamMemberDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
     project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
     team: { type: "many-to-one", target: "Team", joinColumn: "teamId", nullable: true, onDelete: "CASCADE" },
     user: { type: "many-to-one", target: "User", joinColumn: "userId", onDelete: "CASCADE" },

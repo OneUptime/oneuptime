@@ -10,23 +10,16 @@ import type { User } from "./User";
  * AI Run Event: a record of the Postgres table `AIRunEvent`, with the API at `/api/ai-run-event`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface AIRunEvent {
   _id?: string | null;
   aiRunId?: string;
   citationId?: string | null;
-  contentPayload?: JSONValue | null;
   createdAt?: Date | null;
-  createdByActorId?: string | null;
-  createdByActorType?: string | null;
-  createdByUserId?: string | null;
   deletedAt?: Date | null;
   eventType?: string;
-  lastModifiedAt?: Date | null;
-  lastModifiedByActorId?: string | null;
-  lastModifiedByActorType?: string | null;
-  lastModifiedByUserId?: string | null;
   projectId?: string;
   resultSummary?: JSONValue | null;
   sequence?: number;
@@ -36,8 +29,6 @@ export interface AIRunEvent {
   userId?: string | null;
   version?: number | null;
   aiRun?: AIRun;
-  createdByUser?: User | null;
-  lastModifiedByUser?: User | null;
   project?: Project;
   user?: User | null;
 }
@@ -47,17 +38,9 @@ export type AIRunEventColumn =
   | "_id"
   | "aiRunId"
   | "citationId"
-  | "contentPayload"
   | "createdAt"
-  | "createdByActorId"
-  | "createdByActorType"
-  | "createdByUserId"
   | "deletedAt"
   | "eventType"
-  | "lastModifiedAt"
-  | "lastModifiedByActorId"
-  | "lastModifiedByActorType"
-  | "lastModifiedByUserId"
   | "projectId"
   | "resultSummary"
   | "sequence"
@@ -70,8 +53,6 @@ export type AIRunEventColumn =
 /** The names of AIRunEvent's relations. */
 export type AIRunEventRelation =
   | "aiRun"
-  | "createdByUser"
-  | "lastModifiedByUser"
   | "project"
   | "user";
 
@@ -111,17 +92,9 @@ export const AIRunEventDescriptor: DatabaseModelDescriptor<
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     aiRunId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
     citationId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
-    contentPayload: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     eventType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
-    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
-    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
     resultSummary: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     sequence: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: TABLE_READ } },
@@ -133,8 +106,6 @@ export const AIRunEventDescriptor: DatabaseModelDescriptor<
   },
   relations: {
     aiRun: { type: "many-to-one", target: "AIRun", joinColumn: "aiRunId", onDelete: "CASCADE" },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
     project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE" },
     user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true, onDelete: "SET NULL" },
   },

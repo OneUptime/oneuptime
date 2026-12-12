@@ -13,7 +13,8 @@ import type { User } from "./User";
  * Service Level Objective: a record of the Postgres table `ServiceLevelObjective`, with the API at `/api/service-level-objective`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface ServiceLevelObjective {
   _id?: string | null;
@@ -38,7 +39,6 @@ export interface ServiceLevelObjective {
   errorBudgetRemainingSeconds?: number | null;
   errorBudgetTotalEvents?: number | null;
   errorBudgetTotalSeconds?: number | null;
-  eventAccumulationFingerprint?: string | null;
   firstAccumulatedBucketStartAt?: Date | null;
   goodEventCount?: number | null;
   isArchived?: boolean;
@@ -103,7 +103,6 @@ export type ServiceLevelObjectiveColumn =
   | "errorBudgetRemainingSeconds"
   | "errorBudgetTotalEvents"
   | "errorBudgetTotalSeconds"
-  | "eventAccumulationFingerprint"
   | "firstAccumulatedBucketStartAt"
   | "goodEventCount"
   | "isArchived"
@@ -201,7 +200,6 @@ export const ServiceLevelObjectiveDescriptor: DatabaseModelDescriptor<
     errorBudgetRemainingSeconds: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: TABLE_READ } },
     errorBudgetTotalEvents: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: TABLE_READ } },
     errorBudgetTotalSeconds: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: TABLE_READ } },
-    eventAccumulationFingerprint: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
     firstAccumulatedBucketStartAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     goodEventCount: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: TABLE_READ } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

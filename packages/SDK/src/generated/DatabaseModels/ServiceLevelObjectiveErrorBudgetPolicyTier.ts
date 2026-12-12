@@ -14,7 +14,8 @@ import type { User } from "./User";
  * SLO Error Budget Policy Tier: a record of the Postgres table `ServiceLevelObjectiveErrorBudgetPolicyTier`, with the API at `/api/service-level-objective-error-budget-policy-tier`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface ServiceLevelObjectiveErrorBudgetPolicyTier {
   _id?: string | null;

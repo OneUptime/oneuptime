@@ -11,7 +11,8 @@ import type { User } from "./User";
  * Cloud Account: a record of the Postgres table `CloudAccount`, with the API at `/api/cloud-account`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface CloudAccount {
   _id?: string | null;
@@ -19,7 +20,6 @@ export interface CloudAccount {
   aiAccessConfiguredAt?: Date | null;
   aiAccessLastError?: string | null;
   aiAccessLastVerifiedAt?: Date | null;
-  aiAgentKeys?: JSONValue | null;
   aiAgentResetAt?: Date | null;
   aiCommandAllowlist?: JSONValue | null;
   aiRemediationMode?: string;
@@ -64,7 +64,6 @@ export type CloudAccountColumn =
   | "aiAccessConfiguredAt"
   | "aiAccessLastError"
   | "aiAccessLastVerifiedAt"
-  | "aiAgentKeys"
   | "aiAgentResetAt"
   | "aiCommandAllowlist"
   | "aiRemediationMode"
@@ -142,7 +141,6 @@ export const CloudAccountDescriptor: DatabaseModelDescriptor<
     aiAccessConfiguredAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastError: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastVerifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    aiAgentKeys: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     aiAgentResetAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     aiCommandAllowlist: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     aiRemediationMode: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, serverOwned: "shared", access: { read: TABLE_READ, update: TABLE_UPDATE } },

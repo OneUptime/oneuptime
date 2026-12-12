@@ -3,33 +3,27 @@
 import type { DatabaseModelDescriptor, PermissionList } from "../../runtime/Descriptor";
 import type { JSONValue } from "../../runtime/Json";
 import type { File } from "./File";
-import type { Project } from "./Project";
 
 /**
  * User: a record of the Postgres table `User`, with the API at `/api/user`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface User {
   _id?: string | null;
-  alertPhoneVerificationCode?: string | null;
-  alertPhoneVerificationCodeRequestTime?: Date | null;
   clickIds?: JSONValue | null;
   clockFormat?: string | null;
   companyName?: string | null;
   companyPhoneNumber?: string | null;
   companySize?: string | null;
   createdAt?: Date | null;
-  createdByActorId?: string | null;
-  createdByActorType?: string | null;
-  createdByUserId?: string | null;
   deletedAt?: Date | null;
   disableDashboardRecording?: boolean | null;
   disableFeedbackQuestions?: boolean | null;
   email?: string;
   enableTwoFactorAuth?: boolean | null;
-  feedbackQuestionsAsked?: JSONValue | null;
   firstTouchAttribution?: JSONValue | null;
   gadCampaignId?: string | null;
   gadSource?: string | null;
@@ -37,32 +31,15 @@ export interface User {
   isCompanyPhoneNumberAddedByAdmin?: boolean;
   isDisabled?: boolean;
   isEmailVerified?: boolean | null;
-  isMasterAdmin?: boolean;
-  isPasswordGenerated?: boolean;
   jobRole?: string | null;
   language?: string | null;
-  lastActive?: Date | null;
-  lastModifiedAt?: Date | null;
-  lastModifiedByActorId?: string | null;
-  lastModifiedByActorType?: string | null;
-  lastModifiedByUserId?: string | null;
-  magicLinkExpires?: Date | null;
-  magicLinkToken?: string | null;
   name?: string | null;
   newUnverifiedTemporaryEmail?: string | null;
   newUnverifiedTemporaryEmailExpires?: Date | null;
   password?: string | null;
-  passwordSalt?: string | null;
-  paymentFailedDate?: Date | null;
-  paymentProviderCustomerId?: string | null;
   profilePictureId?: string | null;
   promotionName?: string | null;
   referral?: string | null;
-  resetPasswordExpires?: Date | null;
-  resetPasswordToken?: string | null;
-  sampleProjectId?: string | null;
-  slug?: string;
-  tempAlertPhoneNumber?: string | null;
   timezone?: string | null;
   twoFactorAuthEnabled?: boolean;
   updatedAt?: Date | null;
@@ -77,36 +54,23 @@ export interface User {
   utmTerm?: string | null;
   utmUrl?: string | null;
   version?: number | null;
-  webauthnAuthenticationChallenge?: string | null;
-  webauthnAuthenticationChallengeExpiresAt?: Date | null;
-  webauthnRegistrationChallenge?: string | null;
-  webauthnRegistrationChallengeExpiresAt?: Date | null;
-  createdByUser?: User | null;
-  lastModifiedByUser?: User | null;
   profilePictureFile?: File | null;
-  sampleProject?: Project | null;
 }
 
 /** The names of User's columns. */
 export type UserColumn =
   | "_id"
-  | "alertPhoneVerificationCode"
-  | "alertPhoneVerificationCodeRequestTime"
   | "clickIds"
   | "clockFormat"
   | "companyName"
   | "companyPhoneNumber"
   | "companySize"
   | "createdAt"
-  | "createdByActorId"
-  | "createdByActorType"
-  | "createdByUserId"
   | "deletedAt"
   | "disableDashboardRecording"
   | "disableFeedbackQuestions"
   | "email"
   | "enableTwoFactorAuth"
-  | "feedbackQuestionsAsked"
   | "firstTouchAttribution"
   | "gadCampaignId"
   | "gadSource"
@@ -114,32 +78,15 @@ export type UserColumn =
   | "isCompanyPhoneNumberAddedByAdmin"
   | "isDisabled"
   | "isEmailVerified"
-  | "isMasterAdmin"
-  | "isPasswordGenerated"
   | "jobRole"
   | "language"
-  | "lastActive"
-  | "lastModifiedAt"
-  | "lastModifiedByActorId"
-  | "lastModifiedByActorType"
-  | "lastModifiedByUserId"
-  | "magicLinkExpires"
-  | "magicLinkToken"
   | "name"
   | "newUnverifiedTemporaryEmail"
   | "newUnverifiedTemporaryEmailExpires"
   | "password"
-  | "passwordSalt"
-  | "paymentFailedDate"
-  | "paymentProviderCustomerId"
   | "profilePictureId"
   | "promotionName"
   | "referral"
-  | "resetPasswordExpires"
-  | "resetPasswordToken"
-  | "sampleProjectId"
-  | "slug"
-  | "tempAlertPhoneNumber"
   | "timezone"
   | "twoFactorAuthEnabled"
   | "updatedAt"
@@ -153,18 +100,11 @@ export type UserColumn =
   | "utmSourcePlatform"
   | "utmTerm"
   | "utmUrl"
-  | "version"
-  | "webauthnAuthenticationChallenge"
-  | "webauthnAuthenticationChallengeExpiresAt"
-  | "webauthnRegistrationChallenge"
-  | "webauthnRegistrationChallengeExpiresAt";
+  | "version";
 
 /** The names of User's relations. */
 export type UserRelation =
-  | "createdByUser"
-  | "lastModifiedByUser"
-  | "profilePictureFile"
-  | "sampleProject";
+  | "profilePictureFile";
 
 const TABLE_CREATE: PermissionList = [];
 const TABLE_READ: PermissionList = ["CurrentUser"];
@@ -186,7 +126,7 @@ export const UserDescriptor: DatabaseModelDescriptor<
   tenantColumn: null,
   accessControlColumn: null,
   slugifyColumn: "name",
-  saveSlugToColumn: "slug",
+  saveSlugToColumn: null,
   isMultiTenantQueryAllowed: false,
   allowUserQueryWithoutTenant: true,
   allowAccessIfSubscriptionIsUnpaid: true,
@@ -200,23 +140,17 @@ export const UserDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
-    alertPhoneVerificationCode: { type: "One Time Password", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 8 },
-    alertPhoneVerificationCodeRequestTime: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     clickIds: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: ["Public"] } },
     clockFormat: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     companyName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },
     companyPhoneNumber: { type: "Phone", sqlType: "varchar", tsType: "string", nullable: true, length: 30, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },
     companySize: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
-    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     disableDashboardRecording: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     disableFeedbackQuestions: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     email: { type: "Email", sqlType: "varchar", tsType: "string", required: true, unique: true, readOnRelation: true, length: 100, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },
     enableTwoFactorAuth: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: ["CurrentUser"], read: TABLE_READ, update: TABLE_UPDATE } },
-    feedbackQuestionsAsked: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     firstTouchAttribution: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: ["Public"] } },
     gadCampaignId: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: ["Public"] } },
     gadSource: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: ["Public"] } },
@@ -224,32 +158,15 @@ export const UserDescriptor: DatabaseModelDescriptor<
     isCompanyPhoneNumberAddedByAdmin: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
     isDisabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["CustomerSupport"], update: ["CustomerSupport"] } },
     isEmailVerified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ } },
-    isMasterAdmin: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true },
-    isPasswordGenerated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true },
     jobRole: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },
     language: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ, update: TABLE_UPDATE } },
-    lastActive: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
-    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
-    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    magicLinkExpires: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
-    magicLinkToken: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, secret: true, length: 100 },
     name: { type: "Name", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 50, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },
     newUnverifiedTemporaryEmail: { type: "Email", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     newUnverifiedTemporaryEmailExpires: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     password: { type: "Hashed String", sqlType: "varchar", tsType: "string", nullable: true, hashed: true, length: 255, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },
-    passwordSalt: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    paymentFailedDate: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
-    paymentProviderCustomerId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
     profilePictureId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     promotionName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: ["Public"] } },
     referral: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },
-    resetPasswordExpires: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
-    resetPasswordToken: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, secret: true, length: 100 },
-    sampleProjectId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true },
-    slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100 },
-    tempAlertPhoneNumber: { type: "Phone", sqlType: "varchar", tsType: "string", nullable: true, length: 30 },
     timezone: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     twoFactorAuthEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, readOnRelation: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
@@ -264,15 +181,8 @@ export const UserDescriptor: DatabaseModelDescriptor<
     utmTerm: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: ["Public"] } },
     utmUrl: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: ["Public"] } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
-    webauthnAuthenticationChallenge: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
-    webauthnAuthenticationChallengeExpiresAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
-    webauthnRegistrationChallenge: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
-    webauthnRegistrationChallengeExpiresAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
   },
   relations: {
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
     profilePictureFile: { type: "many-to-one", target: "File", joinColumn: "profilePictureId", nullable: true, onDelete: "SET NULL" },
-    sampleProject: { type: "many-to-one", target: "Project", joinColumn: "sampleProjectId", nullable: true, onDelete: "CASCADE" },
   },
 };

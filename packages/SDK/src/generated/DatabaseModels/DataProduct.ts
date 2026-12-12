@@ -13,7 +13,8 @@ import type { User } from "./User";
  * Data Product: a record of the Postgres table `DataProduct`, with the API at `/api/data-product`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface DataProduct {
   _id?: string | null;

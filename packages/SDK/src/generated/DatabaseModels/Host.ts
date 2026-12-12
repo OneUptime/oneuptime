@@ -18,7 +18,8 @@ import type { User } from "./User";
  * Host: a record of the Postgres table `Host`, with the API at `/api/host`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface Host {
   _id?: string | null;
@@ -37,8 +38,6 @@ export interface Host {
   cloudProvider?: string | null;
   cloudRegion?: string | null;
   collectionAddress?: string | null;
-  collectionClaimedAt?: Date | null;
-  collectionClaimedByProbeId?: string | null;
   collectionErrorCode?: string | null;
   collectionErrorMessage?: string | null;
   collectionIntervalInMinutes?: number | null;
@@ -153,8 +152,6 @@ export type HostColumn =
   | "cloudProvider"
   | "cloudRegion"
   | "collectionAddress"
-  | "collectionClaimedAt"
-  | "collectionClaimedByProbeId"
   | "collectionErrorCode"
   | "collectionErrorMessage"
   | "collectionIntervalInMinutes"
@@ -302,8 +299,6 @@ export const HostDescriptor: DatabaseModelDescriptor<
     cloudProvider: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     cloudRegion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     collectionAddress: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    collectionClaimedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
-    collectionClaimedByProbeId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true },
     collectionErrorCode: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     collectionErrorMessage: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },
     collectionIntervalInMinutes: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

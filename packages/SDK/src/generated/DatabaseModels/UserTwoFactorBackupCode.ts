@@ -7,11 +7,11 @@ import type { User } from "./User";
  * Two Factor Backup Code: a record of the Postgres table `UserTwoFactorBackupCode`, with the API at `/api/user-two-factor-backup-code`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface UserTwoFactorBackupCode {
   _id?: string | null;
-  codeHash?: string;
   createdAt?: Date | null;
   createdByActorId?: string | null;
   createdByActorType?: string | null;
@@ -31,7 +31,6 @@ export interface UserTwoFactorBackupCode {
 /** The names of UserTwoFactorBackupCode's columns. */
 export type UserTwoFactorBackupCodeColumn =
   | "_id"
-  | "codeHash"
   | "createdAt"
   | "createdByActorId"
   | "createdByActorType"
@@ -84,7 +83,6 @@ export const UserTwoFactorBackupCodeDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
-    codeHash: { type: "Text", sqlType: "varchar", tsType: "string", length: 100 },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },

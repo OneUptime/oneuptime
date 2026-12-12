@@ -9,7 +9,8 @@ import type { User } from "./User";
  * Form SSO: a record of the Postgres table `FormSSO`, with the API at `/api/form-sso`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface FormSSO {
   _id?: string | null;
@@ -31,7 +32,6 @@ export interface FormSSO {
   name?: string;
   projectId?: string;
   publicCertificate?: string;
-  signInsEndedAt?: Date | null;
   signOnURL?: string;
   signatureMethod?: string;
   updatedAt?: Date | null;
@@ -63,7 +63,6 @@ export type FormSSOColumn =
   | "name"
   | "projectId"
   | "publicCertificate"
-  | "signInsEndedAt"
   | "signOnURL"
   | "signatureMethod"
   | "updatedAt"
@@ -128,7 +127,6 @@ export const FormSSODescriptor: DatabaseModelDescriptor<
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     publicCertificate: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"], update: TABLE_UPDATE } },
-    signInsEndedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     signOnURL: { type: "URL", sqlType: "text", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     signatureMethod: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"], update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

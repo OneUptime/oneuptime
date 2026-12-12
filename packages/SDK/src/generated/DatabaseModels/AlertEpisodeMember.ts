@@ -11,7 +11,8 @@ import type { User } from "./User";
  * Alert Episode Member: a record of the Postgres table `AlertEpisodeMember`, with the API at `/api/alert-episode-member`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface AlertEpisodeMember {
   _id?: string | null;
@@ -25,7 +26,6 @@ export interface AlertEpisodeMember {
   createdByActorType?: string | null;
   createdByUserId?: string | null;
   deletedAt?: Date | null;
-  isFirstMembership?: boolean;
   isOwnerNotifiedOfAlertAdded?: boolean;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
@@ -57,7 +57,6 @@ export type AlertEpisodeMemberColumn =
   | "createdByActorType"
   | "createdByUserId"
   | "deletedAt"
-  | "isFirstMembership"
   | "isOwnerNotifiedOfAlertAdded"
   | "lastModifiedAt"
   | "lastModifiedByActorId"
@@ -122,7 +121,6 @@ export const AlertEpisodeMemberDescriptor: DatabaseModelDescriptor<
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isFirstMembership: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true },
     isOwnerNotifiedOfAlertAdded: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },

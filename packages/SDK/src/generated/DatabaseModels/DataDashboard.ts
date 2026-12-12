@@ -11,7 +11,8 @@ import type { User } from "./User";
  * BI Dashboard: a record of the Postgres table `DataDashboard`, with the API at `/api/data-dashboard`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface DataDashboard {
   _id?: string | null;
@@ -40,7 +41,6 @@ export interface DataDashboard {
   updatedAt?: Date | null;
   upstream?: JSONValue | null;
   url?: string | null;
-  usageLedger?: JSONValue | null;
   usageSummary?: JSONValue | null;
   version?: number | null;
   viewCount?: number | null;
@@ -80,7 +80,6 @@ export type DataDashboardColumn =
   | "updatedAt"
   | "upstream"
   | "url"
-  | "usageLedger"
   | "usageSummary"
   | "version"
   | "viewCount"
@@ -153,7 +152,6 @@ export const DataDashboardDescriptor: DatabaseModelDescriptor<
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     upstream: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     url: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },
-    usageLedger: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     usageSummary: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
     viewCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: TABLE_READ } },

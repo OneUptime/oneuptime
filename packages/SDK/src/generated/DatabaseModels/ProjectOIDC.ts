@@ -10,7 +10,8 @@ import type { User } from "./User";
  * OIDC: a record of the Postgres table `ProjectOIDC`, with the API at `/api/project-oidc`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface ProjectOIDC {
   _id?: string | null;
@@ -35,7 +36,6 @@ export interface ProjectOIDC {
   nameClaimName?: string;
   projectId?: string;
   scopes?: string;
-  signInsEndedAt?: Date | null;
   signOutOfIdentityProvider?: boolean | null;
   updatedAt?: Date | null;
   version?: number | null;
@@ -70,7 +70,6 @@ export type ProjectOIDCColumn =
   | "nameClaimName"
   | "projectId"
   | "scopes"
-  | "signInsEndedAt"
   | "signOutOfIdentityProvider"
   | "updatedAt"
   | "version";
@@ -138,7 +137,6 @@ export const ProjectOIDCDescriptor: DatabaseModelDescriptor<
     nameClaimName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadProjectOIDC"], update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "Public", "ReadProjectOIDC", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"] } },
     scopes: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadProjectOIDC"], update: TABLE_UPDATE } },
-    signInsEndedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     signOutOfIdentityProvider: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectOIDC", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"], update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },

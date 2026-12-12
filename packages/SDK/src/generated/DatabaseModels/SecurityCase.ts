@@ -14,7 +14,8 @@ import type { User } from "./User";
  * Security Case: a record of the Postgres table `SecurityCase`, with the API at `/api/security-case`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface SecurityCase {
   _id?: string | null;
@@ -58,7 +59,6 @@ export interface SecurityCase {
   description?: string | null;
   detectionCount?: number;
   entities?: JSONValue | null;
-  exposureAssessment?: JSONValue | null;
   firstDetectedAt?: Date | null;
   groupingKey?: string | null;
   incidentId?: string | null;
@@ -137,7 +137,6 @@ export type SecurityCaseColumn =
   | "description"
   | "detectionCount"
   | "entities"
-  | "exposureAssessment"
   | "firstDetectedAt"
   | "groupingKey"
   | "incidentId"
@@ -249,7 +248,6 @@ export const SecurityCaseDescriptor: DatabaseModelDescriptor<
     description: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     detectionCount: { type: "Number", sqlType: "integer", tsType: "number", computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     entities: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    exposureAssessment: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     firstDetectedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     groupingKey: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 500, access: { read: TABLE_READ } },
     incidentId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },

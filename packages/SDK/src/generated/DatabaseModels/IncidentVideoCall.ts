@@ -12,12 +12,12 @@ import type { WorkspaceNotificationRule } from "./WorkspaceNotificationRule";
  * Incident Video Call: a record of the Postgres table `IncidentVideoCall`, with the API at `/api/incident-video-call`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface IncidentVideoCall {
   _id?: string | null;
   callSummary?: JSONValue | null;
-  callSummaryPosts?: JSONValue | null;
   callSummaryStatus?: string | null;
   callSummaryStatusMessage?: string | null;
   callSummaryUpdatedAt?: Date | null;
@@ -48,8 +48,6 @@ export interface IncidentVideoCall {
   transcriptFetchReason?: string | null;
   transcriptFetchStatus?: string | null;
   transcriptInfo?: JSONValue | null;
-  transcriptSignInAccountId?: string | null;
-  transcriptSignInRemovedAt?: Date | null;
   transcriptSource?: string | null;
   updatedAt?: Date | null;
   version?: number | null;
@@ -69,7 +67,6 @@ export interface IncidentVideoCall {
 export type IncidentVideoCallColumn =
   | "_id"
   | "callSummary"
-  | "callSummaryPosts"
   | "callSummaryStatus"
   | "callSummaryStatusMessage"
   | "callSummaryUpdatedAt"
@@ -100,8 +97,6 @@ export type IncidentVideoCallColumn =
   | "transcriptFetchReason"
   | "transcriptFetchStatus"
   | "transcriptInfo"
-  | "transcriptSignInAccountId"
-  | "transcriptSignInRemovedAt"
   | "transcriptSource"
   | "updatedAt"
   | "version"
@@ -154,7 +149,6 @@ export const IncidentVideoCallDescriptor: DatabaseModelDescriptor<
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     callSummary: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
-    callSummaryPosts: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     callSummaryStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     callSummaryStatusMessage: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 500, access: { read: TABLE_READ } },
     callSummaryUpdatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
@@ -185,8 +179,6 @@ export const IncidentVideoCallDescriptor: DatabaseModelDescriptor<
     transcriptFetchReason: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     transcriptFetchStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     transcriptInfo: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
-    transcriptSignInAccountId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    transcriptSignInRemovedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
     transcriptSource: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },

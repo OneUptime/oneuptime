@@ -10,7 +10,8 @@ import type { User } from "./User";
  * Kubernetes AI Agent: a record of the Postgres table `KubernetesAiAgent`, with no API of its own.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface KubernetesAiAgent {
   _id?: string | null;
@@ -20,7 +21,6 @@ export interface KubernetesAiAgent {
   createdByActorId?: string | null;
   createdByActorType?: string | null;
   deletedAt?: Date | null;
-  keyHash?: string | null;
   kubernetesClusterId?: string;
   lastAliveAt?: Date | null;
   lastModifiedAt?: Date | null;
@@ -49,7 +49,6 @@ export type KubernetesAiAgentColumn =
   | "createdByActorId"
   | "createdByActorType"
   | "deletedAt"
-  | "keyHash"
   | "kubernetesClusterId"
   | "lastAliveAt"
   | "lastModifiedAt"
@@ -111,7 +110,6 @@ export const KubernetesAiAgentDescriptor: DatabaseModelDescriptor<
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    keyHash: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
     kubernetesClusterId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
     lastAliveAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },

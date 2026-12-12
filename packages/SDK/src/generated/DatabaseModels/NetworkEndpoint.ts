@@ -10,17 +10,16 @@ import type { User } from "./User";
  * Network Endpoint: a record of the Postgres table `NetworkEndpoint`, with the API at `/api/network-endpoint`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface NetworkEndpoint {
   _id?: string | null;
   attachedInterfaceIndex?: number | null;
   attachedNetworkDeviceId?: string;
   attachedPortName?: string | null;
-  attachmentSeenAt?: Date | null;
   attachmentSource?: string | null;
   classification?: string | null;
-  coarseLastSeenAt?: Date | null;
   createdAt?: Date | null;
   createdByActorId?: string | null;
   createdByActorType?: string | null;
@@ -55,10 +54,8 @@ export type NetworkEndpointColumn =
   | "attachedInterfaceIndex"
   | "attachedNetworkDeviceId"
   | "attachedPortName"
-  | "attachmentSeenAt"
   | "attachmentSource"
   | "classification"
-  | "coarseLastSeenAt"
   | "createdAt"
   | "createdByActorId"
   | "createdByActorType"
@@ -126,10 +123,8 @@ export const NetworkEndpointDescriptor: DatabaseModelDescriptor<
     attachedInterfaceIndex: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     attachedNetworkDeviceId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
     attachedPortName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
-    attachmentSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     attachmentSource: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     classification: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    coarseLastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },

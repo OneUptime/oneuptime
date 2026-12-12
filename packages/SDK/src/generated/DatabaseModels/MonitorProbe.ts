@@ -11,7 +11,8 @@ import type { User } from "./User";
  * Monitor Probe: a record of the Postgres table `MonitorProbe`, with the API at `/api/monitor-probe`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface MonitorProbe {
   _id?: string | null;
@@ -21,7 +22,6 @@ export interface MonitorProbe {
   createdByUserId?: string | null;
   deletedAt?: Date | null;
   isEnabled?: boolean;
-  lastCheckTimes?: JSONValue | null;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -50,7 +50,6 @@ export type MonitorProbeColumn =
   | "createdByUserId"
   | "deletedAt"
   | "isEnabled"
-  | "lastCheckTimes"
   | "lastModifiedAt"
   | "lastModifiedByActorId"
   | "lastModifiedByActorType"
@@ -112,7 +111,6 @@ export const MonitorProbeDescriptor: DatabaseModelDescriptor<
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditMonitorProbe", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"] } },
-    lastCheckTimes: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },

@@ -11,17 +11,15 @@ import type { User } from "./User";
  * Data Store Finding: a record of the Postgres table `DataStoreFinding`, with the API at `/api/data-store-finding`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface DataStoreFinding {
   _id?: string | null;
   aiReason?: string | null;
-  aiScrubRuleInputHash?: string | null;
-  aiScrubRules?: JSONValue | null;
   aiVerdict?: string | null;
   aiVerdictAnalysis?: JSONValue | null;
   aiVerdictAt?: Date | null;
-  aiVerdictInputHash?: string | null;
   confidence?: string;
   createdAt?: Date | null;
   createdByActorId?: string | null;
@@ -75,12 +73,9 @@ export interface DataStoreFinding {
 export type DataStoreFindingColumn =
   | "_id"
   | "aiReason"
-  | "aiScrubRuleInputHash"
-  | "aiScrubRules"
   | "aiVerdict"
   | "aiVerdictAnalysis"
   | "aiVerdictAt"
-  | "aiVerdictInputHash"
   | "confidence"
   | "createdAt"
   | "createdByActorId"
@@ -167,12 +162,9 @@ export const DataStoreFindingDescriptor: DatabaseModelDescriptor<
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     aiReason: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: true, length: 500, access: { read: TABLE_READ } },
-    aiScrubRuleInputHash: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    aiScrubRules: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     aiVerdict: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     aiVerdictAnalysis: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     aiVerdictAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
-    aiVerdictInputHash: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
     confidence: { type: "Text", sqlType: "varchar", tsType: "string", required: true, computed: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },

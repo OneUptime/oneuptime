@@ -42,6 +42,11 @@ baselines, the Security Events vaults). The opening comment of
 `src/generated/Index.ts` names every one. A relation to one of them is typed
 `JSONObject`: the API answers with what the relation may read of the record.
 
+Left out of a model are the columns no permission may set, read or change -
+reset and sign-in tokens, key hashes, challenges only OneUptime reads - and
+the relations stored in them. A column a create answers once (`shownOnce`),
+or one a relation read may return (`readOnRelation`), stays.
+
 A column's descriptor gives the lists the server enforces: the ones its model
 declares, merged as Common's models merge them. The id follows the table's
 lists, and so do the timestamps, but that Project API Key reads them where

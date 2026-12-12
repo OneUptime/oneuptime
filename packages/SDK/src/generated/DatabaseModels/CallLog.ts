@@ -20,7 +20,8 @@ import type { UserOnCallLogTimeline } from "./UserOnCallLogTimeline";
  * Call Log: a record of the Postgres table `CallLog`, with the API at `/api/call-log`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface CallLog {
   _id?: string | null;
@@ -48,7 +49,6 @@ export interface CallLog {
   providerType?: string | null;
   scheduledMaintenanceId?: string | null;
   status?: string;
-  statusCallbackToken?: string | null;
   statusMessage?: string | null;
   statusPageAnnouncementId?: string | null;
   statusPageId?: string | null;
@@ -101,7 +101,6 @@ export type CallLogColumn =
   | "providerType"
   | "scheduledMaintenanceId"
   | "status"
-  | "statusCallbackToken"
   | "statusMessage"
   | "statusPageAnnouncementId"
   | "statusPageId"
@@ -187,7 +186,6 @@ export const CallLogDescriptor: DatabaseModelDescriptor<
     providerType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     scheduledMaintenanceId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     status: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { read: TABLE_READ } },
-    statusCallbackToken: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, secret: true, length: 100 },
     statusMessage: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },
     statusPageAnnouncementId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },

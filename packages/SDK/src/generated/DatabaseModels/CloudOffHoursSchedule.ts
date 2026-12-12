@@ -10,7 +10,8 @@ import type { User } from "./User";
  * Off-Hours Schedule: a record of the Postgres table `CloudOffHoursSchedule`, with the API at `/api/cloud-off-hours-schedule`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface CloudOffHoursSchedule {
   _id?: string | null;

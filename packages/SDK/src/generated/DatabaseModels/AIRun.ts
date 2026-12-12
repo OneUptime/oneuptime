@@ -11,7 +11,8 @@ import type { User } from "./User";
  * AI Run: a record of the Postgres table `AIRun`, with the API at `/api/ai-run`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface AIRun {
   _id?: string | null;
@@ -23,18 +24,13 @@ export interface AIRun {
   autoRetryCount?: number;
   carriedAlertIds?: JSONValue | null;
   carriedIncidentIds?: JSONValue | null;
-  codeChanges?: JSONValue | null;
   codeFixRecommendation?: string;
   codeFixTaskType?: string | null;
   codeRepositoryId?: string | null;
   codeTaskId?: string | null;
   completedAt?: Date | null;
   conversationId?: string | null;
-  coveredAlertIds?: JSONValue | null;
   createdAt?: Date | null;
-  createdByActorId?: string | null;
-  createdByActorType?: string | null;
-  createdByUserId?: string | null;
   deletedAt?: Date | null;
   egressManifest?: JSONValue | null;
   errorMessage?: string | null;
@@ -44,10 +40,6 @@ export interface AIRun {
   humanVerdictAt?: Date | null;
   humanVerdictByUserId?: string | null;
   lastHeartbeatAt?: Date | null;
-  lastModifiedAt?: Date | null;
-  lastModifiedByActorId?: string | null;
-  lastModifiedByActorType?: string | null;
-  lastModifiedByUserId?: string | null;
   llmCallCount?: number | null;
   llmProviderId?: string | null;
   llmProviderType?: string | null;
@@ -55,7 +47,6 @@ export interface AIRun {
   monitorId?: string | null;
   needsUserInput?: boolean;
   nextAttemptAt?: Date | null;
-  pausedState?: JSONValue | null;
   projectId?: string;
   retryAt?: Date | null;
   retryReason?: string | null;
@@ -63,10 +54,7 @@ export interface AIRun {
   runType?: string;
   startedAt?: Date | null;
   status?: string;
-  taskContext?: JSONValue | null;
   taskNumber?: number | null;
-  taskOutcome?: JSONValue | null;
-  title?: string | null;
   toolCallCount?: number | null;
   totalCostInUSDCents?: number | null;
   totalTokens?: number | null;
@@ -82,8 +70,6 @@ export interface AIRun {
   version?: number | null;
   codeRepository?: CodeRepository | null;
   conversation?: AIConversation | null;
-  createdByUser?: User | null;
-  lastModifiedByUser?: User | null;
   project?: Project;
   user?: User | null;
 }
@@ -99,18 +85,13 @@ export type AIRunColumn =
   | "autoRetryCount"
   | "carriedAlertIds"
   | "carriedIncidentIds"
-  | "codeChanges"
   | "codeFixRecommendation"
   | "codeFixTaskType"
   | "codeRepositoryId"
   | "codeTaskId"
   | "completedAt"
   | "conversationId"
-  | "coveredAlertIds"
   | "createdAt"
-  | "createdByActorId"
-  | "createdByActorType"
-  | "createdByUserId"
   | "deletedAt"
   | "egressManifest"
   | "errorMessage"
@@ -120,10 +101,6 @@ export type AIRunColumn =
   | "humanVerdictAt"
   | "humanVerdictByUserId"
   | "lastHeartbeatAt"
-  | "lastModifiedAt"
-  | "lastModifiedByActorId"
-  | "lastModifiedByActorType"
-  | "lastModifiedByUserId"
   | "llmCallCount"
   | "llmProviderId"
   | "llmProviderType"
@@ -131,7 +108,6 @@ export type AIRunColumn =
   | "monitorId"
   | "needsUserInput"
   | "nextAttemptAt"
-  | "pausedState"
   | "projectId"
   | "retryAt"
   | "retryReason"
@@ -139,10 +115,7 @@ export type AIRunColumn =
   | "runType"
   | "startedAt"
   | "status"
-  | "taskContext"
   | "taskNumber"
-  | "taskOutcome"
-  | "title"
   | "toolCallCount"
   | "totalCostInUSDCents"
   | "totalTokens"
@@ -161,8 +134,6 @@ export type AIRunColumn =
 export type AIRunRelation =
   | "codeRepository"
   | "conversation"
-  | "createdByUser"
-  | "lastModifiedByUser"
   | "project"
   | "user";
 
@@ -208,18 +179,13 @@ export const AIRunDescriptor: DatabaseModelDescriptor<
     autoRetryCount: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: TABLE_READ } },
     carriedAlertIds: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     carriedIncidentIds: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
-    codeChanges: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     codeFixRecommendation: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     codeFixTaskType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     codeRepositoryId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     codeTaskId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     completedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     conversationId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
-    coveredAlertIds: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     egressManifest: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     errorMessage: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },
@@ -229,10 +195,6 @@ export const AIRunDescriptor: DatabaseModelDescriptor<
     humanVerdictAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     humanVerdictByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     lastHeartbeatAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
-    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     llmCallCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: TABLE_READ } },
     llmProviderId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     llmProviderType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
@@ -240,7 +202,6 @@ export const AIRunDescriptor: DatabaseModelDescriptor<
     monitorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     needsUserInput: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
     nextAttemptAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    pausedState: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
     retryAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     retryReason: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },
@@ -248,10 +209,7 @@ export const AIRunDescriptor: DatabaseModelDescriptor<
     runType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     startedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     status: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
-    taskContext: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     taskNumber: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
-    taskOutcome: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
-    title: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500 },
     toolCallCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: TABLE_READ } },
     totalCostInUSDCents: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: TABLE_READ } },
     totalTokens: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: TABLE_READ } },
@@ -269,8 +227,6 @@ export const AIRunDescriptor: DatabaseModelDescriptor<
   relations: {
     codeRepository: { type: "many-to-one", target: "CodeRepository", joinColumn: "codeRepositoryId", nullable: true, onDelete: "SET NULL" },
     conversation: { type: "many-to-one", target: "AIConversation", joinColumn: "conversationId", nullable: true, onDelete: "CASCADE" },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
     project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE" },
     user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true, onDelete: "SET NULL" },
   },

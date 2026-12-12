@@ -3,21 +3,18 @@
 import type { DatabaseModelDescriptor, PermissionList } from "../../runtime/Descriptor";
 import type { JSONValue } from "../../runtime/Json";
 import type { Project } from "./Project";
-import type { User } from "./User";
 
 /**
  * AI Insight: a record of the Postgres table `AIInsight`, with the API at `/api/ai-insight`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface AIInsight {
   _id?: string | null;
   classification?: string | null;
   createdAt?: Date | null;
-  createdByActorId?: string | null;
-  createdByActorType?: string | null;
-  createdByUserId?: string | null;
   deletedAt?: Date | null;
   detailMarkdown?: string;
   evidence?: JSONValue | null;
@@ -28,10 +25,6 @@ export interface AIInsight {
   humanVerdictAt?: Date | null;
   humanVerdictByUserId?: string | null;
   insightType?: string;
-  lastModifiedAt?: Date | null;
-  lastModifiedByActorId?: string | null;
-  lastModifiedByActorType?: string | null;
-  lastModifiedByUserId?: string | null;
   lastSeenAt?: Date;
   metricName?: string | null;
   occurrenceCount?: number;
@@ -48,8 +41,6 @@ export interface AIInsight {
   triageSummaryMarkdown?: string | null;
   updatedAt?: Date | null;
   version?: number | null;
-  createdByUser?: User | null;
-  lastModifiedByUser?: User | null;
   project?: Project;
 }
 
@@ -58,9 +49,6 @@ export type AIInsightColumn =
   | "_id"
   | "classification"
   | "createdAt"
-  | "createdByActorId"
-  | "createdByActorType"
-  | "createdByUserId"
   | "deletedAt"
   | "detailMarkdown"
   | "evidence"
@@ -71,10 +59,6 @@ export type AIInsightColumn =
   | "humanVerdictAt"
   | "humanVerdictByUserId"
   | "insightType"
-  | "lastModifiedAt"
-  | "lastModifiedByActorId"
-  | "lastModifiedByActorType"
-  | "lastModifiedByUserId"
   | "lastSeenAt"
   | "metricName"
   | "occurrenceCount"
@@ -94,8 +78,6 @@ export type AIInsightColumn =
 
 /** The names of AIInsight's relations. */
 export type AIInsightRelation =
-  | "createdByUser"
-  | "lastModifiedByUser"
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
@@ -134,9 +116,6 @@ export const AIInsightDescriptor: DatabaseModelDescriptor<
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     classification: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     detailMarkdown: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, access: { read: TABLE_READ } },
     evidence: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
@@ -147,10 +126,6 @@ export const AIInsightDescriptor: DatabaseModelDescriptor<
     humanVerdictAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     humanVerdictByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     insightType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
-    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
-    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", required: true, access: { read: TABLE_READ } },
     metricName: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 500, access: { read: TABLE_READ } },
     occurrenceCount: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: TABLE_READ } },
@@ -169,8 +144,6 @@ export const AIInsightDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
     project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE" },
   },
 };

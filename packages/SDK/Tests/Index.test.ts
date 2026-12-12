@@ -130,6 +130,44 @@ describe("@oneuptime/sdk", () => {
     expect(Sdk.ProbeDescriptor.columns.isGlobalProbe.access).toBeUndefined();
   });
 
+  test("describes no column the API never takes or hands out", () => {
+    // No permission may set, read or change it, no create answers it, no relation read returns it.
+    const unused: Array<string> = Sdk.DATABASE_MODEL_DESCRIPTORS.flatMap(
+      (descriptor: Sdk.AnyDatabaseModelDescriptor): Array<string> => {
+        return Object.entries(descriptor.columns)
+          .filter(
+            ([, column]: [string, Sdk.DatabaseColumnDescriptor]): boolean => {
+              const lists: Array<Sdk.PermissionList | undefined> = [
+                column.access?.create,
+                column.access?.read,
+                column.access?.update,
+              ];
+
+              return (
+                !column.shownOnce &&
+                !column.readOnRelation &&
+                lists.every((list: Sdk.PermissionList | undefined): boolean => {
+                  return !list || list.length === 0;
+                })
+              );
+            },
+          )
+          .map(([name]: [string, Sdk.DatabaseColumnDescriptor]): string => {
+            return `${descriptor.className}.${name}`;
+          });
+      },
+    );
+
+    expect(unused).toEqual([]);
+    // A person's reset and sign-in tokens are OneUptime's alone.
+    expect(Object.keys(Sdk.UserDescriptor.columns)).not.toContain(
+      "resetPasswordToken",
+    );
+    expect(Object.keys(Sdk.UserDescriptor.columns)).not.toContain(
+      "magicLinkToken",
+    );
+  });
+
   test("every relation leads to a model it exports or one it leaves out, and every API is under its own path", () => {
     const registry: Sdk.ModelRegistry = Sdk.createModelRegistry(
       Sdk.DATABASE_MODEL_DESCRIPTORS,

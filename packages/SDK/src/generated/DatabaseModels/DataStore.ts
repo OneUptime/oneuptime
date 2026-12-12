@@ -16,7 +16,8 @@ import type { User } from "./User";
  * Data Store: a record of the Postgres table `DataStore`, with the API at `/api/data-store`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface DataStore {
   _id?: string | null;
@@ -27,7 +28,6 @@ export interface DataStore {
   cloudTags?: JSONValue | null;
   configurationReadAt?: Date | null;
   connectionString?: string | null;
-  contentScanState?: JSONValue | null;
   contentScanStatus?: string | null;
   contentScannedAt?: Date | null;
   createdAt?: Date | null;
@@ -45,12 +45,9 @@ export interface DataStore {
   estimatedRecords?: number | null;
   exposure?: string;
   family?: string | null;
-  fieldSuggestionState?: JSONValue | null;
   findingCount?: number;
-  fingerprints?: JSONValue | null;
   firstSeenAt?: Date | null;
   highestIssueSeverity?: string | null;
-  impactAssessment?: JSONValue | null;
   isAiData?: boolean;
   isArchived?: boolean;
   isContentScanEnabled?: boolean;
@@ -67,7 +64,6 @@ export interface DataStore {
   name?: string;
   newPersonalDataColumns?: JSONValue | null;
   nextContentScanAt?: Date | null;
-  nextTableHealthCollectionAt?: Date | null;
   objectCount?: number | null;
   openIssueCount?: number;
   posture?: JSONValue | null;
@@ -76,7 +72,6 @@ export interface DataStore {
   provider?: string | null;
   providerResourceId?: string | null;
   purpose?: string | null;
-  recordDrafts?: JSONValue | null;
   region?: string | null;
   retention?: string | null;
   riskScore?: number;
@@ -97,7 +92,6 @@ export interface DataStore {
   tableHealthRemovedAt?: Date | null;
   tableHealthSkippedTables?: JSONValue | null;
   tableHealthStatus?: string | null;
-  tableHealthTarget?: JSONValue | null;
   updatedAt?: Date | null;
   version?: number | null;
   watchedPaths?: string | null;
@@ -125,7 +119,6 @@ export type DataStoreColumn =
   | "cloudTags"
   | "configurationReadAt"
   | "connectionString"
-  | "contentScanState"
   | "contentScanStatus"
   | "contentScannedAt"
   | "createdAt"
@@ -143,12 +136,9 @@ export type DataStoreColumn =
   | "estimatedRecords"
   | "exposure"
   | "family"
-  | "fieldSuggestionState"
   | "findingCount"
-  | "fingerprints"
   | "firstSeenAt"
   | "highestIssueSeverity"
-  | "impactAssessment"
   | "isAiData"
   | "isArchived"
   | "isContentScanEnabled"
@@ -165,7 +155,6 @@ export type DataStoreColumn =
   | "name"
   | "newPersonalDataColumns"
   | "nextContentScanAt"
-  | "nextTableHealthCollectionAt"
   | "objectCount"
   | "openIssueCount"
   | "posture"
@@ -174,7 +163,6 @@ export type DataStoreColumn =
   | "provider"
   | "providerResourceId"
   | "purpose"
-  | "recordDrafts"
   | "region"
   | "retention"
   | "riskScore"
@@ -195,7 +183,6 @@ export type DataStoreColumn =
   | "tableHealthRemovedAt"
   | "tableHealthSkippedTables"
   | "tableHealthStatus"
-  | "tableHealthTarget"
   | "updatedAt"
   | "version"
   | "watchedPaths"
@@ -256,7 +243,6 @@ export const DataStoreDescriptor: DatabaseModelDescriptor<
     cloudTags: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     configurationReadAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     connectionString: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, update: TABLE_UPDATE } },
-    contentScanState: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     contentScanStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     contentScannedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -274,12 +260,9 @@ export const DataStoreDescriptor: DatabaseModelDescriptor<
     estimatedRecords: { type: "Big Number", sqlType: "bigint", tsType: "number", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     exposure: { type: "Text", sqlType: "varchar", tsType: "string", required: true, computed: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     family: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
-    fieldSuggestionState: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     findingCount: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
-    fingerprints: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     firstSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     highestIssueSeverity: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
-    impactAssessment: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     isAiData: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     isContentScanEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -296,7 +279,6 @@ export const DataStoreDescriptor: DatabaseModelDescriptor<
     name: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 500, serverOwned: "shared", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     newPersonalDataColumns: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     nextContentScanAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
-    nextTableHealthCollectionAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
     objectCount: { type: "Big Number", sqlType: "bigint", tsType: "number", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     openIssueCount: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     posture: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
@@ -305,7 +287,6 @@ export const DataStoreDescriptor: DatabaseModelDescriptor<
     provider: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     providerResourceId: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: true, length: 500, access: { read: TABLE_READ } },
     purpose: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    recordDrafts: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     region: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     retention: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     riskScore: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
@@ -326,7 +307,6 @@ export const DataStoreDescriptor: DatabaseModelDescriptor<
     tableHealthRemovedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     tableHealthSkippedTables: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     tableHealthStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
-    tableHealthTarget: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
     watchedPaths: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

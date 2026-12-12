@@ -8,7 +8,8 @@ import type { User } from "./User";
  * Alert Custom Field: a record of the Postgres table `AlertCustomField`, with the API at `/api/alert-custom-field`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface AlertCustomField {
   _id?: string | null;

@@ -10,7 +10,8 @@ import type { User } from "./User";
  * Incident Member: a record of the Postgres table `IncidentMember`, with the API at `/api/incident-member`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface IncidentMember {
   _id?: string | null;
@@ -21,7 +22,6 @@ export interface IncidentMember {
   deletedAt?: Date | null;
   incidentId?: string;
   incidentRoleId?: string;
-  isMemberNotified?: boolean;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -49,7 +49,6 @@ export type IncidentMemberColumn =
   | "deletedAt"
   | "incidentId"
   | "incidentRoleId"
-  | "isMemberNotified"
   | "lastModifiedAt"
   | "lastModifiedByActorId"
   | "lastModifiedByActorType"
@@ -110,7 +109,6 @@ export const IncidentMemberDescriptor: DatabaseModelDescriptor<
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     incidentId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     incidentRoleId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isMemberNotified: { type: "Boolean", sqlType: "boolean", tsType: "boolean" },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },

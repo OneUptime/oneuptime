@@ -9,7 +9,8 @@ import type { User } from "./User";
  * Status Page SSO: a record of the Postgres table `StatusPageSSO`, with the API at `/api/status-page-sso`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface StatusPageSSO {
   _id?: string | null;
@@ -30,7 +31,6 @@ export interface StatusPageSSO {
   name?: string;
   projectId?: string;
   publicCertificate?: string;
-  signInsEndedAt?: Date | null;
   signOnURL?: string;
   signatureMethod?: string;
   statusPageId?: string;
@@ -62,7 +62,6 @@ export type StatusPageSSOColumn =
   | "name"
   | "projectId"
   | "publicCertificate"
-  | "signInsEndedAt"
   | "signOnURL"
   | "signatureMethod"
   | "statusPageId"
@@ -127,7 +126,6 @@ export const StatusPageSSODescriptor: DatabaseModelDescriptor<
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     publicCertificate: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageSSO"], update: TABLE_UPDATE } },
-    signInsEndedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     signOnURL: { type: "URL", sqlType: "text", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     signatureMethod: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageSSO"], update: TABLE_UPDATE } },
     statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: ["CreateStatusPageSSO", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"], read: ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStatusPageSSO", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "Viewer"] } },

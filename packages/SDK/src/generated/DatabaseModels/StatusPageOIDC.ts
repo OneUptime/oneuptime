@@ -9,7 +9,8 @@ import type { User } from "./User";
  * Status Page OIDC: a record of the Postgres table `StatusPageOIDC`, with the API at `/api/status-page-oidc`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface StatusPageOIDC {
   _id?: string | null;
@@ -34,7 +35,6 @@ export interface StatusPageOIDC {
   nameClaimName?: string | null;
   projectId?: string;
   scopes?: string;
-  signInsEndedAt?: Date | null;
   statusPageId?: string;
   updatedAt?: Date | null;
   version?: number | null;
@@ -68,7 +68,6 @@ export type StatusPageOIDCColumn =
   | "nameClaimName"
   | "projectId"
   | "scopes"
-  | "signInsEndedAt"
   | "statusPageId"
   | "updatedAt"
   | "version";
@@ -135,7 +134,6 @@ export const StatusPageOIDCDescriptor: DatabaseModelDescriptor<
     nameClaimName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     scopes: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
-    signInsEndedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: ["CreateStatusPageOIDC", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"], read: ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStatusPageOIDC", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "Viewer"] } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },

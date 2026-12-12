@@ -10,11 +10,11 @@ import type { User } from "./User";
  * Cloud Commitment: a record of the Postgres table `CloudCommitment`, with the API at `/api/cloud-commitment`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface CloudCommitment {
   _id?: string | null;
-  alertState?: JSONValue | null;
   appliesTo?: string | null;
   cloudAccountId?: string;
   commitmentId?: string;
@@ -60,7 +60,6 @@ export interface CloudCommitment {
 /** The names of CloudCommitment's columns. */
 export type CloudCommitmentColumn =
   | "_id"
-  | "alertState"
   | "appliesTo"
   | "cloudAccountId"
   | "commitmentId"
@@ -139,7 +138,6 @@ export const CloudCommitmentDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
-    alertState: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     appliesTo: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },
     cloudAccountId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
     commitmentId: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, length: 500, access: { read: TABLE_READ } },

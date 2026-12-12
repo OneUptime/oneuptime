@@ -38,12 +38,11 @@ import type { XcpNgPool } from "./XcpNgPool";
  * Alert: a record of the Postgres table `Alert`, with the API at `/api/alert`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface Alert {
   _id?: string | null;
-  aiInvestigationDecision?: JSONValue | null;
-  aiInvestigationWaitUntil?: Date | null;
   alertEpisodeId?: string | null;
   alertNumber?: number | null;
   alertNumberWithPrefix?: string | null;
@@ -54,7 +53,6 @@ export interface Alert {
   createdByProbeId?: string | null;
   createdByUserId?: string | null;
   createdCriteriaId?: string | null;
-  createdNotificationHeldAt?: Date | null;
   createdStateLog?: JSONValue | null;
   currentAlertStateId?: string;
   customFields?: JSONValue | null;
@@ -63,7 +61,6 @@ export interface Alert {
   enableReminders?: boolean | null;
   evaluationDetails?: JSONValue | null;
   firstPagedAt?: Date | null;
-  groupingWaitKey?: string | null;
   impactStartedAt?: Date | null;
   isCreatedAutomatically?: boolean | null;
   isOwnerNotifiedOfAlertCreation?: boolean;
@@ -77,8 +74,6 @@ export interface Alert {
   monitorSummary?: JSONValue | null;
   nextIncidentRuleCheckAt?: Date | null;
   nextReminderNotificationAt?: Date | null;
-  onCallPoliciesStartedAt?: Date | null;
-  postUpdatesToWorkspaceChannels?: JSONValue | null;
   projectId?: string;
   remediationNotes?: string | null;
   reminderNotificationSentCount?: number | null;
@@ -127,8 +122,6 @@ export interface Alert {
 /** The names of Alert's columns. */
 export type AlertColumn =
   | "_id"
-  | "aiInvestigationDecision"
-  | "aiInvestigationWaitUntil"
   | "alertEpisodeId"
   | "alertNumber"
   | "alertNumberWithPrefix"
@@ -139,7 +132,6 @@ export type AlertColumn =
   | "createdByProbeId"
   | "createdByUserId"
   | "createdCriteriaId"
-  | "createdNotificationHeldAt"
   | "createdStateLog"
   | "currentAlertStateId"
   | "customFields"
@@ -148,7 +140,6 @@ export type AlertColumn =
   | "enableReminders"
   | "evaluationDetails"
   | "firstPagedAt"
-  | "groupingWaitKey"
   | "impactStartedAt"
   | "isCreatedAutomatically"
   | "isOwnerNotifiedOfAlertCreation"
@@ -162,8 +153,6 @@ export type AlertColumn =
   | "monitorSummary"
   | "nextIncidentRuleCheckAt"
   | "nextReminderNotificationAt"
-  | "onCallPoliciesStartedAt"
-  | "postUpdatesToWorkspaceChannels"
   | "projectId"
   | "remediationNotes"
   | "reminderNotificationSentCount"
@@ -245,8 +234,6 @@ export const AlertDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    aiInvestigationDecision: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
-    aiInvestigationWaitUntil: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     alertEpisodeId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     alertNumber: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
     alertNumberWithPrefix: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
@@ -257,7 +244,6 @@ export const AlertDescriptor: DatabaseModelDescriptor<
     createdByProbeId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdCriteriaId: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, access: { read: TABLE_READ } },
-    createdNotificationHeldAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
     createdStateLog: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     currentAlertStateId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, serverOwned: "after-create", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     customFields: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "shared", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -266,7 +252,6 @@ export const AlertDescriptor: DatabaseModelDescriptor<
     enableReminders: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     evaluationDetails: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     firstPagedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    groupingWaitKey: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
     impactStartedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isCreatedAutomatically: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ } },
     isOwnerNotifiedOfAlertCreation: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true, access: { read: TABLE_READ } },
@@ -280,8 +265,6 @@ export const AlertDescriptor: DatabaseModelDescriptor<
     monitorSummary: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     nextIncidentRuleCheckAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     nextReminderNotificationAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    onCallPoliciesStartedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
-    postUpdatesToWorkspaceChannels: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     remediationNotes: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     reminderNotificationSentCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: TABLE_READ } },

@@ -9,7 +9,8 @@ import type { User } from "./User";
  * On-Call Schedule Calendar Feed: a record of the Postgres table `OnCallDutyPolicyScheduleCalendarFeed`, with the API at `/api/on-call-duty-policy-schedule-calendar-feed`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface OnCallDutyPolicyScheduleCalendarFeed {
   _id?: string | null;
@@ -33,12 +34,9 @@ export interface OnCallDutyPolicyScheduleCalendarFeed {
   onCallDutyPolicyScheduleId?: string;
   pastDays?: number;
   previousTokenExpiresAt?: Date | null;
-  previousTokenHash?: string | null;
   projectId?: string;
   rotateWhenMemberLeaves?: boolean;
   rotatedAt?: Date | null;
-  token?: string | null;
-  tokenHash?: string;
   tokenHint?: string | null;
   updatedAt?: Date | null;
   version?: number | null;
@@ -71,12 +69,9 @@ export type OnCallDutyPolicyScheduleCalendarFeedColumn =
   | "onCallDutyPolicyScheduleId"
   | "pastDays"
   | "previousTokenExpiresAt"
-  | "previousTokenHash"
   | "projectId"
   | "rotateWhenMemberLeaves"
   | "rotatedAt"
-  | "token"
-  | "tokenHash"
   | "tokenHint"
   | "updatedAt"
   | "version";
@@ -142,12 +137,9 @@ export const OnCallDutyPolicyScheduleCalendarFeedDescriptor: DatabaseModelDescri
     onCallDutyPolicyScheduleId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     pastDays: { type: "Number", sqlType: "integer", tsType: "number", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     previousTokenExpiresAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    previousTokenHash: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     rotateWhenMemberLeaves: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     rotatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    token: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true },
-    tokenHash: { type: "Text", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100 },
     tokenHint: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },

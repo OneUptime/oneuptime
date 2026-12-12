@@ -9,7 +9,8 @@ import type { User } from "./User";
  * User Override: a record of the Postgres table `OnCallDutyPolicyUserOverride`, with the API at `/api/on-call-duty-policy-user-override`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface OnCallDutyPolicyUserOverride {
   _id?: string | null;

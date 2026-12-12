@@ -10,7 +10,8 @@ import type { Workflow } from "./Workflow";
  * Workflow Log: a record of the Postgres table `WorkflowLog`, with the API at `/api/workflow-log`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface WorkflowLog {
   _id?: string | null;
@@ -28,7 +29,6 @@ export interface WorkflowLog {
   logs?: string;
   projectId?: string;
   resumeAt?: Date | null;
-  resumeData?: JSONValue | null;
   runAs?: string | null;
   runAsCustomRoleName?: string | null;
   runAsGivenByApiKeyId?: string | null;
@@ -37,7 +37,6 @@ export interface WorkflowLog {
   startedAt?: Date | null;
   startedByUserId?: string | null;
   stepTrace?: JSONValue | null;
-  triggerValues?: string | null;
   updatedAt?: Date | null;
   version?: number | null;
   workflowId?: string;
@@ -66,7 +65,6 @@ export type WorkflowLogColumn =
   | "logs"
   | "projectId"
   | "resumeAt"
-  | "resumeData"
   | "runAs"
   | "runAsCustomRoleName"
   | "runAsGivenByApiKeyId"
@@ -75,7 +73,6 @@ export type WorkflowLogColumn =
   | "startedAt"
   | "startedByUserId"
   | "stepTrace"
-  | "triggerValues"
   | "updatedAt"
   | "version"
   | "workflowId"
@@ -137,7 +134,6 @@ export const WorkflowLogDescriptor: DatabaseModelDescriptor<
     logs: { type: "Very Long Text", sqlType: "text", tsType: "string", access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
     resumeAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    resumeData: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     runAs: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     runAsCustomRoleName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     runAsGivenByApiKeyId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
@@ -146,7 +142,6 @@ export const WorkflowLogDescriptor: DatabaseModelDescriptor<
     startedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     startedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     stepTrace: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
-    triggerValues: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
     workflowId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },

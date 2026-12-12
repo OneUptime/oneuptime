@@ -11,7 +11,8 @@ import type { User } from "./User";
  * Cloud Resource: a record of the Postgres table `CloudResource`, with the API at `/api/cloud-resource`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface CloudResource {
   _id?: string | null;
@@ -22,7 +23,6 @@ export interface CloudResource {
   cloudAccountId?: string | null;
   cloudConnectionId?: string | null;
   cloudEndpoints?: JSONValue | null;
-  cloudInventoryFingerprint?: string | null;
   cloudPlatform?: string | null;
   cloudProperties?: JSONValue | null;
   cloudProvider?: string | null;
@@ -79,7 +79,6 @@ export type CloudResourceColumn =
   | "cloudAccountId"
   | "cloudConnectionId"
   | "cloudEndpoints"
-  | "cloudInventoryFingerprint"
   | "cloudPlatform"
   | "cloudProperties"
   | "cloudProvider"
@@ -169,7 +168,6 @@ export const CloudResourceDescriptor: DatabaseModelDescriptor<
     cloudAccountId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, serverOwned: "after-create", access: { create: TABLE_CREATE, read: TABLE_READ } },
     cloudConnectionId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     cloudEndpoints: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
-    cloudInventoryFingerprint: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
     cloudPlatform: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, serverOwned: "after-create", access: { create: TABLE_CREATE, read: TABLE_READ } },
     cloudProperties: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     cloudProvider: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, serverOwned: "after-create", access: { create: TABLE_CREATE, read: TABLE_READ } },

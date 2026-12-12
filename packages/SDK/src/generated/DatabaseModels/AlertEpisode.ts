@@ -15,7 +15,8 @@ import type { User } from "./User";
  * Alert Episode: a record of the Postgres table `AlertEpisode`, with the API at `/api/alert-episode`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface AlertEpisode {
   _id?: string | null;
@@ -49,7 +50,6 @@ export interface AlertEpisode {
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
-  onCallPoliciesStartedAt?: Date | null;
   postUpdatesToWorkspaceChannels?: JSONValue | null;
   projectId?: string;
   remediationNotes?: string | null;
@@ -105,7 +105,6 @@ export type AlertEpisodeColumn =
   | "lastModifiedByActorId"
   | "lastModifiedByActorType"
   | "lastModifiedByUserId"
-  | "onCallPoliciesStartedAt"
   | "postUpdatesToWorkspaceChannels"
   | "projectId"
   | "remediationNotes"
@@ -194,7 +193,6 @@ export const AlertEpisodeDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    onCallPoliciesStartedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
     postUpdatesToWorkspaceChannels: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     remediationNotes: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

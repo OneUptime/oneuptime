@@ -10,7 +10,8 @@ import type { Workflow } from "./Workflow";
  * Workflow Version: a record of the Postgres table `WorkflowVersion`, with the API at `/api/workflow-version`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface WorkflowVersion {
   _id?: string | null;

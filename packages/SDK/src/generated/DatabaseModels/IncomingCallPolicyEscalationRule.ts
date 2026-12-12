@@ -10,7 +10,8 @@ import type { User } from "./User";
  * Incoming Call Policy Escalation Rule: a record of the Postgres table `IncomingCallPolicyEscalationRule`, with the API at `/api/incoming-call-policy-escalation-rule`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface IncomingCallPolicyEscalationRule {
   _id?: string | null;

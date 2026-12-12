@@ -13,7 +13,8 @@ import type { User } from "./User";
  * Security Detection: a record of the Postgres table `SecurityDetection`, with the API at `/api/security-detection`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface SecurityDetection {
   _id?: string | null;
@@ -35,11 +36,9 @@ export interface SecurityDetection {
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
   lastSeenAt?: Date | null;
-  matchedEvents?: JSONValue | null;
   mitreTactics?: JSONValue | null;
   mitreTechniques?: JSONValue | null;
   projectId?: string;
-  recentFiringKeys?: JSONValue | null;
   ruleName?: string | null;
   sampleMessage?: string | null;
   securityCaseId?: string;
@@ -79,11 +78,9 @@ export type SecurityDetectionColumn =
   | "lastModifiedByActorType"
   | "lastModifiedByUserId"
   | "lastSeenAt"
-  | "matchedEvents"
   | "mitreTactics"
   | "mitreTechniques"
   | "projectId"
-  | "recentFiringKeys"
   | "ruleName"
   | "sampleMessage"
   | "securityCaseId"
@@ -156,11 +153,9 @@ export const SecurityDetectionDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
-    matchedEvents: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     mitreTactics: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     mitreTechniques: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
-    recentFiringKeys: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     ruleName: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 500, access: { read: TABLE_READ } },
     sampleMessage: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     securityCaseId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },

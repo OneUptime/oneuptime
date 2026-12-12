@@ -10,7 +10,8 @@ import type { User } from "./User";
  * Runbook: a record of the Postgres table `Runbook`, with the API at `/api/runbook`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface Runbook {
   _id?: string | null;
@@ -39,7 +40,6 @@ export interface Runbook {
   steps?: JSONValue | null;
   updatedAt?: Date | null;
   version?: number | null;
-  webhookSecretKey?: string | null;
   createdByUser?: User | null;
   labels?: Array<Label>;
   lastModifiedByUser?: User | null;
@@ -73,8 +73,7 @@ export type RunbookColumn =
   | "slug"
   | "steps"
   | "updatedAt"
-  | "version"
-  | "webhookSecretKey";
+  | "version";
 
 /** The names of Runbook's relations. */
 export type RunbookRelation =
@@ -142,7 +141,6 @@ export const RunbookDescriptor: DatabaseModelDescriptor<
     steps: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
-    webhookSecretKey: { type: "Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true },
   },
   relations: {
     createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },

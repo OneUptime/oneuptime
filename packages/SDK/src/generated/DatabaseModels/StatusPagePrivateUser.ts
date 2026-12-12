@@ -9,7 +9,8 @@ import type { User } from "./User";
  * Status Page Private User: a record of the Postgres table `StatusPagePrivateUser`, with the API at `/api/status-page-private-user`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface StatusPagePrivateUser {
   _id?: string | null;
@@ -25,13 +26,8 @@ export interface StatusPagePrivateUser {
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
-  magicLinkExpires?: Date | null;
-  magicLinkToken?: string | null;
   password?: string | null;
-  passwordSalt?: string | null;
   projectId?: string;
-  resetPasswordExpires?: Date | null;
-  resetPasswordToken?: string | null;
   statusPageId?: string;
   updatedAt?: Date | null;
   version?: number | null;
@@ -56,13 +52,8 @@ export type StatusPagePrivateUserColumn =
   | "lastModifiedByActorId"
   | "lastModifiedByActorType"
   | "lastModifiedByUserId"
-  | "magicLinkExpires"
-  | "magicLinkToken"
   | "password"
-  | "passwordSalt"
   | "projectId"
-  | "resetPasswordExpires"
-  | "resetPasswordToken"
   | "statusPageId"
   | "updatedAt"
   | "version";
@@ -120,13 +111,8 @@ export const StatusPagePrivateUserDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    magicLinkExpires: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
-    magicLinkToken: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, secret: true, length: 100 },
     password: { type: "Hashed String", sqlType: "varchar", tsType: "string", nullable: true, hashed: true, length: 255, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    passwordSalt: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    resetPasswordExpires: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
-    resetPasswordToken: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, secret: true, length: 100 },
     statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },

@@ -4,6 +4,8 @@
  * The models some permission may use through the API. Left out are those no permission may
  * create, read, update or delete - their table access lists are all empty, so the API lets only
  * OneUptime itself and a server admin reach them. A relation to one of them is typed `JSONObject`.
+ * Left out of a model are the columns no permission may set, read or change - unless a create
+ * answers one once, or a relation read may return it - and the relations stored in them.
  *
  * Postgres (77): AIRunRecording, AcmeCertificate, AcmeChallenge, BackupRun, BackupSetting,
  *   ClickhouseSchemaSync, CodeRepositoryConnection, CodeRepositoryMintedToken,

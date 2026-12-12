@@ -11,7 +11,8 @@ import type { User } from "./User";
  * On-Call Policy: a record of the Postgres table `OnCallDutyPolicy`, with the API at `/api/on-call-duty-policy`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface OnCallDutyPolicy {
   _id?: string | null;
@@ -32,7 +33,6 @@ export interface OnCallDutyPolicy {
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
   name?: string;
-  postUpdatesToWorkspaceChannels?: JSONValue | null;
   projectId?: string;
   repeatPolicyIfNoOneAcknowledges?: boolean;
   repeatPolicyIfNoOneAcknowledgesNoOfTimes?: number;
@@ -67,7 +67,6 @@ export type OnCallDutyPolicyColumn =
   | "lastModifiedByActorType"
   | "lastModifiedByUserId"
   | "name"
-  | "postUpdatesToWorkspaceChannels"
   | "projectId"
   | "repeatPolicyIfNoOneAcknowledges"
   | "repeatPolicyIfNoOneAcknowledgesNoOfTimes"
@@ -135,7 +134,6 @@ export const OnCallDutyPolicyDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    postUpdatesToWorkspaceChannels: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     repeatPolicyIfNoOneAcknowledges: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     repeatPolicyIfNoOneAcknowledgesNoOfTimes: { type: "Number", sqlType: "integer", tsType: "number", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

@@ -11,7 +11,8 @@ import type { User } from "./User";
  * Kubernetes Cluster: a record of the Postgres table `KubernetesCluster`, with the API at `/api/kubernetes-cluster`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface KubernetesCluster {
   _id?: string | null;
@@ -36,7 +37,6 @@ export interface KubernetesCluster {
   createdByUserId?: string | null;
   deletedAt?: Date | null;
   description?: string | null;
-  inventoryChangedAt?: Date | null;
   isAiInvestigationEnabled?: boolean;
   isArchived?: boolean;
   lastModifiedAt?: Date | null;
@@ -88,7 +88,6 @@ export type KubernetesClusterColumn =
   | "createdByUserId"
   | "deletedAt"
   | "description"
-  | "inventoryChangedAt"
   | "isAiInvestigationEnabled"
   | "isArchived"
   | "lastModifiedAt"
@@ -173,7 +172,6 @@ export const KubernetesClusterDescriptor: DatabaseModelDescriptor<
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    inventoryChangedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     isAiInvestigationEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, serverOwned: "shared", access: { read: TABLE_READ, update: TABLE_UPDATE } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },

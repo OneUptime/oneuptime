@@ -30,7 +30,8 @@ import type { XcpNgPool } from "./XcpNgPool";
  * Maintenance Event: a record of the Postgres table `ScheduledMaintenance`, with the API at `/api/scheduled-maintenance`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface ScheduledMaintenance {
   _id?: string | null;
@@ -55,7 +56,6 @@ export interface ScheduledMaintenance {
   nextReminderNotificationAt?: Date | null;
   nextSubscriberNotificationBeforeTheEventAt?: Date | null;
   openStackParts?: JSONValue | null;
-  postUpdatesToWorkspaceChannels?: JSONValue | null;
   projectId?: string;
   publishOnStatusPageAt?: Date | null;
   reminderNotificationSentCount?: number | null;
@@ -122,7 +122,6 @@ export type ScheduledMaintenanceColumn =
   | "nextReminderNotificationAt"
   | "nextSubscriberNotificationBeforeTheEventAt"
   | "openStackParts"
-  | "postUpdatesToWorkspaceChannels"
   | "projectId"
   | "publishOnStatusPageAt"
   | "reminderNotificationSentCount"
@@ -222,7 +221,6 @@ export const ScheduledMaintenanceDescriptor: DatabaseModelDescriptor<
     nextReminderNotificationAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     nextSubscriberNotificationBeforeTheEventAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     openStackParts: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    postUpdatesToWorkspaceChannels: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     publishOnStatusPageAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     reminderNotificationSentCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: TABLE_READ } },

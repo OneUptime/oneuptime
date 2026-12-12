@@ -10,7 +10,8 @@ import type { User } from "./User";
  * AI Conversation Message: a record of the Postgres table `AIConversationMessage`, with the API at `/api/ai-conversation-message`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface AIConversationMessage {
   _id?: string | null;
@@ -19,15 +20,8 @@ export interface AIConversationMessage {
   contentInMarkdown?: string | null;
   conversationId?: string;
   createdAt?: Date | null;
-  createdByActorId?: string | null;
-  createdByActorType?: string | null;
-  createdByUserId?: string | null;
   deletedAt?: Date | null;
   errorMessage?: string | null;
-  lastModifiedAt?: Date | null;
-  lastModifiedByActorId?: string | null;
-  lastModifiedByActorType?: string | null;
-  lastModifiedByUserId?: string | null;
   projectId?: string;
   role?: string;
   status?: string;
@@ -38,8 +32,6 @@ export interface AIConversationMessage {
   version?: number | null;
   widgets?: JSONValue | null;
   conversation?: AIConversation;
-  createdByUser?: User | null;
-  lastModifiedByUser?: User | null;
   project?: Project;
   user?: User | null;
 }
@@ -52,15 +44,8 @@ export type AIConversationMessageColumn =
   | "contentInMarkdown"
   | "conversationId"
   | "createdAt"
-  | "createdByActorId"
-  | "createdByActorType"
-  | "createdByUserId"
   | "deletedAt"
   | "errorMessage"
-  | "lastModifiedAt"
-  | "lastModifiedByActorId"
-  | "lastModifiedByActorType"
-  | "lastModifiedByUserId"
   | "projectId"
   | "role"
   | "status"
@@ -74,8 +59,6 @@ export type AIConversationMessageColumn =
 /** The names of AIConversationMessage's relations. */
 export type AIConversationMessageRelation =
   | "conversation"
-  | "createdByUser"
-  | "lastModifiedByUser"
   | "project"
   | "user";
 
@@ -118,15 +101,8 @@ export const AIConversationMessageDescriptor: DatabaseModelDescriptor<
     contentInMarkdown: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     conversationId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     errorMessage: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },
-    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
-    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
-    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
     role: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     status: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
@@ -139,8 +115,6 @@ export const AIConversationMessageDescriptor: DatabaseModelDescriptor<
   },
   relations: {
     conversation: { type: "many-to-one", target: "AIConversation", joinColumn: "conversationId", onDelete: "CASCADE" },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
     project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE" },
     user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true, onDelete: "SET NULL" },
   },

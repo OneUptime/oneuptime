@@ -11,7 +11,8 @@ import type { User } from "./User";
  * Managed Device: a record of the Postgres table `ManagedDevice`, with the API at `/api/managed-device`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface ManagedDevice {
   _id?: string | null;
@@ -33,7 +34,6 @@ export interface ManagedDevice {
   groupName?: string | null;
   groupPath?: string | null;
   imei?: string | null;
-  inventoryAttributes?: JSONValue | null;
   inventoryItemId?: string | null;
   inventoryMatch?: string | null;
   ipAddresses?: string | null;
@@ -85,7 +85,6 @@ export type ManagedDeviceColumn =
   | "groupName"
   | "groupPath"
   | "imei"
-  | "inventoryAttributes"
   | "inventoryItemId"
   | "inventoryMatch"
   | "ipAddresses"
@@ -170,7 +169,6 @@ export const ManagedDeviceDescriptor: DatabaseModelDescriptor<
     groupName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
     groupPath: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },
     imei: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
-    inventoryAttributes: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     inventoryItemId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     inventoryMatch: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     ipAddresses: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },

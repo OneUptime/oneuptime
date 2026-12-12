@@ -9,7 +9,8 @@ import type { User } from "./User";
  * BI Tool: a record of the Postgres table `DataBiConnection`, with the API at `/api/data-bi-connection`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface DataBiConnection {
   _id?: string | null;
@@ -35,7 +36,6 @@ export interface DataBiConnection {
   matchedTableCount?: number | null;
   name?: string;
   projectId?: string;
-  readState?: JSONValue | null;
   refreshMonitorId?: string | null;
   tool?: string;
   updatedAt?: Date | null;
@@ -72,7 +72,6 @@ export type DataBiConnectionColumn =
   | "matchedTableCount"
   | "name"
   | "projectId"
-  | "readState"
   | "refreshMonitorId"
   | "tool"
   | "updatedAt"
@@ -142,7 +141,6 @@ export const DataBiConnectionDescriptor: DatabaseModelDescriptor<
     matchedTableCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    readState: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true },
     refreshMonitorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     tool: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

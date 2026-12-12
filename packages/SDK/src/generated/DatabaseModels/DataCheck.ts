@@ -11,7 +11,8 @@ import type { User } from "./User";
  * Data Check: a record of the Postgres table `DataCheck`, with the API at `/api/data-check`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface DataCheck {
   _id?: string | null;
@@ -49,7 +50,6 @@ export interface DataCheck {
   lastValue?: number | null;
   monitorId?: string | null;
   name?: string;
-  nextRunAt?: Date | null;
   pattern?: string | null;
   projectId?: string;
   referenceColumnName?: string | null;
@@ -102,7 +102,6 @@ export type DataCheckColumn =
   | "lastValue"
   | "monitorId"
   | "name"
-  | "nextRunAt"
   | "pattern"
   | "projectId"
   | "referenceColumnName"
@@ -188,7 +187,6 @@ export const DataCheckDescriptor: DatabaseModelDescriptor<
     lastValue: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
     monitorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    nextRunAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
     pattern: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     referenceColumnName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

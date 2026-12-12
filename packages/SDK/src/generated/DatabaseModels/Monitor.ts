@@ -29,7 +29,8 @@ import type { XcpNgPool } from "./XcpNgPool";
  * Monitor: a record of the Postgres table `Monitor`, with the API at `/api/monitor`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface Monitor {
   _id?: string | null;
@@ -54,12 +55,9 @@ export interface Monitor {
   incomingEmailMonitorLastEmailReceivedAt?: Date | null;
   incomingEmailMonitorRequest?: JSONValue | null;
   incomingEmailSecretKey?: string | null;
-  incomingEmailSecretKeyHash?: string | null;
   incomingMonitorRequest?: JSONValue | null;
-  incomingMonitorRequestAsReceived?: JSONValue | null;
   incomingRequestMonitorHeartbeatCheckedAt?: Date | null;
   incomingRequestSecretKey?: string | null;
-  incomingRequestSecretKeyHash?: string | null;
   incomingRequestWithSecretAt?: Date | null;
   incomingRequestWithoutSecretAt?: Date | null;
   incomingRequestWithoutSecretReason?: string | null;
@@ -82,15 +80,11 @@ export interface Monitor {
   networkAlertPolicyId?: string | null;
   networkDeviceId?: string | null;
   networkDeviceTieSource?: string | null;
-  postUpdatesToWorkspaceChannels?: JSONValue | null;
-  probeMonitorSteps?: JSONValue | null;
-  probeMonitorStepsVersion?: number | null;
   projectId?: string;
   releasedFromNetworkAlertPolicyId?: string | null;
   serverMonitorRequestReceivedAt?: Date | null;
   serverMonitorResponse?: JSONValue | null;
   serverMonitorSecretKey?: string | null;
-  serverMonitorSecretKeyHash?: string | null;
   slug?: string;
   telemetryMonitorLastMonitorAt?: Date | null;
   telemetryMonitorNextMonitorAt?: Date | null;
@@ -149,12 +143,9 @@ export type MonitorColumn =
   | "incomingEmailMonitorLastEmailReceivedAt"
   | "incomingEmailMonitorRequest"
   | "incomingEmailSecretKey"
-  | "incomingEmailSecretKeyHash"
   | "incomingMonitorRequest"
-  | "incomingMonitorRequestAsReceived"
   | "incomingRequestMonitorHeartbeatCheckedAt"
   | "incomingRequestSecretKey"
-  | "incomingRequestSecretKeyHash"
   | "incomingRequestWithSecretAt"
   | "incomingRequestWithoutSecretAt"
   | "incomingRequestWithoutSecretReason"
@@ -177,15 +168,11 @@ export type MonitorColumn =
   | "networkAlertPolicyId"
   | "networkDeviceId"
   | "networkDeviceTieSource"
-  | "postUpdatesToWorkspaceChannels"
-  | "probeMonitorSteps"
-  | "probeMonitorStepsVersion"
   | "projectId"
   | "releasedFromNetworkAlertPolicyId"
   | "serverMonitorRequestReceivedAt"
   | "serverMonitorResponse"
   | "serverMonitorSecretKey"
-  | "serverMonitorSecretKeyHash"
   | "slug"
   | "telemetryMonitorLastMonitorAt"
   | "telemetryMonitorNextMonitorAt"
@@ -277,12 +264,9 @@ export const MonitorDescriptor: DatabaseModelDescriptor<
     incomingEmailMonitorLastEmailReceivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     incomingEmailMonitorRequest: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     incomingEmailSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true, secret: true, access: { read: ["EditProjectMonitor", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"], update: TABLE_UPDATE } },
-    incomingEmailSecretKeyHash: { type: "Hashed String", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 255 },
     incomingMonitorRequest: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
-    incomingMonitorRequestAsReceived: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     incomingRequestMonitorHeartbeatCheckedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     incomingRequestSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true, secret: true, access: { read: ["EditProjectMonitor", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"], update: TABLE_UPDATE } },
-    incomingRequestSecretKeyHash: { type: "Hashed String", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 255 },
     incomingRequestWithSecretAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     incomingRequestWithoutSecretAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     incomingRequestWithoutSecretReason: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
@@ -305,15 +289,11 @@ export const MonitorDescriptor: DatabaseModelDescriptor<
     networkAlertPolicyId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     networkDeviceId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     networkDeviceTieSource: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: true, length: 100, access: { read: TABLE_READ } },
-    postUpdatesToWorkspaceChannels: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
-    probeMonitorSteps: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "always" },
-    probeMonitorStepsVersion: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always" },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     releasedFromNetworkAlertPolicyId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },
     serverMonitorRequestReceivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     serverMonitorResponse: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     serverMonitorSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true, secret: true, access: { read: ["EditProjectMonitor", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"], update: TABLE_UPDATE } },
-    serverMonitorSecretKeyHash: { type: "Hashed String", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 255 },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
     telemetryMonitorLastMonitorAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     telemetryMonitorNextMonitorAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },

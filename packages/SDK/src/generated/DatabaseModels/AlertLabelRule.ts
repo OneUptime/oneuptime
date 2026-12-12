@@ -12,7 +12,8 @@ import type { User } from "./User";
  * Alert Label Rule: a record of the Postgres table `AlertLabelRule`, with the API at `/api/alert-label-rule`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface AlertLabelRule {
   _id?: string | null;

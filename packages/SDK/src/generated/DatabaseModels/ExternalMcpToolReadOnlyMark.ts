@@ -9,7 +9,8 @@ import type { User } from "./User";
  * MCP Tool Read-Only Mark: a record of the Postgres table `ExternalMcpToolReadOnlyMark`, with the API at `/api/external-mcp-tool-read-only-mark`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface ExternalMcpToolReadOnlyMark {
   _id?: string | null;

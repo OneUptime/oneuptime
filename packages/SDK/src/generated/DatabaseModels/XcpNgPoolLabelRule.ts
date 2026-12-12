@@ -10,7 +10,8 @@ import type { User } from "./User";
  * XCP-ng Pool Label Rule: a record of the Postgres table `XcpNgPoolLabelRule`, with the API at `/api/xcp-ng-pool-label-rule`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface XcpNgPoolLabelRule {
   _id?: string | null;

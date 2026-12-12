@@ -14,7 +14,8 @@ import type { User } from "./User";
  * SLO Burn Rate Rule: a record of the Postgres table `ServiceLevelObjectiveBurnRateRule`, with the API at `/api/service-level-objective-burn-rate-rule`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface ServiceLevelObjectiveBurnRateRule {
   _id?: string | null;

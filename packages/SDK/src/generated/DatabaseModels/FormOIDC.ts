@@ -9,7 +9,8 @@ import type { User } from "./User";
  * Form OIDC: a record of the Postgres table `FormOIDC`, with the API at `/api/form-oidc`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface FormOIDC {
   _id?: string | null;
@@ -35,7 +36,6 @@ export interface FormOIDC {
   nameClaimName?: string | null;
   projectId?: string;
   scopes?: string;
-  signInsEndedAt?: Date | null;
   updatedAt?: Date | null;
   version?: number | null;
   createdByUser?: User | null;
@@ -69,7 +69,6 @@ export type FormOIDCColumn =
   | "nameClaimName"
   | "projectId"
   | "scopes"
-  | "signInsEndedAt"
   | "updatedAt"
   | "version";
 
@@ -136,7 +135,6 @@ export const FormOIDCDescriptor: DatabaseModelDescriptor<
     nameClaimName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormOIDC"], update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     scopes: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormOIDC"], update: TABLE_UPDATE } },
-    signInsEndedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },

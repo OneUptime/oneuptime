@@ -12,7 +12,8 @@ import type { User } from "./User";
  * Workflow: a record of the Postgres table `Workflow`, with the API at `/api/workflow`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface Workflow {
   _id?: string | null;
@@ -27,7 +28,6 @@ export interface Workflow {
   graph?: JSONValue | null;
   graphRevision?: number;
   incomingEmailSecretKey?: string | null;
-  incomingEmailSecretKeyHash?: string | null;
   isArchived?: boolean;
   isEnabled?: boolean | null;
   isWebhookSigningSecretSet?: boolean;
@@ -40,19 +40,15 @@ export interface Workflow {
   lastWebhookRequestAt?: Date | null;
   name?: string;
   projectId?: string;
-  repeatableJobKey?: string | null;
   runAs?: string;
   runAsCustomRoleId?: string | null;
   runAsGivenAt?: Date | null;
   runAsGivenByApiKeyId?: string | null;
   runAsGivenByUserId?: string | null;
   slug?: string;
-  triggerArguments?: JSONValue | null;
-  triggerId?: string | null;
   updatedAt?: Date | null;
   version?: number | null;
   webhookSecretKey?: string | null;
-  webhookSecretKeyHash?: string | null;
   webhookSigningSecret?: string | null;
   archivedByUser?: User | null;
   createdByUser?: User | null;
@@ -78,7 +74,6 @@ export type WorkflowColumn =
   | "graph"
   | "graphRevision"
   | "incomingEmailSecretKey"
-  | "incomingEmailSecretKeyHash"
   | "isArchived"
   | "isEnabled"
   | "isWebhookSigningSecretSet"
@@ -91,19 +86,15 @@ export type WorkflowColumn =
   | "lastWebhookRequestAt"
   | "name"
   | "projectId"
-  | "repeatableJobKey"
   | "runAs"
   | "runAsCustomRoleId"
   | "runAsGivenAt"
   | "runAsGivenByApiKeyId"
   | "runAsGivenByUserId"
   | "slug"
-  | "triggerArguments"
-  | "triggerId"
   | "updatedAt"
   | "version"
   | "webhookSecretKey"
-  | "webhookSecretKeyHash"
   | "webhookSigningSecret";
 
 /** The names of Workflow's relations. */
@@ -162,7 +153,6 @@ export const WorkflowDescriptor: DatabaseModelDescriptor<
     graph: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     graphRevision: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: TABLE_READ } },
     incomingEmailSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, unique: true, encrypted: true, secret: true, access: { read: ["EditWorkflow", "ProjectAdmin", "ProjectOwner", "WorkflowAdmin"], update: TABLE_UPDATE } },
-    incomingEmailSecretKeyHash: { type: "Hashed String", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 255 },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isWebhookSigningSecretSet: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: TABLE_READ } },
@@ -175,19 +165,15 @@ export const WorkflowDescriptor: DatabaseModelDescriptor<
     lastWebhookRequestAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    repeatableJobKey: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true },
     runAs: { type: "Text", sqlType: "varchar", tsType: "string", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     runAsCustomRoleId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     runAsGivenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     runAsGivenByApiKeyId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     runAsGivenByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
-    triggerArguments: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
-    triggerId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
     webhookSecretKey: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, encrypted: true, secret: true, access: { read: ["EditWorkflow", "ProjectAdmin", "ProjectOwner", "WorkflowAdmin"], update: TABLE_UPDATE } },
-    webhookSecretKeyHash: { type: "Hashed String", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 255 },
     webhookSigningSecret: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, update: TABLE_UPDATE } },
   },
   relations: {

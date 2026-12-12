@@ -11,7 +11,8 @@ import type { User } from "./User";
  * Storage Array Connection Test: a record of the Postgres table `StorageArrayConnectionTest`, with the API at `/api/storage-array-connection-test`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface StorageArrayConnectionTest {
   _id?: string | null;

@@ -8,7 +8,8 @@ import type { User } from "./User";
  * On-Call Calendar Feed: a record of the Postgres table `UserOnCallCalendarFeed`, with the API at `/api/user-on-call-calendar-feed`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface UserOnCallCalendarFeed {
   _id?: string | null;
@@ -29,11 +30,8 @@ export interface UserOnCallCalendarFeed {
   lastRenderTruncated?: boolean;
   pastDays?: number;
   previousTokenExpiresAt?: Date | null;
-  previousTokenHash?: string | null;
   projectId?: string;
   rotatedAt?: Date | null;
-  token?: string | null;
-  tokenHash?: string;
   tokenHint?: string | null;
   updatedAt?: Date | null;
   userId?: string;
@@ -63,11 +61,8 @@ export type UserOnCallCalendarFeedColumn =
   | "lastRenderTruncated"
   | "pastDays"
   | "previousTokenExpiresAt"
-  | "previousTokenHash"
   | "projectId"
   | "rotatedAt"
-  | "token"
-  | "tokenHash"
   | "tokenHint"
   | "updatedAt"
   | "userId"
@@ -130,11 +125,8 @@ export const UserOnCallCalendarFeedDescriptor: DatabaseModelDescriptor<
     lastRenderTruncated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", computed: true, access: { read: TABLE_READ } },
     pastDays: { type: "Number", sqlType: "integer", tsType: "number", access: { read: TABLE_READ, update: TABLE_UPDATE } },
     previousTokenExpiresAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    previousTokenHash: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
     rotatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    token: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true },
-    tokenHash: { type: "Text", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100 },
     tokenHint: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     userId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },

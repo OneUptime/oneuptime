@@ -9,12 +9,12 @@ import type { User } from "./User";
  * Workspace Project Auth Token: a record of the Postgres table `WorkspaceProjectAuthToken`, with the API at `/api/workspace-project-auth-token`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface WorkspaceProjectAuthToken {
   _id?: string | null;
   authToken?: string;
-  authTokenExpiresAt?: Date | null;
   brokenReason?: string | null;
   brokenSince?: Date | null;
   createdAt?: Date | null;
@@ -41,7 +41,6 @@ export interface WorkspaceProjectAuthToken {
 export type WorkspaceProjectAuthTokenColumn =
   | "_id"
   | "authToken"
-  | "authTokenExpiresAt"
   | "brokenReason"
   | "brokenSince"
   | "createdAt"
@@ -101,7 +100,6 @@ export const WorkspaceProjectAuthTokenDescriptor: DatabaseModelDescriptor<
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     authToken: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, encrypted: true, secret: true, access: { create: ["ProjectAdmin", "ProjectMember", "ProjectOwner"] } },
-    authTokenExpiresAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     brokenReason: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },
     brokenSince: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },

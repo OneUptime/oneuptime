@@ -9,7 +9,8 @@ import type { User } from "./User";
  * Ingestion Key: a record of the Postgres table `TelemetryIngestionKey`, with the API at `/api/telemetry-ingestion-key`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface TelemetryIngestionKey {
   _id?: string | null;
@@ -39,7 +40,6 @@ export interface TelemetryIngestionKey {
   projectId?: string;
   requestsPerMinuteLimit?: number | null;
   secretKey?: string;
-  secretKeyHash?: string | null;
   securityEventsDailyIngestionBudgetInGB?: number | null;
   securityEventsIngestionRateLimitInMBPerSecond?: number | null;
   tracesDailyIngestionBudgetInGB?: number | null;
@@ -80,7 +80,6 @@ export type TelemetryIngestionKeyColumn =
   | "projectId"
   | "requestsPerMinuteLimit"
   | "secretKey"
-  | "secretKeyHash"
   | "securityEventsDailyIngestionBudgetInGB"
   | "securityEventsIngestionRateLimitInMBPerSecond"
   | "tracesDailyIngestionBudgetInGB"
@@ -154,7 +153,6 @@ export const TelemetryIngestionKeyDescriptor: DatabaseModelDescriptor<
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     requestsPerMinuteLimit: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     secretKey: { type: "Object ID", sqlType: "text", tsType: "string", computed: true, encrypted: true, secret: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
-    secretKeyHash: { type: "Hashed String", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 255 },
     securityEventsDailyIngestionBudgetInGB: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     securityEventsIngestionRateLimitInMBPerSecond: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     tracesDailyIngestionBudgetInGB: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

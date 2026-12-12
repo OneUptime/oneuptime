@@ -12,7 +12,8 @@ import type { User } from "./User";
  * Project: a record of the Postgres table `Project`, with the API at `/api/project`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface Project {
   _id?: string | null;
@@ -23,12 +24,9 @@ export interface Project {
   aiDailyAutonomousTokenLimit?: number | null;
   aiDailyFixTaskLimit?: number | null;
   aiDailySpendLimitInUSD?: number | null;
-  aiDailySpendLimitReachedAt?: Date | null;
   aiDailyTokenLimit?: number | null;
-  aiDailyTokenLimitReachedAt?: Date | null;
   aiMaxConcurrentInvestigations?: number | null;
   aiRunCommandTimeLimitInMinutes?: number | null;
-  aiRunCounter?: number;
   aiRunMaxModelCalls?: number | null;
   aiRunMaxTokens?: number | null;
   aiRunMaxToolCalls?: number | null;
@@ -37,8 +35,6 @@ export interface Project {
   alertAiDailyFixTaskLimit?: number | null;
   alertAiInvestigationTimeLimitInMinutes?: number | null;
   alertAiMaxConcurrentInvestigations?: number | null;
-  alertCounter?: number;
-  alertEpisodeCounter?: number;
   alertEpisodeNumberPrefix?: string | null;
   alertEpisodeNumbersStartAt?: number | null;
   alertInvestigationDedupeWindowMinutes?: number | null;
@@ -66,8 +62,6 @@ export interface Project {
   createdOwnerEmail?: string | null;
   createdOwnerName?: string | null;
   createdOwnerPhone?: string | null;
-  currentActiveMonitorsCount?: number | null;
-  currentWatchedTablesCount?: number | null;
   dataResidency?: string | null;
   defaultMetricCardinalityBudget?: number;
   defaultMetricDownsamplingRetentionDays?: JSONValue | null;
@@ -79,7 +73,6 @@ export interface Project {
   detectVoicemailOnCalls?: boolean | null;
   disableDashboardRecording?: boolean;
   disableOnCallNotificationFallback?: boolean;
-  discountPercent?: number;
   discoveredDeviceRetentionInDays?: number;
   doNotAddGlobalProbesByDefaultOnNewMonitors?: boolean;
   enableAi?: boolean;
@@ -112,9 +105,6 @@ export interface Project {
   enableTelegramNotifications?: boolean;
   enableTraceInsights?: boolean;
   enableWhatsAppNotifications?: boolean;
-  enterpriseAnnualContractValue?: number | null;
-  failedAiBalanceChargeNotificationSentToOwners?: boolean;
-  failedCallAndSMSBalanceChargeNotificationSentToOwners?: boolean;
   financeAccountingEmail?: string | null;
   firstTouchAttribution?: JSONValue | null;
   gadCampaignId?: string | null;
@@ -125,8 +115,6 @@ export interface Project {
   incidentAiDailyFixTaskLimit?: number | null;
   incidentAiInvestigationTimeLimitInMinutes?: number | null;
   incidentAiMaxConcurrentInvestigations?: number | null;
-  incidentCounter?: number;
-  incidentEpisodeCounter?: number;
   incidentEpisodeNumberPrefix?: string | null;
   incidentEpisodeNumbersStartAt?: number | null;
   incidentInvestigationDedupeWindowMinutes?: number | null;
@@ -134,13 +122,10 @@ export interface Project {
   incidentNumberPrefix?: string | null;
   incidentNumbersStartAt?: number | null;
   incidentRetentionInDays?: number;
-  isBlocked?: boolean;
   isFeatureFlagMonitorGroupsEnabled?: boolean | null;
-  isSampleProject?: boolean;
   isSessionReplayAllowed?: boolean;
   keepIncidentsInPostmortemStatusIds?: JSONValue | null;
   keepIncidentsWithCompletedPostmortem?: boolean;
-  lastActive?: Date | null;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -150,34 +135,21 @@ export interface Project {
   limitIncidentsToOneEpisode?: boolean;
   logsDailyIngestionBudgetInGB?: number | null;
   logsIngestionRateLimitInMBPerSecond?: number | null;
-  lowAiBalanceNotificationSentToOwners?: boolean;
-  lowCallAndSMSBalanceNotificationSentToOwners?: boolean;
   manageSignInWithSso?: boolean;
   markSecurityCaseContainedWhenVerified?: boolean;
   maxTelemetryRetentionInDays?: number | null;
-  memberOnboardingConfig?: JSONValue | null;
-  meteredBillingStartsAt?: Date | null;
   metricsDailyIngestionBudgetInGB?: number | null;
   metricsIngestionRateLimitInMBPerSecond?: number | null;
   name?: string;
-  notEnabledAiNotificationSentToOwners?: boolean;
-  notEnabledSmsOrCallNotificationSentToOwners?: boolean;
   notifyStatusPageSubscribersOfNewIncidentsByDefault?: boolean;
-  onCallFallbackUsedNotificationSentToOwners?: boolean;
-  paymentFailedDate?: Date | null;
-  paymentProviderActiveMonitorsCount?: number | null;
   paymentProviderCustomerId?: string | null;
-  paymentProviderHasPaymentMethod?: boolean | null;
   paymentProviderMeteredSubscriptionId?: string | null;
   paymentProviderMeteredSubscriptionStatus?: string | null;
-  paymentProviderPaymentMethodReadAt?: Date | null;
   paymentProviderPlanId?: string | null;
   paymentProviderPromoCode?: string | null;
   paymentProviderSubscriptionId?: string | null;
   paymentProviderSubscriptionSeats?: number | null;
   paymentProviderSubscriptionStatus?: string | null;
-  paymentSuccessDate?: Date | null;
-  planCutoffNoticeSentAt?: Date | null;
   planName?: string | null;
   productSettings?: JSONValue | null;
   profilesDailyIngestionBudgetInGB?: number | null;
@@ -199,11 +171,9 @@ export interface Project {
   requireTwoApprovalsForRiskierFixes?: boolean;
   requireUniqueNames?: boolean;
   resellerId?: string | null;
-  resellerLicenseId?: string | null;
   resellerPlanId?: string | null;
   resolveIncidentWhenAllLinkedAlertsResolved?: boolean;
   resolveLinkedAlertsWhenIncidentResolved?: boolean;
-  scheduledMaintenanceCounter?: number;
   scheduledMaintenanceNumberPrefix?: string | null;
   scheduledMaintenanceNumbersStartAt?: number | null;
   seatLimit?: number | null;
@@ -218,7 +188,6 @@ export interface Project {
   securityCaseAiHoldMinutes?: number;
   securityCaseAiHostsMode?: string;
   securityCaseAiOnItsOwnStamps?: JSONValue | null;
-  securityCaseCounter?: number;
   securityCaseNumberPrefix?: string | null;
   securityCaseNumbersStartAt?: number | null;
   securityEventsDailyIngestionBudgetInGB?: number | null;
@@ -240,7 +209,6 @@ export interface Project {
   tracesDailyIngestionBudgetInGB?: number | null;
   tracesIngestionRateLimitInMBPerSecond?: number | null;
   trialEndsAt?: Date | null;
-  unpaidSubscriptionNotificationCount?: number | null;
   updatedAt?: Date | null;
   useGlobalRunners?: boolean;
   utmCampaign?: string | null;
@@ -274,12 +242,9 @@ export type ProjectColumn =
   | "aiDailyAutonomousTokenLimit"
   | "aiDailyFixTaskLimit"
   | "aiDailySpendLimitInUSD"
-  | "aiDailySpendLimitReachedAt"
   | "aiDailyTokenLimit"
-  | "aiDailyTokenLimitReachedAt"
   | "aiMaxConcurrentInvestigations"
   | "aiRunCommandTimeLimitInMinutes"
-  | "aiRunCounter"
   | "aiRunMaxModelCalls"
   | "aiRunMaxTokens"
   | "aiRunMaxToolCalls"
@@ -288,8 +253,6 @@ export type ProjectColumn =
   | "alertAiDailyFixTaskLimit"
   | "alertAiInvestigationTimeLimitInMinutes"
   | "alertAiMaxConcurrentInvestigations"
-  | "alertCounter"
-  | "alertEpisodeCounter"
   | "alertEpisodeNumberPrefix"
   | "alertEpisodeNumbersStartAt"
   | "alertInvestigationDedupeWindowMinutes"
@@ -317,8 +280,6 @@ export type ProjectColumn =
   | "createdOwnerEmail"
   | "createdOwnerName"
   | "createdOwnerPhone"
-  | "currentActiveMonitorsCount"
-  | "currentWatchedTablesCount"
   | "dataResidency"
   | "defaultMetricCardinalityBudget"
   | "defaultMetricDownsamplingRetentionDays"
@@ -330,7 +291,6 @@ export type ProjectColumn =
   | "detectVoicemailOnCalls"
   | "disableDashboardRecording"
   | "disableOnCallNotificationFallback"
-  | "discountPercent"
   | "discoveredDeviceRetentionInDays"
   | "doNotAddGlobalProbesByDefaultOnNewMonitors"
   | "enableAi"
@@ -363,9 +323,6 @@ export type ProjectColumn =
   | "enableTelegramNotifications"
   | "enableTraceInsights"
   | "enableWhatsAppNotifications"
-  | "enterpriseAnnualContractValue"
-  | "failedAiBalanceChargeNotificationSentToOwners"
-  | "failedCallAndSMSBalanceChargeNotificationSentToOwners"
   | "financeAccountingEmail"
   | "firstTouchAttribution"
   | "gadCampaignId"
@@ -376,8 +333,6 @@ export type ProjectColumn =
   | "incidentAiDailyFixTaskLimit"
   | "incidentAiInvestigationTimeLimitInMinutes"
   | "incidentAiMaxConcurrentInvestigations"
-  | "incidentCounter"
-  | "incidentEpisodeCounter"
   | "incidentEpisodeNumberPrefix"
   | "incidentEpisodeNumbersStartAt"
   | "incidentInvestigationDedupeWindowMinutes"
@@ -385,13 +340,10 @@ export type ProjectColumn =
   | "incidentNumberPrefix"
   | "incidentNumbersStartAt"
   | "incidentRetentionInDays"
-  | "isBlocked"
   | "isFeatureFlagMonitorGroupsEnabled"
-  | "isSampleProject"
   | "isSessionReplayAllowed"
   | "keepIncidentsInPostmortemStatusIds"
   | "keepIncidentsWithCompletedPostmortem"
-  | "lastActive"
   | "lastModifiedAt"
   | "lastModifiedByActorId"
   | "lastModifiedByActorType"
@@ -401,34 +353,21 @@ export type ProjectColumn =
   | "limitIncidentsToOneEpisode"
   | "logsDailyIngestionBudgetInGB"
   | "logsIngestionRateLimitInMBPerSecond"
-  | "lowAiBalanceNotificationSentToOwners"
-  | "lowCallAndSMSBalanceNotificationSentToOwners"
   | "manageSignInWithSso"
   | "markSecurityCaseContainedWhenVerified"
   | "maxTelemetryRetentionInDays"
-  | "memberOnboardingConfig"
-  | "meteredBillingStartsAt"
   | "metricsDailyIngestionBudgetInGB"
   | "metricsIngestionRateLimitInMBPerSecond"
   | "name"
-  | "notEnabledAiNotificationSentToOwners"
-  | "notEnabledSmsOrCallNotificationSentToOwners"
   | "notifyStatusPageSubscribersOfNewIncidentsByDefault"
-  | "onCallFallbackUsedNotificationSentToOwners"
-  | "paymentFailedDate"
-  | "paymentProviderActiveMonitorsCount"
   | "paymentProviderCustomerId"
-  | "paymentProviderHasPaymentMethod"
   | "paymentProviderMeteredSubscriptionId"
   | "paymentProviderMeteredSubscriptionStatus"
-  | "paymentProviderPaymentMethodReadAt"
   | "paymentProviderPlanId"
   | "paymentProviderPromoCode"
   | "paymentProviderSubscriptionId"
   | "paymentProviderSubscriptionSeats"
   | "paymentProviderSubscriptionStatus"
-  | "paymentSuccessDate"
-  | "planCutoffNoticeSentAt"
   | "planName"
   | "productSettings"
   | "profilesDailyIngestionBudgetInGB"
@@ -450,11 +389,9 @@ export type ProjectColumn =
   | "requireTwoApprovalsForRiskierFixes"
   | "requireUniqueNames"
   | "resellerId"
-  | "resellerLicenseId"
   | "resellerPlanId"
   | "resolveIncidentWhenAllLinkedAlertsResolved"
   | "resolveLinkedAlertsWhenIncidentResolved"
-  | "scheduledMaintenanceCounter"
   | "scheduledMaintenanceNumberPrefix"
   | "scheduledMaintenanceNumbersStartAt"
   | "seatLimit"
@@ -469,7 +406,6 @@ export type ProjectColumn =
   | "securityCaseAiHoldMinutes"
   | "securityCaseAiHostsMode"
   | "securityCaseAiOnItsOwnStamps"
-  | "securityCaseCounter"
   | "securityCaseNumberPrefix"
   | "securityCaseNumbersStartAt"
   | "securityEventsDailyIngestionBudgetInGB"
@@ -491,7 +427,6 @@ export type ProjectColumn =
   | "tracesDailyIngestionBudgetInGB"
   | "tracesIngestionRateLimitInMBPerSecond"
   | "trialEndsAt"
-  | "unpaidSubscriptionNotificationCount"
   | "updatedAt"
   | "useGlobalRunners"
   | "utmCampaign"
@@ -558,12 +493,9 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     aiDailyAutonomousTokenLimit: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     aiDailyFixTaskLimit: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     aiDailySpendLimitInUSD: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ManageProjectBilling", "ProjectOwner"] } },
-    aiDailySpendLimitReachedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     aiDailyTokenLimit: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ManageProjectBilling", "ProjectOwner"] } },
-    aiDailyTokenLimitReachedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     aiMaxConcurrentInvestigations: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     aiRunCommandTimeLimitInMinutes: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ManageProjectBilling", "ProjectOwner"] } },
-    aiRunCounter: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true },
     aiRunMaxModelCalls: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ManageProjectBilling", "ProjectOwner"] } },
     aiRunMaxTokens: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ManageProjectBilling", "ProjectOwner"] } },
     aiRunMaxToolCalls: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ManageProjectBilling", "ProjectOwner"] } },
@@ -572,8 +504,6 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     alertAiDailyFixTaskLimit: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     alertAiInvestigationTimeLimitInMinutes: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     alertAiMaxConcurrentInvestigations: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
-    alertCounter: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true },
-    alertEpisodeCounter: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true },
     alertEpisodeNumberPrefix: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     alertEpisodeNumbersStartAt: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     alertInvestigationDedupeWindowMinutes: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
@@ -601,8 +531,6 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     createdOwnerEmail: { type: "Email", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE } },
     createdOwnerName: { type: "Name", sqlType: "varchar", tsType: "string", nullable: true, length: 50, access: { create: TABLE_CREATE } },
     createdOwnerPhone: { type: "Phone", sqlType: "varchar", tsType: "string", nullable: true, length: 30, access: { create: TABLE_CREATE } },
-    currentActiveMonitorsCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, computed: true },
-    currentWatchedTablesCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, computed: true },
     dataResidency: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
     defaultMetricCardinalityBudget: { type: "Number", sqlType: "integer", tsType: "number", access: { read: ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     defaultMetricDownsamplingRetentionDays: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
@@ -614,7 +542,6 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     detectVoicemailOnCalls: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     disableDashboardRecording: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     disableOnCallNotificationFallback: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ManageProjectBilling", "ProjectOwner"] } },
-    discountPercent: { type: "Number", sqlType: "integer", tsType: "number", required: true },
     discoveredDeviceRetentionInDays: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     doNotAddGlobalProbesByDefaultOnNewMonitors: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     enableAi: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ManageProjectBilling", "ProjectOwner"] } },
@@ -647,9 +574,6 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     enableTelegramNotifications: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["BillingAdmin", "ManageProjectBilling", "ProjectOwner"] } },
     enableTraceInsights: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     enableWhatsAppNotifications: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["BillingAdmin", "ManageProjectBilling", "ProjectOwner"] } },
-    enterpriseAnnualContractValue: { type: "Number", sqlType: "integer", tsType: "number", nullable: true },
-    failedAiBalanceChargeNotificationSentToOwners: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true },
-    failedCallAndSMSBalanceChargeNotificationSentToOwners: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true },
     financeAccountingEmail: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: ["ManageProjectBilling", "ProjectOwner"], read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["BillingAdmin", "BillingMember", "ManageProjectBilling", "ProjectOwner"] } },
     firstTouchAttribution: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE } },
     gadCampaignId: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE } },
@@ -660,8 +584,6 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     incidentAiDailyFixTaskLimit: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     incidentAiInvestigationTimeLimitInMinutes: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     incidentAiMaxConcurrentInvestigations: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
-    incidentCounter: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true },
-    incidentEpisodeCounter: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true },
     incidentEpisodeNumberPrefix: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     incidentEpisodeNumbersStartAt: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     incidentInvestigationDedupeWindowMinutes: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
@@ -669,13 +591,10 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     incidentNumberPrefix: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     incidentNumbersStartAt: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     incidentRetentionInDays: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
-    isBlocked: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true },
     isFeatureFlagMonitorGroupsEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ManageProjectBilling", "ProjectOwner"] } },
-    isSampleProject: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true },
     isSessionReplayAllowed: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     keepIncidentsInPostmortemStatusIds: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     keepIncidentsWithCompletedPostmortem: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
-    lastActive: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
@@ -685,34 +604,21 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     limitIncidentsToOneEpisode: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     logsDailyIngestionBudgetInGB: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"] } },
     logsIngestionRateLimitInMBPerSecond: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"] } },
-    lowAiBalanceNotificationSentToOwners: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true },
-    lowCallAndSMSBalanceNotificationSentToOwners: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true },
     manageSignInWithSso: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "UnAuthorizedSsoUser", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     markSecurityCaseContainedWhenVerified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     maxTelemetryRetentionInDays: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"] } },
-    memberOnboardingConfig: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
-    meteredBillingStartsAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     metricsDailyIngestionBudgetInGB: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"] } },
     metricsIngestionRateLimitInMBPerSecond: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"] } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "UnAuthorizedSsoUser", "Viewer"], update: ["EditProject", "ManageProjectBilling", "ProjectOwner"] } },
-    notEnabledAiNotificationSentToOwners: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true },
-    notEnabledSmsOrCallNotificationSentToOwners: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true },
     notifyStatusPageSubscribersOfNewIncidentsByDefault: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
-    onCallFallbackUsedNotificationSentToOwners: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true },
-    paymentFailedDate: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
-    paymentProviderActiveMonitorsCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true },
     paymentProviderCustomerId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
-    paymentProviderHasPaymentMethod: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true },
     paymentProviderMeteredSubscriptionId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
     paymentProviderMeteredSubscriptionStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
-    paymentProviderPaymentMethodReadAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     paymentProviderPlanId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: ["CurrentUser"], read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ManageProjectBilling", "ProjectOwner"] } },
     paymentProviderPromoCode: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
     paymentProviderSubscriptionId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
     paymentProviderSubscriptionSeats: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
     paymentProviderSubscriptionStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
-    paymentSuccessDate: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
-    planCutoffNoticeSentAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     planName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
     productSettings: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
     profilesDailyIngestionBudgetInGB: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"] } },
@@ -734,11 +640,9 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     requireTwoApprovalsForRiskierFixes: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     requireUniqueNames: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     resellerId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
-    resellerLicenseId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
     resellerPlanId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
     resolveIncidentWhenAllLinkedAlertsResolved: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     resolveLinkedAlertsWhenIncidentResolved: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
-    scheduledMaintenanceCounter: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true },
     scheduledMaintenanceNumberPrefix: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     scheduledMaintenanceNumbersStartAt: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     seatLimit: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE } },
@@ -753,7 +657,6 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     securityCaseAiHoldMinutes: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     securityCaseAiHostsMode: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["ProjectAdmin", "ProjectOwner"] } },
     securityCaseAiOnItsOwnStamps: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "always", access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
-    securityCaseCounter: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true },
     securityCaseNumberPrefix: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     securityCaseNumbersStartAt: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     securityEventsDailyIngestionBudgetInGB: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"] } },
@@ -775,7 +678,6 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     tracesDailyIngestionBudgetInGB: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"] } },
     tracesIngestionRateLimitInMBPerSecond: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, access: { read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"] } },
     trialEndsAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"] } },
-    unpaidSubscriptionNotificationCount: { type: "Small Positive Number", sqlType: "smallint", tsType: "number", nullable: true, computed: true },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "SecurityAdmin", "ProjectApiKey", "Viewer"], update: TABLE_UPDATE } },
     useGlobalRunners: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProject", "Viewer"], update: ["EditProject", "ProjectAdmin", "ProjectOwner"] } },
     utmCampaign: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE } },

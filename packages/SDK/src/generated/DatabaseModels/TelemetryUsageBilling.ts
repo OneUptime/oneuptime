@@ -9,11 +9,11 @@ import type { User } from "./User";
  * Telemetry Usage Billing: a record of the Postgres table `TelemetryUsageBilling`, with the API at `/api/telemetry-usage-billing`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface TelemetryUsageBilling {
   _id?: string | null;
-  billingReportId?: string | null;
   createdAt?: Date | null;
   createdByActorId?: string | null;
   createdByActorType?: string | null;
@@ -45,7 +45,6 @@ export interface TelemetryUsageBilling {
 /** The names of TelemetryUsageBilling's columns. */
 export type TelemetryUsageBillingColumn =
   | "_id"
-  | "billingReportId"
   | "createdAt"
   | "createdByActorId"
   | "createdByActorType"
@@ -110,7 +109,6 @@ export const TelemetryUsageBillingDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
-    billingReportId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },

@@ -8,7 +8,8 @@ import type { User } from "./User";
  * Alert Note Template: a record of the Postgres table `AlertNoteTemplate`, with the API at `/api/alert-note-template`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface AlertNoteTemplate {
   _id?: string | null;

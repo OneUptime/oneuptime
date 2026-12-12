@@ -8,7 +8,8 @@ import type { User } from "./User";
  * MCP Client Authorization: a record of the Postgres table `McpOAuthGrant`, with the API at `/api/mcp-client-authorization`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface McpOAuthGrant {
   _id?: string | null;
@@ -26,11 +27,7 @@ export interface McpOAuthGrant {
   lastUsedAt?: Date | null;
   name?: string;
   projectId?: string;
-  resource?: string;
   scope?: string;
-  ssoExpiresAt?: Date | null;
-  ssoProviderId?: string | null;
-  ssoProviderType?: string | null;
   updatedAt?: Date | null;
   userId?: string;
   version?: number | null;
@@ -56,11 +53,7 @@ export type McpOAuthGrantColumn =
   | "lastUsedAt"
   | "name"
   | "projectId"
-  | "resource"
   | "scope"
-  | "ssoExpiresAt"
-  | "ssoProviderId"
-  | "ssoProviderType"
   | "updatedAt"
   | "userId"
   | "version";
@@ -119,11 +112,7 @@ export const McpOAuthGrantDescriptor: DatabaseModelDescriptor<
     lastUsedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
-    resource: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, computed: true, length: 500 },
     scope: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { read: TABLE_READ } },
-    ssoExpiresAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
-    ssoProviderId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
-    ssoProviderType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     userId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },

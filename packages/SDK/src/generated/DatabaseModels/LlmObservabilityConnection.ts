@@ -10,7 +10,8 @@ import type { User } from "./User";
  * AI Connection: a record of the Postgres table `LlmObservabilityConnection`, with the API at `/api/llm-observability-connection`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface LlmObservabilityConnection {
   _id?: string | null;
@@ -34,7 +35,6 @@ export interface LlmObservabilityConnection {
   nextPullAt?: Date | null;
   projectId?: string;
   provider?: string;
-  pullState?: JSONValue | null;
   secrets?: string;
   serviceId?: string | null;
   storeConversationText?: boolean;
@@ -69,7 +69,6 @@ export type LlmObservabilityConnectionColumn =
   | "nextPullAt"
   | "projectId"
   | "provider"
-  | "pullState"
   | "secrets"
   | "serviceId"
   | "storeConversationText"
@@ -137,7 +136,6 @@ export const LlmObservabilityConnectionDescriptor: DatabaseModelDescriptor<
     nextPullAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     provider: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    pullState: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     secrets: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, encrypted: true, access: { create: TABLE_CREATE, update: TABLE_UPDATE } },
     serviceId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: true, access: { read: TABLE_READ } },
     storeConversationText: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

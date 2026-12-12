@@ -15,7 +15,8 @@ import type { User } from "./User";
  * Incident Episode: a record of the Postgres table `IncidentEpisode`, with the API at `/api/incident-episode`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface IncidentEpisode {
   _id?: string | null;
@@ -48,7 +49,6 @@ export interface IncidentEpisode {
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
-  onCallPoliciesStartedAt?: Date | null;
   postUpdatesToWorkspaceChannels?: JSONValue | null;
   postmortemNote?: string | null;
   projectId?: string;
@@ -56,7 +56,6 @@ export interface IncidentEpisode {
   resolvedAt?: Date | null;
   rootCause?: string | null;
   shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated?: boolean | null;
-  subscriberNotificationClaimedAtOnEpisodeCreated?: Date | null;
   subscriberNotificationStatusMessage?: string | null;
   subscriberNotificationStatusOnEpisodeCreated?: string | null;
   title?: string;
@@ -107,7 +106,6 @@ export type IncidentEpisodeColumn =
   | "lastModifiedByActorId"
   | "lastModifiedByActorType"
   | "lastModifiedByUserId"
-  | "onCallPoliciesStartedAt"
   | "postUpdatesToWorkspaceChannels"
   | "postmortemNote"
   | "projectId"
@@ -115,7 +113,6 @@ export type IncidentEpisodeColumn =
   | "resolvedAt"
   | "rootCause"
   | "shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated"
-  | "subscriberNotificationClaimedAtOnEpisodeCreated"
   | "subscriberNotificationStatusMessage"
   | "subscriberNotificationStatusOnEpisodeCreated"
   | "title"
@@ -199,7 +196,6 @@ export const IncidentEpisodeDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    onCallPoliciesStartedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
     postUpdatesToWorkspaceChannels: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     postmortemNote: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
@@ -207,7 +203,6 @@ export const IncidentEpisodeDescriptor: DatabaseModelDescriptor<
     resolvedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     rootCause: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    subscriberNotificationClaimedAtOnEpisodeCreated: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
     subscriberNotificationStatusMessage: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     subscriberNotificationStatusOnEpisodeCreated: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     title: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 500, serverOwned: "shared", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

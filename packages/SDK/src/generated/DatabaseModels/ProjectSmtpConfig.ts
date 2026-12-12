@@ -9,7 +9,8 @@ import type { User } from "./User";
  * SMTP Config: a record of the Postgres table `ProjectSMTPConfig`, with the API at `/api/smtp-config`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface ProjectSmtpConfig {
   _id?: string | null;
@@ -27,7 +28,6 @@ export interface ProjectSmtpConfig {
   createdByUserId?: string | null;
   deletedAt?: Date | null;
   description?: string | null;
-  failingNoticeSentToOwners?: boolean;
   fromEmail?: string;
   fromName?: string;
   hostname?: string | null;
@@ -77,7 +77,6 @@ export type ProjectSmtpConfigColumn =
   | "createdByUserId"
   | "deletedAt"
   | "description"
-  | "failingNoticeSentToOwners"
   | "fromEmail"
   | "fromName"
   | "hostname"
@@ -160,7 +159,6 @@ export const ProjectSmtpConfigDescriptor: DatabaseModelDescriptor<
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    failingNoticeSentToOwners: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true },
     fromEmail: { type: "Email", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     fromName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     hostname: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

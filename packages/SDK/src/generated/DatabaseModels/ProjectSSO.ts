@@ -10,7 +10,8 @@ import type { User } from "./User";
  * SSO: a record of the Postgres table `ProjectSSO`, with the API at `/api/project-sso`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface ProjectSSO {
   _id?: string | null;
@@ -31,7 +32,6 @@ export interface ProjectSSO {
   name?: string;
   projectId?: string;
   publicCertificate?: string;
-  signInsEndedAt?: Date | null;
   signOnURL?: string;
   signOutOfIdentityProvider?: boolean | null;
   signatureMethod?: string;
@@ -65,7 +65,6 @@ export type ProjectSSOColumn =
   | "name"
   | "projectId"
   | "publicCertificate"
-  | "signInsEndedAt"
   | "signOnURL"
   | "signOutOfIdentityProvider"
   | "signatureMethod"
@@ -132,7 +131,6 @@ export const ProjectSSODescriptor: DatabaseModelDescriptor<
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "Public", "ReadProjectSSO", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"], update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "Public", "ReadProjectSSO", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"] } },
     publicCertificate: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadProjectSSO"], update: TABLE_UPDATE } },
-    signInsEndedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     signOnURL: { type: "URL", sqlType: "text", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectApiKey", "ProjectMember", "ProjectOwner", "ProjectUser", "Public", "ReadProjectSSO", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"], update: TABLE_UPDATE } },
     signOutOfIdentityProvider: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectSSO", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"], update: TABLE_UPDATE } },
     signatureMethod: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: true, length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadProjectSSO"], update: TABLE_UPDATE } },

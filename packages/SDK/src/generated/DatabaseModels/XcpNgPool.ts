@@ -11,7 +11,8 @@ import type { XcpNgConnection } from "./XcpNgConnection";
  * XCP-ng Pool: a record of the Postgres table `XcpNgPool`, with the API at `/api/xcp-ng-pool`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface XcpNgPool {
   _id?: string | null;
@@ -36,7 +37,6 @@ export interface XcpNgPool {
   description?: string | null;
   disabledHostCount?: number | null;
   eventReadStatus?: JSONValue | null;
-  eventState?: JSONValue | null;
   eventsReadAt?: Date | null;
   haHostFailuresToTolerate?: number | null;
   haPlanExistsFor?: number | null;
@@ -103,7 +103,6 @@ export type XcpNgPoolColumn =
   | "description"
   | "disabledHostCount"
   | "eventReadStatus"
-  | "eventState"
   | "eventsReadAt"
   | "haHostFailuresToTolerate"
   | "haPlanExistsFor"
@@ -203,7 +202,6 @@ export const XcpNgPoolDescriptor: DatabaseModelDescriptor<
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     disabledHostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
     eventReadStatus: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },
-    eventState: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "always" },
     eventsReadAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },
     haHostFailuresToTolerate: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },
     haPlanExistsFor: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },

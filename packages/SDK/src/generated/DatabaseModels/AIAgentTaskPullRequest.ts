@@ -11,7 +11,8 @@ import type { User } from "./User";
  * AI Agent Task Pull Request: a record of the Postgres table `AIAgentTaskPullRequest`, with the API at `/api/ai-agent-task-pull-request`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface AIAgentTaskPullRequest {
   _id?: string | null;
@@ -40,7 +41,6 @@ export interface AIAgentTaskPullRequest {
   mergeCommitSha?: string | null;
   mergedAt?: Date | null;
   nextSyncAt?: Date | null;
-  productionBaseline?: JSONValue | null;
   productionCheck?: string | null;
   productionStatus?: string | null;
   productionStatusAt?: Date | null;
@@ -93,7 +93,6 @@ export type AIAgentTaskPullRequestColumn =
   | "mergeCommitSha"
   | "mergedAt"
   | "nextSyncAt"
-  | "productionBaseline"
   | "productionCheck"
   | "productionStatus"
   | "productionStatusAt"
@@ -179,7 +178,6 @@ export const AIAgentTaskPullRequestDescriptor: DatabaseModelDescriptor<
     mergeCommitSha: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     mergedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     nextSyncAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    productionBaseline: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     productionCheck: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     productionStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     productionStatusAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },

@@ -11,7 +11,8 @@ import type { User } from "./User";
  * OpenStack Cloud Check: a record of the Postgres table `OpenStackCloudCheck`, with the API at `/api/openstack-cloud-check`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface OpenStackCloudCheck {
   _id?: string | null;
@@ -24,7 +25,6 @@ export interface OpenStackCloudCheck {
   createdByActorId?: string | null;
   createdByActorType?: string | null;
   createdByUserId?: string | null;
-  credentialBinding?: JSONValue | null;
   credentialKind?: string | null;
   credentialProjectDomainName?: string | null;
   credentialProjectName?: string | null;
@@ -81,7 +81,6 @@ export type OpenStackCloudCheckColumn =
   | "createdByActorId"
   | "createdByActorType"
   | "createdByUserId"
-  | "credentialBinding"
   | "credentialKind"
   | "credentialProjectDomainName"
   | "credentialProjectName"
@@ -171,7 +170,6 @@ export const OpenStackCloudCheckDescriptor: DatabaseModelDescriptor<
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    credentialBinding: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
     credentialKind: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     credentialProjectDomainName: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     credentialProjectName: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

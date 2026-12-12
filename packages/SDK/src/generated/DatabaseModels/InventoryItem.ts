@@ -9,14 +9,14 @@ import type { User } from "./User";
  * Inventory Item: a record of the Postgres table `InventoryItem`, with the API at `/api/inventory-item`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
- * fields it sets. A field that can hold null says so.
+ * fields it sets. A field that can hold null says so. A column no permission may set, read
+ * or change is not here, nor a relation stored in one: only OneUptime uses them.
  */
 export interface InventoryItem {
   _id?: string | null;
   agentPermissionsStatus?: string | null;
   archivedAt?: Date | null;
   archivedByUserId?: string | null;
-  coarseLastSeenAt?: Date | null;
   createdAt?: Date | null;
   createdByActorId?: string | null;
   createdByActorType?: string | null;
@@ -60,7 +60,6 @@ export type InventoryItemColumn =
   | "agentPermissionsStatus"
   | "archivedAt"
   | "archivedByUserId"
-  | "coarseLastSeenAt"
   | "createdAt"
   | "createdByActorId"
   | "createdByActorType"
@@ -137,7 +136,6 @@ export const InventoryItemDescriptor: DatabaseModelDescriptor<
     agentPermissionsStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     archivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     archivedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    coarseLastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
