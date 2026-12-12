@@ -1211,10 +1211,10 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
             sort_order: 1,
         },
         ScrubRule {
-            id: "empty-match-custom".into(),
-            name: "matches empty".into(),
+            id: "invalid-custom".into(),
+            name: "does not compile".into(),
             pattern_type: ScrubPatternType::Custom,
-            custom_regex: Some("a*".into()),
+            custom_regex: Some("(".into()),
             scrub_action: ScrubActionType::Redact,
             fields_to_scrub: ScrubFieldsTarget::Both,
             service_id: None,
@@ -2795,5 +2795,24 @@ fn custom_scrub_patterns_are_compiled_as_written() {
     assert_eq!(
         custom_scrub(" x", "a x xb").as_deref(),
         Some("a[REDACTED][REDACTED]b")
+    );
+}
+
+#[test]
+fn custom_scrub_patterns_that_match_empty_text_scrub_as_nodes_do() {
+    // Node keeps such a pattern (saved before the API refused it) and, as a
+    // global JavaScript pattern, replaces every empty match too - even one
+    // right after a match. Outputs from Node's LogScrubEngine.scrubLog.
+    assert_eq!(
+        custom_scrub("x*", "axxb").as_deref(),
+        Some("[REDACTED]a[REDACTED][REDACTED]b[REDACTED]")
+    );
+    assert_eq!(
+        custom_scrub(r"\b", "ab cd").as_deref(),
+        Some("[REDACTED]ab[REDACTED] [REDACTED]cd[REDACTED]")
+    );
+    assert_eq!(
+        custom_scrub("x*", "é").as_deref(),
+        Some("[REDACTED]é[REDACTED]")
     );
 }

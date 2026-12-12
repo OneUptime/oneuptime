@@ -939,10 +939,12 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
                 if pat.is_empty() {
                     continue;
                 }
-                match Regex::new(pat) {
-                    Ok(re) if !re.is_match("") => Some(re),
-                    _ => continue,
-                }
+                // One that matches empty text still scrubs: the API refuses
+                // to save it, but ingest scrubs with one saved before.
+                let Ok(re) = Regex::new(pat) else {
+                    continue;
+                };
+                Some(re)
             }
         };
 
@@ -1093,6 +1095,31 @@ fn apply_scrub_action(
     }
 }
 
+/// Every match of `re` in `input` as a global JavaScript pattern finds them
+/// (`String.prototype.replace`, Node's `LinearRegExp`): left to right, none
+/// overlapping, an empty match kept even right after another match, and
+/// the next search after an empty match one character on. (Node moves one
+/// UTF-16 unit on, which can put a match between a surrogate pair's halves;
+/// text here holds whole characters only.)
+fn js_global_matches<'a>(
+    re: &'a Regex,
+    input: &'a str,
+) -> impl Iterator<Item = regex_automata::Match> + 'a {
+    let mut from = Some(0usize);
+    std::iter::from_fn(move || {
+        let m = re.search(&regex_automata::Input::new(input).range(from?..))?;
+        from = if m.is_empty() {
+            input[m.end()..]
+                .chars()
+                .next()
+                .map(|c| m.end() + c.len_utf8())
+        } else {
+            Some(m.end())
+        };
+        Some(m)
+    })
+}
+
 fn scrub_string_with_rule(
     input: &str,
     compiled: &CompiledScrubRule,
@@ -1104,10 +1131,11 @@ fn scrub_string_with_rule(
     let mut out = String::with_capacity(input.len());
     let mut last = 0usize;
     let mut count = 0u64;
-    for m in compiled.regex.iter().flat_map(|re| re.find_iter(input)) {
-        if m.end() <= m.start() {
-            continue;
-        }
+    for m in compiled
+        .regex
+        .iter()
+        .flat_map(|re| js_global_matches(re, input))
+    {
         out.push_str(&input[last..m.start()]);
         let rep = apply_scrub_action(
             &input[m.start()..m.end()],
