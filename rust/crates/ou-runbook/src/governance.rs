@@ -7,9 +7,11 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use parking_lot::RwLock;
 use rand::RngCore;
+use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::LazyLock;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -31,8 +33,9 @@ pub const MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR: usize = 30;
 /// Hourly ceiling per project for dry-run resource commands.
 pub const MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR: usize = 60;
 
-/// Maximum command length inspected by `CommandPolicy`.
-pub const MAX_COMMAND_LENGTH_CHARS: usize = 4_096;
+/// Longest command `CommandPolicy` reads, in UTF-16 units (Node's
+/// `MAX_COMMAND_LENGTH_CHARS`, AiRemediationCommandPolicyVerdict.ts).
+pub const MAX_COMMAND_LENGTH_CHARS: usize = 2_000;
 
 /// Maximum runbook inputs JSON body size in bytes (64 KiB).
 pub const RUNBOOK_INPUTS_MAX_BYTES: usize = 64 * 1024;
@@ -474,257 +477,40 @@ pub struct CommandPolicyResult {
 pub struct CommandPolicy;
 
 impl CommandPolicy {
-    /// Normalizes a command by stripping single/double quotes, collapsing whitespace, and lowercasing.
+    /// The command as Node's `normalizeForInspection` reads it: whitespace
+    /// runs collapsed to one space and trimmed, then the quotes and
+    /// backslashes bash itself would read away (`rm -r"f"`, `r\m -rf`)
+    /// removed, then lowercased.
     pub fn normalize(command: &str) -> String {
-        let mut out = String::with_capacity(command.len());
-        let mut prev_space = true;
-        for ch in command.chars() {
-            if ch == '\'' || ch == '"' {
-                continue;
-            }
-            if ch.is_whitespace() {
-                if !prev_space {
-                    out.push(' ');
-                    prev_space = true;
-                }
-            } else {
-                for lower in ch.to_lowercase() {
-                    out.push(lower);
-                }
-                prev_space = false;
-            }
-        }
-        if out.ends_with(' ') {
-            out.pop();
-        }
-        out
+        collapse_js_whitespace(command)
+            .chars()
+            .filter(|c| !matches!(c, '"' | '\'' | '\\'))
+            .collect::<String>()
+            .to_lowercase()
     }
 
     /// Checks whether a command hits the hard denylist (refused everywhere).
+    ///
+    /// Node's `getDenyReason`: a command longer than
+    /// `MAX_COMMAND_LENGTH_CHARS` (counted in UTF-16 units, as JavaScript
+    /// counts a string's length) is refused unread; otherwise the first of
+    /// `DENY_RULES` that matches the normalized command names the reason.
     pub fn get_deny_reason(command: &str) -> Option<String> {
-        if command.trim().is_empty() {
-            return Some("empty command".to_string());
-        }
-        if command.chars().count() > MAX_COMMAND_LENGTH_CHARS {
+        if command.encode_utf16().count() > MAX_COMMAND_LENGTH_CHARS {
             return Some(format!(
-                "command exceeds maximum length of {MAX_COMMAND_LENGTH_CHARS} characters"
+                "a command longer than {MAX_COMMAND_LENGTH_CHARS} characters"
             ));
         }
-
-        let norm = Self::normalize(command);
-        let tokens: Vec<&str> = norm.split(' ').filter(|t| !t.is_empty()).collect();
-
-        // Fork bomb check
-        let compact: String = norm.chars().filter(|c| !c.is_whitespace()).collect();
-        if compact.contains(":(){") {
-            return Some("fork bomb".to_string());
-        }
-
-        // Redirect onto block device
-        if compact.contains(">/dev/sd")
-            || compact.contains(">/dev/nvme")
-            || compact.contains(">/dev/vd")
-            || compact.contains(">/dev/xvd")
-            || compact.contains(">/dev/hd")
-        {
-            return Some("redirecting output onto a block device".to_string());
-        }
-
-        // Credential files
-        if norm.contains("/etc/shadow") || norm.contains("/etc/sudoers") {
-            return Some("touching the system credential store".to_string());
-        }
-        if norm.contains(".ssh/id_") || norm.contains(".ssh/authorized_keys") {
-            return Some("touching SSH keys".to_string());
-        }
-        if norm.contains(".aws/credentials") || norm.contains(".kube/config") {
-            return Some("touching cloud credential files".to_string());
-        }
-
-        // Network download piped to shell
-        if (contains_word(&norm, "curl") || contains_word(&norm, "wget"))
-            && (norm.contains("| sh")
-                || norm.contains("| bash")
-                || norm.contains("| zsh")
-                || norm.contains("| dash")
-                || norm.contains("| ksh")
-                || norm.contains("|sh")
-                || norm.contains("|bash"))
-        {
-            return Some("piping a network download into a shell".to_string());
-        }
-        if (norm.contains("sh -c") || norm.contains("bash -c"))
-            && (norm.contains("$(curl")
-                || norm.contains("$(wget")
-                || norm.contains("$( curl")
-                || norm.contains("$( wget"))
-        {
-            return Some("executing a network download".to_string());
-        }
-
-        // Destructive SQL
-        if norm.contains("drop database")
-            || norm.contains("drop table")
-            || norm.contains("drop schema")
-            || norm.contains("truncate table")
-        {
-            return Some("destructive database statement".to_string());
-        }
-
-        // History tampering
-        if norm.contains("history -c") || norm.contains("unset histfile") {
-            return Some("shell history tampering".to_string());
-        }
-
-        // Firewall flush/disable
-        if norm.contains("nft flush ruleset") || norm.contains("ufw disable") {
-            return Some("flushing or disabling the firewall".to_string());
-        }
-
-        // Token-by-token command checks
-        for (i, &tok) in tokens.iter().enumerate() {
-            let cmd = tok.rsplit('/').next().unwrap_or(tok);
-            let rest = &tokens[i + 1..];
-
-            match cmd {
-                "rm" => {
-                    for &arg in rest {
-                        if is_command_sep_token(arg) {
-                            break;
-                        }
-                        if arg == "--force"
-                            || arg == "--recursive"
-                            || (arg.starts_with('-')
-                                && !arg.starts_with("--")
-                                && arg[1..].chars().any(|c| c == 'r' || c == 'f'))
-                        {
-                            return Some("recursive or forced file deletion".to_string());
-                        }
-                    }
-                }
-                c if c == "mkfs" || c.starts_with("mkfs.") => {
-                    return Some("filesystem/device destruction".to_string());
-                }
-                "wipefs" | "shred" | "blkdiscard" => {
-                    return Some("filesystem/device destruction".to_string());
-                }
-                "dd" => {
-                    if rest
-                        .iter()
-                        .take_while(|t| !is_command_sep_token(t))
-                        .any(|t| t.starts_with("of=/dev/"))
-                    {
-                        return Some("writing directly to a block device".to_string());
-                    }
-                }
-                "fdisk" | "parted" | "sgdisk" | "cfdisk" => {
-                    return Some("disk partitioning".to_string());
-                }
-                "shutdown" | "reboot" | "halt" | "poweroff" => {
-                    return Some("host shutdown or reboot".to_string());
-                }
-                "init" => {
-                    if matches!(rest.first().copied(), Some("0" | "6")) {
-                        return Some("host shutdown or reboot".to_string());
-                    }
-                }
-                "systemctl" => {
-                    if matches!(
-                        rest.first().copied(),
-                        Some("poweroff" | "reboot" | "halt" | "kexec" | "suspend" | "hibernate")
-                    ) {
-                        return Some("host shutdown or reboot".to_string());
-                    }
-                }
-                "userdel" | "groupdel" | "deluser" => {
-                    return Some("deleting system users".to_string());
-                }
-                "chmod" => {
-                    let sub: Vec<&str> = rest
-                        .iter()
-                        .copied()
-                        .take_while(|t| !is_command_sep_token(t))
-                        .collect();
-                    let touches_root = sub.contains(&"/");
-                    let has_777 = sub.contains(&"777");
-                    let has_recursive = sub.iter().any(|t| {
-                        *t == "-r"
-                            || *t == "--recursive"
-                            || (t.starts_with('-') && !t.starts_with("--") && t[1..].contains('r'))
-                    });
-                    if touches_root && (has_777 || has_recursive) {
-                        return Some(
-                            "recursive or world-writable permission change on /".to_string(),
-                        );
-                    }
-                }
-                "chown" => {
-                    let sub: Vec<&str> = rest
-                        .iter()
-                        .copied()
-                        .take_while(|t| !is_command_sep_token(t))
-                        .collect();
-                    if sub.contains(&"/") && sub.iter().any(|t| *t == "-r" || *t == "--recursive") {
-                        return Some("recursive ownership change on /".to_string());
-                    }
-                }
-                "kill" => {
-                    let sub: Vec<&str> = rest
-                        .iter()
-                        .copied()
-                        .take_while(|t| !is_command_sep_token(t))
-                        .collect();
-                    if sub.last().copied() == Some("1") {
-                        return Some("killing PID 1".to_string());
-                    }
-                }
-                "killall5" => {
-                    return Some("killing PID 1".to_string());
-                }
-                "iptables" => {
-                    if rest
-                        .iter()
-                        .take_while(|t| !is_command_sep_token(t))
-                        .any(|t| *t == "-f" || *t == "--flush")
-                    {
-                        return Some("flushing or disabling the firewall".to_string());
-                    }
-                }
-                "crontab" => {
-                    if rest
-                        .iter()
-                        .take_while(|t| !is_command_sep_token(t))
-                        .any(|t| *t == "-r")
-                    {
-                        return Some("removing all cron jobs".to_string());
-                    }
-                }
-                "kubectl" if rest.first().copied() == Some("delete") => {
-                    if let Some(&res) = rest.get(1) {
-                        let res_kind = res.split('/').next().unwrap_or(res);
-                        if matches!(
-                            res_kind,
-                            "ns" | "namespace"
-                                | "namespaces"
-                                | "pv"
-                                | "persistentvolume"
-                                | "persistentvolumes"
-                                | "pvc"
-                                | "persistentvolumeclaim"
-                                | "persistentvolumeclaims"
-                                | "crd"
-                                | "customresourcedefinition"
-                                | "customresourcedefinitions"
-                        ) {
-                            return Some("deleting cluster-level Kubernetes resources".to_string());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        None
+        // JavaScript's `\b` knows only ASCII word characters: every other
+        // character reads as a non-word one, which this placeholder is.
+        let inspected: String = Self::normalize(command)
+            .chars()
+            .map(|c| if c.is_ascii() { c } else { '\u{1a}' })
+            .collect();
+        COMPILED_DENY_RULES
+            .iter()
+            .find(|(rule, _)| rule.is_match(inspected.as_str()))
+            .map(|(_, reason)| (*reason).to_string())
     }
 
     /// Structural guard disqualifying compound/shell-metacharacter commands from auto-execution.
@@ -752,6 +538,12 @@ impl CommandPolicy {
 
     /// Evaluates a command against the hard denylist, structural guard, and optional glob allowlist.
     pub fn evaluate(command: &str, allowlist: &[String]) -> CommandPolicyResult {
+        if collapse_js_whitespace(command).is_empty() {
+            return CommandPolicyResult {
+                verdict: CommandPolicyVerdict::Denied,
+                reason: "Empty command.".to_string(),
+            };
+        }
         if let Some(reason) = Self::get_deny_reason(command) {
             return CommandPolicyResult {
                 verdict: CommandPolicyVerdict::Denied,
@@ -802,15 +594,117 @@ impl CommandPolicy {
     }
 }
 
-fn is_command_sep_token(tok: &str) -> bool {
-    matches!(tok, ";" | "&&" | "||" | "|")
+/// JavaScript's `\s`: what Node's `collapseWhitespace` collapses and trims.
+fn is_js_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
 }
 
-fn contains_word(haystack: &str, word: &str) -> bool {
-    haystack
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-        .any(|w| w == word)
+/// Node's `collapseWhitespace`: trimmed, each whitespace run one space.
+fn collapse_js_whitespace(text: &str) -> String {
+    text.split(is_js_whitespace)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
+
+/// Node's `DENY_RULES` (Common/Utils/AiRemediation/CommandPolicy.ts), rule
+/// for rule and in its order, matched against the normalized command.
+const DENY_RULES: &[(&str, &str)] = &[
+    (
+        r"\brm\s+(-[a-z]*\s+)*-[a-z]*[rf][a-z]*\b|\brm\s+(-[a-z]*\s+)*--force\b|\brm\s+(-[a-z]*\s+)*--recursive\b",
+        "recursive or forced file deletion",
+    ),
+    (
+        r"\bmkfs\b|\bwipefs\b|\bshred\b|\bblkdiscard\b",
+        "filesystem/device destruction",
+    ),
+    (
+        r"\bdd\b[^\n]*\bof=/dev/",
+        "writing directly to a block device",
+    ),
+    (r"\b(fdisk|parted|sgdisk|cfdisk)\b", "disk partitioning"),
+    (
+        r">\s*/dev/(sd|nvme|vd|xvd|hd)",
+        "redirecting output onto a block device",
+    ),
+    (
+        r"\b(shutdown|reboot|halt|poweroff)\b|\binit\s+[06]\b|\bsystemctl\s+(poweroff|reboot|halt|kexec|suspend|hibernate)\b",
+        "host shutdown or reboot",
+    ),
+    (r":\s*\(\s*\)\s*\{", "fork bomb"),
+    (
+        r"\b(curl|wget)\b[^\n]*\|\s*(ba|z|da|k)?sh\b",
+        "piping a network download into a shell",
+    ),
+    (
+        r"\b(ba|z|da|k)?sh\s+-c\s+[^\n]*\$\(\s*(curl|wget)\b",
+        "executing a network download",
+    ),
+    (
+        r"/etc/shadow\b|/etc/sudoers\b",
+        "touching the system credential store",
+    ),
+    (
+        r"\.ssh/(id_[a-z0-9]+|authorized_keys)\b",
+        "touching SSH keys",
+    ),
+    (
+        r"\.aws/credentials\b|\.kube/config\b",
+        "touching cloud credential files",
+    ),
+    (
+        r"\buserdel\b|\bgroupdel\b|\bdeluser\b",
+        "deleting system users",
+    ),
+    (
+        r"\bchmod\s+(-[a-z]+\s+)*777\s+/(\s|$)|\bchmod\s+(-[a-z]+\s+)*-r\b[^\n]*\s/(\s|$)",
+        "recursive or world-writable permission change on /",
+    ),
+    (
+        r"\bchown\b[^\n]*\s-r\b[^\n]*\s/(\s|$)",
+        "recursive ownership change on /",
+    ),
+    (
+        r"\bkill\s+(-9\s+|-kill\s+)?1(\s|$)|\bkillall5\b",
+        "killing PID 1",
+    ),
+    (
+        r"\biptables\s+(-[a-z]+\s+)*-f(\s|$)|\bnft\s+flush\s+ruleset\b|\bufw\s+disable\b",
+        "flushing or disabling the firewall",
+    ),
+    (r"\bcrontab\s+(-[a-z]+\s+)*-r\b", "removing all cron jobs"),
+    (
+        r"\bdrop\s+(database|table|schema)\b|\btruncate\s+table\b",
+        "destructive database statement",
+    ),
+    (
+        r"\bkubectl\s+delete\s+(ns|namespace|pv|persistentvolume|pvc|persistentvolumeclaim|crd|customresourcedefinition)s?\b",
+        "deleting cluster-level Kubernetes resources",
+    ),
+    (
+        r"\bhistory\s+-c\b|\bunset\s+histfile\b",
+        "shell history tampering",
+    ),
+];
+
+/// `DENY_RULES`, compiled once. Every rule compiles (each has a test that
+/// it refuses what it names).
+static COMPILED_DENY_RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    DENY_RULES
+        .iter()
+        .filter_map(|(pattern, reason)| Regex::new(pattern).ok().map(|rule| (rule, *reason)))
+        .collect()
+});
 
 /// Simple iterative glob matching (`*` matches 0+ chars, `?` matches 1 char).
 pub fn glob_match(pattern: &str, text: &str) -> bool {
