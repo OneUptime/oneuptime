@@ -914,6 +914,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
                 Request::builder()
                     .uri("/billing/pay-as-you-go-status")
                     .header("x-user-id", "u1")
+                    .header("x-project-permissions", "ProjectMember")
                     .header("projectid", "proj-1")
                     .body(Body::empty())?
             )

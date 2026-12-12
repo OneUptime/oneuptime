@@ -88,6 +88,14 @@ pub(crate) fn holds_any_of(headers: &HeaderMap, permissions: &[&str]) -> bool {
         .is_some_and(|held| held.split(',').any(|p| permissions.contains(&p.trim())))
 }
 
+/// Whether the caller is a member of the request's project: holds any permission there.
+fn is_project_member(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-project-permissions")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|held| held.split(',').any(|p| !p.trim().is_empty()))
+}
+
 /// Billing error taxonomy.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum BillingError {
@@ -878,6 +886,15 @@ async fn pay_as_you_go_status_handler(
         )
             .into_response();
     };
+    // Members read the feature gate, never card or invoice details (Node:
+    // `CallerPermission.isProjectMember`): a member holds some permission there.
+    if !is_master && !is_project_member(&headers) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "You do not have access to this project"})),
+        )
+            .into_response();
+    }
     let is_allowed = state.payg_allowed.read().get(pid).copied().unwrap_or(false);
     (
         StatusCode::OK,

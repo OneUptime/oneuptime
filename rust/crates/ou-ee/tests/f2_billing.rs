@@ -1318,6 +1318,41 @@ async fn pay_as_you_go_status_needs_a_signed_in_caller_and_a_project() -> TestRe
 }
 
 #[tokio::test]
+async fn pay_as_you_go_status_is_only_told_to_the_projects_members() -> TestResult {
+    // Node: CallerPermission.isProjectMember(req, projectId) or a master admin,
+    // otherwise BadDataException("You do not have access to this project").
+    let app = build_billing_router(billing_state(true, Ok(0)));
+    for held in [None, Some(""), Some(" , ")] {
+        let mut headers = vec![("x-user-id", "u-outsider"), ("projectid", "proj-payg")];
+        headers.extend(held.map(|h| ("x-project-permissions", h)));
+        let (status, body) = send(&app, get("/billing/pay-as-you-go-status", &headers)?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{held:?}");
+        assert_eq!(
+            body,
+            json!({"error": "You do not have access to this project"})
+        );
+    }
+    // Any member reads the gate, not only the billing roles.
+    for held in ["ProjectMember", "Viewer", "BillingViewer"] {
+        let (status, body) = send(
+            &app,
+            get(
+                "/billing/pay-as-you-go-status",
+                &[
+                    ("x-user-id", "u-member"),
+                    ("projectid", "proj-payg"),
+                    ("x-project-permissions", held),
+                ],
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{held}");
+        assert_eq!(body, json!({"isAllowed": true}));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_customer_balance_needs_billing_permission_and_a_project() -> TestResult {
     let app = build_billing_router(billing_state(true, Ok(-1_250)));
     let (status, _) = send(
