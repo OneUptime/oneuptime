@@ -699,6 +699,26 @@ fn a_breach_check_reads_an_sla_at_risk_by_its_rules_threshold() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_breach_check_reads_the_time_passed_to_the_fraction_of_a_second() -> TestResult {
+    // EXTRACT(EPOCH FROM ...) keeps fractions: with a 7% threshold and 10 minutes to
+    // the deadline, 100 * elapsed >= 7 * (600 - 60) holds from 37.8 seconds in.
+    let t0 = at(2026, 4, 1, 9, 0)?;
+    let mut record = sla("5a000001-0000-4000-8000-000000000001", t0);
+    record.resolution_deadline = Some(t0 + Duration::minutes(10));
+    let slas = vec![record];
+    let mut rules = vec![rule(RULE, 1)];
+    rules[0].at_risk_threshold_in_percentage = Some(7);
+    let read = |now: DateTime<Utc>| {
+        Sla::prefilter_ids_due_for_breach_check(&slas, &rules, now, None, 10).len()
+    };
+    assert_eq!(read(t0 + Duration::milliseconds(37_700)), 0);
+    assert_eq!(read(t0 + Duration::milliseconds(37_900)), 1);
+    // Before the start (a clock behind): the time passed is its absolute value.
+    assert_eq!(read(t0 - Duration::milliseconds(37_900)), 1);
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Note reminders (IncidentSlaDue.isNoteReminderDue, getNoteReminderStatement)
 // ---------------------------------------------------------------------------

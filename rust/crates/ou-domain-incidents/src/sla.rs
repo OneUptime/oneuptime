@@ -159,6 +159,12 @@ fn percentage_elapsed(start: DateTime<Utc>, deadline: DateTime<Utc>, now: DateTi
     (elapsed / total) * 100.0
 }
 
+/// `ABS(EXTRACT(EPOCH FROM interval))`: an interval's length in seconds, fractions kept.
+fn epoch_seconds(interval: Duration) -> f64 {
+    let interval = interval.abs();
+    interval.num_seconds() as f64 + f64::from(interval.subsec_nanos()) / 1e9
+}
+
 /// `OneUptimeDate.isBefore`: moment's `isBefore(other, "seconds")`, which compares whole
 /// seconds, so half a second past a deadline is still within its second.
 fn is_before(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
@@ -476,13 +482,13 @@ impl IncidentSlaEngine {
                     .filter(|&v| v != 0)
                     .unwrap_or(DEFAULT_AT_RISK_THRESHOLD_IN_PERCENTAGE)
                     as f64;
-                let elapsed_sec = (now - sla.sla_started_at).num_seconds().abs() as f64;
+                let elapsed_sec = epoch_seconds(now - sla.sla_started_at);
 
                 let at_risk_of = |deadline: Option<DateTime<Utc>>| -> bool {
                     let Some(d) = deadline else {
                         return false;
                     };
-                    let deadline_sec = (d - sla.sla_started_at).num_seconds().abs() as f64;
+                    let deadline_sec = epoch_seconds(d - sla.sla_started_at);
                     threshold < 0.0 || 100.0 * elapsed_sec >= threshold * (deadline_sec - 60.0)
                 };
 
