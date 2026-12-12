@@ -75,6 +75,8 @@ const WINDOW_MS: i64 = WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS * 1000;
 #[tokio::test]
 async fn a_send_is_on_its_way_until_it_is_finished() {
     let sends = WhatsAppSendsOnTheirWay::default();
+    // Shown by the key it is kept under.
+    assert!(format!("{sends:?}").contains(WHATSAPP_SENDS_ON_THEIR_WAY_KEY));
     assert_eq!(sends.at(now_ms()).await, WhatsAppSending::NoneOnItsWay);
 
     let first = sends.start().await;
