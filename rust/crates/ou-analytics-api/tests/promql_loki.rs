@@ -1600,3 +1600,39 @@ async fn irate_reads_the_last_two_samples_of_a_rising_counter(
     assert_eq!(answer["data"]["result"][0]["value"][1], "0.05", "{answer}");
     Ok(())
 }
+
+#[test]
+fn promql_nested_past_the_limit_is_refused_not_followed() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Deep enough to exhaust any thread's stack if each level were followed,
+    // read, evaluated or freed one frame at a time.
+    let deep = 200_000;
+    for query in [
+        format!("{}up{}", "(".repeat(deep), ")".repeat(deep)),
+        format!("{}1", "-".repeat(deep)),
+        format!("1{}", "+1".repeat(deep)),
+        format!("1{}", " == 1".repeat(deep)),
+        format!("1{}", "*1".repeat(deep)),
+        format!("{}up{}", "abs(".repeat(deep), ")".repeat(deep)),
+        format!("{}up{}", "sum(".repeat(deep), ")".repeat(deep)),
+    ] {
+        let refused = parse_promql(&query);
+        assert!(
+            matches!(&refused, Err(message) if message == "PromQL expression is nested too deeply"),
+            "{:?}",
+            refused.map(|_| ())
+        );
+    }
+
+    // As deep as any real query: read.
+    for query in [
+        format!("{}up{}", "(".repeat(100), ")".repeat(100)),
+        format!("1{}", "+1".repeat(100)),
+        format!("{}up{}", "sum(".repeat(60), ")".repeat(60)),
+        format!("{}1", "-".repeat(100)),
+        "abs()".to_string(),
+    ] {
+        parse_promql(&query)?;
+    }
+    Ok(())
+}
