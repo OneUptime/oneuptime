@@ -1364,13 +1364,34 @@ fn authenticate_ai_agent<T>(
         .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, invalid_message))
 }
 
+/// What a Runner is told when a job is no longer its own (Node's RunnerIngress).
+const RUNNER_JOB_LOST_MESSAGE: &str =
+    "Job is no longer owned by this agent (lease expired or job terminated).";
+/// What an AI agent is told when a job is no longer its own (Node's
+/// KubernetesAiAgentIngress / ResourceAiAgentIngress).
+const AI_AGENT_JOB_LOST_MESSAGE: &str =
+    "This job is no longer this agent's (its lease expired or it already ended).";
+
+/// The job a lease route names. Node's AI agent ingresses refuse a malformed
+/// id with this 400 (`getJobId`); its Runner ingress hands it to Postgres,
+/// which refuses the cast with a 500, so the Runner routes answer as the AI
+/// agent routes do.
+fn parse_job_id(job_id_str: &str) -> Result<Uuid, Response> {
+    Uuid::parse_str(job_id_str)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "jobId is not a valid job id."))
+}
+
+/// Renews the caller's lease on a job. A job it does not hold (missing,
+/// another's, ended or its lease run out) is a 404 telling it to stop.
 fn job_heartbeat_response(
     engine: &RunbookExecutionEngine,
     job_id_str: &str,
     owner_id: Uuid,
+    lost_message: &str,
 ) -> Response {
-    let Ok(job_id) = Uuid::parse_str(job_id_str) else {
-        return json_error(StatusCode::NOT_FOUND, "Invalid jobId.");
+    let job_id = match parse_job_id(job_id_str) {
+        Ok(id) => id,
+        Err(refusal) => return refusal,
     };
     match engine.heartbeat_job(job_id, owner_id, Utc::now()) {
         Ok(None) => (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response(),
@@ -1379,13 +1400,12 @@ fn job_heartbeat_response(
             Json(json!({ "status": "ok", "stop": true, "reason": reason })),
         )
             .into_response(),
-        Err(_) => json_error(
-            StatusCode::NOT_FOUND,
-            "Job not found or lease was lost/reassigned.",
-        ),
+        Err(_) => json_error(StatusCode::NOT_FOUND, lost_message),
     }
 }
 
+/// Takes the caller's result for a job it holds. Node answers every result
+/// `{ accepted }`: one for a job the caller does not hold is not taken.
 async fn job_result_response(
     engine: &RunbookExecutionEngine,
     job_id_str: &str,
@@ -1393,17 +1413,16 @@ async fn job_result_response(
     owner_key: &str,
     body: &Value,
 ) -> Response {
-    let Ok(job_id) = Uuid::parse_str(job_id_str) else {
-        return json_error(StatusCode::NOT_FOUND, "Invalid jobId.");
+    let job_id = match parse_job_id(job_id_str) {
+        Ok(id) => id,
+        Err(refusal) => return refusal,
     };
     let result = parse_job_result_payload(body);
-    match engine
+    let accepted = engine
         .submit_job_result(job_id, owner_id, Some(owner_key), result, Utc::now())
         .await
-    {
-        Ok(accepted) => (StatusCode::OK, Json(json!({ "accepted": accepted }))).into_response(),
-        Err(_) => json_error(StatusCode::NOT_FOUND, "Job not found."),
-    }
+        .unwrap_or(false);
+    (StatusCode::OK, Json(json!({ "accepted": accepted }))).into_response()
 }
 
 async fn handle_runner_heartbeat(
@@ -1786,7 +1805,12 @@ async fn handle_runner_job_heartbeat(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    job_heartbeat_response(&state.engine, &job_id_str, runner.id)
+    job_heartbeat_response(
+        &state.engine,
+        &job_id_str,
+        runner.id,
+        RUNNER_JOB_LOST_MESSAGE,
+    )
 }
 
 async fn handle_runner_job_result(
@@ -2097,7 +2121,12 @@ async fn handle_k8s_ai_job_heartbeat(
         Ok(a) => a,
         Err(r) => return r,
     };
-    job_heartbeat_response(&state.engine, &job_id_str, agent.id)
+    job_heartbeat_response(
+        &state.engine,
+        &job_id_str,
+        agent.id,
+        AI_AGENT_JOB_LOST_MESSAGE,
+    )
 }
 
 async fn handle_k8s_ai_job_result(
@@ -2296,7 +2325,12 @@ async fn handle_resource_ai_job_heartbeat(
         Ok(a) => a,
         Err(r) => return r,
     };
-    job_heartbeat_response(&state.engine, &job_id_str, agent.id)
+    job_heartbeat_response(
+        &state.engine,
+        &job_id_str,
+        agent.id,
+        AI_AGENT_JOB_LOST_MESSAGE,
+    )
 }
 
 async fn handle_resource_ai_job_result(
