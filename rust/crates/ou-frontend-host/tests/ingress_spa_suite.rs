@@ -758,3 +758,1040 @@ async fn a_built_file_whose_name_is_encoded_is_served() -> TestResult {
     assert_eq!(encoded.status(), StatusCode::OK);
     Ok(())
 }
+
+/// nginx's no-log location -
+/// `^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/` -
+/// keeps the addresses whose path carries a credential out of the access log.
+#[test]
+fn credential_addresses_are_kept_out_of_the_access_log() {
+    use ou_frontend_host::ingress::{classify_ingress_route, is_no_log_credential_url};
+
+    for path in [
+        "/api/on-call-calendar/user/tok",
+        "/api/on-call-calendar/schedule/tok",
+        "/api/on-call-calendar/project/tok",
+        "/api/scheduled-maintenance-calendar/project/tok",
+        "/api/blocklist-feed/tok",
+        "/api/user-notification-log-timeline/acknowledge-page/1",
+        "/api/user-notification-log-timeline/acknowledge/1",
+        "/api/user-notification-log-timeline/pass-on-page/1",
+        "/api/user-notification-log-timeline/call/gather-input/1",
+        "/api/custom-notification-channel/page/1",
+    ] {
+        assert!(is_no_log_credential_url(path), "{path}");
+        assert!(
+            classify_ingress_route(path, true, true, false).suppress_access_log,
+            "{path}"
+        );
+    }
+    for path in [
+        "/api/on-call-calendar/team/tok",
+        "/api/on-call-calendar/user",
+        "/api/scheduled-maintenance-calendar/other/tok",
+        "/api/user-notification-log-timeline/list/1",
+        "/api/user-notification-log-timeline/call/status/1",
+        "/api/custom-notification-channel/other/1",
+        "/on-call-calendar/user/tok",
+        "/api/incident",
+    ] {
+        assert!(!is_no_log_credential_url(path), "{path}");
+        assert!(
+            !classify_ingress_route(path, true, true, false).suppress_access_log,
+            "{path}"
+        );
+    }
+}
+
+/// The primary server's ingest locations, each with its `client_max_body_size` and timeouts,
+/// and the custom-domain HTTP server's `/.well-known` rewrite.
+#[test]
+fn ingest_routes_carry_nginx_body_limits_and_timeouts() {
+    use ou_frontend_host::ingress::{
+        classify_ingress_route, UpstreamTarget, BODY_LIMIT_4_MIB, BODY_LIMIT_50_MIB,
+    };
+    use std::time::Duration;
+
+    // `location ^~ /opentelemetry.proto.collector.`: gRPC, 4M, grpc_read/send_timeout 120s.
+    let grpc = classify_ingress_route(
+        "/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+        true,
+        true,
+        false,
+    );
+    assert_eq!(grpc.target, UpstreamTarget::Ingest);
+    assert_eq!(grpc.max_body_bytes, BODY_LIMIT_4_MIB);
+    assert_eq!(grpc.timeout, Duration::from_secs(120));
+    assert!(grpc.unbuffered && grpc.is_ingest_tier);
+
+    for path in [
+        "/opamp/v1/message",
+        "/security-events",
+        "/security-events/batch",
+        "/session-replay",
+        "/services/collector/event",
+    ] {
+        let decision = classify_ingress_route(path, true, true, false);
+        assert_eq!(decision.target, UpstreamTarget::Ingest, "{path}");
+        assert_eq!(decision.max_body_bytes, BODY_LIMIT_4_MIB, "{path}");
+        assert_eq!(decision.timeout, Duration::from_secs(60), "{path}");
+        assert_eq!(decision.rewritten_path, path);
+        assert!(decision.is_ingest_tier && !decision.unbuffered, "{path}");
+    }
+    for path in [
+        "/kubernetes-cost",
+        "/source-maps/upload",
+        "/dsyms",
+        "/syslog/v1/logs",
+        "/server-monitor/response/ingest",
+    ] {
+        let decision = classify_ingress_route(path, true, true, false);
+        assert_eq!(decision.target, UpstreamTarget::Ingest, "{path}");
+        assert_eq!(decision.max_body_bytes, BODY_LIMIT_50_MIB, "{path}");
+        assert_eq!(decision.timeout, Duration::from_secs(60), "{path}");
+        assert_eq!(decision.rewritten_path, path);
+    }
+
+    // A custom domain over HTTP: `rewrite ^/\.well-known(.*)$ /api/status-page/.well-known$1`.
+    let well_known = classify_ingress_route("/.well-known/security.txt", false, false, false);
+    assert_eq!(well_known.target, UpstreamTarget::App);
+    assert_eq!(
+        well_known.rewritten_path,
+        "/api/status-page/.well-known/security.txt"
+    );
+    assert_eq!(well_known.max_body_bytes, BODY_LIMIT_50_MIB);
+    assert!(!well_known.redirect_to_https);
+}
+
+/// The caches say what they hold when printed.
+#[test]
+fn the_caches_print_how_much_they_hold() {
+    use ou_frontend_host::ingress::{StaticAssetCache, StatusPageMicroCache};
+
+    assert_eq!(
+        format!("{:?}", StatusPageMicroCache::default()),
+        "StatusPageMicroCache { entry_count: 0 }"
+    );
+    assert_eq!(
+        format!("{:?}", StaticAssetCache::default()),
+        "StaticAssetCache { entry_count: 0 }"
+    );
+}
+
+/// A kept answer is served while fresh; once the App says the page may no longer be kept
+/// (`no-store`, the page turned private), the kept copy is dropped, so no failure can serve it.
+#[tokio::test]
+async fn a_copy_the_app_stops_allowing_is_dropped() -> TestResult {
+    use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+    use bytes::Bytes;
+    use ou_frontend_host::ingress::StatusPageMicroCache;
+    use std::time::{Duration, Instant};
+
+    let cache = StatusPageMicroCache::default();
+    let t0 = Instant::now();
+    let key = micro_key("/status-page-api/overview/turned-private");
+    let no_store = || {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        headers
+    };
+
+    // An answer the App does not allow to be kept never is.
+    let never = micro_key("/status-page-api/overview/never-public");
+    let private_page = cache
+        .get_or_fetch(
+            never.clone(),
+            false,
+            "00000000-private",
+            t0,
+            app_answers(Ok((
+                StatusCode::OK,
+                no_store(),
+                Bytes::from_static(b"private"),
+            ))),
+        )
+        .await;
+    assert_eq!(
+        header_of(&private_page, "x-cache-status").as_deref(),
+        Some("MISS")
+    );
+    let not_kept = cache
+        .get_or_fetch(
+            never,
+            false,
+            "00000000-down",
+            t0,
+            app_answers(Err("connection refused".to_string())),
+        )
+        .await;
+    assert_eq!(not_kept.status(), StatusCode::BAD_GATEWAY);
+
+    let first = cache
+        .get_or_fetch(
+            key.clone(),
+            false,
+            "00000001-first",
+            t0,
+            app_answers(keepable("public", 1)),
+        )
+        .await;
+    assert_eq!(header_of(&first, "x-cache-status").as_deref(), Some("MISS"));
+    let hit = cache
+        .get_or_fetch(
+            key.clone(),
+            false,
+            "00000002-hit",
+            t0,
+            app_answers(Err("never asked".to_string())),
+        )
+        .await;
+    assert_eq!(header_of(&hit, "x-cache-status").as_deref(), Some("HIT"));
+    assert_eq!(
+        header_of(&hit, "x-request-id").as_deref(),
+        Some("00000002-hit")
+    );
+    assert_eq!(body_text(hit).await?, "public");
+
+    let later = t0 + Duration::from_secs(2);
+    let turned_private = cache
+        .get_or_fetch(
+            key.clone(),
+            false,
+            "00000003-private",
+            later,
+            app_answers(Ok((
+                StatusCode::OK,
+                no_store(),
+                Bytes::from_static(b"private"),
+            ))),
+        )
+        .await;
+    assert_eq!(
+        header_of(&turned_private, "x-cache-status").as_deref(),
+        Some("EXPIRED")
+    );
+    assert_eq!(body_text(turned_private).await?, "private");
+
+    let down = cache
+        .get_or_fetch(
+            key,
+            false,
+            "00000004-down",
+            later,
+            app_answers(Err("connection refused".to_string())),
+        )
+        .await;
+    assert_eq!(down.status(), StatusCode::BAD_GATEWAY);
+    Ok(())
+}
+
+/// One refresh per key at a time, never a stale answer while it runs: a request that waited on
+/// the refresh is answered with what it kept.
+#[tokio::test]
+async fn a_request_that_waited_on_a_refresh_is_answered_from_it() -> TestResult {
+    use ou_frontend_host::ingress::StatusPageMicroCache;
+    use std::time::Instant;
+    use tokio::sync::oneshot;
+
+    let cache = StatusPageMicroCache::default();
+    let now = Instant::now();
+    let key = micro_key("/status-page-api/overview/refreshing");
+    let (asked, was_asked) = oneshot::channel::<()>();
+    let (release, released) = oneshot::channel::<()>();
+
+    let refreshing =
+        cache.get_or_fetch(key.clone(), false, "00000001-refresh", now, || async move {
+            let _asked = asked.send(());
+            let _released = released.await;
+            keepable("refreshed", 60)
+        });
+    let waiting = async {
+        // The refresh holds the key's lock from here until its answer is kept.
+        let _was_asked = was_asked.await;
+        let waiting = cache.get_or_fetch(
+            key.clone(),
+            false,
+            "00000002-waiting",
+            now,
+            app_answers(Err("never asked".to_string())),
+        );
+        let releasing = async move {
+            tokio::task::yield_now().await;
+            let _sent = release.send(());
+        };
+        tokio::join!(waiting, releasing).0
+    };
+    let (refreshed, waited) = tokio::join!(refreshing, waiting);
+
+    assert_eq!(
+        header_of(&refreshed, "x-cache-status").as_deref(),
+        Some("MISS")
+    );
+    assert_eq!(header_of(&waited, "x-cache-status").as_deref(), Some("HIT"));
+    assert_eq!(
+        header_of(&waited, "x-request-id").as_deref(),
+        Some("00000002-waiting")
+    );
+    assert_eq!(body_text(waited).await?, "refreshed");
+    Ok(())
+}
+
+/// Only the files nginx's static-file locations match are kept for a year.
+#[test]
+fn only_hashed_chunks_tailwind_and_fonts_are_kept() {
+    use ou_frontend_host::ingress::static_asset_cache_key;
+
+    for path in [
+        "/dashboard/dist/Index",
+        "/dashboard/dist/Index-ABCDEFGH.txt",
+        "/dashboard/dist/-ABCDEFGH.js",
+        "/dashboard/dist/Index-ABCDEFG.js",
+        "/dashboard/dist/Index-abcdefgh.js",
+        "/status-page/assets/js/tailwind-3.4.5.css",
+        "/status-page/assets/js/tailwind-.js",
+        "/status-page/assets/js/tailwind-3.x.js",
+        "/status-page/assets/fonts/.woff2",
+        "/status-page/assets/img/logo.png",
+        "/oneuptime-assets/fonts/inter/inter-latin.0123456789.woff",
+        "/oneuptime-assets/fonts/inter-latin.woff2",
+        "/oneuptime-assets/fonts/inter/inter-latin.0123456789ab.woff2",
+        "/oneuptime-assets/fonts/inter/inter-latin.ABCDEF0123.woff2",
+        "/oneuptime-assets/fonts/inter/inter-.0123456789.woff2",
+        "/oneuptime-assets/fonts/inter/inter-Latin.0123456789.woff2",
+        "/oneuptime-assets/fonts/vazirmatn/vazirmatn-persian.0123456789.woff2",
+        "/fonts/inter/inter-latin.0123456789.woff2",
+    ] {
+        assert_eq!(
+            static_asset_cache_key("oneuptime.test", path),
+            None,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        static_asset_cache_key("oneuptime.test", "/dashboard/dist/chunks/Index-ABCDEF12.js")
+            .as_deref(),
+        Some("oneuptime.test:/dashboard/dist/chunks/Index-ABCDEF12.js")
+    );
+    assert_eq!(
+        static_asset_cache_key("oneuptime.test", "/status-page/assets/js/tailwind-3.4.5.js")
+            .as_deref(),
+        Some("oneuptime.test:/status-page/assets/js/tailwind-3.4.5.js")
+    );
+    // The vendored fonts are the same file on every host: kept once, by path.
+    for font in [
+        "/oneuptime-assets/fonts/inter/inter-latin-ext.0123456789.woff2",
+        "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.abcdef0123.woff2",
+    ] {
+        assert_eq!(
+            static_asset_cache_key("Status.Acme.Test", font).as_deref(),
+            Some(font)
+        );
+    }
+}
+
+/// A client's bucket is forgotten once 100,000 are tracked and it has been quiet for a minute:
+/// it starts again with a full burst, while a client seen within the minute keeps its bucket.
+#[test]
+fn the_rate_limiter_forgets_clients_quiet_for_a_minute() {
+    use ou_frontend_host::ingress::EdgeRateLimiter;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::time::{Duration, Instant};
+
+    let limiter = EdgeRateLimiter::new(0.1, 100.0);
+    let t0 = Instant::now();
+    let quiet = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let recent = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
+    let passes = |ip: IpAddr, at: Instant| (0..150).filter(|_| limiter.check(ip, at)).count();
+
+    assert_eq!(passes(quiet, t0), 100);
+    assert_eq!(passes(recent, t0 + Duration::from_secs(30)), 100);
+    // 99,999 more clients, all last seen at t0: 100,001 buckets.
+    for n in 0..99_999_u128 {
+        assert!(limiter.check(IpAddr::V6(Ipv6Addr::from(n + 1)), t0));
+    }
+
+    let later = t0 + Duration::from_secs(61);
+    assert!(limiter.check(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 3)), later));
+    // Forgotten: a full burst again, where its old bucket would have refilled 6 tokens.
+    assert_eq!(passes(quiet, later), 100);
+    // Seen 31 seconds ago: its bucket refilled 3.1 tokens.
+    assert_eq!(passes(recent, later), 3);
+}
+
+/// Accept-Encoding parameters other than `q` are ignored, a weight that is no finite number is a
+/// refusal, and an encoding weighed below `identity` is not taken.
+#[test]
+fn accept_encoding_weights_follow_node() {
+    use ou_frontend_host::ingress::{accepted_encodings, PrecompressedEncoding};
+
+    assert_eq!(
+        accepted_encodings(Some("gzip;level=1")),
+        vec![PrecompressedEncoding::Gzip]
+    );
+    assert!(accepted_encodings(Some("gzip;q=1e999")).is_empty());
+    assert!(accepted_encodings(Some("gzip;q=NaN")).is_empty());
+    assert_eq!(
+        accepted_encodings(Some("br;q=0.5, gzip, identity;q=0.8")),
+        vec![PrecompressedEncoding::Gzip]
+    );
+    assert_eq!(
+        accepted_encodings(Some("br;q=0.8, gzip;q=0.8, identity;q=0.8")),
+        vec![PrecompressedEncoding::Brotli, PrecompressedEncoding::Gzip]
+    );
+    assert_eq!(PrecompressedEncoding::Gzip.as_str(), "gzip");
+    assert_eq!(PrecompressedEncoding::Brotli.as_str(), "br");
+}
+
+/// getRequestedFile's refusals: a NUL, and a folder's address.
+#[test]
+fn a_nul_or_a_folder_names_no_compressible_file() -> TestResult {
+    use ou_frontend_host::ingress::resolve_compressible_file;
+
+    let root = tempfile::tempdir()?;
+    assert_eq!(resolve_compressible_file(root.path(), "app%00.js"), None);
+    assert_eq!(resolve_compressible_file(root.path(), "app.js/"), None);
+    assert_eq!(resolve_compressible_file(root.path(), "app.js\\"), None);
+    assert_eq!(resolve_compressible_file(root.path(), "/.js"), None);
+    Ok(())
+}
+
+/// Each extension's Content-Type, as Express's mime@1 gives it.
+#[test]
+fn every_extension_has_expresss_content_type() {
+    use ou_frontend_host::ingress::content_type_for_path;
+    use std::path::Path;
+
+    for (file, content_type) in [
+        ("app.js", "application/javascript; charset=utf-8"),
+        ("app.MJS", "application/javascript; charset=utf-8"),
+        ("app.css", "text/css; charset=utf-8"),
+        ("data.json", "application/json; charset=utf-8"),
+        ("app.js.map", "application/json; charset=utf-8"),
+        ("logo.svg", "image/svg+xml"),
+        ("module.wasm", "application/wasm"),
+        ("index.html", "text/html; charset=utf-8"),
+        ("index.htm", "text/html; charset=utf-8"),
+        ("robots.txt", "text/plain; charset=utf-8"),
+        ("logo.png", "image/png"),
+        ("photo.jpg", "image/jpeg"),
+        ("photo.jpeg", "image/jpeg"),
+        ("anim.gif", "image/gif"),
+        ("photo.webp", "image/webp"),
+        ("favicon.ico", "image/x-icon"),
+        ("font.woff2", "font/woff2"),
+        ("font.woff", "font/woff"),
+        ("font.ttf", "font/ttf"),
+        ("font.otf", "font/otf"),
+        ("archive.tar", "application/octet-stream"),
+        ("LICENSE", "application/octet-stream"),
+    ] {
+        assert_eq!(
+            content_type_for_path(Path::new(file)),
+            content_type,
+            "{file}"
+        );
+    }
+}
+
+/// What PrecompressedFiles.sendFile takes beside a file: only a regular file at least as new as
+/// it. A folder is no file to send, and a Cache-Control that cannot be a header goes without.
+#[tokio::test]
+async fn only_a_fresh_sibling_file_is_sent_in_a_files_place() -> TestResult {
+    use ou_frontend_host::ingress::serve_precompressed_file;
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir()?;
+    let cache_control = "public, max-age=0, must-revalidate";
+    std::fs::create_dir(dir.path().join("folder.js"))?;
+    assert!(serve_precompressed_file(dir.path(), "folder.js", Some("br"), cache_control).is_none());
+
+    // A .br older than its file, and a folder named as its .gz: the file is sent as it is.
+    std::fs::write(dir.path().join("stale.js"), b"console.log(1)")?;
+    std::fs::write(dir.path().join("stale.js.br"), b"old brotli")?;
+    std::fs::File::options()
+        .write(true)
+        .open(dir.path().join("stale.js.br"))?
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000))?;
+    std::fs::create_dir(dir.path().join("stale.js.gz"))?;
+    let stale = serve_precompressed_file(dir.path(), "stale.js", Some("br, gzip"), cache_control)
+        .ok_or("stale.js")?;
+    assert_eq!(header_of(&stale, "content-encoding"), None);
+    assert_eq!(header_of(&stale, "vary"), None);
+    assert_eq!(body_text(stale).await?, "console.log(1)");
+
+    // A fresh .gz, for a browser that takes gzip.
+    std::fs::write(dir.path().join("only-gz.js"), b"console.log(2)")?;
+    std::fs::write(dir.path().join("only-gz.js.gz"), b"gzip bytes")?;
+    let gzipped = serve_precompressed_file(dir.path(), "only-gz.js", Some("gzip"), "bad\nvalue")
+        .ok_or("only-gz.js")?;
+    assert_eq!(
+        header_of(&gzipped, "content-encoding").as_deref(),
+        Some("gzip")
+    );
+    assert_eq!(
+        header_of(&gzipped, "vary").as_deref(),
+        Some("Accept-Encoding")
+    );
+    assert_eq!(header_of(&gzipped, "cache-control"), None);
+    assert_eq!(body_text(gzipped).await?, "gzip bytes");
+    Ok(())
+}
+
+/// A body already encoded, too short, or for a browser that takes no gzip is left as it is.
+#[test]
+fn a_body_is_gzipped_only_when_nginx_would() {
+    use axum::http::{header, HeaderMap, HeaderValue};
+    use bytes::Bytes;
+    use ou_frontend_host::ingress::maybe_gzip_response_body;
+
+    let long = Bytes::from(vec![b'a'; 2000]);
+
+    let mut encoded = HeaderMap::new();
+    encoded.insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
+    assert_eq!(
+        maybe_gzip_response_body(&mut encoded, long.clone(), Some("gzip")),
+        long
+    );
+    assert_eq!(
+        encoded.get(header::CONTENT_ENCODING),
+        Some(&HeaderValue::from_static("br"))
+    );
+
+    let mut short = HeaderMap::new();
+    let tiny = Bytes::from_static(b"tiny");
+    assert_eq!(
+        maybe_gzip_response_body(&mut short, tiny.clone(), Some("gzip")),
+        tiny
+    );
+    assert!(short.is_empty());
+
+    let mut no_gzip = HeaderMap::new();
+    assert_eq!(
+        maybe_gzip_response_body(&mut no_gzip, long.clone(), Some("br")),
+        long
+    );
+    assert!(no_gzip.is_empty());
+}
+
+/// The build's manifest, as BrandedManifest.ts receives it.
+fn base_manifest() -> serde_json::Value {
+    serde_json::json!({
+        "name": "OneUptime",
+        "short_name": "OneUptime",
+        "description": "OneUptime monitors",
+        "icons": [{ "src": "/icon.png" }],
+        "screenshots": [{ "src": "/shot.png" }],
+        "iarc_rating_id": "rating",
+        "scope_extensions": [{ "origin": "https://oneuptime.com" }],
+        "shortcuts": [
+            {
+                "name": "OneUptime Incidents",
+                "short_name": "Incidents",
+                "description": "OneUptime incidents",
+                "url": "/dashboard/incidents"
+            },
+            "not-an-object",
+            { "name": 5, "url": "/dashboard/monitors" }
+        ]
+    })
+}
+
+/// getBrandedDashboardManifest: a favicon alone brands the icons, a name alone the names; an
+/// installation that changed neither serves the build's manifest.
+#[test]
+fn the_manifest_is_branded_as_node_brands_it() -> TestResult {
+    use ou_frontend_host::spa::{apply_product_branding_to_manifest, ProductBranding};
+    use serde_json::json;
+
+    let manifest = base_manifest();
+    let favicon = "/image/favicon/acme.png";
+
+    let favicon_only = ProductBranding {
+        favicon_url: Some(favicon.to_string()),
+        ..Default::default()
+    };
+    assert!(favicon_only.is_customized() && !favicon_only.is_renamed());
+    let branded =
+        apply_product_branding_to_manifest(&manifest, Some(&favicon_only)).ok_or("favicon")?;
+    assert_eq!(
+        branded,
+        json!({
+            "name": "OneUptime",
+            "short_name": "OneUptime",
+            "description": "OneUptime monitors",
+            "icons": [{ "src": favicon, "sizes": "any", "purpose": "any" }],
+            "iarc_rating_id": "rating",
+            "scope_extensions": [{ "origin": "https://oneuptime.com" }],
+            "shortcuts": [
+                {
+                    "name": "OneUptime Incidents",
+                    "short_name": "Incidents",
+                    "description": "OneUptime incidents",
+                    "url": "/dashboard/incidents",
+                    "icons": [{ "src": favicon, "sizes": "any" }]
+                },
+                "not-an-object",
+                {
+                    "name": 5,
+                    "url": "/dashboard/monitors",
+                    "icons": [{ "src": favicon, "sizes": "any" }]
+                }
+            ]
+        })
+    );
+
+    let renamed = ProductBranding {
+        product_name: Some(" Acme ".to_string()),
+        ..Default::default()
+    };
+    let branded = apply_product_branding_to_manifest(&manifest, Some(&renamed)).ok_or("renamed")?;
+    assert_eq!(
+        branded,
+        json!({
+            "name": "Acme",
+            "short_name": "Acme",
+            "description": "Acme monitors",
+            "icons": [{ "src": "/icon.png" }],
+            "shortcuts": [
+                {
+                    "name": "Acme Incidents",
+                    "short_name": "Incidents",
+                    "description": "Acme incidents",
+                    "url": "/dashboard/incidents"
+                },
+                "not-an-object",
+                { "name": 5, "url": "/dashboard/monitors" }
+            ]
+        })
+    );
+
+    for unbranded in [
+        ProductBranding::default(),
+        ProductBranding {
+            product_name: Some("OneUptime".to_string()),
+            favicon_url: Some("  ".to_string()),
+            ..Default::default()
+        },
+    ] {
+        assert!(!unbranded.is_customized());
+        assert_eq!(
+            apply_product_branding_to_manifest(&manifest, Some(&unbranded)),
+            None
+        );
+    }
+    Ok(())
+}
+
+/// A resolver that knows no pages and says nothing of accounts or admins.
+#[derive(Debug)]
+struct KnowsNoPages;
+
+#[async_trait::async_trait]
+impl ou_frontend_host::spa::FrontendDomainResolver for KnowsNoPages {
+    async fn resolve_custom_domain(
+        &self,
+        _raw_host: &str,
+    ) -> Option<ou_frontend_host::spa::CustomDomainKind> {
+        None
+    }
+
+    async fn resolve_status_page(
+        &self,
+        _id_or_host: &str,
+        _is_preview_path: bool,
+    ) -> Option<ou_frontend_host::spa::StatusPageDocumentMeta> {
+        None
+    }
+
+    async fn resolve_public_dashboard(
+        &self,
+        _id_or_host: &str,
+    ) -> Option<ou_frontend_host::spa::PublicDashboardDocumentMeta> {
+        None
+    }
+}
+
+/// A resolver that says nothing of accounts or admins leaves /accounts where it is - no first
+/// account to make - and /admin to the app, which asks for the admin's session itself.
+#[tokio::test]
+async fn a_resolver_saying_nothing_of_accounts_or_admins_gates_nothing() -> TestResult {
+    use axum::http::StatusCode;
+    use ou_frontend_host::spa::SpaHostState;
+    use std::sync::Arc;
+
+    let host = SpaHostState {
+        config: Arc::new(primary_config()),
+        branding: Arc::new(ou_frontend_host::spa::StaticProductBrandingProvider(None)),
+        resolver: Arc::new(KnowsNoPages),
+        rss_limiter: Arc::new(ou_frontend_host::ingress::EdgeRateLimiter::default()),
+    };
+    let accounts = get(&host, "oneuptime.test", "/accounts", &[]).await?;
+    assert_eq!(accounts.status(), StatusCode::OK);
+    assert_eq!(header_of(&accounts, "location"), None);
+    let admin = get(&host, "oneuptime.test", "/admin", &[]).await?;
+    assert_eq!(admin.status(), StatusCode::OK);
+    assert!(body_text(admin).await?.contains(r#"data-app="admin""#));
+    Ok(())
+}
+
+/// An app's built files: none without its folder, a NUL names none, and a font a build hashes
+/// is kept for a year with the primary host's security headers.
+#[tokio::test]
+async fn an_apps_built_files_are_served_as_express_static_serves_them() -> TestResult {
+    use axum::http::StatusCode;
+    use ou_frontend_host::spa::{InMemoryFrontendResolver, SpaApp};
+
+    let no_folders = spa_host(primary_config(), InMemoryFrontendResolver::default(), None);
+    let missing = get(
+        &no_folders,
+        "oneuptime.test",
+        "/status-page/dist/Index-ABCDEF12.js",
+        &[],
+    )
+    .await?;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        header_of(&missing, "cache-control").as_deref(),
+        Some("no-store")
+    );
+
+    let root = tempfile::tempdir()?;
+    let status_page = root.path().join("status-page");
+    std::fs::create_dir_all(status_page.join("assets/fonts"))?;
+    std::fs::write(status_page.join("assets/fonts/inter.woff2"), b"wOF2")?;
+    std::fs::write(status_page.join("assets/fonts/a.woff2"), b"wOF2")?;
+    let mut config = primary_config();
+    config
+        .app_public_dirs
+        .insert(SpaApp::StatusPage, status_page);
+    let host = spa_host(config, InMemoryFrontendResolver::default(), None);
+
+    let font = get(
+        &host,
+        "oneuptime.test",
+        "/status-page/assets/fonts/inter.woff2",
+        &[("accept-encoding", "gzip, br")],
+    )
+    .await?;
+    assert_eq!(font.status(), StatusCode::OK);
+    assert_eq!(
+        header_of(&font, "content-type").as_deref(),
+        Some("font/woff2")
+    );
+    assert_eq!(
+        header_of(&font, "cache-control").as_deref(),
+        Some("public, max-age=31536000, immutable")
+    );
+    assert_eq!(
+        header_of(&font, "x-content-type-options").as_deref(),
+        Some("nosniff")
+    );
+    assert_eq!(header_of(&font, "x-frame-options").as_deref(), Some("DENY"));
+    assert_eq!(header_of(&font, "content-encoding"), None);
+    assert_eq!(body_text(font).await?, "wOF2");
+
+    let nul = get(
+        &host,
+        "oneuptime.test",
+        "/status-page/assets/fonts/a%00.woff2",
+        &[],
+    )
+    .await?;
+    assert_eq!(nul.status(), StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+/// The status page's feeds and llms.txt: on its own domain at the root, under /status-page/<id>
+/// and /public-dashboard/<id>, and a 404 for a page that is gone or answers nobody.
+#[tokio::test]
+async fn feeds_and_llms_txt_answer_only_for_a_page_that_answers() -> TestResult {
+    use axum::http::StatusCode;
+    use ou_frontend_host::spa::{
+        CustomDomainKind, InMemoryFrontendResolver, PublicDashboardDocumentMeta,
+    };
+
+    let mut resolver = InMemoryFrontendResolver::default();
+    resolver
+        .status_pages
+        .insert("status.acme.test".to_string(), status_page("acme"));
+    resolver
+        .status_pages
+        .insert("SP-Mixed".to_string(), status_page("SP-Mixed"));
+    let mut archived = status_page("archived");
+    archived.is_archived_or_missing = true;
+    resolver
+        .status_pages
+        .insert("archived".to_string(), archived);
+    resolver.public_dashboards.insert(
+        "dash-private".to_string(),
+        PublicDashboardDocumentMeta {
+            id: "dash-private".to_string(),
+            title: "Private".to_string(),
+            description: "Shared with its project only".to_string(),
+            theme: "light".to_string(),
+            is_private_or_missing: true,
+        },
+    );
+    resolver.custom_domains.insert(
+        "form.acme.test".to_string(),
+        CustomDomainKind::FormDomain {
+            form_id: "form-1".to_string(),
+            title: "Contact".to_string(),
+        },
+    );
+    let host = spa_host(primary_config(), resolver, None);
+
+    let rss = get(&host, "status.acme.test", "/rss", &[]).await?;
+    assert_eq!(rss.status(), StatusCode::OK);
+    assert_eq!(
+        header_of(&rss, "content-type").as_deref(),
+        Some("application/rss+xml; charset=utf-8")
+    );
+    let ics = get(&host, "status.acme.test", "/maintenance.ics", &[]).await?;
+    assert_eq!(ics.status(), StatusCode::OK);
+    assert_eq!(
+        header_of(&ics, "content-type").as_deref(),
+        Some("text/calendar; charset=utf-8")
+    );
+    // An id is found as it is written when no host of that name is known.
+    let mixed = get(
+        &host,
+        "oneuptime.test",
+        "/status-page/SP-Mixed/llms.txt",
+        &[],
+    )
+    .await?;
+    assert_eq!(mixed.status(), StatusCode::OK);
+    assert!(body_text(mixed).await?.starts_with("# SP-Mixed status"));
+
+    for (on, uri) in [
+        ("oneuptime.test", "/status-page/unknown/rss"),
+        ("oneuptime.test", "/status-page/archived/rss"),
+        ("oneuptime.test", "/status-page/unknown/maintenance.ics"),
+        ("oneuptime.test", "/status-page/archived/maintenance.ics"),
+        ("oneuptime.test", "/status-page/unknown/llms.txt"),
+        ("oneuptime.test", "/status-page/archived/llms.txt"),
+        ("oneuptime.test", "/public-dashboard/unknown/llms.txt"),
+        ("oneuptime.test", "/public-dashboard/dash-private/llms.txt"),
+        ("form.acme.test", "/llms.txt"),
+    ] {
+        let answer = get(&host, on, uri, &[]).await?;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{on}{uri}");
+        assert_eq!(header_of(&answer, "content-type"), None, "{on}{uri}");
+    }
+
+    // A feed's address with more than an id in it is a page of the app, not a feed.
+    for uri in [
+        "/status-page/a/b/rss",
+        "/status-page/a/b/maintenance.ics",
+        "/status-page/a/b/llms.txt",
+        "/public-dashboard/a/b/llms.txt",
+    ] {
+        let answer = get(&host, "oneuptime.test", uri, &[]).await?;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(
+            header_of(&answer, "content-type").as_deref(),
+            Some("text/html; charset=utf-8"),
+            "{uri}"
+        );
+    }
+    Ok(())
+}
+
+/// The primary host's apps are not served on a custom domain - neither their pages nor their
+/// env.js - while accounts' files are; a domain no page claims is the status page it names, and
+/// none answers.
+#[tokio::test]
+async fn a_custom_domain_serves_only_its_own_pages() -> TestResult {
+    use axum::http::StatusCode;
+    use ou_frontend_host::spa::InMemoryFrontendResolver;
+
+    let host = spa_host(primary_config(), InMemoryFrontendResolver::default(), None);
+
+    for uri in [
+        "/dashboard/env.js",
+        "/admin/env.js",
+        "/dashboard",
+        "/admin/users",
+    ] {
+        let answer = get(&host, "status.acme.test", uri, &[]).await?;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    let accounts_env = get(&host, "status.acme.test", "/accounts/env.js", &[]).await?;
+    assert_eq!(accounts_env.status(), StatusCode::OK);
+
+    let unknown = get(&host, "nobody.acme.test", "/", &[]).await?;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        header_of(&unknown, "x-robots-tag").as_deref(),
+        Some("noindex, nofollow")
+    );
+    assert_eq!(header_of(&unknown, "content-security-policy"), None);
+    assert!(body_text(unknown)
+        .await?
+        .contains("<title>Status Page Not Found</title>"));
+    Ok(())
+}
+
+/// Install scripts read from the image or handed in, each stamped where it is diagnose.sh, and
+/// the scripts' 404 for an address that names no script.
+#[tokio::test]
+async fn install_scripts_are_served_as_node_serves_them() -> TestResult {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use bytes::Bytes;
+    use http_body_util::BodyExt;
+    use ou_frontend_host::spa::InstallScriptHost;
+    use std::collections::HashMap;
+    use tower::ServiceExt;
+
+    let root = tempfile::tempdir()?;
+    let cli = root.path().join("packages/CLI/Install");
+    std::fs::create_dir_all(&cli)?;
+    std::fs::write(cli.join("install.sh"), b"#!/bin/sh\necho cli\n")?;
+    let public = root.path().join("HelmChart/Public");
+    std::fs::create_dir_all(&public)?;
+    std::fs::write(public.join("diagnose.sh"), b"SCRIPT_RELEASE=\"\"\n")?;
+    let from_image = InstallScriptHost::load_from_root(root.path(), "unknown").into_router();
+    let cli_script = from_image
+        .clone()
+        .oneshot(Request::builder().uri("/install/cli").body(Body::empty())?)
+        .await?;
+    assert_eq!(cli_script.status(), StatusCode::OK);
+    // No release to name: no X-OneUptime-Version.
+    assert_eq!(header_of(&cli_script, "x-oneuptime-version"), None);
+    assert_eq!(
+        header_of(&cli_script, "content-disposition").as_deref(),
+        Some(r#"inline; filename="install.sh""#)
+    );
+    assert_eq!(
+        cli_script.into_body().collect().await?.to_bytes(),
+        Bytes::from_static(b"#!/bin/sh\necho cli\n")
+    );
+
+    // No release to stamp diagnose.sh with: it is served as the image has it.
+    let unstamped = from_image
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/install/diagnose")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(body_text(unstamped).await?, "SCRIPT_RELEASE=\"\"\n");
+
+    for uri in [
+        "/install/no-such-agent",
+        "/install/kubernetes-agent",
+        "/install/no-such-agent/install.sh",
+    ] {
+        let answer = from_image
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty())?)
+            .await?;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert!(body_text(answer)
+            .await?
+            .starts_with("Not found. These install scripts are served here:"));
+    }
+
+    let mut handed_in = HashMap::new();
+    handed_in.insert(
+        "diagnose/diagnose.sh".to_string(),
+        Bytes::from_static(b"#!/bin/sh\nSCRIPT_RELEASE=\"\"\n"),
+    );
+    handed_in.insert(
+        "cli/install.sh".to_string(),
+        Bytes::from_static(b"SCRIPT_RELEASE=\"\"\n"),
+    );
+    let in_memory = InstallScriptHost::from_in_memory("18.8.0\u{1}", handed_in).into_router();
+    let cli_script = in_memory
+        .clone()
+        .oneshot(Request::builder().uri("/install/cli").body(Body::empty())?)
+        .await?;
+    assert_eq!(body_text(cli_script).await?, "SCRIPT_RELEASE=\"\"\n");
+    let diagnose = in_memory
+        .oneshot(
+            Request::builder()
+                .uri("/install/diagnose")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(diagnose.status(), StatusCode::OK);
+    // A release that cannot be a header value goes without the header - and is no plain version
+    // token, so the script is not stamped with it.
+    assert_eq!(header_of(&diagnose, "x-oneuptime-version"), None);
+    assert_eq!(
+        body_text(diagnose).await?,
+        "#!/bin/sh\nSCRIPT_RELEASE=\"\"\n"
+    );
+
+    let mut stamped = HashMap::new();
+    stamped.insert(
+        "diagnose/diagnose.sh".to_string(),
+        Bytes::from_static(b"#!/bin/sh\nSCRIPT_RELEASE=\"\"\n"),
+    );
+    let stamped = InstallScriptHost::from_in_memory("18.8.0", stamped).into_router();
+    let diagnose = stamped
+        .oneshot(
+            Request::builder()
+                .uri("/install/diagnose")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(
+        header_of(&diagnose, "x-oneuptime-version").as_deref(),
+        Some("18.8.0")
+    );
+    assert_eq!(
+        body_text(diagnose).await?,
+        "#!/bin/sh\nSCRIPT_RELEASE=\"18.8.0\"\n"
+    );
+    Ok(())
+}
+
+/// `/^SCRIPT_RELEASE=""$/m`: only a whole line, only the first, its line end kept; nothing
+/// without such a line or a plain version token.
+#[test]
+fn diagnose_sh_is_stamped_only_on_its_release_line() {
+    use bytes::Bytes;
+    use ou_frontend_host::spa::stamp_diagnose_script;
+
+    for (script, stamped) in [
+        (
+            "SCRIPT_RELEASE=\"\"\r\necho\r\n",
+            "SCRIPT_RELEASE=\"18.8.0\"\r\necho\r\n",
+        ),
+        ("echo\nSCRIPT_RELEASE=\"\"", "echo\nSCRIPT_RELEASE=\"18.8.0\""),
+        (
+            "SCRIPT_RELEASE=\"\"\u{2028}echo",
+            "SCRIPT_RELEASE=\"18.8.0\"\u{2028}echo",
+        ),
+        (
+            "SCRIPT_RELEASE=\"\" # set at release\nSCRIPT_RELEASE=\"\"\nSCRIPT_RELEASE=\"\"\n",
+            "SCRIPT_RELEASE=\"\" # set at release\nSCRIPT_RELEASE=\"18.8.0\"\nSCRIPT_RELEASE=\"\"\n",
+        ),
+    ] {
+        assert_eq!(
+            stamp_diagnose_script(script.as_bytes(), " 18.8.0 "),
+            Bytes::from(stamped),
+            "{script}"
+        );
+    }
+    for (script, version) in [
+        ("#!/bin/sh\necho no release line\n", "18.8.0"),
+        ("  SCRIPT_RELEASE=\"\"\n", "18.8.0"),
+        ("SCRIPT_RELEASE=\"\"\n", "unknown"),
+        ("SCRIPT_RELEASE=\"\"\n", ""),
+        ("SCRIPT_RELEASE=\"\"\n", "18.8.0; rm -rf /"),
+        ("SCRIPT_RELEASE=\"\"\n", "-18.8.0"),
+    ] {
+        assert_eq!(
+            stamp_diagnose_script(script.as_bytes(), version),
+            Bytes::from(script),
+            "{script} {version}"
+        );
+    }
+}
