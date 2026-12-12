@@ -31,11 +31,9 @@ pub const INTERACTIVE_AI_GENERATION_TIMEOUT_MS: u64 = 240_000;
 pub const MAX_STREAMED_TOOL_CALLS: usize = 128;
 /// Maximum Anthropic `cache_control` breakpoints allowed per request.
 pub const MAX_ANTHROPIC_CACHE_BREAKPOINTS: usize = 4;
-/// Default thinking token headroom added when an Anthropic model reserves thinking tokens.
-pub const DEFAULT_THINKING_RESERVE_TOKENS: u32 = 4_096;
-
 const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
-const DEFAULT_AZURE_API_VERSION: &str = "2024-08-01-preview";
+/// `LlmProviderEndpoint.AZURE_OPENAI_DEFAULT_API_VERSION`.
+const DEFAULT_AZURE_API_VERSION: &str = "2024-10-21";
 
 /// Supported LLM provider backends (exact wire parity with `LlmType.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -58,25 +56,37 @@ pub enum LlmType {
 
 impl LlmType {
     /// Default base URL for cloud providers when `base_url` is unset.
-    pub const fn default_base_url(self) -> Option<&'static str> {
+    pub fn default_base_url(self) -> Option<&'static str> {
+        self.base_url_default().ok()
+    }
+
+    /// Where a provider of this type is sent without a Base URL of its own:
+    /// Node's default, or the words Node refuses the provider in (Azure
+    /// OpenAI, Ollama and OpenAI-compatible servers need one).
+    const fn base_url_default(self) -> Result<&'static str, &'static str> {
         match self {
-            Self::OpenAI => Some("https://api.openai.com/v1"),
-            Self::Anthropic => Some("https://api.anthropic.com"),
-            Self::Groq => Some("https://api.groq.com/openai/v1"),
-            Self::Mistral => Some("https://api.mistral.ai/v1"),
-            Self::Ollama => Some("http://localhost:11434"),
-            Self::AzureOpenAI | Self::OpenAICompatible => None,
+            Self::OpenAI => Ok("https://api.openai.com/v1"),
+            Self::Anthropic => Ok("https://api.anthropic.com/v1"),
+            Self::Groq => Ok("https://api.groq.com/openai/v1"),
+            Self::Mistral => Ok("https://api.mistral.ai/v1"),
+            Self::AzureOpenAI => Err("Azure OpenAI Base URL is required: your Microsoft Foundry or Azure OpenAI resource's endpoint (e.g. https://<resource>.openai.azure.com/openai/v1)."),
+            Self::Ollama => Err("Ollama base URL is required"),
+            Self::OpenAICompatible => Err("Base URL is required for OpenAI-compatible providers (e.g. http://your-vllm-server:8000/v1)"),
         }
     }
 
-    /// Default model name used when a provider row omits one.
+    /// Default model name used when a provider row omits one: Node's
+    /// `defaultModels`, `AZURE_OPENAI_DEFAULT_DEPLOYMENT`,
+    /// `ANTHROPIC_DEFAULT_MODEL` and Ollama's `llama3.1`. (Node asks an
+    /// OpenAI-compatible server which model it serves; that is not ported.)
     pub const fn default_model(self) -> &'static str {
         match self {
-            Self::OpenAI | Self::AzureOpenAI => "gpt-4o-mini",
-            Self::Anthropic => "claude-3-5-sonnet-latest",
+            Self::OpenAI => "gpt-5.1",
+            Self::AzureOpenAI => "gpt-4o",
+            Self::Anthropic => "claude-sonnet-5-5",
             Self::Groq => "llama-3.3-70b-versatile",
             Self::Mistral => "mistral-large-latest",
-            Self::Ollama => "llama3.2",
+            Self::Ollama => "llama3.1",
             Self::OpenAICompatible => "default",
         }
     }
@@ -249,7 +259,7 @@ pub struct LLMProviderConfig {
     /// Operator-configured unowned global provider (allows RFC1918 ClusterIP, still blocks loopback/metadata).
     #[serde(default)]
     pub is_global_provider: bool,
-    /// Optional per-provider timeout override in seconds (clamped `10..=3600`).
+    /// Optional per-provider timeout override in seconds (clamped `10..=3600`; `0` is none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_timeout_in_seconds: Option<u64>,
     /// Optional Azure API version override.
@@ -258,21 +268,20 @@ pub struct LLMProviderConfig {
 }
 
 impl LLMProviderConfig {
-    /// Computes the effective per-attempt HTTP timeout clamped to `10s..=3600s`.
+    /// The per-attempt HTTP timeout, as Node's `buildRequestPolicy` picks it:
+    /// the request's own timeout as it is, else the provider's (none when 0,
+    /// else clamped to `10s..=3600s`), else the provider kind's default.
     pub fn effective_timeout(&self, request_override_ms: Option<u64>) -> Duration {
-        let base_secs = self
-            .request_timeout_in_seconds
-            .unwrap_or_else(|| self.llm_type.default_timeout_secs())
-            .clamp(MIN_PROVIDER_TIMEOUT_SECS, MAX_PROVIDER_TIMEOUT_SECS);
-        let base = Duration::from_secs(base_secs);
-        match request_override_ms {
-            Some(ms) => {
-                let min_ms = MIN_PROVIDER_TIMEOUT_SECS * 1_000;
-                let max_ms = MAX_PROVIDER_TIMEOUT_SECS * 1_000;
-                Duration::from_millis(ms.clamp(min_ms, max_ms))
-            }
-            None => base,
+        if let Some(ms) = request_override_ms {
+            return Duration::from_millis(ms);
         }
+        let seconds = match self.request_timeout_in_seconds {
+            Some(seconds) if seconds > 0 => {
+                seconds.clamp(MIN_PROVIDER_TIMEOUT_SECS, MAX_PROVIDER_TIMEOUT_SECS)
+            }
+            _ => self.llm_type.default_timeout_secs(),
+        };
+        Duration::from_secs(seconds)
     }
 
     /// Resolves the model name, falling back to the provider's default model.
@@ -388,9 +397,10 @@ pub enum LlmError {
     /// Network or DNS error.
     #[error("LLM provider transport error: {0}")]
     Transport(String),
-    /// Provider returned an unparseable response payload.
-    #[error("invalid LLM provider response: {0}")]
-    InvalidResponse(String),
+    /// The provider answered with nothing to use: a refusal, no content, or
+    /// only reasoning. Node refuses these as bad data, in these words.
+    #[error("{0}")]
+    Unanswered(String),
 }
 
 // ============================================================================
@@ -402,7 +412,6 @@ struct ReasoningTags {
     open: &'static str,
     close: &'static str,
     case_sensitive: bool,
-    closes_template_block: bool,
 }
 
 const REASONING_TAGS: &[ReasoningTags] = &[
@@ -410,57 +419,63 @@ const REASONING_TAGS: &[ReasoningTags] = &[
         open: "<think>",
         close: "</think>",
         case_sensitive: false,
-        closes_template_block: true,
     },
     ReasoningTags {
         open: "<thinking>",
         close: "</thinking>",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "<thought>",
         close: "</thought>",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "<reasoning>",
         close: "</reasoning>",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "<reason>",
         close: "</reason>",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "<seed:think>",
         close: "</seed:think>",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "<|begin_of_thought|>",
         close: "<|end_of_thought|>",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "◁think▷",
         close: "◁/think▷",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "[THINK]",
         close: "[/THINK]",
         case_sensitive: true,
-        closes_template_block: false,
     },
 ];
+
+/// The one wrapper whose closing tag ends a block the model's chat template
+/// opened (Node's `closesTemplateBlock`): only `</think>` is left behind by a
+/// template or a reasoning parser.
+const TEMPLATE_BLOCK_TAGS: ReasoningTags = REASONING_TAGS[0];
+
+/// The text a wrapper's tags are looked for in: as written for the tags that
+/// match only as written, in ASCII lower case for the rest.
+fn search_text_for<'a>(tags: ReasoningTags, as_written: &'a str, folded: &'a str) -> &'a str {
+    if tags.case_sensitive {
+        as_written
+    } else {
+        folded
+    }
+}
 
 /// Parsed outcome of stripping reasoning wrappers from a model's text output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,45 +506,30 @@ impl ModelReasoning {
         }
 
         let folded = text.to_ascii_lowercase();
-        let mut code_ranges: Option<Vec<(usize, usize)>> = None;
         let mut reasoning_parts: Vec<String> = Vec::new();
         let mut closed_block_it_never_opened = false;
         let mut answer_start = skip_whitespace(text, 0);
 
-        let opens_with_block = opening_at(text, &folded, answer_start).is_some();
-        if opens_with_block {
+        if opening_at(text, &folded, answer_start).is_some() {
             let line_start = line_start_of(text, answer_start);
             if is_indented_code_prefix(&text[line_start..answer_start]) {
                 return Self::no_reasoning(text);
             }
         } else {
-            let mut first_close: Option<(usize, ReasoningTags)> = None;
-            for &tags in REASONING_TAGS {
-                if !tags.closes_template_block {
-                    continue;
-                }
-                let ranges = code_ranges.get_or_insert_with(|| find_code_ranges(text));
-                if let Some(close_at) = find_unopened_close(text, &folded, tags, ranges) {
-                    if first_close.is_none_or(|(best, _)| close_at < best) {
-                        first_close = Some((close_at, tags));
-                    }
-                }
-            }
-            let Some((close_at, tags)) = first_close else {
+            let ranges = find_code_ranges(text);
+            let Some(close_at) = find_unopened_close(text, &folded, &ranges) else {
                 return Self::no_reasoning(text);
             };
             reasoning_parts.push(text[..close_at].to_string());
             closed_block_it_never_opened = true;
-            answer_start = skip_whitespace(text, close_at + tags.close.len());
+            answer_start = skip_whitespace(text, close_at + TEMPLATE_BLOCK_TAGS.close.len());
         }
 
+        // Either the reply opens with a block, which the loop reads, or it
+        // closed one its template opened: there is a part from here on.
         while let Some(tags) = opening_at(text, &folded, answer_start) {
             let block_start = answer_start + tags.open.len();
-            let search = if tags.case_sensitive {
-                text
-            } else {
-                folded.as_str()
-            };
+            let search = search_text_for(tags, text, &folded);
             match search[block_start..].find(tags.close) {
                 None => {
                     reasoning_parts.push(text[block_start..].to_string());
@@ -547,10 +547,6 @@ impl ModelReasoning {
                     answer_start = skip_whitespace(text, close_at + tags.close.len());
                 }
             }
-        }
-
-        if reasoning_parts.is_empty() {
-            return Self::no_reasoning(text);
         }
 
         ModelReasoningReading {
@@ -581,15 +577,21 @@ impl ModelReasoning {
 fn join_reasoning(parts: &[String]) -> String {
     parts
         .iter()
-        .map(|p| p.trim())
+        .map(|p| p.trim_matches(is_js_white_space))
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
 }
 
+/// One character of JavaScript's `\s`, which is also what its `trim` strips:
+/// `char::is_whitespace` takes U+0085 as well and leaves out U+FEFF.
+pub(crate) fn is_js_white_space(ch: char) -> bool {
+    ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace())
+}
+
 fn skip_whitespace(text: &str, mut pos: usize) -> usize {
     for (rel, ch) in text[pos..].char_indices() {
-        if !ch.is_whitespace() && ch != '\u{feff}' {
+        if !is_js_white_space(ch) {
             return pos + rel;
         }
     }
@@ -601,33 +603,18 @@ fn line_start_of(text: &str, offset: usize) -> usize {
     text[..offset].rfind('\n').map_or(0, |idx| idx + 1)
 }
 
+/// Node's `/^(?: {4}|[ ]{0,3}\t)/`: four spaces, or a tab after at most three.
 fn is_indented_code_prefix(prefix: &str) -> bool {
-    if prefix.starts_with("    ") {
-        return true;
-    }
-    let bytes = prefix.as_bytes();
-    let mut spaces = 0usize;
-    for &b in bytes {
-        if b == b' ' {
-            spaces += 1;
-            if spaces >= 4 {
-                return true;
-            }
-        } else {
-            return b == b'\t';
-        }
-    }
-    false
+    let spaces = prefix.bytes().take_while(|&b| b == b' ').count();
+    spaces >= 4 || prefix.as_bytes().get(spaces) == Some(&b'\t')
 }
 
 fn opening_at(as_written: &str, folded: &str, pos: usize) -> Option<ReasoningTags> {
     for &tags in REASONING_TAGS {
-        let haystack = if tags.case_sensitive {
-            as_written
-        } else {
-            folded
-        };
-        if haystack.get(pos..)?.starts_with(tags.open) {
+        if search_text_for(tags, as_written, folded)
+            .get(pos..)?
+            .starts_with(tags.open)
+        {
             return Some(tags);
         }
     }
@@ -669,6 +656,13 @@ fn parse_fence_run(line: &str) -> Option<(u8, usize, &str)> {
     }
 }
 
+/// Whether a fence run opens a block: a backtick fence's info string has no
+/// backtick in it (CommonMark). A line that does not open one is still read
+/// as indented code or for code spans.
+fn opens_fence(&(c, _, rest): &(u8, usize, &str)) -> bool {
+    c != b'`' || !rest.contains('`')
+}
+
 fn find_code_ranges(text: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let mut open_fence: Option<(u8, usize, usize)> = None;
@@ -681,15 +675,13 @@ fn find_code_ranges(text: &str) -> Vec<(usize, usize)> {
         let fence = parse_fence_run(line);
         if let Some((fchar, flen, fstart)) = open_fence {
             if let Some((c, len, rest)) = fence {
-                if c == fchar && len >= flen && rest.trim().is_empty() {
+                if c == fchar && len >= flen && rest.chars().all(is_js_white_space) {
                     ranges.push((fstart, line_end));
                     open_fence = None;
                 }
             }
-        } else if let Some((c, len, rest)) = fence {
-            if !(c == b'`' && rest.contains('`')) {
-                open_fence = Some((c, len, line_start));
-            }
+        } else if let Some((c, len, _)) = fence.filter(opens_fence) {
+            open_fence = Some((c, len, line_start));
         } else if is_indented_code_prefix(line) {
             ranges.push((line_start, line_end));
         } else {
@@ -741,17 +733,15 @@ fn add_line_code_spans(line: &str, line_start: usize, ranges: &mut Vec<(usize, u
     }
 }
 
+/// Where a `</think>` the reply never opened is, outside code: the first one
+/// outside code, if no `<think>` outside code comes before it.
 fn find_unopened_close(
     as_written: &str,
     folded: &str,
-    tags: ReasoningTags,
     code_ranges: &[(usize, usize)],
 ) -> Option<usize> {
-    let search = if tags.case_sensitive {
-        as_written
-    } else {
-        folded
-    };
+    let tags = TEMPLATE_BLOCK_TAGS;
+    let search = search_text_for(tags, as_written, folded);
     let mut from = 0usize;
     while let Some(rel_close) = search[from..].find(tags.close) {
         let close_at = from + rel_close;
@@ -813,7 +803,7 @@ impl LLMStreamedAnswer {
     pub fn read(text: &str) -> Option<LLMStreamedAnswerReading> {
         let mut msg = StreamedMessage::default();
         for data in Self::read_events(text) {
-            if data.trim() == "[DONE]" {
+            if data.trim_matches(is_js_white_space) == "[DONE]" {
                 break;
             }
             let Ok(Value::Object(chunk)) = serde_json::from_str::<Value>(&data) else {
@@ -950,10 +940,11 @@ impl LLMStreamedAnswer {
             let Some(choice) = raw_choice.as_object() else {
                 continue;
             };
+            // Any number but 0 is another choice's (Node: `typeof index === "number" && index`).
             if choice
                 .get("index")
-                .and_then(Value::as_u64)
-                .is_some_and(|idx| idx != 0)
+                .and_then(Value::as_f64)
+                .is_some_and(|idx| idx != 0.0)
             {
                 continue;
             }
@@ -988,10 +979,7 @@ impl LLMStreamedAnswer {
                         };
                         let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
                         if ty == "thinking" || ty == "reasoning" {
-                            let text = read_part_text(obj);
-                            if !text.is_empty() {
-                                msg.reasoning.push(text);
-                            }
+                            msg.reasoning.push(read_part_text(obj));
                         } else if let Some(text) = obj.get("text").and_then(Value::as_str) {
                             msg.has_content = true;
                             msg.content.push(text.to_string());
@@ -1023,8 +1011,14 @@ impl LLMStreamedAnswer {
 
     fn add_tool_call_piece(msg: &mut StreamedMessage, piece: &Map<String, Value>) {
         let id = piece.get("id").and_then(Value::as_str).unwrap_or("");
-        let slot = if let Some(idx) = piece.get("index").and_then(Value::as_u64) {
-            usize::try_from(idx).unwrap_or(MAX_STREAMED_TOOL_CALLS)
+        // Node: any number at or above 0, rounded down (`Math.floor`); a slot
+        // past the last is dropped below (`as` saturates).
+        let slot = if let Some(idx) = piece
+            .get("index")
+            .and_then(Value::as_f64)
+            .filter(|idx| *idx >= 0.0)
+        {
+            idx.floor() as usize
         } else if !id.is_empty() {
             msg.tool_calls
                 .iter()
@@ -1058,11 +1052,7 @@ impl LLMStreamedAnswer {
         }
         match func.get("arguments") {
             Some(Value::String(chunk)) => call.arguments.push_str(chunk),
-            Some(obj @ Value::Object(_)) => {
-                if let Ok(serialized) = serde_json::to_string(obj) {
-                    call.arguments = serialized;
-                }
-            }
+            Some(obj @ Value::Object(_)) => call.arguments = obj.to_string(),
             _ => {}
         }
     }
@@ -1308,10 +1298,13 @@ pub fn scrub_internal_addresses(message: &str) -> String {
             .split('/')
             .next()
             .unwrap_or(clean);
-        let bare = host_part
-            .strip_prefix('[')
-            .and_then(|s| s.split(']').next())
-            .unwrap_or_else(|| host_part.split(':').next().unwrap_or(host_part));
+        // An IPv6 address is bracketed when a port follows it, the opening
+        // bracket already trimmed off a bare token.
+        let host_part = host_part.trim_start_matches('[');
+        let bare = match host_part.split_once(']') {
+            Some((inside, _)) => inside,
+            None => host_part.split(':').next().unwrap_or(host_part),
+        };
         let is_ip = bare.parse::<IpAddr>().is_ok() || host_part.parse::<IpAddr>().is_ok();
         let lower = bare.to_ascii_lowercase();
         let is_internal_host = lower.ends_with(".internal")
@@ -1438,62 +1431,39 @@ impl LLMClient {
 
     /// Resolves the target HTTP endpoint URL for `config`.
     pub fn resolve_endpoint_url(config: &LLMProviderConfig) -> Result<String, LlmError> {
-        let raw_base = config
+        let base = match config
             .base_url
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| config.llm_type.default_base_url())
-            .ok_or_else(|| {
-                LlmError::InvalidConfig(format!(
-                    "{:?} requires a baseUrl to be configured",
-                    config.llm_type
-                ))
-            })?;
-        let base = raw_base.trim_end_matches('/');
+        {
+            Some(configured) => configured,
+            None => config
+                .llm_type
+                .base_url_default()
+                .map_err(|message| LlmError::InvalidConfig(message.to_string()))?,
+        };
 
-        let endpoint = match config.llm_type {
+        Ok(match config.llm_type {
             LlmType::OpenAI | LlmType::Groq | LlmType::Mistral | LlmType::OpenAICompatible => {
-                if base.ends_with("/chat/completions") {
-                    base.to_string()
-                } else {
-                    format!("{base}/chat/completions")
-                }
+                openai_compatible_chat_url(base)
             }
             LlmType::AzureOpenAI => {
-                if base.contains("/chat/completions") {
-                    base.to_string()
-                } else {
-                    let deployment = config.effective_model();
-                    let api_version = config
-                        .azure_api_version
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(DEFAULT_AZURE_API_VERSION);
-                    format!(
-                        "{base}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
-                    )
-                }
+                azure_openai_chat_url(base, config.azure_api_version.as_deref())
             }
-            LlmType::Anthropic => {
-                if base.ends_with("/v1/messages") {
-                    base.to_string()
-                } else if base.ends_with("/v1") {
-                    format!("{base}/messages")
-                } else {
-                    format!("{base}/v1/messages")
-                }
-            }
+            LlmType::Anthropic => anthropic_messages_url(base),
+            // Node appends /api/chat to the Base URL as typed; a trailing slash
+            // or the path itself typed in would then name a path Ollama does
+            // not serve, so neither is doubled here.
             LlmType::Ollama => {
+                let base = base.trim_end_matches('/');
                 if base.ends_with("/api/chat") {
                     base.to_string()
                 } else {
                     format!("{base}/api/chat")
                 }
             }
-        };
-
-        Ok(endpoint)
+        })
     }
 
     /// Executes a completion request against any of the 7 supported LLM providers.
@@ -1502,6 +1472,8 @@ impl LLMClient {
         request: &LLMCompletionRequest,
     ) -> Result<LLMCompletionResponse, LlmError> {
         let cfg = &request.llm_provider_config;
+        // Node checks the key before the Base URL.
+        let headers = build_provider_headers(cfg)?;
         let endpoint = Self::resolve_endpoint_url(cfg)?;
         let model = cfg.effective_model();
         let parsed_url = Url::parse(&endpoint)
@@ -1514,11 +1486,10 @@ impl LLMClient {
             .to_string();
         let port = parsed_url.port_or_known_default().unwrap_or(443);
 
+        // send_pinned_request checks the URL and these addresses against the
+        // policy before it connects, and refuses them as HttpClientError::Ssrf.
         let policy = build_llm_ssrf_policy(cfg.is_global_provider, self.extra_allowlist.clone());
         let resolved_ips = self.dns.resolve(&host, port).await?;
-        policy
-            .validate_url_and_ips(&endpoint, &resolved_ips)
-            .map_err(|e| LlmError::SsrfBlocked(scrub_internal_addresses(&e.to_string())))?;
 
         let timeout = cfg.effective_timeout(request.request_timeout_in_ms);
         let retries = request.request_retries.unwrap_or(1);
@@ -1530,18 +1501,16 @@ impl LLMClient {
             max_response_bytes: self.max_answer_bytes,
         };
 
-        let headers = build_provider_headers(cfg)?;
         let mut adaptation = self
             .adaptations
             .get_or_init(cfg.llm_type, &endpoint, &model);
 
-        // Allow up to 4 adaptation rounds on HTTP 400 (token param, sampling params, cache_control tiers, thinking room).
-        for attempt_adapt in 0..5u8 {
-            let body_json = build_provider_request_body(request, &model, &adaptation);
-            let body_bytes = Bytes::from(
-                serde_json::to_vec(&body_json)
-                    .map_err(|e| LlmError::InvalidConfig(e.to_string()))?,
-            );
+        // Up to 4 adaptation rounds on HTTP 400 (token param, sampling params,
+        // cache_control tiers, thinking room); a 400 after them is the answer.
+        let mut adaptations_left = 4u8;
+        loop {
+            let body_bytes =
+                Bytes::from(build_provider_request_body(request, &model, &adaptation).to_string());
 
             let response = send_pinned_request(
                 &policy,
@@ -1567,38 +1536,183 @@ impl LLMClient {
                 return Err(LlmError::RedirectRefused(response.status.as_u16()));
             }
 
-            if response.status == StatusCode::BAD_REQUEST && attempt_adapt < 4 {
-                let err_text = String::from_utf8_lossy(&response.body);
-                if adaptation.learn_from_400(cfg.llm_type, &err_text) {
-                    self.adaptations
-                        .store(cfg.llm_type, &endpoint, &model, adaptation.clone());
-                    continue;
-                }
+            if response.status == StatusCode::BAD_REQUEST
+                && adaptations_left > 0
+                && adaptation.learn_from_400(cfg.llm_type, &String::from_utf8_lossy(&response.body))
+            {
+                adaptations_left -= 1;
+                self.adaptations
+                    .store(cfg.llm_type, &endpoint, &model, adaptation.clone());
+                continue;
             }
 
             if !response.status.is_success() {
-                let message = if request.include_provider_error_details {
-                    let raw = String::from_utf8_lossy(&response.body);
-                    let trimmed = raw.trim();
-                    let snippet = truncate_chars(trimmed, 512);
-                    scrub_internal_addresses(&snippet)
-                } else {
-                    "provider request failed (details withheld)".to_string()
-                };
                 return Err(LlmError::ProviderHttp {
                     status: response.status.as_u16(),
-                    message,
+                    message: describe_provider_http_error(
+                        cfg.llm_type,
+                        &response.body,
+                        request.include_provider_error_details,
+                    ),
                 });
             }
 
-            return parse_provider_response(cfg.llm_type, &model, &response.body);
+            return parse_provider_response(
+                cfg.llm_type,
+                &model,
+                &response.body,
+                request.include_provider_error_details,
+            );
         }
-
-        Err(LlmError::ProviderHttp {
-            status: 400,
-            message: "request adaptation exhausted".to_string(),
-        })
     }
+}
+
+/// The scheme (with its `://`) and the rest of a URL, when it starts with one
+/// (`^[a-z][a-z0-9+.-]*://`, any case).
+fn split_scheme(url: &str) -> Option<(&str, &str)> {
+    let end = url.find("://")?;
+    let mut scheme = url[..end].chars();
+    let valid = scheme.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+    valid.then(|| url.split_at(end + 3))
+}
+
+fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
+    text.len()
+        .checked_sub(suffix.len())
+        .and_then(|start| text.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
+/// A Base URL in parts, as `LlmProviderEndpoint.splitBaseUrl` reads it: no
+/// fragment, the query (`?...`, or nothing for a bare `?`) apart, the scheme
+/// in lower case, the host without user info or port, and the path without
+/// trailing slashes.
+struct SplitBaseUrl<'a> {
+    origin: String,
+    host: String,
+    path: &'a str,
+    query: &'a str,
+}
+
+fn split_base_url(base_url: &str) -> SplitBaseUrl<'_> {
+    let raw = base_url.trim_matches(is_js_white_space);
+    let without_fragment = raw.split('#').next().unwrap_or(raw);
+    let (before_query, query) = without_fragment
+        .find('?')
+        .map_or((without_fragment, ""), |at| without_fragment.split_at(at));
+    let query = if query == "?" { "" } else { query };
+    let Some((scheme, rest)) = split_scheme(before_query) else {
+        return SplitBaseUrl {
+            origin: String::new(),
+            host: String::new(),
+            path: before_query.trim_end_matches('/'),
+            query,
+        };
+    };
+    let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    SplitBaseUrl {
+        origin: format!("{}{authority}", scheme.to_ascii_lowercase()),
+        host: host.to_ascii_lowercase(),
+        path: path.trim_end_matches('/'),
+        query,
+    }
+}
+
+/// `LLMService.buildOpenAICompatibleUrl` for chat: the full endpoint as it
+/// is, a path trusted, a bare server root given `/v1`, the query and the
+/// fragment put back after the path.
+fn openai_compatible_chat_url(base_url: &str) -> String {
+    let raw = base_url.trim_matches(is_js_white_space);
+    let (without_fragment, fragment) = raw.find('#').map_or((raw, ""), |at| raw.split_at(at));
+    let (before_query, query) = without_fragment
+        .find('?')
+        .map_or((without_fragment, ""), |at| without_fragment.split_at(at));
+    let (scheme, rest) = split_scheme(before_query).unwrap_or(("", before_query));
+    let lowered = format!("{}{rest}", scheme.to_ascii_lowercase());
+    let base = lowered.trim_end_matches('/');
+    let has_path_after_host = !scheme.is_empty()
+        && rest
+            .find('/')
+            .is_some_and(|slash| slash > 0 && slash + 1 < base.len() - scheme.len());
+    let path = if ends_with_ignore_case(base, "/chat/completions") {
+        base.to_string()
+    } else if has_path_after_host {
+        format!("{base}/chat/completions")
+    } else {
+        format!("{base}/v1/chat/completions")
+    };
+    format!("{path}{query}{fragment}")
+}
+
+/// `LlmProviderEndpoint.resolveAzureOpenAI`: the resource's v1 API for a
+/// bare endpoint or `/openai`, and a deployment URL given the default
+/// api-version unless it names one. `api_version` (the port's own provider
+/// setting) stands in for that default.
+fn azure_openai_chat_url(base_url: &str, api_version: Option<&str>) -> String {
+    let parts = split_base_url(base_url);
+    let path = if ends_with_ignore_case(parts.path, "/chat/completions") {
+        &parts.path[..parts.path.len() - "/chat/completions".len()]
+    } else {
+        parts.path
+    }
+    .trim_end_matches('/');
+    let path = if path.is_empty() {
+        "/openai/v1".to_string()
+    } else if path.eq_ignore_ascii_case("/openai") {
+        format!("{path}/v1")
+    } else {
+        path.to_string()
+    };
+    let uses_v1_api = ends_with_ignore_case(&path, "/openai/v1");
+    let query = parts.query.strip_prefix('?').unwrap_or(parts.query);
+    let mut params: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect();
+    if !uses_v1_api && !params.iter().any(|(name, _)| name == "api-version") {
+        let version = api_version
+            .filter(|v| !v.is_empty())
+            .unwrap_or(DEFAULT_AZURE_API_VERSION);
+        params.push(("api-version".to_string(), version.to_string()));
+    }
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&params)
+        .finish();
+    let query = if query.is_empty() {
+        query
+    } else {
+        format!("?{query}")
+    };
+    format!("{}{path}/chat/completions{query}", parts.origin)
+}
+
+/// `LlmProviderEndpoint.resolveAnthropicMessagesUrl`: the endpoint as it is,
+/// `/v1/messages` after a gateway's `/anthropic`, Claude in Microsoft Foundry
+/// at a resource's `/anthropic`, and `/messages` after any other path.
+fn anthropic_messages_url(base_url: &str) -> String {
+    let parts = split_base_url(base_url);
+    let path = if ends_with_ignore_case(parts.path, "/messages") {
+        parts.path.to_string()
+    } else if ends_with_ignore_case(parts.path, "/anthropic") {
+        format!("{}/v1/messages", parts.path)
+    } else if parts.path.is_empty() && is_foundry_host(&parts.host) {
+        "/anthropic/v1/messages".to_string()
+    } else {
+        format!("{}/messages", parts.path)
+    };
+    format!("{}{path}{}", parts.origin, parts.query)
+}
+
+/// A Microsoft Foundry resource's host (`*.services.ai.azure.{com,us,cn}`).
+fn is_foundry_host(host: &str) -> bool {
+    ["com", "us", "cn"]
+        .iter()
+        .any(|tld| host.ends_with(&format!(".services.ai.azure.{tld}")))
 }
 
 fn build_provider_headers(cfg: &LLMProviderConfig) -> Result<HeaderMap, LlmError> {
@@ -1608,6 +1722,8 @@ fn build_provider_headers(cfg: &LLMProviderConfig) -> Result<HeaderMap, LlmError
         HeaderValue::from_static("application/json"),
     );
 
+    // White space around a pasted key is not part of it (Node sends the key
+    // as typed, and the provider refuses it).
     let api_key = cfg
         .api_key
         .as_deref()
@@ -1616,44 +1732,48 @@ fn build_provider_headers(cfg: &LLMProviderConfig) -> Result<HeaderMap, LlmError
 
     match cfg.llm_type {
         LlmType::OpenAI | LlmType::Groq | LlmType::Mistral => {
-            let key = api_key.ok_or_else(|| {
-                LlmError::InvalidConfig(format!("{:?} requires an API key", cfg.llm_type))
-            })?;
-            let val = HeaderValue::from_str(&format!("Bearer {key}"))
-                .map_err(|_| LlmError::InvalidConfig("invalid API key header value".to_string()))?;
-            headers.insert(http::header::AUTHORIZATION, val);
+            let key = required_key(api_key, &format!("{:?} API key is required", cfg.llm_type))?;
+            headers.insert(
+                http::header::AUTHORIZATION,
+                key_header(&format!("Bearer {key}"))?,
+            );
         }
         LlmType::AzureOpenAI => {
-            let key = api_key.ok_or_else(|| {
-                LlmError::InvalidConfig("AzureOpenAI requires an API key".to_string())
-            })?;
-            let val = HeaderValue::from_str(key)
-                .map_err(|_| LlmError::InvalidConfig("invalid API key header value".to_string()))?;
-            headers.insert(HeaderName::from_static("api-key"), val);
+            let key = required_key(api_key, "Azure OpenAI API key is required: KEY 1 or KEY 2 from the resource's Keys and Endpoint page in the Azure portal.")?;
+            headers.insert(HeaderName::from_static("api-key"), key_header(key)?);
         }
         LlmType::Anthropic => {
-            let key = api_key.ok_or_else(|| {
-                LlmError::InvalidConfig("Anthropic requires an API key".to_string())
-            })?;
-            let val = HeaderValue::from_str(key)
-                .map_err(|_| LlmError::InvalidConfig("invalid API key header value".to_string()))?;
-            headers.insert(HeaderName::from_static("x-api-key"), val);
+            let key = required_key(api_key, "Anthropic API key is required")?;
+            headers.insert(HeaderName::from_static("x-api-key"), key_header(key)?);
             headers.insert(
                 HeaderName::from_static("anthropic-version"),
                 HeaderValue::from_static(DEFAULT_ANTHROPIC_VERSION),
             );
         }
-        LlmType::Ollama | LlmType::OpenAICompatible => {
+        // Node sends an OpenAI-compatible server its key only when one is
+        // set (a keyless vLLM refuses an empty bearer token), and Ollama,
+        // keyless by design, none at all.
+        LlmType::OpenAICompatible => {
             if let Some(key) = api_key {
-                let val = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
-                    LlmError::InvalidConfig("invalid API key header value".to_string())
-                })?;
-                headers.insert(http::header::AUTHORIZATION, val);
+                headers.insert(
+                    http::header::AUTHORIZATION,
+                    key_header(&format!("Bearer {key}"))?,
+                );
             }
         }
+        LlmType::Ollama => {}
     }
 
     Ok(headers)
+}
+
+fn required_key<'a>(api_key: Option<&'a str>, missing: &str) -> Result<&'a str, LlmError> {
+    api_key.ok_or_else(|| LlmError::InvalidConfig(missing.to_string()))
+}
+
+fn key_header(value: &str) -> Result<HeaderValue, LlmError> {
+    HeaderValue::from_str(value)
+        .map_err(|_| LlmError::InvalidConfig("invalid API key header value".to_string()))
 }
 
 /// Builds the JSON request body for `request.llm_provider_config.llm_type` applying `adaptation`.
@@ -1673,371 +1793,755 @@ pub fn build_provider_request_body(
     }
 }
 
+/// Node's `PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST`: the only Additional
+/// Parameters sent for a provider whose request parameters are protected.
+const PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST: [&str; 24] = [
+    "frequency_penalty",
+    "length_penalty",
+    "logit_bias",
+    "logprobs",
+    "max_completion_tokens",
+    "min_p",
+    "min_tokens",
+    "output_config",
+    "presence_penalty",
+    "random_seed",
+    "reasoning_effort",
+    "repetition_penalty",
+    "response_format",
+    "safe_prompt",
+    "seed",
+    "stop",
+    "stop_sequences",
+    "stream",
+    "stream_options",
+    "thinking",
+    "top_k",
+    "top_logprobs",
+    "top_p",
+    "verbosity",
+];
+
+/// Node's `LLMService.THINKING_ROOM_TOKENS`: the output budget added on the
+/// OpenAI wire for a model known to reason.
+pub const THINKING_ROOM_TOKENS: u32 = 8_192;
+
+/// Node's `toOpenAIMessages`.
+fn to_openai_messages(messages: &[LLMMessage]) -> Value {
+    let messages = messages.iter().map(|m| match (m.role, &m.tool_calls) {
+        (MessageRole::Assistant, Some(calls)) if !calls.is_empty() => json!({
+            "role": "assistant",
+            "content": if m.content.is_empty() { Value::Null } else { Value::String(m.content.clone()) },
+            "tool_calls": calls.iter().map(|c| json!({
+                "id": c.id,
+                "type": "function",
+                "function": {
+                    "name": c.name,
+                    "arguments": Value::Object(c.arguments.clone()).to_string()
+                }
+            })).collect::<Vec<Value>>(),
+        }),
+        (MessageRole::Tool, _) => json!({
+            "role": "tool",
+            "tool_call_id": m.tool_call_id.clone().unwrap_or_default(),
+            "content": m.content,
+        }),
+        _ => json!({ "role": m.role, "content": m.content }),
+    });
+    Value::Array(messages.collect())
+}
+
+/// Node's `buildOpenAIRequestBody`. A protected provider's Additional
+/// Parameters are only those on the allowlist, which holds none of the
+/// fields Node then deletes (tools, tool_choice, functions, function_call,
+/// parallel_tool_calls, best_of) or sets again (model, messages,
+/// temperature), so those steps are left out.
 fn build_openai_request_body(
     request: &LLMCompletionRequest,
     model: &str,
     adaptation: &RequestAdaptation,
 ) -> Value {
-    let mut body = Map::new();
-    if !request.protect_request_parameters {
-        if let Some(ref extra) = request.additional_params {
-            for (k, v) in extra {
-                if !adaptation.unsupported_params.contains(k) {
-                    body.insert(k.clone(), v.clone());
-                }
-            }
-        }
+    let max_tokens = request.max_tokens.filter(|n| *n > 0);
+    let mut data = Map::new();
+    data.insert("model".to_string(), Value::String(model.to_string()));
+    data.insert(
+        "messages".to_string(),
+        to_openai_messages(&request.messages),
+    );
+    data.insert(
+        "temperature".to_string(),
+        json!(request.temperature.unwrap_or(0.7)),
+    );
+    if let Some(n) = max_tokens {
+        data.insert("max_tokens".to_string(), json!(n));
     }
-
-    body.insert("model".to_string(), Value::String(model.to_string()));
-    let messages: Vec<Value> = request
-        .messages
-        .iter()
-        .map(|m| {
-            let mut obj = Map::new();
-            obj.insert("role".to_string(), json!(m.role));
-            obj.insert("content".to_string(), Value::String(m.content.clone()));
-            if let Some(ref id) = m.tool_call_id {
-                obj.insert("tool_call_id".to_string(), Value::String(id.clone()));
-            }
-            if let Some(ref calls) = m.tool_calls {
-                let arr: Vec<Value> = calls
-                    .iter()
-                    .map(|c| {
-                        json!({
-                            "id": c.id,
-                            "type": "function",
-                            "function": {
-                                "name": c.name,
-                                "arguments": serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".to_string())
-                            }
-                        })
-                    })
-                    .collect();
-                obj.insert("tool_calls".to_string(), Value::Array(arr));
-            }
-            Value::Object(obj)
-        })
-        .collect();
-    body.insert("messages".to_string(), Value::Array(messages));
-
-    if let Some(temp) = request.temperature {
-        if !adaptation.unsupported_params.contains("temperature") {
-            body.insert("temperature".to_string(), json!(temp));
-        }
-    }
-    if let Some(max_tokens) = request.max_tokens {
-        match adaptation.token_limit_param {
-            TokenLimitParam::MaxCompletionTokens => {
-                body.remove("max_tokens");
-                body.insert("max_completion_tokens".to_string(), json!(max_tokens));
-            }
-            TokenLimitParam::Default | TokenLimitParam::MaxTokens => {
-                body.remove("max_completion_tokens");
-                body.insert("max_tokens".to_string(), json!(max_tokens));
-            }
-        }
-    }
-    if let Some(ref key) = request.prompt_cache_key {
-        if request.llm_provider_config.llm_type == LlmType::OpenAI
-            && !adaptation.unsupported_params.contains("prompt_cache_key")
-        {
-            body.insert("prompt_cache_key".to_string(), Value::String(key.clone()));
-        }
-    }
-    if let Some(ref tools) = request.tools {
-        if !tools.is_empty() {
-            let arr: Vec<Value> = tools
-                .iter()
-                .map(|t| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": t.name,
-                            "description": t.description,
-                            "parameters": t.input_schema
-                        }
-                    })
+    if let Some(tools) = request.tools.as_ref().filter(|t| !t.is_empty()) {
+        let tools: Vec<Value> = tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.input_schema
+                    }
                 })
-                .collect();
-            body.insert("tools".to_string(), Value::Array(arr));
+            })
+            .collect();
+        data.insert("tools".to_string(), Value::Array(tools));
+    }
+    for (key, value) in request.additional_params.iter().flatten() {
+        if !request.protect_request_parameters
+            || PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST.contains(&key.as_str())
+        {
+            data.insert(key.clone(), value.clone());
         }
     }
 
     if request.protect_request_parameters {
-        if let Some(ref extra) = request.additional_params {
-            for (k, v) in extra {
-                if !body.contains_key(k) && !adaptation.unsupported_params.contains(k) {
-                    body.insert(k.clone(), v.clone());
-                }
-            }
+        let stream = data.get("stream") == Some(&Value::Bool(true));
+        data.insert("stream".to_string(), Value::Bool(stream));
+        data.insert("n".to_string(), json!(1));
+        if let Some(n) = max_tokens.filter(|_| data.contains_key("max_completion_tokens")) {
+            data.insert("max_completion_tokens".to_string(), json!(n));
+            data.remove("max_tokens");
         }
     }
 
-    Value::Object(body)
+    if request.llm_provider_config.llm_type == LlmType::OpenAI
+        && !data.contains_key("prompt_cache_key")
+    {
+        if let Some(key) = request.prompt_cache_key.as_ref().filter(|k| !k.is_empty()) {
+            data.insert("prompt_cache_key".to_string(), Value::String(key.clone()));
+        }
+    }
+    if data.get("stream") == Some(&Value::Bool(true)) && !data.contains_key("stream_options") {
+        data.insert(
+            "stream_options".to_string(),
+            json!({ "include_usage": true }),
+        );
+    }
+    if data.contains_key("max_completion_tokens") {
+        data.remove("max_tokens");
+    }
+
+    // Node's getOpenAIThinkingRoom: room for a model known to reason, unless
+    // reasoning is turned off or the operator set the token limit.
+    let operator_sets_token_limit = !request.protect_request_parameters
+        && request.additional_params.as_ref().is_some_and(|params| {
+            params.contains_key("max_tokens") || params.contains_key("max_completion_tokens")
+        });
+    let reasoning_off = data.get("reasoning_effort") == Some(&json!("none"))
+        || data.get("enable_thinking") == Some(&Value::Bool(false));
+    if let Some(n) = max_tokens {
+        if adaptation.reserves_thinking_room && !reasoning_off && !operator_sets_token_limit {
+            let key = if data.contains_key("max_completion_tokens") {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            data.insert(
+                key.to_string(),
+                json!(n.saturating_add(THINKING_ROOM_TOKENS)),
+            );
+        }
+    }
+
+    apply_request_adaptation(&mut data, adaptation);
+    Value::Object(data)
 }
 
+/// Node's `applyRequestAdaptation`: the token limit under the name the
+/// model takes (`??` passes over null), and the parameters it rejects left
+/// out.
+fn apply_request_adaptation(data: &mut Map<String, Value>, adaptation: &RequestAdaptation) {
+    let rename = match adaptation.token_limit_param {
+        TokenLimitParam::MaxCompletionTokens => Some(("max_tokens", "max_completion_tokens")),
+        TokenLimitParam::MaxTokens => Some(("max_completion_tokens", "max_tokens")),
+        TokenLimitParam::Default => None,
+    };
+    if let Some((from, to)) = rename {
+        if let Some(limit) = data.remove(from).filter(|limit| !limit.is_null()) {
+            data.insert(to.to_string(), limit);
+        }
+    }
+    for param in &adaptation.unsupported_params {
+        data.remove(param);
+    }
+}
+
+/// Node's `ANTHROPIC_RESERVED_REQUEST_KEYS`: Additional Parameters never
+/// sent on the Anthropic wire.
+const ANTHROPIC_RESERVED_REQUEST_KEYS: [&str; 6] = [
+    "model",
+    "messages",
+    "system",
+    "tools",
+    "tool_choice",
+    "stream",
+];
+
+/// Node's `ANTHROPIC_DEFAULT_MAX_TOKENS`: Anthropic requires a cap.
+const ANTHROPIC_DEFAULT_MAX_TOKENS: u32 = 4_096;
+
+/// A turn on the Anthropic wire, its content text or blocks.
+struct AnthropicTurn {
+    role: MessageRole,
+    content: AnthropicContent,
+}
+
+enum AnthropicContent {
+    Text(String),
+    Blocks(Vec<Value>),
+}
+
+/// Node's `toAnthropicMessages`: system turns hoisted, a tool result
+/// joined to the user turn of results before it, an assistant turn with
+/// nothing to say left out, and turns of one role in a row merged.
+fn to_anthropic_messages(messages: &[LLMMessage]) -> Vec<AnthropicTurn> {
+    let mut turns: Vec<AnthropicTurn> = Vec::new();
+    for m in messages {
+        match (m.role, &m.tool_calls) {
+            (MessageRole::System, _) => {}
+            (MessageRole::Assistant, Some(calls)) if !calls.is_empty() => {
+                let text =
+                    (!m.content.is_empty()).then(|| json!({ "type": "text", "text": m.content }));
+                let blocks = text.into_iter().chain(calls.iter().map(|c| {
+                    json!({ "type": "tool_use", "id": c.id, "name": c.name, "input": c.arguments })
+                }));
+                turns.push(AnthropicTurn {
+                    role: MessageRole::Assistant,
+                    content: AnthropicContent::Blocks(blocks.collect()),
+                });
+            }
+            (MessageRole::Tool, _) => {
+                let block = json!({
+                    "type": "tool_result",
+                    "tool_use_id": m.tool_call_id.clone().unwrap_or_default(),
+                    "content": m.content,
+                });
+                match turns.last_mut() {
+                    Some(AnthropicTurn {
+                        role: MessageRole::User,
+                        content: AnthropicContent::Blocks(blocks),
+                    }) => blocks.push(block),
+                    _ => turns.push(AnthropicTurn {
+                        role: MessageRole::User,
+                        content: AnthropicContent::Blocks(vec![block]),
+                    }),
+                }
+            }
+            (MessageRole::Assistant, _) if m.content.trim_matches(is_js_white_space).is_empty() => {
+            }
+            (role, _) => match turns.last_mut().filter(|last| last.role == role) {
+                Some(AnthropicTurn {
+                    content: AnthropicContent::Text(text),
+                    ..
+                }) => {
+                    text.push_str("\n\n");
+                    text.push_str(&m.content);
+                }
+                Some(AnthropicTurn {
+                    content: AnthropicContent::Blocks(blocks),
+                    ..
+                }) => blocks.push(json!({ "type": "text", "text": m.content })),
+                None => turns.push(AnthropicTurn {
+                    role,
+                    content: AnthropicContent::Text(m.content.clone()),
+                }),
+            },
+        }
+    }
+    turns
+}
+
+/// Node's `canCarryAnthropicCacheControl`, for the blocks made here: text
+/// and tool results with something in them, and tool calls.
+fn can_carry_anthropic_cache_control(block: &Value) -> bool {
+    match block["type"].as_str() {
+        Some("text") => block["text"].as_str(),
+        Some("tool_result") => block["content"].as_str(),
+        _ => return true,
+    }
+    .is_some_and(|text| !text.trim_matches(is_js_white_space).is_empty())
+}
+
+/// Node's `markLastCacheableAnthropicBlock`.
+fn mark_last_cacheable_anthropic_block(turn: &mut AnthropicTurn) {
+    match &mut turn.content {
+        AnthropicContent::Text(text) => {
+            if !text.trim_matches(is_js_white_space).is_empty() {
+                turn.content = AnthropicContent::Blocks(vec![json!({
+                    "type": "text",
+                    "text": text,
+                    "cache_control": { "type": "ephemeral" },
+                })]);
+            }
+        }
+        AnthropicContent::Blocks(blocks) => {
+            if let Some(Value::Object(block)) = blocks
+                .iter_mut()
+                .rev()
+                .find(|block| can_carry_anthropic_cache_control(block))
+            {
+                block.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+            }
+        }
+    }
+}
+
+/// Node's `markAnthropicConversationForCache`: the last turn, and the user
+/// turn before the last assistant turn, where the previous call's
+/// conversation ended. The system prompt and the tools take at most two of
+/// Anthropic's four breakpoints, so the conversation always has its two.
+fn mark_anthropic_conversation_for_cache(turns: &mut [AnthropicTurn]) {
+    let Some(last) = turns.len().checked_sub(1) else {
+        return;
+    };
+    let entry = turns
+        .iter()
+        .rposition(|turn| turn.role == MessageRole::Assistant)
+        .and_then(|assistant| {
+            turns[..assistant]
+                .iter()
+                .rposition(|turn| turn.role == MessageRole::User)
+        });
+    for index in std::iter::once(last).chain(entry) {
+        mark_last_cacheable_anthropic_block(&mut turns[index]);
+    }
+}
+
+/// Node's `getAnthropicThinkingRoom`: none when thinking is off, the
+/// operator's budget when it is above the room, else the room, for a model
+/// known to think or a request that asks it to.
+fn anthropic_thinking_room(data: &Map<String, Value>, adaptation: &RequestAdaptation) -> u64 {
+    let thinking = data.get("thinking").filter(|t| t.is_object());
+    let thinking_type = thinking.and_then(|t| t.get("type")).and_then(Value::as_str);
+    let room = u64::from(THINKING_ROOM_TOKENS);
+    match thinking_type {
+        Some("disabled" | "between_tools") => 0,
+        Some("enabled") => thinking
+            .and_then(|t| t.get("budget_tokens"))
+            .and_then(Value::as_u64)
+            .filter(|budget| *budget > room)
+            .unwrap_or(room),
+        Some("adaptive") => room,
+        _ if adaptation.reserves_thinking_room => room,
+        _ => 0,
+    }
+}
+
+/// Node's `buildAnthropicRequestBody`.
 fn build_anthropic_request_body(
     request: &LLMCompletionRequest,
     model: &str,
     adaptation: &RequestAdaptation,
 ) -> Value {
-    let mut body = Map::new();
-    body.insert("model".to_string(), Value::String(model.to_string()));
-    let caller_max = request.max_tokens.unwrap_or(4_096);
-    let effective_max = if adaptation.reserves_thinking_room {
-        caller_max.saturating_add(DEFAULT_THINKING_RESERVE_TOKENS)
-    } else {
-        caller_max
-    };
-    body.insert("max_tokens".to_string(), json!(effective_max));
-    if adaptation.reserves_thinking_room {
-        body.insert(
-            "thinking".to_string(),
-            json!({ "type": "enabled", "budget_tokens": DEFAULT_THINKING_RESERVE_TOKENS }),
-        );
-    } else if let Some(temp) = request.temperature {
-        if !adaptation.unsupported_params.contains("temperature") {
-            body.insert("temperature".to_string(), json!(temp));
-        }
-    }
-
-    let mut breakpoints_used = 0usize;
+    let caches_prefix = adaptation.anthropic_prompt_cache != AnthropicPromptCache::Off;
     let ephemeral = json!({ "type": "ephemeral" });
+    let mut turns = to_anthropic_messages(&request.messages);
+    let mut data = Map::new();
+    data.insert("model".to_string(), Value::String(model.to_string()));
+    data.insert(
+        "temperature".to_string(),
+        json!(request.temperature.unwrap_or(0.7)),
+    );
 
-    // 1. Tools (up to 1 cache breakpoint on last tool)
-    if let Some(ref tools) = request.tools {
-        if !tools.is_empty() {
-            let mut tool_vals: Vec<Value> = tools
-                .iter()
-                .map(|t| {
-                    json!({
-                        "name": t.name,
-                        "description": t.description,
-                        "input_schema": t.input_schema
-                    })
-                })
-                .collect();
-            if adaptation.anthropic_prompt_cache != AnthropicPromptCache::Off
-                && breakpoints_used < MAX_ANTHROPIC_CACHE_BREAKPOINTS
-            {
-                if let Some(Value::Object(last)) = tool_vals.last_mut() {
-                    last.insert("cache_control".to_string(), ephemeral.clone());
-                    breakpoints_used += 1;
-                }
-            }
-            body.insert("tools".to_string(), Value::Array(tool_vals));
-        }
-    }
-
-    // 2. System messages (1 cache breakpoint on last system block)
-    let system_texts: Vec<&str> = request
+    // Node sends the last system turn, when it says something.
+    if let Some(system) = request
         .messages
         .iter()
-        .filter(|m| m.role == MessageRole::System && !m.content.is_empty())
-        .map(|m| m.content.as_str())
-        .collect();
-    if !system_texts.is_empty() {
-        let mut sys_blocks: Vec<Value> = system_texts
-            .into_iter()
-            .map(|t| json!({ "type": "text", "text": t }))
-            .collect();
-        if adaptation.anthropic_prompt_cache != AnthropicPromptCache::Off
-            && breakpoints_used < MAX_ANTHROPIC_CACHE_BREAKPOINTS
-        {
-            if let Some(Value::Object(last)) = sys_blocks.last_mut() {
-                last.insert("cache_control".to_string(), ephemeral.clone());
-                breakpoints_used += 1;
-            }
+        .rev()
+        .find(|m| m.role == MessageRole::System)
+        .filter(|m| !m.content.is_empty())
+    {
+        let mut block = json!({ "type": "text", "text": system.content });
+        if caches_prefix {
+            block["cache_control"] = ephemeral.clone();
         }
-        body.insert("system".to_string(), Value::Array(sys_blocks));
+        data.insert("system".to_string(), json!([block]));
     }
 
-    // 3. Conversation messages (at most 2 breakpoints in Conversation mode, total <= 4)
-    let mut conv: Vec<Value> = Vec::new();
-    for m in &request.messages {
-        match m.role {
-            MessageRole::System => {}
-            MessageRole::User => {
-                conv.push(json!({
-                    "role": "user",
-                    "content": [{ "type": "text", "text": m.content }]
-                }));
-            }
-            MessageRole::Assistant => {
-                let mut blocks = Vec::new();
-                if !m.content.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": m.content }));
-                }
-                if let Some(ref calls) = m.tool_calls {
-                    for c in calls {
-                        blocks.push(json!({
-                            "type": "tool_use",
-                            "id": c.id,
-                            "name": c.name,
-                            "input": c.arguments
-                        }));
-                    }
-                }
-                if blocks.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": "" }));
-                }
-                conv.push(json!({ "role": "assistant", "content": blocks }));
-            }
-            MessageRole::Tool => {
-                conv.push(json!({
-                    "role": "user",
-                    "content": [{
-                        "type": "tool_result",
-                        "tool_use_id": m.tool_call_id.clone().unwrap_or_default(),
-                        "content": m.content
-                    }]
-                }));
-            }
+    let tools = request.tools.as_ref().filter(|t| !t.is_empty());
+    if let Some(tools) = tools {
+        let mut tools: Vec<Value> = tools
+            .iter()
+            .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.input_schema }))
+            .collect();
+        if let Some(last) = tools.last_mut().filter(|_| caches_prefix) {
+            last["cache_control"] = ephemeral.clone();
         }
+        data.insert("tools".to_string(), Value::Array(tools));
     }
+
+    let applied: Map<String, Value> = request
+        .additional_params
+        .iter()
+        .flatten()
+        .filter(|(key, _)| {
+            !ANTHROPIC_RESERVED_REQUEST_KEYS.contains(&key.as_str())
+                && (!request.protect_request_parameters
+                    || PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST.contains(&key.as_str()))
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    data.extend(applied.clone());
 
     if adaptation.anthropic_prompt_cache == AnthropicPromptCache::Conversation
-        && breakpoints_used < MAX_ANTHROPIC_CACHE_BREAKPOINTS
+        && tools.is_some()
+        && !data.contains_key("cache_control")
     {
-        if let Some(Value::Object(last_msg)) = conv.last_mut() {
-            if let Some(Value::Array(blocks)) = last_msg.get_mut("content") {
-                if let Some(Value::Object(last_block)) = blocks.last_mut() {
-                    last_block.insert("cache_control".to_string(), ephemeral);
-                }
-            }
+        mark_anthropic_conversation_for_cache(&mut turns);
+    }
+    if !caches_prefix {
+        data.remove("cache_control");
+    }
+    for param in &adaptation.unsupported_params {
+        data.remove(param);
+    }
+    if data.contains_key("temperature") && data.contains_key("top_p") {
+        if request.protect_request_parameters {
+            data.remove("top_p");
+        } else if !applied.contains_key("temperature") {
+            data.remove("temperature");
         }
     }
-    body.insert("messages".to_string(), Value::Array(conv));
-    Value::Object(body)
+
+    let operator_sets_max_tokens =
+        !request.protect_request_parameters && applied.contains_key("max_tokens");
+    if !operator_sets_max_tokens {
+        let cap = request
+            .max_tokens
+            .filter(|n| *n > 0)
+            .unwrap_or(ANTHROPIC_DEFAULT_MAX_TOKENS);
+        let max_tokens = u64::from(cap).saturating_add(anthropic_thinking_room(&data, adaptation));
+        data.insert("max_tokens".to_string(), json!(max_tokens));
+    }
+
+    let messages: Vec<Value> = turns
+        .into_iter()
+        .map(|turn| {
+            let content = match turn.content {
+                AnthropicContent::Text(text) => Value::String(text),
+                AnthropicContent::Blocks(blocks) => Value::Array(blocks),
+            };
+            json!({ "role": turn.role, "content": content })
+        })
+        .collect();
+    data.insert("messages".to_string(), Value::Array(messages));
+    Value::Object(data)
 }
 
+/// Node's `OLLAMA_RESERVED_REQUEST_KEYS`: Additional Parameters never sent
+/// to Ollama (its `options` are merged into the body's own).
+const OLLAMA_RESERVED_REQUEST_KEYS: [&str; 5] = ["model", "messages", "tools", "stream", "options"];
+
+/// Node's Ollama request body (`getOllamaCompletion`). Node takes no
+/// parameter out for Ollama on a 400, so the adaptation only gives room
+/// for thinking.
 fn build_ollama_request_body(
     request: &LLMCompletionRequest,
     model: &str,
     adaptation: &RequestAdaptation,
 ) -> Value {
-    let mut body = Map::new();
-    body.insert("model".to_string(), Value::String(model.to_string()));
-    body.insert("stream".to_string(), Value::Bool(false));
+    let max_tokens = request.max_tokens.filter(|n| *n > 0);
+    let temperature = json!(request.temperature.unwrap_or(0.7));
     let messages: Vec<Value> = request
         .messages
         .iter()
-        .map(|m| {
-            json!({
-                "role": m.role,
-                "content": m.content
-            })
+        .map(|m| match &m.tool_calls {
+            Some(calls) if m.role == MessageRole::Assistant && !calls.is_empty() => json!({
+                "role": "assistant",
+                "content": m.content,
+                "tool_calls": calls
+                    .iter()
+                    .map(|c| json!({ "function": { "name": c.name, "arguments": c.arguments } }))
+                    .collect::<Vec<Value>>(),
+            }),
+            _ => json!({ "role": m.role, "content": m.content }),
         })
         .collect();
-    body.insert("messages".to_string(), Value::Array(messages));
     let mut options = Map::new();
-    if let Some(temp) = request.temperature {
-        if !adaptation.unsupported_params.contains("temperature") {
-            options.insert("temperature".to_string(), json!(temp));
-        }
+    options.insert("temperature".to_string(), temperature.clone());
+    if let Some(n) = max_tokens {
+        options.insert("num_predict".to_string(), json!(n));
     }
-    if let Some(max_tokens) = request.max_tokens {
-        options.insert("num_predict".to_string(), json!(max_tokens));
-    }
-    if !options.is_empty() {
-        body.insert("options".to_string(), Value::Object(options));
-    }
-    if let Some(ref tools) = request.tools {
-        if !tools.is_empty() {
-            let arr: Vec<Value> = tools
-                .iter()
-                .map(|t| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": t.name,
-                            "description": t.description,
-                            "parameters": t.input_schema
-                        }
-                    })
+    let mut data = Map::new();
+    data.insert("model".to_string(), Value::String(model.to_string()));
+    data.insert("messages".to_string(), Value::Array(messages));
+    data.insert("stream".to_string(), Value::Bool(false));
+    if let Some(tools) = request.tools.as_ref().filter(|t| !t.is_empty()) {
+        let tools: Vec<Value> = tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.input_schema
+                    }
                 })
-                .collect();
-            body.insert("tools".to_string(), Value::Array(arr));
+            })
+            .collect();
+        data.insert("tools".to_string(), Value::Array(tools));
+    }
+
+    let params = request.additional_params.as_ref();
+    for (key, value) in params.into_iter().flatten() {
+        if !OLLAMA_RESERVED_REQUEST_KEYS.contains(&key.as_str())
+            && (!request.protect_request_parameters
+                || PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST.contains(&key.as_str()))
+        {
+            data.insert(key.clone(), value.clone());
         }
     }
-    Value::Object(body)
+    // The operator's options are merged in whole; a protected provider's
+    // temperature and cap are the caller's.
+    let operator_options = params
+        .and_then(|params| params.get("options"))
+        .and_then(Value::as_object);
+    let mut operator_sets_num_predict = false;
+    if let Some(operator_options) = operator_options {
+        operator_sets_num_predict =
+            !request.protect_request_parameters && operator_options.contains_key("num_predict");
+        options.extend(operator_options.clone());
+        if request.protect_request_parameters {
+            options.insert("temperature".to_string(), temperature);
+            if let Some(n) = max_tokens {
+                options.insert("num_predict".to_string(), json!(n));
+            }
+        }
+    }
+    if let Some(n) = max_tokens {
+        if !operator_sets_num_predict
+            && adaptation.reserves_thinking_room
+            && data.get("think") != Some(&Value::Bool(false))
+        {
+            options.insert(
+                "num_predict".to_string(),
+                json!(n.saturating_add(THINKING_ROOM_TOKENS)),
+            );
+        }
+    }
+    data.insert("options".to_string(), Value::Object(options));
+    Value::Object(data)
+}
+
+/// Node's `REASONING_WITHOUT_ANSWER_ERROR`: the reply was only its reasoning.
+pub const REASONING_WITHOUT_ANSWER_ERROR: &str = "The model stopped without an answer: its reply was only its reasoning. Try again, or choose another model for this LLM provider.";
+
+/// What a provider answered, before its text is read for reasoning.
+struct ProviderAnswer {
+    text: String,
+    /// Reasoning the provider sent apart from the text, in order.
+    separate_reasoning: Vec<String>,
+    had_separate_reasoning: bool,
+    tool_calls: Option<Vec<LLMToolCall>>,
+    stop_reason: StopReason,
+    usage: Option<LLMUsage>,
+}
+
+/// Node's `toAnswer`: the text read for reasoning, and a stop that is only
+/// reasoning (no answer, no tool call) refused.
+fn to_answer(model_name: &str, answer: ProviderAnswer) -> Result<LLMCompletionResponse, LlmError> {
+    let reading = ModelReasoning::read(&answer.text);
+    let had_reasoning = reading.had_reasoning || answer.had_separate_reasoning;
+    if had_reasoning
+        && answer.stop_reason == StopReason::Stop
+        && reading.answer.trim_matches(is_js_white_space).is_empty()
+        && answer.tool_calls.is_none()
+    {
+        return Err(LlmError::Unanswered(
+            REASONING_WITHOUT_ANSWER_ERROR.to_string(),
+        ));
+    }
+    let mut reasoning_parts = answer.separate_reasoning;
+    if !reading.reasoning.is_empty() {
+        reasoning_parts.push(reading.reasoning);
+    }
+    let reasoning = had_reasoning.then(|| LLMReplyReasoning {
+        started_inside_reasoning: reading.closed_block_it_never_opened,
+        text: join_reasoning(&reasoning_parts),
+        ended_inside_reasoning: reading.ended_inside_reasoning,
+    });
+    Ok(LLMCompletionResponse {
+        content: reading.answer,
+        tool_calls: answer.tool_calls,
+        stop_reason: Some(answer.stop_reason),
+        usage: answer.usage,
+        model_name: Some(model_name.to_string()),
+        reasoning,
+    })
 }
 
 /// Parses a raw HTTP response body from any of the 7 providers into `LLMCompletionResponse`.
+///
+/// The answer names the model that was asked for, as Node's does, not the
+/// one the provider says answered.
 pub fn parse_provider_response(
     llm_type: LlmType,
     requested_model: &str,
     body: &[u8],
+    include_provider_error_details: bool,
 ) -> Result<LLMCompletionResponse, LlmError> {
-    let text = std::str::from_utf8(body)
-        .map_err(|e| LlmError::InvalidResponse(format!("non-UTF-8 provider response: {e}")))?;
-    match llm_type {
-        LlmType::Anthropic => parse_anthropic_response(requested_model, text),
-        LlmType::Ollama => parse_ollama_response(requested_model, text),
+    // Node's HTTP client reads the body as UTF-8 text, a bad byte as U+FFFD.
+    let text = String::from_utf8_lossy(body);
+    let answer = match llm_type {
+        LlmType::Anthropic => parse_anthropic_response(&text),
+        LlmType::Ollama => parse_ollama_response(&text),
         LlmType::OpenAI
         | LlmType::AzureOpenAI
         | LlmType::Groq
         | LlmType::Mistral
-        | LlmType::OpenAICompatible => parse_openai_response(requested_model, text),
+        | LlmType::OpenAICompatible => parse_openai_response(
+            &provider_name(llm_type),
+            &text,
+            include_provider_error_details,
+        ),
+    }?;
+    to_answer(requested_model, answer)
+}
+
+/// Node's `throwProviderHTTPError` message, without its per-provider hints:
+/// the provider's answer as JSON (a body that is no JSON as `{"data": ...}`,
+/// as Node's client keeps it) where its errors may be shown. The details are
+/// scrubbed of internal addresses and cut to 512 characters: a provider's
+/// error page may be as large as the largest answer read.
+pub fn describe_provider_http_error(
+    llm_type: LlmType,
+    body: &[u8],
+    include_provider_error_details: bool,
+) -> String {
+    let provider = provider_name(llm_type);
+    if !include_provider_error_details {
+        return format!(
+            "{provider} API request failed. Review the provider configuration and try again."
+        );
+    }
+    let text = String::from_utf8_lossy(body);
+    let details = if serde_json::from_str::<Value>(&text).is_ok() {
+        compact_json(&text)
+    } else {
+        json!({ "data": text }).to_string()
+    };
+    format!(
+        "{provider} API error: {}",
+        truncate_chars(&scrub_internal_addresses(&details), 512)
+    )
+}
+
+/// JSON text without the white space between its tokens, as
+/// `JSON.stringify(JSON.parse(text))` writes it, its keys kept in order.
+fn compact_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+        } else if ch == '"' {
+            in_string = true;
+            out.push(ch);
+        } else if !ch.is_ascii_whitespace() {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// The provider's name in Node's messages: its `LlmType`, Azure's spelled
+/// "Azure OpenAI".
+fn provider_name(llm_type: LlmType) -> String {
+    match llm_type {
+        LlmType::AzureOpenAI => "Azure OpenAI".to_string(),
+        other => format!("{other:?}"),
     }
 }
 
+/// JavaScript's truthiness of a JSON value.
+fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// Node's `parseOpenAIResponse`; a body that is no JSON is read as a
+/// streamed answer if it is one (`readOpenAIAnswerBody`), and an answer
+/// without a choice is "No response from <provider>".
 fn parse_openai_response(
-    requested_model: &str,
+    provider: &str,
     text: &str,
-) -> Result<LLMCompletionResponse, LlmError> {
-    let root: Map<String, Value> = match serde_json::from_str::<Value>(text) {
-        Ok(Value::Object(obj)) => obj,
-        _ => {
-            let streamed = LLMStreamedAnswer::read(text).ok_or_else(|| {
-                LlmError::InvalidResponse("response was neither JSON nor SSE stream".to_string())
-            })?;
-            if let Some(err) = streamed.error_message {
-                return Err(LlmError::ProviderHttp {
-                    status: 502,
-                    message: scrub_internal_addresses(&err),
-                });
+    include_provider_error_details: bool,
+) -> Result<ProviderAnswer, LlmError> {
+    let root = match serde_json::from_str::<Value>(text) {
+        Ok(root) => root,
+        Err(_) => match LLMStreamedAnswer::read(text) {
+            Some(streamed) => {
+                if let Some(err) = streamed.error_message {
+                    // The provider's words (scrubbed) only where its errors
+                    // may be shown.
+                    let words: String = if include_provider_error_details {
+                        scrub_internal_addresses(&err).chars().take(500).collect()
+                    } else {
+                        String::new()
+                    };
+                    return Err(LlmError::Unanswered(
+                        format!("{provider} sent an error in its streamed answer. {words}")
+                            .trim_end_matches(is_js_white_space)
+                            .to_string(),
+                    ));
+                }
+                Value::Object(streamed.body)
             }
-            streamed.body
-        }
+            None => Value::Null,
+        },
     };
 
-    let model_name = root
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(requested_model)
-        .to_string();
-
-    let choice = root
+    let Some(choice) = root
         .get("choices")
         .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(Value::as_object)
-        .ok_or_else(|| LlmError::InvalidResponse("missing choices[0]".to_string()))?;
-
-    let message = choice
-        .get("message")
-        .and_then(Value::as_object)
-        .ok_or_else(|| LlmError::InvalidResponse("missing choices[0].message".to_string()))?;
+        .and_then(|choices| choices.first())
+    else {
+        return Err(LlmError::Unanswered(format!("No response from {provider}")));
+    };
+    // A choice or message that is no object reads as an empty one.
+    let message = choice.get("message").unwrap_or(&Value::Null);
 
     let mut raw_content = String::new();
     let mut external_reasoning = Vec::new();
+    let mut had_separate_reasoning = false;
     match message.get("content") {
         Some(Value::String(s)) => raw_content.push_str(s),
         Some(Value::Array(parts)) => {
             for part in parts {
-                if let Some(obj) = part.as_object() {
-                    let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
-                    if ty == "thinking" || ty == "reasoning" {
-                        let r = read_part_text(obj);
-                        if !r.is_empty() {
-                            external_reasoning.push(r);
+                match part {
+                    Value::String(text) => raw_content.push_str(text),
+                    Value::Object(obj) => {
+                        let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
+                        if ty == "thinking" || ty == "reasoning" {
+                            had_separate_reasoning = true;
+                            let r = read_part_text(obj);
+                            if !r.is_empty() {
+                                external_reasoning.push(r);
+                            }
+                        } else if let Some(t) = obj.get("text").and_then(Value::as_str) {
+                            raw_content.push_str(t);
                         }
-                    } else if let Some(t) = obj.get("text").and_then(Value::as_str) {
-                        raw_content.push_str(t);
                     }
+                    _ => {}
                 }
             }
         }
@@ -2048,38 +2552,21 @@ fn parse_openai_response(
         if let Some(r) = message
             .get(key)
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.trim_matches(is_js_white_space).is_empty())
         {
+            had_separate_reasoning = true;
             external_reasoning.push(r.to_string());
         }
     }
 
-    let reading = ModelReasoning::read(&raw_content);
-    let mut reasoning_parts = external_reasoning;
-    if !reading.reasoning.is_empty() {
-        reasoning_parts.push(reading.reasoning.clone());
-    }
-    let reasoning = if reading.had_reasoning || !reasoning_parts.is_empty() {
-        Some(LLMReplyReasoning {
-            started_inside_reasoning: reading.closed_block_it_never_opened,
-            text: join_reasoning(&reasoning_parts),
-            ended_inside_reasoning: reading.ended_inside_reasoning,
-        })
-    } else {
-        None
-    };
-
     let tool_calls = parse_openai_tool_calls(message.get("tool_calls"));
-    let finish_reason = choice
-        .get("finish_reason")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let stop_reason = match finish_reason {
-        "length" => Some(StopReason::Length),
-        "tool_calls" | "function_call" => Some(StopReason::ToolUse),
-        "stop" => Some(StopReason::Stop),
-        _ if tool_calls.as_ref().is_some_and(|c| !c.is_empty()) => Some(StopReason::ToolUse),
-        _ => Some(StopReason::Stop),
+    // Node: cut off is "length"; otherwise any tool call makes it tool use.
+    let stop_reason = if choice.get("finish_reason").and_then(Value::as_str) == Some("length") {
+        StopReason::Length
+    } else if tool_calls.is_some() {
+        StopReason::ToolUse
+    } else {
+        StopReason::Stop
     };
 
     let usage = root.get("usage").and_then(Value::as_object).map(|u| {
@@ -2092,16 +2579,9 @@ fn parse_openai_response(
             .get("total_tokens")
             .and_then(Value::as_u64)
             .unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
-        let cached_input_tokens = u
-            .get("prompt_tokens_details")
-            .and_then(Value::as_object)
-            .and_then(|d| d.get("cached_tokens"))
-            .and_then(Value::as_u64);
-        let cache_creation_tokens = u
-            .get("prompt_tokens_details")
-            .and_then(Value::as_object)
-            .and_then(|d| d.get("cache_creation_tokens"))
-            .and_then(Value::as_u64);
+        let details = u.get("prompt_tokens_details");
+        let cached_input_tokens = token_count(details.and_then(|d| d.get("cached_tokens")));
+        let cache_creation_tokens = token_count(details.and_then(|d| d.get("cache_write_tokens")));
         LLMUsage {
             prompt_tokens,
             completion_tokens,
@@ -2110,252 +2590,242 @@ fn parse_openai_response(
             cache_creation_tokens,
         }
     });
+    // Node: reasoning tokens in the usage mean the model reasoned.
+    let reasoning_tokens = token_count(
+        root.get("usage")
+            .and_then(|u| u.get("completion_tokens_details"))
+            .and_then(|d| d.get("reasoning_tokens")),
+    );
 
-    Ok(LLMCompletionResponse {
-        content: reading.answer,
+    Ok(ProviderAnswer {
+        text: raw_content,
+        had_separate_reasoning: had_separate_reasoning || reasoning_tokens.is_some(),
+        separate_reasoning: external_reasoning,
         tool_calls,
         stop_reason,
         usage,
-        model_name: Some(model_name),
-        reasoning,
     })
 }
 
+/// Node's `readTokenCount`: a count above 0, rounded down; anything else is none.
+fn token_count(value: Option<&Value>) -> Option<u64> {
+    value
+        .and_then(Value::as_f64)
+        .filter(|count| *count > 0.0)
+        .map(|count| count.floor() as u64)
+}
+
+/// Node's `parseOpenAIToolCalls`: every call kept, in order, one without an
+/// id named by its place (`tool_call_<index>`).
 fn parse_openai_tool_calls(raw: Option<&Value>) -> Option<Vec<LLMToolCall>> {
-    let arr = raw?.as_array()?;
-    let mut out = Vec::new();
-    for (idx, item) in arr.iter().enumerate() {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let id = obj
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| format!("call_{idx}"));
-        let Some(func) = obj.get("function").and_then(Value::as_object) else {
-            continue;
-        };
-        let name = func
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let (arguments, arguments_parse_error) = parse_tool_arguments(func.get("arguments"));
-        out.push(LLMToolCall {
-            id,
-            name,
-            arguments,
-            arguments_parse_error,
-        });
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    let calls: Vec<LLMToolCall> = raw?
+        .as_array()?
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let function = item.get("function");
+            let (arguments, arguments_parse_error) =
+                parse_tool_arguments(function.and_then(|f| f.get("arguments")));
+            LLMToolCall {
+                id: item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map_or_else(|| format!("tool_call_{index}"), ToString::to_string),
+                name: function
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                arguments,
+                arguments_parse_error,
+            }
+        })
+        .collect();
+    (!calls.is_empty()).then_some(calls)
 }
 
-/// Parses tool call arguments while preserving parse errors instead of throwing.
+/// Node's `parseToolCallArguments`: missing or empty arguments are an empty
+/// object, a parse error is kept instead of thrown. Arguments sent as an
+/// object are read as they are (as Node's Ollama branch reads them); a JSON
+/// value that is no object is refused, where Node passes it through.
 pub fn parse_tool_arguments(raw: Option<&Value>) -> (Map<String, Value>, Option<String>) {
-    match raw {
-        None | Some(Value::Null) => (Map::new(), None),
-        Some(Value::Object(map)) => (map.clone(), None),
-        Some(Value::String(s)) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return (Map::new(), None);
-            }
-            match serde_json::from_str::<Value>(trimmed) {
-                Ok(Value::Object(map)) => (map, None),
-                Ok(_) => (
-                    Map::new(),
-                    Some("Tool arguments JSON must be an object".to_string()),
-                ),
-                Err(e) => (
-                    Map::new(),
-                    Some(format!("Invalid tool arguments JSON: {e}")),
-                ),
-            }
-        }
-        Some(_) => (
-            Map::new(),
-            Some("Tool arguments must be a JSON object or JSON string".to_string()),
-        ),
+    const MALFORMED: &str = "Tool arguments were malformed JSON and could not be parsed.";
+    const NOT_AN_OBJECT: &str = "Tool arguments were not a JSON object.";
+    let parsed = match raw {
+        None | Some(Value::Null) => return (Map::new(), None),
+        Some(Value::String(text)) if text.is_empty() => return (Map::new(), None),
+        Some(Value::String(text)) => match serde_json::from_str::<Value>(text) {
+            Ok(value) => value,
+            Err(_) => return (Map::new(), Some(MALFORMED.to_string())),
+        },
+        Some(other) => other.clone(),
+    };
+    match parsed {
+        Value::Object(map) => (map, None),
+        _ => (Map::new(), Some(NOT_AN_OBJECT.to_string())),
     }
 }
 
-fn parse_anthropic_response(
-    requested_model: &str,
-    text: &str,
-) -> Result<LLMCompletionResponse, LlmError> {
-    let root: Map<String, Value> = serde_json::from_str::<Value>(text)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .ok_or_else(|| LlmError::InvalidResponse("invalid Anthropic JSON body".to_string()))?;
+/// Anthropic's stop reasons for an answer that was cut off.
+const ANTHROPIC_TRUNCATED_STOP_REASONS: [&str; 2] = ["max_tokens", "model_context_window_exceeded"];
 
-    let model_name = root
-        .get("model")
+/// Node's `describeAnthropicRefusal`: the category is named when it looks
+/// like one (`^[a-z][a-z_]{0,39}$`).
+fn describe_anthropic_refusal(root: &Value) -> String {
+    let category = root
+        .get("stop_details")
+        .and_then(|details| details.get("category"))
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(requested_model)
-        .to_string();
+        .filter(|category| {
+            let bytes = category.as_bytes();
+            bytes.len() <= 40
+                && bytes.first().is_some_and(u8::is_ascii_lowercase)
+                && bytes.iter().all(|&b| b.is_ascii_lowercase() || b == b'_')
+        })
+        .map_or_else(String::new, |category| format!(" ({category})"));
+    format!("Anthropic declined this request: the model's safety classifiers stopped it{category}. Rephrase the request, or choose a different Claude model for this provider.")
+}
+
+/// Node's `parseAnthropicResponse`; a body that is no JSON has no content.
+fn parse_anthropic_response(text: &str) -> Result<ProviderAnswer, LlmError> {
+    let root = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+
+    let anthropic_stop_reason = root
+        .get("stop_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if anthropic_stop_reason == "refusal" {
+        return Err(LlmError::Unanswered(describe_anthropic_refusal(&root)));
+    }
+
+    // Node's getAnthropicContentBlocks: the blocks that are objects (an array
+    // is one to JavaScript, with no type).
+    let blocks: Vec<&Value> = root
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|block| block.is_object() || block.is_array())
+                .collect()
+        })
+        .unwrap_or_default();
+    let is_truncated = ANTHROPIC_TRUNCATED_STOP_REASONS.contains(&anthropic_stop_reason);
+    if blocks.is_empty() && !is_truncated {
+        return Err(LlmError::Unanswered(
+            "No response from Anthropic".to_string(),
+        ));
+    }
 
     let mut content_parts = Vec::new();
     let mut thinking_parts = Vec::new();
     let mut tool_calls = Vec::new();
-
-    if let Some(Value::Array(blocks)) = root.get("content") {
-        for block in blocks {
-            let Some(obj) = block.as_object() else {
-                continue;
-            };
-            match obj.get("type").and_then(Value::as_str).unwrap_or("") {
-                "text" => {
-                    if let Some(t) = obj.get("text").and_then(Value::as_str) {
-                        content_parts.push(t.to_string());
-                    }
+    let mut had_thinking = false;
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str).unwrap_or("") {
+            "text" => {
+                if let Some(t) = block.get("text").and_then(Value::as_str) {
+                    content_parts.push(t.to_string());
                 }
-                "thinking" => {
-                    if let Some(t) = obj.get("thinking").and_then(Value::as_str) {
-                        thinking_parts.push(t.to_string());
-                    }
-                }
-                "tool_use" => {
-                    let id = obj
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let name = obj
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let (arguments, arguments_parse_error) = parse_tool_arguments(obj.get("input"));
-                    tool_calls.push(LLMToolCall {
-                        id,
-                        name,
-                        arguments,
-                        arguments_parse_error,
-                    });
-                }
-                _ => {}
             }
+            "thinking" => {
+                had_thinking = true;
+                if let Some(t) = block.get("thinking").and_then(Value::as_str) {
+                    thinking_parts.push(t.to_string());
+                }
+            }
+            "redacted_thinking" => had_thinking = true,
+            "tool_use" => tool_calls.push(LLMToolCall {
+                id: block
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                name: block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                arguments: block
+                    .get("input")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default(),
+                arguments_parse_error: None,
+            }),
+            _ => {}
         }
     }
 
     let joined_text = content_parts.concat();
-    let reading = ModelReasoning::read(&joined_text);
-    if !reading.reasoning.is_empty() {
-        thinking_parts.push(reading.reasoning);
+    if joined_text.is_empty() && tool_calls.is_empty() && !is_truncated {
+        return Err(LlmError::Unanswered(
+            "No text content in Anthropic response".to_string(),
+        ));
     }
-    let reasoning = if reading.had_reasoning || !thinking_parts.is_empty() {
-        Some(LLMReplyReasoning {
-            started_inside_reasoning: reading.closed_block_it_never_opened,
-            text: join_reasoning(&thinking_parts),
-            ended_inside_reasoning: reading.ended_inside_reasoning,
-        })
+    let stop_reason = if anthropic_stop_reason == "tool_use" {
+        StopReason::ToolUse
+    } else if is_truncated {
+        StopReason::Length
     } else {
-        None
-    };
-
-    let stop_reason = match root
-        .get("stop_reason")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-    {
-        "max_tokens" => Some(StopReason::Length),
-        "tool_use" => Some(StopReason::ToolUse),
-        _ => Some(StopReason::Stop),
+        StopReason::Stop
     };
 
     // Anthropic reports input_tokens WITHOUT cached tokens — add cache_read + cache_creation back.
     let usage = root.get("usage").and_then(Value::as_object).map(|u| {
-        let base_in = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-        let cache_read = u.get("cache_read_input_tokens").and_then(Value::as_u64);
-        let cache_create = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
+        let count = |key: &str| u.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let (base_in, cache_read, cache_create) = (
+            count("input_tokens"),
+            count("cache_read_input_tokens"),
+            count("cache_creation_input_tokens"),
+        );
         let prompt_tokens = base_in
-            .saturating_add(cache_read.unwrap_or(0))
-            .saturating_add(cache_create.unwrap_or(0));
-        let completion_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+            .saturating_add(cache_read)
+            .saturating_add(cache_create);
+        let completion_tokens = count("output_tokens");
         LLMUsage {
             prompt_tokens,
             completion_tokens,
             total_tokens: prompt_tokens.saturating_add(completion_tokens),
-            cached_input_tokens: cache_read,
-            cache_creation_tokens: cache_create,
+            cached_input_tokens: (cache_read > 0).then_some(cache_read),
+            cache_creation_tokens: (cache_create > 0).then_some(cache_create),
         }
     });
 
-    Ok(LLMCompletionResponse {
-        content: reading.answer,
-        tool_calls: if tool_calls.is_empty() {
-            None
-        } else {
-            Some(tool_calls)
-        },
+    Ok(ProviderAnswer {
+        text: joined_text,
+        separate_reasoning: thinking_parts,
+        had_separate_reasoning: had_thinking,
+        tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
         stop_reason,
         usage,
-        model_name: Some(model_name),
-        reasoning,
     })
 }
 
-fn parse_ollama_response(
-    requested_model: &str,
-    text: &str,
-) -> Result<LLMCompletionResponse, LlmError> {
-    let root: Map<String, Value> = serde_json::from_str::<Value>(text)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .ok_or_else(|| LlmError::InvalidResponse("invalid Ollama JSON body".to_string()))?;
-
-    let model_name = root
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(requested_model)
-        .to_string();
-
+/// Node's Ollama branch: no message (or a body that is no JSON) is "No
+/// response from Ollama"; a message that is no object reads as an empty one.
+fn parse_ollama_response(text: &str) -> Result<ProviderAnswer, LlmError> {
+    let root = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
     let message = root
         .get("message")
-        .and_then(Value::as_object)
-        .ok_or_else(|| LlmError::InvalidResponse("missing Ollama message object".to_string()))?;
+        .filter(|message| is_truthy(message))
+        .ok_or_else(|| LlmError::Unanswered("No response from Ollama".to_string()))?;
 
     let raw_content = message.get("content").and_then(Value::as_str).unwrap_or("");
-    let reading = ModelReasoning::read(raw_content);
-    let mut reasoning_parts = Vec::new();
-    if let Some(thinking) = message
+    let thinking: Vec<String> = message
         .get("thinking")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        reasoning_parts.push(thinking.to_string());
-    }
-    if !reading.reasoning.is_empty() {
-        reasoning_parts.push(reading.reasoning);
-    }
-    let reasoning = if reading.had_reasoning || !reasoning_parts.is_empty() {
-        Some(LLMReplyReasoning {
-            started_inside_reasoning: reading.closed_block_it_never_opened,
-            text: join_reasoning(&reasoning_parts),
-            ended_inside_reasoning: reading.ended_inside_reasoning,
-        })
-    } else {
-        None
-    };
+        .filter(|s| !s.trim_matches(is_js_white_space).is_empty())
+        .map(ToString::to_string)
+        .into_iter()
+        .collect();
 
-    let tool_calls = parse_openai_tool_calls(message.get("tool_calls"));
-    let stop_reason = match root
-        .get("done_reason")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-    {
-        "length" => Some(StopReason::Length),
-        _ if tool_calls.as_ref().is_some_and(|c| !c.is_empty()) => Some(StopReason::ToolUse),
-        _ => Some(StopReason::Stop),
+    let tool_calls = parse_ollama_tool_calls(message.get("tool_calls"));
+    let stop_reason = match root.get("done_reason").and_then(Value::as_str) {
+        Some("length" | "limit") => StopReason::Length,
+        _ if tool_calls.is_some() => StopReason::ToolUse,
+        _ => StopReason::Stop,
     };
 
     let prompt_tokens = root
@@ -2363,7 +2833,7 @@ fn parse_ollama_response(
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let completion_tokens = root.get("eval_count").and_then(Value::as_u64).unwrap_or(0);
-    let usage = if root.contains_key("prompt_eval_count") || root.contains_key("eval_count") {
+    let usage = if prompt_tokens > 0 || completion_tokens > 0 {
         Some(LLMUsage {
             prompt_tokens,
             completion_tokens,
@@ -2375,14 +2845,44 @@ fn parse_ollama_response(
         None
     };
 
-    Ok(LLMCompletionResponse {
-        content: reading.answer,
+    Ok(ProviderAnswer {
+        text: raw_content.to_string(),
+        had_separate_reasoning: !thinking.is_empty(),
+        separate_reasoning: thinking,
         tool_calls,
         stop_reason,
         usage,
-        model_name: Some(model_name),
-        reasoning,
     })
+}
+
+/// Node's Ollama branch: every call kept and named by its place
+/// (`tool_call_<index>`), its arguments an object, JSON text, or else empty.
+fn parse_ollama_tool_calls(raw: Option<&Value>) -> Option<Vec<LLMToolCall>> {
+    let calls: Vec<LLMToolCall> = raw?
+        .as_array()?
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let function = item.get("function");
+            let (arguments, arguments_parse_error) = match function.and_then(|f| f.get("arguments"))
+            {
+                Some(text @ Value::String(_)) => parse_tool_arguments(Some(text)),
+                Some(Value::Object(map)) => (map.clone(), None),
+                _ => (Map::new(), None),
+            };
+            LLMToolCall {
+                id: format!("tool_call_{index}"),
+                name: function
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                arguments,
+                arguments_parse_error,
+            }
+        })
+        .collect();
+    (!calls.is_empty()).then_some(calls)
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {

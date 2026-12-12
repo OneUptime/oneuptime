@@ -4,6 +4,7 @@ use chrono::Utc;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt as _;
+use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_mcp::*;
 use serde_json::{json, Value};
@@ -19,11 +20,14 @@ async fn mint_oauth_token(
     scope: &str,
 ) -> Result<TokenEndpointResponse, Box<dyn std::error::Error>> {
     let now = Utc::now();
-    let reg = state.oauth.register_client(RegisterClientRequest {
-        client_name: "Test MCP Client".to_string(),
-        redirect_uris: vec!["http://127.0.0.1:9000/cb".to_string()],
-        token_endpoint_auth_method: Some(ClientAuthMethod::None),
-    })?;
+    let reg = state.oauth.register_client(
+        ClientMetadata::parse_registration_request(&json!({
+            "client_name": "Test MCP Client",
+            "redirect_uris": ["http://127.0.0.1:9000/cb"],
+            "token_endpoint_auth_method": "none",
+        }))?,
+        now,
+    )?;
     let verifier = "v".repeat(50);
     let challenge = Pkce::compute_challenge(&verifier);
     let req = state
@@ -58,6 +62,7 @@ async fn mint_oauth_token(
                 client_id: Some(reg.client_id),
                 client_secret: None,
                 resource: None,
+                scope: None,
             },
             None,
             now,
@@ -65,6 +70,8 @@ async fn mint_oauth_token(
         .await?;
     Ok(tokens)
 }
+
+const CONSENT_SESSION_SECRET: &str = "consent-session-secret";
 
 fn build_test_mcp_state(
     policy: WritePolicy,
@@ -119,13 +126,16 @@ fn build_test_mcp_state(
             is_master_admin: false,
         },
     );
-    let state = Arc::new(McpState::with_components(
-        Arc::new(McpCatalog::build_from_schema_ir()),
-        oauth,
-        policy,
-        backend.clone(),
-        api_keys.clone(),
-    ));
+    let state = Arc::new(
+        McpState::with_components(
+            Arc::new(McpCatalog::build_from_schema_ir()),
+            oauth,
+            policy,
+            backend.clone(),
+            api_keys.clone(),
+        )
+        .with_consent_auth(Arc::new(InMemoryAuthResolver::new(CONSENT_SESSION_SECRET))),
+    );
     (state, backend, api_keys)
 }
 
@@ -197,13 +207,11 @@ async fn mcp_transport_negotiation_gzip_zip_bomb_and_stateless_http(
         )
         .await?;
     assert_eq!(text_plain.status(), StatusCode::OK);
-    assert_eq!(
-        text_plain
-            .headers()
-            .get(HEADER_MCP_PROTOCOL_VERSION)
-            .and_then(|v| v.to_str().ok()),
-        Some(LATEST_PROTOCOL_VERSION)
-    );
+    // Taken on the newest version spoken; as Node's SDK, the answer does not name it.
+    assert!(text_plain
+        .headers()
+        .get(HEADER_MCP_PROTOCOL_VERSION)
+        .is_none());
 
     // Unsupported older protocol version -> 400 on ping, but DROPPED on initialize!
     let old_ping = app
@@ -239,13 +247,8 @@ async fn mcp_transport_negotiation_gzip_zip_bomb_and_stateless_http(
             .and_then(|v| v.to_str().ok()),
         Some("text/event-stream")
     );
-    let sid = init_resp
-        .headers()
-        .get(HEADER_MCP_SESSION_ID)
-        .and_then(|v| v.to_str().ok())
-        .ok_or("missing session id")?
-        .to_string();
-    assert!(state.is_session_active(&sid));
+    // Stateless, as Node's transport is: no session is opened.
+    assert!(init_resp.headers().get(HEADER_MCP_SESSION_ID).is_none());
     let init_sse = String::from_utf8(init_resp.into_body().collect().await?.to_bytes().to_vec())?;
     assert!(init_sse.starts_with("event: message\ndata: "));
     assert!(init_sse.contains(LATEST_PROTOCOL_VERSION));
@@ -264,19 +267,18 @@ async fn mcp_transport_negotiation_gzip_zip_bomb_and_stateless_http(
         .await?;
     assert_eq!(notif.status(), StatusCode::ACCEPTED);
 
-    // DELETE /mcp closes tracked session
+    // DELETE /mcp has no session to close, and says so with a bare 200
     let del = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::DELETE)
                 .uri("/mcp")
-                .header(HEADER_MCP_SESSION_ID, &sid)
+                .header(HEADER_MCP_SESSION_ID, "some-session")
                 .body(Body::empty())?,
         )
         .await?;
     assert_eq!(del.status(), StatusCode::OK);
-    assert!(!state.is_session_active(&sid));
 
     // Gzip decompression works for normal payload and blocks zip-bomb > 1 MiB with 413!
     let mut enc = GzEncoder::new(Vec::new(), Compression::default());
@@ -688,7 +690,7 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                 .uri("/mcp/oauth/register")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    r#"{"client_name":"HTTP Client","redirect_uris":["https://app.example.com/cb"]}"#,
+                    r#"{"client_name":"HTTP Client","redirect_uris":["https://app.example.com/cb"],"token_endpoint_auth_method":"none"}"#,
                 ))?,
         )
         .await?;
@@ -726,6 +728,14 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
         .ok_or("req_id")?
         .to_string();
 
+    // The consent screen's calls ride on the member's session (ConsentEndpoint.ts).
+    let session =
+        InMemoryAuthResolver::new(CONSENT_SESSION_SECRET).sign_user_jwt(&UserSessionClaims {
+            user_id: "user-1".to_string(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
     assert_eq!(
         app.clone()
             .oneshot(
@@ -733,13 +743,13 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                     .method(Method::POST)
                     .uri("/mcp/oauth/consent/details")
                     .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, format!("user-token={session}"))
                     .body(Body::from(json!({"requestId": req_id}).to_string()))?,
             )
             .await?
             .status(),
         StatusCode::OK
     );
-
     let approve_http = app
         .clone()
         .oneshot(
@@ -747,9 +757,9 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                 .method(Method::POST)
                 .uri("/mcp/oauth/consent/approve")
                 .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, format!("user-token={session}"))
                 .body(Body::from(
-                    json!({"requestId": req_id, "userId": "user-1", "projectId": "proj-1"})
-                        .to_string(),
+                    json!({"requestId": req_id, "projectId": "proj-1"}).to_string(),
                 ))?,
         )
         .await?;
@@ -782,10 +792,14 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                 .method(Method::POST)
                 .uri("/mcp/oauth/revoke")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(format!("token={access_tok}")))?,
+                .body(Body::from(format!("token={access_tok}&client_id={cid}")))?,
         )
         .await?;
     assert_eq!(revoke_http.status(), StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&revoke_http.into_body().collect().await?.to_bytes())?,
+        json!({})
+    );
 
     Ok(())
 }

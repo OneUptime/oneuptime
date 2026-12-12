@@ -23,6 +23,8 @@ ou-cache.workspace = true
 ou-crypto.workspace = true
 ou-http-kit.workspace = true
 ou-schema-ir.workspace = true
+ou-security.workspace = true
+ou-wire.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
@@ -36,5 +38,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# The paused clock lets a test outlive a cached metadata document without waiting.
+tokio = { workspace = true, features = ["test-util"] }
 http-body-util.workspace = true
 tower.workspace = true

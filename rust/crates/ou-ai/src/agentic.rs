@@ -193,12 +193,14 @@ pub struct JsonSchemaValidationError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JsonExtractionMethod {
-    /// Parsed directly as JSON (including comment/trailing-comma cleanup).
+    /// The whole answer parsed as JSON.
     Direct,
-    /// Extracted from a Markdown fenced code block.
-    CodeFence,
-    /// Extracted from a balanced `{...}` or `[...]` span inside surrounding prose.
-    BalancedSpan,
+    /// A Markdown fenced code block parsed as JSON.
+    Fenced,
+    /// A balanced `{...}` or `[...]` span inside surrounding prose.
+    Embedded,
+    /// A candidate that parsed once comments and trailing commas were stripped.
+    Repaired,
 }
 
 /// Extracted JSON payload and how it was found.
@@ -212,254 +214,558 @@ pub struct ExtractedJson {
     pub method: JsonExtractionMethod,
 }
 
-/// Validates that `schema` is a well-formed JSON Schema within `MAX_OUTPUT_SCHEMA_BYTES` and `MAX_SCHEMA_DEPTH`.
+const SUPPORTED_JSON_SCHEMA_TYPES: &[&str] = &[
+    "object", "array", "string", "number", "integer", "boolean", "null",
+];
+
+const RECOGNIZED_SCHEMA_KEYWORDS: &[&str] = &[
+    "type",
+    "properties",
+    "required",
+    "items",
+    "enum",
+    "const",
+    "anyOf",
+    "oneOf",
+    "allOf",
+    "not",
+    "additionalProperties",
+    "minLength",
+    "maxLength",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+    "minProperties",
+    "maxProperties",
+    "pattern",
+    "format",
+    "nullable",
+];
+
+/// Node's `MAX_PATTERN_LENGTH`: the longest `pattern` a schema may give.
+pub const MAX_PATTERN_LENGTH: usize = 256;
+
+/// Node's `parseOutputJsonSchema`: a schema given as an object, or as JSON
+/// text, checked by `validateSchemaNode`. A string that is not JSON is
+/// refused in serde_json's words, where Node gives V8's.
 pub fn parse_output_json_schema(schema: &Value) -> Result<Value, String> {
-    let serialized = serde_json::to_string(schema)
-        .map_err(|e| format!("failed to serialize outputSchema: {e}"))?;
-    if serialized.len() > MAX_OUTPUT_SCHEMA_BYTES {
-        return Err(format!(
-            "outputSchema exceeds maximum allowed size of {MAX_OUTPUT_SCHEMA_BYTES} bytes ({} bytes)",
-            serialized.len()
-        ));
+    let too_big =
+        || format!("Output JSON Schema exceeds the {MAX_OUTPUT_SCHEMA_BYTES} byte maximum.");
+    let parsed = match schema {
+        Value::Null => return Err("Output JSON Schema is empty.".to_string()),
+        Value::String(text) => {
+            let trimmed = text.trim_matches(crate::llm::is_js_white_space);
+            if trimmed.is_empty() {
+                return Err("Output JSON Schema is empty.".to_string());
+            }
+            if trimmed.len() > MAX_OUTPUT_SCHEMA_BYTES {
+                return Err(too_big());
+            }
+            serde_json::from_str::<Value>(trimmed)
+                .map_err(|e| format!("Output JSON Schema must be valid JSON: {e}"))?
+        }
+        other => other.clone(),
+    };
+    if !parsed.is_object() {
+        return Err("Output JSON Schema must be a JSON object.".to_string());
     }
-    if !schema.is_object() {
-        return Err("outputSchema must be a JSON object".to_string());
+    if parsed.to_string().len() > MAX_OUTPUT_SCHEMA_BYTES {
+        return Err(too_big());
     }
-    validate_schema_node(schema, 0)?;
-    Ok(schema.clone())
+    validate_schema_node(&parsed, "$", 0, true)?;
+    Ok(parsed)
 }
 
-fn validate_schema_node(node: &Value, depth: usize) -> Result<(), String> {
+/// Node's `validateSchemaNode`. A non-string `type` entry is shown as JSON
+/// where Node shows JavaScript's `String()` of it (they differ only for
+/// objects and arrays). `pattern` is checked to be a string within
+/// `MAX_PATTERN_LENGTH`; Node also refuses nested quantifiers and patterns
+/// its linear regex engine cannot compile, which needs a regex engine this
+/// crate does not have.
+fn validate_schema_node(
+    node: &Value,
+    path: &str,
+    depth: usize,
+    require_keyword: bool,
+) -> Result<(), String> {
     if depth > MAX_SCHEMA_DEPTH {
         return Err(format!(
-            "outputSchema exceeds maximum nesting depth of {MAX_SCHEMA_DEPTH}"
+            "{path}: schema nesting exceeds maximum depth of {MAX_SCHEMA_DEPTH}."
         ));
     }
     let Some(obj) = node.as_object() else {
-        return Ok(());
+        return Err(format!("{path}: schema must be a JSON object."));
     };
-    const VALID_TYPES: &[&str] = &[
-        "object", "array", "string", "number", "integer", "boolean", "null",
-    ];
-    if let Some(ty) = obj.get("type") {
-        match ty {
-            Value::String(s) => {
-                if !VALID_TYPES.contains(&s.as_str()) {
-                    return Err(format!("unsupported JSON Schema type '{s}'"));
-                }
+    if require_keyword
+        && !RECOGNIZED_SCHEMA_KEYWORDS
+            .iter()
+            .any(|keyword| obj.contains_key(*keyword))
+    {
+        return Err(format!(
+            "{path}: schema must specify at least one JSON Schema keyword (such as \"type\", \"properties\", \"enum\", or \"anyOf\")."
+        ));
+    }
+    match obj.get("type") {
+        None => {}
+        Some(Value::String(name)) => {
+            if !SUPPORTED_JSON_SCHEMA_TYPES.contains(&name.as_str()) {
+                return Err(format!("{path}.type: unsupported type \"{name}\"."));
             }
-            Value::Array(arr) => {
-                for item in arr {
-                    let s = item
+        }
+        Some(Value::Array(entries)) if !entries.is_empty() => {
+            for entry in entries {
+                if !entry
+                    .as_str()
+                    .is_some_and(|name| SUPPORTED_JSON_SCHEMA_TYPES.contains(&name))
+                {
+                    let shown = entry
                         .as_str()
-                        .ok_or_else(|| "JSON Schema type array must contain strings".to_string())?;
-                    if !VALID_TYPES.contains(&s) {
-                        return Err(format!("unsupported JSON Schema type '{s}'"));
-                    }
+                        .map_or_else(|| entry.to_string(), str::to_string);
+                    return Err(format!("{path}.type: unsupported type entry \"{shown}\"."));
                 }
             }
-            _ => return Err("JSON Schema 'type' must be a string or array of strings".to_string()),
+        }
+        Some(_) => {
+            return Err(format!(
+                "{path}.type: must be a supported type name or a non-empty array of type names."
+            ));
         }
     }
-    if let Some(Value::Object(props)) = obj.get("properties") {
-        for sub in props.values() {
-            validate_schema_node(sub, depth + 1)?;
+    if obj.get("nullable").is_some_and(|v| !v.is_boolean()) {
+        return Err(format!("{path}.nullable: must be a boolean."));
+    }
+    if let Some(required) = obj.get("required") {
+        let names_ok = required.as_array().is_some_and(|names| {
+            names
+                .iter()
+                .all(|n| n.as_str().is_some_and(|s| !s.is_empty()))
+        });
+        if !names_ok {
+            return Err(format!(
+                "{path}.required: must be an array of non-empty property names."
+            ));
         }
     }
-    if let Some(items) = obj.get("items") {
-        validate_schema_node(items, depth + 1)?;
-    }
-    if let Some(ap) = obj.get("additionalProperties") {
-        if ap.is_object() {
-            validate_schema_node(ap, depth + 1)?;
+    if let Some(properties) = obj.get("properties") {
+        let Some(properties) = properties.as_object() else {
+            return Err(format!(
+                "{path}.properties: must be an object mapping property names to sub-schemas."
+            ));
+        };
+        for (key, sub) in properties {
+            validate_schema_node(sub, &format!("{path}.properties.{key}"), depth + 1, false)?;
         }
     }
-    for kw in ["anyOf", "oneOf", "allOf"] {
-        if let Some(Value::Array(branches)) = obj.get(kw) {
-            for b in branches {
-                validate_schema_node(b, depth + 1)?;
+    match obj.get("items") {
+        None => {}
+        Some(Value::Array(items)) => {
+            for (i, item) in items.iter().enumerate() {
+                validate_schema_node(item, &format!("{path}.items[{i}]"), depth + 1, false)?;
             }
         }
+        Some(items) => validate_schema_node(items, &format!("{path}.items"), depth + 1, false)?,
     }
-    if let Some(not_sub) = obj.get("not") {
-        validate_schema_node(not_sub, depth + 1)?;
+    if obj
+        .get("enum")
+        .is_some_and(|e| e.as_array().is_none_or(Vec::is_empty))
+    {
+        return Err(format!("{path}.enum: must be a non-empty array."));
+    }
+    for combinator in ["anyOf", "oneOf", "allOf"] {
+        let Some(branches) = obj.get(combinator) else {
+            continue;
+        };
+        let Some(branches) = branches.as_array().filter(|b| !b.is_empty()) else {
+            return Err(format!(
+                "{path}.{combinator}: must be a non-empty array of sub-schemas."
+            ));
+        };
+        for (i, branch) in branches.iter().enumerate() {
+            validate_schema_node(
+                branch,
+                &format!("{path}.{combinator}[{i}]"),
+                depth + 1,
+                false,
+            )?;
+        }
+    }
+    if let Some(not) = obj.get("not") {
+        validate_schema_node(not, &format!("{path}.not"), depth + 1, false)?;
+    }
+    if let Some(pattern) = obj.get("pattern") {
+        let Some(pattern) = pattern.as_str() else {
+            return Err(format!("{path}.pattern: must be a string."));
+        };
+        if pattern.encode_utf16().count() > MAX_PATTERN_LENGTH {
+            return Err(format!(
+                "{path}.pattern: exceeds maximum length of {MAX_PATTERN_LENGTH} characters."
+            ));
+        }
+    }
+    for count_key in [
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+        "minProperties",
+        "maxProperties",
+    ] {
+        let bad = obj
+            .get(count_key)
+            .is_some_and(|v| !v.as_f64().is_some_and(|n| n.fract() == 0.0 && n >= 0.0));
+        if bad {
+            return Err(format!(
+                "{path}.{count_key}: must be a non-negative integer."
+            ));
+        }
+    }
+    for bound_key in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] {
+        let Some(bound) = obj.get(bound_key) else {
+            continue;
+        };
+        if bound_key.starts_with("exclusive") && bound.is_boolean() {
+            continue;
+        }
+        if !bound.is_number() {
+            return Err(format!("{path}.{bound_key}: must be a finite number."));
+        }
+    }
+    if obj
+        .get("multipleOf")
+        .is_some_and(|v| !v.as_f64().is_some_and(|n| n > 0.0))
+    {
+        return Err(format!(
+            "{path}.multipleOf: must be a positive finite number."
+        ));
+    }
+    if obj.get("uniqueItems").is_some_and(|v| !v.is_boolean()) {
+        return Err(format!("{path}.uniqueItems: must be a boolean."));
+    }
+    if obj.get("format").is_some_and(|v| !v.is_string()) {
+        return Err(format!("{path}.format: must be a string."));
     }
     Ok(())
 }
 
 /// Strips single-line `//` comments (outside string literals) and trailing commas before `}` or `]`.
 pub fn strip_json_comments_and_trailing_commas(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut no_comments = String::with_capacity(input.len());
-    let mut i = 0usize;
-    let mut in_str = false;
+    // Node's stripJsonCommentsAndTrailingCommas: `//` comments to the end of
+    // the line (\n or \r), `/* */` comments (an open one to the end), and a
+    // comma whose next token is `}` or `]`, all outside strings.
+    let chars: Vec<char> = input.chars().collect();
+    let mut without_comments = String::with_capacity(input.len());
+    let mut in_string = false;
     let mut escaped = false;
-
-    while i < bytes.len() {
-        let ch = input[i..].chars().next().unwrap_or('\0');
-        if in_str {
-            no_comments.push(ch);
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_string {
+            without_comments.push(ch);
             if escaped {
                 escaped = false;
             } else if ch == '\\' {
                 escaped = true;
             } else if ch == '"' {
-                in_str = false;
+                in_string = false;
             }
-            i += ch.len_utf8();
-            continue;
-        }
-        if ch == '"' {
-            in_str = true;
-            no_comments.push(ch);
             i += 1;
             continue;
         }
-        if ch == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            while i < bytes.len() && bytes[i] != b'\n' {
+        match (ch, chars.get(i + 1)) {
+            ('/', Some('/')) => {
+                i += 2;
+                while i < chars.len() && !matches!(chars[i], '\n' | '\r') {
+                    i += 1;
+                }
+            }
+            ('/', Some('*')) => {
+                i += 2;
+                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    i += 1;
+                }
+                i = (i + 2).min(chars.len());
+            }
+            _ => {
+                in_string = ch == '"';
+                without_comments.push(ch);
                 i += 1;
             }
-            continue;
-        }
-        no_comments.push(ch);
-        i += ch.len_utf8();
-    }
-
-    // Remove trailing commas immediately preceding `}` or `]` outside strings
-    let nc_bytes = no_comments.as_bytes();
-    let mut cleaned = String::with_capacity(no_comments.len());
-    let mut j = 0usize;
-    let mut in_s = false;
-    let mut esc = false;
-    while j < nc_bytes.len() {
-        let ch = no_comments[j..].chars().next().unwrap_or('\0');
-        if in_s {
-            cleaned.push(ch);
-            if esc {
-                esc = false;
-            } else if ch == '\\' {
-                esc = true;
-            } else if ch == '"' {
-                in_s = false;
-            }
-            j += ch.len_utf8();
-            continue;
-        }
-        if ch == '"' {
-            in_s = true;
-            cleaned.push(ch);
-            j += 1;
-            continue;
-        }
-        if ch == ',' {
-            let mut look = j + 1;
-            while look < nc_bytes.len() && nc_bytes[look].is_ascii_whitespace() {
-                look += 1;
-            }
-            if look < nc_bytes.len() && matches!(nc_bytes[look], b'}' | b']') {
-                j += 1;
-                continue;
-            }
-        }
-        cleaned.push(ch);
-        j += ch.len_utf8();
-    }
-    cleaned
-}
-
-/// Extracts a JSON value from model output (raw JSON, Markdown code fence, or balanced JSON span).
-pub fn extract_json_from_text(text: &str) -> Result<ExtractedJson, String> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Err("response was empty; expected JSON".to_string());
-    }
-
-    // 1. Direct parse (raw or stripped of comments/trailing commas)
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        return Ok(ExtractedJson {
-            value: val,
-            raw: trimmed.to_string(),
-            method: JsonExtractionMethod::Direct,
-        });
-    }
-    let cleaned_direct = strip_json_comments_and_trailing_commas(trimmed);
-    if let Ok(val) = serde_json::from_str::<Value>(&cleaned_direct) {
-        return Ok(ExtractedJson {
-            value: val,
-            raw: cleaned_direct,
-            method: JsonExtractionMethod::Direct,
-        });
-    }
-
-    // 2. Markdown code fence
-    if let Some(fenced) = extract_fenced_block(trimmed) {
-        let cleaned = strip_json_comments_and_trailing_commas(fenced.trim());
-        if let Ok(val) = serde_json::from_str::<Value>(&cleaned) {
-            return Ok(ExtractedJson {
-                value: val,
-                raw: cleaned,
-                method: JsonExtractionMethod::CodeFence,
-            });
         }
     }
 
-    // 3. First balanced `{...}` or `[...]`
-    if let Some(span) = extract_balanced_json_span(trimmed) {
-        let cleaned = strip_json_comments_and_trailing_commas(span);
-        if let Ok(val) = serde_json::from_str::<Value>(&cleaned) {
-            return Ok(ExtractedJson {
-                value: val,
-                raw: cleaned,
-                method: JsonExtractionMethod::BalancedSpan,
-            });
-        }
-    }
-
-    Err("could not extract valid JSON from model response".to_string())
-}
-
-fn extract_fenced_block(text: &str) -> Option<&str> {
-    let start = text.find("```")?;
-    let after_open = &text[start + 3..];
-    let newline = after_open.find('\n')?;
-    let body_start = &after_open[newline + 1..];
-    let end = body_start.find("```")?;
-    Some(&body_start[..end])
-}
-
-fn extract_balanced_json_span(text: &str) -> Option<&str> {
-    let start = text.find(['{', '['])?;
-    let open = text.as_bytes()[start];
-    let close = if open == b'{' { b'}' } else { b']' };
-    let mut depth = 0usize;
-    let mut in_str = false;
-    let mut escaped = false;
-
-    for (offset, ch) in text[start..].char_indices() {
-        if in_str {
+    let cleaned: Vec<char> = without_comments.chars().collect();
+    let mut result = String::with_capacity(without_comments.len());
+    in_string = false;
+    escaped = false;
+    for (index, &ch) in cleaned.iter().enumerate() {
+        if in_string {
+            result.push(ch);
             if escaped {
                 escaped = false;
             } else if ch == '\\' {
                 escaped = true;
             } else if ch == '"' {
-                in_str = false;
+                in_string = false;
             }
             continue;
         }
-        if ch == '"' {
-            in_str = true;
+        in_string = ch == '"';
+        if ch == ',' {
+            let next_token = cleaned[index + 1..]
+                .iter()
+                .find(|c| !crate::llm::is_js_white_space(**c));
+            if matches!(next_token, Some('}' | ']')) {
+                continue;
+            }
+        }
+        result.push(ch);
+    }
+    result
+}
+
+/// A place JSON may be in a model's answer: Node's `JsonCandidate`.
+struct JsonCandidate {
+    raw: String,
+    source: JsonExtractionMethod,
+}
+
+fn js_trim(text: &str) -> &str {
+    text.trim_matches(crate::llm::is_js_white_space)
+}
+
+/// Node's `tryRepairedParse`.
+fn try_repaired_parse(raw: &str) -> Option<(Value, String)> {
+    let cleaned = strip_json_comments_and_trailing_commas(raw);
+    let cleaned = js_trim(&cleaned);
+    serde_json::from_str::<Value>(cleaned)
+        .ok()
+        .map(|value| (value, cleaned.to_string()))
+}
+
+/// Node's `extractMarkdownFencedBlocks`: the bodies of
+/// /```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g, json- and
+/// jsonc-tagged first, then untagged, then any other language.
+fn extract_markdown_fenced_blocks(text: &str) -> Vec<&str> {
+    let mut json_tagged = Vec::new();
+    let mut untagged = Vec::new();
+    let mut other_tagged = Vec::new();
+    let mut from = 0usize;
+    while let Some(found) = text[from..].find("```") {
+        let open = from + found;
+        let after_ticks = &text[open + 3..];
+        let lang_len = after_ticks
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(after_ticks.len());
+        let lang = &after_ticks[..lang_len];
+        let after_lang = after_ticks[lang_len..].trim_start_matches([' ', '\t']);
+        let Some(body_and_rest) = after_lang
+            .strip_prefix("\r\n")
+            .or_else(|| after_lang.strip_prefix('\n'))
+        else {
+            from = open + 1;
+            continue;
+        };
+        let Some(close) = body_and_rest.find("```") else {
+            break;
+        };
+        let body_start = text.len() - body_and_rest.len();
+        from = body_start + close + 3;
+        let body = js_trim(&body_and_rest[..close]);
+        if body.is_empty() {
             continue;
         }
-        if ch as u32 == u32::from(open) {
-            depth += 1;
-        } else if ch as u32 == u32::from(close) {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                return Some(&text[start..start + offset + 1]);
-            }
+        match lang.to_ascii_lowercase().as_str() {
+            "json" | "jsonc" => json_tagged.push(body),
+            "" => untagged.push(body),
+            _ => other_tagged.push(body),
         }
     }
-    None
+    json_tagged.extend(untagged);
+    json_tagged.extend(other_tagged);
+    json_tagged
+}
+
+/// Node's `extractBalancedJsonSnippets`: up to 16 bracket-balanced spans,
+/// each closed by the bracket that matches its opener.
+fn extract_balanced_json_snippets(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut snippets = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < bytes.len() && snippets.len() < 16 {
+        let mut stack = match bytes[cursor] {
+            b'{' => vec![b'}'],
+            b'[' => vec![b']'],
+            _ => {
+                cursor += 1;
+                continue;
+            }
+        };
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut end = None;
+        for (i, &byte) in bytes.iter().enumerate().skip(cursor + 1) {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match byte {
+                b'"' => in_string = true,
+                b'{' => stack.push(b'}'),
+                b'[' => stack.push(b']'),
+                b'}' | b']' => {
+                    if stack.pop() != Some(byte) {
+                        break;
+                    }
+                    if stack.is_empty() {
+                        end = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match end {
+            Some(end) => {
+                snippets.push(&text[cursor..=end]);
+                cursor = end + 1;
+            }
+            None => cursor += 1,
+        }
+    }
+    snippets
+}
+
+/// Node's `collectJsonCandidates`, for answer text already trimmed and not
+/// empty: the whole answer, then fenced blocks, then embedded spans, each
+/// once. (Every candidate is already trimmed and not empty, so Node's
+/// re-trimming and empty check change nothing here.)
+fn collect_json_candidates(trimmed: &str) -> Vec<JsonCandidate> {
+    let mut seen = HashSet::new();
+    let fenced = extract_markdown_fenced_blocks(trimmed)
+        .into_iter()
+        .map(|raw| (raw, JsonExtractionMethod::Fenced));
+    let embedded = extract_balanced_json_snippets(trimmed)
+        .into_iter()
+        .map(|raw| (raw, JsonExtractionMethod::Embedded));
+    std::iter::once((trimmed, JsonExtractionMethod::Direct))
+        .chain(fenced)
+        .chain(embedded)
+        .filter(|(raw, _)| seen.insert(*raw))
+        .map(|(raw, source)| JsonCandidate {
+            raw: raw.to_string(),
+            source,
+        })
+        .collect()
+}
+
+/// Node's `extractJsonFromText`: the first candidate that parses as it
+/// is, else the first that parses once repaired.
+pub fn extract_json_from_text(text: &str) -> Result<ExtractedJson, String> {
+    let trimmed = js_trim(text);
+    if trimmed.is_empty() {
+        return Err("Response was empty; expected JSON.".to_string());
+    }
+    let candidates = collect_json_candidates(trimmed);
+    for candidate in &candidates {
+        if let Ok(value) = serde_json::from_str::<Value>(&candidate.raw) {
+            return Ok(ExtractedJson {
+                value,
+                raw: candidate.raw.clone(),
+                method: candidate.source,
+            });
+        }
+    }
+    candidates
+        .iter()
+        .find_map(|candidate| try_repaired_parse(&candidate.raw))
+        .map(|(value, raw)| ExtractedJson {
+            value,
+            raw,
+            method: JsonExtractionMethod::Repaired,
+        })
+        .ok_or_else(|| "Response did not contain valid JSON.".to_string())
+}
+
+/// Structured output that matched its schema: Node's successful
+/// `ParseAndValidateStructuredOutputResult`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructuredOutputMatch {
+    /// The value that matched.
+    pub value: Value,
+    /// The value as JSON indented by two spaces.
+    pub formatted_json: String,
+    /// Where in the answer the value was found.
+    pub method: JsonExtractionMethod,
+}
+
+/// Why an answer gave no structured output matching its schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredOutputFailure {
+    /// What went wrong, in Node's words.
+    pub error: String,
+    /// The first candidate's validation errors, when a candidate parsed.
+    pub validation_errors: Vec<JsonSchemaValidationError>,
+}
+
+/// Node's `parseAndValidateStructuredOutput`: the first candidate that
+/// parses and matches `schema`, trying every candidate as it is before
+/// any repaired one.
+pub fn parse_and_validate_structured_output(
+    text: &str,
+    schema: &Value,
+) -> Result<StructuredOutputMatch, StructuredOutputFailure> {
+    let trimmed = js_trim(text);
+    if trimmed.is_empty() {
+        return Err(StructuredOutputFailure {
+            error: "AI response was empty; expected JSON matching the output schema.".to_string(),
+            validation_errors: Vec::new(),
+        });
+    }
+    let candidates = collect_json_candidates(trimmed);
+    let strict = candidates.iter().filter_map(|candidate| {
+        serde_json::from_str::<Value>(&candidate.raw)
+            .ok()
+            .map(|value| (value, candidate.source))
+    });
+    let repaired = candidates.iter().filter_map(|candidate| {
+        try_repaired_parse(&candidate.raw).map(|(value, _)| (value, JsonExtractionMethod::Repaired))
+    });
+    let mut first_failure: Option<Vec<JsonSchemaValidationError>> = None;
+    for (value, method) in strict.chain(repaired) {
+        let errors = validate_against_json_schema(&value, schema);
+        if errors.is_empty() {
+            return Ok(StructuredOutputMatch {
+                formatted_json: format!("{value:#}"),
+                value,
+                method,
+            });
+        }
+        first_failure.get_or_insert(errors);
+    }
+    Err(match first_failure {
+        Some(errors) => StructuredOutputFailure {
+            error: format!(
+                "AI structured output failed JSON Schema validation: {}",
+                format_schema_validation_errors(&errors)
+            ),
+            validation_errors: errors,
+        },
+        None => StructuredOutputFailure {
+            error: "AI response did not contain valid JSON matching the output schema.".to_string(),
+            validation_errors: Vec::new(),
+        },
+    })
 }
 
 /// Validates `value` against `schema`, collecting up to `MAX_VALIDATION_ERRORS`.
@@ -472,6 +778,49 @@ pub fn validate_against_json_schema(
     errors
 }
 
+fn push_validation_error(
+    errors: &mut Vec<JsonSchemaValidationError>,
+    path: impl Into<String>,
+    message: String,
+) {
+    if errors.len() < MAX_VALIDATION_ERRORS {
+        errors.push(JsonSchemaValidationError {
+            path: path.into(),
+            message,
+        });
+    }
+}
+
+/// Node's `deepEqual`: numbers are equal when JavaScript's `===` says so
+/// (`1` and `1.0` are the same number).
+fn json_deep_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| json_deep_equal(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(key, p)| y.get(key).is_some_and(|q| json_deep_equal(p, q)))
+        }
+        _ => a == b,
+    }
+}
+
+/// A number as JavaScript writes it in a template string, for the
+/// integral and plain decimal values a schema check reports.
+fn js_number(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e21 {
+        format!("{value:.0}")
+    } else {
+        value.to_string()
+    }
+}
+
+/// Node's `validateValueRecursive`, but for `pattern` and `format`, which
+/// need a linear regex engine and Node's format patterns: neither is
+/// checked here yet.
 fn validate_value_recursive(
     value: &Value,
     schema: &Value,
@@ -485,226 +834,307 @@ fn validate_value_recursive(
     if depth > MAX_VALIDATION_DEPTH {
         errors.push(JsonSchemaValidationError {
             path: path.to_string(),
-            message: format!("exceeded max validation depth {MAX_VALIDATION_DEPTH}"),
+            message: format!("value nesting exceeds maximum depth of {MAX_VALIDATION_DEPTH}"),
         });
         return;
     }
     let Some(obj) = schema.as_object() else {
         return;
     };
+    let number_of = |key: &str| obj.get(key).and_then(Value::as_f64);
 
-    if value.is_null() && obj.get("nullable").and_then(Value::as_bool) == Some(true) {
+    if value.is_null() && obj.get("nullable") == Some(&Value::Bool(true)) {
         return;
     }
 
-    if let Some(const_val) = obj.get("const") {
-        if value != const_val {
-            errors.push(JsonSchemaValidationError {
-                path: path.to_string(),
-                message: format!("expected constant value {const_val}"),
-            });
-            return;
-        }
-    }
-
-    if let Some(Value::Array(enum_vals)) = obj.get("enum") {
-        if !enum_vals.contains(value) {
-            errors.push(JsonSchemaValidationError {
-                path: path.to_string(),
-                message: "value is not one of the allowed enum values".to_string(),
-            });
-            return;
-        }
-    }
-
     if let Some(ty) = obj.get("type") {
-        let allowed: Vec<&str> = match ty {
-            Value::String(s) => vec![s.as_str()],
-            Value::Array(arr) => arr.iter().filter_map(Value::as_str).collect(),
-            _ => Vec::new(),
+        let allowed: Vec<&Value> = match ty {
+            Value::Array(entries) => entries.iter().collect(),
+            single => vec![single],
         };
-        if !allowed.is_empty() && !allowed.iter().any(|t| value_matches_type(value, t)) {
-            errors.push(JsonSchemaValidationError {
-                path: path.to_string(),
-                message: format!(
+        if !allowed.iter().any(|t| {
+            t.as_str()
+                .is_some_and(|name| value_matches_type(value, name))
+        }) {
+            let names: Vec<String> = allowed
+                .iter()
+                .map(|t| t.as_str().map_or_else(|| t.to_string(), str::to_string))
+                .collect();
+            push_validation_error(
+                errors,
+                path,
+                format!(
                     "expected type {}, got {}",
-                    allowed.join("|"),
+                    names.join(" | "),
                     json_type_name(value)
                 ),
-            });
+            );
             return;
+        }
+    }
+
+    if let Some(constant) = obj.get("const") {
+        if !json_deep_equal(value, constant) {
+            push_validation_error(errors, path, format!("expected constant value {constant}"));
+        }
+    }
+
+    if let Some(Value::Array(allowed)) = obj.get("enum") {
+        if !allowed
+            .iter()
+            .any(|candidate| json_deep_equal(value, candidate))
+        {
+            push_validation_error(
+                errors,
+                path,
+                format!(
+                    "expected one of {}, got {value}",
+                    Value::Array(allowed.clone())
+                ),
+            );
         }
     }
 
     match value {
-        Value::String(s) => {
-            let len = s.chars().count();
-            if let Some(min) = obj.get("minLength").and_then(Value::as_u64) {
-                if (len as u64) < min {
-                    errors.push(JsonSchemaValidationError {
-                        path: path.to_string(),
-                        message: format!("string length {len} is less than minLength {min}"),
-                    });
-                }
+        Value::String(text) => {
+            let length = text.encode_utf16().count();
+            if let Some(min) = number_of("minLength").filter(|min| (length as f64) < *min) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!(
+                        "string length {length} is less than minimum {}",
+                        js_number(min)
+                    ),
+                );
             }
-            if let Some(max) = obj.get("maxLength").and_then(Value::as_u64) {
-                if (len as u64) > max {
-                    errors.push(JsonSchemaValidationError {
-                        path: path.to_string(),
-                        message: format!("string length {len} exceeds maxLength {max}"),
-                    });
-                }
+            if let Some(max) = number_of("maxLength").filter(|max| (length as f64) > *max) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!("string length {length} exceeds maximum {}", js_number(max)),
+                );
             }
         }
-        Value::Number(n) => {
-            if let Some(num) = n.as_f64() {
-                if let Some(min) = obj.get("minimum").and_then(Value::as_f64) {
-                    if num < min {
-                        errors.push(JsonSchemaValidationError {
-                            path: path.to_string(),
-                            message: format!("number {num} is less than minimum {min}"),
-                        });
-                    }
+        Value::Number(number) => {
+            let n = number.as_f64().unwrap_or_default();
+            let shown = js_number(n);
+            if let Some(min) = number_of("minimum") {
+                let exclusive = obj.get("exclusiveMinimum") == Some(&Value::Bool(true));
+                if (exclusive && n <= min) || (!exclusive && n < min) {
+                    let relation = if exclusive { "greater than" } else { ">=" };
+                    push_validation_error(
+                        errors,
+                        path,
+                        format!("number {shown} must be {relation} {}", js_number(min)),
+                    );
                 }
-                if let Some(max) = obj.get("maximum").and_then(Value::as_f64) {
-                    if num > max {
-                        errors.push(JsonSchemaValidationError {
-                            path: path.to_string(),
-                            message: format!("number {num} exceeds maximum {max}"),
-                        });
-                    }
+            }
+            if let Some(min) = number_of("exclusiveMinimum").filter(|min| n <= *min) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!("number {shown} must be greater than {}", js_number(min)),
+                );
+            }
+            if let Some(max) = number_of("maximum") {
+                let exclusive = obj.get("exclusiveMaximum") == Some(&Value::Bool(true));
+                if (exclusive && n >= max) || (!exclusive && n > max) {
+                    let relation = if exclusive { "less than" } else { "<=" };
+                    push_validation_error(
+                        errors,
+                        path,
+                        format!("number {shown} must be {relation} {}", js_number(max)),
+                    );
                 }
-                if let Some(ex_min) = obj.get("exclusiveMinimum").and_then(Value::as_f64) {
-                    if num <= ex_min {
-                        errors.push(JsonSchemaValidationError {
-                            path: path.to_string(),
-                            message: format!("number {num} must be > {ex_min}"),
-                        });
-                    }
-                }
-                if let Some(ex_max) = obj.get("exclusiveMaximum").and_then(Value::as_f64) {
-                    if num >= ex_max {
-                        errors.push(JsonSchemaValidationError {
-                            path: path.to_string(),
-                            message: format!("number {num} must be < {ex_max}"),
-                        });
-                    }
+            }
+            if let Some(max) = number_of("exclusiveMaximum").filter(|max| n >= *max) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!("number {shown} must be less than {}", js_number(max)),
+                );
+            }
+            if let Some(step) = number_of("multipleOf").filter(|step| *step > 0.0) {
+                let quotient = n / step;
+                if (quotient - quotient.round()).abs() > 1e-9 {
+                    push_validation_error(
+                        errors,
+                        path,
+                        format!("number {shown} must be a multiple of {}", js_number(step)),
+                    );
                 }
             }
         }
         Value::Array(items) => {
-            if let Some(min) = obj.get("minItems").and_then(Value::as_u64) {
-                if (items.len() as u64) < min {
-                    errors.push(JsonSchemaValidationError {
-                        path: path.to_string(),
-                        message: format!("array has {} items, minimum is {min}", items.len()),
-                    });
-                }
+            let count = items.len();
+            if let Some(min) = number_of("minItems").filter(|min| (count as f64) < *min) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!(
+                        "array length {count} is less than minItems {}",
+                        js_number(min)
+                    ),
+                );
             }
-            if let Some(max) = obj.get("maxItems").and_then(Value::as_u64) {
-                if (items.len() as u64) > max {
-                    errors.push(JsonSchemaValidationError {
-                        path: path.to_string(),
-                        message: format!("array has {} items, maximum is {max}", items.len()),
-                    });
-                }
+            if let Some(max) = number_of("maxItems").filter(|max| (count as f64) > *max) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!("array length {count} exceeds maxItems {}", js_number(max)),
+                );
             }
-            if obj.get("uniqueItems").and_then(Value::as_bool) == Some(true) {
-                for idx in 0..items.len() {
-                    if items[idx + 1..].contains(&items[idx]) {
-                        errors.push(JsonSchemaValidationError {
-                            path: format!("{path}[{idx}]"),
-                            message: "array items must be unique".to_string(),
-                        });
-                        break;
+            if obj.get("uniqueItems") == Some(&Value::Bool(true)) {
+                for (i, item) in items.iter().enumerate() {
+                    if let Some(offset) = items[i + 1..]
+                        .iter()
+                        .position(|later| json_deep_equal(item, later))
+                    {
+                        push_validation_error(
+                            errors,
+                            format!("{path}[{}]", i + 1 + offset),
+                            format!("duplicate array item (matches index {i})"),
+                        );
                     }
                 }
             }
-            if let Some(item_schema) = obj.get("items") {
-                for (idx, item) in items.iter().enumerate() {
-                    validate_value_recursive(
-                        item,
-                        item_schema,
-                        &format!("{path}[{idx}]"),
-                        depth + 1,
-                        errors,
-                    );
+            match obj.get("items") {
+                Some(Value::Array(tuple)) => {
+                    for (i, (item, item_schema)) in items.iter().zip(tuple).enumerate() {
+                        validate_value_recursive(
+                            item,
+                            item_schema,
+                            &format!("{path}[{i}]"),
+                            depth + 1,
+                            errors,
+                        );
+                    }
                 }
+                Some(item_schema) => {
+                    for (i, item) in items.iter().enumerate() {
+                        validate_value_recursive(
+                            item,
+                            item_schema,
+                            &format!("{path}[{i}]"),
+                            depth + 1,
+                            errors,
+                        );
+                    }
+                }
+                None => {}
             }
         }
         Value::Object(map) => {
-            if let Some(Value::Array(req)) = obj.get("required") {
-                for r in req {
-                    if let Some(key) = r.as_str() {
-                        if !map.contains_key(key) {
-                            errors.push(JsonSchemaValidationError {
-                                path: format!("{path}.{key}"),
-                                message: format!("missing required property '{key}'"),
-                            });
-                        }
+            let count = map.len();
+            if let Some(min) = number_of("minProperties").filter(|min| (count as f64) < *min) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!(
+                        "object has {count} properties, minimum is {}",
+                        js_number(min)
+                    ),
+                );
+            }
+            if let Some(max) = number_of("maxProperties").filter(|max| (count as f64) > *max) {
+                push_validation_error(
+                    errors,
+                    path,
+                    format!(
+                        "object has {count} properties, maximum is {}",
+                        js_number(max)
+                    ),
+                );
+            }
+            if let Some(Value::Array(required)) = obj.get("required") {
+                for key in required.iter().filter_map(Value::as_str) {
+                    if !map.contains_key(key) {
+                        push_validation_error(
+                            errors,
+                            format!("{path}.{key}"),
+                            "required property is missing".to_string(),
+                        );
                     }
                 }
             }
-            let props = obj.get("properties").and_then(Value::as_object);
-            let addl = obj.get("additionalProperties");
-            for (k, v) in map {
-                if let Some(prop_schema) = props.and_then(|p| p.get(k)) {
+            let properties = obj.get("properties").and_then(Value::as_object);
+            for (key, property_schema) in properties.into_iter().flatten() {
+                if let Some(property) = map.get(key) {
                     validate_value_recursive(
-                        v,
-                        prop_schema,
-                        &format!("{path}.{k}"),
+                        property,
+                        property_schema,
+                        &format!("{path}.{key}"),
                         depth + 1,
                         errors,
                     );
-                } else if let Some(ap) = addl {
-                    if ap.as_bool() == Some(false) {
-                        errors.push(JsonSchemaValidationError {
-                            path: format!("{path}.{k}"),
-                            message: format!("additional property '{k}' is not allowed"),
-                        });
-                    } else if ap.is_object() {
-                        validate_value_recursive(v, ap, &format!("{path}.{k}"), depth + 1, errors);
+                }
+            }
+            if let Some(additional) = obj.get("additionalProperties") {
+                for (key, property) in map {
+                    if properties.is_some_and(|p| p.contains_key(key)) {
+                        continue;
+                    }
+                    if additional == &Value::Bool(false) {
+                        push_validation_error(
+                            errors,
+                            format!("{path}.{key}"),
+                            "additional property is not allowed".to_string(),
+                        );
+                    } else {
+                        validate_value_recursive(
+                            property,
+                            additional,
+                            &format!("{path}.{key}"),
+                            depth + 1,
+                            errors,
+                        );
                     }
                 }
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) => {}
     }
 
+    let branch_errors = |branch: &Value| {
+        let mut found = Vec::new();
+        validate_value_recursive(value, branch, path, depth + 1, &mut found);
+        found
+    };
     if let Some(Value::Array(all_of)) = obj.get("allOf") {
         for branch in all_of {
             validate_value_recursive(value, branch, path, depth + 1, errors);
         }
     }
     if let Some(Value::Array(any_of)) = obj.get("anyOf") {
-        let matched = any_of
-            .iter()
-            .any(|b| validate_against_json_schema(value, b).is_empty());
-        if !matched {
-            errors.push(JsonSchemaValidationError {
-                path: path.to_string(),
-                message: "value did not satisfy anyOf schema branch".to_string(),
-            });
+        if !any_of.iter().any(|branch| branch_errors(branch).is_empty()) {
+            push_validation_error(
+                errors,
+                path,
+                "value did not match any schema in anyOf".to_string(),
+            );
         }
     }
     if let Some(Value::Array(one_of)) = obj.get("oneOf") {
-        let matches = one_of
+        let matched = one_of
             .iter()
-            .filter(|b| validate_against_json_schema(value, b).is_empty())
+            .filter(|branch| branch_errors(branch).is_empty())
             .count();
-        if matches != 1 {
-            errors.push(JsonSchemaValidationError {
-                path: path.to_string(),
-                message: format!("value must match exactly 1 oneOf branch (matched {matches})"),
-            });
+        if matched != 1 {
+            push_validation_error(
+                errors,
+                path,
+                format!("value must match exactly one schema in oneOf (matched {matched})"),
+            );
         }
     }
-    if let Some(not_schema) = obj.get("not") {
-        if validate_against_json_schema(value, not_schema).is_empty() {
-            errors.push(JsonSchemaValidationError {
-                path: path.to_string(),
-                message: "value must not satisfy 'not' schema".to_string(),
-            });
+    if let Some(not) = obj.get("not").filter(|not| not.is_object()) {
+        if branch_errors(not).is_empty() {
+            push_validation_error(
+                errors,
+                path,
+                "value must not match the schema in not".to_string(),
+            );
         }
     }
 }
@@ -717,13 +1147,7 @@ fn value_matches_type(value: &Value, expected: &str) -> bool {
         "boolean" => value.is_boolean(),
         "null" => value.is_null(),
         "number" => value.is_number(),
-        "integer" => {
-            value.as_i64().is_some()
-                || value.as_u64().is_some()
-                || value
-                    .as_f64()
-                    .is_some_and(|f| f.is_finite() && f.fract() == 0.0)
-        }
+        "integer" => value.as_f64().is_some_and(|f| f.fract() == 0.0),
         _ => false,
     }
 }
@@ -739,23 +1163,41 @@ fn json_type_name(value: &Value) -> &'static str {
     }
 }
 
-/// Builds system instructions requesting JSON conforming to `schema`.
+/// Node's `buildStructuredOutputInstructions`: the system turn asking for
+/// JSON conforming to `schema`.
 pub fn build_structured_output_instructions(schema: &Value) -> String {
-    let pretty = serde_json::to_string_pretty(schema).unwrap_or_else(|_| "{}".to_string());
     format!(
-        "Return ONLY valid JSON matching this JSON Schema (no markdown prose outside the JSON):\n```json\n{pretty}\n```"
+        "# Structured Output Requirement\nYour final response MUST be a single valid JSON value conforming strictly to this JSON Schema.\nReturn ONLY raw JSON with no markdown code fences, no preamble, and no trailing commentary.\n{schema:#}"
     )
 }
 
-/// Builds a concise repair turn prompt enumerating schema validation errors.
-pub fn build_structured_output_repair_prompt(errors: &[JsonSchemaValidationError]) -> String {
-    let details: Vec<String> = errors
+/// Node's `formatSchemaValidationErrors`: the first eight, joined by "; ".
+pub fn format_schema_validation_errors(errors: &[JsonSchemaValidationError]) -> String {
+    if errors.is_empty() {
+        return "Output did not match the configured JSON schema.".to_string();
+    }
+    errors
         .iter()
-        .map(|e| format!("- {}: {}", e.path, e.message))
-        .collect();
+        .take(8)
+        .map(|e| format!("{}: {}", e.path, e.message))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Node's `buildStructuredOutputRepairPrompt`: the validation errors, or the
+/// error when there are none, and the schema again.
+pub fn build_structured_output_repair_prompt(
+    error: &str,
+    validation_errors: &[JsonSchemaValidationError],
+    schema: &Value,
+) -> String {
+    let detail = if validation_errors.is_empty() {
+        error.to_string()
+    } else {
+        format_schema_validation_errors(validation_errors)
+    };
     format!(
-        "Your previous response did not match the required JSON Schema:\n{}\nReply again with ONLY corrected JSON that satisfies every constraint.",
-        details.join("\n")
+        "Your previous response could not be accepted as valid structured JSON: {detail}\nReturn ONLY a single valid JSON value that strictly satisfies the required JSON Schema, with no markdown code fences or extra text.\n{schema:#}"
     )
 }
 
@@ -1237,7 +1679,6 @@ impl AgenticStepRunner {
             let calls = resp.tool_calls.clone().unwrap_or_default();
             if calls.is_empty() {
                 final_content = resp.content;
-                messages.push(LLMMessage::assistant(final_content.clone(), None));
                 break;
             }
 
@@ -1300,82 +1741,60 @@ impl AgenticStepRunner {
             .unwrap_or(DEFAULT_SCHEMA_REPAIR_ATTEMPTS)
             .min(MAX_SCHEMA_REPAIR_ATTEMPTS);
         let mut repair_attempts = 0u32;
+        let mut parsed = parse_and_validate_structured_output(&final_content, &schema);
 
+        // Node's finalizeAnswer: repair while repairs and tokens are left.
         loop {
-            match extract_json_from_text(&final_content) {
-                Ok(extracted) => {
-                    let errors = validate_against_json_schema(&extracted.value, &schema);
-                    if errors.is_empty() {
-                        return AgenticStepRunResult {
-                            success: true,
-                            content: final_content,
-                            structured_output: Some(extracted.value),
-                            structured_output_raw: Some(extracted.raw),
-                            error_message: None,
-                            validation_errors: Vec::new(),
-                            llm_call_count,
-                            tool_call_count,
-                            total_tokens,
-                            schema_repair_attempts: repair_attempts,
-                            stop_reason,
-                            tool_executions,
-                            redaction_count,
-                        };
-                    }
-                    if repair_attempts >= max_repairs {
-                        return AgenticStepRunResult {
-                            success: false,
-                            content: final_content,
-                            structured_output: None,
-                            structured_output_raw: Some(extracted.raw),
-                            error_message: Some(
-                                "structured output failed JSON Schema validation".to_string(),
-                            ),
-                            validation_errors: errors,
-                            llm_call_count,
-                            tool_call_count,
-                            total_tokens,
-                            schema_repair_attempts: repair_attempts,
-                            stop_reason,
-                            tool_executions,
-                            redaction_count,
-                        };
-                    }
-                    messages.push(LLMMessage::user(build_structured_output_repair_prompt(
-                        &errors,
-                    )));
+            let failure = match parsed {
+                Ok(found) => {
+                    return AgenticStepRunResult {
+                        success: true,
+                        content: found.formatted_json.clone(),
+                        structured_output: Some(found.value),
+                        structured_output_raw: Some(found.formatted_json),
+                        error_message: None,
+                        validation_errors: Vec::new(),
+                        llm_call_count,
+                        tool_call_count,
+                        total_tokens,
+                        schema_repair_attempts: repair_attempts,
+                        stop_reason,
+                        tool_executions,
+                        redaction_count,
+                    };
                 }
-                Err(parse_err) => {
-                    let errs = vec![JsonSchemaValidationError {
-                        path: "$".to_string(),
-                        message: parse_err,
-                    }];
-                    if repair_attempts >= max_repairs {
-                        return AgenticStepRunResult {
-                            success: false,
-                            content: final_content,
-                            structured_output: None,
-                            structured_output_raw: None,
-                            error_message: Some(
-                                "could not extract valid JSON matching outputSchema".to_string(),
-                            ),
-                            validation_errors: errs,
-                            llm_call_count,
-                            tool_call_count,
-                            total_tokens,
-                            schema_repair_attempts: repair_attempts,
-                            stop_reason,
-                            tool_executions,
-                            redaction_count,
-                        };
-                    }
-                    messages.push(LLMMessage::user(build_structured_output_repair_prompt(
-                        &errs,
-                    )));
-                }
+                Err(failure) => failure,
+            };
+            let out_of_tokens = limits
+                .max_total_tokens
+                .is_some_and(|max| total_tokens >= max);
+            if repair_attempts >= max_repairs || out_of_tokens {
+                return AgenticStepRunResult {
+                    success: false,
+                    content: final_content.trim().to_string(),
+                    structured_output: None,
+                    structured_output_raw: None,
+                    error_message: Some(failure.error),
+                    validation_errors: failure.validation_errors,
+                    llm_call_count,
+                    tool_call_count,
+                    total_tokens,
+                    schema_repair_attempts: repair_attempts,
+                    stop_reason,
+                    tool_executions,
+                    redaction_count,
+                };
             }
 
             repair_attempts = repair_attempts.saturating_add(1);
+            if !final_content.trim().is_empty() {
+                messages.push(LLMMessage::assistant(final_content.clone(), None));
+            }
+            messages.push(LLMMessage::user(build_structured_output_repair_prompt(
+                &failure.error,
+                &failure.validation_errors,
+                &schema,
+            )));
             let repair_req = LLMCompletionRequest {
                 messages: messages.clone(),
                 temperature: Some(0.0),
@@ -1396,7 +1815,6 @@ impl AgenticStepRunner {
                         total_tokens = total_tokens.saturating_add(usage.total_tokens);
                     }
                     final_content = repaired.content;
-                    messages.push(LLMMessage::assistant(final_content.clone(), None));
                 }
                 Err(e) => {
                     return AgenticStepRunResult {
@@ -1416,6 +1834,7 @@ impl AgenticStepRunner {
                     };
                 }
             }
+            parsed = parse_and_validate_structured_output(&final_content, &schema);
         }
     }
 

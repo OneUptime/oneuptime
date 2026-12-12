@@ -9,7 +9,9 @@
 //! - Uncached live access enforcement & 60s signed `McpDelegationToken` (never forwarding raw OAuth tokens)
 
 use async_trait::async_trait;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::alphabet;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, URL_SAFE_NO_PAD};
+use base64::engine::DecodePaddingMode;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, Method, StatusCode};
@@ -18,17 +20,24 @@ use ou_base_api::McpDelegationClaims;
 use ou_cache::CacheBackend;
 use ou_crypto::{sign_hs256_jwt, verify_hs256_jwt};
 use ou_http_kit::{send_pinned_request, AllowlistEntry, RetryConfig, SsrfPolicy};
+use ou_security::{
+    count_client_request, seconds_until_window_end, window_index_for, CacheRateLimitStore,
+    ClientCounterSpec, FixedCounterSpec, McpOAuthRateLimit, McpOAuthRateLimitConfig,
+    RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
+};
 use parking_lot::RwLock;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// Tokio's clock, so a test can let a cached metadata document's lifetime pass.
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use tokio::time::Instant;
 use url::Url;
 use uuid::Uuid;
 
@@ -59,8 +68,17 @@ pub const REFRESH_REUSE_GRACE_SECS: i64 = 60;
 pub const AUTH_REQUEST_TTL_SECS: i64 = 10 * 60;
 /// Internal `McpDelegationToken` TTL (`60 seconds`).
 pub const DELEGATION_TOKEN_TTL_SECS: i64 = 60;
-/// Expired token retention window (`1 day`, retained to detect post-expiry refresh replay).
+/// How long an expired refresh token is kept before it is let go (`1 day`).
 pub const EXPIRED_TOKEN_RETENTION_SECS: i64 = 24 * 60 * 60;
+
+/// One answer for every way an authorization code can be no good (`TokenEndpoint.ts`): the
+/// client's remedy is the same in each case - start authorization again - and naming the check
+/// that failed would tell someone probing with a stolen code how far it got.
+pub const INVALID_CODE_DESCRIPTION: &str =
+    "The authorization code is invalid, expired or has already been used.";
+/// The same for refresh tokens.
+pub const INVALID_REFRESH_TOKEN_DESCRIPTION: &str =
+    "The refresh token is invalid, expired or has been revoked.";
 
 /// Maximum OAuth HTTP request body size (`64 KiB`).
 pub const OAUTH_MAX_BODY_BYTES: usize = 64 * 1024;
@@ -116,7 +134,7 @@ impl McpOAuthConfig {
     ) -> Self {
         let proto = protocol.into().trim_end_matches("://").to_string();
         let host_clean = host.into().trim_end_matches('/').to_string();
-        let docs = format!("{proto}://{host_clean}/docs/mcp");
+        let docs = format!("{proto}://{host_clean}/docs/ai/mcp-server");
         Self {
             protocol: proto,
             host: host_clean,
@@ -135,6 +153,29 @@ impl McpOAuthConfig {
     /// Canonical protected resource identifier (identical to `issuer`).
     pub fn resource(&self) -> String {
         self.issuer()
+    }
+
+    /// Whether a `resource` value names this MCP server (`McpOAuthConfig.isThisResource`).
+    ///
+    /// Compared as URLs, so what does not change where a URL points is tolerated: letter case
+    /// in the scheme and host, a default port spelled out, a trailing slash. Another host,
+    /// scheme, port or path is a token meant for somewhere else, and a query, a fragment or
+    /// credentials - none of which a resource identifier may carry (RFC 8707 section 2) - are
+    /// refused, checked on the raw string since the parser drops an empty `?` or `#`.
+    pub fn is_this_resource(&self, value: &str) -> bool {
+        if value.contains('?') || value.contains('#') {
+            return false;
+        }
+        let (Ok(candidate), Ok(expected)) = (Url::parse(value), Url::parse(&self.resource()))
+        else {
+            return false;
+        };
+        let without_trailing_slash =
+            |path: &str| path.strip_suffix('/').unwrap_or(path).to_string();
+        candidate.username().is_empty()
+            && candidate.password().is_none()
+            && candidate.origin() == expected.origin()
+            && without_trailing_slash(candidate.path()) == without_trailing_slash(expected.path())
     }
 
     /// Canonical protected resource metadata URL referenced in `WWW-Authenticate`.
@@ -309,6 +350,25 @@ impl McpOAuthScope {
     pub fn grants_read(scopes: &[Self]) -> bool {
         scopes.contains(&Self::Read) || scopes.contains(&Self::Write)
     }
+
+    /// Whether every space-separated token of `value` is syntactically a scope token
+    /// (RFC 6749 section 3.3: `1*( %x21 / %x23-5B / %x5D-7E )`), as `isWellFormed` checks.
+    pub fn is_well_formed(value: &str) -> bool {
+        value.split(' ').all(|token| {
+            !token.is_empty()
+                && token
+                    .bytes()
+                    .all(|b| matches!(b, 0x21 | 0x23..=0x5B | 0x5D..=0x7E))
+        })
+    }
+
+    /// Whether `granted` covers everything in `required`, write implying read (`satisfies`).
+    pub fn satisfies(granted: &[Self], required: &[Self]) -> bool {
+        required.iter().all(|scope| match scope {
+            Self::Read => Self::grants_read(granted),
+            other => granted.contains(other),
+        })
+    }
 }
 
 /// Token kind minted by `McpOAuthSecret`.
@@ -447,6 +507,24 @@ pub struct BearerChallenge {
     pub error_description: String,
 }
 
+/// Why a presented access token did not authenticate (`AccessTokenAuthenticator.authenticate`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessTokenRefusal {
+    /// The token is no good, or whoever it was issued to may no longer use MCP: the client is
+    /// challenged to authorize again.
+    Challenged(BearerChallenge),
+    /// Whether its holder may still use MCP could not be looked up (`LiveAccessChecker` failed,
+    /// with this reason). Node does not catch the lookup's exception: the request fails, and
+    /// the App answers it as a failure it cannot explain.
+    LookupFailed(String),
+}
+
+impl From<BearerChallenge> for AccessTokenRefusal {
+    fn from(challenge: BearerChallenge) -> Self {
+        Self::Challenged(challenge)
+    }
+}
+
 impl BearerChallenge {
     /// Builds a `401 invalid_token` challenge pointing to protected resource metadata.
     pub fn unauthorized(cfg: &McpOAuthConfig, description: impl Into<String>) -> Self {
@@ -474,15 +552,14 @@ impl BearerChallenge {
         error: &'static str,
         description: String,
     ) -> Self {
+        // `BearerChallengeBuilder.quote`: anything but printable ASCII other than `"` and `\`
+        // becomes `'` - one per UTF-16 unit, as the JavaScript pattern replaces them.
         let quoted_desc: String = description
             .chars()
-            .map(|c| {
-                let cp = c as u32;
-                if (0x20..=0x7E).contains(&cp) && c != '"' && c != '\\' {
-                    c
-                } else {
-                    '\''
-                }
+            .flat_map(|c| {
+                let keep = matches!(c, ' '..='~') && c != '"' && c != '\\';
+                let replaced = if keep { 0 } else { c.len_utf16() };
+                std::iter::repeat_n('\'', replaced).chain(keep.then_some(c))
             })
             .collect();
         let meta = cfg.protected_resource_metadata_url();
@@ -512,6 +589,9 @@ pub struct OAuthError {
     pub code: &'static str,
     /// Human-readable explanation.
     pub description: String,
+    /// `WWW-Authenticate` value to answer with: a failed attempt to authenticate in the
+    /// `Authorization` header names the scheme the client used (RFC 6749 section 5.2).
+    pub challenge: Option<String>,
 }
 
 impl OAuthError {
@@ -521,7 +601,14 @@ impl OAuthError {
             status,
             code,
             description: description.into(),
+            challenge: None,
         }
+    }
+
+    /// The same error, answered with `WWW-Authenticate: <challenge>`.
+    pub fn with_challenge(mut self, challenge: impl Into<String>) -> Self {
+        self.challenge = Some(challenge.into());
+        self
     }
 
     /// Serializes as RFC 6749 error JSON.
@@ -547,41 +634,368 @@ pub enum ClientAuthMethod {
     ClientSecretBasic,
 }
 
-/// Validates an OAuth redirect URI (`https://` or loopback `http://127.0.0.1` / `[::1]` / `localhost`, no fragment).
-pub fn validate_redirect_uri(uri: &str) -> Result<String, OAuthError> {
-    if uri.is_empty() || uri.len() > 2_048 || uri.contains('#') {
-        return Err(OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_uri",
-            "redirect_uri must be a non-empty URI without a fragment",
+/// The longest redirect URI a client may register (`MAX_REDIRECT_URI_LENGTH`).
+pub const MAX_REDIRECT_URI_LENGTH: usize = 1024;
+/// More redirect URIs than any real client registers, few enough that an anonymous
+/// registration cannot park a large document (`MAX_REDIRECT_URIS`).
+pub const MAX_REDIRECT_URIS: usize = 10;
+/// A client name is cut to this many characters (`MAX_CLIENT_NAME_LENGTH`).
+pub const MAX_CLIENT_NAME_LENGTH: usize = 100;
+/// A `client_uri` longer than this is dropped (`MAX_CLIENT_URI_LENGTH`).
+pub const MAX_CLIENT_URI_LENGTH: usize = 500;
+/// The name of a client that gave none usable (`DEFAULT_CLIENT_NAME`).
+pub const DEFAULT_CLIENT_NAME: &str = "MCP Client";
+
+/// The three spellings of "this machine" a native client may use (RFC 8252 section 7.3, plus
+/// `localhost`, which real clients declare).
+const LOOPBACK_HOSTNAMES: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+
+/// Schemes that are never a place to send a browser carrying a code (`FORBIDDEN_SCHEMES` in
+/// `RedirectUri.ts`): they run or render something in the page that navigates to them, or name
+/// a local resource or a non-web transport.
+const FORBIDDEN_REDIRECT_SCHEMES: [&str; 17] = [
+    "javascript",
+    "data",
+    "vbscript",
+    "blob",
+    "about",
+    "view-source",
+    "file",
+    "filesystem",
+    "jar",
+    "resource",
+    "chrome",
+    "ftp",
+    "ws",
+    "wss",
+    "mailto",
+    "tel",
+    "sms",
+];
+
+/// Printable ASCII and no spaces: the URL parser forgives whitespace that would let two
+/// different strings name one URI.
+fn is_printable_ascii(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| (0x21..=0x7E).contains(&b))
+}
+
+/// The length JavaScript gives a string (UTF-16 code units).
+fn js_length(value: &str) -> usize {
+    value.chars().map(char::len_utf16).sum()
+}
+
+/// Why `value` may not be registered as a redirect URI, or `None` when it may
+/// (`RedirectUri.getRegistrationProblem`).
+///
+/// `https` anywhere; `http` to this machine only (plain http elsewhere would put the code on
+/// the wire in the clear); or a private scheme (`cursor://...`, `com.example.app:/callback`), how
+/// a desktop or mobile app has the browser hand back to it (RFC 8252 section 7.1). Never a
+/// fragment, never credentials, never a scheme that runs something in the page. The URL parser
+/// refuses an http(s) URL without a host, so there is no hostless one left to refuse.
+pub fn redirect_uri_problem(value: &str) -> Option<String> {
+    if value.is_empty() {
+        return Some("A redirect URI must be a non-empty string.".to_string());
+    }
+    if js_length(value) > MAX_REDIRECT_URI_LENGTH {
+        return Some(format!(
+            "A redirect URI cannot be longer than {MAX_REDIRECT_URI_LENGTH} characters."
         ));
     }
-    if !uri.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
-        return Err(OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_uri",
-            "redirect_uri contains disallowed characters",
-        ));
+    if !is_printable_ascii(value) {
+        return Some(
+            "A redirect URI must contain only printable ASCII characters and no spaces."
+                .to_string(),
+        );
     }
-    let parsed = Url::parse(uri).map_err(|_| {
-        OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_uri",
-            "redirect_uri is not a valid URL",
-        )
-    })?;
+    if value.contains('#') {
+        return Some("A redirect URI must not contain a fragment.".to_string());
+    }
+    let Ok(parsed) = Url::parse(value) else {
+        return Some("A redirect URI must be an absolute URI.".to_string());
+    };
     let scheme = parsed.scheme();
-    let host = parsed.host_str().unwrap_or("");
-    let is_loopback = matches!(host, "127.0.0.1" | "[::1]" | "::1" | "localhost");
-    match scheme {
-        "https" if !host.is_empty() => Ok(uri.to_string()),
-        "http" if is_loopback => Ok(uri.to_string()),
-        _ => Err(OAuthError::new(
+    if FORBIDDEN_REDIRECT_SCHEMES.contains(&scheme) {
+        return Some(format!("A redirect URI cannot use the {scheme}: scheme."));
+    }
+    if scheme == "https" || scheme == "http" {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Some("A redirect URI must not contain credentials.".to_string());
+        }
+        if scheme == "http" && !is_loopback_host(&parsed) {
+            return Some("A redirect URI must use https, unless it points at this machine (localhost, 127.0.0.1 or [::1]).".to_string());
+        }
+    }
+    None
+}
+
+fn is_loopback_host(url: &Url) -> bool {
+    LOOPBACK_HOSTNAMES.contains(&url.host_str().unwrap_or_default())
+}
+
+/// Whether the redirect URI on a request is one the client registered (`RedirectUri.matches`).
+///
+/// An exact match, with the one exception RFC 8252 section 7.3 requires: a loopback URI matches
+/// on any port, because a native client is given its port when it starts listening. Only the
+/// port is relaxed - scheme, host, path and query still agree, `localhost` does not match
+/// `127.0.0.1`, and the request may not carry credentials or a fragment.
+pub fn redirect_uri_matches(requested: &str, registered: &str) -> bool {
+    if requested == registered {
+        return true;
+    }
+    if !is_printable_ascii(requested) || requested.contains('#') {
+        return false;
+    }
+    let (Ok(requested), Ok(registered)) = (Url::parse(requested), Url::parse(registered)) else {
+        return false;
+    };
+    let is_loopback = |url: &Url| matches!(url.scheme(), "http" | "https") && is_loopback_host(url);
+    let search = |url: &Url| url.query().filter(|q| !q.is_empty()).map(str::to_string);
+    is_loopback(&requested)
+        && is_loopback(&registered)
+        && requested.scheme() == registered.scheme()
+        && requested.host_str() == registered.host_str()
+        && requested.path() == registered.path()
+        && search(&requested) == search(&registered)
+        && requested.username().is_empty()
+        && requested.password().is_none()
+}
+
+/// Validates a redirect URI for registration: the URI itself, or `invalid_redirect_uri`
+/// saying why not.
+pub fn validate_redirect_uri(uri: &str) -> Result<String, OAuthError> {
+    match redirect_uri_problem(uri) {
+        None => Ok(uri.to_string()),
+        Some(problem) => Err(OAuthError::new(
             StatusCode::BAD_REQUEST,
             "invalid_redirect_uri",
-            "redirect_uri must use https:// (or http:// only for loopback hosts)",
+            problem,
         )),
     }
+}
+
+/// What a client says about itself, and what of that is believed (`ClientMetadata.ts`). The
+/// same few fields arrive in a registration request (RFC 7591) or a Client ID Metadata Document,
+/// and everything else is dropped rather than kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientMetadata {
+    /// Display name, cleaned for showing to a person.
+    pub client_name: String,
+    /// The client's home page: an https address, or nothing.
+    pub client_uri: Option<String>,
+    /// Checked, de-duplicated redirect URIs.
+    pub redirect_uris: Vec<String>,
+    /// How the client authenticates at the token endpoint.
+    pub token_endpoint_auth_method: ClientAuthMethod,
+}
+
+impl ClientMetadata {
+    /// A registration request body (RFC 7591 section 2). An omitted
+    /// `token_endpoint_auth_method` means `client_secret_basic`, as the RFC says, so such a
+    /// client is issued a secret; clients that cannot keep one say `none`.
+    pub fn parse_registration_request(body: &Value) -> Result<Self, OAuthError> {
+        let metadata = as_metadata_object(body)?;
+        let (client_name, client_uri) = parse_descriptive_fields(metadata)?;
+        Ok(Self {
+            client_name,
+            client_uri,
+            redirect_uris: parse_redirect_uris(metadata)?,
+            token_endpoint_auth_method: parse_auth_method(
+                metadata.get("token_endpoint_auth_method"),
+                ClientAuthMethod::ClientSecretBasic,
+            )?,
+        })
+    }
+
+    /// A Client ID Metadata Document fetched from `client_id`. It must name that URL as its own
+    /// client id (so one site cannot serve another's document and borrow its name), and the
+    /// client is public by construction: a document that does not let it authenticate with
+    /// `none`, or that holds a secret, is refused.
+    pub fn parse_metadata_document(client_id: &str, document: &Value) -> Result<Self, OAuthError> {
+        let metadata = as_metadata_object(document)?;
+        if metadata.get("client_id").and_then(Value::as_str) != Some(client_id) {
+            return Err(invalid_client_metadata(
+                "The client metadata document's client_id does not match the URL it was fetched from.",
+            ));
+        }
+        if metadata.contains_key("client_secret")
+            || metadata.contains_key("client_secret_expires_at")
+        {
+            return Err(invalid_client_metadata(
+                "A client metadata document must not contain a client secret.",
+            ));
+        }
+        let token_endpoint_auth_method = parse_metadata_document_auth_method(metadata)?;
+        let (client_name, client_uri) = parse_descriptive_fields(metadata)?;
+        Ok(Self {
+            client_name,
+            client_uri,
+            redirect_uris: parse_redirect_uris(metadata)?,
+            token_endpoint_auth_method,
+        })
+    }
+}
+
+fn invalid_client_metadata(description: impl Into<String>) -> OAuthError {
+    OAuthError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_client_metadata",
+        description,
+    )
+}
+
+fn as_metadata_object(value: &Value) -> Result<&Map<String, Value>, OAuthError> {
+    value
+        .as_object()
+        .ok_or_else(|| invalid_client_metadata("Client metadata must be a JSON object."))
+}
+
+/// A document may list every method the client can use in
+/// `token_endpoint_auth_methods_supported`; one with `none` in it is enough whatever the single
+/// field prefers (ChatGPT's document prefers `private_key_jwt` and lists both).
+fn parse_metadata_document_auth_method(
+    metadata: &Map<String, Value>,
+) -> Result<ClientAuthMethod, OAuthError> {
+    let supports_none = metadata
+        .get("token_endpoint_auth_methods_supported")
+        .and_then(Value::as_array)
+        .is_some_and(|methods| methods.iter().any(|m| m.as_str() == Some("none")));
+    if supports_none {
+        return Ok(ClientAuthMethod::None);
+    }
+    match parse_auth_method(
+        metadata.get("token_endpoint_auth_method"),
+        ClientAuthMethod::None,
+    )? {
+        ClientAuthMethod::None => Ok(ClientAuthMethod::None),
+        _ => Err(invalid_client_metadata(
+            "A client identified by a metadata document must use token_endpoint_auth_method \"none\".",
+        )),
+    }
+}
+
+fn parse_auth_method(
+    value: Option<&Value>,
+    default: ClientAuthMethod,
+) -> Result<ClientAuthMethod, OAuthError> {
+    match value {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| {
+            invalid_client_metadata(
+                "token_endpoint_auth_method must be one of: none, client_secret_post, client_secret_basic.",
+            )
+        }),
+    }
+}
+
+fn parse_redirect_uris(metadata: &Map<String, Value>) -> Result<Vec<String>, OAuthError> {
+    let invalid = |description: String| {
+        OAuthError::new(StatusCode::BAD_REQUEST, "invalid_redirect_uri", description)
+    };
+    let listed = metadata
+        .get("redirect_uris")
+        .and_then(Value::as_array)
+        .filter(|uris| !uris.is_empty())
+        .ok_or_else(|| {
+            invalid(
+                "redirect_uris is required and must list at least one redirect URI.".to_string(),
+            )
+        })?;
+    if listed.len() > MAX_REDIRECT_URIS {
+        return Err(invalid(format!(
+            "A client can register at most {MAX_REDIRECT_URIS} redirect URIs."
+        )));
+    }
+    let mut parsed: Vec<String> = Vec::with_capacity(listed.len());
+    for uri in listed {
+        let uri = uri.as_str().unwrap_or_default();
+        if let Some(problem) = redirect_uri_problem(uri) {
+            return Err(invalid(problem));
+        }
+        if !parsed.iter().any(|known| known == uri) {
+            parsed.push(uri.to_string());
+        }
+    }
+    Ok(parsed)
+}
+
+/// The fields that only describe the client, after the two that say which flow it wants: this
+/// server offers the authorization code flow and nothing else.
+fn parse_descriptive_fields(
+    metadata: &Map<String, Value>,
+) -> Result<(String, Option<String>), OAuthError> {
+    if !lists_if_present(metadata.get("grant_types"), "authorization_code") {
+        return Err(invalid_client_metadata(
+            "grant_types must include \"authorization_code\"; it is the only flow this server offers.",
+        ));
+    }
+    if !lists_if_present(metadata.get("response_types"), "code") {
+        return Err(invalid_client_metadata(
+            "response_types must include \"code\"; it is the only response type this server offers.",
+        ));
+    }
+    Ok((
+        parse_client_name(metadata.get("client_name")),
+        metadata
+            .get("client_uri")
+            .and_then(Value::as_str)
+            .and_then(parse_client_uri),
+    ))
+}
+
+/// Absent, or an array holding `wanted` (a `null` is not absent: Node refuses it too).
+fn lists_if_present(value: Option<&Value>, wanted: &str) -> bool {
+    value.is_none_or(|value| {
+        value
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(wanted)))
+    })
+}
+
+/// The name is shown to a person deciding whether to trust the client, so it is cleaned for
+/// display: control and formatting characters (which can reorder or hide text) become spaces,
+/// runs of whitespace collapse, and it is cut to 100 characters. An unusable name becomes a
+/// generic one rather than an error.
+fn parse_client_name(value: Option<&Value>) -> String {
+    let Some(name) = value.and_then(Value::as_str) else {
+        return DEFAULT_CLIENT_NAME.to_string();
+    };
+    let cleaned = name
+        .chars()
+        .map(|c| if is_displayable(c) { c } else { ' ' })
+        .collect::<String>();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated = collapsed
+        .chars()
+        .take(MAX_CLIENT_NAME_LENGTH)
+        .collect::<String>();
+    match truncated.trim() {
+        "" => DEFAULT_CLIENT_NAME.to_string(),
+        name => name.to_string(),
+    }
+}
+
+/// Whether a character may appear in a name shown to a person: no C0 or C1 controls, and none
+/// of the zero-width or bidirectional formatting characters.
+fn is_displayable(c: char) -> bool {
+    !matches!(
+        u32::from(c),
+        0x00..=0x1F | 0x7F..=0x9F | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF
+    )
+}
+
+/// Kept only when it is an https address of reasonable length, without credentials; anything
+/// else is dropped silently - it is a courtesy link, not worth refusing a registration over.
+fn parse_client_uri(value: &str) -> Option<String> {
+    if js_length(value) > MAX_CLIENT_URI_LENGTH {
+        return None;
+    }
+    let parsed = Url::parse(value).ok()?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    // Normalising can lengthen it (punycode), so the cap is applied again.
+    let normalized = parsed.to_string();
+    (js_length(&normalized) <= MAX_CLIENT_URI_LENGTH).then_some(normalized)
 }
 
 // ============================================================================
@@ -619,6 +1033,8 @@ pub struct RegisteredOAuthClient {
     pub client_id: String,
     /// Human-readable client display name.
     pub client_name: String,
+    /// The client's home page, when it gave a usable one.
+    pub client_uri: Option<String>,
     /// Allowed redirect URIs.
     pub redirect_uris: Vec<String>,
     /// Token endpoint auth method.
@@ -759,23 +1175,50 @@ impl CimdResolver {
         &self,
         client_id: &str,
     ) -> (Result<RegisteredOAuthClient, OAuthError>, u64) {
-        let Ok(parsed) = Url::parse(client_id) else {
-            return (
-                Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_client_metadata",
-                    "malformed client_id URL",
-                )),
-                CIMD_FAILURE_CACHE_TTL_SECS,
-            );
+        let fetched = self.fetch_document(client_id).await;
+        let parsed = fetched.and_then(|(document, ttl)| {
+            Ok((
+                ClientMetadata::parse_metadata_document(client_id, &document)?,
+                ttl,
+            ))
+        });
+        match parsed {
+            Ok((metadata, ttl)) => (
+                Ok(RegisteredOAuthClient {
+                    client_id: client_id.to_string(),
+                    client_name: metadata.client_name,
+                    client_uri: metadata.client_uri,
+                    redirect_uris: metadata.redirect_uris,
+                    token_endpoint_auth_method: metadata.token_endpoint_auth_method,
+                    client_secret_hash: None,
+                    is_cimd: true,
+                }),
+                ttl,
+            ),
+            Err(err) => (Err(err), CIMD_FAILURE_CACHE_TTL_SECS),
+        }
+    }
+
+    /// The document served at `client_id` and how long to trust it
+    /// (`ClientIdMetadataDocument.fetch`). Anything but a `200` - a host that does not resolve,
+    /// or resolves somewhere it must not be reached, a refused or failed request, another
+    /// status - is `temporarily_unavailable`, naming nothing about the host's network to an
+    /// anonymous caller. A body that is not JSON is no object, which the document parse refuses.
+    async fn fetch_document(&self, client_id: &str) -> Result<(Value, u64), OAuthError> {
+        let unavailable = |detail: String| {
+            OAuthError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                format!("The client metadata document could not be retrieved{detail}."),
+            )
         };
+        let parsed = Url::parse(client_id).map_err(|_| unavailable(String::new()))?;
         let host = parsed
             .host_str()
-            .unwrap_or("")
+            .unwrap_or_default()
             .trim_start_matches('[')
             .trim_end_matches(']');
         let port = parsed.port_or_known_default().unwrap_or(443);
-
         let policy = SsrfPolicy {
             allowed_protocols: if self.allow_http_for_tests {
                 vec!["https".to_string(), "http".to_string()]
@@ -786,21 +1229,11 @@ impl CimdResolver {
             allowlist: self.test_allowlist.clone(),
             opaque_errors: true,
         };
-
-        let ips = match self.dns.resolve(host, port).await {
-            Ok(ips) => ips,
-            Err(_) => {
-                return (
-                    Err(OAuthError::new(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_client_metadata",
-                        "Could not resolve Client ID Metadata Document host.",
-                    )),
-                    CIMD_FAILURE_CACHE_TTL_SECS,
-                );
-            }
-        };
-
+        let ips = self
+            .dns
+            .resolve(host, port)
+            .await
+            .map_err(|_| unavailable(String::new()))?;
         let retry = RetryConfig {
             max_attempts: 1,
             base_delay: Duration::from_millis(50),
@@ -808,306 +1241,211 @@ impl CimdResolver {
             request_timeout: Duration::from_secs(CIMD_FETCH_TIMEOUT_SECS),
             max_response_bytes: CIMD_MAX_DOCUMENT_BYTES,
         };
-
-        let resp = match send_pinned_request(
-            &policy,
-            &retry,
-            Method::GET,
-            client_id,
-            ips,
-            HeaderMap::new(),
-            None,
-        )
-        .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                return (
-                    Err(OAuthError::new(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_client_metadata",
-                        format!("Failed to fetch Client ID Metadata Document: {e}"),
-                    )),
-                    CIMD_FAILURE_CACHE_TTL_SECS,
-                );
-            }
-        };
-
-        if !resp.status.is_success() {
-            return (
-                Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_client_metadata",
-                    format!(
-                        "Client ID Metadata Document endpoint returned HTTP {}",
-                        resp.status.as_u16()
-                    ),
-                )),
-                CIMD_FAILURE_CACHE_TTL_SECS,
-            );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::ACCEPT,
+            http::HeaderValue::from_static("application/json"),
+        );
+        let resp = send_pinned_request(&policy, &retry, Method::GET, client_id, ips, headers, None)
+            .await
+            .map_err(|_| unavailable(String::new()))?;
+        if resp.status != StatusCode::OK {
+            return Err(unavailable(format!(" (HTTP {})", resp.status.as_u16())));
         }
-
-        let doc: Value = match serde_json::from_slice(&resp.body) {
-            Ok(v) => v,
-            Err(_) => {
-                return (
-                    Err(OAuthError::new(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_client_metadata",
-                        "Client ID Metadata Document is not valid JSON",
-                    )),
-                    CIMD_FAILURE_CACHE_TTL_SECS,
-                );
-            }
-        };
-
-        let doc_client_id = doc.get("client_id").and_then(Value::as_str).unwrap_or("");
-        if doc_client_id != client_id {
-            return (
-                Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_client_metadata",
-                    "Document client_id does not match fetched URL",
-                )),
-                CIMD_FAILURE_CACHE_TTL_SECS,
-            );
-        }
-
-        let auth_method = doc
-            .get("token_endpoint_auth_method")
-            .and_then(Value::as_str)
-            .unwrap_or("none");
-        if auth_method != "none" {
-            return (
-                Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_client_metadata",
-                    "CIMD clients must use token_endpoint_auth_method='none'",
-                )),
-                CIMD_FAILURE_CACHE_TTL_SECS,
-            );
-        }
-
-        let raw_redirects = doc
-            .get("redirect_uris")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let mut redirect_uris = Vec::new();
-        for item in raw_redirects {
-            let Some(u) = item.as_str() else {
-                continue;
-            };
-            match validate_redirect_uri(u) {
-                Ok(valid) => redirect_uris.push(valid),
-                Err(e) => return (Err(e), CIMD_FAILURE_CACHE_TTL_SECS),
-            }
-        }
-        if redirect_uris.is_empty() {
-            return (
-                Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_client_metadata",
-                    "Client ID Metadata Document must include at least one valid redirect_uri",
-                )),
-                CIMD_FAILURE_CACHE_TTL_SECS,
-            );
-        }
-
-        let client_name = doc
-            .get("client_name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(host)
-            .to_string();
-
-        let ttl = parse_cache_control_max_age(&resp.headers)
-            .unwrap_or(CIMD_DEFAULT_CACHE_TTL_SECS)
-            .clamp(CIMD_MIN_CACHE_TTL_SECS, CIMD_MAX_CACHE_TTL_SECS);
-
-        (
-            Ok(RegisteredOAuthClient {
-                client_id: client_id.to_string(),
-                client_name,
-                redirect_uris,
-                token_endpoint_auth_method: ClientAuthMethod::None,
-                client_secret_hash: None,
-                is_cimd: true,
-            }),
-            ttl,
-        )
+        let document = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
+        Ok((document, cache_ttl_secs(&resp.headers)))
     }
 }
 
-fn parse_cache_control_max_age(headers: &HeaderMap) -> Option<u64> {
-    let raw = headers.get(http::header::CACHE_CONTROL)?.to_str().ok()?;
-    for part in raw.split(',') {
-        let trimmed = part.trim().to_ascii_lowercase();
-        if let Some(secs) = trimmed.strip_prefix("max-age=") {
-            if let Ok(n) = secs.trim().parse::<u64>() {
-                return Some(n);
-            }
-        }
-    }
-    None
+/// How long a document is trusted (`getCacheTtlInMs`): fifteen minutes, or what a
+/// `max-age` of at most nine digits says, held between five minutes and a day - a client must
+/// neither pin a stale document for weeks nor make every authorization a fresh fetch.
+fn cache_ttl_secs(headers: &HeaderMap) -> u64 {
+    headers
+        .get(http::header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+        .and_then(max_age_directive)
+        .map_or(CIMD_DEFAULT_CACHE_TTL_SECS, |secs| {
+            secs.clamp(CIMD_MIN_CACHE_TTL_SECS, CIMD_MAX_CACHE_TTL_SECS)
+        })
+}
+
+/// The first `max-age = <1-9 digits>` directive, spaces allowed around each part, as
+/// `/(?:^|,)\s*max-age\s*=\s*(\d{1,9})\s*(?:,|$)/i` finds it.
+fn max_age_directive(cache_control: &str) -> Option<u64> {
+    cache_control.split(',').find_map(|directive| {
+        let (name, value) = directive.split_once('=')?;
+        let value = value.trim();
+        let is_max_age = name.trim().eq_ignore_ascii_case("max-age")
+            && (1..=9).contains(&value.len())
+            && value.bytes().all(|b| b.is_ascii_digit());
+        is_max_age.then(|| value.parse().ok()).flatten()
+    })
 }
 
 // ============================================================================
-// 6. Rate Limiter (15m Fixed Window, IPv4 & IPv6 /64 Bucketing, Fail-Closed DCR)
+// 6. Rate Limiter (McpOAuthRateLimit: 15m Fixed Windows, Address + IPv6 /64, Fail-Closed DCR)
 // ============================================================================
 
-/// Rate-limit bucket types matching `McpOAuthRateLimit.ts`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum McpRateLimitBucket {
-    /// `/mcp/oauth/authorize`: 300 / 15m (fail-open).
-    Authorize,
-    /// `/mcp/oauth/token`: 1200 / 15m (fail-open).
-    Token,
-    /// `/mcp/oauth/register` (DCR): 60 / 15m (**fail-closed** -> `503` if cache down).
-    Register,
-    /// `/mcp/oauth/revoke`: 600 / 15m (fail-open).
-    Revoke,
-    /// `/mcp/oauth/consent/*`: 600 / 15m (fail-open).
-    Consent,
-    /// `/mcp` JSON-RPC requests per IP: 3000 / 15m (fail-open).
-    McpRequestIp,
-    /// `/mcp` JSON-RPC requests per SHA-256(credential): 1500 / 15m (fail-open).
-    McpRequestCredential,
-}
+/// The rate-limit buckets of Node's `McpOAuthRateLimit` (ou-security's port of them): the five
+/// authorization-server endpoints, and `POST /mcp`, which is counted per address and per
+/// presented credential.
+pub use ou_security::McpOAuthRateLimitBucket as McpRateLimitBucket;
 
-impl McpRateLimitBucket {
-    /// Maximum allowed requests per 15-minute fixed window.
-    pub const fn max_requests(self) -> u64 {
-        match self {
-            Self::Authorize => 300,
-            Self::Token => 1_200,
-            Self::Register => 60,
-            Self::Revoke | Self::Consent => 600,
-            Self::McpRequestIp => 3_000,
-            Self::McpRequestCredential => 1_500,
-        }
-    }
-
-    /// True if cache errors must reject requests with `503 Service Unavailable`.
-    pub const fn is_fail_closed(self) -> bool {
-        matches!(self, Self::Register)
-    }
-
-    const fn key_prefix(self) -> &'static str {
-        match self {
-            Self::Authorize => "mcp:rl:auth",
-            Self::Token => "mcp:rl:token",
-            Self::Register => "mcp:rl:dcr",
-            Self::Revoke => "mcp:rl:revoke",
-            Self::Consent => "mcp:rl:consent",
-            Self::McpRequestIp => "mcp:rl:req:ip",
-            Self::McpRequestCredential => "mcp:rl:req:cred",
-        }
-    }
-}
-
-/// Normalizes a client IP into its rate-limit bucket key (IPv4 exact; IPv6 masked to `/64`).
-pub fn ip_rate_limit_key(ip: IpAddr) -> String {
-    match ip {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => {
-            let s = v6.segments();
-            let masked = Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0);
-            format!("{masked}/64")
-        }
-    }
-}
-
-/// 15-minute fixed-window rate limiter backed by `ou-cache::CacheBackend`.
+/// Node's `McpOAuthRateLimit`: one fixed-window counter per bucket for the client's address -
+/// and, for an IPv6 client, one for its `/64` as well, with room for ten addresses, since one host
+/// can send from every address of its `/64` - plus, on `POST /mcp`, one for the presented
+/// credential. An IPv6 address that only carries an IPv4 one (IPv4-mapped, NAT64, 6to4, Teredo)
+/// is counted as that IPv4 address.
+///
+/// Counted by ou-security's `count_client_request` (Node's `ClientRateLimitCounter`) in a
+/// `RateLimitStore`, whose increments are atomic, under Node's keys
+/// (`mcpoauth:rl:<bucket>:<client>:<window>`), each kept for two windows from the write that made
+/// it. The budgets are ou-security's (`McpOAuthRateLimit::bucket_limits`), and the
+/// `MCP_REQUEST_RATE_LIMIT_*` settings are read as Node reads them.
+#[derive(Debug)]
 pub struct McpRateLimiter {
-    cache: Arc<dyn CacheBackend>,
-    window_secs: u64,
+    store: Arc<dyn RateLimitStore>,
+    budgets: McpOAuthRateLimit,
     overrides: RwLock<HashMap<McpRateLimitBucket, u64>>,
 }
 
-impl std::fmt::Debug for McpRateLimiter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("McpRateLimiter")
-            .field("window_secs", &self.window_secs)
-            .finish()
-    }
-}
-
 impl McpRateLimiter {
-    /// Creates a 15-minute fixed-window limiter backed by `cache`.
+    /// Counts in `cache`, one increment at a time within this process. Replicas that share one
+    /// cache need its lock as well, to count as one: give them `with_store` and a
+    /// `CacheRateLimitStore::new`.
     pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
+        Self::with_store(
+            Arc::new(CacheRateLimitStore::from_cache(cache)),
+            McpOAuthRateLimitConfig::default(),
+        )
+    }
+
+    /// Counts in `store`, with `config`'s window and limits for `POST /mcp`.
+    pub fn with_store(store: Arc<dyn RateLimitStore>, config: McpOAuthRateLimitConfig) -> Self {
         Self {
-            cache,
-            window_secs: 15 * 60,
+            budgets: McpOAuthRateLimit::new(Arc::clone(&store), config),
+            store,
             overrides: RwLock::new(HashMap::new()),
         }
     }
 
-    /// Overrides the limit for `bucket` (for env tuning or testing).
+    /// Overrides the per-address limit of `bucket`, so a test can reach it in a few requests.
+    /// Node's budgets are fixed (only `POST /mcp`'s are settings), and so are these unless this
+    /// is called.
     pub fn set_limit_override(&self, bucket: McpRateLimitBucket, limit: u64) {
         self.overrides.write().insert(bucket, limit);
     }
 
-    /// Consumes 1 unit from `(bucket, subject)`. Returns `429` on limit exceeded, or `503` if
-    /// `bucket.is_fail_closed()` and the cache backend errors.
+    /// Counts one request in `bucket` from `client_ip` (the resolved address, or `unknown`) and,
+    /// where the bucket counts credentials, `credential_key` (`McpOAuthRateLimit.consume`).
+    ///
+    /// Refuses once a window's budget is spent, saying how long until the next window. When the
+    /// counter store cannot be reached, a fail-closed bucket (registration) refuses and every
+    /// other bucket lets the request through: a cache blip must not sign connected clients out.
     pub async fn check(
         &self,
         bucket: McpRateLimitBucket,
-        subject: &str,
-        now: DateTime<Utc>,
-    ) -> Result<(), OAuthError> {
-        let limit = self
-            .overrides
-            .read()
-            .get(&bucket)
-            .copied()
-            .unwrap_or_else(|| bucket.max_requests());
-        let win_id = u64::try_from(now.timestamp().max(0)).unwrap_or(0) / self.window_secs;
-        let cache_key = format!("{}:{win_id}:{subject}", bucket.key_prefix());
-
-        let current = match self.cache.get(&cache_key).await {
-            Ok(Some(raw)) => raw.parse::<u64>().unwrap_or(0),
-            Ok(None) => 0,
-            Err(_) if bucket.is_fail_closed() => {
-                return Err(OAuthError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "temporarily_unavailable",
-                    "Rate limit store unavailable; registration temporarily disabled.",
-                ));
-            }
-            Err(_) => return Ok(()),
+        client_ip: &str,
+        credential_key: Option<&str>,
+    ) -> Result<(), RateLimitRefusal> {
+        let (window_seconds, limit, per_key_limit) = self.budgets.bucket_limits(bucket);
+        let limit = self.overrides.read().get(&bucket).copied().unwrap_or(limit);
+        let now_ms = self.store.now_ms();
+        let window = window_index_for(now_ms, window_seconds);
+        let prefix = format!("{}{}:", McpOAuthRateLimit::KEY_PREFIX, bucket.as_str());
+        let credential_counters: Vec<FixedCounterSpec<McpRateLimitBucket>> = per_key_limit
+            .zip(credential_key)
+            .map(|(limit, key)| FixedCounterSpec {
+                scope: bucket,
+                key: format!("{prefix}key:{key}:{window}"),
+                limit,
+            })
+            .into_iter()
+            .collect();
+        let address_counter = ClientCounterSpec {
+            scope: bucket,
+            limit,
+            ipv6_network_limit: None,
+            key_prefix: prefix,
+            window_index: window,
         };
-
-        if current >= limit {
-            return Err(OAuthError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limit_exceeded",
-                "Too many requests. Try again later.",
-            ));
+        let counted = count_client_request(
+            self.store.as_ref(),
+            client_ip,
+            window_seconds.saturating_mul(RATE_LIMIT_TTL_MULTIPLIER),
+            &credential_counters,
+            &[address_counter],
+        )
+        .await;
+        match counted {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(RateLimitRefusal::TooManyRequests {
+                retry_after_secs: seconds_until_window_end(now_ms, window_seconds),
+            }),
+            Err(_) if bucket.fails_closed() => Err(RateLimitRefusal::Unavailable),
+            Err(_) => Ok(()),
         }
-
-        let next = current.saturating_add(1);
-        if self
-            .cache
-            .set(
-                &cache_key,
-                next.to_string(),
-                Duration::from_secs(self.window_secs),
-            )
-            .await
-            .is_err()
-            && bucket.is_fail_closed()
-        {
-            return Err(OAuthError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "temporarily_unavailable",
-                "Rate limit store unavailable; registration temporarily disabled.",
-            ));
-        }
-        Ok(())
     }
 }
+
+/// Why the rate limiter turned a request away (`McpOAuthRateLimitOutcome`).
+///
+/// Each endpoint words the refusal in its own format, as Node's `onRejected` handlers do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateLimitRefusal {
+    /// The window's budget is spent; the next window opens in `retry_after_secs` (at least 1).
+    TooManyRequests {
+        /// Seconds until the window ends, sent as `Retry-After`.
+        retry_after_secs: u64,
+    },
+    /// The counter store is unreachable and the bucket fails closed (registration only).
+    Unavailable,
+}
+
+impl RateLimitRefusal {
+    /// The status the refusal is answered with: `429`, or `503` when no counter was available.
+    pub fn status(self) -> StatusCode {
+        match self {
+            Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+
+    /// The refusal as an OAuth error document, as the authorization server's back channel answers.
+    pub fn to_oauth_error(self) -> OAuthError {
+        match self {
+            Self::TooManyRequests { .. } => OAuthError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_requests",
+                TOO_MANY_REQUESTS_DESCRIPTION,
+            ),
+            Self::Unavailable => OAuthError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "The authorization server is temporarily unavailable. Please try again later.",
+            ),
+        }
+    }
+
+    /// The `Retry-After` value, for a refusal that has one.
+    pub fn retry_after_secs(self) -> Option<u64> {
+        match self {
+            Self::TooManyRequests { retry_after_secs } => Some(retry_after_secs),
+            Self::Unavailable => None,
+        }
+    }
+}
+
+/// The longest `state` an authorization request may carry, in UTF-16 units (`MAX_STATE_LENGTH`).
+pub const MAX_STATE_LENGTH: usize = 1024;
+
+/// What an MCP request with a refused access token is told (`RequestGate.INVALID_TOKEN_DESCRIPTION`).
+pub const INVALID_TOKEN_DESCRIPTION: &str =
+    "The access token is invalid, expired or has been revoked.";
+
+/// What a rate-limited authorization-server request is told (`TOO_MANY_REQUESTS_DESCRIPTION`).
+pub const TOO_MANY_REQUESTS_DESCRIPTION: &str = "Too many requests. Please try again later.";
 
 // ============================================================================
 // 7. Live Uncached Access Verification & 60s Signed McpDelegationToken
@@ -1134,6 +1472,19 @@ pub struct LiveUserAccess {
     pub sso_fresh: bool,
     /// User's project permissions for downstream RBAC checks.
     pub permissions: Vec<String>,
+}
+
+impl LiveUserAccess {
+    /// Whether this standing lets the member use MCP at all (`McpOAuthGrantAccess.evaluate`):
+    /// an active account, a member of an active project, `AuthorizeMcpClient` not blocked, and a
+    /// current SSO sign-in where the project requires one.
+    pub fn allows_mcp(&self) -> bool {
+        self.user_active
+            && self.project_active
+            && self.is_project_member
+            && self.has_authorize_mcp_permission
+            && self.sso_fresh
+    }
 }
 
 /// Uncached live access oracle consulted on every OAuth tool call.
@@ -1294,7 +1645,6 @@ struct OAuthGrant {
 struct StoredToken {
     token_type: McpOAuthTokenType,
     grant_id: String,
-    client_id: String,
     redirect_uri: Option<String>,
     code_challenge: Option<String>,
     expires_at: DateTime<Utc>,
@@ -1303,36 +1653,39 @@ struct StoredToken {
     revoked: bool,
 }
 
-/// Request payload for `POST /mcp/oauth/register` (DCR).
-#[derive(Debug, Clone, Deserialize)]
-pub struct RegisterClientRequest {
-    /// Client display name.
-    pub client_name: String,
-    /// Allowed redirect URIs.
-    pub redirect_uris: Vec<String>,
-    /// Token endpoint authentication method (default `"none"`).
-    #[serde(default)]
-    pub token_endpoint_auth_method: Option<ClientAuthMethod>,
-}
-
-/// Response returned by `POST /mcp/oauth/register`.
+/// Response returned by `POST /mcp/oauth/register` (`RegistrationEndpoint.ts`): what was
+/// registered, which is not always what was asked for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterClientResponse {
-    /// Issued client ID.
+    /// Issued client ID (a UUID).
     pub client_id: String,
+    /// When the client ID was issued, in Unix seconds.
+    pub client_id_issued_at: i64,
     /// Client display name.
     pub client_name: String,
     /// Registered redirect URIs.
     pub redirect_uris: Vec<String>,
     /// Client auth method.
     pub token_endpoint_auth_method: ClientAuthMethod,
+    /// The one flow this server offers: `authorization_code` and `refresh_token`.
+    pub grant_types: Vec<String>,
+    /// Always `["code"]`.
+    pub response_types: Vec<String>,
+    /// The client's home page, when it gave a usable one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_uri: Option<String>,
     /// Plaintext `oumcp_cs_*` client secret (returned ONCE for confidential clients).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
+    /// `0` (the secret does not expire), sent alongside a secret as RFC 7591 requires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret_expires_at: Option<i64>,
 }
 
-/// Parameters for `GET|POST /mcp/oauth/authorize`.
-#[derive(Debug, Clone, Deserialize)]
+/// Parameters for `GET|POST /mcp/oauth/authorize`. A parameter that is absent reads as empty,
+/// and an empty one counts as not sent (`AuthorizationRequest.single`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct AuthorizeParams {
     /// Must be `"code"`.
     pub response_type: String,
@@ -1355,15 +1708,17 @@ pub struct AuthorizeParams {
     pub resource: Option<String>,
 }
 
-/// Parameters for `POST /mcp/oauth/token`.
-#[derive(Debug, Clone, Deserialize)]
+/// Parameters for `POST /mcp/oauth/token`. A parameter sent empty counts as not sent
+/// (`OAuthHttp.getString`).
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct TokenEndpointParams {
     /// `"authorization_code"` or `"refresh_token"`.
+    #[serde(default)]
     pub grant_type: String,
     /// Authorization code (`oumcp_ac_*`).
     #[serde(default)]
     pub code: Option<String>,
-    /// Must match the authorization request's `redirect_uri`.
+    /// Optional (OAuth 2.1); when sent, must be the `redirect_uri` the code was delivered to.
     #[serde(default)]
     pub redirect_uri: Option<String>,
     /// PKCE code verifier.
@@ -1381,6 +1736,24 @@ pub struct TokenEndpointParams {
     /// Optional RFC 8707 resource check.
     #[serde(default)]
     pub resource: Option<String>,
+    /// Refresh only: the scopes wanted, which may narrow but never widen the grant's.
+    #[serde(default)]
+    pub scope: Option<String>,
+}
+
+/// Parameters for `POST /mcp/oauth/revoke` (RFC 7009). `token_type_hint` is only a hint, and
+/// both kinds of token are simply tried, so it is not read.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RevocationParams {
+    /// The access or refresh token to revoke.
+    #[serde(default)]
+    pub token: Option<String>,
+    /// Client ID (may also arrive via HTTP Basic auth).
+    #[serde(default)]
+    pub client_id: Option<String>,
+    /// Client secret (may also arrive via HTTP Basic auth).
+    #[serde(default)]
+    pub client_secret: Option<String>,
 }
 
 /// Response returned by `POST /mcp/oauth/token`.
@@ -1460,57 +1833,39 @@ impl McpOAuthServer {
     /// Dynamic Client Registration (`POST /mcp/oauth/register`).
     pub fn register_client(
         &self,
-        req: RegisterClientRequest,
+        metadata: ClientMetadata,
+        now: DateTime<Utc>,
     ) -> Result<RegisterClientResponse, OAuthError> {
         self.ensure_enabled()?;
-        let name = req.client_name.trim();
-        if name.is_empty() || name.len() > 200 {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_client_metadata",
-                "client_name must be 1..=200 characters",
-            ));
-        }
-        if req.redirect_uris.is_empty() || req.redirect_uris.len() > 20 {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_redirect_uri",
-                "1..=20 redirect_uris are required",
-            ));
-        }
-        let mut validated = Vec::with_capacity(req.redirect_uris.len());
-        for uri in &req.redirect_uris {
-            validated.push(validate_redirect_uri(uri)?);
-        }
-        let auth_method = req
-            .token_endpoint_auth_method
-            .unwrap_or(ClientAuthMethod::None);
-        let client_id = format!("ou_client_{}", Uuid::new_v4().simple());
-        let (plain_secret, secret_hash) = match auth_method {
-            ClientAuthMethod::None => (None, None),
-            ClientAuthMethod::ClientSecretPost | ClientAuthMethod::ClientSecretBasic => {
-                let s = McpOAuthSecret::mint_client_secret();
-                let h = McpOAuthSecret::hash(&s);
-                (Some(s), Some(h))
-            }
-        };
-
+        let client_id = Uuid::new_v4().to_string();
+        let auth_method = metadata.token_endpoint_auth_method;
+        let client_secret =
+            (auth_method != ClientAuthMethod::None).then(McpOAuthSecret::mint_client_secret);
         let record = RegisteredOAuthClient {
             client_id: client_id.clone(),
-            client_name: name.to_string(),
-            redirect_uris: validated.clone(),
+            client_name: metadata.client_name.clone(),
+            client_uri: metadata.client_uri.clone(),
+            redirect_uris: metadata.redirect_uris.clone(),
             token_endpoint_auth_method: auth_method,
-            client_secret_hash: secret_hash,
+            client_secret_hash: client_secret.as_deref().map(McpOAuthSecret::hash),
             is_cimd: false,
         };
         self.store.write().clients.insert(client_id.clone(), record);
 
         Ok(RegisterClientResponse {
             client_id,
-            client_name: name.to_string(),
-            redirect_uris: validated,
+            client_id_issued_at: now.timestamp(),
+            client_name: metadata.client_name,
+            redirect_uris: metadata.redirect_uris,
             token_endpoint_auth_method: auth_method,
-            client_secret: plain_secret,
+            grant_types: vec![
+                "authorization_code".to_string(),
+                "refresh_token".to_string(),
+            ],
+            response_types: vec!["code".to_string()],
+            client_uri: metadata.client_uri,
+            client_secret_expires_at: client_secret.as_ref().map(|_| 0),
+            client_secret,
         })
     }
 
@@ -1519,20 +1874,98 @@ impl McpOAuthServer {
         &self,
         client_id: &str,
     ) -> Result<RegisteredOAuthClient, OAuthError> {
+        self.find_client(client_id).await?.ok_or_else(|| {
+            OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_client",
+                "Unknown client_id",
+            )
+        })
+    }
+
+    /// The client `client_id` names, or `None` when there is no such client
+    /// (`ClientResolver.resolve`). Errs only for a metadata document that could not be read or
+    /// is not valid: that fix is the client's, not the member's.
+    async fn find_client(
+        &self,
+        client_id: &str,
+    ) -> Result<Option<RegisteredOAuthClient>, OAuthError> {
         if let Some(existing) = self.store.read().clients.get(client_id).cloned() {
-            return Ok(existing);
+            return Ok(Some(existing));
         }
         if self.config.cimd_enabled
             && (CimdResolver::is_metadata_document_url(client_id)
                 || (self.cimd.allow_http_for_tests && client_id.starts_with("http://")))
         {
-            return self.cimd.resolve(client_id).await;
+            return self.cimd.resolve(client_id).await.map(Some);
         }
-        Err(OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_client",
-            "Unknown client_id",
-        ))
+        Ok(None)
+    }
+
+    /// The client a token or revocation request authenticates as
+    /// (`ClientAuthentication.authenticate`).
+    ///
+    /// A public client names itself with `client_id`; PKCE, not a secret, is what keeps its
+    /// stolen code useless. A client that registered with a secret presents it as HTTP Basic or
+    /// in the body - whichever it likes, but not both (RFC 6749 section 2.3). An unknown client
+    /// or a wrong secret is `invalid_client` (401, with a Basic challenge for a client that used
+    /// Basic); a request that authenticates two ways or names two clients is `invalid_request`.
+    pub async fn authenticate_client(
+        &self,
+        authorization: Option<&str>,
+        body_client_id: Option<&str>,
+        body_client_secret: Option<&str>,
+    ) -> Result<RegisteredOAuthClient, OAuthError> {
+        let basic = match authorization {
+            Some(value) => parse_basic_client_auth(value)?,
+            None => None,
+        };
+        let body_client_id = present(body_client_id);
+        let body_client_secret = present(body_client_secret);
+        if basic.is_some() && body_client_secret.is_some() {
+            return Err(invalid_request(
+                "Send client credentials either in the Authorization header or in the request body, not both.",
+            ));
+        }
+        if let (Some((basic_id, _)), Some(body_id)) = (&basic, body_client_id) {
+            if basic_id != body_id {
+                return Err(invalid_request(
+                    "The client_id in the request body does not match the Authorization header.",
+                ));
+            }
+        }
+        let used_basic = basic.is_some();
+        let (client_id, secret) = match &basic {
+            Some((id, secret)) => (Some(id.as_str()), present(Some(secret.as_str()))),
+            None => (body_client_id, body_client_secret),
+        };
+        let Some(client_id) = client_id else {
+            return Err(invalid_client("client_id is required.", used_basic));
+        };
+        let client = match self.find_client(client_id).await {
+            Ok(Some(client)) => client,
+            Ok(None) => {
+                return Err(invalid_client(
+                    "Unknown client. Register the client again, then restart authorization.",
+                    used_basic,
+                ))
+            }
+            // A document that cannot be read right now keeps its temporarily_unavailable:
+            // invalid_client is a verdict clients act on by forgetting their registration.
+            Err(err) if err.code == "temporarily_unavailable" => return Err(err),
+            Err(err) => return Err(invalid_client(err.description, used_basic)),
+        };
+        if client.token_endpoint_auth_method == ClientAuthMethod::None {
+            return Ok(client);
+        }
+        let secret = secret.unwrap_or("");
+        let expected = client.client_secret_hash.as_deref().unwrap_or("");
+        if !McpOAuthSecret::is_valid_client_secret_shape(secret)
+            || !McpOAuthSecret::is_hash_equal(&McpOAuthSecret::hash(secret), expected)
+        {
+            return Err(invalid_client("Client authentication failed.", used_basic));
+        }
+        Ok(client)
     }
 
     /// Starts an OAuth 2.1 PKCE S256 authorization request (creates a 10-minute consent record).
@@ -1542,44 +1975,23 @@ impl McpOAuthServer {
         now: DateTime<Utc>,
     ) -> Result<PendingAuthRequest, OAuthError> {
         self.ensure_enabled()?;
-        if params.response_type != "code" {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "unsupported_response_type",
-                "response_type must be 'code'",
-            ));
-        }
-        if params.code_challenge_method != Pkce::METHOD_S256 {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "PKCE code_challenge_method must be 'S256' ('plain' is not allowed)",
-            ));
-        }
-        if !Pkce::is_valid_code_challenge(&params.code_challenge) {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "Invalid PKCE S256 code_challenge",
-            ));
-        }
-
-        let canonical_resource = self.config.resource();
-        if let Some(ref res) = params.resource {
-            if res.trim() != canonical_resource {
-                return Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_target",
-                    "resource parameter does not match this MCP server",
-                ));
+        let required = |value: &str, description: &str| {
+            if value.is_empty() {
+                Err(invalid_request(description))
+            } else {
+                Ok(())
             }
-        }
+        };
 
+        // Stage one (resolveClientAndRedirectUri): who the client is and where its answer goes.
+        // Node shows these on a page of its own, which is not ported; they are answered as JSON.
+        required(&params.client_id, "client_id is required.")?;
         let client = self.resolve_client(&params.client_id).await?;
+        required(&params.redirect_uri, "redirect_uri is required.")?;
         if !client
             .redirect_uris
             .iter()
-            .any(|u| u == &params.redirect_uri)
+            .any(|registered| redirect_uri_matches(&params.redirect_uri, registered))
         {
             return Err(OAuthError::new(
                 StatusCode::BAD_REQUEST,
@@ -1588,18 +2000,50 @@ impl McpOAuthServer {
             ));
         }
 
-        let scope_str = params.scope.as_deref().unwrap_or("mcp:read");
-        let (mut scopes, unknown) = McpOAuthScope::parse_list(scope_str);
-        if !unknown.is_empty() {
+        // Stage two (AuthorizationRequest.parse), in Node's order and words. Node sends these to
+        // the now-verified redirect URI; the Rust front channel answers them as JSON.
+        if params
+            .state
+            .as_deref()
+            .is_some_and(|state| js_length(state) > MAX_STATE_LENGTH)
+        {
+            return Err(invalid_request(format!(
+                "state must be a single value of at most {MAX_STATE_LENGTH} characters."
+            )));
+        }
+        if params.response_type != "code" {
+            let code = if params.response_type.is_empty() {
+                "invalid_request"
+            } else {
+                "unsupported_response_type"
+            };
             return Err(OAuthError::new(
                 StatusCode::BAD_REQUEST,
-                "invalid_scope",
-                format!("Unsupported scope(s): {}", unknown.join(", ")),
+                code,
+                "response_type must be \"code\".",
             ));
         }
-        if scopes.is_empty() {
-            scopes.push(McpOAuthScope::Read);
+        required(
+            &params.code_challenge,
+            "code_challenge is required: this server requires PKCE.",
+        )?;
+        // RFC 7636 defaults a missing method to "plain", which is not offered: refused, not
+        // defaulted.
+        if params.code_challenge_method != Pkce::METHOD_S256 {
+            return Err(invalid_request("code_challenge_method must be \"S256\"."));
         }
+        if !Pkce::is_valid_code_challenge(&params.code_challenge) {
+            return Err(invalid_request(
+                "code_challenge is not a valid S256 challenge (43 base64url characters).",
+            ));
+        }
+        let canonical_resource = self.config.resource();
+        if let Some(resource) = params.resource.as_deref() {
+            if !self.config.is_this_resource(resource) {
+                return Err(invalid_target(&canonical_resource));
+            }
+        }
+        let scopes = read_requested_scopes(params.scope.as_deref())?;
 
         let req = PendingAuthRequest {
             request_id: Uuid::new_v4().to_string(),
@@ -1619,6 +2063,11 @@ impl McpOAuthServer {
             .insert(req.request_id.clone(), req.clone());
         Ok(req)
     }
+
+    // The consent calls below are this port's own, keyed by the pending request's id. Node's
+    // ConsentEndpoint takes a signed request ticket, lists the member's projects with why each
+    // can or cannot be chosen, takes an access level rather than scopes and answers in the
+    // API's `{ message }` envelope; that contract is not ported yet.
 
     /// Reads pending consent request details (`POST /mcp/oauth/consent/details`).
     pub fn consent_details(
@@ -1660,7 +2109,7 @@ impl McpOAuthServer {
             .live_access
             .check_live_access(user_id, project_id)
             .await
-            .map_err(|e| OAuthError::new(StatusCode::INTERNAL_SERVER_ERROR, "server_error", e))?
+            .map_err(|_| consent_failed())?
             .ok_or_else(|| {
                 OAuthError::new(
                     StatusCode::FORBIDDEN,
@@ -1668,12 +2117,7 @@ impl McpOAuthServer {
                     "User does not have access to this project",
                 )
             })?;
-        if !access.user_active
-            || !access.project_active
-            || !access.is_project_member
-            || !access.has_authorize_mcp_permission
-            || !access.sso_fresh
-        {
+        if !access.allows_mcp() {
             return Err(OAuthError::new(
                 StatusCode::FORBIDDEN,
                 "access_denied",
@@ -1721,7 +2165,6 @@ impl McpOAuthServer {
         let redirect_uri = req.redirect_uri.clone();
         let state_param = req.state.clone();
         let challenge = req.code_challenge.clone();
-        let client_id = req.client_id.clone();
 
         let code = McpOAuthSecret::mint(McpOAuthTokenType::AuthorizationCode);
         let code_hash = McpOAuthSecret::hash(&code);
@@ -1731,7 +2174,6 @@ impl McpOAuthServer {
             StoredToken {
                 token_type: McpOAuthTokenType::AuthorizationCode,
                 grant_id,
-                client_id,
                 redirect_uri: Some(redirect_uri.clone()),
                 code_challenge: Some(challenge),
                 expires_at: now + ChronoDuration::seconds(AUTH_CODE_TTL_SECS),
@@ -1781,221 +2223,256 @@ impl McpOAuthServer {
     }
 
     /// Token Endpoint (`POST /mcp/oauth/token`): exchanges `authorization_code` or rotates `refresh_token`.
+    ///
+    /// `authorization` is the request's `Authorization` header, where a confidential client may
+    /// present its credentials as HTTP Basic.
     pub async fn exchange_token(
         &self,
         params: TokenEndpointParams,
-        basic_auth: Option<(&str, &str)>,
+        authorization: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<TokenEndpointResponse, OAuthError> {
         self.ensure_enabled()?;
-        let (client_id, client_secret) = resolve_client_credentials(&params, basic_auth)?;
-        let client = self.resolve_client(&client_id).await?;
-        verify_client_authentication(&client, client_secret.as_deref(), basic_auth.is_some())?;
-
-        if let Some(ref res) = params.resource {
-            if res.trim() != self.config.resource() {
+        let is_authorization_code = match present(Some(params.grant_type.as_str())) {
+            None => return Err(invalid_request("grant_type is required.")),
+            Some("authorization_code") => true,
+            Some("refresh_token") => false,
+            Some(_) => {
                 return Err(OAuthError::new(
                     StatusCode::BAD_REQUEST,
-                    "invalid_target",
-                    "resource parameter does not match this server",
-                ));
+                    "unsupported_grant_type",
+                    "grant_type must be \"authorization_code\" or \"refresh_token\".",
+                ))
+            }
+        };
+        // RFC 8707: a client may repeat the resource it wants the token for; it must be this one.
+        if let Some(resource) = present(params.resource.as_deref()) {
+            if !self.config.is_this_resource(resource) {
+                return Err(invalid_target(&self.config.resource()));
             }
         }
-
-        match params.grant_type.as_str() {
-            "authorization_code" => self.exchange_auth_code(&client, &params, now),
-            "refresh_token" => self.exchange_refresh_token(&client, &params, now),
-            _ => Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "unsupported_grant_type",
-                "Supported grant_type values are authorization_code and refresh_token",
-            )),
+        let client = self
+            .authenticate_client(
+                authorization,
+                params.client_id.as_deref(),
+                params.client_secret.as_deref(),
+            )
+            .await?;
+        if is_authorization_code {
+            self.exchange_auth_code(&client, &params, now).await
+        } else {
+            self.exchange_refresh_token(&client, &params, now).await
         }
     }
 
-    fn exchange_auth_code(
+    async fn exchange_auth_code(
         &self,
         client: &RegisteredOAuthClient,
         params: &TokenEndpointParams,
         now: DateTime<Utc>,
     ) -> Result<TokenEndpointResponse, OAuthError> {
-        let code = params.code.as_deref().unwrap_or("");
-        if !McpOAuthSecret::is_valid_shape(code, McpOAuthTokenType::AuthorizationCode) {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Invalid authorization code",
-            ));
-        }
-        let verifier = params.code_verifier.as_deref().unwrap_or("");
-        let redirect_uri = params.redirect_uri.as_deref().unwrap_or("");
-        let code_hash = McpOAuthSecret::hash(code);
-
-        let mut guard = self.store.write();
-        let Some(stored) = guard.tokens_by_hash.get_mut(&code_hash) else {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Authorization code not found",
+        let Some(code) = present(params.code.as_deref()) else {
+            return Err(invalid_request("code is required."));
+        };
+        let Some(verifier) = present(params.code_verifier.as_deref()) else {
+            return Err(invalid_request(
+                "code_verifier is required: this server requires PKCE.",
             ));
         };
-        let grant_id = stored.grant_id.clone();
-
-        // Single-use CAS: reusing a consumed code revokes the grant family immediately!
-        if stored.consumed_at.is_some() {
-            revoke_grant_family_locked(&mut guard, &grant_id);
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Authorization code was already used; grant revoked",
-            ));
+        let grant = self.spend_code(client, code, params, verifier, now)?;
+        // The member approved a moment ago, but a moment is long enough to be blocked or removed
+        // in, so they are asked again, the way every later use of the grant will be.
+        if let Err(err) = self
+            .check_grant_access(&grant, INVALID_CODE_DESCRIPTION)
+            .await
+        {
+            self.revoke_grant(&grant.grant_id);
+            return Err(err);
         }
-        if stored.revoked || now >= stored.expires_at || stored.client_id != client.client_id {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Authorization code is expired, revoked, or bound to another client",
-            ));
-        }
-        if stored.redirect_uri.as_deref() != Some(redirect_uri) {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "redirect_uri mismatch",
-            ));
-        }
-        let challenge = stored.code_challenge.as_deref().unwrap_or("");
-        if !Pkce::verify(verifier, challenge) {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "PKCE S256 verification failed",
-            ));
-        }
-        // Mark consumed atomically
-        stored.consumed_at = Some(now);
-
-        let Some(grant) = guard.grants.get(&grant_id).cloned() else {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Associated grant not found",
-            ));
-        };
-        if grant.revoked {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Grant has been revoked",
-            ));
-        }
-
-        Ok(issue_token_pair_locked(&mut guard, &grant, now))
+        self.issue_tokens(&grant.grant_id, None, INVALID_CODE_DESCRIPTION, now)
     }
 
-    fn exchange_refresh_token(
+    /// Claims an authorization code for `client`, as `TokenEndpoint.exchangeAuthorizationCode`
+    /// does before it issues anything.
+    ///
+    /// A code is good only for the client it was issued to, and that is checked before anything
+    /// else happens to it, so another client presenting it can neither spend it nor revoke what
+    /// it issued. A code presented twice was intercepted or repeated - the two cannot be told
+    /// apart - so whatever the first exchange issued is revoked (OAuth 2.1 section 4.1.3). Once
+    /// claimed, a code is spent whatever happens: it gets one attempt, and a failed attempt takes
+    /// the grant it would have activated with it.
+    fn spend_code(
+        &self,
+        client: &RegisteredOAuthClient,
+        code: &str,
+        params: &TokenEndpointParams,
+        verifier: &str,
+        now: DateTime<Utc>,
+    ) -> Result<OAuthGrant, OAuthError> {
+        let invalid = || invalid_grant(INVALID_CODE_DESCRIPTION);
+        let mut store = self.store.write();
+        let Some((hash, token, grant)) =
+            find_live_token(&store, code, McpOAuthTokenType::AuthorizationCode)
+        else {
+            return Err(invalid());
+        };
+        if grant.client_id != client.client_id {
+            return Err(invalid());
+        }
+        if token.consumed_at.is_some() {
+            revoke_grant_family_locked(&mut store, &grant.grant_id);
+            return Err(invalid());
+        }
+        if now >= token.expires_at {
+            return Err(invalid());
+        }
+        store
+            .tokens_by_hash
+            .entry(hash.clone())
+            .and_modify(|stored| stored.consumed_at = Some(now));
+        // OAuth 2.1 no longer asks for the redirect URI here (PKCE does its job), so it may be
+        // left out; one that is sent must be the one the code was delivered to.
+        let redirect_uri_matches = present(params.redirect_uri.as_deref())
+            .is_none_or(|uri| token.redirect_uri.as_deref() == Some(uri));
+        let challenge = token.code_challenge.as_deref().unwrap_or_default();
+        if !redirect_uri_matches || !Pkce::verify(verifier, challenge) {
+            revoke_grant_family_locked(&mut store, &grant.grant_id);
+            return Err(invalid());
+        }
+        Ok(grant)
+    }
+
+    async fn exchange_refresh_token(
         &self,
         client: &RegisteredOAuthClient,
         params: &TokenEndpointParams,
         now: DateTime<Utc>,
     ) -> Result<TokenEndpointResponse, OAuthError> {
-        let rt = params.refresh_token.as_deref().unwrap_or("");
-        if !McpOAuthSecret::is_valid_shape(rt, McpOAuthTokenType::RefreshToken) {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Invalid refresh token",
-            ));
-        }
-        let rt_hash = McpOAuthSecret::hash(rt);
-        let mut guard = self.store.write();
-        let Some(stored) = guard.tokens_by_hash.get_mut(&rt_hash) else {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Refresh token not found",
-            ));
+        let Some(refresh_token) = present(params.refresh_token.as_deref()) else {
+            return Err(invalid_request("refresh_token is required."));
         };
-        let grant_id = stored.grant_id.clone();
-
-        if stored.client_id != client.client_id {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Refresh token does not belong to this client",
-            ));
-        }
-
-        // Single-use rotation + 60s reuse grace window + replay family revocation!
-        if let Some(consumed_at) = stored.consumed_at {
-            let elapsed = now.signed_duration_since(consumed_at).num_seconds();
-            if elapsed > REFRESH_REUSE_GRACE_SECS {
-                revoke_grant_family_locked(&mut guard, &grant_id);
-                return Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_grant",
-                    "Refresh token replay detected outside 60s grace window; entire grant family revoked",
-                ));
+        let invalid = || invalid_grant(INVALID_REFRESH_TOKEN_DESCRIPTION);
+        let (hash, grant) = {
+            let mut store = self.store.write();
+            let Some((hash, token, grant)) =
+                find_live_token(&store, refresh_token, McpOAuthTokenType::RefreshToken)
+            else {
+                return Err(invalid());
+            };
+            if grant.client_id != client.client_id {
+                return Err(invalid());
             }
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Refresh token was already rotated within the 60s grace window",
-            ));
-        }
-
-        if stored.revoked {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Refresh token has been revoked",
-            ));
-        }
-
-        if now >= stored.expires_at {
-            // Retain expired token up to 1d so replay detection still sees it.
-            let since_expiry = now.signed_duration_since(stored.expires_at).num_seconds();
-            if since_expiry > EXPIRED_TOKEN_RETENTION_SECS {
-                guard.tokens_by_hash.remove(&rt_hash);
+            if now >= token.expires_at {
+                // Nothing can come of an expired token, so a day on it is let go.
+                if now.signed_duration_since(token.expires_at).num_seconds()
+                    > EXPIRED_TOKEN_RETENTION_SECS
+                {
+                    store.tokens_by_hash.remove(&hash);
+                }
+                return Err(invalid());
             }
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Refresh token has expired",
-            ));
-        }
-
-        // Atomic CAS consume
-        stored.consumed_at = Some(now);
-
-        let Some(grant) = guard.grants.get(&grant_id).cloned() else {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Associated grant not found",
-            ));
+            assert_scope_not_widened(params.scope.as_deref(), &grant.scopes)?;
+            // Rotated out a while ago and presented again: somebody holds a copy, so the grant
+            // goes and both holders are signed out. Inside the grace period it is a retry of a
+            // refresh whose answer was lost, or a second worker of the same client, and it gets
+            // a pair of its own.
+            if let Some(consumed_at) = token.consumed_at {
+                if now.signed_duration_since(consumed_at).num_milliseconds()
+                    > REFRESH_REUSE_GRACE_SECS * 1000
+                {
+                    revoke_grant_family_locked(&mut store, &grant.grant_id);
+                    return Err(invalid());
+                }
+            }
+            (hash, grant)
         };
-        if grant.revoked {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Grant has been revoked",
-            ));
-        }
-
-        Ok(issue_token_pair_locked(&mut guard, &grant, now))
+        // Asked before the token is spent, so a refusal leaves the client a refresh token that
+        // still works rather than one that would look like a replay next time.
+        self.check_grant_access(&grant, INVALID_REFRESH_TOKEN_DESCRIPTION)
+            .await?;
+        self.issue_tokens(
+            &grant.grant_id,
+            Some(&hash),
+            INVALID_REFRESH_TOKEN_DESCRIPTION,
+            now,
+        )
     }
 
-    /// Revokes an access token or refresh token and its entire grant family (RFC 7009).
-    pub fn revoke_token(&self, token: &str) -> Result<(), OAuthError> {
-        self.ensure_enabled()?;
-        if token.trim().is_empty() {
-            return Ok(());
+    /// Whether the member behind `grant` may still use it: `invalid_grant` with
+    /// `invalid_description` when not, `server_error` when that could not be found out.
+    async fn check_grant_access(
+        &self,
+        grant: &OAuthGrant,
+        invalid_description: &str,
+    ) -> Result<(), OAuthError> {
+        match self
+            .live_access
+            .check_live_access(&grant.user_id, &grant.project_id)
+            .await
+        {
+            Ok(Some(access)) if access.allows_mcp() => Ok(()),
+            Ok(_) => Err(invalid_grant(invalid_description)),
+            Err(_) => Err(server_error()),
         }
-        let hash = McpOAuthSecret::hash(token.trim());
-        let mut guard = self.store.write();
-        if let Some(grant_id) = guard.tokens_by_hash.get(&hash).map(|t| t.grant_id.clone()) {
-            revoke_grant_family_locked(&mut guard, &grant_id);
+    }
+
+    /// Issues a pair for a grant this request has been allowed to use, spending the refresh
+    /// token `claim` (by hash) if it is not spent yet.
+    ///
+    /// The grant can be revoked under the request - a replayed code or refresh token, while
+    /// this one was asking about the member - and a pair issued from it then has nothing to
+    /// belong to. That is the replay answer, `invalid_grant` (`TokenEndpoint.issueTokens`).
+    fn issue_tokens(
+        &self,
+        grant_id: &str,
+        claim: Option<&str>,
+        invalid_description: &str,
+        now: DateTime<Utc>,
+    ) -> Result<TokenEndpointResponse, OAuthError> {
+        let mut store = self.store.write();
+        let Some(grant) = store.grants.get(grant_id).filter(|g| !g.revoked).cloned() else {
+            return Err(invalid_grant(invalid_description));
+        };
+        if let Some(token) = claim.and_then(|hash| store.tokens_by_hash.get_mut(hash)) {
+            token.consumed_at.get_or_insert(now);
+        }
+        Ok(issue_token_pair_locked(&mut store, &grant, now))
+    }
+
+    fn revoke_grant(&self, grant_id: &str) {
+        revoke_grant_family_locked(&mut self.store.write(), grant_id);
+    }
+
+    /// Token revocation (`POST /mcp/oauth/revoke`, RFC 7009; `RevocationEndpoint.ts`).
+    ///
+    /// Revoking either token of a connection ends all of it - the grant and everything issued
+    /// under it - because a client that hands back its refresh token while its access token keeps
+    /// working for an hour has not been disconnected. Only the client a token was issued to may
+    /// revoke it; anything else is left alone, and the answer is the same either way, so the
+    /// endpoint cannot be used to test tokens. Authorization codes are not revoked here.
+    pub async fn revoke_token(
+        &self,
+        params: RevocationParams,
+        authorization: Option<&str>,
+    ) -> Result<(), OAuthError> {
+        self.ensure_enabled()?;
+        let client = self
+            .authenticate_client(
+                authorization,
+                params.client_id.as_deref(),
+                params.client_secret.as_deref(),
+            )
+            .await?;
+        let Some(token) = present(params.token.as_deref()) else {
+            return Err(invalid_request("token is required."));
+        };
+        let mut store = self.store.write();
+        let found = find_live_token(&store, token, McpOAuthTokenType::RefreshToken)
+            .or_else(|| find_live_token(&store, token, McpOAuthTokenType::AccessToken));
+        if let Some((_, _, grant)) =
+            found.filter(|(_, _, grant)| grant.client_id == client.client_id)
+        {
+            revoke_grant_family_locked(&mut store, &grant.grant_id);
         }
         Ok(())
     }
@@ -2006,78 +2483,46 @@ impl McpOAuthServer {
         &self,
         raw_token: &str,
         now: DateTime<Utc>,
-    ) -> Result<AuthenticatedOAuthPrincipal, BearerChallenge> {
-        if self.config.disabled {
-            return Err(BearerChallenge::unauthorized(
-                &self.config,
-                "MCP OAuth is disabled on this server.",
-            ));
-        }
-        if !McpOAuthSecret::is_valid_shape(raw_token, McpOAuthTokenType::AccessToken) {
-            return Err(BearerChallenge::unauthorized(
-                &self.config,
-                "The access token is invalid, expired or has been revoked.",
-            ));
+    ) -> Result<AuthenticatedOAuthPrincipal, AccessTokenRefusal> {
+        // Every refusal says the same thing: why a token is refused is for the logs, not for
+        // whoever holds it (AccessTokenAuthenticator).
+        let refused = || BearerChallenge::unauthorized(&self.config, INVALID_TOKEN_DESCRIPTION);
+        if self.config.disabled
+            || !McpOAuthSecret::is_valid_shape(raw_token, McpOAuthTokenType::AccessToken)
+        {
+            return Err(refused().into());
         }
 
         let token_hash = McpOAuthSecret::hash(raw_token);
         let grant = {
             let guard = self.store.read();
-            let Some(stored) = guard.tokens_by_hash.get(&token_hash) else {
-                return Err(BearerChallenge::unauthorized(
-                    &self.config,
-                    "The access token is invalid, expired or has been revoked.",
-                ));
-            };
-            if stored.token_type != McpOAuthTokenType::AccessToken
-                || stored.revoked
-                || now >= stored.expires_at
-            {
-                return Err(BearerChallenge::unauthorized(
-                    &self.config,
-                    "The access token is invalid, expired or has been revoked.",
-                ));
-            }
-            let Some(grant) = guard.grants.get(&stored.grant_id).cloned() else {
-                return Err(BearerChallenge::unauthorized(
-                    &self.config,
-                    "The access token is invalid, expired or has been revoked.",
-                ));
-            };
-            if grant.revoked || grant.resource != self.config.resource() {
-                return Err(BearerChallenge::unauthorized(
-                    &self.config,
-                    "The access token is invalid, expired or has been revoked.",
-                ));
-            }
-            grant
+            let stored = guard
+                .tokens_by_hash
+                .get(&token_hash)
+                .filter(|stored| {
+                    stored.token_type == McpOAuthTokenType::AccessToken
+                        && !stored.revoked
+                        && now < stored.expires_at
+                })
+                .ok_or_else(refused)?;
+            guard
+                .grants
+                .get(&stored.grant_id)
+                .filter(|grant| !grant.revoked && self.config.is_this_resource(&grant.resource))
+                .cloned()
+                .ok_or_else(refused)?
         };
 
-        // Uncached live access check on EVERY tool invocation
+        // Uncached live access check on EVERY tool invocation. A lookup that fails is not a
+        // refusal: as in Node, where the exception reaches the App's error handler, the request
+        // fails with a 500 and the client keeps its token to try again.
         let live = self
             .live_access
             .check_live_access(&grant.user_id, &grant.project_id)
             .await
-            .ok()
-            .flatten()
-            .ok_or_else(|| {
-                BearerChallenge::unauthorized(
-                    &self.config,
-                    "You are no longer a member of the project this MCP client is connected to.",
-                )
-            })?;
-
-        if !live.user_active
-            || !live.project_active
-            || !live.is_project_member
-            || !live.has_authorize_mcp_permission
-            || !live.sso_fresh
-        {
-            return Err(BearerChallenge::unauthorized(
-                &self.config,
-                "Access to this project is no longer active or SSO re-authentication is required.",
-            ));
-        }
+            .map_err(AccessTokenRefusal::LookupFailed)?
+            .filter(LiveUserAccess::allows_mcp)
+            .ok_or_else(refused)?;
 
         let can_write = McpOAuthScope::grants_write(&grant.scopes);
         let iat = now.timestamp();
@@ -2093,10 +2538,11 @@ impl McpOAuthServer {
             iat,
             exp: iat + DELEGATION_TOKEN_TTL_SECS,
         };
-        let delegation_token = sign_hs256_jwt(&delegation_payload, &self.config.token_signing_key)
-            .map_err(|_| {
-                BearerChallenge::unauthorized(&self.config, "Could not mint delegation token.")
-            })?;
+        // Signing fails only if the claims cannot be serialized, which these fields cannot.
+        let key = &self.config.token_signing_key;
+        let delegation_token = sign_hs256_jwt(&delegation_payload, key)
+            .ok()
+            .ok_or_else(refused)?;
 
         Ok(AuthenticatedOAuthPrincipal {
             grant_id: grant.grant_id,
@@ -2153,7 +2599,6 @@ fn issue_token_pair_locked(
         StoredToken {
             token_type: McpOAuthTokenType::AccessToken,
             grant_id: grant.grant_id.clone(),
-            client_id: grant.client_id.clone(),
             redirect_uri: None,
             code_challenge: None,
             expires_at: now + ChronoDuration::seconds(ACCESS_TOKEN_TTL_SECS),
@@ -2166,7 +2611,6 @@ fn issue_token_pair_locked(
         StoredToken {
             token_type: McpOAuthTokenType::RefreshToken,
             grant_id: grant.grant_id.clone(),
-            client_id: grant.client_id.clone(),
             redirect_uri: None,
             code_challenge: None,
             expires_at: now + ChronoDuration::seconds(REFRESH_TOKEN_TTL_SECS),
@@ -2184,10 +2628,60 @@ fn issue_token_pair_locked(
     }
 }
 
-fn revoke_grant_family_locked(store: &mut OAuthStore, grant_id: &str) {
-    if let Some(grant) = store.grants.get_mut(grant_id) {
-        grant.revoked = true;
+/// The token `secret` names and its grant, both still standing, with the token's hash
+/// (`McpOAuthTokenService.findBySecret`: a secret of the wrong shape is never looked up).
+fn find_live_token(
+    store: &OAuthStore,
+    secret: &str,
+    token_type: McpOAuthTokenType,
+) -> Option<(String, StoredToken, OAuthGrant)> {
+    if !McpOAuthSecret::is_valid_shape(secret, token_type) {
+        return None;
     }
+    let hash = McpOAuthSecret::hash(secret);
+    let token = store
+        .tokens_by_hash
+        .get(&hash)
+        .filter(|t| t.token_type == token_type && !t.revoked)?
+        .clone();
+    // Revoking a grant revokes its tokens too, so a live token's grant is live; checked anyway.
+    let grant = store.grants.get(&token.grant_id);
+    let grant = grant.filter(|g| !g.revoked)?.clone();
+    Some((hash, token, grant))
+}
+
+/// A refresh may narrow the access it was issued with or keep it, never widen it
+/// (RFC 6749 section 6); asking for more goes through the consent screen again.
+fn assert_scope_not_widened(
+    scope: Option<&str>,
+    granted: &[McpOAuthScope],
+) -> Result<(), OAuthError> {
+    let Some(scope) = present(scope) else {
+        return Ok(());
+    };
+    if !McpOAuthScope::is_well_formed(scope) {
+        return Err(OAuthError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+            "scope must be a space-delimited list of scope names.",
+        ));
+    }
+    let (requested, _unknown) = McpOAuthScope::parse_list(scope);
+    if !McpOAuthScope::satisfies(granted, &requested) {
+        return Err(OAuthError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+            "A refresh token cannot be exchanged for more access than it was issued with. Start authorization again to request more.",
+        ));
+    }
+    Ok(())
+}
+
+fn revoke_grant_family_locked(store: &mut OAuthStore, grant_id: &str) {
+    store
+        .grants
+        .entry(grant_id.to_string())
+        .and_modify(|grant| grant.revoked = true);
     for tok in store.tokens_by_hash.values_mut() {
         if tok.grant_id == grant_id {
             tok.revoked = true;
@@ -2195,116 +2689,178 @@ fn revoke_grant_family_locked(store: &mut OAuthStore, grant_id: &str) {
     }
 }
 
-/// Parses an HTTP `Authorization: Basic <base64>` header into `(client_id, client_secret)`.
-pub fn parse_basic_client_auth(headers: &HeaderMap) -> Option<(String, String)> {
-    let raw = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
-    let b64 = raw.strip_prefix("Basic ")?.trim();
-    let decoded = STANDARD.decode(b64).ok()?;
-    let text = String::from_utf8(decoded).ok()?;
-    let (id, secret) = text.split_once(':')?;
-    let id_dec = percent_encoding::percent_decode_str(id)
-        .decode_utf8()
-        .ok()?
-        .into_owned();
-    let sec_dec = percent_encoding::percent_decode_str(secret)
-        .decode_utf8()
-        .ok()?
-        .into_owned();
-    Some((id_dec, sec_dec))
-}
+/// What `WWW-Authenticate` says beside the 401 to a client that tried HTTP Basic and failed
+/// (RFC 6749 section 5.2; `BASIC_CHALLENGE` in `ClientAuthentication.ts`). A public client that
+/// sent no `Authorization` header is not told to.
+pub const BASIC_CLIENT_CHALLENGE: &str = "Basic realm=\"OneUptime MCP\", charset=\"UTF-8\"";
 
-fn resolve_client_credentials(
-    params: &TokenEndpointParams,
-    basic_auth: Option<(&str, &str)>,
-) -> Result<(String, Option<String>), OAuthError> {
-    if let Some((bid, bsec)) = basic_auth {
-        if let Some(ref pid) = params.client_id {
-            if pid != bid {
-                return Err(OAuthError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "invalid_client",
-                    "Mismatched client_id between Basic header and request body",
-                ));
-            }
-        }
-        return Ok((bid.to_string(), Some(bsec.to_string())));
-    }
-    let cid = params
-        .client_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            OAuthError::new(
-                StatusCode::UNAUTHORIZED,
-                "invalid_client",
-                "client_id is required",
-            )
-        })?;
-    Ok((cid.to_string(), params.client_secret.clone()))
-}
+const INVALID_BASIC_DESCRIPTION: &str =
+    "The Authorization header is not valid HTTP Basic client credentials.";
 
-fn verify_client_authentication(
-    client: &RegisteredOAuthClient,
-    presented_secret: Option<&str>,
-    used_basic: bool,
-) -> Result<(), OAuthError> {
-    match client.token_endpoint_auth_method {
-        ClientAuthMethod::None => Ok(()),
-        ClientAuthMethod::ClientSecretBasic => {
-            if !used_basic {
-                return Err(OAuthError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "invalid_client",
-                    "Client requires HTTP Basic authentication",
-                ));
-            }
-            verify_stored_client_secret(client, presented_secret)
-        }
-        ClientAuthMethod::ClientSecretPost => {
-            if used_basic {
-                return Err(OAuthError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "invalid_client",
-                    "Client requires client_secret_post authentication",
-                ));
-            }
-            verify_stored_client_secret(client, presented_secret)
-        }
-    }
-}
+/// Base64 the way `Buffer.from(value, "base64")` reads it: padding optional, stray low bits of
+/// the last character ignored.
+const LENIENT_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true),
+);
 
-fn verify_stored_client_secret(
-    client: &RegisteredOAuthClient,
-    presented: Option<&str>,
-) -> Result<(), OAuthError> {
-    let secret = presented.unwrap_or("");
-    let expected_hash = client.client_secret_hash.as_deref().unwrap_or("");
-    if !McpOAuthSecret::is_valid_client_secret_shape(secret)
-        || !McpOAuthSecret::is_hash_equal(&McpOAuthSecret::hash(secret), expected_hash)
+/// HTTP Basic client credentials (RFC 6749 section 2.3.1) from an `Authorization` header value,
+/// as `ClientAuthentication.readBasicCredentials` reads them.
+///
+/// `Ok(None)` for any other scheme: a Bearer header at the token endpoint is simply not client
+/// authentication. A Basic header that is not base64 of `<id>:<secret>`, each form-encoded, with
+/// a non-empty id, is `invalid_client` with the Basic challenge.
+pub fn parse_basic_client_auth(
+    authorization: &str,
+) -> Result<Option<(String, String)>, OAuthError> {
+    let Some(encoded) = strip_auth_scheme(authorization, "Basic") else {
+        return Ok(None);
+    };
+    let encoded = encoded.trim();
+    let digits = encoded.trim_end_matches('=');
+    let padding = encoded.len() - digits.len();
+    if digits.is_empty()
+        || padding > 2
+        || !digits
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
     {
+        return Err(invalid_client(INVALID_BASIC_DESCRIPTION, true));
+    }
+    // A last group of one character carries no whole byte; Buffer.from drops it.
+    let whole = &digits[..digits.len() - usize::from(digits.len() % 4 == 1)];
+    let decoded = LENIENT_BASE64.decode(whole).unwrap_or_default();
+    let decoded = String::from_utf8_lossy(&decoded);
+    let credentials = decoded
+        .split_once(':')
+        .filter(|(id, _)| !id.is_empty())
+        .and_then(|(id, secret)| Some((form_decode(id)?, form_decode(secret)?)));
+    match credentials {
+        Some(credentials) => Ok(Some(credentials)),
+        None => Err(invalid_client(INVALID_BASIC_DESCRIPTION, true)),
+    }
+}
+
+/// The credentials after `scheme` in an `Authorization` header value, matched as
+/// `/^<scheme>\s+(.*)$/i` matches them: the scheme in any case, then at least one space.
+pub(crate) fn strip_auth_scheme<'a>(value: &'a str, scheme: &str) -> Option<&'a str> {
+    let rest = value
+        .get(..scheme.len())
+        .filter(|head| head.eq_ignore_ascii_case(scheme))
+        .and_then(|_| value.get(scheme.len()..))?;
+    let credentials = rest.trim_start_matches(char::is_whitespace);
+    (credentials.len() < rest.len()).then_some(credentials)
+}
+
+/// `decodeURIComponent(value.replace(/\+/g, " "))`: `None` where that throws - a `%` not
+/// followed by two hex digits, or bytes that are not UTF-8.
+fn form_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'+' => decoded.push(b' '),
+            b'%' => {
+                let hex = value
+                    .get(index + 1..index + 3)
+                    .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
+                decoded.push(u8::from_str_radix(hex, 16).ok()?);
+                index += 2;
+            }
+            other => decoded.push(other),
+        }
+        index += 1;
+    }
+    String::from_utf8(decoded).ok()
+}
+
+/// A parameter as `OAuthHttp.getString` reads it: an empty value is no value.
+fn present(value: Option<&str>) -> Option<&str> {
+    value.filter(|v| !v.is_empty())
+}
+
+fn invalid_request(description: impl Into<String>) -> OAuthError {
+    OAuthError::new(StatusCode::BAD_REQUEST, "invalid_request", description)
+}
+
+fn invalid_target(resource: &str) -> OAuthError {
+    OAuthError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_target",
+        format!("The resource must be {resource}."),
+    )
+}
+
+/// The access an authorization request asks for (`AuthorizationRequest.readScopes`).
+///
+/// Scopes this server does not issue are ignored, as RFC 6749 section 3.3 allows - clients
+/// habitually append `openid`, `profile` or `email`. A request naming no access scope gets the
+/// least there is, read-only, and write is spelled out as read and write.
+fn read_requested_scopes(scope: Option<&str>) -> Result<Vec<McpOAuthScope>, OAuthError> {
+    let scope = scope.unwrap_or_default();
+    if scope.is_empty() {
+        return Ok(vec![McpOAuthScope::Read]);
+    }
+    if !McpOAuthScope::is_well_formed(scope) {
         return Err(OAuthError::new(
-            StatusCode::UNAUTHORIZED,
-            "invalid_client",
-            "Invalid client_secret",
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+            "scope must be a space-delimited list of scope names.",
         ));
     }
-    Ok(())
+    let (mut scopes, _ignored) = McpOAuthScope::parse_list(scope);
+    if !scopes.contains(&McpOAuthScope::Read) {
+        scopes.insert(0, McpOAuthScope::Read);
+    }
+    Ok(scopes)
 }
 
-fn build_oauth_redirect(base: &str, params: &[(&str, &str)], state: Option<&str>) -> String {
-    let mut url = match Url::parse(base) {
-        Ok(u) => u,
-        Err(_) => return base.to_string(),
-    };
-    {
-        let mut qp = url.query_pairs_mut();
-        for &(k, v) in params {
-            qp.append_pair(k, v);
-        }
-        if let Some(st) = state {
-            qp.append_pair("state", st);
-        }
+/// A consent call that failed for a reason nobody chose the words of - a lookup that could not
+/// be made - says only that it failed: its message can describe the inside of the server
+/// (`ConsentEndpoint.respond`).
+fn consent_failed() -> OAuthError {
+    OAuthError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "server_error",
+        "Something went wrong on our side. Please try again in a few minutes.",
+    )
+}
+
+fn invalid_grant(description: &str) -> OAuthError {
+    OAuthError::new(StatusCode::BAD_REQUEST, "invalid_grant", description)
+}
+
+/// A fault of ours; the cause goes to the log, never into the response.
+fn server_error() -> OAuthError {
+    OAuthError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "server_error",
+        "The authorization server encountered an unexpected error.",
+    )
+}
+
+fn invalid_client(description: impl Into<String>, used_basic: bool) -> OAuthError {
+    let err = OAuthError::new(StatusCode::UNAUTHORIZED, "invalid_client", description);
+    if used_basic {
+        err.with_challenge(BASIC_CLIENT_CHALLENGE)
+    } else {
+        err
     }
-    url.to_string()
+}
+
+/// `base` with the response parameters (and `state`, when the request had one) appended. Every
+/// redirect URI reaching here was parsed when it was registered or matched; one that somehow
+/// does not parse is returned as it is.
+fn build_oauth_redirect(base: &str, params: &[(&str, &str)], state: Option<&str>) -> String {
+    let append = |mut url: Url| {
+        let state = state.map(|st| ("state", st));
+        url.query_pairs_mut()
+            .extend_pairs(params.iter().copied().chain(state));
+        url.to_string()
+    };
+    let unparsed = base.to_string();
+    Url::parse(base).map_or(unparsed, append)
 }

@@ -77,7 +77,7 @@ async fn start_mock_llm_server(
                         "prompt_tokens": 120,
                         "completion_tokens": 30,
                         "total_tokens": 150,
-                        "prompt_tokens_details": { "cached_tokens": 40, "cache_creation_tokens": 10 }
+                        "prompt_tokens_details": { "cached_tokens": 40, "cache_write_tokens": 10 }
                     }
                 }))
                 .into_response()
@@ -343,7 +343,9 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
         llm_provider_config: LLMProviderConfig {
             llm_type: LlmType::AzureOpenAI,
             api_key: Some("az-key".to_string()),
-            base_url: Some(format!("http://mock-llm.test:{port}/azure")),
+            base_url: Some(format!(
+                "http://mock-llm.test:{port}/azure/openai/deployments/gpt-deploy"
+            )),
             model_name: Some("gpt-deploy".to_string()),
             is_global_provider: false,
             request_timeout_in_seconds: None,
@@ -404,7 +406,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
     let anth_resp = client.complete(&anth_req).await?;
     assert_eq!(
         anth_resp.content,
-        format!("anthropic-max={}", 1000 + DEFAULT_THINKING_RESERVE_TOKENS)
+        format!("anthropic-max={}", 1000 + THINKING_ROOM_TOKENS)
     );
     assert_eq!(anth_resp.stop_reason, Some(StopReason::Length));
     assert_eq!(
@@ -506,12 +508,13 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
             .as_secs(),
         MAX_PROVIDER_TIMEOUT_SECS
     );
+    // A request's own timeout wins as it is (Node's buildRequestPolicy).
     assert_eq!(
         compat_req
             .llm_provider_config
             .effective_timeout(Some(100))
-            .as_secs(),
-        MIN_PROVIDER_TIMEOUT_SECS
+            .as_millis(),
+        100
     );
     let compat_resp = client.complete(&compat_req).await?;
     assert_eq!(compat_resp.content, "stream-answer");
@@ -582,7 +585,9 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
         .err()
         .ok_or("expected 500")?;
     assert!(!withheld.to_string().contains("secret prompt"));
-    assert!(withheld.to_string().contains("details withheld"));
+    assert!(withheld.to_string().ends_with(
+        ": OpenAICompatible API request failed. Review the provider configuration and try again."
+    ));
 
     // SSRF Policy: isGlobalProvider=true allows RFC1918 ClusterIP while STILL blocking loopback/link-local/IMDS
     let global_policy = build_llm_ssrf_policy(true, Vec::new());

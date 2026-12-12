@@ -27,14 +27,16 @@ use thiserror::Error;
 
 pub use agentic::{
     build_observability_toolbox_definitions, build_structured_output_instructions,
-    build_structured_output_repair_prompt, extract_json_from_text, parse_output_json_schema,
+    build_structured_output_repair_prompt, extract_json_from_text, format_schema_validation_errors,
+    parse_and_validate_structured_output, parse_output_json_schema,
     strip_json_comments_and_trailing_commas, validate_against_json_schema, AgenticStepRunRequest,
     AgenticStepRunResult, AgenticStepRunner, AgenticStepToolExecutionSummary, AgenticToolSource,
     ExternalMcpToolExecutor, ExternalReadOnlyMcpTool, ExtractedJson, InMemoryObservabilityExecutor,
     JsonExtractionMethod, JsonSchemaValidationError, LlmCompletionBackend,
-    ObservabilityToolExecutor, ToolExecutionOutcome, AGENTIC_OBSERVABILITY_TOOL_NAMES,
-    DEFAULT_AGENTIC_MAX_STEPS, DEFAULT_AGENTIC_MAX_TOOL_CALLS, DEFAULT_SCHEMA_REPAIR_ATTEMPTS,
-    MAX_AGENTIC_MAX_STEPS, MAX_OUTPUT_SCHEMA_BYTES, MAX_SCHEMA_DEPTH, MAX_SCHEMA_REPAIR_ATTEMPTS,
+    ObservabilityToolExecutor, StructuredOutputFailure, StructuredOutputMatch,
+    ToolExecutionOutcome, AGENTIC_OBSERVABILITY_TOOL_NAMES, DEFAULT_AGENTIC_MAX_STEPS,
+    DEFAULT_AGENTIC_MAX_TOOL_CALLS, DEFAULT_SCHEMA_REPAIR_ATTEMPTS, MAX_AGENTIC_MAX_STEPS,
+    MAX_OUTPUT_SCHEMA_BYTES, MAX_PATTERN_LENGTH, MAX_SCHEMA_DEPTH, MAX_SCHEMA_REPAIR_ATTEMPTS,
     MAX_VALIDATION_DEPTH, MAX_VALIDATION_ERRORS, MIN_AGENTIC_MAX_STEPS,
 };
 pub use governance::{
@@ -64,16 +66,16 @@ pub use governance::{
     WORKSPACE_CHAT_RUN_WALL_CLOCK_MS,
 };
 pub use llm::{
-    build_llm_ssrf_policy, build_provider_request_body, parse_provider_response,
-    parse_tool_arguments, scrub_internal_addresses, AnthropicPromptCache, DnsLookup, LLMClient,
-    LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig, LLMReplyReasoning,
-    LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall, LLMToolDefinition, LLMUsage,
-    LlmError, LlmType, MessageRole, ModelReasoning, ModelReasoningReading, RequestAdaptation,
-    RequestAdaptationCache, StaticDnsLookup, StopReason, SystemDnsLookup, TokenLimitParam,
-    DEFAULT_THINKING_RESERVE_TOKENS, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
+    build_llm_ssrf_policy, build_provider_request_body, describe_provider_http_error,
+    parse_provider_response, parse_tool_arguments, scrub_internal_addresses, AnthropicPromptCache,
+    DnsLookup, LLMClient, LLMCompletionRequest, LLMCompletionResponse, LLMMessage,
+    LLMProviderConfig, LLMReplyReasoning, LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall,
+    LLMToolDefinition, LLMUsage, LlmError, LlmType, MessageRole, ModelReasoning,
+    ModelReasoningReading, RequestAdaptation, RequestAdaptationCache, StaticDnsLookup, StopReason,
+    SystemDnsLookup, TokenLimitParam, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
     LLM_PROVIDER_DEFAULT_TIMEOUT_SECS, LLM_PROVIDER_MAX_ANSWER_BYTES,
     MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS, MAX_STREAMED_TOOL_CALLS,
-    MIN_PROVIDER_TIMEOUT_SECS, OLLAMA_DEFAULT_TIMEOUT_SECS,
+    MIN_PROVIDER_TIMEOUT_SECS, OLLAMA_DEFAULT_TIMEOUT_SECS, THINKING_ROOM_TOKENS,
 };
 pub use pipelines::{
     AiState, AutoMergeDecision, AutoMergeEligibilityGate, CodeFixTaskRecord, CommandPolicyVerdict,
@@ -139,7 +141,10 @@ impl From<GovernanceError> for AiError {
 impl From<LlmError> for AiError {
     fn from(err: LlmError) -> Self {
         match err {
-            LlmError::InvalidConfig(m) | LlmError::SsrfBlocked(m) => Self::BadData(m),
+            LlmError::InvalidConfig(m)
+            | LlmError::SsrfBlocked(m)
+            | LlmError::Unanswered(m)
+            | LlmError::ProviderHttp { message: m, .. } => Self::BadData(m),
             other => Self::Internal(other.to_string()),
         }
     }

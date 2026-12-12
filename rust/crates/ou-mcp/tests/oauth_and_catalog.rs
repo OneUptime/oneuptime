@@ -11,7 +11,7 @@ use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
 use ou_http_kit::AllowlistEntry;
 use ou_mcp::*;
 use serde_json::{json, Map, Value};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -214,11 +214,14 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .ok_or("t0")?;
 
     // DCR confidential client (client_secret_basic)
-    let reg = oauth.register_client(RegisterClientRequest {
-        client_name: "Cursor IDE".to_string(),
-        redirect_uris: vec!["http://127.0.0.1:4567/callback".to_string()],
-        token_endpoint_auth_method: Some(ClientAuthMethod::ClientSecretBasic),
-    })?;
+    let reg = oauth.register_client(
+        ClientMetadata::parse_registration_request(&json!({
+            "client_name": "Cursor IDE",
+            "redirect_uris": ["http://127.0.0.1:4567/callback"],
+            "token_endpoint_auth_method": "client_secret_basic",
+        }))?,
+        t0,
+    )?;
     let client_secret = reg.client_secret.clone().ok_or("expected client_secret")?;
 
     // PKCE `plain` MUST be rejected!
@@ -283,24 +286,54 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .await?;
     assert!(redir.contains(&code) && redir.contains("iss="));
 
-    // Wrong PKCE verifier rejected
+    let basic = format!(
+        "Basic {}",
+        STANDARD.encode(format!("{}:{client_secret}", reg.client_id))
+    );
+
+    // Wrong PKCE verifier rejected, and the code is spent by the attempt: a code gets one
+    // (TokenEndpoint.exchangeAuthorizationCode).
+    let code_exchange = |code: &str, verifier: String| TokenEndpointParams {
+        grant_type: "authorization_code".to_string(),
+        code: Some(code.to_string()),
+        redirect_uri: Some("http://127.0.0.1:4567/callback".to_string()),
+        code_verifier: Some(verifier),
+        ..TokenEndpointParams::default()
+    };
     assert!(oauth
         .exchange_token(
-            TokenEndpointParams {
-                grant_type: "authorization_code".to_string(),
-                code: Some(code.clone()),
-                redirect_uri: Some("http://127.0.0.1:4567/callback".to_string()),
-                code_verifier: Some("b".repeat(64)),
-                refresh_token: None,
-                client_id: None,
-                client_secret: None,
-                resource: None,
-            },
-            Some((&reg.client_id, &client_secret)),
-            t0,
+            code_exchange(&code, "b".repeat(64)),
+            Some(basic.as_str()),
+            t0
         )
         .await
         .is_err());
+    assert!(oauth
+        .exchange_token(
+            code_exchange(&code, verifier.clone()),
+            Some(basic.as_str()),
+            t0
+        )
+        .await
+        .is_err());
+    let auth_req = oauth
+        .start_authorization(
+            AuthorizeParams {
+                response_type: "code".to_string(),
+                client_id: reg.client_id.clone(),
+                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
+                code_challenge: challenge.clone(),
+                code_challenge_method: "S256".to_string(),
+                scope: Some("mcp:read mcp:write offline_access".to_string()),
+                state: Some("st-ok".to_string()),
+                resource: None,
+            },
+            t0,
+        )
+        .await?;
+    let (code, _) = oauth
+        .approve_consent(&auth_req.request_id, "user-1", "proj-1", None, t0)
+        .await?;
 
     // Valid exchange
     let tok1 = oauth
@@ -314,8 +347,9 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_id: None,
                 client_secret: None,
                 resource: None,
+                scope: None,
             },
-            Some((&reg.client_id, &client_secret)),
+            Some(basic.as_str()),
             t0,
         )
         .await?;
@@ -333,7 +367,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     let principal = oauth
         .authenticate_access_token(&tok1.access_token, t0)
         .await
-        .map_err(|e| e.error_description)?;
+        .map_err(|e| format!("{e:?}"))?;
     assert_ne!(principal.delegation_token, tok1.access_token);
     assert!(principal.can_write);
     let del_payload = oauth.verify_delegation_token(&principal.delegation_token, t0)?;
@@ -372,15 +406,17 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_id: None,
                 client_secret: None,
                 resource: None,
+                scope: None,
             },
-            Some((&reg.client_id, &client_secret)),
+            Some(basic.as_str()),
             t_rot,
         )
         .await?;
     assert_ne!(tok2.refresh_token, tok1.refresh_token);
 
-    // Replay old rt1 within 60s grace -> invalid_grant, but tok2 STILL valid!
-    assert!(oauth
+    // Replay old rt1 within 60s grace: a retry whose answer was lost gets a pair of its own
+    // (TokenEndpoint.exchangeRefreshToken), and tok2 STILL works.
+    let tok2b = oauth
         .exchange_token(
             TokenEndpointParams {
                 grant_type: "refresh_token".to_string(),
@@ -391,12 +427,13 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_id: None,
                 client_secret: None,
                 resource: None,
+                scope: None,
             },
-            Some((&reg.client_id, &client_secret)),
+            Some(basic.as_str()),
             t_rot + ChronoDuration::seconds(30),
         )
-        .await
-        .is_err());
+        .await?;
+    assert_ne!(tok2b.refresh_token, tok2.refresh_token);
     assert!(oauth
         .authenticate_access_token(&tok2.access_token, t_rot + ChronoDuration::seconds(31))
         .await
@@ -414,8 +451,9 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_id: None,
                 client_secret: None,
                 resource: None,
+                scope: None,
             },
-            Some((&reg.client_id, &client_secret)),
+            Some(basic.as_str()),
             t_rot + ChronoDuration::seconds(65),
         )
         .await
@@ -425,23 +463,17 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .await
         .is_err());
 
-    // 6. Fail-closed DCR rate limiter (returns 503 when cache offline) + IPv6 /64 bucketing
-    assert_eq!(
-        ip_rate_limit_key(IpAddr::V6("2001:db8:abcd:0012::1".parse::<Ipv6Addr>()?)),
-        ip_rate_limit_key(IpAddr::V6(
-            "2001:db8:abcd:0012:ffff::99".parse::<Ipv6Addr>()?
-        ))
-    );
+    // 6. Fail-closed DCR rate limiter (returns 503 when cache offline)
     let failing_rl = Arc::new(McpRateLimiter::new(Arc::new(AlwaysFailingCache)));
     let dcr_err = failing_rl
-        .check(McpRateLimitBucket::Register, "1.2.3.4", t0)
+        .check(McpRateLimitBucket::Register, "1.2.3.4", None)
         .await
         .err()
         .ok_or("expected fail-closed 503")?;
-    assert_eq!(dcr_err.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(dcr_err, ou_mcp::RateLimitRefusal::Unavailable);
     // Fail-open buckets continue working when cache is offline
     assert!(failing_rl
-        .check(McpRateLimitBucket::McpRequestIp, "1.2.3.4", t0)
+        .check(McpRateLimitBucket::McpRequest, "1.2.3.4", Some("key"))
         .await
         .is_ok());
 
@@ -480,13 +512,8 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     }
 
     // parse_basic_client_auth helper
-    let mut hdrs = axum::http::HeaderMap::new();
-    hdrs.insert(
-        header::AUTHORIZATION,
-        format!("Basic {}", STANDARD.encode("cid%201:sec%3A2")).parse()?,
-    );
     assert_eq!(
-        parse_basic_client_auth(&hdrs),
+        parse_basic_client_auth(&format!("Basic {}", STANDARD.encode("cid%201:sec%3A2")))?,
         Some(("cid 1".to_string(), "sec:2".to_string()))
     );
 

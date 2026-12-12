@@ -368,9 +368,10 @@ impl AIBillingService {
             return Err(GovernanceError::AiDisabled);
         }
 
+        // Node's needsRecharge: below the threshold, not at it.
         let needs_recharge = state.balance_usd_cents < estimated_cost_cents
             || (state.auto_recharge_enabled
-                && state.balance_usd_cents <= state.auto_recharge_when_below_cents);
+                && state.balance_usd_cents < state.auto_recharge_when_below_cents);
 
         if needs_recharge && state.auto_recharge_enabled && state.auto_recharge_amount_cents > 0 {
             let in_backoff = state.auto_recharge_last_failed_at.is_some_and(|failed_at| {
@@ -382,9 +383,8 @@ impl AIBillingService {
             }
         }
 
-        let updated = self
-            .get_project(project_id)
-            .ok_or_else(|| GovernanceError::ProjectNotFound(project_id.to_string()))?;
+        // Projects are never removed, so the project read above is still here.
+        let updated = self.get_project(project_id).unwrap_or(state);
 
         if updated.balance_usd_cents < estimated_cost_cents.max(1) && estimated_cost_cents > 0 {
             if !updated.auto_recharge_enabled || updated.auto_recharge_amount_cents <= 0 {
@@ -455,7 +455,7 @@ impl AIBillingService {
             if !state.auto_recharge_enabled || state.auto_recharge_amount_cents <= 0 {
                 return Ok(false);
             }
-            if state.balance_usd_cents > state.auto_recharge_when_below_cents {
+            if state.balance_usd_cents >= state.auto_recharge_when_below_cents {
                 return Ok(false);
             }
             if let Some(failed_at) = state.auto_recharge_last_failed_at {
@@ -470,21 +470,25 @@ impl AIBillingService {
                 .charge(project_id, state.auto_recharge_amount_cents)
                 .await
             {
+                // Projects are never removed, so the project read above is
+                // still here to update.
                 Ok(()) => {
-                    let mut guard = self.projects.write();
-                    if let Some(s) = guard.get_mut(project_id) {
-                        s.balance_usd_cents = s
-                            .balance_usd_cents
-                            .saturating_add(state.auto_recharge_amount_cents);
-                        s.auto_recharge_last_failed_at = None;
-                    }
+                    self.projects
+                        .write()
+                        .entry(project_id.to_string())
+                        .and_modify(|s| {
+                            s.balance_usd_cents = s
+                                .balance_usd_cents
+                                .saturating_add(state.auto_recharge_amount_cents);
+                            s.auto_recharge_last_failed_at = None;
+                        });
                     Ok(true)
                 }
                 Err(msg) => {
-                    let mut guard = self.projects.write();
-                    if let Some(s) = guard.get_mut(project_id) {
-                        s.auto_recharge_last_failed_at = Some(now);
-                    }
+                    self.projects
+                        .write()
+                        .entry(project_id.to_string())
+                        .and_modify(|s| s.auto_recharge_last_failed_at = Some(now));
                     Err(GovernanceError::RechargePaymentFailed(msg))
                 }
             }
@@ -872,6 +876,45 @@ struct PagerState {
     next_id: u64,
 }
 
+/// A count as JavaScript's `toLocaleString("en-US")` writes it: 12,345.
+fn en_us_count(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A tool argument read as Node's pager reads it: a number floored, text
+/// by `parseInt(text, 10)`, anything else (or no digits) none.
+fn js_integer_argument(value: Option<&Value>) -> Option<i64> {
+    let number = match value? {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(text) => {
+            let text = text.trim_start_matches(|c: char| {
+                c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
+            });
+            let (negative, unsigned) = match text.strip_prefix('-') {
+                Some(rest) => (true, rest),
+                None => (false, text.strip_prefix('+').unwrap_or(text)),
+            };
+            let digits: String = unsigned.chars().take_while(char::is_ascii_digit).collect();
+            let magnitude = digits.parse::<f64>().ok()?;
+            if negative {
+                -magnitude
+            } else {
+                magnitude
+            }
+        }
+        _ => return None,
+    };
+    Some(number.floor() as i64)
+}
+
 impl Default for ToolOutputPager {
     fn default() -> Self {
         Self::new(TOOL_OUTPUT_PAGE_CHARS)
@@ -928,8 +971,10 @@ impl ToolOutputPager {
             .map(|h| format!(" {h}"))
             .unwrap_or_default();
         let continuation_note = format!(
-            "[This output is {total_chars} characters long and nothing was cut: you are seeing the first {}. To read the rest, call {READ_TOOL_OUTPUT_TOOL_NAME} with outputId=\"{output_id}\" and offset={}.{hint_suffix}]",
-            self.page_chars, self.page_chars
+            "[This output is {} characters long and nothing was cut: you are seeing the first {}. To read the rest, call {READ_TOOL_OUTPUT_TOOL_NAME} with outputId=\"{output_id}\" and offset={}.{hint_suffix}]",
+            en_us_count(total_chars),
+            en_us_count(self.page_chars),
+            self.page_chars
         );
         let combined = format!("{first_page}\n{continuation_note}");
         PagedToolOutput {
@@ -989,19 +1034,18 @@ impl ToolOutputPager {
             .ok_or_else(|| {
                 "outputId is required — use the outputId named in the long output's note (e.g. \"out-1\").".to_string()
             })?;
-        let offset = args.get("offset").and_then(|v| {
-            v.as_i64()
-                .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-        });
-        let length = args.get("length").and_then(|v| {
-            v.as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-                .or_else(|| v.as_str().and_then(|s| s.parse::<usize>().ok()))
-        });
+        // Node: a number as it is, text by parseInt, floored; a length is at
+        // least 1.
+        let offset = js_integer_argument(args.get("offset"));
+        let length = js_integer_argument(args.get("length"))
+            .map(|n| usize::try_from(n.max(1)).unwrap_or(usize::MAX));
         let page = self.read(output_id, offset, length)?;
         let header = format!(
             "{} — characters {}–{} of {}",
-            page.label, page.offset, page.end, page.total_chars
+            page.label,
+            en_us_count(page.offset),
+            en_us_count(page.end),
+            en_us_count(page.total_chars)
         );
         let footer = if page.has_more {
             format!(
@@ -1028,12 +1072,14 @@ impl ToolOutputPager {
             .insert(id.clone(), StoredOutput { label, chars });
         guard.order.push_back(id.clone());
 
+        // Every id in the order has its output, so each pass releases one.
         while guard.stored_chars > self.max_stored_chars && guard.order.len() > 1 {
-            if let Some(oldest_id) = guard.order.pop_front() {
-                if let Some(removed) = guard.outputs.remove(&oldest_id) {
-                    guard.stored_chars = guard.stored_chars.saturating_sub(removed.chars.len());
-                }
-            }
+            let released = guard
+                .order
+                .pop_front()
+                .and_then(|oldest_id| guard.outputs.remove(&oldest_id))
+                .map_or(0, |removed| removed.chars.len());
+            guard.stored_chars = guard.stored_chars.saturating_sub(released);
         }
         id
     }
@@ -1109,27 +1155,22 @@ pub fn canonical_arguments(value: &Value) -> String {
 
 fn stable_stringify(value: &Value) -> String {
     match value {
-        Value::Null => "null".to_string(),
         Value::Array(items) => {
             let parts: Vec<String> = items.iter().map(stable_stringify).collect();
             format!("[{}]", parts.join(","))
         }
         Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let parts: Vec<String> = keys
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_unstable_by_key(|(key, _)| *key);
+            let parts: Vec<String> = entries
                 .into_iter()
-                .map(|k| {
-                    let key_json = serde_json::to_string(k).unwrap_or_else(|_| "\"\"".to_string());
-                    let val_str = map
-                        .get(k)
-                        .map_or_else(|| "null".to_string(), stable_stringify);
-                    format!("{key_json}:{val_str}")
+                .map(|(key, value)| {
+                    format!("{}:{}", Value::String(key.clone()), stable_stringify(value))
                 })
                 .collect();
             format!("{{{}}}", parts.join(","))
         }
-        other => serde_json::to_string(other).unwrap_or_else(|_| "null".to_string()),
+        other => other.to_string(),
     }
 }
 
@@ -1713,21 +1754,67 @@ fn redact_public_ips(text: &str) -> (String, usize) {
 }
 
 /// Sanitizes untrusted telemetry/user/webhook text onto a single redacted, length-bounded line.
+///
+/// Node's `untrustedLine`: white space (JavaScript's `\s`) collapsed, the
+/// text redacted, then held to `max_length` as `PromptText.fitToLength`
+/// holds it.
 pub fn untrusted_line(text: &str, max_length: usize) -> String {
-    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let redacted = ToolResultSerializer::redact(&collapsed).text;
-    let chars: Vec<char> = redacted.chars().collect();
+    let collapsed = text
+        .split(crate::llm::is_js_white_space)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    fit_to_length(&ToolResultSerializer::redact(&collapsed).text, max_length)
+}
+
+/// Node's `PromptText.fitToLength`: cut at `max_length` characters, but
+/// before a note it would cut in half and at a word that ends within 64
+/// characters, saying how much was left out.
+fn fit_to_length(text: &str, max_length: usize) -> String {
+    const NOTE_STARTS: [&str; 3] = ["[image omitted", "[file omitted", "[encoded data omitted"];
+    const MAX_NOTE_LENGTH: usize = 64 + 48;
+    const WORD_END_SEARCH_LENGTH: usize = 64;
+    let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
+    let chars: Vec<char> = text.chars().collect();
     if chars.len() <= max_length {
-        redacted
-    } else {
-        chars[..max_length].iter().collect()
+        return text.to_string();
     }
+    let mut cut = max_length;
+    if let Some(note_start) = chars[..cut].iter().rposition(|&c| c == '[') {
+        let rest: String = chars[note_start..].iter().collect();
+        let closes_after_cut = rest
+            .find(']')
+            .is_some_and(|close| note_start + rest[..close].chars().count() >= cut);
+        if cut - note_start < MAX_NOTE_LENGTH
+            && closes_after_cut
+            && NOTE_STARTS.iter().any(|start| rest.starts_with(start))
+        {
+            cut = note_start;
+        }
+    }
+    if let Some(word_end) = (1..=cut)
+        .rev()
+        .take(WORD_END_SEARCH_LENGTH)
+        .find(|&index| is_space(chars[index]))
+    {
+        cut = word_end;
+    }
+    let kept = chars[..cut]
+        .iter()
+        .rposition(|&c| !is_space(c))
+        .map_or(0, |last| last + 1);
+    let omitted = chars.len() - kept;
+    let kept_text: String = chars[..kept].iter().collect();
+    format!(
+        "{kept_text}… [{} more characters omitted]",
+        en_us_count(omitted)
+    )
 }
 
 /// Sanitizes untrusted text onto a single redacted line wrapped as a JSON string literal.
 pub fn quoted_untrusted_line(text: &str, max_length: usize) -> String {
     let line = untrusted_line(text, max_length);
-    serde_json::to_string(&line).unwrap_or_else(|_| "\"\"".to_string())
+    Value::String(line).to_string()
 }
 
 /// Escapes `</untrusted_context` closing tags inside untrusted tool outputs.
