@@ -61,8 +61,16 @@ pub type AgentResult<T> = Result<T, AgentError>;
 
 /// Returns `true` when `address` uses `http` or `https` and has a non-empty host.
 pub fn is_server_address(address: &Url) -> bool {
-    let scheme = address.scheme().to_ascii_lowercase();
-    (scheme == "http" || scheme == "https") && address.host_str().is_some_and(|h| !h.is_empty())
+    server_host(address).is_some()
+}
+
+/// The non-empty host of an `http`/`https` URL.
+fn server_host(address: &Url) -> Option<&str> {
+    let scheme = address.scheme();
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return None;
+    }
+    address.host_str().filter(|h| !h.is_empty())
 }
 
 /// Returns the effective port of `address` (explicit or scheme default 80/443).
@@ -96,15 +104,12 @@ pub fn origin_of(address: &Url) -> String {
 /// - hostnames match ASCII case-insensitively;
 /// - same scheme & effective port, OR `http:80 -> https:443`.
 pub fn is_redirect_on_same_server(from: &Url, to: &Url) -> bool {
-    if !is_server_address(from) || !is_server_address(to) {
+    let (Some(from_host), Some(to_host)) = (server_host(from), server_host(to)) else {
         return false;
-    }
+    };
     if !to.username().is_empty() || to.password().is_some() {
         return false;
     }
-    let (Some(from_host), Some(to_host)) = (from.host_str(), to.host_str()) else {
-        return false;
-    };
     if !from_host.eq_ignore_ascii_case(to_host) {
         return false;
     }
@@ -174,13 +179,17 @@ pub fn build_http_client(
     };
     let mut builder = Client::builder().timeout(timeout).redirect(policy);
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|p| !p.is_empty()) {
-        let proxy = Proxy::all(raw_proxy)
-            .map_err(|e| AgentError::Http(format!("invalid proxy URL: {e}")))?;
+        let proxy = Proxy::all(raw_proxy).map_err(http_error("invalid proxy URL"))?;
         builder = builder.proxy(proxy);
     }
     builder
         .build()
-        .map_err(|e| AgentError::Http(format!("failed to build HTTP client: {e}")))
+        .map_err(http_error("failed to build HTTP client"))
+}
+
+/// Maps a `reqwest::Error` to `AgentError::Http` prefixed with `context`.
+fn http_error(context: &'static str) -> impl Fn(reqwest::Error) -> AgentError {
+    move |e| AgentError::Http(format!("{context}: {e}"))
 }
 
 /// Parses an HTTP `Retry-After` header (non-negative integer delta-seconds or
@@ -297,6 +306,10 @@ impl CollectorRegistry {
             handles.push((
                 name,
                 tokio::spawn(async move {
+                    let _panic_status = PanicStatusGuard {
+                        health: Arc::clone(&collector_ctx.health),
+                        name,
+                    };
                     let res = collector.run(collector_ctx.clone(), rx).await;
                     match &res {
                         Ok(()) => collector_ctx
@@ -338,14 +351,44 @@ impl CollectorRegistry {
     }
 }
 
+/// Records `"error"` for a collector whose task unwinds: a panic skips the normal
+/// status update, which would leave `/status` reporting a dead collector as running.
+struct PanicStatusGuard {
+    health: Arc<HealthState>,
+    name: &'static str,
+}
+
+impl Drop for PanicStatusGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.health.set_collector_status(
+                self.name,
+                "error",
+                Some("collector task panicked".to_string()),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::otlp::OtlpExporterConfig;
+    use std::future::IntoFuture;
+
+    #[derive(Clone, Copy)]
+    enum Mode {
+        /// Run until shutdown.
+        Wait,
+        /// Fail immediately with `"<name> failed"`.
+        Fail,
+        /// Unwind (without the linted `panic!` macro).
+        Panic,
+    }
 
     struct DummyCollector {
         name: &'static str,
-        fail: bool,
+        mode: Mode,
     }
 
     #[async_trait]
@@ -359,14 +402,105 @@ mod tests {
             _ctx: CollectorContext,
             mut shutdown: watch::Receiver<bool>,
         ) -> AgentResult<()> {
-            if self.fail {
-                return Err(AgentError::Other("synthetic failure".to_string()));
+            match self.mode {
+                Mode::Fail => Err(AgentError::Other(format!("{} failed", self.name))),
+                Mode::Panic => std::panic::resume_unwind(Box::new("collector bug")),
+                Mode::Wait => {
+                    if !*shutdown.borrow() {
+                        let _ = shutdown.changed().await;
+                    }
+                    Ok(())
+                }
             }
-            if !*shutdown.borrow() {
-                let _ = shutdown.changed().await;
-            }
-            Ok(())
         }
+    }
+
+    fn test_context() -> Result<(CollectorContext, Arc<HealthState>), Box<dyn std::error::Error>> {
+        let env = Arc::new(EnvSource::new());
+        let config = Arc::new(AgentRuntimeConfig::from_env(vec![], &env)?);
+        let otlp = Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+            "http://127.0.0.1:1",
+            "tok",
+        ))?);
+        let health = Arc::new(HealthState::new("test"));
+        let ctx = CollectorContext {
+            config,
+            env,
+            otlp,
+            health: Arc::clone(&health),
+            http: build_http_client(None, Duration::from_secs(5), true)?,
+        };
+        Ok((ctx, health))
+    }
+
+    fn registry(collectors: &[(CollectorKind, &'static str, Mode)]) -> CollectorRegistry {
+        let mut reg = CollectorRegistry::new();
+        for &(kind, name, mode) in collectors {
+            reg.register(kind, Arc::new(DummyCollector { name, mode }));
+        }
+        reg
+    }
+
+    #[tokio::test]
+    async fn panicked_collector_fails_the_run_and_is_reported_as_errored(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let reg = registry(&[(CollectorKind::Host, "host", Mode::Panic)]);
+        let (ctx, health) = test_context()?;
+        let (_tx, rx) = watch::channel(true);
+        let err = reg
+            .run_selected(&[CollectorKind::Host], ctx, rx)
+            .await
+            .err()
+            .ok_or("a panicked collector must fail the run")?;
+        assert!(
+            err.to_string()
+                .starts_with("collector 'host' task join failed:"),
+            "{err}"
+        );
+        let status = health
+            .snapshot()
+            .collectors
+            .get("host")
+            .cloned()
+            .ok_or("missing collector status")?;
+        assert_eq!(status.state, "error");
+        assert_eq!(
+            status.last_error.as_deref(),
+            Some("collector task panicked")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_selected_reports_the_first_failure_in_selection_order(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let reg = registry(&[
+            (CollectorKind::Host, "host", Mode::Fail),
+            (CollectorKind::Docker, "docker", Mode::Fail),
+            (CollectorKind::Podman, "podman", Mode::Panic),
+        ]);
+        let (ctx, health) = test_context()?;
+        let (_tx, rx) = watch::channel(true);
+        let err = reg
+            .run_selected(
+                &[
+                    CollectorKind::Host,
+                    CollectorKind::Docker,
+                    CollectorKind::Podman,
+                ],
+                ctx,
+                rx,
+            )
+            .await
+            .err()
+            .ok_or("failing collectors must fail the run")?;
+        assert_eq!(err.to_string(), "host failed");
+        let collectors = health.snapshot().collectors;
+        for name in ["host", "docker", "podman"] {
+            let state = collectors.get(name).map(|c| c.state.as_str());
+            assert_eq!(state, Some("error"), "{name}");
+        }
+        Ok(())
     }
 
     #[test]
@@ -396,13 +530,12 @@ mod tests {
         assert!(err.is_err());
 
         // Cross-server refusal includes only origin, never path or query
-        let refused = check_same_server_redirect(&other_host, std::slice::from_ref(&http_root));
-        assert!(refused.is_err());
-        if let Err(e) = refused {
-            assert!(e.reason.contains("http://ou.example.com"));
-            assert!(e.reason.contains("https://evil.example.com"));
-            assert!(!e.reason.contains("secret=1"));
-        }
+        let e = check_same_server_redirect(&other_host, std::slice::from_ref(&http_root))
+            .err()
+            .ok_or("cross-server redirect must be refused")?;
+        assert!(e.reason.contains("http://ou.example.com"));
+        assert!(e.reason.contains("https://evil.example.com"));
+        assert!(!e.reason.contains("secret=1"));
 
         assert!(check_same_server_redirect(&http_same, &[]).is_ok());
         assert_eq!(origin_of(&https_custom), "https://ou.example.com:8443");
@@ -443,45 +576,17 @@ mod tests {
     #[tokio::test]
     async fn collector_registry_runs_and_handles_shutdown_and_error(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut reg = CollectorRegistry::new();
-        reg.register(
-            CollectorKind::Host,
-            Arc::new(DummyCollector {
-                name: "host",
-                fail: false,
-            }),
-        );
-        reg.register(
-            CollectorKind::Docker,
-            Arc::new(DummyCollector {
-                name: "docker",
-                fail: true,
-            }),
-        );
+        let reg = registry(&[
+            (CollectorKind::Host, "host", Mode::Wait),
+            (CollectorKind::Docker, "docker", Mode::Fail),
+        ]);
         assert_eq!(
             reg.registered_kinds(),
             vec![CollectorKind::Host, CollectorKind::Docker]
         );
         assert!(format!("{reg:?}").contains("host"));
 
-        let env = Arc::new(EnvSource::new());
-        let cfg = Arc::new(AgentRuntimeConfig::from_env(
-            vec![CollectorKind::Host],
-            &env,
-        )?);
-        let otlp = Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
-            "http://127.0.0.1:1",
-            "tok",
-        ))?);
-        let health = Arc::new(HealthState::new("test"));
-        let http = build_http_client(None, Duration::from_secs(5), true)?;
-        let ctx = CollectorContext {
-            config: cfg,
-            env,
-            otlp,
-            health: health.clone(),
-            http,
-        };
+        let (ctx, health) = test_context()?;
 
         let (tx, rx) = watch::channel(false);
         let tx_clone = tx.clone();
@@ -492,6 +597,14 @@ mod tests {
         reg.run_selected(&[CollectorKind::Host], ctx.clone(), rx)
             .await?;
         assert!(health.is_ready());
+        assert_eq!(
+            health
+                .snapshot()
+                .collectors
+                .get("host")
+                .map(|c| c.state.as_str()),
+            Some("stopped")
+        );
 
         // Error propagation
         let (_tx2, rx2) = watch::channel(true);
@@ -539,26 +652,28 @@ mod tests {
             );
         let l = TcpListener::bind("127.0.0.1:0").await?;
         let addr = l.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(l, app).await;
-        });
+        tokio::spawn(axum::serve(l, app).into_future());
 
         let client = build_http_client(None, Duration::from_secs(5), true)?;
         let ok_resp = client.get(format!("http://{addr}/same")).send().await?;
         assert_eq!(ok_resp.status(), StatusCode::OK);
 
-        let refused = client.get(format!("http://{addr}/cross")).send().await;
-        assert!(refused.is_err());
-        if let Err(e) = refused {
-            assert!(is_redirect_refused_error(&e));
-        }
+        let refused = client
+            .get(format!("http://{addr}/cross"))
+            .send()
+            .await
+            .err()
+            .ok_or("cross-server redirect must fail")?;
+        assert!(is_redirect_refused_error(&refused));
 
         // Non-redirect transport error returns false from is_redirect_refused_error
-        let net_err = client.get("http://127.0.0.1:1/nope").send().await;
-        assert!(net_err.is_err());
-        if let Err(e) = net_err {
-            assert!(!is_redirect_refused_error(&e));
-        }
+        let net_err = client
+            .get("http://127.0.0.1:1/nope")
+            .send()
+            .await
+            .err()
+            .ok_or("closed port must fail")?;
+        assert!(!is_redirect_refused_error(&net_err));
         Ok(())
     }
 }
