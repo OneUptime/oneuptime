@@ -58,6 +58,11 @@ export interface SchemaIRPgColumn {
   hashed: boolean;
   secret: boolean;
   shownOnce: boolean;
+  /*
+   * Whether a reader of a relation to the model may read the column through
+   * the relation, whoever its own lists name (canReadOnRelationQuery).
+   */
+  canReadOnRelationQuery: boolean;
   serverOwned: string | null;
   manyToOneRelationColumn: string | null;
   uniqueBy: Array<string>;
@@ -586,6 +591,7 @@ function extractPostgresModels(): Array<SchemaIRPgModel> {
         hashed: Boolean(meta?.hashed),
         secret: Boolean(meta?.secret),
         shownOnce: Boolean(meta?.shownOnce),
+        canReadOnRelationQuery: Boolean(meta?.canReadOnRelationQuery),
         serverOwned: meta?.serverOwned ? String(meta.serverOwned) : null,
         manyToOneRelationColumn: meta?.manyToOneRelationColumn
           ? String(meta.manyToOneRelationColumn)

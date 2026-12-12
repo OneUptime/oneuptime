@@ -32,6 +32,9 @@ pub struct PgColumnDescriptor {
     pub secret: bool,
     /// Whether column is shown once on creation.
     pub shown_once: bool,
+    /// Whether a reader of a relation to the model may read the column through the relation,
+    /// whoever its own lists name (`@TableColumn({ canReadOnRelationQuery: true })`).
+    pub can_read_on_relation_query: bool,
     /// Optional `ServerOwned` policy (`"always"`, `"after-create"`, `"shared"`).
     pub server_owned: Option<&'static str>,
     /// Backing FK column name when this is a relation column.
@@ -519,6 +522,26 @@ mod tests {
             assert!(table.update_permissions().is_empty(), "{table_name}");
             assert!(table.delete_permissions().is_empty(), "{table_name}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn columns_say_whether_a_relation_read_may_return_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let column = |table_name: &str, column_name: &str| {
+            find_pg_table(table_name)
+                .and_then(|table| table.find_column(column_name))
+                .ok_or(format!("missing {table_name}.{column_name}"))
+        };
+        // Every record's id, and a probe's being global, which its own lists let nobody read.
+        let id = column("Incident", "_id")?;
+        assert!(id.can_read_on_relation_query);
+        let is_global = column("Probe", "isGlobalProbe")?;
+        assert!(is_global.can_read_on_relation_query);
+        assert!(is_global.read_permissions().is_empty());
+        // A reset token is read through no relation.
+        assert!(!column("User", "resetPasswordToken")?.can_read_on_relation_query);
+        assert!(!column("Incident", "rootCause")?.can_read_on_relation_query);
         Ok(())
     }
 

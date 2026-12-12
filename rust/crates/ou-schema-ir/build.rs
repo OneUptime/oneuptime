@@ -54,6 +54,7 @@ struct PgColumn {
     hashed: bool,
     secret: bool,
     shown_once: bool,
+    can_read_on_relation_query: bool,
     server_owned: Option<String>,
     many_to_one_relation_column: Option<String>,
     access_control: Option<AccessControl>,
@@ -229,7 +230,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             writeln!(
                 pg_columns_out,
-                "    PgColumnDescriptor {{ name: {:?}, sql_type: {:?}, column_type: {}, nullable: {}, primary: {}, unique: {}, length: {}, required: {}, computed: {}, encrypted: {}, hashed: {}, secret: {}, shown_once: {}, server_owned: {}, many_to_one_relation_column: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
+                "    PgColumnDescriptor {{ name: {:?}, sql_type: {:?}, column_type: {}, nullable: {}, primary: {}, unique: {}, length: {}, required: {}, computed: {}, encrypted: {}, hashed: {}, secret: {}, shown_once: {}, can_read_on_relation_query: {}, server_owned: {}, many_to_one_relation_column: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
                 col.name,
                 col.sql_type,
                 opt_str_lit(&col.column_type),
@@ -243,6 +244,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 col.hashed,
                 col.secret,
                 col.shown_once,
+                col.can_read_on_relation_query,
                 opt_str_lit(&col.server_owned),
                 opt_str_lit(&col.many_to_one_relation_column),
                 create_id,
