@@ -127,7 +127,7 @@ impl McpOAuthConfig {
     ) -> Self {
         let proto = protocol.into().trim_end_matches("://").to_string();
         let host_clean = host.into().trim_end_matches('/').to_string();
-        let docs = format!("{proto}://{host_clean}/docs/mcp");
+        let docs = format!("{proto}://{host_clean}/docs/ai/mcp-server");
         Self {
             protocol: proto,
             host: host_clean,

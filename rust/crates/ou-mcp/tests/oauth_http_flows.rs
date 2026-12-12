@@ -2651,3 +2651,72 @@ fn a_challenge_description_is_quoted_as_node_quotes_it() {
         "say \"hi\" \\ caf\u{e9} \u{1F600}!"
     );
 }
+
+#[tokio::test]
+async fn the_discovery_documents_are_nodes() -> TestResult {
+    let h = harness();
+    let docs = "https://mcp.oneuptime.test/docs/ai/mcp-server";
+    for path in [
+        "/mcp/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-protected-resource",
+    ] {
+        let (status, headers, body) = send(&h.app, Method::GET, path, &[], None).await?;
+        assert_eq!(status, StatusCode::OK);
+        // Metadata.getProtectedResourceMetadata, field for field.
+        assert_eq!(
+            body,
+            json!({
+                "resource": "https://mcp.oneuptime.test/mcp",
+                "authorization_servers": ["https://mcp.oneuptime.test/mcp"],
+                "scopes_supported": ["mcp:read", "mcp:write"],
+                "bearer_methods_supported": ["header"],
+                "resource_name": "OneUptime MCP Server",
+                "resource_documentation": docs,
+            })
+        );
+        assert_eq!(
+            headers.get(header::CACHE_CONTROL).ok_or(path)?,
+            "public, max-age=300"
+        );
+    }
+    let expected_server = |cimd: bool| {
+        let mut doc = json!({
+            "issuer": "https://mcp.oneuptime.test/mcp",
+            "authorization_endpoint": "https://mcp.oneuptime.test/mcp/oauth/authorize",
+            "token_endpoint": "https://mcp.oneuptime.test/mcp/oauth/token",
+            "registration_endpoint": "https://mcp.oneuptime.test/mcp/oauth/register",
+            "revocation_endpoint": "https://mcp.oneuptime.test/mcp/oauth/revoke",
+            "scopes_supported": ["mcp:read", "mcp:write", "offline_access"],
+            "response_types_supported": ["code"],
+            "response_modes_supported": ["query"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
+            "revocation_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
+            "code_challenge_methods_supported": ["S256"],
+            "authorization_response_iss_parameter_supported": true,
+            "service_documentation": docs,
+        });
+        if cimd {
+            doc["client_id_metadata_document_supported"] = json!(true);
+        }
+        doc
+    };
+    for path in [
+        "/.well-known/oauth-authorization-server/mcp",
+        "/mcp/.well-known/oauth-authorization-server",
+        "/.well-known/oauth-authorization-server",
+    ] {
+        let (status, headers, body) = send(&h.app, Method::GET, path, &[], None).await?;
+        assert_eq!((status, body), (StatusCode::OK, expected_server(true)));
+        assert_eq!(
+            headers.get(header::CACHE_CONTROL).ok_or(path)?,
+            "public, max-age=300"
+        );
+    }
+    // Advertised only when this instance can fetch such documents.
+    let mut cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "k");
+    cfg.cimd_enabled = false;
+    assert_eq!(cfg.authorization_server_metadata(), expected_server(false));
+    Ok(())
+}
