@@ -506,14 +506,26 @@ async fn download_custom_field_file(
 // GlobalConfigAPI
 // ============================================================================
 
+/// Anybody's, signed in or not (Node's `GlobalConfigAPI.buildVarsResponse`):
+/// the switches the pages follow, and whether the server can send email, or
+/// SMS and calls. Never the version the server runs: Node tells it to master
+/// admins alone, since it says which published security issues the server
+/// still has. The crate keeps no record of failed sends, so a channel that
+/// is set up counts as one that can send (Node also says no for one that has
+/// failed ever since it was set up). Projects choose their call voice only
+/// on a self-hosted server whose master admin let them
+/// (`ProjectCallVoice.areOffered`).
 async fn global_config_vars(
     State(state): State<Arc<CoreDomainState>>,
 ) -> Result<Json<Value>, DomainError> {
+    let cfg = state.store.get_global_config().await?;
     Ok(Json(json!({
-        "isBillingEnabled": state.config.billing_enabled,
-        "serverVersion": state.config.server_version,
-        "statusPageCnameConfigured": !state.config.status_page_cname_record.is_empty(),
-        "dashboardCnameConfigured": !state.config.dashboard_cname_record.is_empty(),
+        "disableUserProjectCreation": cfg.disable_user_project_creation,
+        "disablePushNotifications": cfg.disable_push_notifications,
+        "canSendEmail": cfg.email_configured,
+        "canSendSmsOrCall": cfg.twilio_configured,
+        "canProjectsChooseCallVoice":
+            !state.config.billing_enabled && cfg.let_projects_choose_call_voice,
     })))
 }
 

@@ -720,6 +720,14 @@ pub struct GlobalConfigState {
     pub master_api_key_hint: Option<String>,
     /// Recent email log entries.
     pub email_logs: Vec<Value>,
+    /// Whether people may not create projects (`disableUserProjectCreation`).
+    pub disable_user_project_creation: bool,
+    /// Whether push notifications are off for the whole server
+    /// (`disablePushNotifications`).
+    pub disable_push_notifications: bool,
+    /// Whether a master admin let projects choose the voice of their calls
+    /// (`letProjectsChooseCallVoice`).
+    pub let_projects_choose_call_voice: bool,
 }
 
 impl Default for GlobalConfigState {
@@ -747,6 +755,9 @@ impl Default for GlobalConfigState {
             master_api_key_hash: None,
             master_api_key_hint: None,
             email_logs: Vec::new(),
+            disable_user_project_creation: false,
+            disable_push_notifications: false,
+            let_projects_choose_call_voice: false,
         }
     }
 }
