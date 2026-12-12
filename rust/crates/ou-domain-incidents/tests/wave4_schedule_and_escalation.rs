@@ -1020,7 +1020,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(mins["minutesByUser"][USER_A], 360);
+    assert_eq!(mins["users"][0]["minutes"], 360);
 
     // 4. Overrides: add-access + end-now.
     let (st, acc) = send_json(

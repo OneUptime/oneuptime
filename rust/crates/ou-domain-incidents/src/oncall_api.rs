@@ -495,13 +495,30 @@ async fn save_schedule_layers(
 // 3. OnCallDutyPolicyTimeLogAPI (`minutes-by-user`)
 // ============================================================================
 
+/// The range `readOnCallTimeByUserRequest` reads: when it starts and when it ends, each a
+/// moment in ISO 8601. Read here as RFC 3339, which Node's reader takes too; it also takes a
+/// time without seconds, or an offset without its colon, which are refused here.
+///
+/// `onCallDutyPolicyId`, which Node has no word for and so never sends, counts only that
+/// policy's logs: a filter of this port's own callers, kept for them.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MinutesByUserRequest {
-    starts_at: DateTime<Utc>,
-    ends_at: DateTime<Utc>,
+    #[serde(default)]
+    starts_at: Option<serde_json::Value>,
+    #[serde(default)]
+    ends_at: Option<serde_json::Value>,
     #[serde(default)]
     on_call_duty_policy_id: Option<String>,
+}
+
+/// A moment of the range, as `readOnCallTimeByUserRequest` reads one: none when it is not
+/// a date with its time and offset.
+fn range_moment(value: Option<&serde_json::Value>) -> Option<DateTime<Utc>> {
+    let text = value?.as_str()?;
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
 }
 
 async fn time_log_minutes_by_user(
@@ -516,40 +533,72 @@ async fn time_log_minutes_by_user(
             "You do not have permission to read this project's on-call time logs.".to_string(),
         ));
     }
-    if body.ends_at <= body.starts_at {
+    let (Some(starts_at), Some(ends_at)) = (
+        range_moment(body.starts_at.as_ref()),
+        range_moment(body.ends_at.as_ref()),
+    ) else {
         return Err(DomainError::BadData(
-            "endsAt must be after startsAt.".to_string(),
+            "The request must say when the range starts and when it ends, as dates.".to_string(),
         ));
-    }
+    };
 
     let policy_filter = match body.on_call_duty_policy_id.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(parse_uuid(raw, "Invalid policy ID.")?),
         _ => None,
     };
 
-    let logs = state.oncall_store.list_time_logs(&project_id).await?;
-    let stints: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = logs
+    // The logs `OnCallTimeByUserQuery` reads: of a person, started before the range ends,
+    // and ended after it starts or still going on.
+    let logs: Vec<_> = state
+        .oncall_store
+        .list_time_logs(&project_id)
+        .await?
         .into_iter()
-        .filter(|l| match policy_filter.as_deref() {
-            Some(pid) => l
-                .on_call_duty_policy_id
-                .as_deref()
-                .is_some_and(|p| p.eq_ignore_ascii_case(pid)),
-            None => true,
+        .filter(|l| {
+            policy_filter.as_deref().is_none_or(|pid| {
+                l.on_call_duty_policy_id
+                    .as_deref()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(pid))
+            }) && !l.user_id.is_empty()
+                && l.starts_at < ends_at
+                && l.ends_at.is_none_or(|end| end > starts_at)
         })
-        .map(|l| (l.user_id, l.starts_at, l.ends_at))
         .collect();
+    let stints: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = logs
+        .iter()
+        .map(|l| (l.user_id.clone(), l.starts_at, l.ends_at))
+        .collect();
+    let minutes_map =
+        ScheduleResolution::minutes_by_user(&stints, starts_at, ends_at, state.clock.now());
 
-    let minutes_map = ScheduleResolution::minutes_by_user(
-        &stints,
-        body.starts_at,
-        body.ends_at,
-        state.clock.now(),
-    );
+    // Everybody with a log is listed, as the page listed them (`OnCallTimeByUserTally`): by
+    // their first stint, the earliest start first, then by its id.
+    let mut first_stints: HashMap<String, (i64, String)> = HashMap::new();
+    for log in &logs {
+        let stint = (log.starts_at.timestamp_millis(), log.id.to_lowercase());
+        let first = first_stints
+            .entry(log.user_id.to_lowercase())
+            .or_insert_with(|| stint.clone());
+        if stint < *first {
+            *first = stint;
+        }
+    }
+    let mut people: Vec<(String, (i64, String))> = first_stints.into_iter().collect();
+    people.sort_by(|a, b| a.1.cmp(&b.1));
 
-    Ok(json_no_cache(&json!({
-        "minutesByUser": minutes_map,
-    })))
+    // Node joins in the User - its name, email and picture - which this crate has no table
+    // of: the person is named by their id.
+    let users: Vec<serde_json::Value> = people
+        .into_iter()
+        .map(|(user_id, _)| {
+            json!({
+                "userId": user_id,
+                "minutes": minutes_map.get(&user_id).copied().unwrap_or(0),
+                "user": { "_id": user_id },
+            })
+        })
+        .collect();
+    Ok(json_no_cache(&json!({ "users": users })))
 }
 
 // ============================================================================

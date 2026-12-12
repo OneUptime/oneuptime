@@ -22,8 +22,8 @@ use ou_domain_incidents::schedule_math::{
 use ou_domain_incidents::state::{
     schedule_layers_state_of, EscalationRuleRecord, HolidayCalendarRecord, InMemoryOnCallStore,
     IncidentsDomainState, ManualClock, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
-    ReadinessMethodRecord, RecordingNotificationDispatcher, StoredScheduleLayer,
-    StoredScheduleLayerUser, StoredUserOverride, UserReadinessProfile,
+    OnCallTimeLogRecord, ReadinessMethodRecord, RecordingNotificationDispatcher,
+    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, UserReadinessProfile,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -2307,5 +2307,111 @@ async fn working_hours_that_never_begin_hold_nothing() -> TestResult {
     assert!(run.wait_until.is_none());
     assert_eq!(w.pages(&run.id).await?.len(), 1);
     assert_eq!(w.dispatcher.sent().len(), 1);
+    Ok(())
+}
+
+// ============================================================================
+// User On-Call Time (OnCallTimeByUser.ts, OnCallTimeByUserQuery.ts)
+// ============================================================================
+
+#[tokio::test]
+async fn minutes_on_call_are_one_entry_a_person_as_the_page_lists_them() -> TestResult {
+    let w = world().await?;
+    let stint = |id: &str, user: &str, from: Duration, to: Option<Duration>| OnCallTimeLogRecord {
+        id: id.to_string(),
+        project_id: PROJ.to_string(),
+        user_id: user.to_string(),
+        on_call_duty_policy_id: None,
+        starts_at: t0() + from,
+        ends_at: to.map(|to| t0() + to),
+    };
+    for log in [
+        stint(
+            "77777777-7777-4777-8777-777777777702",
+            MEMBER,
+            Duration::minutes(-90),
+            Some(Duration::minutes(-30)),
+        ),
+        stint(
+            "77777777-7777-4777-8777-777777777701",
+            THIRD,
+            Duration::minutes(-90),
+            Some(Duration::minutes(-50)),
+        ),
+        stint(
+            "77777777-7777-4777-8777-777777777703",
+            ADMIN,
+            Duration::minutes(-120),
+            None,
+        ),
+        stint(
+            "77777777-7777-4777-8777-777777777704",
+            VIEWER,
+            Duration::minutes(-10),
+            Some(Duration::seconds(-570)),
+        ),
+        // Ended as the range starts, and started as it ends: neither is in it.
+        stint(
+            "77777777-7777-4777-8777-777777777705",
+            EDITOR,
+            Duration::minutes(-300),
+            Some(Duration::minutes(-60)),
+        ),
+        stint(
+            "77777777-7777-4777-8777-777777777706",
+            RESPONDER,
+            Duration::zero(),
+            None,
+        ),
+    ] {
+        w.store.upsert_time_log(log).await?;
+    }
+    let uri = "/on-call-duty-policy-time-log/minutes-by-user";
+    let (status, body) = w
+        .post(
+            uri,
+            Who::Admin,
+            json!({ "startsAt": t0() - Duration::minutes(60), "endsAt": t0() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The earliest first stint first; of two at one moment, the one with the smaller id.
+    assert_eq!(
+        body,
+        json!({ "users": [
+            { "userId": ADMIN, "minutes": 60, "user": { "_id": ADMIN } },
+            { "userId": THIRD, "minutes": 10, "user": { "_id": THIRD } },
+            { "userId": MEMBER, "minutes": 30, "user": { "_id": MEMBER } },
+            { "userId": VIEWER, "minutes": 0, "user": { "_id": VIEWER } },
+        ] })
+    );
+
+    // A range that ends before it starts is answered, as Node answers it.
+    let (status, body) = w
+        .post(
+            uri,
+            Who::Admin,
+            json!({ "startsAt": t0(), "endsAt": t0() - Duration::minutes(60) }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "users": [{ "userId": ADMIN, "minutes": 0, "user": { "_id": ADMIN } }] })
+    );
+
+    // A range without both its ends as dates is refused in Node's words.
+    for range in [
+        json!({ "startsAt": t0() }),
+        json!({ "startsAt": "yesterday", "endsAt": t0() }),
+        json!({ "startsAt": 5, "endsAt": t0() }),
+    ] {
+        let (status, body) = w.post(uri, Who::Admin, range).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            message_of(&body),
+            "The request must say when the range starts and when it ends, as dates."
+        );
+    }
     Ok(())
 }
