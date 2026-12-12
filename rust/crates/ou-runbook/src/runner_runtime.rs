@@ -137,6 +137,14 @@ pub struct RunnerConfig {
     pub is_kubernetes_agent_mode: bool,
     /// Cluster identifier in kubernetes-agent mode.
     pub cluster_identifier: Option<String>,
+    /// The version the Runner reports on its heartbeat (`APP_VERSION`, else
+    /// `1.0.0`, as Node's `RUNNER_VERSION`).
+    #[serde(default = "default_runner_version")]
+    pub runner_version: String,
+}
+
+fn default_runner_version() -> String {
+    "1.0.0".to_string()
 }
 
 impl RunnerConfig {
@@ -244,6 +252,10 @@ impl RunnerConfig {
             is_global_runner,
             is_kubernetes_agent_mode,
             cluster_identifier: env.get_non_empty("KUBERNETES_CLUSTER_NAME"),
+            runner_version: env
+                .get("APP_VERSION")
+                .filter(|version| !version.is_empty())
+                .map_or_else(default_runner_version, str::to_string),
         })
     }
 
@@ -524,7 +536,8 @@ impl RunnerIngestClient {
         Value::Object(map)
     }
 
-    /// `POST /runner-ingest/heartbeat`
+    /// `POST /runner-ingest/heartbeat`: the Runner's version as
+    /// `agentVersion` (left out when empty), as Node's `AgentClient.heartbeat`.
     pub async fn heartbeat(
         &self,
         version: &str,
@@ -532,14 +545,17 @@ impl RunnerIngestClient {
         takes_code_fixes: bool,
     ) -> Result<RunnerHeartbeatReply, RunnerRuntimeError> {
         let url = self.endpoint("/heartbeat");
+        let mut body = json!({
+            "hostInfo": host_info,
+            "takesCodeFixes": takes_code_fixes,
+        });
+        if !version.is_empty() {
+            body["agentVersion"] = json!(version);
+        }
         let resp = self
             .http
             .post(url)
-            .json(&self.auth_body(json!({
-                "version": version,
-                "hostInfo": host_info,
-                "takesCodeFixes": takes_code_fixes,
-            })))
+            .json(&self.auth_body(body))
             .send()
             .await
             .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
@@ -1693,7 +1709,7 @@ impl RunnerRuntime {
                 }
                 _ = hb_interval.tick() => {
                     if let Ok(reply) = self.ingest_client.heartbeat(
-                        env!("CARGO_PKG_VERSION"),
+                        &self.config.runner_version,
                         json!({
                             "sandboxMode": self.config.sandbox_mode,
                             "isKubernetesAgentMode": self.config.is_kubernetes_agent_mode,

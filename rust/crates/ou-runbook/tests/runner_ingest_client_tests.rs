@@ -6,7 +6,10 @@ use axum::{
     http::StatusCode,
     Json, Router,
 };
-use ou_runbook::{RunbookStepType, RunnerIngestClient, RunnerJobOrigin, RunnerJobResult};
+use ou_config::EnvSource;
+use ou_runbook::{
+    RunbookStepType, RunnerConfig, RunnerIngestClient, RunnerJobOrigin, RunnerJobResult,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -129,5 +132,38 @@ async fn a_server_address_that_is_not_http_is_refused_at_start() -> TestResult {
         assert!(err.to_string().contains("ONEUPTIME_URL"), "{err}");
     }
     assert!(RunnerIngestClient::new("HTTPS://oneuptime.example.com", Uuid::new_v4(), "k").is_ok());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_heartbeat_names_the_runner_version_as_node_does() -> TestResult {
+    let (base, calls) = serve(ok_everything()).await?;
+    let runner_id = Uuid::new_v4();
+    let client = RunnerIngestClient::new(&base, runner_id, "the-key")?;
+    client
+        .heartbeat("18.8.0", json!({"hostname": "web-1"}), true)
+        .await?;
+    let body = calls
+        .body_of("/runner-ingest/heartbeat")
+        .ok_or("no heartbeat")?;
+    assert_eq!(
+        body,
+        json!({
+            "agentId": runner_id.to_string(),
+            "agentKey": "the-key",
+            "agentVersion": "18.8.0",
+            "hostInfo": {"hostname": "web-1"},
+            "takesCodeFixes": true,
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn the_runner_version_is_app_version_as_in_node() -> TestResult {
+    let mut env = EnvSource::new();
+    assert_eq!(RunnerConfig::from_env(&env)?.runner_version, "1.0.0");
+    env.set("APP_VERSION", "18.8.0");
+    assert_eq!(RunnerConfig::from_env(&env)?.runner_version, "18.8.0");
     Ok(())
 }
