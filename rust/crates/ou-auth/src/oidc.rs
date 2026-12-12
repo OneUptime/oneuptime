@@ -558,15 +558,19 @@ pub fn verify_asymmetric_id_token(
     let now_ts = validation.now.unwrap_or_else(Utc::now).timestamp();
     let skew = validation.clock_tolerance_seconds.max(0);
 
-    let exp = claims
-        .get("exp")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| AuthError::BadData("ID token missing exp claim.".to_string()))?;
-    if now_ts >= exp.saturating_add(skew) {
+    // Its times as JSON numbers, as openid-client and jsonwebtoken read
+    // them: a fraction is one; a string is not, and is refused rather than
+    // read as no limit.
+    let Some(exp) = numeric_claim(&claims, "exp")? else {
+        return Err(AuthError::BadData(
+            "ID token missing exp claim.".to_string(),
+        ));
+    };
+    if (now_ts - skew) as f64 >= exp {
         return Err(AuthError::BadData("ID token has expired.".to_string()));
     }
-    if let Some(nbf) = claims.get("nbf").and_then(Value::as_i64) {
-        if now_ts < nbf.saturating_sub(skew) {
+    if let Some(nbf) = numeric_claim(&claims, "nbf")? {
+        if nbf > (now_ts + skew) as f64 {
             return Err(AuthError::BadData("ID token is not valid yet.".to_string()));
         }
     }
@@ -617,6 +621,20 @@ pub fn verify_asymmetric_id_token(
     }
 
     Ok(claims)
+}
+
+/// A time claim as a JSON number, or `None` when absent; one that is there
+/// but is not a number is refused (openid-client: "must be a JSON numeric value").
+fn numeric_claim(claims: &Map<String, Value>, name: &str) -> Result<Option<f64>, AuthError> {
+    let Some(value) = claims.get(name) else {
+        return Ok(None);
+    };
+    match value.as_f64() {
+        Some(number) => Ok(Some(number)),
+        None => Err(AuthError::BadData(format!(
+            "ID token {name} claim must be a JSON number."
+        ))),
+    }
 }
 
 fn verify_jws_with_jwk(alg: &str, jwk: &Jwk, message: &[u8], signature: &[u8]) -> bool {
