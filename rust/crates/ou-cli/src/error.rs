@@ -104,21 +104,21 @@ impl CliError {
     /// AuthError is checked BEFORE NotFound so `"API Key not found in the request header"` exits 2.
     /// A 401 or a 404 is the status OneUptime answered with, never those digits anywhere in the
     /// message: a request that could not reach `127.0.0.1:40123`, or a refusal naming a record
-    /// whose ID holds `404`, is neither.
+    /// whose ID holds `404`, is neither. Only "API key" is matched in any case, as Node matches
+    /// it; "credentials", "Unauthorized" and "not found" are matched as written.
     pub fn exit_code(&self) -> CliExitCode {
         if let Some(code) = self.exit_code_override {
             return code;
         }
-        let lower = self.message.to_ascii_lowercase();
         let status = self.resolved_status();
         if status == Some(401)
-            || lower.contains("api key")
-            || lower.contains("credentials")
+            || self.message.to_ascii_lowercase().contains("api key")
+            || self.message.contains("credentials")
             || self.message.contains("Unauthorized")
         {
             return CliExitCode::AuthError;
         }
-        if status == Some(404) || lower.contains("not found") {
+        if status == Some(404) || self.message.contains("not found") {
             return CliExitCode::NotFound;
         }
         CliExitCode::GeneralError
@@ -382,6 +382,32 @@ mod tests {
             CliError::api(404, "Gone").exit_code(),
             CliExitCode::NotFound
         );
+    }
+
+    /// REGRESSION: "credentials" and "not found" were matched in any case, so a refusal such
+    /// as "Monitor Not Found in this project" exited 3 and "Credentials expired" 2, where Node,
+    /// which matches them as written, exits 1 for both.
+    #[test]
+    fn credentials_and_not_found_are_matched_as_written_and_api_key_in_any_case() {
+        for (message, code) in [
+            (
+                "API error (400): Monitor Not Found in this project",
+                CliExitCode::GeneralError,
+            ),
+            (
+                "API error (403): Credentials expired",
+                CliExitCode::GeneralError,
+            ),
+            ("Request failed: Host Not Found", CliExitCode::GeneralError),
+            (
+                "API error (403): Your credentials expired",
+                CliExitCode::AuthError,
+            ),
+            ("API error (400): Invalid api key", CliExitCode::AuthError),
+            ("API error (400): Monitor not found", CliExitCode::NotFound),
+        ] {
+            assert_eq!(CliError::new(message).exit_code(), code, "{message}");
+        }
     }
 
     #[test]
