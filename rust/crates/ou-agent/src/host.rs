@@ -1596,8 +1596,8 @@ impl IngestBackoff {
                 .min(Duration::from_secs(300));
             jitter_delay(base, Duration::from_secs(5), Duration::from_secs(300))
         };
-        let chrono_dur =
-            chrono::Duration::from_std(delay).unwrap_or_else(|_| chrono::Duration::seconds(30));
+        // Every delay above is capped at 30 minutes, well inside chrono's range.
+        let chrono_dur = chrono::Duration::from_std(delay).unwrap_or(chrono::Duration::seconds(30));
         self.next_allowed = Some(now + chrono_dur);
         delay
     }
@@ -1778,7 +1778,7 @@ impl Collector for HostCollector {
                 } => {
                     let next = next_key_verification_retry(retry_wait);
                     retry_wait = Some(next);
-                    let sleep_for = retry_after.map_or(next, |ra| ra.max(next));
+                    let sleep_for = retry_after.unwrap_or_default().max(next);
                     warn!(reason = %reason, wait_secs = sleep_for.as_secs(), "key verification transient failure; retrying");
                     tokio::select! {
                         _ = tokio::time::sleep(sleep_for) => {}
@@ -1807,11 +1807,8 @@ impl Collector for HostCollector {
 
         loop {
             tokio::select! {
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        break;
-                    }
-                }
+                // Stop on `true`, and also once the shutdown sender is gone.
+                _ = async { shutdown.wait_for(|stop| *stop).await.map(drop) } => break,
                 _ = watched_tick.tick() => {
                     if let KeyVerificationOutcome::Accepted(w) = verify_secret_key_once(
                         &client,
@@ -1867,19 +1864,120 @@ mod tests {
     use crate::config::{AgentRuntimeConfig, CollectorKind};
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
+    use crate::test_support::LogCapture;
     use axum::body::Bytes;
+    use axum::extract::State;
     use axum::http::HeaderMap;
     use axum::routing::{get, post};
     use axum::Router;
     use flate2::read::GzDecoder;
     use ou_config::EnvSource;
+    use serde_json::Value;
+    use std::future::IntoFuture;
     use std::io::Read;
+    use std::path::Path;
     use std::sync::Arc;
     use tempfile::tempdir;
     use tokio::net::TcpListener;
 
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// Serves `app` on an ephemeral local port and returns its base URL.
+    async fn serve(app: Router) -> std::io::Result<String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok(format!("http://{addr}"))
+    }
+
+    /// Decodes a gzip-compressed JSON request body (`Null` when it is not one).
+    fn gunzip_json(body: &[u8]) -> Value {
+        let mut raw = Vec::new();
+        let _ = GzDecoder::new(body).read_to_end(&mut raw);
+        serde_json::from_slice(&raw).unwrap_or_default()
+    }
+
+    /// Polls `done` every 10 ms until it holds, for at most 10 s.
+    async fn wait_until(done: impl Fn() -> bool) -> Result<(), tokio::time::error::Elapsed> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+    }
+
+    /// What the fake server-monitor API saw.
+    #[derive(Default)]
+    struct FakeServerMonitor {
+        verify_versions: Vec<Option<String>>,
+        reports: Vec<Value>,
+        report_versions: Vec<Option<String>>,
+    }
+
+    type SharedFake = Arc<Mutex<FakeServerMonitor>>;
+
+    fn agent_version_of(headers: &HeaderMap) -> Option<String> {
+        headers
+            .get(AGENT_VERSION_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    }
+
+    /// A server-monitor API that knows only `valid-key`: verification answers
+    /// `verify_status` (watching `systemd`, `Retry-After: 15`), ingest answers
+    /// `ingest_status` (`Retry-After: 7`). Other keys get 404.
+    async fn start_server_monitor(
+        verify_status: StatusCode,
+        ingest_status: StatusCode,
+    ) -> Result<(String, SharedFake), Box<dyn std::error::Error>> {
+        let state = SharedFake::default();
+        let app = Router::new()
+            .route(
+                "/server-monitor/secret-key/verify/valid-key",
+                get(
+                    move |State(st): State<SharedFake>, headers: HeaderMap| async move {
+                        st.lock().verify_versions.push(agent_version_of(&headers));
+                        (
+                            verify_status,
+                            [("retry-after", "15")],
+                            r#"{"watchedProcesses":{"names":["systemd"],"commands":[],"pids":[]}}"#,
+                        )
+                    },
+                ),
+            )
+            .route(
+                "/server-monitor/response/ingest/valid-key",
+                post(
+                    move |State(st): State<SharedFake>, headers: HeaderMap, body: Bytes| async move {
+                        let mut seen = st.lock();
+                        seen.report_versions.push(agent_version_of(&headers));
+                        seen.reports.push(gunzip_json(&body));
+                        (ingest_status, [("retry-after", "7")])
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&state));
+        Ok((serve(app).await?, state))
+    }
+
+    fn host_ctx(env: EnvSource) -> Result<CollectorContext, Box<dyn std::error::Error>> {
+        let config = AgentRuntimeConfig::from_env(vec![CollectorKind::Host], &env)?;
+        Ok(CollectorContext {
+            config: Arc::new(config),
+            env: Arc::new(env),
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+                "http://127.0.0.1:1",
+                "tok",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http: build_http_client(None, Duration::from_secs(5), true)?,
+        })
+    }
+
     #[test]
-    fn proc_parsers_match_linux_formats_and_virtual_interface_filters() {
+    fn proc_parsers_match_linux_formats_and_virtual_interface_filters() -> Result<(), &'static str>
+    {
         assert!(is_virtual_interface("lo"));
         assert!(is_virtual_interface("lo0"));
         assert!(is_virtual_interface("cbr0"));
@@ -1902,26 +2000,20 @@ mod tests {
 
         let stat1 = "cpu  100 10 50 800 20 5 10 5\ncpu0 50 5 25 400 10 2 5 3\ncpu1 50 5 25 400 10 3 5 2\nbtime 1700000000\n";
         let stat2 = "cpu  150 10 70 850 30 5 10 5\ncpu0 80 5 35 420 15 2 5 3\ncpu1 70 5 35 430 15 3 5 2\nbtime 1700000000\n";
-        let s1 = parse_proc_stat_system(stat1);
-        let s2 = parse_proc_stat_system(stat2);
-        assert!(s1.is_some() && s2.is_some());
-        if let (Some(p), Some(c)) = (s1, s2) {
-            assert_eq!(c.boot_time, 1_700_000_000);
-            let cpu = compute_cpu_metrics(&p, &c);
-            assert_eq!(cpu.cores, 2);
-            assert!(cpu.percent_used > 40.0 && cpu.percent_used < 60.0);
-            assert_eq!(cpu.per_core_percent.len(), 2);
-        }
+        let p = parse_proc_stat_system(stat1).ok_or("first /proc/stat parses")?;
+        let c = parse_proc_stat_system(stat2).ok_or("second /proc/stat parses")?;
+        assert_eq!(c.boot_time, 1_700_000_000);
+        let cpu = compute_cpu_metrics(&p, &c);
+        assert_eq!(cpu.cores, 2);
+        assert!(cpu.percent_used > 40.0 && cpu.percent_used < 60.0);
+        assert_eq!(cpu.per_core_percent.len(), 2);
 
         let mem_raw = "MemTotal: 1000000 kB\nMemFree: 200000 kB\nMemAvailable: 400000 kB\nBuffers: 50000 kB\nCached: 150000 kB\nSwapTotal: 500000 kB\nSwapFree: 400000 kB\n";
-        let mem = parse_proc_meminfo(mem_raw);
-        assert!(mem.is_some());
-        if let Some(m) = mem {
-            assert_eq!(m.total, 1_000_000 * 1024);
-            assert_eq!(m.used, 600_000 * 1024);
-            assert!((m.percent_used - 60.0).abs() < 0.01);
-            assert!((m.swap_percent_used - 20.0).abs() < 0.01);
-        }
+        let m = parse_proc_meminfo(mem_raw).ok_or("meminfo parses")?;
+        assert_eq!(m.total, 1_000_000 * 1024);
+        assert_eq!(m.used, 600_000 * 1024);
+        assert!((m.percent_used - 60.0).abs() < 0.01);
+        assert!((m.swap_percent_used - 20.0).abs() < 0.01);
 
         let load = parse_proc_loadavg("1.25 0.90 0.55 2/412 12345");
         assert_eq!(
@@ -1957,38 +2049,31 @@ mod tests {
 
         let diskstats = "   8 1 sda1 100 0 200 10 50 0 400 20 0 300 30\n";
         let dmap = parse_proc_diskstats(diskstats);
-        let dio = lookup_disk_io(&dmap, "/dev/sda1");
-        assert!(dio.is_some());
-        if let Some(d) = dio {
-            assert_eq!(d.read_count, 100);
-            assert_eq!(d.read_bytes, 200 * 512);
-            assert_eq!(d.write_bytes, 400 * 512);
-            assert_eq!(d.io_time_ms, 300);
-        }
+        let d = lookup_disk_io(&dmap, "/dev/sda1").ok_or("sda1 has counters")?;
+        assert_eq!(d.read_count, 100);
+        assert_eq!(d.read_bytes, 200 * 512);
+        assert_eq!(d.write_bytes, 400 * 512);
+        assert_eq!(d.io_time_ms, 300);
 
-        let statfs = parse_statfs_line("4096 1000 400 300");
-        assert!(statfs.is_some());
-        if let Some((total, free, used, pu, pf)) = statfs {
-            assert_eq!(total, 4096 * 1000);
-            assert_eq!(free, 4096 * 300);
-            assert_eq!(used, 4096 * 600);
-            assert!((pu - (600.0 / 900.0 * 100.0)).abs() < 0.01);
-            assert!((pu + pf - 100.0).abs() < 0.01);
-        }
+        let (total, free, used, pu, pf) =
+            parse_statfs_line("4096 1000 400 300").ok_or("statfs line parses")?;
+        assert_eq!(total, 4096 * 1000);
+        assert_eq!(free, 4096 * 300);
+        assert_eq!(used, 4096 * 600);
+        assert!((pu - (600.0 / 900.0 * 100.0)).abs() < 0.01);
+        assert!((pu + pf - 100.0).abs() < 0.01);
 
         // Process stat with spaces & parens in comm
-        let pstat = parse_proc_pid_stat(
+        let ps = parse_proc_pid_stat(
             "42 (my (app) worker) S 1 42 42 0 -1 4194304 10 0 0 0 120 30 0 0 20 0 4 0 500 10000 250 18446744073709551615",
-        );
-        assert!(pstat.is_some());
-        if let Some(ps) = pstat {
-            assert_eq!(ps.comm, "my (app) worker");
-            assert_eq!(ps.user_ticks, 120);
-            assert_eq!(ps.system_ticks, 30);
-            assert_eq!(ps.threads, 4);
-            assert_eq!(ps.start_ticks, 500);
-            assert_eq!(ps.resident_pages, 250);
-        }
+        )
+        .ok_or("pid stat parses")?;
+        assert_eq!(ps.comm, "my (app) worker");
+        assert_eq!(ps.user_ticks, 120);
+        assert_eq!(ps.system_ticks, 30);
+        assert_eq!(ps.threads, 4);
+        assert_eq!(ps.start_ticks, 500);
+        assert_eq!(ps.resident_pages, 250);
         assert_eq!(
             parse_proc_status_uid("Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n"),
             Some(1000)
@@ -2010,6 +2095,7 @@ mod tests {
             )
         );
         assert_eq!(truncate_utf8_bytes("hello🚀world", 7), "hello");
+        Ok(())
     }
 
     #[test]
@@ -2079,67 +2165,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn host_collector_verifies_key_and_ships_gzipped_report(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let captured_reports = Arc::new(Mutex::new(Vec::<ServerMonitorIngestEnvelope>::new()));
-        let reports_clone = captured_reports.clone();
+    async fn host_collector_verifies_key_and_ships_gzipped_report() -> TestResult {
+        let (base_url, state) = start_server_monitor(StatusCode::OK, StatusCode::OK).await?;
 
-        let app = Router::new()
-            .route(
-                "/server-monitor/secret-key/verify/{key}",
-                get(|headers: HeaderMap, axum::extract::Path(key): axum::extract::Path<String>| async move {
-                    if key != "valid-key" {
-                        return (StatusCode::BAD_REQUEST, "invalid").into_response();
-                    }
-                    let ver = headers
-                        .get(AGENT_VERSION_HEADER)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("");
-                    if ver.is_empty() {
-                        return (StatusCode::BAD_REQUEST, "missing version").into_response();
-                    }
-                    (
-                        StatusCode::OK,
-                        r#"{"watchedProcesses":{"names":["systemd"],"commands":[],"pids":[]}}"#,
-                    )
-                        .into_response()
-                }),
-            )
-            .route(
-                "/server-monitor/response/ingest/{key}",
-                post(move |axum::extract::Path(key): axum::extract::Path<String>, body: Bytes| {
-                    let sink = reports_clone.clone();
-                    async move {
-                        if key != "valid-key" {
-                            return StatusCode::UNAUTHORIZED;
-                        }
-                        let mut dec = GzDecoder::new(&body[..]);
-                        let mut text = String::new();
-                        if dec.read_to_string(&mut text).is_err() {
-                            return StatusCode::BAD_REQUEST;
-                        }
-                        if let Ok(env) = serde_json::from_str::<ServerMonitorIngestEnvelope>(&text) {
-                            sink.lock().push(env);
-                            StatusCode::OK
-                        } else {
-                            StatusCode::BAD_REQUEST
-                        }
-                    }
-                }),
-            );
-        use axum::response::IntoResponse;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        let base_url = format!("http://{addr}");
-
-        // Invalid key returns Refused immediately.
+        // An unknown key is refused immediately.
         let client = build_http_client(None, Duration::from_secs(5), true)?;
         let refused = verify_secret_key_once(&client, &base_url, "bad-key", "18.7.0").await;
-        assert!(matches!(refused, KeyVerificationOutcome::Refused(_)));
+        assert_eq!(
+            refused,
+            KeyVerificationOutcome::Refused("HTTP 404".to_string())
+        );
 
         // Valid HostCollector run against mock server using temp config.json.
         let dir = tempdir()?;
@@ -2151,26 +2186,14 @@ mod tests {
         }
         .save_to_path(&cfg_path)?;
 
-        let mut env = EnvSource::new();
-        env.set("ONEUPTIME_AGENT_CONFIG_PATH", cfg_path.to_string_lossy());
-        env.set("ONEUPTIME_URL", &base_url);
-        let env = Arc::new(env);
-        let rt_cfg = Arc::new(AgentRuntimeConfig::from_env(
-            vec![CollectorKind::Host],
-            &env,
-        )?);
-        let otlp = Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
-            &base_url, "tok",
-        ))?);
-        let health = Arc::new(HealthState::new("oneuptime-agent"));
-        let ctx = CollectorContext {
-            config: rt_cfg,
-            env,
-            otlp,
-            health,
-            http: client,
-        };
-
+        let ctx = host_ctx(EnvSource::from_pairs([
+            (
+                "ONEUPTIME_AGENT_CONFIG_PATH",
+                cfg_path.to_string_lossy().as_ref(),
+            ),
+            ("ONEUPTIME_URL", base_url.as_str()),
+        ]))?;
+        let agent_version = ctx.config.agent_version.clone();
         let collector = HostCollector::with_intervals(
             Duration::from_millis(50),
             Duration::from_secs(60),
@@ -2178,24 +2201,27 @@ mod tests {
         );
         let (tx, rx) = watch::channel(false);
         let handle = tokio::spawn(async move { collector.run(ctx, rx).await });
-        for _ in 0..40 {
-            if !captured_reports.lock().is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        let _ = tx.send(true);
+        wait_until(|| !state.lock().reports.is_empty()).await?;
+        tx.send(true)?;
         handle.await??;
 
-        let reports = captured_reports.lock();
-        assert!(!reports.is_empty());
-        let first = &reports[0].server_monitor_response;
+        let seen = state.lock();
+        assert_eq!(seen.verify_versions, vec![Some(agent_version.clone())]);
+        assert_eq!(seen.report_versions[0], Some(agent_version));
+        let envelope: ServerMonitorIngestEnvelope =
+            serde_json::from_value(seen.reports[0].clone())?;
+        let first = &envelope.server_monitor_response;
         assert_eq!(first.secret_key, "valid-key");
         assert!(!first.only_check_request_received_at);
         assert!(!first.hostname.is_empty());
         assert!(first.basic_infrastructure_metrics.cpu_metrics.is_some());
         assert!(first.basic_infrastructure_metrics.memory_metrics.is_some());
         assert!(first.basic_infrastructure_metrics.load_metrics.is_some());
+        // The watched filters from verification ride along with the processes.
+        assert_eq!(
+            first.watched_processes.as_ref().map(|w| w.names.clone()),
+            Some(vec!["systemd".to_string()])
+        );
         Ok(())
     }
 
@@ -2257,12 +2283,7 @@ mod tests {
                 "/server-monitor/secret-key/verify/redir-key",
                 get(|| async { Redirect::temporary("http://other.invalid/steal") }),
             );
-        let l = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = l.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(l, app).await;
-        });
-        let base = format!("http://{addr}");
+        let base = serve(app).await?;
         let client = build_http_client(None, Duration::from_secs(5), true)?;
 
         assert!(matches!(
@@ -2300,11 +2321,11 @@ mod tests {
             processes: None,
             watched_processes: None,
         };
-        let post_err = post_server_monitor_report(&client, "http://127.0.0.1:1", &report).await;
-        assert!(post_err.is_err());
-        if let Err(e) = post_err {
-            assert!(!e.to_string().contains("top-secret-xyz"));
-        }
+        let post_err = post_server_monitor_report(&client, "http://127.0.0.1:1", &report)
+            .await
+            .err()
+            .ok_or("nothing listens on port 1")?;
+        assert!(!post_err.to_string().contains("top-secret-xyz"));
 
         // HostCollector env-var resolution (ONEUPTIME_SECRET_KEY + HTTPS_PROXY) & refused key exits with error
         let tmp = tempfile::tempdir()?;
@@ -2363,16 +2384,456 @@ mod tests {
         assert!(parse_proc_meminfo("MemTotal: 0 kB\n").is_none());
         let mem_no_avail = parse_proc_meminfo(
             "MemTotal: 1000 kB\nMemFree: 200 kB\nBuffers: 100 kB\nCached: 300 kB\n",
-        );
-        assert!(mem_no_avail.is_some());
-        if let Some(m) = mem_no_avail {
-            assert_eq!(m.free, 600 * 1024);
-        }
+        )
+        .ok_or("meminfo without MemAvailable parses")?;
+        assert_eq!(mem_no_avail.free, 600 * 1024);
         assert!(parse_proc_loadavg("bad").is_none());
         assert!(parse_proc_uptime("bad").is_none());
         assert!(parse_proc_socket_counts("garbage\n", "", "Ip: Foo\nIp: 1\n").is_none());
         assert!(parse_proc_diskstats("too short\n").is_empty());
         assert!(parse_proc_mounts("short\n/dev/loop0 /snap squashfs ro 0 0\n").is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn proc_stat_skips_blank_lines_and_an_unparsable_btime() -> Result<(), &'static str> {
+        let snap =
+            parse_proc_stat_system("\ncpu 1 2 3 4\nbtime soon\n").ok_or("cpu line parses")?;
+        assert_eq!(snap.total.user, 1);
+        assert_eq!(snap.total.idle, 4);
+        assert_eq!(snap.boot_time, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_core_without_a_previous_sample_reports_zero_percent() -> Result<(), &'static str> {
+        let prev = parse_proc_stat_system("cpu 10 0 10 80\ncpu0 10 0 10 80\n").ok_or("prev")?;
+        let curr = parse_proc_stat_system("cpu 30 0 30 140\ncpu0 20 0 20 160\ncpu1 10 0 10 0\n")
+            .ok_or("curr")?;
+        let cpu = compute_cpu_metrics(&prev, &curr);
+        assert_eq!(cpu.cores, 2);
+        assert_eq!(cpu.per_core_percent[1], 0.0);
+        assert!(cpu.per_core_percent[0] > 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn meminfo_ignores_lines_without_a_colon_or_a_number() -> Result<(), &'static str> {
+        let mem = parse_proc_meminfo("garbage\nMemTotal: 1000 kB\nHugePages_Surp: none\n")
+            .ok_or("MemTotal is enough")?;
+        assert_eq!(mem.total, 1000 * 1024);
+        Ok(())
+    }
+
+    #[test]
+    fn negative_or_infinite_uptime_is_rejected() {
+        assert_eq!(parse_proc_uptime("-5.0 1.0"), None);
+        assert_eq!(parse_proc_uptime("inf 1.0"), None);
+    }
+
+    #[test]
+    fn net_dev_skips_lines_without_a_colon_or_with_too_few_counters() {
+        let net = parse_proc_net_dev(
+            "header 1\nheader 2\ngarbage\n  eth1: 1 2 3\n  eth0: 1000 10 1 2 0 0 0 0 2000 20 3 4 0 0 0 0\n",
+        );
+        assert_eq!(net.interfaces.len(), 1);
+        assert_eq!(net.interfaces[0].interface_name, "eth0");
+    }
+
+    #[test]
+    fn socket_counts_skip_other_fields_and_bad_inuse_values() {
+        // TCP: `inuse` after another pair; UDP: negative; TCP6: not a number.
+        let counts = parse_proc_socket_counts(
+            "TCP: orphan 0 inuse 5\nUDP: inuse -1 mem 2\n",
+            "TCP6: inuse x\nUDP6: inuse 2\n",
+            "",
+        );
+        assert_eq!(counts, Some((7, 0)));
+    }
+
+    #[test]
+    fn snmp_established_count_ignores_mismatched_negative_and_garbled_rows() {
+        assert_eq!(
+            parse_snmp_curr_estab("Tcp: CurrEstab Other\nTcp: 5\n"),
+            None
+        );
+        assert_eq!(parse_snmp_curr_estab("Tcp: CurrEstab\nTcp: -1\n"), None);
+        assert_eq!(parse_snmp_curr_estab("Tcp: CurrEstab\nTcp: many\n"), None);
+        assert_eq!(parse_snmp_curr_estab("Tcp: CurrEstab\nTcp: 4\n"), Some(4));
+    }
+
+    #[test]
+    fn disk_io_lookup_tries_exact_trimmed_and_basename_keys() {
+        let counters = parse_proc_diskstats(
+            "8 1 sda1 1 0 2 0 3 0 4 0 0 5 0\n253 0 dm-0 6 0 7 0 8 0 9 0 0 10 0\n",
+        );
+        assert_eq!(
+            lookup_disk_io(&counters, "sda1").map(|io| io.read_count),
+            Some(1)
+        );
+        assert_eq!(
+            lookup_disk_io(&counters, "sda1/").map(|io| io.read_count),
+            Some(1)
+        );
+        assert_eq!(
+            lookup_disk_io(&counters, "C:\\dev\\dm-0").map(|io| io.read_count),
+            Some(6)
+        );
+        assert_eq!(lookup_disk_io(&counters, "nvme0n1"), None);
+    }
+
+    #[test]
+    fn statfs_needs_four_numbers_and_an_empty_fs_has_no_percentages() {
+        assert_eq!(parse_statfs_line("4096 10"), None);
+        assert_eq!(parse_statfs_line("4096 0 0 0"), Some((0, 0, 0, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn pid_stat_rejects_misordered_parens_and_short_lines() {
+        assert_eq!(parse_proc_pid_stat("1 )x( S 1"), None);
+        assert_eq!(parse_proc_pid_stat("1 (app) S 1 2 3"), None);
+    }
+
+    #[test]
+    fn status_without_a_uid_line_has_no_uid() {
+        assert_eq!(parse_proc_status_uid("Name:\tapp\nGid:\t5\n"), None);
+    }
+
+    #[test]
+    fn passwd_skips_short_and_non_numeric_entries() {
+        let users = parse_etc_passwd("broken\nbad:x:notnum:0\nok:x:5:5::/:/bin/sh\n");
+        assert_eq!(users.len(), 1);
+        assert_eq!(users.get(&5).map(String::as_str), Some("ok"));
+    }
+
+    #[test]
+    fn os_release_ignores_lines_without_an_equals_sign() {
+        assert_eq!(
+            parse_os_release("# a comment\nID=alpine\n"),
+            ("alpine".to_string(), "alpine".to_string(), String::new())
+        );
+    }
+
+    /// A `/proc/<pid>/stat` line for `app` with the given CPU ticks (start tick 500, 250 pages).
+    fn pid_stat(pid: i32, user_ticks: u64) -> String {
+        format!("{pid} (app) S 1 {pid} {pid} 0 -1 4194304 10 0 0 0 {user_ticks} 30 0 0 20 0 4 0 500 10000 250 0")
+    }
+
+    /// Writes a fixture file, creating its directory first.
+    fn write_file(path: &Path, content: &str) -> std::io::Result<()> {
+        path.parent().map_or(Ok(()), fs::create_dir_all)?;
+        fs::write(path, content)
+    }
+
+    #[test]
+    fn reader_without_a_hostname_file_reports_unknown() -> TestResult {
+        let root = tempdir()?;
+        let reader = LinuxMetricsReader::new(root.path(), root.path());
+        assert_eq!(reader.read_hostname(), "unknown");
+        Ok(())
+    }
+
+    #[test]
+    fn connection_counts_stay_zero_without_usable_sockstat() -> TestResult {
+        let net_dev = "h1\nh2\n  eth0: 1 2 0 0 0 0 0 0 3 4 0 0 0 0 0 0\n";
+        let missing = tempdir()?;
+        write_file(&missing.path().join("net/dev"), net_dev)?;
+        let empty = tempdir()?;
+        write_file(&empty.path().join("net/dev"), net_dev)?;
+        write_file(&empty.path().join("net/sockstat"), "sockets: used 3\n")?;
+        for root in [missing.path(), empty.path()] {
+            let net = LinuxMetricsReader::new(root, root)
+                .read_network()
+                .ok_or("net/dev is readable")?;
+            assert_eq!(net.interfaces.len(), 1);
+            assert_eq!((net.connections_total, net.connections_established), (0, 0));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn disks_whose_mountpoint_cannot_be_inspected_are_skipped() -> TestResult {
+        let root = tempdir()?;
+        write_file(
+            &root.path().join("mounts"),
+            "/dev/sdz9 /nonexistent-ou-agent-mount ext4 rw 0 0\n/dev/root / ext4 rw 0 0\n",
+        )?;
+        let disks = LinuxMetricsReader::new(root.path(), root.path())
+            .read_disks()
+            .ok_or("mounts is readable")?;
+        let paths: Vec<&str> = disks.iter().map(|d| d.disk_path.as_str()).collect();
+        assert_eq!(paths, vec!["/"]);
+        Ok(())
+    }
+
+    #[test]
+    fn processes_of_an_unreadable_proc_root_are_unknown() -> TestResult {
+        let root = tempdir()?;
+        let reader = LinuxMetricsReader::new(root.path().join("missing"), root.path());
+        assert_eq!(reader.read_processes(0, None, 10), (None, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn entries_that_are_not_readable_pid_dirs_are_skipped() -> TestResult {
+        use std::os::unix::ffi::OsStrExt;
+        let root = tempdir()?;
+        for dir in ["abc", "0", "99999999999", "12"] {
+            fs::create_dir(root.path().join(dir))?;
+        }
+        fs::create_dir(root.path().join(std::ffi::OsStr::from_bytes(b"\xff")))?;
+        write_file(&root.path().join("13/stat"), "13 (broken")?;
+        write_file(&root.path().join("42/stat"), &pid_stat(42, 120))?;
+        let reader = LinuxMetricsReader::new(root.path(), root.path());
+        let (procs, listed) = reader.read_processes(0, None, 10);
+        // 12 (no stat), 13 (bad stat) and 42 are pid dirs; only 42 is readable.
+        assert_eq!(listed, 3);
+        let procs = procs.ok_or("pid 42 is reported")?;
+        assert_eq!(procs.len(), 1);
+        assert_eq!(procs[0].pid, 42);
+        assert_eq!(procs[0].memory_bytes, 250 * 4096);
+        // Without a known total, memory share is reported as zero.
+        assert_eq!(procs[0].memory_percent, 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn pid_dirs_without_readable_stats_are_counted_but_not_listed() -> TestResult {
+        let root = tempdir()?;
+        fs::create_dir(root.path().join("12"))?;
+        let reader = LinuxMetricsReader::new(root.path(), root.path());
+        assert_eq!(reader.read_processes(1 << 30, None, 10), (None, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn cpu_percent_is_zero_when_a_process_cpu_time_goes_backwards() -> TestResult {
+        let root = tempdir()?;
+        let stat = root.path().join("42/stat");
+        let reader = LinuxMetricsReader::new(root.path(), root.path());
+        let cpu_of = |ticks: u64| -> Result<f64, Box<dyn std::error::Error>> {
+            write_file(&stat, &pid_stat(42, ticks))?;
+            let procs = reader.read_processes(1 << 30, None, 10).0.ok_or("pid 42")?;
+            Ok(procs[0].cpu_percent)
+        };
+        assert_eq!(cpu_of(100)?, 0.0);
+        assert!(cpu_of(200)? > 0.0);
+        assert_eq!(cpu_of(150)?, 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn report_without_processes_omits_the_watched_filters() -> TestResult {
+        let root = tempdir()?;
+        let watch = WatchedProcesses {
+            names: vec!["nginx".to_string()],
+            ..WatchedProcesses::default()
+        };
+        let report = LinuxMetricsReader::new(root.path(), root.path()).collect_report(
+            "k",
+            "1.0",
+            Some(&watch),
+        );
+        assert_eq!(report.processes, None);
+        assert_eq!(report.watched_processes, None);
+        Ok(())
+    }
+
+    fn numbered_procs(count: i32) -> Vec<ServerProcess> {
+        (1..=count)
+            .map(|pid| ServerProcess {
+                pid,
+                name: format!("p{pid}"),
+                ..ServerProcess::default()
+            })
+            .collect()
+    }
+
+    fn pids(procs: &[ServerProcess]) -> Vec<i32> {
+        procs.iter().map(|p| p.pid).collect()
+    }
+
+    #[test]
+    fn selection_keeps_everything_when_uncapped_or_under_the_cap() {
+        assert_eq!(
+            pids(&select_top_and_watched_processes(
+                numbered_procs(3),
+                None,
+                0
+            )),
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            pids(&select_top_and_watched_processes(
+                numbered_procs(3),
+                None,
+                3
+            )),
+            vec![1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn selection_without_watched_filters_is_just_the_top() {
+        assert_eq!(
+            pids(&select_top_and_watched_processes(
+                numbered_procs(5),
+                None,
+                2
+            )),
+            vec![1, 2]
+        );
+    }
+
+    #[test]
+    fn watched_pid_beyond_the_top_is_appended() {
+        let watch = WatchedProcesses {
+            pids: vec!["4".to_string()],
+            ..WatchedProcesses::default()
+        };
+        assert_eq!(
+            pids(&select_top_and_watched_processes(
+                numbered_procs(5),
+                Some(&watch),
+                2
+            )),
+            vec![1, 2, 4]
+        );
+    }
+
+    #[tokio::test]
+    async fn verification_without_an_agent_version_sends_no_version_header() -> TestResult {
+        let (base, state) = start_server_monitor(StatusCode::OK, StatusCode::OK).await?;
+        let client = build_http_client(None, Duration::from_secs(5), true)?;
+        let expected = WatchedProcesses {
+            names: vec!["systemd".to_string()],
+            ..WatchedProcesses::default()
+        };
+        assert_eq!(
+            verify_secret_key_once(&client, &base, "valid-key", " ").await,
+            KeyVerificationOutcome::Accepted(Some(expected))
+        );
+        assert_eq!(state.lock().verify_versions, vec![None]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn report_without_an_agent_version_is_posted_and_retry_after_is_returned() -> TestResult {
+        let (base, state) =
+            start_server_monitor(StatusCode::OK, StatusCode::TOO_MANY_REQUESTS).await?;
+        let client = build_http_client(None, Duration::from_secs(5), true)?;
+        let report = ServerMonitorReport {
+            secret_key: "valid-key".to_string(),
+            request_received_at: Utc::now().to_rfc3339(),
+            only_check_request_received_at: false,
+            hostname: "h".to_string(),
+            agent_version: String::new(),
+            basic_infrastructure_metrics: BasicInfrastructureMetrics::default(),
+            processes: None,
+            watched_processes: None,
+        };
+        let outcome = post_server_monitor_report(&client, &base, &report).await?;
+        assert_eq!(
+            outcome,
+            (StatusCode::TOO_MANY_REQUESTS, Some(Duration::from_secs(7)))
+        );
+        let seen = state.lock();
+        assert_eq!(seen.report_versions, vec![None]);
+        assert_eq!(seen.reports[0]["serverMonitorResponse"]["hostname"], "h");
+        Ok(())
+    }
+
+    #[test]
+    fn host_config_falls_back_to_the_runtime_proxy() -> TestResult {
+        let dir = tempdir()?;
+        let missing = dir.path().join("config.json");
+        let ctx = host_ctx(EnvSource::from_pairs([
+            (
+                "ONEUPTIME_AGENT_CONFIG_PATH",
+                missing.to_string_lossy().as_ref(),
+            ),
+            ("ONEUPTIME_SECRET_KEY", "k"),
+            ("HTTPS_PROXY", "http://proxy.local:3128"),
+        ]))?;
+        let cfg = HostCollector::new().resolve_host_config(&ctx)?;
+        assert_eq!(cfg.proxy_url, "http://proxy.local:3128");
+        assert_eq!(cfg.secret_key, "k");
+        Ok(())
+    }
+
+    #[test]
+    fn host_config_file_proxy_wins_over_the_runtime_proxy() -> TestResult {
+        let dir = tempdir()?;
+        let path = dir.path().join("config.json");
+        HostConfigFile {
+            secret_key: "k".to_string(),
+            oneuptime_url: "https://oneuptime.example".to_string(),
+            proxy_url: "http://file-proxy:8080".to_string(),
+            ..HostConfigFile::default()
+        }
+        .save_to_path(&path)?;
+        let ctx = host_ctx(EnvSource::from_pairs([
+            (
+                "ONEUPTIME_AGENT_CONFIG_PATH",
+                path.to_string_lossy().as_ref(),
+            ),
+            ("HTTPS_PROXY", "http://proxy.local:3128"),
+        ]))?;
+        let cfg = HostCollector::new().resolve_host_config(&ctx)?;
+        assert_eq!(cfg.proxy_url, "http://file-proxy:8080");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn transient_verification_failure_honors_retry_after_and_stops_on_shutdown() -> TestResult
+    {
+        let logs = LogCapture::start()?;
+        let (base, state) =
+            start_server_monitor(StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK).await?;
+        let ctx = host_ctx(EnvSource::from_pairs([
+            (
+                "ONEUPTIME_AGENT_CONFIG_PATH",
+                "/nonexistent/ou-agent/config.json",
+            ),
+            ("ONEUPTIME_SECRET_KEY", "valid-key"),
+            ("ONEUPTIME_URL", base.as_str()),
+        ]))?;
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(async move { HostCollector::new().run(ctx, rx).await });
+        wait_until(|| {
+            logs.text()
+                .is_ok_and(|text| text.contains("key verification transient failure"))
+        })
+        .await?;
+        tx.send(true)?;
+        tokio::time::timeout(Duration::from_secs(10), run).await???;
+        // Retry-After (15 s) outweighs the first 5 s backoff step.
+        assert!(logs.text()?.contains("wait_secs=15"));
+        assert_eq!(state.lock().verify_versions.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn host_collector_stops_once_the_shutdown_sender_is_gone() -> TestResult {
+        let (base, state) = start_server_monitor(StatusCode::OK, StatusCode::OK).await?;
+        let ctx = host_ctx(EnvSource::from_pairs([
+            (
+                "ONEUPTIME_AGENT_CONFIG_PATH",
+                "/nonexistent/ou-agent/config.json",
+            ),
+            ("ONEUPTIME_SECRET_KEY", "valid-key"),
+            ("ONEUPTIME_URL", base.as_str()),
+        ]))?;
+        let collector = HostCollector::with_intervals(
+            Duration::from_millis(50),
+            Duration::from_secs(60),
+            Duration::ZERO,
+        );
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(async move { collector.run(ctx, rx).await });
+        wait_until(|| !state.lock().reports.is_empty()).await?;
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), run).await???;
         Ok(())
     }
 }
