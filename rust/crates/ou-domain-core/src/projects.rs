@@ -1137,12 +1137,10 @@ async fn invitation_link(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner", "ProjectAdmin", "CreateTeamMember"],
-        "You do not have permission to generate invitation links.",
-    )?;
+    // The link claims the account at the invited address, so it is a master
+    // administrator's to hand out and nobody else's - not even a project
+    // owner's (Node's TeamMemberAPI: MasterAdminAuthorization).
+    assert_master_admin(&props)?;
     let member_id = payload
         .get("teamMemberId")
         .and_then(Value::as_str)

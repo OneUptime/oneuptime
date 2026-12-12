@@ -1236,13 +1236,13 @@ async fn pending_invitations_across_projects_are_those_the_caller_can_see() -> T
 }
 
 #[tokio::test]
-async fn an_invitation_link_is_handed_out_once_for_a_pending_invitation() -> TestResult {
+async fn an_invitation_link_is_a_master_administrators_to_hand_out() -> TestResult {
     let fx = Fixture::new()?;
     seed_support_team(&fx);
     let uri = "/api/team-member/invitation-link";
     let reply = fx
         .post(uri)
-        .as_owner()
+        .as_master()
         .json(json!({ "teamMemberId": PENDING_MEMBERSHIP }))
         .send()
         .await?;
@@ -1281,7 +1281,7 @@ async fn an_invitation_link_is_handed_out_once_for_a_pending_invitation() -> Tes
         ),
     ] {
         fx.post(uri)
-            .as_owner()
+            .as_master()
             .json(body)
             .send()
             .await?
@@ -1294,15 +1294,18 @@ async fn an_invitation_link_is_handed_out_once_for_a_pending_invitation() -> Tes
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "Team member invitation not found.");
-    fx.post(uri)
-        .as_member()
-        .json(json!({ "teamMemberId": PENDING_MEMBERSHIP }))
-        .send()
-        .await?
-        .assert_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "You do not have permission to generate invitation links.",
-        );
+    // The link claims the account at the invited address: nobody but a
+    // master administrator gets it, not even the project's owner or a key.
+    for call in [
+        fx.post(uri).as_owner(),
+        fx.post(uri).as_api_key(),
+        fx.post(uri).as_member(),
+    ] {
+        call.json(json!({ "teamMemberId": PENDING_MEMBERSHIP }))
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    }
     Ok(())
 }
 
