@@ -889,7 +889,11 @@ impl UserNotificationRuleEngine {
         let methods_by_id: HashMap<&str, &UserNotificationMethod> =
             input.methods.iter().map(|m| (m.id.as_str(), m)).collect();
 
-        // Scope rules to this user, project, event type, and severity.
+        // Scope rules to this user, project and event type and, when the event has a
+        // severity, to the rules of exactly that severity. Node's `getPagingRulesQuery`
+        // (and its opt-out lookup) filters `incidentSeverityId` / `alertSeverityId` by
+        // equality, which a rule without one never meets, and filters nothing when the
+        // event has no severity.
         let scoped_rules: Vec<&UserNotificationRule> = input
             .rules
             .iter()
@@ -897,11 +901,9 @@ impl UserNotificationRuleEngine {
                 r.project_id == input.project_id
                     && r.user_id == input.user_id
                     && r.event_type == input.event_type
-                    && match (r.severity_id.as_deref(), input.severity_id) {
-                        (None, _) => true,
-                        (Some(rule_sev), Some(event_sev)) => rule_sev == event_sev,
-                        (Some(_), None) => false,
-                    }
+                    && input
+                        .severity_id
+                        .is_none_or(|event_sev| r.severity_id.as_deref() == Some(event_sev))
             })
             .collect();
 
