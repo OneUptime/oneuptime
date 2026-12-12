@@ -89,10 +89,10 @@ pub fn transition_scheduled_maintenance(
     }
 
     let now = state.config.now();
+    // As Node's timeline service: the state before this one ends where this
+    // one starts.
     if let Some(last) = record.timeline.last_mut() {
-        if last.ends_at.is_none() {
-            last.ends_at = Some(now);
-        }
+        last.ends_at = Some(now);
     }
     record.timeline.push(MaintenanceTimelineRow {
         stage: target_stage,
@@ -635,6 +635,15 @@ pub fn root_serve_routes() -> Router<Arc<PlatformDomainState>> {
 // StatusPage Handlers
 // ============================================================================
 
+/// Node's answer for a status page that is not there or archived
+/// (`STATUS_PAGE_NOT_FOUND_MESSAGE`).
+const STATUS_PAGE_NOT_FOUND: &str = "Status Page not found";
+
+/// Node's answer for a form that is not there, is off, or is not on the
+/// status page named (`FORM_NOT_AVAILABLE_MESSAGE`).
+const FORM_NOT_AVAILABLE: &str =
+    "This form is not available. It may have been turned off, or the link may be out of date.";
+
 async fn resolve_status_page(
     state: &PlatformDomainState,
     id_or_domain: &str,
@@ -643,11 +652,9 @@ async fn resolve_status_page(
         .store
         .find_status_page(id_or_domain)
         .await
-        .ok_or_else(|| PlatformError::NotFound("Status Page not found.".to_string()))?;
+        .ok_or_else(|| PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()))?;
     if page.is_archived {
-        return Err(PlatformError::NotFound(
-            "Status Page not found.".to_string(),
-        ));
+        return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
     }
     Ok(page)
 }
@@ -1161,8 +1168,8 @@ async fn status_page_master_password(
         kind: MASTER_PASSWORD_COOKIE.to_string(),
         exp: state.config.now().timestamp() + MASTER_PASSWORD_COOKIE_MAX_AGE_SECS,
     };
-    let token = sign_hs256_jwt(&claims, &state.config.encryption_secret)
-        .map_err(|err| PlatformError::Internal(err.to_string()))?;
+    // Claims of strings and a number always serialize: signing cannot fail.
+    let token = sign_hs256_jwt(&claims, &state.config.encryption_secret).unwrap_or_default();
     // `CookieUtil.setCookie`: Secure whenever OneUptime is served over HTTPS.
     let secure = if state.config.http_protocol.eq_ignore_ascii_case("https") {
         "; Secure"
@@ -1574,16 +1581,14 @@ async fn resolve_embedded_form(
 ) -> Result<FormRecord, PlatformError> {
     let page = resolve_status_page(state, status_page_id).await?;
     if !page.embedded_form_ids.iter().any(|id| id == form_id) {
-        return Err(PlatformError::NotFound(
-            "Form not found on status page.".to_string(),
-        ));
+        return Err(PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()));
     }
     let form = state
         .store
         .get_form(form_id)
         .await
         .filter(|f| f.is_enabled)
-        .ok_or_else(|| PlatformError::NotFound("Form not found.".to_string()))?;
+        .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
     Ok(form)
 }
 
@@ -1978,7 +1983,7 @@ async fn resolve_public_form(
         .find_form_by_share_key(share_key)
         .await
         .filter(|f| f.is_enabled)
-        .ok_or_else(|| PlatformError::NotFound("Form not found.".to_string()))?;
+        .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
     check_form_ip_allowlist(&form, headers)?;
     Ok(form)
 }
@@ -1993,7 +1998,7 @@ async fn resolve_custom_domain_form(
         .find_form_by_custom_domain(&host)
         .await
         .filter(|f| f.is_enabled)
-        .ok_or_else(|| PlatformError::NotFound("Form not found.".to_string()))?;
+        .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
     check_form_ip_allowlist(&form, headers)?;
     Ok(form)
 }
@@ -2007,7 +2012,7 @@ fn check_form_ip_allowlist(
     }
     if !ip_allowlist_allows(&form.ip_allowlist, headers.client_ip()) {
         return Err(PlatformError::Forbidden(
-            "Your network address is not allowed to access this form.".to_string(),
+            "This form can only be opened from an allowed network.".to_string(),
         ));
     }
     Ok(())

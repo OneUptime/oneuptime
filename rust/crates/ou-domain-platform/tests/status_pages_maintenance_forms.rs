@@ -5,16 +5,19 @@
 
 mod common;
 
-use axum::http::{Method, StatusCode};
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration, Utc};
-use common::{send, send_json, user_headers, TestResult};
+use common::{member_headers, send, send_json, user_headers, TestResult};
 use ou_domain_platform::state::{
-    FormRecord, MaintenanceStage, PlatformDomainState, ScheduledMaintenanceRecord,
-    StatusPageRecord, StatusPageSubscriberRecord,
+    FormRecord, MaintenanceStage, MaintenanceTimelineRow, PlatformDomainState,
+    ScheduledMaintenanceRecord, StatusPageRecord, StatusPageSubscriberRecord,
 };
 use ou_domain_platform::status_pages_forms::{
-    FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE, OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
+    escape_xml, transition_scheduled_maintenance, FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE,
+    OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
 };
 use ou_security::{
     DistinctRefusal, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore, RateLimitStore,
@@ -22,7 +25,9 @@ use ou_security::{
 };
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use tower::ServiceExt as _;
 use uuid::Uuid;
 
 /// Node's one answer for a follow-up request a visitor may not open
@@ -2305,5 +2310,391 @@ async fn form_rate_limit_refusals_are_in_nodes_words() -> TestResult {
         "Submissions cannot be accepted right now. Please try again in a few minutes."
     );
     assert_eq!(refused.header("retry-after"), None);
+    Ok(())
+}
+
+/// Node's answer for a form that is not there, is off, or is not on the
+/// status page named (`FORM_NOT_AVAILABLE_MESSAGE`).
+const FORM_NOT_AVAILABLE: &str =
+    "This form is not available. It may have been turned off, or the link may be out of date.";
+
+fn page_record(id: &str, project_id: &str, base_url: &str) -> StatusPageRecord {
+    StatusPageRecord {
+        id: id.to_string(),
+        project_id: project_id.to_string(),
+        name: "Page".to_string(),
+        description: String::new(),
+        custom_domain: None,
+        base_url: base_url.to_string(),
+        is_public: false,
+        is_archived: false,
+        is_search_engine_indexing_enabled: false,
+        master_password: Some("correct-horse".to_string()),
+        sso_enabled: false,
+        oidc_enabled: false,
+        cname_verification_token: None,
+        custom_domain_readiness_proof: None,
+        acme_challenges: BTreeMap::new(),
+        overall_status: "Operational".to_string(),
+        uptime_percentage: 100.0,
+        resources: Vec::new(),
+        incidents: Vec::new(),
+        episodes: Vec::new(),
+        scheduled_maintenances: Vec::new(),
+        announcements: Vec::new(),
+        embedded_form_ids: Vec::new(),
+        assets: BTreeMap::new(),
+    }
+}
+
+fn form_record(id: &str, project_id: &str, is_enabled: bool) -> FormRecord {
+    FormRecord {
+        id: id.to_string(),
+        project_id: project_id.to_string(),
+        share_key: Uuid::new_v4().to_string(),
+        custom_domain: None,
+        cname_verification_token: None,
+        title: format!("Form {id}"),
+        description: String::new(),
+        fields: Vec::new(),
+        is_enabled,
+        require_sign_in: false,
+        ip_allowlist: Vec::new(),
+    }
+}
+
+/// A GET of `uri` that came from `peer`, as the server's listener tells it.
+async fn get_from(router: &Router, uri: &str, peer: Option<[u8; 4]>) -> TestResult<StatusCode> {
+    let mut request = Request::builder()
+        .method(Method::GET)
+        .uri(uri)
+        .body(Body::empty())?;
+    if let Some(peer) = peer {
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from((peer, 4000))));
+    }
+    Ok(router.clone().oneshot(request).await?.status())
+}
+
+/// What is not there, or not the caller's, is answered in Node's words.
+#[tokio::test]
+async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
+    let mut platform = PlatformDomainState::in_memory();
+    // `CookieUtil.setCookie`: Secure only over HTTPS.
+    platform.config.http_protocol = "http".to_string();
+    let state = Arc::new(platform);
+    let project_id = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4().to_string();
+    let on_page = Uuid::new_v4().to_string();
+    let turned_off = Uuid::new_v4().to_string();
+    let gone = Uuid::new_v4().to_string();
+
+    let mut page = page_record(&page_id, &project_id, "https://status.acme.test");
+    page.custom_domain = Some("status.acme.test".to_string());
+    page.embedded_form_ids = vec![on_page.clone(), turned_off.clone(), gone.clone()];
+    state.store.upsert_status_page(page).await;
+    // A page an ID names that no cookie name can carry, and one that sends
+    // its subscribers to a URL no header can carry.
+    state
+        .store
+        .upsert_status_page(page_record("bad\u{7f}id", &project_id, "https://x.test"))
+        .await;
+    let broken_id = Uuid::new_v4().to_string();
+    state
+        .store
+        .upsert_status_page(page_record(
+            &broken_id,
+            &project_id,
+            "https://x.test/\u{7f}",
+        ))
+        .await;
+    state
+        .store
+        .upsert_form(form_record(&on_page, &project_id, true))
+        .await;
+    state
+        .store
+        .upsert_form(form_record(&turned_off, &project_id, false))
+        .await;
+    let mut guarded = form_record(&Uuid::new_v4().to_string(), &project_id, true);
+    guarded.ip_allowlist = vec!["203.0.113.7".to_string()];
+    let guarded_key = guarded.share_key.clone();
+    state.store.upsert_form(guarded).await;
+    let router = common::router(Arc::clone(&state));
+
+    // XML text is escaped as StatusPageAPI's escapeXml escapes it.
+    assert_eq!(
+        escape_xml(r#"<a href="x">Tom & Jerry's</a>"#),
+        "&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&apos;s&lt;/a&gt;"
+    );
+
+    // A page that is not there.
+    let unknown = send(
+        &router,
+        Method::GET,
+        &format!("/api/status-page/forms/{}", Uuid::new_v4()),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.json()?["message"], "Status Page not found");
+
+    // A page lists only its forms that are on; one that is off, gone or not
+    // on the page is not available.
+    let listed = send(
+        &router,
+        Method::GET,
+        &format!("/api/status-page/forms/{page_id}"),
+        &[],
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(listed["forms"].as_array().map(Vec::len), Some(1));
+    assert_eq!(listed["forms"][0]["id"], on_page.as_str());
+    for form_id in [turned_off.as_str(), gone.as_str(), "not-on-the-page"] {
+        let refused = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/forms/{page_id}/{form_id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{form_id}");
+        assert_eq!(refused.json()?["message"], FORM_NOT_AVAILABLE, "{form_id}");
+    }
+    // A submission without answers gives none.
+    let submitted = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/forms/{page_id}/{on_page}/submit"),
+        &[],
+        &json!({}),
+    )
+    .await?;
+    assert_eq!(submitted.status, StatusCode::OK);
+    assert_eq!(submitted.json()?["submitted"], true);
+
+    // A form link or domain that names no form.
+    for (uri, host) in [
+        (
+            format!("/api/form/public/{}/sign-in-state", Uuid::new_v4()),
+            "oneuptime.test",
+        ),
+        (
+            "/api/form/custom-domain/sign-in-state".to_string(),
+            "nowhere.test",
+        ),
+    ] {
+        let refused = send(&router, Method::GET, &uri, &[("host", host)], None).await?;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(refused.json()?["message"], FORM_NOT_AVAILABLE, "{uri}");
+    }
+
+    // A form with an allowlist takes the address the listener saw, and
+    // refuses a request whose address cannot be told.
+    let guarded_uri = format!("/api/form/public/{guarded_key}/sign-in-state");
+    assert_eq!(
+        get_from(&router, &guarded_uri, Some([203, 0, 113, 7])).await?,
+        StatusCode::OK
+    );
+    for peer in [Some([198, 51, 100, 9]), None] {
+        assert_eq!(
+            get_from(&router, &guarded_uri, peer).await?,
+            StatusCode::FORBIDDEN,
+            "{peer:?}"
+        );
+    }
+    let refused = send(&router, Method::GET, &guarded_uri, &[], None).await?;
+    assert_eq!(
+        refused.json()?["message"],
+        "This form can only be opened from an allowed network."
+    );
+
+    // The master password's cookie, over HTTP, is not Secure; a page whose ID
+    // no cookie name can carry fails rather than send a broken header.
+    let signed_in = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/master-password/{page_id}"),
+        &[],
+        &json!({ "password": "correct-horse" }),
+    )
+    .await?;
+    assert_eq!(signed_in.status, StatusCode::OK);
+    let cookie = signed_in.header("set-cookie").ok_or("no cookie")?;
+    assert!(
+        cookie.ends_with("; Path=/; HttpOnly; SameSite=Lax"),
+        "{cookie}"
+    );
+    let broken = send_json(
+        &router,
+        Method::POST,
+        "/api/status-page/master-password/bad%7Fid",
+        &[],
+        &json!({ "password": "correct-horse" }),
+    )
+    .await?;
+    assert_eq!(broken.status, StatusCode::INTERNAL_SERVER_ERROR);
+
+    // An ACME token the domain's page does not hold, or a domain no page has.
+    for host in ["status.acme.test", "elsewhere.test"] {
+        let challenge = send(
+            &router,
+            Method::GET,
+            "/api/status-page/.well-known/acme-challenge/unknown",
+            &[("host", host)],
+            None,
+        )
+        .await?;
+        assert_eq!(challenge.status, StatusCode::NOT_FOUND, "{host}");
+        assert_eq!(
+            challenge.json()?["message"],
+            "Challenge not found",
+            "{host}"
+        );
+    }
+
+    // A subscriber who unsubscribes through their own link.
+    let sub_id = Uuid::new_v4().to_string();
+    let token = format!("{}-{}", "unsubscribe", Uuid::new_v4());
+    let subscriber = |id: &str, status_page_id: &str| StatusPageSubscriberRecord {
+        id: id.to_string(),
+        status_page_id: status_page_id.to_string(),
+        project_id: project_id.clone(),
+        subscriber_email: Some("sub@acme.test".to_string()),
+        unsubscribe_token: token.clone(),
+        is_confirmed: true,
+        is_unsubscribed: false,
+        subscribed_resource_ids: vec!["res-1".to_string()],
+    };
+    state
+        .store
+        .upsert_subscriber(subscriber(&sub_id, &page_id))
+        .await;
+    let updated = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/status-page/update-subscription/{page_id}/{sub_id}/{token}"),
+        &[],
+        &json!({ "isUnsubscribed": true }),
+    )
+    .await?;
+    assert_eq!(updated.status, StatusCode::OK);
+    let kept = state
+        .store
+        .get_subscriber(&sub_id)
+        .await
+        .ok_or("no subscriber")?;
+    assert!(kept.is_unsubscribed);
+    assert_eq!(kept.subscribed_resource_ids, vec!["res-1".to_string()]);
+
+    // An old unsubscribe link of nobody's, of a subscriber whose page is
+    // gone, or of one whose page's URL no header can carry, is out of date.
+    let orphan = Uuid::new_v4().to_string();
+    state
+        .store
+        .upsert_subscriber(subscriber(&orphan, &Uuid::new_v4().to_string()))
+        .await;
+    let stranded = Uuid::new_v4().to_string();
+    state
+        .store
+        .upsert_subscriber(subscriber(&stranded, &broken_id))
+        .await;
+    for id in [Uuid::new_v4().to_string(), orphan, stranded] {
+        let old = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page-subscriber/unsubscribe/{id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(old.status, StatusCode::NOT_FOUND, "{id}");
+        assert_eq!(old.text()?, OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML, "{id}");
+    }
+
+    // A member who may not read announcements finds no attachment of theirs.
+    let refused = send(
+        &router,
+        Method::GET,
+        &format!("/api/status-page-announcement/attachment/{project_id}/ann-1/f-1"),
+        &member_headers("monitor-reader", &project_id, "ReadProjectMonitor"),
+        None,
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
+    assert_eq!(refused.json()?["message"], "Attachment not found");
+
+    // The state before a new one ends where the new one starts, as Node's
+    // timeline service ends it, even one that had ended already.
+    let earlier = Utc::now() - Duration::hours(2);
+    let record = ScheduledMaintenanceRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.clone(),
+        title: "Upgrade".to_string(),
+        description: String::new(),
+        starts_at: earlier,
+        ends_at: earlier + Duration::hours(4),
+        current_stage: MaintenanceStage::Scheduled,
+        current_state_name: "Scheduled".to_string(),
+        monitor_ids: Vec::new(),
+        status_page_ids: Vec::new(),
+        timeline: vec![MaintenanceTimelineRow {
+            stage: MaintenanceStage::Scheduled,
+            state_name: "Scheduled".to_string(),
+            starts_at: earlier,
+            ends_at: Some(earlier + Duration::minutes(1)),
+        }],
+        attachments: BTreeMap::new(),
+        public_note_approvals: BTreeMap::new(),
+        updated_at: earlier,
+    };
+    // A maintenance event that is not there, and a stage not named.
+    state
+        .store
+        .upsert_scheduled_maintenance(record.clone())
+        .await;
+    let writer = user_headers("owner", &project_id);
+    for (id, body, status, message) in [
+        (
+            Uuid::new_v4().to_string(),
+            json!({ "stage": "ongoing" }),
+            StatusCode::NOT_FOUND,
+            "Scheduled maintenance not found.",
+        ),
+        (
+            record.id.clone(),
+            json!({}),
+            StatusCode::BAD_REQUEST,
+            "stage is required.",
+        ),
+    ] {
+        let refused = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/scheduled-maintenance/{id}/transition"),
+            &writer,
+            &body,
+        )
+        .await?;
+        assert_eq!(refused.status, status, "{id}");
+        assert_eq!(refused.json()?["message"], message, "{id}");
+    }
+
+    let outcome = transition_scheduled_maintenance(
+        &state,
+        record,
+        MaintenanceStage::Ongoing,
+        "Ongoing".to_string(),
+        &[],
+    )?;
+    let timeline = &outcome.record.timeline;
+    assert_eq!(timeline.len(), 2);
+    assert_eq!(timeline[0].ends_at, Some(timeline[1].starts_at));
+    assert_eq!(timeline[1].ends_at, None);
     Ok(())
 }
