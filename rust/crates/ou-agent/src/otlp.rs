@@ -596,6 +596,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::tempdir;
     use tokio::net::TcpListener;
+    use tokio::sync::Notify;
 
     async fn spawn_mock_otlp(
         mode: Arc<AtomicUsize>,
@@ -922,10 +923,9 @@ mod tests {
         let dir = tempdir()?;
         let wal = LocalDiskWal::open(WalConfig::new(dir.path()))?;
         for n in 1..=3 {
-            wal.append_sync(&WalRecord {
-                table: OtlpSignal::Logs.wal_key().to_string(),
-                payload: serde_json::to_vec(&json!({"n": n}))?,
-            })?;
+            let table = OtlpSignal::Logs.wal_key().to_string();
+            let payload = serde_json::to_vec(&json!({"n": n}))?;
+            wal.append_sync(&WalRecord { table, payload })?;
         }
         drop(wal);
         // The first batch gets through, the second does not.
@@ -934,11 +934,8 @@ mod tests {
 
         exporter.drain_wal().await?;
         assert_eq!(*accepted.lock(), [json!({"n": 1})]);
-        let left: Vec<Vec<u8>> = LocalDiskWal::open(WalConfig::new(dir.path()))?
-            .read_all_sync()?
-            .into_iter()
-            .map(|(_, record)| record.payload)
-            .collect();
+        let left = LocalDiskWal::open(WalConfig::new(dir.path()))?.read_all_sync()?;
+        let left: Vec<Vec<u8>> = left.into_iter().map(|(_, record)| record.payload).collect();
         assert_eq!(
             left,
             [
@@ -952,6 +949,55 @@ mod tests {
             *accepted.lock(),
             [json!({"n": 1}), json!({"n": 2}), json!({"n": 3})]
         );
+        assert_eq!(exporter.wal_buffered_bytes(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_export_during_a_replay_neither_waits_for_it_nor_replays_again() -> TestResult {
+        let dir = tempdir()?;
+        let wal = LocalDiskWal::open(WalConfig::new(dir.path()))?;
+        let table = OtlpSignal::Logs.wal_key().to_string();
+        let payload = serde_json::to_vec(&json!({"n": 1}))?;
+        wal.append_sync(&WalRecord { table, payload })?;
+        drop(wal);
+        // The replayed batch is held until the test lets it through.
+        let (held, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let accepted = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let (held_tx, release_rx, sink) = (held.clone(), release.clone(), accepted.clone());
+        let app = Router::new().route(
+            "/otlp/v1/logs",
+            post(move |body: Bytes| {
+                let (held, release, sink) = (held_tx.clone(), release_rx.clone(), sink.clone());
+                async move {
+                    let mut text = String::new();
+                    let _ = GzDecoder::new(&body[..]).read_to_string(&mut text);
+                    let batch: Value = serde_json::from_str(&text).unwrap_or_default();
+                    if batch == json!({"n": 1}) {
+                        held.notify_one();
+                        release.notified().await;
+                    }
+                    sink.lock().push(batch);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let exporter = Arc::new(wal_exporter(&format!("http://{addr}"), dir.path())?);
+
+        let replay = tokio::spawn({
+            let exporter = exporter.clone();
+            async move { exporter.drain_wal().await }
+        });
+        held.notified().await;
+        let second = json!({"n": 2});
+        let export = exporter.export_logs(&second, 1);
+        tokio::time::timeout(Duration::from_secs(10), export).await??;
+        release.notify_one();
+        replay.await??;
+        assert_eq!(*accepted.lock(), [json!({"n": 2}), json!({"n": 1})]);
         assert_eq!(exporter.wal_buffered_bytes(), 0);
         Ok(())
     }
