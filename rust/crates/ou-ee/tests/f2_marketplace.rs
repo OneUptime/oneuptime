@@ -644,3 +644,55 @@ fn a_gke_deployment_bills_without_an_entitlement_id() -> TestResult {
     }
     Ok(())
 }
+
+fn reporting_key_result(
+    key: &str,
+) -> Result<Option<SelfHostedMarketplaceConfig>, MarketplaceError> {
+    SelfHostedMarketplaceConfig::from_env(&gcp_env(&[(
+        "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY",
+        key,
+    )]))
+}
+
+#[test]
+fn the_google_reporting_key_must_be_a_service_account_key() -> TestResult {
+    use base64::Engine;
+    // GoogleCloudMarketplaceAPI.parseServiceAccountKey: the key's JSON, or
+    // base64 of it, with a client_email and a private_key that is one.
+    let standard = base64::engine::general_purpose::STANDARD.encode(GCP_REPORTING_KEY);
+    let url_safe = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(GCP_REPORTING_KEY);
+    let wrapped: Vec<String> = standard
+        .as_bytes()
+        .chunks(76)
+        .map(|line| String::from_utf8_lossy(line).into_owned())
+        .collect();
+    let wrapped = wrapped.join("\n");
+    for key in [GCP_REPORTING_KEY, &standard, &url_safe, &wrapped] {
+        match reporting_key_result(key)? {
+            Some(SelfHostedMarketplaceConfig::GoogleCloud { reporting_key, .. }) => {
+                assert_eq!(reporting_key, key);
+            }
+            other => return Err(format!("expected Google Cloud settings, got {other:?}").into()),
+        }
+    }
+    let array = base64::engine::general_purpose::STANDARD.encode("[1]");
+    for not_a_key in [
+        "rk",
+        "DONOTMODIFY",
+        "%%%",
+        "{not json",
+        "{}",
+        r#"{"client_email":"","private_key":"-----BEGIN PRIVATE KEY-----"}"#,
+        r#"{"client_email":7,"private_key":"-----BEGIN PRIVATE KEY-----"}"#,
+        r#"{"client_email":"reporter@acme-prod.iam.gserviceaccount.com","private_key":"hunter2"}"#,
+        r#"{"client_email":"reporter@acme-prod.iam.gserviceaccount.com"}"#,
+        &array,
+    ] {
+        let message = configuration_error(reporting_key_result(not_a_key))?;
+        assert!(
+            message.contains("is not a service account key"),
+            "{not_a_key}: {message}"
+        );
+    }
+    Ok(())
+}

@@ -15,6 +15,9 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use base64::alphabet;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use ou_cache::DistributedLock;
 use ou_config::EnvSource;
@@ -269,7 +272,7 @@ pub enum SelfHostedMarketplaceConfig {
         service_name: String,
         /// Consumer ID (`project_number:...`).
         consumer_id: String,
-        /// Reporting key.
+        /// Reporting key: the service account key, as JSON or base64 of it, as given.
         reporting_key: String,
         /// Entitlement ID, when the reporting secret has one (shown only).
         entitlement_id: Option<String>,
@@ -398,10 +401,14 @@ impl SelfHostedMarketplaceConfig {
                             "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID is not set: mount the reporting secret Google Cloud Marketplace created for this deployment (its consumer-id key).".to_string(),
                         )
                     })?;
-                let reporting_key = require_non_placeholder(
-                    env,
-                    "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY",
-                )?;
+                let reporting_key = env
+                    .get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY")
+                    .filter(|key| is_service_account_key(key))
+                    .ok_or_else(|| {
+                        MarketplaceError::Configuration(
+                            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY is not a service account key: mount the reporting secret's reporting-key.".to_string(),
+                        )
+                    })?;
                 // Shown only: a report is billed without it.
                 let entitlement_id =
                     env.get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID");
@@ -457,6 +464,38 @@ fn is_aws_region(value: &str) -> bool {
                 !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase())
             }
         })
+}
+
+/// Whether `raw` is a Google service account key, as its JSON or base64 of it: an object
+/// with a `client_email` and a `private_key` that is one (`parseServiceAccountKey`).
+fn is_service_account_key(raw: &str) -> bool {
+    let json = if raw.starts_with('{') {
+        raw.as_bytes().to_vec()
+    } else {
+        decode_base64_leniently(raw)
+    };
+    let Ok(serde_json::Value::Object(key)) = serde_json::from_slice(&json) else {
+        return false;
+    };
+    let client_email = key.get("client_email").and_then(serde_json::Value::as_str);
+    let private_key = key.get("private_key").and_then(serde_json::Value::as_str);
+    client_email.is_some_and(|email| !email.is_empty())
+        && private_key.is_some_and(|private_key| private_key.contains("PRIVATE KEY"))
+}
+
+/// Base64 as Node's `Buffer.from(text, "base64")` takes it: either alphabet, padding or
+/// none, whitespace ignored. Anything else decodes to nothing.
+fn decode_base64_leniently(text: &str) -> Vec<u8> {
+    const LENIENT: GeneralPurposeConfig = GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true);
+    const STANDARD: GeneralPurpose = GeneralPurpose::new(&alphabet::STANDARD, LENIENT);
+    const URL_SAFE: GeneralPurpose = GeneralPurpose::new(&alphabet::URL_SAFE, LENIENT);
+    let compact: String = text.split_ascii_whitespace().collect();
+    STANDARD
+        .decode(&compact)
+        .or_else(|_| URL_SAFE.decode(&compact))
+        .unwrap_or_default()
 }
 
 fn require_non_placeholder(env: &EnvSource, key: &str) -> Result<String, MarketplaceError> {
