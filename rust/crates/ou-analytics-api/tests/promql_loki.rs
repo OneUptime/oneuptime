@@ -58,7 +58,7 @@ fn promql_parser_duration_sql_and_histogram_quantile() -> Result<(), Box<dyn std
                 sel,
                 start,
                 end,
-            )?;
+            );
             assert!(sql.sql.contains("MetricItemV3"));
             assert!(sql.sql.contains("match("));
             assert!(sql.sql.contains("NOT match("));
@@ -177,7 +177,7 @@ fn logql_parser_and_sql_compiler() -> Result<(), Box<dyn std::error::Error>> {
                 pl,
                 start,
                 end,
-            )?;
+            );
             assert!(stmt.sql.contains("lowerUTF8(coalesce(severityText"));
             assert!(stmt.sql.contains("ILIKE"));
             assert!(stmt.sql.contains("match(coalesce(body"));
@@ -591,7 +591,7 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
                 &pl,
                 s,
                 e,
-            )?;
+            );
         }
     }
 
@@ -779,7 +779,7 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
                 &sel,
                 start,
                 end,
-            )?;
+            );
             assert!(s.sql.contains("MetricItemV3"));
         }
     }

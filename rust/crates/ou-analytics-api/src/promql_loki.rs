@@ -721,7 +721,7 @@ pub fn build_promql_selector_sql(
     selector: &VectorSelector,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-) -> Result<Statement, ClickHouseError> {
+) -> Statement {
     let mut stmt = Statement::from_sql(
         "SELECT name, time, toFloat64(coalesce(value, sum, 0)) AS value, attributes FROM ",
     );
@@ -733,7 +733,7 @@ pub fn build_promql_selector_sql(
     stmt.push_sql(" AND time <= ");
     stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
     stmt.push_sql(" AND retentionDate >= now() AND (isNotNull(value) OR isNotNull(count))");
-    service_filter.append_to_statement(&mut stmt, "primaryEntityId")?;
+    service_filter.append_to_statement(&mut stmt, "primaryEntityId");
 
     if let Some(ref metric_name) = selector.metric_name {
         stmt.push_sql(" AND name = ");
@@ -795,7 +795,7 @@ pub fn build_promql_selector_sql(
     }
 
     stmt.push_sql(" ORDER BY time ASC LIMIT 100000");
-    Ok(stmt)
+    stmt
 }
 
 /// Map of metric/log label key-value pairs.
@@ -845,7 +845,7 @@ async fn fetch_selector_series(
         selector,
         eff_start,
         eff_end,
-    )?;
+    );
     let rows = state
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
@@ -1848,13 +1848,7 @@ async fn prom_labels(State(state): State<Arc<AnalyticsApiState>>, headers: Heade
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
     stmt.push_sql(" AND retentionDate >= now()");
-    if let Err(e) = filter.append_to_statement(&mut stmt, "primaryEntityId") {
-        return prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        );
-    }
+    filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY label ASC LIMIT 10000");
 
     match state
@@ -1906,13 +1900,7 @@ async fn prom_label_values(
         stmt.push_text_param(&label_name, ParamOptions::plain());
         stmt.push_sql(")");
     }
-    if let Err(e) = filter.append_to_statement(&mut stmt, "primaryEntityId") {
-        return prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        );
-    }
+    filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY val ASC LIMIT 10000");
 
     match state
@@ -1966,13 +1954,7 @@ async fn prom_metadata(
         stmt.push_sql(" AND name = ");
         stmt.push_text_param(m, ParamOptions::plain());
     }
-    if let Err(e) = filter.append_to_statement(&mut stmt, "primaryEntityId") {
-        return prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        );
-    }
+    filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" GROUP BY name LIMIT 1000");
 
     match state
@@ -2219,7 +2201,7 @@ pub fn build_logql_where_sql(
     pipeline: &LogPipeline,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-) -> Result<(), ClickHouseError> {
+) {
     stmt.push_sql(" WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
     stmt.push_sql(" AND time >= ");
@@ -2227,7 +2209,7 @@ pub fn build_logql_where_sql(
     stmt.push_sql(" AND time <= ");
     stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end));
     stmt.push_sql(" AND retentionDate >= now()");
-    service_filter.append_to_statement(stmt, "primaryEntityId")?;
+    service_filter.append_to_statement(stmt, "primaryEntityId");
 
     for matcher in &pipeline.matchers {
         let is_level = matches!(
@@ -2318,15 +2300,15 @@ pub fn build_logql_where_sql(
             }
         }
     }
-    Ok(())
 }
 
 fn loki_text_error(status: StatusCode, msg: &str) -> Response {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(axum::body::Body::from(format!("{msg}\n")))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        format!("{msg}\n"),
+    )
+        .into_response()
 }
 
 fn authorize_loki_caller(
@@ -2474,11 +2456,7 @@ async fn loki_query_range(
             );
             stmt.push_identifier(state.client.database());
             stmt.push_sql(".LogItemV3");
-            if let Err(e) =
-                build_logql_where_sql(&mut stmt, &project_id, &filter, &pipeline, start, end)
-            {
-                return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-            }
+            build_logql_where_sql(&mut stmt, &project_id, &filter, &pipeline, start, end);
             stmt.push_sql(&format!(" ORDER BY time {order} LIMIT {limit}"));
 
             let rows = match state
@@ -2584,9 +2562,7 @@ async fn run_loki_metric_query(
     ));
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".LogItemV3");
-    if let Err(e) = build_logql_where_sql(&mut stmt, project_id, filter, pipeline, start, end) {
-        return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
+    build_logql_where_sql(&mut stmt, project_id, filter, pipeline, start, end);
     stmt.push_sql(" GROUP BY bucket, detected_level ORDER BY bucket ASC LIMIT 10000");
 
     let rows = match state
@@ -2692,9 +2668,7 @@ async fn loki_labels(State(state): State<Arc<AnalyticsApiState>>, headers: Heade
     stmt.push_sql(".LogItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
     stmt.push_sql(" AND retentionDate >= now()");
-    if let Err(e) = filter.append_to_statement(&mut stmt, "primaryEntityId") {
-        return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
+    filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY label ASC LIMIT 10000");
 
     match state
@@ -2741,9 +2715,7 @@ async fn loki_label_values(
     stmt.push_sql(".LogItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
     stmt.push_sql(" AND retentionDate >= now()");
-    if let Err(e) = filter.append_to_statement(&mut stmt, "primaryEntityId") {
-        return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
+    filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY val ASC LIMIT 10000");
 
     match state
@@ -2806,9 +2778,7 @@ async fn loki_series(
     let mut stmt = Statement::from_sql("SELECT DISTINCT severityText, attributes FROM ");
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".LogItemV3");
-    if let Err(e) = build_logql_where_sql(&mut stmt, &project_id, &filter, &pipeline, start, end) {
-        return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
+    build_logql_where_sql(&mut stmt, &project_id, &filter, &pipeline, start, end);
     stmt.push_sql(" LIMIT 1000");
 
     match state

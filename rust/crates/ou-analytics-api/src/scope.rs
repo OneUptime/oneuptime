@@ -6,7 +6,7 @@ use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
 use http::HeaderMap;
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_ch::{bare_identifier, parse_datetime_value, ClickHouseError, ParamOptions, Statement};
+use ou_db_ch::{parse_datetime_value, ParamOptions, Statement};
 use ou_schema_ir::ChTableDescriptor;
 use ou_wire::{ExceptionCode, HEADER_API_KEY, HEADER_MULTI_TENANT, HEADER_TENANT_ID};
 use serde::{Deserialize, Serialize};
@@ -824,25 +824,25 @@ impl TelemetryReadScope {
 
 impl TelemetryServiceFilter {
     /// Appends `AND <column> IN (...)` and `AND <column> NOT IN (...)` to `stmt`.
-    pub fn append_to_statement(
-        &self,
-        stmt: &mut Statement,
-        column: &str,
-    ) -> Result<(), ClickHouseError> {
-        let col = bare_identifier(column)?;
+    pub fn append_to_statement(&self, stmt: &mut Statement, column: &str) {
+        // The column is bound as an Identifier parameter: any name is safe,
+        // so appending cannot fail.
         if let Some(ref ids) = self.service_ids {
             if !ids.is_empty() {
-                stmt.push_sql(&format!(" AND {col} IN "));
+                stmt.push_sql(" AND ");
+                stmt.push_identifier(column);
+                stmt.push_sql(" IN ");
                 stmt.push_text_array_param(ids, ParamOptions::plain());
             }
         }
         if let Some(ref excluded) = self.excluded_service_ids {
             if !excluded.is_empty() {
-                stmt.push_sql(&format!(" AND {col} NOT IN "));
+                stmt.push_sql(" AND ");
+                stmt.push_identifier(column);
+                stmt.push_sql(" NOT IN ");
                 stmt.push_text_array_param(excluded, ParamOptions::plain());
             }
         }
-        Ok(())
     }
 }
 

@@ -556,7 +556,7 @@ fn append_common_where(
         stmt.push_sql(" AND retentionDate >= now()");
     }
     req.service_filter
-        .append_to_statement(stmt, sig.resource_col)?;
+        .append_to_statement(stmt, sig.resource_col);
     if let Some(attrs) = req.body.get("attributes").and_then(Value::as_object) {
         append_attribute_filters(stmt, attrs, validate_attribute_key)?;
     }
@@ -1172,7 +1172,7 @@ async fn logs_context(
     before_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(anchor));
     before_stmt.push_sql(" AND retentionDate >= now()");
     req.service_filter
-        .append_to_statement(&mut before_stmt, "primaryEntityId")?;
+        .append_to_statement(&mut before_stmt, "primaryEntityId");
     before_stmt.push_sql(&format!(" ORDER BY time DESC LIMIT {limit}"));
 
     let mut after_stmt =
@@ -1184,7 +1184,7 @@ async fn logs_context(
     after_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(anchor));
     after_stmt.push_sql(" AND retentionDate >= now()");
     req.service_filter
-        .append_to_statement(&mut after_stmt, "primaryEntityId")?;
+        .append_to_statement(&mut after_stmt, "primaryEntityId");
     after_stmt.push_sql(&format!(" ORDER BY time ASC LIMIT {limit}"));
 
     let before = st
@@ -1713,7 +1713,7 @@ async fn profiles_get_pprof(
     stmt.push_param(ChParamType::String, profile_id.clone());
     stmt.push_sql(" AND retentionDate >= now()");
     req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId")?;
+        .append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" LIMIT 1");
     let rows = st
         .client
@@ -1859,7 +1859,7 @@ async fn profiles_trace_presence(
     stmt.push_text_array_param(&trace_ids, ParamOptions::plain());
     stmt.push_sql(" AND retentionDate >= now()");
     req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId")?;
+        .append_to_statement(&mut stmt, "primaryEntityId");
     let rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
@@ -1932,7 +1932,7 @@ async fn rum_replay_summaries(
     stmt.push_text_array_param(&session_ids, ParamOptions::plain());
     stmt.push_sql(" AND retentionDate >= now()");
     req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId")?;
+        .append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" GROUP BY sessionId");
     let rows = st
         .client
@@ -1963,7 +1963,7 @@ async fn rum_replay_resolve(
     stmt.push_text_param(&session_id, ParamOptions::plain());
     stmt.push_sql(" AND retentionDate >= now()");
     req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId")?;
+        .append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY startTime DESC LIMIT 1");
     let rows = st
         .client
@@ -2035,7 +2035,7 @@ async fn rum_replay_manifest(
     stmt.push_text_param(&session_id, ParamOptions::plain());
     stmt.push_sql(" AND retentionDate >= now()");
     req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId")?;
+        .append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY chunkIndex ASC LIMIT 2000");
     let rows = st
         .client
@@ -2069,7 +2069,7 @@ async fn rum_replay_chunks(
     stmt.push_text_param(&session_id, ParamOptions::plain());
     stmt.push_sql(" AND retentionDate >= now()");
     req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId")?;
+        .append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY chunkIndex ASC LIMIT 100");
     let rows = st
         .client
@@ -2104,7 +2104,7 @@ async fn rum_replay_heartbeat(
     stmt.push_text_param(&session_id, ParamOptions::plain());
     stmt.push_sql(" AND retentionDate >= now()");
     req.service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId")?;
+        .append_to_statement(&mut stmt, "primaryEntityId");
     let rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())

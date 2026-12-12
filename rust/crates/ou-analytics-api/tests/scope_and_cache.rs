@@ -334,22 +334,22 @@ fn owned_through_registry_rbac_scope_intersection_and_llm_privacy(
     // TelemetryServiceFilter SQL generation
     let f1 = s_sub.to_service_filter(Some(&["svc-1".into(), "svc-99".into()]), None);
     let mut stmt1 = Statement::from_sql("WHERE TRUE");
-    f1.append_to_statement(&mut stmt1, "primaryEntityId")?;
+    f1.append_to_statement(&mut stmt1, "primaryEntityId");
     assert!(stmt1.sql.contains("IN"));
 
     let f_empty = s_empty.to_service_filter(None, None);
     let mut stmt2 = Statement::from_sql("WHERE TRUE");
-    f_empty.append_to_statement(&mut stmt2, "primaryEntityId")?;
+    f_empty.append_to_statement(&mut stmt2, "primaryEntityId");
     assert!(stmt2.sql.contains("IN") || stmt2.sql.contains("AND 0"));
 
     let f_block = s_blocked.to_service_filter(Some(&["svc-bad".into()]), None);
     let mut stmt3 = Statement::from_sql("WHERE TRUE");
-    f_block.append_to_statement(&mut stmt3, "primaryEntityId")?;
+    f_block.append_to_statement(&mut stmt3, "primaryEntityId");
     assert!(stmt3.sql.contains("IN") || stmt3.sql.contains("AND 0"));
 
     let f_block_ok = s_blocked.to_service_filter(None, Some(&["svc-extra".into()]));
     let mut stmt4 = Statement::from_sql("WHERE TRUE");
-    f_block_ok.append_to_statement(&mut stmt4, "primaryEntityId")?;
+    f_block_ok.append_to_statement(&mut stmt4, "primaryEntityId");
     assert!(stmt4.sql.contains("NOT IN"));
 
     // authorize_and_scope_query checks:
@@ -955,7 +955,7 @@ fn blank_ids_name_no_resource_and_empty_lists_filter_nothing(
         excluded_service_ids: Some(vec![]),
     };
     let mut stmt = Statement::from_sql("WHERE TRUE");
-    empty.append_to_statement(&mut stmt, "primaryEntityId")?;
+    empty.append_to_statement(&mut stmt, "primaryEntityId");
     assert_eq!(stmt.sql, "WHERE TRUE");
 
     // The resources a filter names outright (getRequestedIds).
