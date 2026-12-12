@@ -539,16 +539,17 @@ pub fn verify_license_token(
     if aud != LICENSE_TOKEN_AUDIENCE {
         return Err(LicenseError::InvalidClaims(format!("unexpected aud {aud}")));
     }
+    // The claims as `LicenseToken.validateClaims` judges them.
     let sub = pay_obj
         .get("sub")
         .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| LicenseError::InvalidClaims("missing non-empty sub".to_string()))?
         .to_string();
     let license_key = pay_obj
         .get("licenseKey")
         .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| LicenseError::InvalidClaims("missing non-empty licenseKey".to_string()))?
         .to_string();
     let company_name = pay_obj
@@ -556,20 +557,20 @@ pub fn verify_license_token(
         .and_then(|v| v.as_str())
         .ok_or_else(|| LicenseError::InvalidClaims("missing companyName".to_string()))?
         .to_string();
+    // Required, null meaning no limit. A fractional limit is a valid claim,
+    // but no seat limit is enforced from it (`parseUserLimit` wants a whole number).
     let user_limit = match pay_obj.get("userLimit") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::Number(n)) => {
-            if let Some(u) = n.as_u64() {
-                Some(u)
-            } else {
-                return Err(LicenseError::InvalidClaims(
-                    "userLimit must be a non-negative integer or null".to_string(),
-                ));
-            }
+        Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Number(n)) if n.as_f64().is_some_and(|limit| limit >= 0.0) => {
+            n.as_u64().or_else(|| {
+                n.as_f64()
+                    .filter(|limit| limit.fract() == 0.0)
+                    .map(|limit| limit as u64)
+            })
         }
         _ => {
             return Err(LicenseError::InvalidClaims(
-                "userLimit must be a non-negative integer or null".to_string(),
+                "userLimit must be a non-negative number or null".to_string(),
             ));
         }
     };
@@ -588,14 +589,18 @@ pub fn verify_license_token(
                 .ok_or_else(|| LicenseError::InvalidClaims("feature must be string".to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // Unlike Node, which takes any finite number, exp (and the informational
+    // iat) must be whole seconds: LicenseTokenClaims carries them as integers,
+    // and every license server writes them so (`toSeconds` in LicenseSigner.ts).
     let exp = pay_obj
         .get("exp")
         .and_then(|v| v.as_i64())
         .ok_or_else(|| LicenseError::InvalidClaims("missing integer exp".to_string()))?;
     let iat = pay_obj.get("iat").and_then(|v| v.as_i64());
+    // Absent means unbound; anything present must be a non-empty string (null too).
     let instance_id = match pay_obj.get("instanceId") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+        None => None,
+        Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s.clone()),
         _ => {
             return Err(LicenseError::InvalidClaims(
                 "instanceId must be a non-empty string if present".to_string(),

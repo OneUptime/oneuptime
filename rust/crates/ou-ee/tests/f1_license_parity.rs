@@ -485,3 +485,79 @@ fn the_unlicensed_trial_is_not_an_evaluation_license() -> TestResult {
     assert_eq!(trial.company_name, None);
     Ok(())
 }
+
+#[test]
+fn claims_are_judged_by_nodes_rules() -> TestResult {
+    let s = signer()?;
+    let now = Utc::now();
+    let exp = (now + ChronoDuration::days(30)).timestamp();
+    let header = json!({"alg": "EdDSA", "kid": s.kid});
+    let judge = |edit: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        let mut payload = claims(exp, None);
+        if let Some(object) = payload.as_object_mut() {
+            edit(object);
+        }
+        let inputs = LicenseInputs {
+            db_token: Some(signed(&s.key_pair, &header, &payload)),
+            ..Default::default()
+        };
+        classify_license(&inputs, &s.ring, now)
+    };
+
+    // userLimit is required: null is no limit, a missing one is not a license.
+    assert!(invalid_because(
+        &judge(&|c| {
+            c.remove("userLimit");
+        }),
+        "bad-claims"
+    ));
+    let unlimited = judge(&|c| {
+        c.insert("userLimit".to_string(), Value::Null);
+    });
+    assert_eq!(unlimited.status, LicenseStatus::Valid);
+    assert_eq!(unlimited.user_limit, None);
+    assert!(invalid_because(
+        &judge(&|c| {
+            c.insert("userLimit".to_string(), json!(-1));
+        }),
+        "bad-claims"
+    ));
+    assert!(invalid_because(
+        &judge(&|c| {
+            c.insert("userLimit".to_string(), json!("25"));
+        }),
+        "bad-claims"
+    ));
+    // Any non-negative number is a valid claim; only a whole one limits seats.
+    let fractional = judge(&|c| {
+        c.insert("userLimit".to_string(), json!(12.5));
+    });
+    assert_eq!(fractional.status, LicenseStatus::Valid);
+    assert_eq!(fractional.user_limit, None);
+    let whole = judge(&|c| {
+        c.insert("userLimit".to_string(), json!(12.0));
+    });
+    assert_eq!(whole.user_limit, Some(12));
+
+    // An instanceId present must be a non-empty string: null binds nothing.
+    for bad in [Value::Null, json!(""), json!(7)] {
+        let snapshot = judge(&|c| {
+            c.insert("instanceId".to_string(), bad.clone());
+        });
+        assert!(invalid_because(&snapshot, "bad-claims"), "{snapshot:?}");
+    }
+
+    // Ids are taken as written, as Node takes them.
+    let spaced = judge(&|c| {
+        c.insert("sub".to_string(), json!(" "));
+        c.insert("licenseKey".to_string(), json!(" "));
+    });
+    assert_eq!(spaced.status, LicenseStatus::Valid);
+    for (claim, empty) in [("sub", json!("")), ("licenseKey", json!(""))] {
+        let snapshot = judge(&|c| {
+            c.insert(claim.to_string(), empty.clone());
+        });
+        assert!(invalid_because(&snapshot, "bad-claims"), "{claim}");
+    }
+    Ok(())
+}
