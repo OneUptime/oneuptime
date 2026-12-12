@@ -4,9 +4,9 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_workflow::engine::{
-    NO_STEPS_TO_RUN_MESSAGE, RESUME_STATE_NOT_FOUND_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
-    WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE, WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE,
-    WORKFLOW_TURNED_OFF_MESSAGE,
+    MAX_TRIGGER_VALUES_LENGTH, NO_STEPS_TO_RUN_MESSAGE, RESUME_STATE_NOT_FOUND_MESSAGE,
+    WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE, WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE,
+    WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
 };
 use ou_workflow::{
     default_dns_lookup, ApprovalStore, ChildWorkflowInvoker, ComponentRegistry,
@@ -1227,5 +1227,36 @@ async fn a_run_resumes_from_what_its_state_holds() -> TestResult {
             (WorkflowStatus::Success, Vec::new()),
         ]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_keeps_what_it_started_with_as_node_does() -> TestResult {
+    let (engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![node("t", "manual", json!({}))],
+        Vec::new(),
+    )]);
+    // JSON of exactly the most kept, and of one more: `{"v":"…"}` is 8 more.
+    let at_most = "é".repeat(MAX_TRIGGER_VALUES_LENGTH - 8);
+    let too_long = "é".repeat(MAX_TRIGGER_VALUES_LENGTH - 7);
+    let mut kept = Vec::new();
+    for (data, only) in [
+        (json!({ "a": 1 }), None),
+        (json!({ "v": at_most }), None),
+        (json!({ "v": too_long }), None),
+        // `returnValues || {}`
+        (Value::Null, None),
+        (json!(0), None),
+        // A test of one step keeps nothing.
+        (json!({ "a": 1 }), Some("t")),
+    ] {
+        let mut run = request("wf");
+        run.data = data;
+        run.run_only_component_id = only.map(str::to_string);
+        let log = engine.execute(run).await?;
+        kept.push(log.trigger_values.as_object().map(|values| values.len()));
+    }
+    assert_eq!(kept, [Some(1), Some(1), None, Some(0), Some(0), None]);
     Ok(())
 }

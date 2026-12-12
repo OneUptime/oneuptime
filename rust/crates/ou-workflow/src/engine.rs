@@ -705,8 +705,7 @@ impl WorkflowEngine {
             step_trace: Vec::new(),
             trigger_values: existing_log
                 .as_ref()
-                .map(|l| l.trigger_values.clone())
-                .unwrap_or_else(|| req.data.clone()),
+                .map_or_else(|| kept_trigger_values(&req), |l| l.trigger_values.clone()),
             resume_data: None,
             resume_at: None,
             created_at: existing_log.as_ref().map_or(now, |l| l.created_at),
@@ -1263,6 +1262,30 @@ fn queue_steps(pending: &mut VecDeque<String>, targets: Vec<String>) {
         if !pending.contains(&target) {
             pending.push_back(target);
         }
+    }
+}
+
+/// The most of what a run started with that its log keeps, in UTF-16 units of
+/// its JSON (`MAX_TRIGGER_VALUES_LENGTH`).
+pub const MAX_TRIGGER_VALUES_LENGTH: usize = 1024 * 1024;
+
+/// What a run's log keeps of what the run started with, to run it again
+/// (Node's `getRunAgainColumns`): nothing for a test of one step, or for
+/// values whose JSON is longer than `MAX_TRIGGER_VALUES_LENGTH`.
+fn kept_trigger_values(req: &ExecuteWorkflowRequest) -> Value {
+    if req.run_only_component_id.is_some() {
+        return Value::Null;
+    }
+    // `returnValues || {}`
+    let values = if crate::js::is_truthy(&req.data) {
+        req.data.clone()
+    } else {
+        json!({})
+    };
+    if crate::js::utf16_len(&crate::js::json_stringify(&values)) > MAX_TRIGGER_VALUES_LENGTH {
+        Value::Null
+    } else {
+        values
     }
 }
 
