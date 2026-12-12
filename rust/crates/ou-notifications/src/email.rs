@@ -1798,11 +1798,18 @@ async fn smtp_read_reply(conn: &mut SmtpConnection) -> Result<(u16, String), Ema
             full.push(b'\n');
         }
         full.extend_from_slice(&line);
-        if line.get(3) != Some(&b'-') {
+        if !smtp_reply_continues(&line) {
             break;
         }
     }
     Ok((code, smtp_reply_text(&full)))
+}
+
+/// Whether more of a reply follows `line`, as nodemailer tells
+/// (`isPartialLine`, `/^\d+-/`): it starts with digits, then a hyphen.
+fn smtp_reply_continues(line: &[u8]) -> bool {
+    let digits = line.iter().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && line.get(digits) == Some(&b'-')
 }
 
 /// A reply's text as nodemailer reads it (`decodeServerResponse`): its bytes

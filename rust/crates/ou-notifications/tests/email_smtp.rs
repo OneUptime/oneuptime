@@ -179,6 +179,41 @@ async fn a_reply_in_utf8_reads_as_utf8() -> TestResult {
     Ok(())
 }
 
+// Where nodemailer ends a reply (isPartialLine): after the first line that
+// does not start with digits and a hyphen, however many digits.
+
+#[tokio::test]
+async fn a_line_led_by_digits_and_a_hyphen_continues_the_reply() -> TestResult {
+    assert_eq!(
+        refusal(b"554-Zugang verweigert\r\n55-Details folgen\r\n554 Ende\r\n").await?,
+        (
+            Some(554),
+            "554-Zugang verweigert\n55-Details folgen\n554 Ende".to_owned()
+        )
+    );
+    assert_eq!(
+        refusal(b"554-Zugang verweigert\r\n5540-mehr\r\n554 Ende\r\n").await?,
+        (
+            Some(554),
+            "554-Zugang verweigert\n5540-mehr\n554 Ende".to_owned()
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_line_not_led_by_digits_and_a_hyphen_ends_the_reply() -> TestResult {
+    assert_eq!(
+        refusal(b"554-Zugang verweigert\r\nabc-def\r\n").await?,
+        (Some(554), "554-Zugang verweigert\nabc-def".to_owned())
+    );
+    assert_eq!(
+        refusal(b"554-Zugang verweigert\r\n-x\r\n").await?,
+        (Some(554), "554-Zugang verweigert\n-x".to_owned())
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_reply_without_a_numeric_code_is_refused() -> TestResult {
     let port = one_shot_server(b"hello there\r\n").await?;
