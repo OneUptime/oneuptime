@@ -4082,3 +4082,27 @@ async fn a_layer_keeps_no_holidays_of_another_project() -> TestResult {
     assert_eq!(shifts, [(json!(t0()), json!(t0() + Duration::hours(12)))]);
     Ok(())
 }
+
+/// A fire drill, previewed or started, reads its monitor with the caller's props
+/// (`WhoIsToldService.getForMonitor`): who may not read monitors learns nothing of the
+/// policies a failure pages, nor who they page now.
+#[tokio::test]
+async fn a_fire_drill_takes_the_permission_to_read_its_monitor() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let drill = json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY] });
+    for uri in [
+        "/on-call-test-page/fire-drill/preview",
+        "/on-call-test-page/fire-drill/start",
+    ] {
+        let (status, body) = w.post(uri, Who::Responder, drill.clone()).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+        assert_eq!(
+            message_of(&body),
+            "You do not have permission to read monitors. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Monitor Admin, Monitor Member, Monitor Viewer, Read Monitor."
+        );
+    }
+    assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
+    Ok(())
+}

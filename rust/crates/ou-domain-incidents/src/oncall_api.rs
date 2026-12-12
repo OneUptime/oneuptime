@@ -35,7 +35,7 @@ use crate::escalation::{
     StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
-use crate::incidents_api::TableAccess;
+use crate::incidents_api::{TableAccess, MONITOR_READ};
 use crate::page_links::{decode_signed_claims, is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use crate::schedule_math::{
     ScheduleLayersSaveUtil, ScheduleResolution, SimulationCaps, UserOverrideRecord,
@@ -1584,6 +1584,8 @@ async fn fire_drill_preview(
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
+    // `WhoIsToldService.getForMonitor`: the monitor is read with the caller's props.
+    MONITOR_READ.assert_held(&props, &project_id, "read")?;
     let mid = parse_uuid(&body.monitor_id, "Invalid monitor ID.")?;
     let event_key = body.event_key.unwrap_or_else(|| "monitor-down".to_string());
     let now = state.clock.now();
@@ -1636,6 +1638,7 @@ async fn fire_drill_start(
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
+    MONITOR_READ.assert_held(&props, &project_id, "read")?;
     let mid = parse_uuid(&body.monitor_id, "Invalid monitor ID.")?;
     let event_key = body.event_key.unwrap_or_else(|| "monitor-down".to_string());
     // Every policy may be tested before any is: a drill never pages some of its policies and
