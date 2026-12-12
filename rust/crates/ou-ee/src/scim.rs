@@ -434,7 +434,9 @@ pub fn should_be_in_unassigned_team(real_group_ids: &BTreeSet<String>) -> bool {
 pub struct ScimConnectionConfig {
     /// SCIM connection UUID.
     pub id: Uuid,
-    /// Owning project ID (or status page ID).
+    /// Owning project ID. A status page's connection names its status page's
+    /// project, as Node's `StatusPageSCIM.projectId` does: only that project's
+    /// callers may change the connection's client secrets.
     pub scope_id: String,
     /// Whether this connection is currently below SaaS `Scale` plan.
     pub below_plan: bool,
@@ -1428,28 +1430,58 @@ async fn rotate_status_page_scim_secret(
     rotate_secret_inner(&state, &id, &headers, true)
 }
 
+/// What Node answers for a connection the caller may not change
+/// (`CommonAPI.assertResourceBelongsToProject`).
+const NOT_YOUR_PROJECTS_DATA: &str = "You are not authorized to access this project's data.";
+
+fn message_response(status: StatusCode, message: &str) -> Response {
+    (status, Json(serde_json::json!({ "message": message }))).into_response()
+}
+
+/// The connection the path names, as `SCIMOAuthClientSecret.ts`
+/// (`getAuthorizedConnection`) finds it: the caller must act for a project
+/// (`projectid`, `400` otherwise), and the connection must be that project's.
+/// A connection of another project, a missing one and a malformed id are
+/// refused alike (`422`), so these routes tell nobody which ids exist; being a
+/// master admin changes neither.
+fn callers_connection<'a>(
+    connections: &'a mut HashMap<Uuid, ScimConnectionConfig>,
+    id: &str,
+    headers: &HeaderMap,
+) -> Result<&'a mut ScimConnectionConfig, Response> {
+    let Some(project_id) = headers
+        .get("projectid")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(message_response(
+            StatusCode::BAD_REQUEST,
+            "Project ID is required",
+        ));
+    };
+    Uuid::parse_str(id)
+        .ok()
+        .and_then(|uuid| connections.get_mut(&uuid))
+        .filter(|conn| conn.scope_id == project_id)
+        .ok_or_else(|| message_response(StatusCode::UNPROCESSABLE_ENTITY, NOT_YOUR_PROJECTS_DATA))
+}
+
 fn rotate_secret_inner(
     state: &ScimApiState,
     id: &str,
     headers: &HeaderMap,
     is_status_page: bool,
 ) -> Response {
-    if !headers.contains_key("projectid")
-        && headers.get("x-master-admin").and_then(|v| v.to_str().ok()) != Some("true")
-    {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Ok(uuid) = Uuid::parse_str(id) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
     let new_secret = format!("scim_sec_{}", Uuid::new_v4());
     let mut map = if is_status_page {
         state.status_page_connections.write()
     } else {
         state.project_connections.write()
     };
-    let Some(conn) = map.get_mut(&uuid) else {
-        return StatusCode::NOT_FOUND.into_response();
+    let conn = match callers_connection(&mut map, id, headers) {
+        Ok(conn) => conn,
+        Err(resp) => return resp,
     };
     conn.rotate_oauth_secret(&new_secret);
     (
@@ -1485,21 +1517,14 @@ fn revoke_previous_inner(
     headers: &HeaderMap,
     is_status_page: bool,
 ) -> Response {
-    if !headers.contains_key("projectid")
-        && headers.get("x-master-admin").and_then(|v| v.to_str().ok()) != Some("true")
-    {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Ok(uuid) = Uuid::parse_str(id) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
     let mut map = if is_status_page {
         state.status_page_connections.write()
     } else {
         state.project_connections.write()
     };
-    let Some(conn) = map.get_mut(&uuid) else {
-        return StatusCode::NOT_FOUND.into_response();
+    let conn = match callers_connection(&mut map, id, headers) {
+        Ok(conn) => conn,
+        Err(resp) => return resp,
     };
     conn.clear_previous_oauth_secret();
     StatusCode::NO_CONTENT.into_response()

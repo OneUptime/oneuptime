@@ -1,0 +1,254 @@
+//! SCIM 2.0 routes, OAuth client credentials and the dashboard's client-secret
+//! routes (`ou_ee::scim`), held to what `ee/Server/Identity` does in Node.
+
+use axum::body::Body;
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use axum::Router;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
+use chrono::{Duration as ChronoDuration, Utc};
+use http_body_util::BodyExt;
+use ou_ee::license::{
+    InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
+};
+use ou_ee::scim::{
+    build_scim_api_router, build_scim_identity_router, ScimApiState, ScimConnectionConfig,
+};
+use parking_lot::RwLock;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const SIGNING_KEY: &[u8] = b"f3-scim-signing-key";
+
+/// A trial license: every Enterprise feature is active.
+fn trial_license() -> Arc<LicenseProvider> {
+    license_first_seen(Utc::now())
+}
+
+/// A trial that ended weeks ago: no Enterprise feature is active.
+fn lapsed_license() -> Arc<LicenseProvider> {
+    license_first_seen(Utc::now() - ChronoDuration::days(30))
+}
+
+fn license_first_seen(first_seen: chrono::DateTime<Utc>) -> Arc<LicenseProvider> {
+    Arc::new(LicenseProvider::new(
+        Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs {
+            enterprise_edition_first_seen_at: Some(first_seen),
+            ..Default::default()
+        })),
+        TrustedLicenseKeyRing::empty(),
+    ))
+}
+
+/// A connection of `project`, with a bearer token and an OAuth client secret.
+fn connection(project: &str, bearer: &str, client_id: &str, secret: &str) -> ScimConnectionConfig {
+    ScimConnectionConfig {
+        id: Uuid::new_v4(),
+        scope_id: project.to_string(),
+        below_plan: false,
+        bearer_token_hash: Some(ScimConnectionConfig::hash_secret(bearer)),
+        oauth_client_id: Some(client_id.to_string()),
+        oauth_client_secret_hash: Some(ScimConnectionConfig::hash_secret(secret)),
+        oauth_previous_client_secret_hash: None,
+    }
+}
+
+fn state_with(
+    license: Arc<LicenseProvider>,
+    projects: Vec<ScimConnectionConfig>,
+    status_pages: Vec<ScimConnectionConfig>,
+) -> Arc<ScimApiState> {
+    Arc::new(ScimApiState {
+        license,
+        oauth_signing_key: SIGNING_KEY.to_vec(),
+        project_connections: RwLock::new(projects.into_iter().map(|c| (c.id, c)).collect()),
+        status_page_connections: RwLock::new(status_pages.into_iter().map(|c| (c.id, c)).collect()),
+        users: RwLock::new(HashMap::new()),
+        groups: RwLock::new(HashMap::new()),
+    })
+}
+
+/// Sends `request`, answering its status, headers and JSON body (`Null` when empty).
+async fn send(
+    router: &Router,
+    request: Request<Body>,
+) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+    let response = router.clone().oneshot(request).await?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)?
+    };
+    Ok((status, headers, body))
+}
+
+fn secret_route(kind: &str, id: &str, previous: bool) -> String {
+    let suffix = if previous { "/previous" } else { "" };
+    format!("/{kind}/{id}/oauth-client-secret{suffix}")
+}
+
+fn rotate(kind: &str, id: &str, headers: &[(&str, &str)]) -> Result<Request<Body>, http::Error> {
+    secret_request(Method::POST, secret_route(kind, id, false), headers)
+}
+
+fn revoke(kind: &str, id: &str, headers: &[(&str, &str)]) -> Result<Request<Body>, http::Error> {
+    secret_request(Method::DELETE, secret_route(kind, id, true), headers)
+}
+
+fn secret_request(
+    method: Method,
+    uri: String,
+    headers: &[(&str, &str)],
+) -> Result<Request<Body>, http::Error> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    builder.body(Body::empty())
+}
+
+fn token_request(authorization: Option<&str>, form: &str) -> Result<Request<Body>, http::Error> {
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri("/scim/oauth/token")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if let Some(value) = authorization {
+        builder = builder.header(header::AUTHORIZATION, value);
+    }
+    builder.body(Body::from(form.to_string()))
+}
+
+fn basic(client_id: &str, secret: &str) -> String {
+    format!(
+        "Basic {}",
+        BASE64_STD.encode(format!("{client_id}:{secret}"))
+    )
+}
+
+/// Node (`SCIMOAuthClientSecret.ts`, `getAuthorizedConnection`): the caller acts
+/// for a project, and only that project's connections' secrets can be made or
+/// deleted. Another project's connection, a missing one and a malformed id are
+/// refused alike, so the routes tell nobody which ids exist.
+#[tokio::test]
+async fn client_secrets_change_only_for_the_callers_own_project() -> TestResult {
+    let ours = connection("project-a", "bearer-a", "client-a", "secret-a");
+    let theirs = connection("project-b", "bearer-b", "client-b", "secret-b");
+    let our_page = connection("project-a", "bearer-pa", "client-pa", "secret-pa");
+    let their_page = connection("project-b", "bearer-pb", "client-pb", "secret-pb");
+    let (ours_id, theirs_id) = (ours.id.to_string(), theirs.id.to_string());
+    let (our_page_id, their_page_id) = (our_page.id.to_string(), their_page.id.to_string());
+    let state = state_with(
+        trial_license(),
+        vec![ours, theirs.clone()],
+        vec![our_page, their_page.clone()],
+    );
+    let api = build_scim_api_router(Arc::clone(&state));
+    let identity = build_scim_identity_router(Arc::clone(&state));
+
+    let refused = json!({ "message": "You are not authorized to access this project's data." });
+    for (kind, foreign) in [
+        ("project-scim", theirs_id.as_str()),
+        ("status-page-scim", their_page_id.as_str()),
+    ] {
+        let missing = Uuid::new_v4().to_string();
+        for id in [foreign, missing.as_str(), "not-a-uuid"] {
+            for request in [
+                rotate(kind, id, &[("projectid", "project-a")])?,
+                revoke(kind, id, &[("projectid", "project-a")])?,
+                // A master admin acting for project A is still held to project A.
+                rotate(
+                    kind,
+                    id,
+                    &[("projectid", "project-a"), ("x-master-admin", "true")],
+                )?,
+            ] {
+                let (status, _, body) = send(&api, request).await?;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{kind} {id}");
+                assert_eq!(body, refused, "{kind} {id}");
+            }
+        }
+    }
+
+    // Without a project, nothing is read at all - not even for a master admin.
+    let no_project = json!({ "message": "Project ID is required" });
+    for request in [
+        rotate("project-scim", &ours_id, &[("x-master-admin", "true")])?,
+        revoke("project-scim", &ours_id, &[("x-master-admin", "true")])?,
+        rotate("status-page-scim", &our_page_id, &[("projectid", "  ")])?,
+        revoke("status-page-scim", &our_page_id, &[])?,
+    ] {
+        let (status, _, body) = send(&api, request).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, no_project);
+    }
+
+    // Project B's secrets were never touched: its own secret still gets a token.
+    let (status, _, _) = send(
+        &identity,
+        token_request(
+            Some(&basic("client-b", "secret-b")),
+            "grant_type=client_credentials",
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let stored = state
+        .project_connections
+        .read()
+        .get(&theirs.id)
+        .map(|c| c.oauth_client_secret_hash.clone());
+    assert_eq!(stored, Some(theirs.oauth_client_secret_hash.clone()));
+    let stored_page = state
+        .status_page_connections
+        .read()
+        .get(&their_page.id)
+        .map(|c| c.oauth_client_secret_hash.clone());
+    assert_eq!(
+        stored_page,
+        Some(their_page.oauth_client_secret_hash.clone())
+    );
+
+    // The caller's own connection: a new secret, answered once, that works.
+    let (status, headers, body) = send(
+        &api,
+        rotate("project-scim", &ours_id, &[("projectid", "project-a")])?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(body["hasPreviousSecret"], json!(true));
+    let new_secret = body["clientSecret"].as_str().ok_or("clientSecret")?;
+    let (status, _, _) = send(
+        &identity,
+        token_request(
+            Some(&basic("client-a", new_secret)),
+            "grant_type=client_credentials",
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = send(
+        &api,
+        revoke(
+            "status-page-scim",
+            &our_page_id,
+            &[("projectid", "project-a")],
+        )?,
+    )
+    .await?;
+    assert_eq!((status, body), (StatusCode::NO_CONTENT, Value::Null));
+    Ok(())
+}
