@@ -2735,4 +2735,182 @@ mod tests {
             assert!(!is_uuid(id), "{id}");
         }
     }
+
+    // ------------------------------------------------------------------
+    // The in-memory store
+    // ------------------------------------------------------------------
+
+    /// The labels' store, with a monitor beside them and a label that is
+    /// private by its own column.
+    fn mixed_store() -> InMemoryBaseModelStore {
+        let store = labels();
+        store.seed_record(
+            "Monitor",
+            PROJECT,
+            &uid(7),
+            object(json!({ "name": "a" })),
+            false,
+        );
+        let private = object(json!({ "name": "a", "isPrivate": true }));
+        store.seed_record("Label", PROJECT, &uid(8), private, false);
+        store
+    }
+
+    fn ids(records: &[Value]) -> Vec<Value> {
+        records.iter().map(|record| record["_id"].clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn the_store_finds_a_project_s_records_that_are_not_private() -> Result<(), WorkflowError>
+    {
+        let store = mixed_store();
+        let name_a = object(json!({ "name": "a" }));
+        let found = store.find_many("Label", PROJECT, &name_a, 10).await?;
+        assert_eq!(found, [label(1, "a"), label(3, "a")]);
+        assert_eq!(
+            ids(&store.find_many("Label", PROJECT, &name_a, 1).await?),
+            [json!(uid(1))]
+        );
+        let by_alias = object(json!({ "id": uid(2) }));
+        assert_eq!(
+            ids(&store.find_many("Label", PROJECT, &by_alias, 10).await?),
+            [json!(uid(2))]
+        );
+        let nothing = object(json!({ "color": "red" }));
+        assert!(store
+            .find_many("Label", PROJECT, &nothing, 10)
+            .await?
+            .is_empty());
+        assert_eq!(
+            ids(&store.find_many("Monitor", PROJECT, &name_a, 10).await?),
+            [json!(uid(7))]
+        );
+        assert_eq!(
+            ids(&store
+                .find_many("Label", OTHER_PROJECT, &Map::new(), 10)
+                .await?),
+            [json!(uid(4))]
+        );
+
+        assert!(store.is_private_record("Label", &uid(5)).await);
+        assert!(store.is_private_record("Label", &uid(8)).await);
+        assert!(!store.is_private_record("Label", &uid(1)).await);
+        assert!(!store.is_private_record("Monitor", &uid(5)).await);
+        assert!(!store.is_private_record("Label", &uid(99)).await);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_store_creates_a_record_in_the_project_it_is_given() -> Result<(), WorkflowError> {
+        let store = InMemoryBaseModelStore::default();
+        let created = store
+            .create_one(
+                "Label",
+                PROJECT,
+                object(json!({ "name": "new", "projectId": OTHER_PROJECT })),
+            )
+            .await?;
+        let id = created["_id"].as_str().unwrap_or_default().to_string();
+        assert!(is_uuid(&id), "{id}");
+        assert_eq!(
+            created,
+            json!({ "_id": id, "name": "new", "projectId": PROJECT })
+        );
+        let kept = store
+            .create_one(
+                "Label",
+                PROJECT,
+                object(json!({ "_id": uid(1), "isPrivate": true })),
+            )
+            .await?;
+        assert_eq!(
+            kept,
+            json!({ "_id": uid(1), "isPrivate": true, "projectId": PROJECT })
+        );
+        assert!(store.is_private_record("Label", &uid(1)).await);
+
+        // A private incident is refused, an open one is not.
+        let refused = store
+            .create_one("Incident", PROJECT, object(json!({ "isPrivate": true })))
+            .await;
+        assert_eq!(
+            refused.map_err(|err| err.to_string()),
+            Err(workflow_private_record_refusal("Incident"))
+        );
+        let open = store
+            .create_one(
+                "Incident",
+                PROJECT,
+                object(json!({ "_id": uid(2), "isPrivate": false })),
+            )
+            .await?;
+        assert_eq!(open["isPrivate"], json!(false));
+        assert_eq!(rows(&store).await?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_store_updates_a_project_s_records_but_not_their_id_or_project(
+    ) -> Result<(), WorkflowError> {
+        let store = mixed_store();
+        let name_a = object(json!({ "name": "a" }));
+        let data =
+            object(json!({ "description": "new", "_id": uid(9), "projectId": OTHER_PROJECT }));
+        let updated = store
+            .update_many("Label", PROJECT, &name_a, &data, 1)
+            .await?;
+        let mut first = label(1, "a");
+        first["description"] = json!("new");
+        assert_eq!(updated, [first.clone()]);
+        let updated = store
+            .update_many("Label", PROJECT, &name_a, &data, 10)
+            .await?;
+        let mut third = label(3, "a");
+        third["description"] = json!("new");
+        assert_eq!(updated, [first.clone(), third.clone()]);
+        // Neither the other project's label, the private ones nor the monitor.
+        let mut other = label(4, "a");
+        other["projectId"] = json!(OTHER_PROJECT);
+        assert_eq!(
+            rows(&store).await?,
+            [first, label(2, "b"), third, label(6, "c"), other]
+        );
+        let monitors = store.find_many("Monitor", PROJECT, &Map::new(), 10).await?;
+        assert_eq!(
+            monitors,
+            [json!({ "_id": uid(7), "projectId": PROJECT, "name": "a" })]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_store_deletes_a_project_s_records_that_are_not_private(
+    ) -> Result<(), WorkflowError> {
+        let store = mixed_store();
+        let name_a = object(json!({ "name": "a" }));
+        assert_eq!(store.delete_many("Label", PROJECT, &name_a, 1).await?, 1);
+        assert_eq!(
+            store.delete_many("Label", PROJECT, &Map::new(), 10).await?,
+            3
+        );
+        assert!(store
+            .find_many("Label", PROJECT, &Map::new(), 10)
+            .await?
+            .is_empty());
+        assert_eq!(
+            store.delete_many("Label", PROJECT, &Map::new(), 10).await?,
+            0
+        );
+        assert!(store.is_private_record("Label", &uid(5)).await);
+        assert!(store.is_private_record("Label", &uid(8)).await);
+        assert_eq!(rows(&store).await?.len(), 1);
+        assert_eq!(
+            store
+                .find_many("Monitor", PROJECT, &Map::new(), 10)
+                .await?
+                .len(),
+            1
+        );
+        Ok(())
+    }
 }
