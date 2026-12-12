@@ -2725,13 +2725,10 @@ fn parse_proxy_v1(buf: &[u8]) -> Result<ProxyProtocolHeader, TlsError> {
         .ok_or_else(|| TlsError::ProxyProtocol("PROXY v1 header missing CRLF".to_string()))?;
     let line = std::str::from_utf8(&buf[..crlf_pos])
         .map_err(|_| TlsError::ProxyProtocol("PROXY v1 header is not valid UTF-8".to_string()))?;
-    let parts: Vec<&str> = line.split(' ').collect();
-    if parts.len() < 2 || parts[0] != "PROXY" {
-        return Err(TlsError::ProxyProtocol(
-            "malformed PROXY v1 line".to_string(),
-        ));
-    }
-    if parts[1] == "UNKNOWN" {
+    // The fields after "PROXY", which parse_proxy_protocol has seen the line start with.
+    let mut fields = line.split(' ').skip(1);
+    let protocol = fields.next().unwrap_or_default();
+    if protocol == "UNKNOWN" {
         return Ok(ProxyProtocolHeader {
             version: ProxyProtocolVersion::V1,
             client_addr: None,
@@ -2739,32 +2736,33 @@ fn parse_proxy_v1(buf: &[u8]) -> Result<ProxyProtocolHeader, TlsError> {
             consumed_bytes: crlf_pos + 2,
         });
     }
-    if parts.len() != 6 {
+    let addresses: Vec<&str> = fields.collect();
+    let [source, destination, source_port, destination_port] = addresses[..] else {
         return Err(TlsError::ProxyProtocol(
             "PROXY v1 TCP line must have 6 fields".to_string(),
         ));
-    }
-    let src_port: u16 = parts[4]
+    };
+    let src_port: u16 = source_port
         .parse()
         .map_err(|_| TlsError::ProxyProtocol("invalid PROXY v1 source port".to_string()))?;
-    let dst_port: u16 = parts[5]
+    let dst_port: u16 = destination_port
         .parse()
         .map_err(|_| TlsError::ProxyProtocol("invalid PROXY v1 destination port".to_string()))?;
-    let (src_ip, dst_ip) = match parts[1] {
+    let (src_ip, dst_ip) = match protocol {
         "TCP4" => {
-            let s: Ipv4Addr = parts[2]
+            let s: Ipv4Addr = source
                 .parse()
                 .map_err(|_| TlsError::ProxyProtocol("invalid PROXY v1 IPv4 src".to_string()))?;
-            let d: Ipv4Addr = parts[3]
+            let d: Ipv4Addr = destination
                 .parse()
                 .map_err(|_| TlsError::ProxyProtocol("invalid PROXY v1 IPv4 dst".to_string()))?;
             (IpAddr::V4(s), IpAddr::V4(d))
         }
         "TCP6" => {
-            let s: Ipv6Addr = parts[2]
+            let s: Ipv6Addr = source
                 .parse()
                 .map_err(|_| TlsError::ProxyProtocol("invalid PROXY v1 IPv6 src".to_string()))?;
-            let d: Ipv6Addr = parts[3]
+            let d: Ipv6Addr = destination
                 .parse()
                 .map_err(|_| TlsError::ProxyProtocol("invalid PROXY v1 IPv6 dst".to_string()))?;
             (IpAddr::V6(s), IpAddr::V6(d))
