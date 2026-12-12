@@ -457,10 +457,12 @@ async fn a_private_image_is_opened_only_through_a_signed_in_session() -> TestRes
     Ok(())
 }
 
-/// Of the people signed in, a private image opens for its uploader, a
-/// master admin, and a member of its project who may read a record that
-/// shows it; everybody else - and anybody whose session cannot be read - is
-/// answered as for an image that does not exist.
+/// Of the people signed in, a private image opens for a master admin and
+/// for the members of its project as they are now: its uploader, and those
+/// who may read a record that shows it (Node's `FileViewerAccess`). What
+/// they hold is read from the image's own project, whatever project the
+/// request names; everybody else - and anybody whose session cannot be
+/// read - is answered as for an image that does not exist.
 #[tokio::test]
 async fn a_private_image_opens_for_its_uploader_and_the_readers_of_a_record_showing_it(
 ) -> TestResult {
@@ -470,34 +472,39 @@ async fn a_private_image_opens_for_its_uploader_and_the_readers_of_a_record_show
     fx.store.insert_file(unshown);
     let uri = image_by_token(FILE);
 
-    fx.get(&uri).by_owner().send().await?.assert_ok();
-    fx.get(&uri).bearer(&fx.owner).send().await?.assert_ok();
-    fx.get(&uri).by_master().send().await?.assert_ok();
+    for call in [
+        fx.get(&uri).by_owner(),
+        fx.get(&uri).bearer(&fx.owner),
+        fx.get(&uri).bearer(&fx.owner).project(UNKNOWN_PROJECT),
+        fx.get(&uri).by_master(),
+    ] {
+        call.send().await?.assert_ok();
+    }
     for call in [
         fx.get(&uri),
         fx.get(&uri).by_member(),
         fx.get(&uri).by_outsider(),
         fx.get(&uri).bearer("not-a-session"),
-        fx.get(&uri).bearer(&fx.member).project(UNKNOWN_PROJECT),
     ] {
         call.send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
     }
 
-    // Shown in a record of its project, it opens for that project's members,
-    // and only through that project.
+    // Shown in a record of its project, it opens for that project's members.
     fx.store.insert_file(private_image(FILE));
-    fx.get(&uri).by_member().send().await?.assert_ok();
     for call in [
+        fx.get(&uri).by_member(),
         fx.get(&uri).bearer(&fx.member),
         fx.get(&uri).bearer(&fx.member).project(OTHER_PROJECT),
-        fx.get(&uri).by_outsider(),
     ] {
-        call.send()
-            .await?
-            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+        call.send().await?.assert_ok();
     }
+    fx.get(&uri)
+        .by_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
 
     // A record of another project showing it opens nothing.
     let mut elsewhere = private_image(FILE);
@@ -508,6 +515,48 @@ async fn a_private_image_opens_for_its_uploader_and_the_readers_of_a_record_show
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    Ok(())
+}
+
+/// Having uploaded a project's image opens it to nobody who has left the
+/// project (Node's `FileOwnership.maySeeFile` asks the project first); an
+/// image of no project is its uploader's alone; and an image of a project
+/// that cannot be opened - gone, say - is a master admin's alone.
+#[tokio::test]
+async fn an_uploader_who_left_the_project_no_longer_opens_its_private_image() -> TestResult {
+    let fx = Fixture::new()?;
+    let mut left_behind = private_image(FILE);
+    left_behind.uploader_user_id = Some(OUTSIDER.to_string());
+    fx.store.insert_file(left_behind);
+    let uri = image_by_token(FILE);
+    fx.get(&uri)
+        .by_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+
+    let mut own = private_image(OTHER_FILE);
+    own.project_id = None;
+    own.uploader_user_id = Some(OUTSIDER.to_string());
+    fx.store.insert_file(own);
+    let own_uri = image_by_token(OTHER_FILE);
+    fx.get(&own_uri).by_outsider().send().await?.assert_ok();
+    fx.get(&own_uri)
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+
+    let mut orphan = private_image(FILE);
+    orphan.project_id = Some(UNKNOWN_PROJECT.to_string());
+    orphan.readable_record_project_ids = vec![UNKNOWN_PROJECT.to_string()];
+    fx.store.insert_file(orphan);
+    fx.get(&uri)
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    fx.get(&uri).by_master().send().await?.assert_ok();
     Ok(())
 }
 

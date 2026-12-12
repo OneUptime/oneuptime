@@ -22,8 +22,10 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use ou_base_api::HEADER_PROJECT_ID;
 use ou_db_pg::InteractionProps;
 use ou_http_kit::verify_sha256_signature;
+use ou_wire::HEADER_TENANT_ID;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -519,31 +521,70 @@ async fn get_image_by_token(
         return Ok(build_file_response(&file, false, true));
     }
 
-    // A private image: for its uploader, a master admin, or a member of its
-    // project who may read a record showing it - each by their own session.
-    let Ok(props) = authenticate(&state, &headers, HashMap::new(), qp, None).await else {
-        return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
-    };
-    let Some(viewer) = session_viewer(&props) else {
-        return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
-    };
-    let is_uploader = file
-        .uploader_user_id
-        .as_deref()
-        .is_some_and(|uploader| uploader.eq_ignore_ascii_case(viewer));
-    let is_project_reader = props.is_master_admin
-        || file.readable_record_project_ids.iter().any(|pid| {
-            file.project_id
-                .as_deref()
-                .is_some_and(|fp| fp.eq_ignore_ascii_case(pid))
-                && props.tenant_access(pid).is_some()
-        });
-
-    if is_uploader || is_project_reader {
+    if may_view_private_image(&state, &file, &headers, qp).await {
         Ok(build_file_response(&file, false, false))
     } else {
         Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()))
     }
+}
+
+/// Whether the person signed in may see a private image (Node's
+/// `FileViewerAccess.keepReadableFile`): a master admin; for a file of no
+/// project, its uploader; for a project's file, a member of that project as
+/// they are now - its uploader, or a reader of a record showing it. Having
+/// uploaded it opens nothing to somebody who has left the project. Who is
+/// asking is read from their own session, whatever project the request
+/// names, and what they hold from the file's own project.
+async fn may_view_private_image(
+    state: &CoreDomainState,
+    file: &StoredFileRecord,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+) -> bool {
+    let Some(viewer) = session_in(state, headers, qp.clone(), None).await else {
+        return false;
+    };
+    let Some(user_id) = session_viewer(&viewer) else {
+        return false;
+    };
+    if viewer.is_master_admin {
+        return true;
+    }
+    let is_uploader = file
+        .uploader_user_id
+        .as_deref()
+        .is_some_and(|uploader| uploader.eq_ignore_ascii_case(user_id));
+    let Some(project_id) = file.project_id.as_deref() else {
+        return is_uploader;
+    };
+    let Some(in_project) = session_in(state, headers, qp, Some(project_id)).await else {
+        return false;
+    };
+    let is_shown = file
+        .readable_record_project_ids
+        .iter()
+        .any(|pid| pid.eq_ignore_ascii_case(project_id));
+    in_project.tenant_access(project_id).is_some() && (is_uploader || is_shown)
+}
+
+/// The request's own session, read in `project` or in none - never in the
+/// project the request names (Node's `FileViewerAccess.getViewer` and
+/// `getProjectPermission`). `None` when it cannot be read there: no
+/// session, the project gone or blocked, or its SSO still to sign in with.
+async fn session_in(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    mut qp: HashMap<String, String>,
+    project: Option<&str>,
+) -> Option<InteractionProps> {
+    let mut headers = headers.clone();
+    headers.remove(HEADER_TENANT_ID);
+    headers.remove(HEADER_PROJECT_ID);
+    qp.remove("tenantid");
+    let params = project
+        .map(|project_id| HashMap::from([("projectId".to_string(), project_id.to_string())]))
+        .unwrap_or_default();
+    authenticate(state, &headers, params, qp, None).await.ok()
 }
 
 async fn get_public_image_by_id(
