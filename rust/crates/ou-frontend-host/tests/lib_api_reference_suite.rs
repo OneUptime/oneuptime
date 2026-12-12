@@ -1251,3 +1251,37 @@ async fn the_reference_picks_a_language_as_pick_language_does() -> TestResult {
     }
     Ok(())
 }
+
+/// Index.ts's `/reference/search-index/:lang.json` takes a name of one character or more before
+/// ".json"; any other name there is no route of the reference's but its catch-all, the 404
+/// page in English.
+#[tokio::test]
+async fn a_search_index_address_without_a_language_file_is_the_404_page() -> TestResult {
+    let app = reference(true).into_router();
+    for uri in [
+        "/reference/search-index/en",
+        "/reference/search-index/.json",
+        "/reference/search-index/en.js",
+    ] {
+        let response = answer(&app, get(uri, &[])?).await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(
+            header_of(&response, "content-type"),
+            Some("text/html; charset=utf-8"),
+            "{uri}"
+        );
+        assert_eq!(
+            text_of(response).await?,
+            not_found_page("en", "ltr"),
+            "{uri}"
+        );
+    }
+    // A name with no language the reference has is the index's own refusal.
+    let unsupported = answer(&app, get("/reference/search-index/en.json.json", &[])?).await?;
+    assert_eq!(unsupported.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        text_of(unsupported).await?,
+        r#"{"error":"Unsupported language"}"#
+    );
+    Ok(())
+}

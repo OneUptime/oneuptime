@@ -982,8 +982,13 @@ async fn reference_search_index(
     AxumPath(lang_file): AxumPath<String>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(lang) = lang_file.strip_suffix(".json") else {
-        return StatusCode::NOT_FOUND.into_response();
+    // Express's `:lang.json` takes a name of one character or more; any other name is the
+    // reference's catch-all, its 404 page.
+    let Some(lang) = lang_file
+        .strip_suffix(".json")
+        .filter(|lang| !lang.is_empty())
+    else {
+        return reference_not_found_html(DEFAULT_DOCS_LANGUAGE);
     };
     if !is_supported_docs_language(lang) {
         return (
