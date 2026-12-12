@@ -476,7 +476,10 @@ fn register_helpers(
     });
 
     env.add_function("current_year", || -> i32 { Utc::now().year() });
-    env.add_function("current_date", || -> String { Utc::now().to_rfc3339() });
+    // `new Date().toLocaleString('en-US', { month: 'long', year: 'numeric' })`.
+    env.add_function("current_month_year", || -> String {
+        Utc::now().format("%B %Y").to_string()
+    });
 
     env.add_function("format_locale_number", |v: Value| -> String {
         format_en_us_number(v.as_i64().unwrap_or(0))
@@ -1210,7 +1213,7 @@ pub(crate) mod tests {
                 "mm={{ js_max(3, 7) }}|{{ js_min(3, 7) }};",
                 "ty={{ js_typeof(undef) }}|{{ js_typeof(none) }}|{{ js_typeof('s') }}|{{ js_typeof(5) }}|{{ js_typeof(true) }}|{{ js_typeof([1]) }};",
                 "sum={{ sum_contributions([{'contributions': 4}, {'contributions': 6}, {}]) }}|{{ sum_contributions(42) }};",
-                "yr={{ current_year() }}|dt={{ current_date() | length }};",
+                "yr={{ current_year() }};",
                 "num={{ format_locale_number(12345) }}|enc={{ encode_uri_component('a b') }};",
                 "ht={{ hash_tag('Rust') }}|dn={{ display_name({'name':'Bob'}) }}|{{ display_name({'username':'','name':'EmptyUser'}) }}|{{ display_name({'username':'alice','name':'Alice'}) }};",
                 "sb={{ status_bars({'0':'bg-red-500'}) | length }};",

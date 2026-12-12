@@ -2657,6 +2657,21 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn the_code_of_conduct_is_dated_this_month() -> Result<(), Box<dyn std::error::Error>> {
+        let app = open_app(HomeState::new(HomeServerConfig::default())?);
+        let month = || chrono::Utc::now().format("%B %Y").to_string();
+        let before = month();
+        let (status, _, html) = get_text(&app, "/legal/code-of-conduct").await?;
+        let after = month();
+        assert_eq!(status, StatusCode::OK);
+        // code-of-conduct.ejs: `new Date().toLocaleString('en-US', { month: 'long', year: 'numeric' })`.
+        let dated =
+            |month: &str| html.contains(&format!("Effective date: <strong>{month}</strong>"));
+        assert!(dated(&before) || dated(&after));
+        Ok(())
+    }
+
     /// The counts product-compare.ejs works out from a comparison page's locals, as the page
     /// shows them.
     fn node_compare_snippets(locals: &Value) -> Vec<String> {
