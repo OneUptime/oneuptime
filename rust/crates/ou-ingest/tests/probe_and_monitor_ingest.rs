@@ -16,7 +16,9 @@ use ou_ingest::monitor_ingest::{
 };
 use ou_ingest::probe_ingest::{
     self, parse_probe_report_opening, read_probe_key_headers, ProbeIngestState, ProbeRecord,
-    ProbeSchedulingLane, ProbeSchedulingLimiter, WrongKeyLimiter, WRONG_PROBE_ID_OR_KEY_MESSAGE,
+    ProbeSchedulingLane, ProbeSchedulingLimiter, WrongKeyLimiter,
+    PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE, UNREADABLE_SYSLOG_BATCH_MESSAGE,
+    WRONG_PROBE_ID_OR_KEY_MESSAGE,
 };
 use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::SourceMapState;
@@ -2084,5 +2086,77 @@ fn probe_key_headers_are_decoded_as_node_decodes_them() -> TestResult {
             "{sent}"
         );
     }
+    Ok(())
+}
+
+fn edge_probe(state: &ProbeIngestState) {
+    state.register_probe(ProbeRecord {
+        id: "p-1".to_string(),
+        key: "probe-key-1".to_string(),
+        project_id: Some("proj-1".to_string()),
+        name: "Probe".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+}
+
+fn probe_post(uri: &str, body: Value) -> Result<Request<Body>, axum::http::Error> {
+    let mut body = body;
+    body["probeId"] = json!("p-1");
+    body["probeKey"] = json!("probe-key-1");
+    Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+}
+
+#[tokio::test]
+async fn probe_syslog_batches_are_refused_and_skipped_as_node_does() -> TestResult {
+    let (state, _jobs, buf) = ProbeIngestState::in_memory();
+    edge_probe(&state);
+    let app = probe_ingest::router(state);
+
+    // Node: no messages, or an empty list of them, is an unreadable report.
+    for body in [
+        json!({}),
+        json!({"syslogMessages": []}),
+        json!({"syslogMessages": "x"}),
+    ] {
+        let (status, _, answer) = send(&app, probe_post("/probe/syslog", body.clone())?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer)?["message"],
+            UNREADABLE_SYSLOG_BATCH_MESSAGE
+        );
+    }
+
+    // A message with nothing to read is skipped; the rest are written.
+    let body =
+        json!({"syslogMessages": [5, "  ", {"other": 1}, "<14>Jan  1 00:00:00 h1 app: kept"]});
+    let (status, _, answer) = send(&app, probe_post("/probe/syslog", body)?).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?,
+        json!({"result": "processing"})
+    );
+    let rows = buf.rows_for_table("LogItemV3");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["body"], "kept");
+
+    // A batch that cannot be stored is answered as Node answers it.
+    buf.set_backpressure(Some(503));
+    let body = json!({"syslogMessages": ["<14>Jan  1 00:00:00 h1 app: lost"]});
+    let (status, headers, answer) = send(&app, probe_post("/probe/syslog", body)?).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        headers.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?["message"],
+        PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE
+    );
     Ok(())
 }

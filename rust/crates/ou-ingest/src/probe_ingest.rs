@@ -1411,16 +1411,32 @@ async fn probe_network_flow(
     Ok((StatusCode::OK, Json(json!({ "result": "processing" }))).into_response())
 }
 
+/// Node's answer when a syslog batch could not be stored, 503 with
+/// Retry-After: 5 (PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE).
+pub const PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE: &str =
+    "OneUptime could not store this batch of syslog messages right now. Send it again shortly.";
+
+/// Node refuses a batch without messages in these words
+/// (getUnreadableProbeReport for "syslog messages").
+pub const UNREADABLE_SYSLOG_BATCH_MESSAGE: &str = "This probe sent syslog messages this OneUptime server cannot read (syslogMessages is missing or empty). Update the probe to the release this OneUptime server runs, then restart it.";
+
+/// Writes a probe's syslog batch as log rows. Node's probe sends each
+/// message already read (ProbeSyslogIngestService's SyslogMessage:
+/// sourceIpAddress, facility, severity, message) and matches it to a
+/// network device; that is not ported. This reads each item as a raw
+/// syslog line (the item itself, or its `raw` or `message` text) and skips
+/// one that holds none, as Node skips a malformed message.
 async fn probe_syslog(
     State(state): State<ProbeIngestState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, data) = state.authorize_json_request(&headers, &body)?;
-    let Some(messages) = data.get("syslogMessages").and_then(Value::as_array) else {
+    let messages = data.get("syslogMessages").and_then(Value::as_array);
+    let Some(messages) = messages.filter(|m| !m.is_empty()) else {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            "syslogMessages is missing or not an array.",
+            UNREADABLE_SYSLOG_BATCH_MESSAGE,
         ));
     };
     let project_id = probe.project_id.clone().unwrap_or_default();
@@ -1439,9 +1455,13 @@ async fn probe_syslog(
         .await
         .is_err()
     {
-        return Err(queue_unavailable_503());
+        return Err(json_error_with_retry_after(
+            StatusCode::SERVICE_UNAVAILABLE,
+            PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
+            PROBE_QUEUE_RETRY_AFTER_SECS,
+        ));
     }
-    Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
+    Ok((StatusCode::OK, Json(json!({ "result": "processing" }))).into_response())
 }
 
 async fn collection_work(
