@@ -418,7 +418,7 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
                 Request::builder()
                     .method(Method::POST)
                     .uri("/marketplace/aws/events")
-                    .header("x-aws-marketplace-secret", "aws-sec")
+                    .header("x-oneuptime-marketplace-secret", "aws-sec")
                     .body(Body::empty())?
             )
             .await?

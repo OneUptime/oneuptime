@@ -280,3 +280,37 @@ async fn without_an_origin_of_its_own_the_instance_refuses_every_origin() -> Tes
     assert_eq!(purchase_details_status(&app, &[]).await?, StatusCode::OK);
     Ok(())
 }
+
+#[tokio::test]
+async fn aws_events_are_taken_with_the_secret_eventbridge_is_told_to_send() -> TestResult {
+    // AWS_EVENTS_SECRET_HEADER: the EventBridge connection sends the secret
+    // as x-oneuptime-marketplace-secret (Utils/Marketplace/RELEASING.md).
+    let app = build_cloud_marketplace_api_router(marketplace_state(true, false));
+    let event = r#"{"detail-type":"Purchase Agreement Created - Manufacturer","detail":{}}"#;
+    let (status, body) = send(
+        &app,
+        request(
+            Method::POST,
+            "/marketplace/aws/events",
+            &[("x-oneuptime-marketplace-secret", "aws-events-secret")],
+            event,
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"received": true}));
+    for presented in [
+        vec![("x-oneuptime-marketplace-secret", "aws-events-secre")],
+        vec![("x-oneuptime-marketplace-secret", "")],
+        vec![("x-aws-marketplace-secret", "aws-events-secret")],
+        vec![],
+    ] {
+        let (status, _) = send(
+            &app,
+            request(Method::POST, "/marketplace/aws/events", &presented, event)?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{presented:?}");
+    }
+    Ok(())
+}

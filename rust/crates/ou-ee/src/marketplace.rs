@@ -46,6 +46,10 @@ pub const SELF_HOSTED_USAGE_LOCK_TTL: Duration = Duration::from_secs(600);
 /// HttpOnly cookie carrying the buyer marketplace claim token (never placed in URL!).
 pub const MARKETPLACE_CLAIM_COOKIE: &str = "MarketplaceClaimToken";
 
+/// The header the EventBridge API destination sends the AWS events secret in
+/// (`AWS_EVENTS_SECRET_HEADER`; the operator configures it by this name).
+pub const AWS_EVENTS_SECRET_HEADER: &str = "x-oneuptime-marketplace-secret";
+
 /// Cloud marketplace worker jobs.
 pub const CLOUD_MARKETPLACE_JOBS: &[(&str, &str)] = &[
     ("SyncMarketplacePurchases", "cron"),
@@ -873,7 +877,7 @@ async fn aws_events_handler(
         return StatusCode::NOT_FOUND.into_response();
     }
     let presented = headers
-        .get("x-aws-marketplace-secret")
+        .get(AWS_EVENTS_SECRET_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if !constant_time_secret_eq(presented, &state.aws_events_secret) {
