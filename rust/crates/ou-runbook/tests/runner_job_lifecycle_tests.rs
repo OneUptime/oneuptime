@@ -91,9 +91,7 @@ async fn serve(responder: Responder) -> Result<(String, Calls), Box<dyn std::err
     });
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    tokio::spawn(async move { axum::serve(listener, app).await });
     Ok((format!("http://{addr}"), calls))
 }
 
@@ -475,5 +473,32 @@ async fn a_step_whose_job_is_lost_mid_run_finishes_and_is_reported_once() -> Tes
     assert!(results[0].body["output"]
         .as_str()
         .is_some_and(|output| output.contains("finished")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_renewal_the_server_does_not_answer_leaves_the_step_running() -> TestResult {
+    let (base, calls) = serve(Arc::new(|path: &str, seen: usize| {
+        if path.ends_with("/heartbeat") && seen > 0 {
+            unavailable()
+        } else {
+            ok(json!({"status": "ok", "accepted": true}))
+        }
+    }))
+    .await?;
+    let client = RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?;
+    assert!(
+        run_claimed_job_lifecycle(
+            &client,
+            &executor()?,
+            bash_job("sleep 0.4; echo finished"),
+            Duration::from_millis(50),
+        )
+        .await?
+    );
+    assert!(calls.to("/heartbeat").len() > 2);
+    let results = calls.to("/result");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].body["success"], json!(true));
     Ok(())
 }
