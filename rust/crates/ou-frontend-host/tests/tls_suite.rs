@@ -4,14 +4,21 @@
 
 use ou_frontend_host::tls::{
     generate_self_signed_with_window, parse_proxy_protocol, parse_ssl_ecdh_curve, parse_x509_der,
-    validate_own_cert_files, validate_own_cert_pem, CertFindingLevel, CertificatePairPem,
-    CertificateSource, CidrEntry, KeyExchangeGroup, ListenerRole, ListenerTopology,
-    OwnCertValidation, ProxyProtocolVersion, SniCertResolver, TlsError, TlsPolicy,
-    TlsProtocolPolicy, TrustedProxyAllowlist,
+    summarize_tls_policy, validate_own_cert_files, validate_own_cert_pem, CertFindingLevel,
+    CertificatePairPem, CertificateSource, CidrEntry, KeyExchangeGroup, ListenerRole,
+    ListenerTopology, OwnCertValidation, ProxyProtocolHeader, ProxyProtocolVersion,
+    SniCertResolver, TlsAccessLogFields, TlsError, TlsPolicy, TlsProtocolPolicy,
+    TrustedProxyAllowlist, SECP384R1MLKEM1024, SECP521R1,
 };
 
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{
+    ClientConfig, ClientConnection, DigitallySignedStruct, NamedGroup, PeerMisbehaved,
+    ServerConnection, SignatureScheme,
+};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use tempfile::tempdir;
@@ -1099,5 +1106,312 @@ fn a_peer_on_an_ipv4_mapped_address_is_matched_as_ipv4() -> TestResult {
     let everyone = TrustedProxyAllowlist::parse_env(Some("::/0"));
     assert!(everyone.is_trusted(IpAddr::V6("2001:db8::1".parse()?)));
     assert!(!everyone.is_trusted(mapped));
+    Ok(())
+}
+
+// ============================================================================
+// Key exchange, the TLS policy, and what the access log says of a handshake
+// ============================================================================
+
+/// SecP384r1MLKEM1024 takes a client share of a P-384 point and an ML-KEM-1024 key, its
+/// classical half alone when a client shares only that, and nothing of another length.
+#[test]
+fn secp384r1_mlkem1024_takes_shares_as_the_draft_lays_them_out() -> TestResult {
+    let refused = SECP384R1MLKEM1024.start_and_complete(&[0; 10]).err();
+    assert!(matches!(
+        refused,
+        Some(rustls::Error::PeerMisbehaved(
+            PeerMisbehaved::InvalidKeyShare
+        ))
+    ));
+
+    let ours = SECP384R1MLKEM1024.start()?;
+    let (group, share) = ours.hybrid_component().ok_or("a classical half")?;
+    assert_eq!(group, NamedGroup::secp384r1);
+    assert_eq!(share.len(), 97);
+    assert_eq!(&ours.pub_key()[..97], share);
+    let share = share.to_vec();
+    let peer = rustls::crypto::aws_lc_rs::kx_group::SECP384R1.start()?;
+    let peer_share = peer.pub_key().to_vec();
+    let our_secret = ours.complete_hybrid_component(&peer_share)?;
+    let peer_secret = peer.complete(&share)?;
+    assert_eq!(our_secret.secret_bytes(), peer_secret.secret_bytes());
+
+    let p521 = SECP521R1.start()?;
+    assert_eq!(p521.group(), NamedGroup::secp521r1);
+    Ok(())
+}
+
+/// The policy without settings is the default; each setting that falls back says so; no
+/// group at all is a configuration rustls refuses; HTTP/2 off offers HTTP/1.1 alone.
+#[test]
+fn the_tls_policy_builds_what_its_settings_say() -> TestResult {
+    assert_eq!(
+        TlsPolicy::default(),
+        TlsPolicy::from_env_values(None, None, None)
+    );
+    let summary = summarize_tls_policy(&TlsPolicy::default());
+    assert_eq!(
+        summary.get("protocols").map(String::as_str),
+        Some("TLSv1.2 TLSv1.3")
+    );
+    assert_eq!(
+        summary.get("groups").map(String::as_str),
+        Some("X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:secp256r1:secp384r1:secp521r1")
+    );
+    assert_eq!(summary.get("http2").map(String::as_str), Some("true"));
+
+    let fallen_back = TlsPolicy::from_env_values(Some("SSLv3"), Some("bogus"), Some("maybe"));
+    assert_eq!(fallen_back.warnings.len(), 3);
+    assert!(fallen_back.warnings[0].starts_with("NGINX_SSL_PROTOCOLS is \"SSLv3\""));
+    assert!(fallen_back.warnings[1].starts_with("NGINX_SSL_ECDH_CURVE contains"));
+    assert!(fallen_back.warnings[2].starts_with("NGINX_HTTP2 is \"maybe\""));
+
+    let resolver = Arc::new(SniCertResolver::new(HOST)?);
+    let groupless = TlsPolicy {
+        kx_groups: Vec::new(),
+        ..TlsPolicy::default()
+    };
+    let refused = groupless.build_server_config(resolver.clone()).err();
+    assert!(
+        matches!(&refused, Some(TlsError::Rustls(message)) if message.contains("no kx groups")),
+        "{refused:?}"
+    );
+
+    let http11 = TlsPolicy::from_env_values(None, None, Some("off"));
+    let config = http11.build_server_config(resolver)?;
+    assert_eq!(config.alpn_protocols, [b"http/1.1".to_vec()]);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct AcceptAnyCertificate;
+
+impl ServerCertVerifier for AcceptAnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![SignatureScheme::ECDSA_NISTP256_SHA256]
+    }
+}
+
+/// Moves what each side has to send to the other until both have shaken hands.
+fn shake_hands(client: &mut ClientConnection, server: &mut ServerConnection) -> TestResult {
+    for _ in 0..20 {
+        let mut to_server = Vec::new();
+        while client.wants_write() {
+            client.write_tls(&mut to_server)?;
+        }
+        let mut reader = to_server.as_slice();
+        while !reader.is_empty() {
+            server.read_tls(&mut reader)?;
+            server.process_new_packets()?;
+        }
+        let mut to_client = Vec::new();
+        while server.wants_write() {
+            server.write_tls(&mut to_client)?;
+        }
+        let mut reader = to_client.as_slice();
+        while !reader.is_empty() {
+            client.read_tls(&mut reader)?;
+            client.process_new_packets()?;
+        }
+        if !client.is_handshaking() && !server.is_handshaking() {
+            return Ok(());
+        }
+    }
+    Err("the handshake did not finish".into())
+}
+
+/// The access log says "-" of a connection that has not shaken hands, and of one over TLS
+/// 1.2 its version, cipher suite and group, as nginx's $ssl_protocol, $ssl_cipher and
+/// $ssl_curve do.
+#[test]
+fn the_access_log_says_what_a_handshake_settled() -> TestResult {
+    let resolver = Arc::new(SniCertResolver::new(HOST)?);
+    let server_config = TlsPolicy::default().build_server_config(resolver)?;
+    let fresh = ServerConnection::new(server_config.clone())?;
+    let none = TlsAccessLogFields::from_server_connection(&fresh);
+    assert_eq!(none, TlsAccessLogFields::plaintext());
+
+    // The group is the client's first that the server takes, as with nginx's default
+    // ssl_prefer_server_ciphers off.
+    let provider = rustls::crypto::CryptoProvider {
+        kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519],
+        ..rustls::crypto::aws_lc_rs::default_provider()
+    };
+    let client_config = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS12])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAnyCertificate))
+        .with_no_client_auth();
+    let mut client = ClientConnection::new(Arc::new(client_config), ServerName::try_from(HOST)?)?;
+    let mut server = ServerConnection::new(server_config)?;
+    shake_hands(&mut client, &mut server)?;
+    let settled = TlsAccessLogFields::from_server_connection(&server);
+    assert_eq!(settled.tls_proto, "TLSv1.2");
+    assert!(
+        settled.tls_cipher.starts_with("TLS_ECDHE_ECDSA_WITH_"),
+        "{}",
+        settled.tls_cipher
+    );
+    assert_eq!(settled.tls_group, "X25519");
+    Ok(())
+}
+
+// ============================================================================
+// PROXY protocol headers nginx refuses, and the rest of the listener plan
+// ============================================================================
+
+/// What nginx drops a connection for: a PROXY v1 line it cannot read, a v2 header cut short
+/// or of another version, and TCP addresses cut short.
+#[test]
+fn proxy_headers_nginx_cannot_read_drop_the_connection() -> TestResult {
+    let mut long = b"PROXY TCP4 ".to_vec();
+    long.extend(vec![b'1'; 120]);
+    long.extend(b"\r\n");
+    let refused_v1: [&[u8]; 13] = [
+        &long,
+        b"PROXY TCP4 \xff\xfe 10.0.0.1 1 2\r\n",
+        b"PROXY\r\n",
+        b"PROXY TCP4 1.2.3.4 5.6.7.8 1\r\n",
+        b"PROXY TCP4 1.2.3.4 5.6.7.8 x 443\r\n",
+        b"PROXY TCP4 1.2.3.4 5.6.7.8 1 70000\r\n",
+        b"PROXY TCP4 1.2.3.x 5.6.7.8 1 2\r\n",
+        b"PROXY TCP4 1.2.3.4 5.6.7.x 1 2\r\n",
+        b"PROXY TCP6 ::x ::1 1 2\r\n",
+        b"PROXY TCP6 ::1 ::x 1 2\r\n",
+        b"PROXY UDP4 1.2.3.4 5.6.7.8 1 2\r\n",
+        b"PROXY TCP4 1.2.3.4 5.6.7.8 1 2",
+        b"PROXY TCP4 1.2.3.4 5.6.7.8 1 2 3\r\n",
+    ];
+    for header in refused_v1 {
+        let refused = parse_proxy_protocol(header);
+        assert!(
+            matches!(refused, Err(TlsError::ProxyProtocol(_))),
+            "{:?}: {refused:?}",
+            String::from_utf8_lossy(header)
+        );
+    }
+
+    let inet = [198, 51, 100, 7, 10, 0, 0, 2, 0x30, 0x39, 0x01, 0xbb];
+    let mut cut_payload = proxy_v2(0x21, 0x11, &inet);
+    cut_payload.truncate(cut_payload.len() - 1);
+    let refused_v2 = [
+        PROXY_V2_SIGNATURE[..12]
+            .iter()
+            .chain(&[0x21, 0x11])
+            .copied()
+            .collect::<Vec<_>>(),
+        proxy_v2(0x11, 0x11, &inet),
+        cut_payload,
+        proxy_v2(0x21, 0x11, &inet[..11]),
+        proxy_v2(0x21, 0x21, &[0; 35]),
+    ];
+    for header in refused_v2 {
+        let refused = parse_proxy_protocol(&header);
+        assert!(
+            matches!(refused, Err(TlsError::ProxyProtocol(_))),
+            "{header:02x?}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Ranges of every size, and the visitor named only by a trusted peer's header that names
+/// one: no header, or one without an address, leaves the peer's own.
+#[test]
+fn trusted_ranges_name_the_visitor_only_when_a_header_does() -> TestResult {
+    let everyone4 = CidrEntry::parse("0.0.0.0/0").ok_or("an IPv4 range")?;
+    assert!(everyone4.contains(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1))));
+    assert!(!everyone4.contains(IpAddr::V6("2001:db8::1".parse()?)));
+    let everyone6 = CidrEntry::parse("::/0").ok_or("an IPv6 range")?;
+    assert!(everyone6.contains(IpAddr::V6("2001:db8::1".parse()?)));
+    assert!(!everyone6.contains(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1))));
+    assert_eq!(CidrEntry::parse(""), None);
+    assert_eq!(
+        CidrEntry::parse(" 10.1.2.3 "),
+        Some(CidrEntry::V4 {
+            addr: Ipv4Addr::new(10, 1, 2, 3),
+            prefix: 32
+        })
+    );
+    assert_eq!(
+        TrustedProxyAllowlist::parse_env(None),
+        TrustedProxyAllowlist::default()
+    );
+
+    let allowlist = TrustedProxyAllowlist::parse_env(Some("10.0.0.0/8"));
+    let peer = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+    assert_eq!(allowlist.resolve_client_ip(peer, None), peer);
+    let unknown = ProxyProtocolHeader {
+        version: ProxyProtocolVersion::V1,
+        client_addr: None,
+        server_addr: None,
+        consumed_bytes: 15,
+    };
+    assert_eq!(allowlist.resolve_client_ip(peer, Some(&unknown)), peer);
+    Ok(())
+}
+
+/// Without IPv6, or with NGINX_LISTEN_ADDRESS, each port listens once; HTTP/2 off leaves
+/// the HTTPS port where it is.
+#[test]
+fn each_port_listens_once_without_ipv6_or_with_an_address() -> TestResult {
+    let ipv4_only = ListenerTopology {
+        explicit_bind_addr: None,
+        enable_ipv6: false,
+        otlp_grpc_enabled: true,
+        ..ListenerTopology::default()
+    };
+    assert_eq!(
+        listening(&ipv4_only, ListenerRole::Http),
+        ["0.0.0.0:7849".parse::<SocketAddr>()?]
+    );
+    assert_eq!(
+        listening(&ipv4_only, ListenerRole::Https),
+        ["0.0.0.0:7850".parse::<SocketAddr>()?]
+    );
+    assert_eq!(
+        listening(&ipv4_only, ListenerRole::OtlpGrpcH2c),
+        ["0.0.0.0:4317".parse::<SocketAddr>()?]
+    );
+    let named = ListenerTopology {
+        explicit_bind_addr: Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        enable_ipv6: true,
+        http2_enabled: false,
+        ..ListenerTopology::default()
+    };
+    assert_eq!(
+        listening(&named, ListenerRole::Https),
+        ["[::1]:7850".parse::<SocketAddr>()?]
+    );
     Ok(())
 }
