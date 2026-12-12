@@ -550,16 +550,13 @@ pub fn build_memory_peak_promql(
     window_seconds: i64,
 ) -> String {
     let mut selectors = vec![
-        format!(
-            "job={}",
-            serde_json::to_string(cadvisor_job).unwrap_or_else(|_| "\"\"".to_string())
-        ),
+        // A JSON string literal is a valid PromQL double-quoted label value.
+        format!("job={}", Value::from(cadvisor_job)),
         r#"container!="""#.to_string(),
         r#"container!="POD""#.to_string(),
     ];
     if let Some((label, val)) = cluster_selector {
-        let escaped = serde_json::to_string(val).unwrap_or_else(|_| "\"\"".to_string());
-        selectors.push(format!("{label}={escaped}"));
+        selectors.push(format!("{label}={}", Value::from(val)));
     }
     format!(
         "max by (namespace, pod, container) (max_over_time(container_memory_working_set_bytes{{{}}}[{}s]))",
@@ -995,7 +992,9 @@ impl CostShipper {
     async fn post_chunk(&self, payload: &KubernetesCostIngestPayload) -> AgentResult<()> {
         let raw = serde_json::to_vec(payload)?;
         let gzipped = gzip_bytes(&raw)?;
-        for attempt in 0..=self.max_retries {
+        // Every branch returns once `attempt` reaches `max_retries`, so the loop always ends.
+        let mut attempt = 0u32;
+        loop {
             match self
                 .http
                 .post(&self.endpoint)
@@ -1009,11 +1008,8 @@ impl CostShipper {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
-                        debug!(
-                            rows = payload.allocations.len(),
-                            chunk = payload.shipment_chunk,
-                            "shipped k8s cost batch"
-                        );
+                        let (rows, chunk) = (payload.allocations.len(), payload.shipment_chunk);
+                        debug!(rows, chunk, "shipped k8s cost batch");
                         return Ok(());
                     }
                     let ra = parse_retry_after(
@@ -1061,10 +1057,8 @@ impl CostShipper {
                     tokio::time::sleep(delay).await;
                 }
             }
+            attempt += 1;
         }
-        Err(AgentError::Http(
-            "cost ingest retries exhausted".to_string(),
-        ))
     }
 }
 
@@ -1130,7 +1124,7 @@ impl Collector for K8sCostCollector {
 
         let interval = self
             .poll_interval_override
-            .unwrap_or_else(|| Duration::from_secs(cfg.poll_interval_seconds));
+            .unwrap_or(Duration::from_secs(cfg.poll_interval_seconds));
         let mut tick = tokio::time::interval(interval);
         let mut last_shipped_end_ms: Option<i64> = None;
         let mut windows_completed = 0u64;
@@ -1237,9 +1231,245 @@ mod tests {
     use flate2::read::GzDecoder;
     use parking_lot::Mutex;
     use serde_json::json;
+    use std::future::IntoFuture;
     use std::io::Read;
+    use std::net::SocketAddr;
     use std::sync::Arc;
+    use std::time::Instant;
     use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// Serves `app` on an ephemeral loopback port for the rest of the test.
+    async fn serve(app: Router) -> Result<SocketAddr, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok(addr)
+    }
+
+    fn utc(raw: &str) -> Result<DateTime<Utc>, Box<dyn std::error::Error>> {
+        Ok(DateTime::parse_from_rfc3339(raw)?.with_timezone(&Utc))
+    }
+
+    #[test]
+    fn allocation_rows_prefer_engine_windows_and_only_name_sentinel_namespaces() -> TestResult {
+        let (ws, we) = (utc("2026-01-01T00:00:00Z")?, utc("2026-01-01T01:00:00Z")?);
+        let windowed = EngineAllocation {
+            name: Some("web-1".to_string()),
+            window: Some(EngineWindow {
+                start: Some("2026-06-01T10:00:00Z".to_string()),
+                end: Some("2026-06-01T11:00:00Z".to_string()),
+            }),
+            ..EngineAllocation::default()
+        };
+        let row = map_allocation_to_row(&windowed, ws, we);
+        assert_eq!(
+            row.namespace, "",
+            "a plain allocation name is not a namespace"
+        );
+        assert_eq!(row.window_start, "2026-06-01T10:00:00Z");
+        assert_eq!(row.window_end, "2026-06-01T11:00:00Z");
+
+        let nameless = map_allocation_to_row(&EngineAllocation::default(), ws, we);
+        assert_eq!(nameless.namespace, "");
+        assert_eq!(nameless.window_start, "2026-01-01T00:00:00.000Z");
+        assert_eq!(nameless.window_end, "2026-01-01T01:00:00.000Z");
+        Ok(())
+    }
+
+    #[test]
+    fn memory_peaks_only_land_on_rows_with_a_matching_identity() {
+        let row = KubernetesCostAllocationIngestRow {
+            namespace: "prod".to_string(),
+            pod_name: "api-1".to_string(),
+            container_name: "web".to_string(),
+            ..KubernetesCostAllocationIngestRow::default()
+        };
+        let mut rows = vec![row];
+        attach_memory_peaks(&mut rows, &HashMap::new());
+        assert_eq!(rows[0].ram_bytes_usage_max, None);
+        attach_memory_peaks(
+            &mut rows,
+            &HashMap::from([(peak_key("prod", "api-2", "web"), 7.0)]),
+        );
+        assert_eq!(rows[0].ram_bytes_usage_max, None);
+    }
+
+    #[test]
+    fn memory_peak_promql_quotes_label_values_as_json_strings() {
+        let q = build_memory_peak_promql("cad\"visor", Some(("cluster", "eu\\1")), 0);
+        assert_eq!(
+            q,
+            r#"max by (namespace, pod, container) (max_over_time(container_memory_working_set_bytes{job="cad\"visor",container!="",container!="POD",cluster="eu\\1"}[1s]))"#
+        );
+    }
+
+    #[tokio::test]
+    async fn collector_ships_on_its_first_tick_and_reports_no_peak_source_without_prometheus(
+    ) -> TestResult {
+        let shipped = Arc::new(Mutex::new(Vec::<KubernetesCostIngestPayload>::new()));
+        let sink = shipped.clone();
+        let app = Router::new()
+            .route(
+                "/allocation",
+                get(|| async {
+                    axum::Json(json!({
+                        "code": 200,
+                        "data": [{"prod/api/web": {
+                            "name": "prod/api/web",
+                            "properties": {"namespace": "prod", "pod": "api-1", "container": "web"},
+                            "cpuCost": 1.0
+                        }}]
+                    }))
+                }),
+            )
+            .route(
+                "/telemetry/kubernetes-cost/ingest",
+                post(move |body: axum::body::Bytes| {
+                    let sink = sink.clone();
+                    async move {
+                        let mut text = String::new();
+                        let _ = GzDecoder::new(&body[..]).read_to_string(&mut text);
+                        let parsed = serde_json::from_str::<KubernetesCostIngestPayload>(&text);
+                        sink.lock().extend(parsed.ok());
+                        StatusCode::OK
+                    }
+                }),
+            );
+        let base_url = format!("http://{}", serve(app).await?);
+        let env = Arc::new(EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("ONEUPTIME_INGESTION_KEY", "cost-token"),
+            ("CLUSTER_NAME", "eks-prod"),
+            ("COST_ENGINE_URL", base_url.as_str()),
+            ("COST_ALLOCATION_PATH", "/allocation"),
+            ("LOOKBACK_WINDOWS", "1"),
+        ]));
+        let ctx = CollectorContext {
+            config: Arc::new(AgentRuntimeConfig::from_env(
+                vec![CollectorKind::K8sCost],
+                &env,
+            )?),
+            env,
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+                &base_url,
+                "cost-token",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http: build_http_client(None, Duration::from_secs(5), true)?,
+        };
+        // No interval override: the configured poll interval's first tick fires at once.
+        let (tx, rx) = watch::channel(false);
+        let handle = tokio::spawn(async move { K8sCostCollector::new().run(ctx, rx).await });
+        for _ in 0..100 {
+            if !shipped.lock().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tx.send(true)?;
+        handle.await??;
+
+        let first = shipped.lock().first().cloned().ok_or("no shipment")?;
+        let engine = first.cost_engine.ok_or("engine info")?;
+        assert_eq!(engine.engine, "OpenCost");
+        assert_eq!(engine.memory_peaks_from.as_deref(), Some(""));
+        assert_eq!(first.allocations.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn engine_and_prometheus_clients_handle_bad_urls_bodies_and_transport_errors(
+    ) -> TestResult {
+        let app = Router::new()
+            .route("/garbage/allocation", get(|| async { "not json" }))
+            .route("/prom-text/api/v1/query", get(|| async { "plain text" }))
+            .route(
+                "/prom-empty/api/v1/query",
+                get(|| async { axum::Json(json!({"status": "success", "data": {}})) }),
+            );
+        let base = format!("http://{}", serve(app).await?);
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let (ws, we) = (utc("2026-01-01T00:00:00Z")?, utc("2026-01-01T01:00:00Z")?);
+
+        let mut bad_url = CostEngineClient::new("not a url", None, false, http.clone());
+        let err = bad_url
+            .fetch_allocations(ws, we)
+            .await
+            .err()
+            .ok_or("expected a URL error")?;
+        assert!(err.to_string().contains("invalid cost engine URL"), "{err}");
+        let mut garbage = CostEngineClient::new(
+            format!("{base}/garbage"),
+            Some("/allocation".to_string()),
+            false,
+            http.clone(),
+        );
+        let err = garbage
+            .fetch_allocations(ws, we)
+            .await
+            .err()
+            .ok_or("expected a JSON error")?;
+        assert!(err.to_string().contains("cost engine JSON error"), "{err}");
+        let mut unreachable =
+            CostEngineClient::new("http://127.0.0.1:1", None, false, http.clone());
+        let err = unreachable
+            .fetch_allocations(ws, we)
+            .await
+            .err()
+            .ok_or("expected a transport error")?;
+        assert!(
+            err.to_string().contains("cost engine request error"),
+            "{err}"
+        );
+
+        for prom in ["prom-text", "prom-empty"] {
+            let peaks =
+                fetch_prometheus_memory_peaks(&http, &format!("{base}/{prom}"), "c", ws, we).await;
+            assert!(peaks.is_empty(), "{prom}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shipper_ignores_an_unparseable_retry_after_and_uses_its_own_backoff() -> TestResult {
+        let calls = Arc::new(Mutex::new(0u32));
+        let counter = calls.clone();
+        let app = Router::new().route(
+            "/telemetry/kubernetes-cost/ingest",
+            post(move || {
+                let counter = counter.clone();
+                async move {
+                    let mut n = counter.lock();
+                    *n += 1;
+                    if *n == 1 {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [("retry-after", "soon")],
+                            "busy",
+                        )
+                    } else {
+                        (StatusCode::OK, [("retry-after", "0")], "ok")
+                    }
+                }
+            }),
+        );
+        let base = format!("http://{}", serve(app).await?);
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let shipper = CostShipper::new(base, "c", "USD", "k", 10, 2, http)
+            .with_base_retry_delay(Duration::from_millis(1));
+        let row = KubernetesCostAllocationIngestRow {
+            namespace: "prod".to_string(),
+            ..KubernetesCostAllocationIngestRow::default()
+        };
+        let started = Instant::now();
+        shipper.ship(vec![row], None, false).await?;
+        assert_eq!(*calls.lock(), 2);
+        // A honoured Retry-After never waits less than a second.
+        assert!(started.elapsed() < Duration::from_secs(1));
+        Ok(())
+    }
 
     #[test]
     fn allocation_mapping_sentinels_peak_join_and_fingerprints_are_exact(
@@ -1333,6 +1563,8 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let shipped = Arc::new(Mutex::new(Vec::<KubernetesCostIngestPayload>::new()));
         let shipped_clone = shipped.clone();
+        let tokens = Arc::new(Mutex::new(Vec::<String>::new()));
+        let tokens_clone = tokens.clone();
 
         let app = Router::new()
             // /model/allocation returns 404 -> falls through to /allocation/compute (OpenCost)
@@ -1381,31 +1613,25 @@ mod tests {
                 "/telemetry/kubernetes-cost/ingest",
                 post(move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
                     let sink = shipped_clone.clone();
+                    let tokens = tokens_clone.clone();
                     async move {
-                        if headers.get("x-oneuptime-token").and_then(|v| v.to_str().ok())
-                            != Some("cost-token")
-                        {
-                            return StatusCode::UNAUTHORIZED;
-                        }
+                        let token = headers
+                            .get("x-oneuptime-token")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        tokens.lock().push(token);
                         let mut dec = GzDecoder::new(&body[..]);
                         let mut text = String::new();
                         let _ = dec.read_to_string(&mut text);
-                        if let Ok(p) = serde_json::from_str::<KubernetesCostIngestPayload>(&text) {
-                            sink.lock().push(p);
-                            StatusCode::OK
-                        } else {
-                            StatusCode::BAD_REQUEST
-                        }
+                        let parsed = serde_json::from_str::<KubernetesCostIngestPayload>(&text);
+                        sink.lock().extend(parsed.ok());
+                        StatusCode::OK
                     }
                 }),
             );
 
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        let base_url = format!("http://{addr}");
+        let base_url = format!("http://{}", serve(app).await?);
 
         let mut env = EnvSource::new();
         env.set("ONEUPTIME_URL", &base_url);
@@ -1443,6 +1669,7 @@ mod tests {
         let _ = tx.send(true);
         handle.await??;
 
+        assert!(tokens.lock().iter().all(|t| t == "cost-token"));
         let payloads = shipped.lock();
         assert!(payloads.len() >= 2);
         // SHIP_BATCH_SIZE=1 split the 2 rows across chunk 0 and chunk 1 with the same shipmentId
@@ -1572,7 +1799,8 @@ mod tests {
                         "data": {
                             "result": [
                                 {"metric": {"namespace": "p", "pod": "p1", "container": "c1"}, "value": [1, "-5"]},
-                                {"metric": {"namespace": "p", "pod": "p1", "container": "c2"}, "value": [1, "not-num"]}
+                                {"metric": {"namespace": "p", "pod": "p1", "container": "c2"}, "value": [1, "not-num"]},
+                                {"metric": {"namespace": "p"}, "value": [1, "5"]}
                             ]
                         }
                     }))
@@ -1602,12 +1830,7 @@ mod tests {
                 }),
             );
 
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        let base = format!("http://{addr}");
+        let base = format!("http://{}", serve(app).await?);
         let http = build_http_client(None, Duration::from_secs(5), true)?;
         let ws = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")?.with_timezone(&Utc);
         let we = DateTime::parse_from_rfc3339("2026-01-01T01:00:00Z")?.with_timezone(&Utc);
@@ -1619,6 +1842,9 @@ mod tests {
         let allocs = kc.fetch_allocations(ws, we).await?;
         assert_eq!(allocs.len(), 1);
         assert_eq!(kc.engine_kind(), Some("Kubecost"));
+        assert_eq!(kc.detected_path(), Some("/model/allocation"));
+        // Later windows go straight to the detected path.
+        assert_eq!(kc.fetch_allocations(ws, we).await?.len(), 1);
         assert_eq!(kc.detected_path(), Some("/model/allocation"));
 
         // CostEngineClient error paths (500, no data, all-404)
