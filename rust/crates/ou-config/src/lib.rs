@@ -2,6 +2,10 @@
 //! parity, and `APP_ROLE` / `ENABLED_FEATURES` resolution for OneUptime Rust
 //! binaries.
 
+pub mod datastores;
+
+pub use datastores::{ClickHouseSettings, DatastoreConfig, PostgresSettings, PostgresTls};
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -515,7 +519,7 @@ pub struct AppConfig {
     pub database_host: Option<String>,
     /// PostgreSQL port (default `5432`).
     pub database_port: u16,
-    /// PostgreSQL database name (default `"oneuptime"`).
+    /// PostgreSQL database name (default `"oneuptimedb"`, as the Node release's).
     pub database_name: String,
     /// Optional ClickHouse host.
     pub clickhouse_host: Option<String>,
@@ -625,7 +629,7 @@ impl AppConfig {
         let database_port = env.parse_port("DATABASE_PORT", 5432, &mut warnings);
         let database_name = env
             .get_non_empty("DATABASE_NAME")
-            .unwrap_or_else(|| "oneuptime".to_string());
+            .unwrap_or_else(|| "oneuptimedb".to_string());
 
         let clickhouse_host = env.get_non_empty("CLICKHOUSE_HOST");
         let clickhouse_port = env.parse_port("CLICKHOUSE_PORT", 8123, &mut warnings);
