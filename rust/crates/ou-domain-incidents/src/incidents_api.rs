@@ -2068,12 +2068,16 @@ async fn handle_public_note_approval_notes(
             "Ask about at most {PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT} notes at a time."
         )));
     }
+    // `readNoteIds`: each an ID as `ObjectID.isValidUUID` reads one, each once.
     let mut ids = Vec::new();
     for item in raw_list {
-        let s = item.as_str().ok_or_else(|| {
-            DomainError::BadData("noteIds must be a list of note IDs.".to_string())
-        })?;
-        let id = parse_uuid(s, "noteIds must be a list of note IDs.")?;
+        let id = item
+            .as_str()
+            .filter(|text| is_uuid_text(text))
+            .map(str::to_lowercase)
+            .ok_or_else(|| {
+                DomainError::BadData("noteIds must be a list of note IDs.".to_string())
+            })?;
         if !ids.contains(&id) {
             ids.push(id);
         }
