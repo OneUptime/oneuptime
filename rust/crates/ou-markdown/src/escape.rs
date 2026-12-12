@@ -23,6 +23,19 @@ const IMAGE_LINK_LABEL_MAX_LENGTH: usize = 80;
 const IMAGE_LINK_FALLBACK_LABEL: &str = "image";
 const IMAGE_ADDRESS_SCAN_MAX_LENGTH: usize = 2048;
 
+/// Whether JavaScript reads `ch` as white space: what `\s` matches and
+/// `String.prototype.trim` removes (ECMAScript's WhiteSpace and
+/// LineTerminator). That is Unicode's White_Space less NEXT LINE (U+0085),
+/// plus the byte order mark (U+FEFF) - not what `char::is_whitespace` reads.
+fn is_js_whitespace(ch: char) -> bool {
+    ch == '\u{FEFF}' || (ch.is_whitespace() && ch != '\u{85}')
+}
+
+/// `text` without the white space around it, as JavaScript's `trim()` has it.
+fn js_trim(text: &str) -> &str {
+    text.trim_matches(is_js_whitespace)
+}
+
 /// Escapes the five HTML characters (`&`, `<`, `>`, `"`, `'`) in linear time.
 pub fn safe_html_escape(text: &str) -> String {
     let bytes = text.as_bytes();
@@ -278,21 +291,22 @@ pub fn escape_markdown_value(value: &str, keep_line_breaks: bool) -> String {
     }
 }
 
-/// Collapses any run of whitespace containing a line break (`\r` or `\n`) into
-/// a single `' '` in linear time.
+/// Collapses any run of whitespace (as JavaScript's `\s` reads it) containing a
+/// line break (`\r` or `\n`) into a single `' '` in linear time, as Node's
+/// `collapseLineBreakRuns` (`Common/Utils/LineBreakRuns.ts`) does.
 fn collapse_line_break_runs(value: &str) -> String {
     let mut out = String::new();
     let mut pending = 0;
     let mut iter = value.char_indices().peekable();
 
     while let Some((start, ch)) = iter.next() {
-        if !ch.is_whitespace() {
+        if !is_js_whitespace(ch) {
             continue;
         }
         let mut has_break = ch == '\r' || ch == '\n';
         let mut end = start + ch.len_utf8();
         while let Some(&(idx, next_ch)) = iter.peek() {
-            if !next_ch.is_whitespace() {
+            if !is_js_whitespace(next_ch) {
                 break;
             }
             if next_ch == '\r' || next_ch == '\n' {
@@ -329,7 +343,7 @@ fn break_open_angle_brackets(value: &str) -> String {
         out.push(ch);
         let is_left_alone = chars
             .peek()
-            .is_some_and(|&next| next.is_whitespace() || next == WORD_JOINER);
+            .is_some_and(|&next| is_js_whitespace(next) || next == WORD_JOINER);
         if ch == '<' && !is_left_alone {
             out.push(WORD_JOINER);
         }
@@ -344,7 +358,7 @@ fn break_open_angle_brackets(value: &str) -> String {
 /// Teams HTML cannot trigger inside code spans. Returns `""` when empty.
 pub fn markdown_code_span(value: &str) -> String {
     let collapsed = collapse_line_break_runs(value);
-    let trimmed = collapsed.trim();
+    let trimmed = js_trim(&collapsed);
     if trimmed.is_empty() {
         return String::new();
     }
@@ -464,9 +478,10 @@ impl MarkdownText {
         self.0.is_empty()
     }
 
-    /// Returns a trimmed copy as `MarkdownText`.
+    /// Returns a copy without the white space around it, as JavaScript's
+    /// `trim()` (Node's `MarkdownText.trim`) removes it.
     pub fn trim(&self) -> Self {
-        Self(self.0.trim().to_owned())
+        Self(js_trim(&self.0).to_owned())
     }
 }
 
@@ -870,7 +885,7 @@ fn read_template(literals: &[&str]) -> TemplateReading {
         let mut closing_line = None;
         for (cand_idx, &(cs, ce)) in lines.iter().enumerate().skip(line_idx + 1) {
             if let Some((_, c_ch, c_len, c_rest)) = parse_fence_line(&text[cs..ce]) {
-                if c_ch == fence_char && c_len >= fence_len && c_rest.trim().is_empty() {
+                if c_ch == fence_char && c_len >= fence_len && js_trim(c_rest).is_empty() {
                     closing_line = Some(cand_idx);
                     break;
                 }
@@ -1018,9 +1033,13 @@ fn find_bare_web_addresses(text: &str) -> Vec<(usize, usize)> {
             continue;
         };
 
+        // `[^\s<]*`, white space as JavaScript reads it.
         let mut end = i + prefix_len;
-        while end < bytes.len() && !bytes[end].is_ascii_whitespace() && bytes[end] != b'<' {
-            end += 1;
+        for ch in text[end..].chars() {
+            if is_js_whitespace(ch) || ch == '<' {
+                break;
+            }
+            end += ch.len_utf8();
         }
         while end > i + prefix_len && is_bare_web_address_trailing_punct(bytes[end - 1]) {
             end -= 1;
@@ -1217,7 +1236,7 @@ fn extract_url_scheme(s: &str) -> Option<&str> {
 /// addresses (no scheme); any other scheme (`javascript:`, `data:`, `vbscript:`)
 /// becomes `"#"`. Percent-encodes delimiters, whitespace, and control chars.
 pub fn encode_link_address(address: &str) -> String {
-    let trimmed = address.trim();
+    let trimmed = js_trim(address);
     if let Some(scheme) = extract_url_scheme(trimmed) {
         if !scheme.eq_ignore_ascii_case("http")
             && !scheme.eq_ignore_ascii_case("https")
@@ -1239,7 +1258,7 @@ pub fn encode_link_address(address: &str) -> String {
             '`' => out.push_str("%60"),
             '"' => out.push_str("%22"),
             '\'' => out.push_str("%27"),
-            c if c.is_whitespace() || c.is_control() => {
+            c if is_js_whitespace(c) || c.is_control() => {
                 let mut buf = [0u8; 4];
                 let encoded = c.encode_utf8(&mut buf);
                 for b in encoded.as_bytes() {
