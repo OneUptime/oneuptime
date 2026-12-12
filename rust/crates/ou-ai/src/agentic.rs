@@ -2436,8 +2436,9 @@ impl StepRun<'_> {
                         .execute_external_tool(extra, &call.arguments, run_deadline)
                         .await
                 }
+                // Said as a thrown error's message, which the refusal ends with a full stop.
                 None => Err(ToolCallInterruption::Failed(
-                    "External MCP executor is not configured.".to_string(),
+                    "External MCP executor is not configured".to_string(),
                 )),
             };
             let outcome = match executed {
@@ -2479,8 +2480,9 @@ impl StepRun<'_> {
                 outcome.text
             };
             let capped = cap_tool_result_text(for_model);
-            // Node's error message is redacted without counting.
-            let error_message = match outcome.error_message {
+            // Node's error message is redacted without counting; an empty one is none, as Node's
+            // falsy check reads it.
+            let error_message = match outcome.error_message.filter(|message| !message.is_empty()) {
                 Some(message) if request.redact_tool_outputs => {
                     ToolResultSerializer::redact_with_options(&message, CREDENTIALS_ONLY).text
                 }

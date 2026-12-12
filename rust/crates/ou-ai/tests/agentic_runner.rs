@@ -217,6 +217,7 @@ impl ExternalMcpToolExecutor for Externals {
             "ext_cancelled" => Err(ToolCallInterruption::Cancelled),
             "ext_fails" => Ok(outcome(false, "denied: password=hunter22", None)),
             "ext_fails_saying" => Ok(outcome(false, "denied", Some("bad token=abcd1234efgh"))),
+            "ext_fails_blank" => Ok(outcome(false, "denied: password=hunter22", Some(""))),
             _ => Ok(outcome(true, "ext ok password=hunter22", None)),
         }
     }
@@ -834,7 +835,7 @@ async fn tools_are_dispatched_and_refused_in_node_words() -> TestResult {
             Some(credentials_redacted(
                 "connection refused, password=hunter22"
             )),
-            Some("External MCP executor is not configured.".to_string()),
+            Some("External MCP executor is not configured".to_string()),
         ]
     );
 
@@ -1081,5 +1082,45 @@ async fn tokens_are_counted_as_node_counts_them() -> TestResult {
     let result = run.run(&request).await?;
     assert_eq!((result.stop_reason, result.content.as_str()), (None, "y"));
     assert!(script.asked.lock()[1].tools.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_tools_error_is_said_as_node_says_it() -> TestResult {
+    // An empty error message is none (Node reads it as falsy): the summary keeps what the model
+    // was shown.
+    let mut request = toolbox_step();
+    request.extra_tools = vec![extra("ext_fails_blank", true)];
+    let (run, script) = runner(vec![
+        calling("ext_fails_blank", json!({}), None),
+        answer("done"),
+    ]);
+    let run = run.with_external_mcp(Arc::new(Externals));
+    let result = run.run(&request).await?;
+    let shown = credentials_redacted("denied: password=hunter22");
+    assert_eq!(
+        result.tool_executions[0].error_message.as_deref(),
+        Some(shown.as_str())
+    );
+    assert_eq!(
+        script.asked.lock()[1]
+            .messages
+            .last()
+            .map(|m| m.content.clone()),
+        Some(shown)
+    );
+
+    // An external tool with no executor to run it is refused as one that threw, in one sentence.
+    let (run, script) = runner(vec![calling("ext_ok", json!({}), None), answer("done")]);
+    request.extra_tools = vec![extra("ext_ok", true)];
+    run.run(&request).await?;
+    assert_eq!(
+        script.asked.lock()[1]
+            .messages
+            .last()
+            .map(|m| m.content.clone())
+            .as_deref(),
+        Some("Error executing ext_ok: External MCP executor is not configured. Adjust the arguments and try again, or answer with the data you already have.")
+    );
     Ok(())
 }
