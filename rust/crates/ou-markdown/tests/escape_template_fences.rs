@@ -52,3 +52,36 @@ fn a_body_line_with_a_carriage_return_does_not_lengthen_the_fence() {
         "~~~\n~~~\rx\n~~~"
     );
 }
+
+#[test]
+fn a_backtick_fence_with_a_backtick_in_its_info_string_opens_no_block() {
+    assert_eq!(template(&["```a`b\n", ""], &["*v*"]), "```a`b\n\\*v\\*");
+}
+
+#[test]
+fn a_value_after_a_closed_block_is_in_a_sentence() {
+    assert_eq!(
+        template(&["```\ncode\n```\n", ""], &["*v*"]),
+        "```\ncode\n```\n\\*v\\*"
+    );
+}
+
+#[test]
+fn a_value_in_a_fence_language_keeps_only_language_characters() {
+    // sanitizeFenceInfoValue: FENCE_INFO_UNSAFE_PATTERN, then a joiner
+    // before each "mermaid".
+    assert_eq!(template(&["```", "\n```"], &["js"]), "```js\n```");
+    assert_eq!(
+        template(&["```", "\ncode\n```"], &["x mermaid`Mermaid"]),
+        "```x\u{2060}mermaid\u{2060}Mermaid\ncode\n```"
+    );
+}
+
+#[test]
+fn a_body_fence_of_the_other_character_does_not_lengthen_the_fence() {
+    assert_eq!(template(&["```js\n", "\n```"], &["~~~"]), "```js\n~~~\n```");
+    assert_eq!(
+        template(&["```js\n", "\n```"], &["```"]),
+        "````js\n```\n````"
+    );
+}

@@ -295,3 +295,71 @@ fn a_task_box_holds_one_utf16_code_unit() {
     assert_eq!(neutralized("[😀] [a]: x\n\n![a]"), "[😀] [a]: x\n\n![a]");
     assert_eq!(neutralized("[é] [a]: x\n\n![a]"), "[é] [a]: x\n\n\\![a]");
 }
+
+#[test]
+fn a_closing_fence_may_be_indented_up_to_three_spaces() {
+    // readClosingFence: past three spaces the line is code in the block.
+    assert_eq!(
+        neutralized("```\nx\n  ```\n![a](b)"),
+        "```\nx\n  ```\n\\![a](b)"
+    );
+    assert_eq!(
+        neutralized("```\nx\n    ```\n![a](b)"),
+        "```\nx\n    ```\n![a](b)"
+    );
+}
+
+#[test]
+fn an_escaped_image_opener_is_left_alone() {
+    assert_eq!(neutralized("\\![a](b)"), "\\![a](b)");
+    // An even run of backslashes escapes nothing.
+    assert_eq!(neutralized("\\\\![a](b)"), "\\\\\\![a](b)");
+}
+
+#[test]
+fn a_mermaid_word_already_after_a_joiner_is_left_alone() {
+    let fence = format!("```js {WJ}mermaid\nx\n```");
+    assert_eq!(neutralized(&fence), fence);
+}
+
+#[test]
+fn a_reference_definition_can_complete_an_image_anywhere() {
+    // hasPossibleReferenceDefinition: "![a]" alone completes nothing, but
+    // with a "[a]:" its line may start with, it may be an image.
+    assert_eq!(neutralized("[a]: x\n\n![a]"), "[a]: x\n\n\\![a]");
+    assert_eq!(neutralized("> - [a]: x\n\n![a]"), "> - [a]: x\n\n\\![a]");
+    assert_eq!(
+        neutralized("1. [x] [a]: y\n\n![a]"),
+        "1. [x] [a]: y\n\n\\![a]"
+    );
+    assert_eq!(
+        neutralized("[^1]: [a]: x\n\n![a]"),
+        "[^1]: [a]: x\n\n\\![a]"
+    );
+    assert_eq!(neutralized("x\n\n![a]"), "x\n\n![a]");
+}
+
+#[test]
+fn a_bracket_colon_that_starts_no_definition_completes_nothing() {
+    for text in [
+        "text [a]: x [b]: y",
+        "[a\\]: x",
+        "a]b]: x",
+        "x]: y",
+        "[]] [a]: x",
+        "[^a]b]: x",
+        "```\n[a]: x\n```",
+    ] {
+        let markdown = format!("{text}\n\n![a]");
+        assert_eq!(neutralized(&markdown), markdown, "{text:?}");
+    }
+}
+
+#[test]
+fn an_edit_inside_a_renamed_language_is_dropped() {
+    // applyEdits: the image's backslash falls in text the rename replaced.
+    assert_eq!(
+        neutralized("```mermaid![x](y)\ncode\n```"),
+        "```text\ncode\n```"
+    );
+}
