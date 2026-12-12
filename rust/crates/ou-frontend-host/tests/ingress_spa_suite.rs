@@ -273,3 +273,28 @@ fn realtime_and_mqtt_wait_300_seconds() {
         }
     }
 }
+
+/// The status-page servers keep a custom domain's bare `/assets/` files a year, as they keep
+/// its bare `/dist/` chunks: `^(/(accounts|public-dashboard|status-page))?/assets/(js/tailwind-[0-9.]+\.js|fonts/.+\.woff2)$`
+/// (and FrontendStaticFiles.ts's `IMMUTABLE_VERSIONED_ASSET_PATTERN`).
+#[test]
+fn a_custom_domains_bare_assets_are_kept_like_its_bare_dist() {
+    use ou_frontend_host::ingress::static_asset_cache_key;
+
+    for (path, key) in [
+        (
+            "/assets/js/tailwind-3.4.5.js",
+            "status.acme.test:/assets/js/tailwind-3.4.5.js",
+        ),
+        (
+            "/assets/fonts/inter/inter-latin.woff2",
+            "status.acme.test:/assets/fonts/inter/inter-latin.woff2",
+        ),
+        ("/dist/Index-ABCDEF12.js", "status.acme.test:/dist/Index-ABCDEF12.js"),
+    ] {
+        assert_eq!(
+            static_asset_cache_key("Status.Acme.Test:443", path).as_deref(),
+            Some(key)
+        );
+    }
+}

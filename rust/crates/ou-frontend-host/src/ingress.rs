@@ -1123,6 +1123,7 @@ fn build_cached_response(
 /// 1. `^/(accounts|admin|dashboard|public-dashboard|status-page)/dist/.+-[A-Z0-9]{8,}\.(js|css|png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$`
 ///    (and `/dist/...` on custom domains)
 /// 2. `^/(accounts|admin|dashboard|public-dashboard|status-page)/assets/(js/tailwind-[0-9.]+\.js|fonts/.+\.woff2)$`
+///    (and `/assets/...` on custom domains)
 /// 3. `^/oneuptime-assets/fonts/(?:inter/inter-[a-z-]+|vazirmatn/vazirmatn-arabic)\.[0-9a-f]{10}\.woff2$` (keyed by URI alone across all hosts)
 pub fn static_asset_cache_key(host: &str, path: &str) -> Option<String> {
     if is_vendored_font_path(path) {
@@ -1178,10 +1179,12 @@ fn is_immutable_dist_chunk(path: &str) -> bool {
 }
 
 fn is_immutable_app_asset(path: &str) -> bool {
-    let Some(rest) = strip_spa_prefix(path) else {
-        return false;
+    let asset_rest = if let Some(rest) = strip_spa_prefix(path) {
+        rest.strip_prefix("assets/")
+    } else {
+        path.strip_prefix("/assets/")
     };
-    let Some(asset_rest) = rest.strip_prefix("assets/") else {
+    let Some(asset_rest) = asset_rest else {
         return false;
     };
     if let Some(tw) = asset_rest.strip_prefix("js/tailwind-") {
