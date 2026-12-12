@@ -48,6 +48,19 @@ pub const MAX_VERIFICATION_ORIGIN_LENGTH: usize = 253;
 /// `/workflow/trigger/{secretkey}` route.
 pub const SIGNED_WEBHOOK_TRIGGER_IDS: &[&str] = &["huntress-incident-report"];
 
+/// Node's Webhook trigger's refusal of a workflow whose trigger signs its requests
+/// (`SIGNED_WEBHOOK_WORKFLOW_MESSAGE`, Server/Types/Workflow/Components/Webhook.ts).
+const SIGNED_WEBHOOK_WORKFLOW_MESSAGE: &str = "This workflow starts from Huntress, which signs its requests. Send them to the URL its Huntress trigger shows.";
+
+/// Why an archived workflow does not run (`WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE`,
+/// Common/Types/Workflow/WorkflowArchive.ts).
+const WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE: &str =
+    "This workflow is archived, so it does not run. Unarchive it to run it again.";
+
+/// Why a workflow that is off is not started by its trigger (`WORKFLOW_TURNED_OFF_MESSAGE`,
+/// Common/Types/Workflow/WorkflowEnabled.ts).
+const WORKFLOW_TURNED_OFF_MESSAGE: &str = "This workflow is turned off, so its trigger can't start it. Turn it on with the Enabled switch at the top of its Builder, then try again.";
+
 /// Authenticated member identity resolved from request headers for operator routes.
 #[derive(Debug, Clone)]
 pub struct AuthenticatedMember {
@@ -930,13 +943,8 @@ async fn handle_public_webhook_trigger(
     Query(query): Query<HashMap<String, String>>,
     raw_body: Bytes,
 ) -> Response {
-    if secretkey.trim().is_empty() {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            "Secret key is required to trigger workflow.",
-        );
-    }
-
+    // The route never matches an empty key, and a key of spaces is looked up as
+    // Node's `!secretKey` check lets it be: no workflow has it.
     let wf = match state.store.find_workflow_by_webhook_key(&secretkey).await {
         Ok(Some(w)) => w,
         Ok(None) => {
@@ -954,10 +962,7 @@ async fn handle_public_webhook_trigger(
         .as_deref()
         .is_some_and(|tid| SIGNED_WEBHOOK_TRIGGER_IDS.contains(&tid))
     {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            "This workflow uses a signed webhook trigger and must be called on its signed endpoint.",
-        );
+        return json_err(StatusCode::BAD_REQUEST, SIGNED_WEBHOOK_WORKFLOW_MESSAGE);
     }
 
     let raw_body_empty = raw_body.is_empty() || raw_body.iter().all(u8::is_ascii_whitespace);
@@ -973,10 +978,13 @@ async fn handle_public_webhook_trigger(
         recognize_webhook_handshake(&method, &headers, &query, &parsed_body, raw_body_empty)
     {
         if wf.is_archived {
-            return json_err(StatusCode::BAD_REQUEST, "Workflow is archived.");
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE,
+            );
         }
         if !wf.is_enabled {
-            return json_err(StatusCode::BAD_REQUEST, "Workflow is turned off.");
+            return json_err(StatusCode::BAD_REQUEST, WORKFLOW_TURNED_OFF_MESSAGE);
         }
         return build_handshake_response(handshake);
     }
@@ -987,10 +995,13 @@ async fn handle_public_webhook_trigger(
     }
 
     if wf.is_archived {
-        return json_err(StatusCode::BAD_REQUEST, "Workflow is archived.");
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE,
+        );
     }
     if !wf.is_enabled {
-        return json_err(StatusCode::BAD_REQUEST, "Workflow is turned off.");
+        return json_err(StatusCode::BAD_REQUEST, WORKFLOW_TURNED_OFF_MESSAGE);
     }
 
     // CRITICAL SECURITY INVARIANT: strip cluster-key headers before passing into workflow data!

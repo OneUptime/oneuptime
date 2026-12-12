@@ -1,0 +1,185 @@
+//! The `/workflow/*` HTTP API answered as Node's workflow service answers: its
+//! refusals, its statuses and what it hands the runs it queues. Each test names
+//! the Node source it pins.
+
+use axum::{
+    body::{Body, Bytes},
+    http::{header, HeaderMap, Method, Request, StatusCode},
+    Router,
+};
+use http_body_util::BodyExt as _;
+use ou_workflow::{
+    build_router, AuthenticatedMember, InMemoryBaseModelStore, InMemoryWorkflowQueue,
+    InMemoryWorkflowStore, WorkflowDefinition, WorkflowGraph, WorkflowNode, WorkflowRunAs,
+    WorkflowState,
+};
+use serde_json::{Map, Value};
+use std::sync::Arc;
+use tower::ServiceExt as _;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const TEST_CLUSTER_KEY: &str = "parity-cluster-key-0123456789";
+
+// Common/Types/Workflow/WorkflowArchive.ts
+const ARCHIVED: &str =
+    "This workflow is archived, so it does not run. Unarchive it to run it again.";
+// Common/Types/Workflow/WorkflowEnabled.ts
+const TURNED_OFF: &str = "This workflow is turned off, so its trigger can't start it. Turn it on with the Enabled switch at the top of its Builder, then try again.";
+
+struct Fixture {
+    store: Arc<InMemoryWorkflowStore>,
+    queue: Arc<InMemoryWorkflowQueue>,
+    app: Router,
+}
+
+fn fixture() -> Fixture {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let models = Arc::new(InMemoryBaseModelStore::default());
+    let state = Arc::new(WorkflowState::in_memory(
+        TEST_CLUSTER_KEY,
+        Arc::clone(&store),
+        Arc::clone(&queue),
+        models,
+    ));
+    state.register_member_token(
+        "tok-runner",
+        AuthenticatedMember {
+            user_id: "user-1".to_string(),
+            project_id: "proj-1".to_string(),
+            can_run_workflows: true,
+            can_read_logs: true,
+        },
+    );
+    let app = build_router(state);
+    Fixture { store, queue, app }
+}
+
+fn make_wf(id: &str, trigger_id: &str) -> WorkflowDefinition {
+    WorkflowDefinition {
+        id: id.to_string(),
+        project_id: "proj-1".to_string(),
+        name: format!("wf-{id}"),
+        is_enabled: true,
+        is_archived: false,
+        trigger_id: Some(trigger_id.to_string()),
+        trigger_arguments: Map::new(),
+        webhook_secret_key: Some(format!("sec-{id}")),
+        webhook_signing_secret: None,
+        incoming_email_secret_key: None,
+        run_as: WorkflowRunAs::Default,
+        graph: WorkflowGraph {
+            nodes: vec![WorkflowNode {
+                id: "t1".to_string(),
+                component_id: trigger_id.to_string(),
+                is_trigger: true,
+                arguments: Map::new(),
+                title: None,
+            }],
+            edges: vec![],
+        },
+    }
+}
+
+struct Answer {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+impl Answer {
+    fn json(&self) -> Result<Value, serde_json::Error> {
+        serde_json::from_slice(&self.body)
+    }
+
+    fn message(&self) -> Result<String, Box<dyn std::error::Error>> {
+        Ok(self.json()?["message"]
+            .as_str()
+            .ok_or("the answer has no message")?
+            .to_string())
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+}
+
+async fn send(app: &Router, request: Request<Body>) -> Result<Answer, Box<dyn std::error::Error>> {
+    let response = app.clone().oneshot(request).await?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response.into_body().collect().await?.to_bytes();
+    Ok(Answer {
+        status,
+        headers,
+        body,
+    })
+}
+
+fn post(uri: &str) -> axum::http::request::Builder {
+    Request::builder().method(Method::POST).uri(uri)
+}
+
+// Common/Server/Types/Workflow/Components/Webhook.ts initTrigger, and the
+// gates of App/FeatureSet/Workflow/Services/QueueWorkflow.ts addWorkflowToQueue.
+#[tokio::test]
+async fn public_webhook_refuses_with_nodes_sentences() -> TestResult {
+    let f = fixture();
+    f.store
+        .upsert_workflow(make_wf("signed", "huntress-incident-report"));
+    let mut archived = make_wf("archived", "webhook");
+    archived.is_archived = true;
+    f.store.upsert_workflow(archived);
+    let mut off = make_wf("off", "webhook");
+    off.is_enabled = false;
+    f.store.upsert_workflow(off);
+
+    let signed = send(
+        &f.app,
+        post("/workflow/trigger/sec-signed").body(Body::from("{}"))?,
+    )
+    .await?;
+    assert_eq!(signed.status, StatusCode::BAD_REQUEST);
+    assert_eq!(signed.header("content-type"), Some("application/json"));
+    assert_eq!(
+        signed.message()?,
+        "This workflow starts from Huntress, which signs its requests. Send them to the URL its Huntress trigger shows."
+    );
+
+    let slack = r#"{"type":"url_verification","challenge":"abc"}"#;
+    for (key, sentence) in [("sec-archived", ARCHIVED), ("sec-off", TURNED_OFF)] {
+        let uri = format!("/workflow/trigger/{key}");
+        let handshake = send(
+            &f.app,
+            post(&uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(slack))?,
+        )
+        .await?;
+        assert_eq!(handshake.status, StatusCode::BAD_REQUEST);
+        assert_eq!(handshake.message()?, sentence);
+
+        let run = send(&f.app, post(&uri).body(Body::from(r#"{"a":1}"#))?).await?;
+        assert_eq!(run.status, StatusCode::BAD_REQUEST);
+        assert_eq!(run.message()?, sentence);
+    }
+
+    // A key of spaces is a key Node looks up, and no workflow has.
+    let spaces = send(
+        &f.app,
+        post("/workflow/trigger/%20%20").body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(spaces.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        spaces.message()?,
+        "Workflow not found for the provided secret key."
+    );
+    // An empty key is no route at all.
+    let empty = send(&f.app, post("/workflow/trigger/").body(Body::empty())?).await?;
+    assert_eq!(empty.status, StatusCode::NOT_FOUND);
+
+    assert!(f.queue.queued_jobs().is_empty());
+    Ok(())
+}
