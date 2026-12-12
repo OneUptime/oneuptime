@@ -532,26 +532,152 @@ pub struct ExtractedHeading {
     pub anchor: String,
 }
 
-/// Slugifies a heading text across Latin, Cyrillic, CJK, Devanagari, and Persian/Arabic scripts.
+/// Unicode's alphabetic symbols that are no letters (General_Category `So`): the circled
+/// and squared Latin letters, which `char::is_alphabetic` takes and `\p{L}` does not.
+fn is_lettered_symbol(c: char) -> bool {
+    matches!(
+        c,
+        '\u{24B6}'..='\u{24E9}'
+            | '\u{1F130}'..='\u{1F149}'
+            | '\u{1F150}'..='\u{1F169}'
+            | '\u{1F170}'..='\u{1F189}'
+    )
+}
+
+/// A heading's anchor from its text, as MarkdownSlugify.ts makes it: lower-cased, its
+/// variation selectors dropped, its letters, numbers and marks of any script (`\p{L}`,
+/// `\p{N}`, `\p{M}`: a Devanagari virama stays) and `_` kept, each run of white space
+/// and `-` one `-` with none at either end, and everything else (a `/` too) dropped.
+/// Two headings with the same words share one anchor, as they do in Node.
 pub fn slugify_heading(text: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in text.nfc().flat_map(char::to_lowercase) {
-        if ch.is_alphanumeric() || ch == '_' {
+    let mut out = String::with_capacity(text.len());
+    let mut dash = false;
+    for ch in text.to_lowercase().chars() {
+        if matches!(ch, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}') {
+            continue;
+        }
+        if is_js_space(ch) || ch == '-' {
+            dash = true;
+        } else if ch == '_'
+            || unicode_normalization::char::is_combining_mark(ch)
+            || ch.is_numeric()
+            || (ch.is_alphabetic() && !is_lettered_symbol(ch))
+        {
+            if dash && !out.is_empty() {
+                out.push('-');
+            }
+            dash = false;
             out.push(ch);
-            prev_dash = false;
-        } else if (ch.is_whitespace() || ch == '-' || ch == '/') && !out.is_empty() && !prev_dash {
-            out.push('-');
-            prev_dash = true;
         }
     }
-    out.trim_matches('-').to_string()
+    out
+}
+
+/// A heading's text with each Markdown link and image as its text, as
+/// MarkdownSlugify.ts's `/!?\[([^\]]*)\]\([^)]*\)/g` leaves it.
+fn links_as_text(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut rest = markdown;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let link = after.find(']').and_then(|close| {
+            let paren = after[close + 1..].strip_prefix('(')?.find(')')?;
+            Some((close, close + 2 + paren + 1))
+        });
+        match link {
+            Some((close, end)) => {
+                let start = if rest[..open].ends_with('!') {
+                    open - 1
+                } else {
+                    open
+                };
+                out.push_str(&rest[..start]);
+                out.push_str(&after[..close]);
+                rest = &after[end..];
+            }
+            None => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Where the code span that opens at the start of `text` (a run of backticks) ends, as
+/// marked reads one: at the next run of exactly as many backticks, after at least one
+/// other character; else the run of backticks alone.
+fn code_span_end(text: &str) -> usize {
+    let run = text.bytes().take_while(|&b| b == b'`').count();
+    let mut at = run + 1;
+    while let Some(found) = text.get(at..).and_then(|t| t.find('`')) {
+        let start = at + found;
+        let length = text[start..].bytes().take_while(|&b| b == b'`').count();
+        if length == run {
+            return start + length;
+        }
+        at = start + length;
+    }
+    run
+}
+
+/// A heading as written, without the HTML comments the docs renderer shows nothing of,
+/// read as MarkdownSlugify.ts's withoutHtmlComments reads it: a comment in a code span
+/// or after a backslash is text, as are marked's `<!-->` and `<!--->`.
+fn without_html_comments(heading: &str) -> String {
+    let mut out = String::with_capacity(heading.len());
+    let mut at = 0;
+    while let Some(ch) = heading[at..].chars().next() {
+        let rest = &heading[at..];
+        let end = match ch {
+            '\\' => at + 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+            '`' => at + code_span_end(rest),
+            '<' if rest.starts_with("<!-->") => at + 5,
+            '<' if rest.starts_with("<!--->") => at + 6,
+            '<' if rest.starts_with("<!--") => match rest[4..].find("-->") {
+                Some(close) => {
+                    at += 4 + close + 3;
+                    continue;
+                }
+                None => at + 1,
+            },
+            _ => at + ch.len_utf8(),
+        };
+        out.push_str(&heading[at..end]);
+        at = end;
+    }
+    out
+}
+
+/// A heading's anchor from the heading as written in Markdown, as MarkdownSlugify.ts's
+/// slugifyMarkdownHeading makes it: a link is its text, an HTML comment and an entity
+/// (`&copy;`) are nothing, then [`slugify_heading`].
+pub fn slugify_markdown_heading(heading: &str) -> String {
+    let text = without_html_comments(&links_as_text(heading));
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(amp) = rest.find('&') {
+        kept.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let name = after.strip_prefix('#').unwrap_or(after);
+        let word = name
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        rest = if word > 0 && name[word..].starts_with(';') {
+            &name[word + 1..]
+        } else {
+            after
+        };
+    }
+    kept.push_str(rest);
+    slugify_heading(&kept)
 }
 
 /// Extracts ATX headings (`#`..`######`) outside fenced code blocks, computing unique slugs.
 pub fn read_markdown_headings(markdown: &str) -> Vec<ExtractedHeading> {
     let mut headings = Vec::new();
-    let mut seen: HashMap<String, usize> = HashMap::new();
     let mut in_fence = false;
 
     for line in markdown.lines() {
@@ -566,14 +692,7 @@ pub fn read_markdown_headings(markdown: &str) -> Vec<ExtractedHeading> {
         let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
         if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
             let text = trimmed[hashes + 1..].trim().trim_end_matches('#').trim();
-            let base = slugify_heading(text);
-            let count = seen.entry(base.clone()).or_insert(0);
-            let anchor = if *count == 0 {
-                base
-            } else {
-                format!("{base}-{}", *count)
-            };
-            *count += 1;
+            let anchor = slugify_markdown_heading(text);
             headings.push(ExtractedHeading {
                 level: hashes as u8,
                 text: text.to_string(),
@@ -923,7 +1042,6 @@ pub fn render_docs_markdown(
     let parser = Parser::new_ext(&preprocessed, options);
     let mut html_out = String::with_capacity(preprocessed.len() * 2);
 
-    let mut seen_slugs: HashMap<String, usize> = HashMap::new();
     let mut in_heading: Option<u8> = None;
     let mut heading_text = String::new();
     let mut heading_inner_html = String::new();
@@ -934,14 +1052,7 @@ pub fn render_docs_markdown(
         if let Some(level) = in_heading {
             match event {
                 Event::End(TagEnd::Heading(_)) => {
-                    let base = slugify_heading(&heading_text);
-                    let count = seen_slugs.entry(base.clone()).or_insert(0);
-                    let anchor = if *count == 0 {
-                        base
-                    } else {
-                        format!("{base}-{}", *count)
-                    };
-                    *count += 1;
+                    let anchor = slugify_heading(&heading_text);
                     html_out.push_str(&format!(
                         "<h{level} id=\"{anchor}\" class=\"docs-heading docs-h{level}\">{heading_inner_html}</h{level}>\n"
                     ));
@@ -1414,7 +1525,6 @@ fn split_markdown_into_sections(markdown: &str) -> (String, Vec<IndexedSection>)
     let mut intro_lines = Vec::new();
     let mut sections: Vec<(String, String, Vec<String>)> = Vec::new();
     let mut current: Option<(String, String, Vec<String>)> = None;
-    let mut seen_slugs: HashMap<String, usize> = HashMap::new();
     let mut in_fence = false;
 
     for line in body.lines() {
@@ -1433,14 +1543,7 @@ fn split_markdown_into_sections(markdown: &str) -> (String, Vec<IndexedSection>)
                 .trim_end_matches('#')
                 .trim()
                 .to_string();
-            let base = slugify_heading(&heading);
-            let count = seen_slugs.entry(base.clone()).or_insert(0);
-            let anchor = if *count == 0 {
-                base
-            } else {
-                format!("{base}-{}", *count)
-            };
-            *count += 1;
+            let anchor = slugify_markdown_heading(&heading);
             current = Some((heading, anchor, Vec::new()));
         } else if let Some((_, _, ref mut lines)) = current {
             lines.push(line.to_string());

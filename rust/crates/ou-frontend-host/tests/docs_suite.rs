@@ -499,3 +499,72 @@ async fn docs_addresses_are_read_from_the_raw_path_as_express_reads_them() -> Te
     assert!(served.body.contains("Run the installer."));
     Ok(())
 }
+
+fn render(markdown: &str, lang: &str, content_lang: &str) -> String {
+    ou_frontend_host::docs::render_docs_markdown(
+        markdown,
+        lang,
+        content_lang,
+        &DocsPlaceholderContext::default(),
+        &DocsScreenManifest::default(),
+        None,
+        None,
+    )
+}
+
+#[tokio::test]
+async fn a_heading_s_anchor_is_made_as_markdown_slugify_makes_it() -> TestResult {
+    use ou_frontend_host::docs::{read_markdown_headings, slugify_heading};
+    // MarkdownSlugify.ts: letters, numbers and marks in any script (a Devanagari
+    // virama is a mark), "_", and "-" for each run of white space and hyphens;
+    // everything else, a "/" too, is dropped, and so is a variation selector.
+    assert_eq!(slugify_heading("स्थिति जाँच"), "स्थिति-जाँच");
+    assert_eq!(slugify_heading("Linux/macOS"), "linuxmacos");
+    assert_eq!(slugify_heading("\u{26A0}\u{FE0F} Important"), "important");
+    assert_eq!(slugify_heading("  a - & -  b_c  "), "a-b_c");
+    assert_eq!(slugify_heading("Ⓐ Circled"), "circled");
+
+    // Two headings with the same words share one anchor: neither the renderer
+    // nor MarkdownHeadings numbers them.
+    let html = render(
+        "# Page\n\n## स्थिति जाँच\n\n## Linux/macOS\n\nText.\n\n## Linux/macOS\n",
+        "en",
+        "en",
+    );
+    assert!(html.contains(r#"<h2 id="स्थिति-जाँच""#), "{html}");
+    assert_eq!(html.matches(r#"<h2 id="linuxmacos""#).count(), 2, "{html}");
+
+    // MarkdownHeadings reads a heading as written: a link is its text, an HTML
+    // comment and an entity are nothing.
+    let anchors: Vec<String> = read_markdown_headings(
+        "## [Retry](/docs/a/b) Policy\n## Retry <!-- b > c --> Again\n## A &copy; B\n## Same\n## Same\n",
+    )
+    .into_iter()
+    .map(|h| h.anchor)
+    .collect();
+    assert_eq!(
+        anchors,
+        ["retry-policy", "retry-again", "a-b", "same", "same"]
+    );
+
+    // The search's sections are anchored the same way.
+    let app = router(engine_with(
+        nav(),
+        &[(
+            "en",
+            "monitor/website-monitor",
+            "# Website Monitor\n\nWatch.\n\n## Linux/macOS\n\nProbe hosts.\n\n## Linux/macOS\n\nProbe more hosts.\n",
+        )],
+    ));
+    let found = json(&get(&app, "/docs/search/en.json?q=probe").await?)?;
+    let urls: Vec<&str> = found["results"]
+        .as_array()
+        .map(|r| r.iter().filter_map(|h| h["url"].as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        urls.contains(&"/docs/en/monitor/website-monitor#linuxmacos"),
+        "{urls:?}"
+    );
+    assert!(!urls.iter().any(|u| u.ends_with("-1")), "{urls:?}");
+    Ok(())
+}
