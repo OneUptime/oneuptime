@@ -18,7 +18,8 @@ use crate::monitors::database::{
     DefaultSqlExecutor, SqlMonitorRequest,
 };
 use crate::monitors::dns_domain::{
-    check_dns, check_dnssec, is_valid_domain, normalize_domain, query_rdap_url,
+    check_dns, check_dnssec, is_valid_domain, normalize_domain, query_rdap_url, system_dns_server,
+    DNS_PORT,
 };
 use crate::monitors::network::{
     check_ntp, check_ping, check_port, NetworkPathMonitor, PING_FALLBACK_PORT,
@@ -42,6 +43,7 @@ use ou_http_kit::SsrfPolicy;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// RDAP bootstrap service the Domain monitor asks for `<base><domain>`.
@@ -49,6 +51,9 @@ const DEFAULT_RDAP_BASE_URL: &str = "https://rdap.org/domain/";
 
 /// DNSSEC resolvers used when a monitor lists none (`MonitorStepDnssecMonitor.ts`).
 const DEFAULT_DNSSEC_RESOLVERS: [&str; 3] = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
+
+/// The system resolver configuration, naming the DNS servers a DNS step without one asks.
+const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 
 /// Unified monitor step executor dispatching every OneUptime monitor type.
 #[derive(Debug, Clone)]
@@ -61,6 +66,7 @@ pub struct MonitorExecutor {
     browser_runner: BrowserRunnerClient,
     path_monitor: NetworkPathMonitor,
     rdap_base_url: String,
+    resolv_conf_path: PathBuf,
 }
 
 impl MonitorExecutor {
@@ -88,6 +94,7 @@ impl MonitorExecutor {
             ),
             path_monitor: NetworkPathMonitor::new(config.max_concurrent_traceroutes),
             rdap_base_url: DEFAULT_RDAP_BASE_URL.to_string(),
+            resolv_conf_path: PathBuf::from(RESOLV_CONF_PATH),
         }
     }
 
@@ -101,6 +108,13 @@ impl MonitorExecutor {
     #[cfg(test)]
     pub(crate) fn with_rdap_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.rdap_base_url = base_url.into();
+        self
+    }
+
+    /// Reads the system DNS servers from another resolv.conf (a fixture in tests).
+    #[cfg(test)]
+    pub(crate) fn with_resolv_conf_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.resolv_conf_path = path.into();
         self
     }
 
@@ -270,9 +284,17 @@ impl MonitorExecutor {
                 let resolver_str = cfg
                     .get("hostname")
                     .and_then(Value::as_str)
-                    .unwrap_or("1.1.1.1");
+                    .unwrap_or_default()
+                    .trim();
                 let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(53) as u16;
-                let dns_res = match resolve_server_addr(resolver_str, port).await {
+                // Without a server the TS probe's `dns.Resolver` keeps the system's
+                // nameservers (and their ports): the dashboard saves a blank `hostname`.
+                let server = if resolver_str.is_empty() {
+                    Some(system_dns_server(&self.resolv_conf_path).await)
+                } else {
+                    resolve_server_addr(resolver_str, port).await
+                };
+                let dns_res = match server {
                     Some(addr) => {
                         check_dns(addr, query_name, record_type, self.default_timeout).await
                     }
@@ -607,7 +629,7 @@ async fn resolve_dnssec_resolvers(cfg: &Value) -> Result<Vec<SocketAddr>, String
     for entry in dnssec_resolver_entries(cfg) {
         let addr = match entry.parse::<SocketAddr>() {
             Ok(addr) => Some(addr),
-            Err(_) => resolve_server_addr(entry, 53).await,
+            Err(_) => resolve_server_addr(entry, DNS_PORT).await,
         };
         resolvers.push(addr.ok_or_else(|| format!("Invalid resolver: {entry}"))?);
     }
@@ -1158,6 +1180,25 @@ mod tests {
         .await;
         assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
         assert!(res.dns_response.is_some_and(|dns| dns.is_online));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_step_without_a_server_asks_the_system_nameserver() -> TestResult {
+        let resolver = start_dns(3).await?;
+        let dir = tempfile::tempdir()?;
+        let resolv_conf = dir.path().join("resolv.conf");
+        std::fs::write(&resolv_conf, format!("nameserver {resolver}\n"))?;
+        let exec = executor()?.with_resolv_conf_path(&resolv_conf);
+        // The dashboard saves a blank hostname; the step's port only applies to a named server.
+        for step in [
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "" } }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": " ", "port": 9 } }),
+            json!({ "dnsMonitor": { "queryName": "example.com" } }),
+        ] {
+            let res = run_step(&exec, "DNS", step.clone()).await;
+            assert_eq!(res.is_online, Some(true), "{step}: {}", res.failure_cause);
+        }
         Ok(())
     }
 

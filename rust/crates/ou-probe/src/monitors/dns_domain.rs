@@ -17,7 +17,8 @@ use rand::Rng;
 use reqwest::Client;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -603,6 +604,84 @@ pub async fn check_dns(
             }
         }
     }
+}
+
+/// The port DNS servers listen on.
+pub(crate) const DNS_PORT: u16 = 53;
+
+/// Where Linux lists network interfaces (each directory holds the interface's `ifindex`).
+const SYSFS_NET_DIR: &str = "/sys/class/net";
+
+/// The DNS server Node's `dns.Resolver` asks when the TypeScript probe sets none: the
+/// first nameserver `resolv_conf` lists, or 127.0.0.1 (c-ares's fallback) when it lists
+/// none or cannot be read. c-ares moves on to the next nameserver when one times out;
+/// like a configured server, the probe asks only one.
+pub(crate) async fn system_dns_server(resolv_conf: &Path) -> SocketAddr {
+    let contents = tokio::fs::read_to_string(resolv_conf)
+        .await
+        .unwrap_or_default();
+    resolv_conf_nameservers(&contents)
+        .into_iter()
+        .next()
+        .unwrap_or(SocketAddr::from((Ipv4Addr::LOCALHOST, DNS_PORT)))
+}
+
+/// The nameservers of a resolv.conf, read the way c-ares (Node's resolver) reads them:
+/// `nameserver` lines hold space- or comma-separated `IP`, `IP:port` or `[IPv6]:port`
+/// entries, each optionally followed by `%interface`; `#` and `;` start comments, and
+/// entries that do not parse are skipped.
+fn resolv_conf_nameservers(contents: &str) -> Vec<SocketAddr> {
+    contents
+        .lines()
+        .filter_map(|line| {
+            let mut words = line
+                .split(['#', ';'])
+                .next()
+                .unwrap_or_default()
+                .split_whitespace();
+            (words.next() == Some("nameserver")).then_some(words)
+        })
+        .flatten()
+        .flat_map(|word| word.split(','))
+        .filter_map(parse_nameserver)
+        .collect()
+}
+
+/// Parses one resolv.conf nameserver entry. Port 0 means the DNS port. A link-local IPv6
+/// address needs the `%interface` it is reached through; other addresses ignore it.
+fn parse_nameserver(entry: &str) -> Option<SocketAddr> {
+    let (address, interface) = match entry.split_once('%') {
+        Some((address, interface)) => (address, Some(interface)),
+        None => (entry, None),
+    };
+    let mut server = match address.parse::<IpAddr>() {
+        Ok(ip) => SocketAddr::new(ip, DNS_PORT),
+        Err(_) => address.parse().ok()?,
+    };
+    if server.port() == 0 {
+        server.set_port(DNS_PORT);
+    }
+    if let SocketAddr::V6(v6) = &mut server {
+        if v6.ip().is_unicast_link_local() {
+            v6.set_scope_id(interface_index(interface?)?);
+        }
+    }
+    Some(server)
+}
+
+/// The index of the existing network interface `interface` names, by name or by index.
+fn interface_index(interface: &str) -> Option<u32> {
+    std::fs::read_dir(SYSFS_NET_DIR)
+        .ok()?
+        .flatten()
+        .find_map(|entry| {
+            let index: u32 = std::fs::read_to_string(entry.path().join("ifindex"))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()?;
+            (entry.file_name() == interface || index.to_string() == interface).then_some(index)
+        })
 }
 
 /// Evaluates DNSSEC chain validity, earliest RRSIG expiry, resolver AD consensus,
@@ -1857,6 +1936,86 @@ mod tests {
             res.failure_cause,
             "DNS transport error: DNS UDP query timed out"
         );
+        Ok(())
+    }
+
+    /// The link-local IPv6 server `ip`, reached through the loopback interface (index 1).
+    fn on_loopback(ip: &str, port: u16) -> Result<SocketAddr, Box<dyn std::error::Error>> {
+        Ok(SocketAddr::V6(std::net::SocketAddrV6::new(
+            ip.parse()?,
+            port,
+            0,
+            1,
+        )))
+    }
+
+    #[test]
+    fn resolv_conf_nameservers_are_read_like_c_ares_reads_them() -> TestResult {
+        // Node v26's `dns.getServers()` lists these servers, in this order, for this file.
+        let resolv_conf = [
+            "# a comment line",
+            "; another",
+            "nameserver 127.0.0.1:5353",
+            "nameserver 10.0.0.1 10.0.0.2,10.0.0.3",
+            "  nameserver\t4.4.4.4 # 9.9.9.9\r",
+            "nameserver 7.7.7.7 ; 6.6.6.6",
+            "NAMESERVER 1.2.3.4",
+            "nameserver1.2.3.5",
+            "nameserver bogus",
+            "nameserver 1.2.3.4:0",
+            "nameserver 1.2.3.4:99999",
+            "nameserver [::1]:5353",
+            "nameserver 2001:db8::1%nosuchif",
+            "nameserver fe80::1%lo",
+            "nameserver fe80::2%1",
+            "nameserver fe80::3%nosuchif",
+            "nameserver fe80::4",
+            "nameserver [fe80::5]:5353%lo",
+            "nameserver 5.5.5.5%lo",
+            "search example.com",
+            "options edns0",
+        ]
+        .join("\n");
+        let expected = vec![
+            "127.0.0.1:5353".parse::<SocketAddr>()?,
+            "10.0.0.1:53".parse()?,
+            "10.0.0.2:53".parse()?,
+            "10.0.0.3:53".parse()?,
+            "4.4.4.4:53".parse()?,
+            "7.7.7.7:53".parse()?,
+            "1.2.3.4:53".parse()?,
+            "[::1]:5353".parse()?,
+            "[2001:db8::1]:53".parse()?,
+            on_loopback("fe80::1", 53)?,
+            on_loopback("fe80::2", 53)?,
+            on_loopback("fe80::5", 5353)?,
+            "5.5.5.5:53".parse()?,
+        ];
+        assert_eq!(resolv_conf_nameservers(&resolv_conf), expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_system_dns_server_is_the_first_nameserver_or_localhost() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let resolv_conf = dir.path().join("resolv.conf");
+        std::fs::write(
+            &resolv_conf,
+            "options edns0\nnameserver 192.0.2.53\nnameserver 192.0.2.54\n",
+        )?;
+        assert_eq!(
+            system_dns_server(&resolv_conf).await,
+            "192.0.2.53:53".parse::<SocketAddr>()?
+        );
+
+        let localhost = "127.0.0.1:53".parse::<SocketAddr>()?;
+        std::fs::write(
+            &resolv_conf,
+            "# nameserver 192.0.2.53\nsearch example.com\n",
+        )?;
+        assert_eq!(system_dns_server(&resolv_conf).await, localhost);
+        let missing = dir.path().join("missing.conf");
+        assert_eq!(system_dns_server(&missing).await, localhost);
         Ok(())
     }
 
