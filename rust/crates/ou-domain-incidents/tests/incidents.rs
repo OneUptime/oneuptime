@@ -14,9 +14,10 @@ use ou_domain_incidents::state::{
     EpisodeRecord, EscalationRuleRecord, FileRecord, InMemoryIncidentsStore, InMemoryOnCallStore,
     IncidentRecord, IncidentVideoCallRecord, IncidentsDomainState, IncidentsStore, MonitorSummary,
     NoteKind, NoteRecord, OnCallPolicyRecord, OnCallStore, PostmortemActionItemRecord,
-    PrivacyScope, ProjectRecord, PublicNoteApprovalPolicy, PublicNoteApprovalPolicyStep,
-    PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus, RootCauseSuggestionStatus,
-    StateDefinition, StateTimelineRecordKind, StatusPageSummary,
+    PrivacyScope, ProjectRecord, ProviderTranscriptResult, PublicNoteApprovalPolicy,
+    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
+    ReferenceTranscriptProvider, RootCauseSuggestionStatus, StateDefinition,
+    StateTimelineRecordKind, StatusPageSummary,
 };
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
@@ -392,6 +393,7 @@ struct World {
     state: Arc<IncidentsDomainState>,
     store: Arc<InMemoryIncidentsStore>,
     oncall: Arc<InMemoryOnCallStore>,
+    transcripts: Arc<ReferenceTranscriptProvider>,
     auth: Arc<InMemoryAuthResolver>,
 }
 
@@ -409,7 +411,7 @@ impl World {
                 requires_sso: false,
             });
         }
-        let (state, store, oncall, _dispatcher, _transcripts, clock) =
+        let (state, store, oncall, _dispatcher, transcripts, clock) =
             IncidentsDomainState::in_memory(auth.clone(), "test-encryption-secret");
         clock.set(t0());
         store
@@ -424,6 +426,7 @@ impl World {
             state,
             store,
             oncall,
+            transcripts,
             auth,
         })
     }
@@ -3978,5 +3981,129 @@ async fn accepting_a_root_cause_for_an_incident_that_is_gone_finds_no_incident()
         call.root_cause_suggestion_status,
         Some(RootCauseSuggestionStatus::Suggested)
     );
+    Ok(())
+}
+
+/// The work on a call's transcript, past who may do it: a transcript must have text, one read
+/// from the call's provider is summarized and kept as the provider's, a summary is read again
+/// only from a transcript, and a review needs a decision and a root cause OneUptime AI
+/// suggested; asking for the suggestion again clears who reviewed it.
+#[tokio::test]
+async fn call_transcripts_and_reviews_follow_what_the_call_has() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store.upsert_video_call(video_call(CALL_1, INC_1)).await?;
+    let member = w.sign_in(MEMBER, &["IncidentMember"])?;
+    let call_uri = |tail: &str| format!("/incident-video-call/{CALL_1}/{tail}");
+
+    for text in [json!("  \n "), json!(42), Value::Null] {
+        assert_refused(
+            &w.post(&call_uri("transcript"), &member, json!({ "text": text })).await?,
+            StatusCode::BAD_REQUEST,
+            "Add the transcript: upload the file your meeting tool saved (.vtt, .srt or .txt), or paste its text.",
+        );
+    }
+    assert_refused(
+        &w.post(&call_uri("call-summary"), &member, json!({}))
+            .await?,
+        StatusCode::BAD_REQUEST,
+        "This call has no transcript to read. Add one first.",
+    );
+    for decision in [json!("accepted"), json!(1), Value::Null] {
+        assert_refused(
+            &w.post(
+                &call_uri("root-cause-suggestion"),
+                &member,
+                json!({ "decision": decision }),
+            )
+            .await?,
+            StatusCode::BAD_REQUEST,
+            "Decision must be Accepted, Dismissed or Suggested.",
+        );
+    }
+    assert_refused(
+        &w.post(
+            &call_uri("root-cause-suggestion"),
+            &member,
+            json!({ "decision": "Dismissed" }),
+        )
+        .await?,
+        StatusCode::BAD_REQUEST,
+        "OneUptime AI did not suggest a root cause from this call.",
+    );
+
+    w.transcripts.set_response(
+        CALL_1.to_uppercase(),
+        ProviderTranscriptResult::Found {
+            text: "Alice: the database pool ran out\nBob: raising it".to_string(),
+            format: "vtt".to_string(),
+        },
+    );
+    let (status, body) = w
+        .post(&call_uri("transcript/from-provider"), &member, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({
+            "added": true,
+            "transcriptSource": "Provider",
+            "transcriptInfo": { "format": "vtt", "lineCount": 2 },
+            "callSummaryStatus": "Ready",
+        })
+    );
+    let call = w.store.get_video_call(CALL_1).await?.ok_or("call")?;
+    assert_eq!(call.transcript_source.as_deref(), Some("Provider"));
+    assert_eq!(
+        call.suggested_root_cause.as_deref(),
+        Some("Identified from call: Alice: the database pool ran out")
+    );
+    assert_eq!(
+        call.root_cause_suggestion_status,
+        Some(RootCauseSuggestionStatus::Suggested)
+    );
+
+    let (status, body) = w
+        .post(
+            &call_uri("root-cause-suggestion"),
+            &member,
+            json!({ "decision": "Dismissed" }),
+        )
+        .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::OK,
+            json!({ "rootCauseSuggestionStatus": "Dismissed" })
+        )
+    );
+    let dismissed = w.store.get_video_call(CALL_1).await?.ok_or("call")?;
+    assert_eq!(
+        dismissed
+            .root_cause_suggestion_reviewed_by_user_id
+            .as_deref(),
+        Some(MEMBER)
+    );
+    let (status, body) = w
+        .post(
+            &call_uri("root-cause-suggestion"),
+            &member,
+            json!({ "decision": "Suggested" }),
+        )
+        .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::OK,
+            json!({ "rootCauseSuggestionStatus": "Suggested" })
+        )
+    );
+    let suggested = w.store.get_video_call(CALL_1).await?.ok_or("call")?;
+    assert_eq!(
+        suggested.root_cause_suggestion_status,
+        Some(RootCauseSuggestionStatus::Suggested)
+    );
+    assert_eq!(suggested.root_cause_suggestion_reviewed_by_user_id, None);
+    assert_eq!(suggested.root_cause_suggestion_reviewed_at, None);
     Ok(())
 }
