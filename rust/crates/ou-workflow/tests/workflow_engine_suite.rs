@@ -931,3 +931,40 @@ async fn a_triggers_values_are_never_read_as_templates() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn pinned_step_outputs_are_read_as_node_reads_them() -> TestResult {
+    let (engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node(
+                "l",
+                "log",
+                json!({
+                    "value": "{{local.components.up.returnValues.name}}|{{local.components.list.returnValues}}"
+                }),
+            ),
+        ],
+        vec![edge("t", "out", "l")],
+    )]);
+    let mut logged = Vec::new();
+    for only in [Some("l"), None] {
+        let mut run = request("wf");
+        run.run_only_component_id = only.map(str::to_string);
+        // Only an object is taken as a step's outputs.
+        run.pinned_step_outputs = BTreeMap::from([
+            ("up".to_string(), json!({ "name": "Ada" })),
+            ("list".to_string(), json!(["x"])),
+        ]);
+        let log = engine.execute(run).await?;
+        logged.push((log.workflow_status, log.logs));
+    }
+    // A run of the whole workflow reads them too; the list is not there to read.
+    let expected = (
+        WorkflowStatus::Success,
+        "Value: \nAda|{{local.components.list.returnValues}}".to_string(),
+    );
+    assert_eq!(logged, [expected.clone(), expected]);
+    Ok(())
+}

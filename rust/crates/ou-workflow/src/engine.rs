@@ -767,40 +767,44 @@ impl WorkflowEngine {
             pending_stack = resume.pending_stack;
             executed_components = resume.executed_components.into_iter().collect();
             for (node_id, rv) in resume.component_return_values {
-                // Re-carry sensitive outputs from pre-suspend steps!
-                if let Some(node) = workflow.graph.find_node(&node_id) {
-                    if let Some(desc) = self.registry.get(&node.component_id) {
-                        let sens_ids: Vec<&str> = desc
-                            .sensitive_return_value_ids
-                            .iter()
-                            .map(String::as_str)
-                            .collect();
-                        sensitive_values.carry(&rv, &sens_ids);
-                    }
+                // What the steps before the Sleep marked sensitive stays so,
+                // by each step's own component.
+                if let Some(&(_, desc)) = steps.get(node_id.as_str()) {
+                    let sens_ids: Vec<&str> = desc
+                        .sensitive_return_value_ids
+                        .iter()
+                        .map(String::as_str)
+                        .collect();
+                    sensitive_values.carry(&rv, &sens_ids);
                 }
                 storage.components.insert(node_id, rv);
             }
             unhandled_step_failures = resume.unhandled_step_failures;
             reenter_node_id = resume.reenter_node_id;
-        } else if let Some(ref only_node_id) = req.run_only_component_id {
-            // Single-step editor test mode (`pinnedStepOutputs`).
+        } else {
+            // Outputs of earlier steps pinned for this run (`pinnedStepOutputs`),
+            // whether it tests one step or all: only objects, as Node takes them.
             for (k, v) in &req.pinned_step_outputs {
-                storage.components.insert(k.clone(), v.clone());
+                if v.is_object() {
+                    storage.components.insert(k.clone(), v.clone());
+                }
             }
-            if steps.contains_key(only_node_id.as_str()) {
-                pending_stack.push_back(only_node_id.clone());
+            if let Some(ref only_node_id) = req.run_only_component_id {
+                if steps.contains_key(only_node_id.as_str()) {
+                    pending_stack.push_back(only_node_id.clone());
+                } else {
+                    raw_logs.push(format!(
+                        "Cannot run step {only_node_id}: there is no step with that id in this workflow."
+                    ));
+                    final_status = WorkflowStatus::Error;
+                }
+            } else if let Some(trigger) = workflow.graph.trigger_node() {
+                pending_stack.push_back(trigger.id.clone());
             } else {
-                raw_logs.push(format!(
-                    "Cannot run step {only_node_id}: there is no step with that id in this workflow."
-                ));
+                // A run starts at its trigger; without one, nothing runs.
+                raw_logs.push(NO_STEPS_TO_RUN_MESSAGE.to_string());
                 final_status = WorkflowStatus::Error;
             }
-        } else if let Some(trigger) = workflow.graph.trigger_node() {
-            pending_stack.push_back(trigger.id.clone());
-        } else {
-            // A run starts at its trigger; without one, nothing runs.
-            raw_logs.push(NO_STEPS_TO_RUN_MESSAGE.to_string());
-            final_status = WorkflowStatus::Error;
         }
 
         let mut next_call_chain = req.call_chain.clone();
