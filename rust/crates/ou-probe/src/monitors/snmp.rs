@@ -1156,8 +1156,9 @@ pub async fn poll_snmp_get(
 }
 
 /// Sends `packet` to `target` and waits up to `timeout` for the reply to `request_id`.
-/// Replies to other requests are ignored. As in net-snmp, the reply may come from any
-/// address: an agent polled on a virtual or multi-homed address can answer from another.
+/// As in net-snmp's `Session.onMsg`, a datagram that does not decode and a reply to another
+/// request answer nothing, and are passed over; and the reply may come from any address: an
+/// agent polled on a virtual or multi-homed address can answer from another.
 /// `Err` carries the failure cause and whether it was a timeout.
 async fn exchange_snmp_request(
     target: SocketAddr,
@@ -1179,8 +1180,10 @@ async fn exchange_snmp_request(
             .await
             .map_err(|_| (format!("SNMP poll to {target} timed out"), true))?
             .map_err(udp_failure("recv"))?;
-        let msg = decode_snmp_message(&buf[..len]).map_err(|e| (e.to_string(), false))?;
-        if msg.request_id == request_id {
+        let reply = decode_snmp_message(&buf[..len])
+            .ok()
+            .filter(|msg| msg.request_id == request_id);
+        if let Some(msg) = reply {
             return Ok(msg);
         }
     }
@@ -2202,16 +2205,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn poll_reports_malformed_replies() -> TestResult {
+    async fn poll_waits_past_a_malformed_reply_until_it_times_out() -> TestResult {
         let (addr, agent) = start_snmp_agent(garbage_reply).await?;
+
+        let res = poll_snmp_get(
+            addr,
+            SnmpVersion::V2c,
+            "public",
+            &[SYS_DESCR.to_string()],
+            Duration::from_millis(200),
+        )
+        .await;
+
+        joined(agent).await??;
+        // net-snmp matches no request to a datagram it cannot decode: the poll times out.
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(true));
+        assert_eq!(res.failure_cause, format!("SNMP poll to {addr} timed out"));
+        Ok(())
+    }
+
+    /// Receives one request; another host sends the poller a datagram that is not SNMP, then
+    /// the agent answers.
+    async fn serve_snmp_after_a_stray_datagram(agent: UdpSocket) -> TestResult {
+        let mut buf = [0u8; 2048];
+        let (len, peer) = agent.recv_from(&mut buf).await?;
+        let id = decode_snmp_message(&buf[..len])?.request_id;
+        let stranger = UdpSocket::bind("127.0.0.2:0").await?;
+        stranger.send_to(&[0xff, 0xff], peer).await?;
+        agent
+            .send_to(&sys_descr_response(id, b"real")?, peer)
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn poll_passes_over_a_datagram_that_is_not_snmp() -> TestResult {
+        let agent = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = agent.local_addr()?;
+        let server = tokio::spawn(serve_snmp_after_a_stray_datagram(agent));
 
         let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
 
-        joined(agent).await??;
-        assert!(!res.is_online);
+        joined(server).await??;
+        // Regression: the stray datagram failed the poll as a malformed reply.
+        assert!(res.is_online, "{}", res.failure_cause);
         assert_eq!(
-            res.failure_cause,
-            "malformed SNMP BER packet: invalid BER length"
+            res.system_info.and_then(|s| s.sys_descr).as_deref(),
+            Some("real")
         );
         Ok(())
     }
