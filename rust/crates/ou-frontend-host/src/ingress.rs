@@ -544,21 +544,21 @@ pub fn classify_ingress_route(
         ("/notification", "/api/notification"),
         ("/workers", "/api/workers"),
     ];
-    for &(from, to) in app_rewrites {
-        if path_matches_prefix(path, from) {
-            if let Some(rewritten) = rewrite_prefix(path, from, to) {
-                return IngressRouteDecision {
-                    target: UpstreamTarget::App,
-                    rewritten_path: rewritten,
-                    max_body_bytes: BODY_LIMIT_50_MIB,
-                    timeout: Duration::from_secs(60),
-                    is_ingest_tier: false,
-                    suppress_access_log,
-                    unbuffered: false,
-                    redirect_to_https: false,
-                };
-            }
-        }
+    let app_rewrite = app_rewrites
+        .iter()
+        .filter(|(from, _)| path_matches_prefix(path, from))
+        .find_map(|&(from, to)| rewrite_prefix(path, from, to));
+    if let Some(rewritten) = app_rewrite {
+        return IngressRouteDecision {
+            target: UpstreamTarget::App,
+            rewritten_path: rewritten,
+            max_body_bytes: BODY_LIMIT_50_MIB,
+            timeout: Duration::from_secs(60),
+            is_ingest_tier: false,
+            suppress_access_log,
+            unbuffered: false,
+            redirect_to_https: false,
+        };
     }
 
     // 11. /mcp unbuffered SSE (120s timeout)
@@ -1518,10 +1518,7 @@ pub fn resolve_compressible_file(root: &Path, request_path: &str) -> Option<Path
     for seg in segments {
         joined.push(seg);
     }
-    if !joined.starts_with(root) {
-        return None;
-    }
-    Some(joined)
+    joined.starts_with(root).then_some(joined)
 }
 
 /// Infers MIME `Content-Type` from a file extension, as Express gives a file one (`res.type` and
@@ -1672,14 +1669,12 @@ pub fn maybe_gzip_response_body(
     if !accepted_encodings(accept_encoding).contains(&PrecompressedEncoding::Gzip) {
         return body;
     }
-    if let Some(compressed) = gzip_bytes_level5(&body) {
+    gzip_bytes_level5(&body).map_or(body, |compressed| {
         headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
         headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
         headers.remove(header::CONTENT_LENGTH);
         Bytes::from(compressed)
-    } else {
-        body
-    }
+    })
 }
 
 /// Compresses `data` with gzip at compression level 5.
