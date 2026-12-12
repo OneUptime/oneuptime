@@ -345,35 +345,57 @@ pub fn has_project_access(props: &InteractionProps, project_id: &str) -> bool {
         .is_some_and(|(_, p)| !p.permissions.is_empty())
 }
 
-/// Evaluates `CallerPermission.holdsAnyOf` parity:
-/// - `is_root` / `is_master_admin` always hold permission.
-/// - Checks non-block (`!is_block_permission`) grants in `project_id`.
-/// - An unlabelled `BLOCK` row (`is_block_permission && label_ids.is_empty()`) on a matching
-///   permission revokes that permission.
+/// Whether the caller holds one of `accepted` in `project_id`, by Node's one rule
+/// (`CallerPermission.holdsAnyOf`, `HeldPermissionsUtil.holdsAnyOf`): an allow row
+/// for one of them, or a global permission unless the project awaits SSO sign-in,
+/// and no block row without labels on ANY of them. An empty list is held by nobody.
+///
+/// Root and master admins hold every permission here. Node's `CallerPermission`
+/// reads only the caller's rows; the routes of this crate rely on this to let the
+/// server's own work and master admins act in any project, as Node's model
+/// permission checks (`BasePermission`) let them.
 pub fn holds_any_permission(props: &InteractionProps, project_id: &str, allowed: &[&str]) -> bool {
     if props.is_root || props.is_master_admin {
         return true;
     }
-    let Some((_, tenant_perm)) = props
+    holds_any_of(props, project_id, allowed, false)
+}
+
+/// `CallerPermission.holdsAnyOf` as Node reads it, with no bypass: what the caller
+/// holds in `project_id` is its rows there and its global permissions, which a
+/// project awaiting SSO sign-in does not get (`CallerPermission.getHeld`). With
+/// `project_wide_only`, only an allow row that reaches every record of the project
+/// counts (`isProjectWideRow`); a global permission always does.
+pub(crate) fn holds_any_of(
+    props: &InteractionProps,
+    project_id: &str,
+    accepted: &[&str],
+    project_wide_only: bool,
+) -> bool {
+    let tenant = props
         .user_tenant_access_permission
         .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(project_id))
-    else {
-        return false;
-    };
-
-    let blocked_unlabelled: HashSet<&str> = tenant_perm
-        .permissions
+        .find_map(|(k, p)| k.eq_ignore_ascii_case(project_id).then_some(p));
+    let rows = tenant.map_or(&[][..], |p| p.permissions.as_slice());
+    let is_accepted = |permission: &String| accepted.contains(&permission.as_str());
+    // `isBlockedFromAny`: a block with no labels on one accepted permission refuses all.
+    if rows
         .iter()
-        .filter(|p| p.is_block_permission && p.label_ids.is_empty())
-        .map(|p| p.permission.as_str())
-        .collect();
-
-    tenant_perm.permissions.iter().any(|p| {
-        !p.is_block_permission
-            && allowed.contains(&p.permission.as_str())
-            && !blocked_unlabelled.contains(p.permission.as_str())
-    })
+        .any(|r| r.is_block_permission && r.label_ids.is_empty() && is_accepted(&r.permission))
+    {
+        return false;
+    }
+    let sso_awaited = tenant.is_some_and(|p| p.is_sso_sign_in_awaited);
+    let global = match &props.user_global_access_permission {
+        Some(g) if !sso_awaited => g.global_permissions.as_slice(),
+        _ => &[],
+    };
+    global.iter().any(is_accepted)
+        || rows.iter().any(|r| {
+            !r.is_block_permission
+                && is_accepted(&r.permission)
+                && (!project_wide_only || r.is_project_wide())
+        })
 }
 
 /// Returns every project ID the caller may open (holds `ProjectUser` permission),

@@ -10,7 +10,10 @@ use axum::response::IntoResponse;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::InMemoryAuthResolver;
-use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    DbError, InteractionProps, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
 use ou_domain_incidents::schedule_math::UserOverrideRecord;
 use ou_domain_incidents::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
@@ -329,6 +332,63 @@ fn a_block_with_no_labels_takes_its_permission_away() {
         vec![UserPermission::block("ProjectMember").with_labels([TEAM_1])],
     );
     assert!(holds_any_permission(&labelled, PROJ, &["ProjectMember"]));
+}
+
+#[test]
+fn a_block_on_any_accepted_permission_refuses_the_whole_check() {
+    // HeldPermissionsUtil.holdsAnyOf: isBlockedFromAny comes first, so an
+    // owner whose Project Admin is blocked holds neither.
+    let owner_blocked_admin = with_rows(
+        user_in(USER_A, PROJ, &[]),
+        PROJ,
+        vec![
+            UserPermission::allow("ProjectOwner"),
+            UserPermission::block("ProjectAdmin"),
+        ],
+    );
+    assert!(!holds_any_permission(
+        &owner_blocked_admin,
+        PROJ,
+        &["ProjectOwner", "ProjectAdmin"]
+    ));
+    assert!(holds_any_permission(
+        &owner_blocked_admin,
+        PROJ,
+        &["ProjectOwner"]
+    ));
+    // A block with labels refuses only on those records, not the check.
+    let labelled = with_rows(
+        user_in(USER_A, PROJ, &[]),
+        PROJ,
+        vec![
+            UserPermission::allow("ProjectOwner"),
+            UserPermission::block("ProjectAdmin").with_labels([TEAM_1]),
+        ],
+    );
+    assert!(holds_any_permission(
+        &labelled,
+        PROJ,
+        &["ProjectOwner", "ProjectAdmin"]
+    ));
+}
+
+#[test]
+fn a_global_permission_is_held_unless_the_project_awaits_sso() {
+    let mut caller = user_in(USER_A, PROJ, &["ProjectMember"]);
+    caller.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: vec![PROJ.to_string()],
+        global_permissions: vec!["User".to_string()],
+    });
+    assert!(holds_any_permission(&caller, PROJ, &["User"]));
+    // Held in a project the caller has no rows in, too.
+    assert!(holds_any_permission(&caller, OTHER_PROJ, &["User"]));
+    assert!(!holds_any_permission(&caller, PROJ, &["ProjectOwner"]));
+    // CallerPermission.getHeld: a project awaiting SSO sign-in gets no global permission.
+    if let Some(entry) = caller.user_tenant_access_permission.get_mut(PROJ) {
+        entry.is_sso_sign_in_awaited = true;
+    }
+    assert!(!holds_any_permission(&caller, PROJ, &["User"]));
+    assert!(holds_any_permission(&caller, PROJ, &["ProjectMember"]));
 }
 
 #[test]
