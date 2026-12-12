@@ -8,7 +8,7 @@
 
 use crate::ingress::{content_type_for_path, serve_precompressed_file};
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -1497,11 +1497,16 @@ impl DocsLanguageSearchIndex {
     /// Executes full-text search with exact `DocsSearch.ts` weights, typo tolerance,
     /// prefix matching, synonyms, question-word stripping, guide boost, and max 3 hits/page.
     pub fn search(&self, raw_query: &str, lang: &str, limit: Option<usize>) -> DocsSearchAnswer {
-        let bounded: String = raw_query
-            .trim()
+        // DocsSearch.rank: `query.slice(0, 100)` (UTF-16 code units), then trimmed.
+        let mut units = 0usize;
+        let cut: String = raw_query
             .chars()
-            .take(DOCS_SEARCH_QUERY_MAX_LENGTH)
+            .take_while(|c| {
+                units += c.len_utf16();
+                units <= DOCS_SEARCH_QUERY_MAX_LENGTH
+            })
             .collect();
+        let bounded = cut.trim_matches(is_js_space).to_string();
         if bounded.is_empty() {
             return DocsSearchAnswer {
                 query: String::new(),
@@ -2430,16 +2435,86 @@ async fn docs_llms_full_txt(State(engine): State<Arc<DocsEngine>>) -> Response {
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
-struct DocsSearchQueryParams {
-    q: Option<String>,
-    limit: Option<usize>,
+/// Whether JavaScript's `\s` (and so `String.prototype.trim`) takes `c` for white space.
+fn is_js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
+}
+
+/// `Number(text)` as JavaScript reads a string: white space around the number, `""` is
+/// `0`, `0x`/`0o`/`0b` integers and `Infinity` are numbers, anything else is `NaN`.
+fn js_number(text: &str) -> f64 {
+    let trimmed = text.trim_matches(is_js_space);
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(digits) = lower.strip_prefix(prefix) {
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return f64::NAN;
+            }
+            return digits.chars().fold(0.0, |value, c| {
+                value * f64::from(radix) + f64::from(c.to_digit(radix).unwrap_or(0))
+            });
+        }
+    }
+    match trimmed {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    // Rust also reads "inf" and "nan", which JavaScript does not.
+    if trimmed
+        .bytes()
+        .any(|b| b.is_ascii_alphabetic() && !b.eq_ignore_ascii_case(&b'e'))
+    {
+        return f64::NAN;
+    }
+    trimmed.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// The `q` and `limit` of a search address as Node's handler reads them from Express's
+/// `req.query`: `q` only when it is one string (a repeated key is an array, which is no
+/// query), and `limit` as `Number(limit)`, kept only when finite and above 0, then cut
+/// to DocsSearch.rank's `min(30, max(1, floor(limit)))`.
+fn read_search_params(uri: &Uri) -> (String, Option<usize>) {
+    let mut queries: Vec<String> = Vec::new();
+    let mut limits: Vec<String> = Vec::new();
+    for (key, value) in url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()) {
+        match key.as_ref() {
+            "q" => queries.push(value.into_owned()),
+            "limit" => limits.push(value.into_owned()),
+            _ => {}
+        }
+    }
+    let query = match queries.as_slice() {
+        [only] => only.clone(),
+        _ => String::new(),
+    };
+    // `Number(["1", "2"])` is `Number("1,2")`: NaN.
+    let limit = match limits.as_slice() {
+        [only] => js_number(only),
+        _ => f64::NAN,
+    };
+    let limit = (limit.is_finite() && limit > 0.0)
+        .then(|| limit.floor().clamp(1.0, DOCS_SEARCH_MAX_LIMIT as f64) as usize);
+    (query, limit)
 }
 
 async fn docs_search_json(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(lang_file): AxumPath<String>,
-    Query(params): Query<DocsSearchQueryParams>,
+    uri: Uri,
 ) -> Response {
     let Some(lang) = lang_file.strip_suffix(".json") else {
         return StatusCode::NOT_FOUND.into_response();
@@ -2453,8 +2528,16 @@ async fn docs_search_json(
         )
             .into_response();
     }
-    let idx = engine.search_index_for(lang);
-    let answer = idx.search(params.q.as_deref().unwrap_or(""), lang, params.limit);
+    let (query, limit) = read_search_params(&uri);
+    let answer = if query.trim_matches(is_js_space).is_empty() {
+        DocsSearchAnswer {
+            query: String::new(),
+            results: Vec::new(),
+            words: Vec::new(),
+        }
+    } else {
+        engine.search_index_for(lang).search(&query, lang, limit)
+    };
     let body = serde_json::to_string(&answer).unwrap_or_else(|_| "{}".to_string());
     (
         StatusCode::OK,

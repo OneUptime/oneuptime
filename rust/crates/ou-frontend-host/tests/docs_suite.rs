@@ -128,6 +128,43 @@ async fn get(app: &Router, uri: &str) -> Result<Answer, Box<dyn std::error::Erro
     .await
 }
 
+async fn get_with(
+    app: &Router,
+    uri: &str,
+    name: header::HeaderName,
+    value: &str,
+) -> Result<Answer, Box<dyn std::error::Error>> {
+    send(
+        app,
+        Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .header(name, value)
+            .body(Body::empty())?,
+    )
+    .await
+}
+
+async fn post_json(
+    app: &Router,
+    uri: &str,
+    body: &str,
+) -> Result<Answer, Box<dyn std::error::Error>> {
+    send(
+        app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))?,
+    )
+    .await
+}
+
+fn json(answer: &Answer) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    Ok(serde_json::from_str(&answer.body)?)
+}
+
 const GETTING_STARTED: &str =
     "# Getting Started\n\nWelcome to OneUptime.\n\n## Install\n\nRun the installer.\n";
 
@@ -161,5 +198,79 @@ async fn a_page_the_nav_does_not_list_is_the_docs_404() -> TestResult {
     let listed = get(&app, "/docs/en/Introduction/Getting-Started").await?;
     assert_eq!(listed.status, StatusCode::OK);
     assert!(listed.body.contains("Run the installer."));
+    Ok(())
+}
+
+const WEBSITE_MONITOR: &str =
+    "# Website Monitor\n\nWatch a website.\n\n## Monitor Settings\n\nEach monitor checks the site.\n";
+const API_MONITOR: &str =
+    "# API Monitor\n\nWatch an API.\n\n## Monitor Requests\n\nEach monitor sends a request.\n";
+const PING_MONITOR: &str =
+    "# Ping Monitor\n\nPing a host.\n\n## Monitor Interval\n\nEach monitor pings.\n";
+
+fn monitor_pages() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        ("en", "introduction/getting-started", GETTING_STARTED),
+        ("en", "monitor/website-monitor", WEBSITE_MONITOR),
+        ("en", "monitor/api-monitor", API_MONITOR),
+        ("en", "monitor/ping-monitor", PING_MONITOR),
+    ]
+}
+
+#[tokio::test]
+async fn search_reads_its_limit_as_node_number_and_never_refuses_a_query() -> TestResult {
+    // Index.ts: `Number(req.query.limit)`, used only when finite and above 0, then
+    // DocsSearch.rank's `min(30, max(1, floor(limit || 20)))`; a `q` that is not one
+    // string (an array) is no query. Express never answers 400 for either.
+    let app = router(engine_with(nav(), &monitor_pages()));
+    let results = |answer: &Answer| -> Result<usize, Box<dyn std::error::Error>> {
+        Ok(json(answer)?["results"].as_array().map_or(0, Vec::len))
+    };
+    let all = get(&app, "/docs/search/en.json?q=monitor").await?;
+    assert_eq!(all.status, StatusCode::OK);
+    let every = results(&all)?;
+    assert_eq!(every, 6, "three pages, each with a section");
+
+    for (limit, expected) in [
+        ("abc", every),
+        ("0", every),
+        ("-3", every),
+        ("", every),
+        ("Infinity", every),
+        ("1000", every),
+        ("2.9", 2),
+        ("1e0", 1),
+        ("0.5", 1),
+        ("%204%20", 4),
+        ("0x2", 2),
+    ] {
+        let answer = get(
+            &app,
+            &format!("/docs/search/en.json?q=monitor&limit={limit}"),
+        )
+        .await?;
+        assert_eq!(answer.status, StatusCode::OK, "limit={limit}");
+        assert_eq!(results(&answer)?, expected, "limit={limit}");
+    }
+    let twice = get(&app, "/docs/search/en.json?q=monitor&limit=1&limit=2").await?;
+    assert_eq!(results(&twice)?, every, "two limits are NaN to Number()");
+
+    let two_queries = get(&app, "/docs/search/en.json?q=monitor&q=ping").await?;
+    assert_eq!(two_queries.status, StatusCode::OK);
+    assert_eq!(
+        json(&two_queries)?,
+        serde_json::json!({ "query": "", "results": [], "words": [] })
+    );
+    assert_eq!(
+        two_queries.header("cache-control"),
+        Some("public, max-age=300")
+    );
+
+    // rank() cuts the query to 100 characters first, then trims it.
+    let spaced = format!("/docs/search/en.json?q={}monitor", "%20".repeat(100));
+    assert_eq!(
+        json(&get(&app, &spaced).await?)?,
+        serde_json::json!({ "query": "", "results": [], "words": [] })
+    );
     Ok(())
 }
