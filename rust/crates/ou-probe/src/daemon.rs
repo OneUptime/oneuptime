@@ -152,7 +152,7 @@ impl ProbeDaemon {
                     .await
                     .is_err()
                 {
-                    tracing::error!(
+                    let message = format!(
                         "Monitor {} ({}) did not finish probing within {deadline_ms}ms. Abandoning \
                          this check \u{2014} the monitor implementation is not settling. Raise \
                          PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if this monitor legitimately needs \
@@ -160,6 +160,7 @@ impl ProbeDaemon {
                         monitor_label(&monitor, &["_id", "id"]),
                         monitor_label(&monitor, &["monitorType"]),
                     );
+                    tracing::error!("{message}");
                 }
             });
         }
@@ -775,8 +776,8 @@ mod tests {
         let target_addr = target.local_addr()?;
         let silent = tokio::spawn(async move {
             let mut held = Vec::new();
-            while let Ok((stream, _)) = target.accept().await {
-                held.push(stream);
+            loop {
+                held.push(target.accept().await);
             }
         });
         let monitor = json!({
@@ -788,23 +789,14 @@ mod tests {
                 "monitorDestination": format!("http://{target_addr}/"),
             }] }
         });
-        let ingested = Arc::new(AtomicUsize::new(0));
-        let ingest_count = Arc::clone(&ingested);
-        let app = Router::new()
-            .route(
-                "/probe-ingest/monitor/list",
-                post(move || {
-                    let monitor = monitor.clone();
-                    async move { Json(json!([monitor])) }
-                }),
-            )
-            .route(
-                "/probe-ingest/probe/response/ingest-batch",
-                post(move || {
-                    ingest_count.fetch_add(1, Ordering::SeqCst);
-                    async { StatusCode::OK }
-                }),
-            );
+        // Every request is recorded and answered with the monitor list.
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&requested);
+        let app = Router::new().fallback(move |uri: axum::http::Uri| {
+            record.lock().push(uri.path().to_string());
+            let monitor = monitor.clone();
+            async move { Json(json!([monitor])) }
+        });
         let base = format!("http://{}", serve(app).await?);
         let config = daemon_config(&base, &[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "1000")])?;
         let exec = MonitorExecutor::from_config(&config)
@@ -831,7 +823,8 @@ mod tests {
         );
         daemon.batcher().flush().await;
         assert_eq!(daemon.batcher().pending_count(), 0);
-        assert_eq!(ingested.load(Ordering::SeqCst), 0);
+        // The monitor list was fetched, and nothing was ever reported.
+        assert_eq!(*requested.lock(), ["/probe-ingest/monitor/list"]);
         Ok(())
     }
 

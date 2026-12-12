@@ -1221,8 +1221,8 @@ mod tests {
         let addr = listener.local_addr()?;
         let silent = tokio::spawn(async move {
             let mut held = Vec::new();
-            while let Ok((stream, _)) = listener.accept().await {
-                held.push(stream);
+            loop {
+                held.push(listener.accept().await);
             }
         });
         let started = std::time::Instant::now();
