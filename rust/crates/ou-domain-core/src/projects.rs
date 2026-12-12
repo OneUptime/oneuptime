@@ -2,7 +2,9 @@
 //! `ProjectProductsAPI`, `ProjectSsoAPI`, `ProjectOidcAPI`, `MemberOnboardingAPI`),
 //! and `TeamMemberAPI`.
 
-use crate::state::{CoreDomainState, MemberOnboardingState, ProjectRecord, TeamMemberRecord};
+use crate::state::{
+    CoreDomainState, MemberOnboardingState, ProjectRecord, TeamMemberRecord, UserRecord,
+};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_master_admin,
@@ -197,9 +199,7 @@ pub(crate) async fn remove_user_memberships_in_project(
     enforce_team_minimum_member_invariant(state, project_id, &set).await?;
     let mut removed = 0usize;
     for id in to_remove {
-        if state.store.delete_team_member(&id).await? {
-            removed += 1;
-        }
+        removed += usize::from(state.store.delete_team_member(&id).await?);
     }
     Ok(removed)
 }
@@ -490,11 +490,14 @@ async fn get_telemetry_retention_limits(
     })))
 }
 
-async fn eligible_local_sign_in_member_ids(
+/// The project's people, other than the caller and master administrators,
+/// who saved a way to sign in of their own - as they were read, so the
+/// callers change exactly the accounts they counted.
+async fn eligible_local_sign_in_members(
     state: &CoreDomainState,
     project_id: &str,
     caller_user_id: &str,
-) -> Result<Vec<String>, DomainError> {
+) -> Result<Vec<UserRecord>, DomainError> {
     let members = state.store.list_team_members_in_project(project_id).await?;
     let mut seen = HashSet::new();
     let mut eligible = Vec::new();
@@ -510,11 +513,24 @@ async fn eligible_local_sign_in_member_ids(
                     || user.password_hash.is_some()
                     || user.enable_two_factor_auth)
             {
-                eligible.push(lower);
+                eligible.push(user);
             }
         }
     }
     Ok(eligible)
+}
+
+/// Forgets every way `user` saved to sign in of their own.
+fn clear_saved_sign_in(mut user: UserRecord) -> UserRecord {
+    user.password_hash = None;
+    user.password_salt = None;
+    user.has_local_sign_in = false;
+    user.enable_two_factor_auth = false;
+    user.totp_secret = None;
+    user.totp_verified = false;
+    user.backup_code_hashes.clear();
+    user.webauthn_credentials.clear();
+    user
 }
 
 async fn get_saved_sign_in_settings(
@@ -542,7 +558,7 @@ async fn get_saved_sign_in_settings(
     let project = require_project(&state, &project_id).await?;
     let managed = project.require_sso_for_login && project.manage_sign_in_with_sso;
     let eligible = if managed {
-        eligible_local_sign_in_member_ids(&state, &project_id, &caller_id).await?
+        eligible_local_sign_in_members(&state, &project_id, &caller_id).await?
     } else {
         Vec::new()
     };
@@ -583,21 +599,10 @@ async fn clear_saved_sign_in_settings(
         ));
     }
 
-    let eligible = eligible_local_sign_in_member_ids(&state, &project_id, &caller_id).await?;
-    let mut cleared = 0usize;
-    for uid in eligible {
-        if let Some(mut user) = state.store.get_user(&uid).await? {
-            user.password_hash = None;
-            user.password_salt = None;
-            user.has_local_sign_in = false;
-            user.enable_two_factor_auth = false;
-            user.totp_secret = None;
-            user.totp_verified = false;
-            user.backup_code_hashes.clear();
-            user.webauthn_credentials.clear();
-            state.store.upsert_user(user).await?;
-            cleared += 1;
-        }
+    let eligible = eligible_local_sign_in_members(&state, &project_id, &caller_id).await?;
+    let cleared = eligible.len();
+    for user in eligible {
+        state.store.upsert_user(clear_saved_sign_in(user)).await?;
     }
     Ok(Json(json!({
         "projectId": project_id,
@@ -640,21 +645,19 @@ async fn get_saved_sign_in_settings_people(
         })
         .unwrap_or_default();
 
-    let eligible = eligible_local_sign_in_member_ids(&state, &project_id, &caller_id).await?;
-    let mut people = Vec::new();
-    for uid in eligible {
-        if !requested.is_empty() && !requested.contains(&uid) {
-            continue;
-        }
-        if let Some(user) = state.store.get_user(&uid).await? {
-            people.push(json!({
+    let people: Vec<Value> = eligible_local_sign_in_members(&state, &project_id, &caller_id)
+        .await?
+        .into_iter()
+        .filter(|user| requested.is_empty() || requested.contains(&user.id.to_ascii_lowercase()))
+        .map(|user| {
+            json!({
                 "userId": user.id,
                 "hasPassword": user.password_hash.is_some() || user.has_local_sign_in,
                 "hasTwoFactorAuth": user.enable_two_factor_auth,
                 "passkeyCount": user.webauthn_credentials.len(),
-            }));
-        }
-    }
+            })
+        })
+        .collect();
     Ok(Json(json!({
         "projectId": project_id,
         "people": people,
@@ -691,23 +694,16 @@ async fn clear_person_saved_sign_in_settings(
             CLEAR_PROJECT_SIGN_IN_NEEDS_MANAGED_SSO_MESSAGE.to_string(),
         ));
     }
-    let eligible = eligible_local_sign_in_member_ids(&state, &project_id, &caller_id).await?;
-    if !eligible.iter().any(|u| u.eq_ignore_ascii_case(&target_uid)) {
-        return Err(DomainError::NotFound(
-            "No clearable saved sign-in settings found for this member.".to_string(),
-        ));
-    }
-    if let Some(mut user) = state.store.get_user(&target_uid).await? {
-        user.password_hash = None;
-        user.password_salt = None;
-        user.has_local_sign_in = false;
-        user.enable_two_factor_auth = false;
-        user.totp_secret = None;
-        user.totp_verified = false;
-        user.backup_code_hashes.clear();
-        user.webauthn_credentials.clear();
-        state.store.upsert_user(user).await?;
-    }
+    let user = eligible_local_sign_in_members(&state, &project_id, &caller_id)
+        .await?
+        .into_iter()
+        .find(|u| u.id.eq_ignore_ascii_case(&target_uid))
+        .ok_or_else(|| {
+            DomainError::NotFound(
+                "No clearable saved sign-in settings found for this member.".to_string(),
+            )
+        })?;
+    state.store.upsert_user(clear_saved_sign_in(user)).await?;
     Ok(Json(json!({
         "projectId": project_id,
         "userId": target_uid,
