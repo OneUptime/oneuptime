@@ -561,6 +561,7 @@ fn runs_into_nothing_in(root: &Value, path: &str) -> bool {
     current.is_some_and(|value| value.is_null())
 }
 
+/// One `{{...}}` of a template (`TemplatePlaceholder`).
 #[derive(Debug, Clone)]
 struct PlaceholderSpan<'a> {
     start: usize,
@@ -569,58 +570,119 @@ struct PlaceholderSpan<'a> {
     inner: &'a str,
 }
 
-fn find_first_placeholder(text: &str) -> Option<PlaceholderSpan<'_>> {
-    find_next_placeholder(text, 0)
+/// What JavaScript's `.` does not match: the four line terminators.
+fn is_line_terminator(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
-fn find_next_placeholder(text: &str, from: usize) -> Option<PlaceholderSpan<'_>> {
+/// Where the line `from` is on ends: its line terminator, or the end.
+fn line_end(text: &str, from: usize) -> usize {
+    text[from..]
+        .find(is_line_terminator)
+        .map_or(text.len(), |at| from + at)
+}
+
+/// Whether text right after `{{` opens one of a loop's own tags:
+/// `#each`, `/each` or `@index` followed by a word boundary.
+fn is_loop_tag(after_braces: &str) -> bool {
+    ["#each", "/each", "@index"].iter().any(|tag| {
+        after_braces.strip_prefix(tag).is_some_and(|rest| {
+            !rest
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    })
+}
+
+fn find_first_placeholder(text: &str) -> Option<PlaceholderSpan<'_>> {
+    find_next_placeholder(text, 0, false)
+}
+
+/// The next placeholder from `from`, as `/{{(.*?)}}|{{.*/g` finds them
+/// (`findTemplatePlaceholders`): `{{`, the fewest characters other than a
+/// line terminator, then `}}`. A `{{` with no `}}` after it on its line
+/// takes the rest of the line with it, unread. With `skip_loop_tags` a
+/// `{{` that opens `#each`, `/each` or `@index` is passed over, as
+/// `LOOP_VARIABLE_OR_REST_OF_LINE` passes over them.
+fn find_next_placeholder(
+    text: &str,
+    from: usize,
+    skip_loop_tags: bool,
+) -> Option<PlaceholderSpan<'_>> {
     let mut cursor = from;
-    while let Some(rel_open) = text[cursor..].find("{{") {
-        let open = cursor + rel_open;
+    loop {
+        let open = cursor + text[cursor..].find("{{")?;
         let inner_start = open + 2;
-        // Skip extra leading `{` (e.g. `{{{this}}}`) so inner braces match innermost placeholder
-        if text[inner_start..].starts_with('{') {
+        if skip_loop_tags && is_loop_tag(&text[inner_start..]) {
             cursor = open + 1;
             continue;
         }
-        let rest = &text[inner_start..];
-        let rel_close = rest.find("}}")?;
-        let inner = &rest[..rel_close];
-        if inner.contains('\n') || inner.contains('\r') || inner.contains("{{") {
-            cursor = inner_start;
+        let line_end = line_end(text, inner_start);
+        let Some(close) = text[inner_start..line_end].find("}}") else {
+            cursor = line_end;
             continue;
-        }
-        let end = inner_start + rel_close + 2;
+        };
+        let end = inner_start + close + 2;
         return Some(PlaceholderSpan {
             start: open,
             end,
             text: &text[open..end],
-            inner,
+            inner: &text[inner_start..inner_start + close],
         });
     }
-    None
 }
 
+/// The next `{{#each path}}` from `from`, as `EACH_OPENING_OR_REST_OF_LINE`
+/// finds it (`findEachOpening`): `{{#each`, whitespace (line breaks too),
+/// then the fewest characters other than a line terminator up to `}}`. One
+/// with no `}}` on its line takes the rest of the line with it, unread, up
+/// to a `{{#each` left open at the end of a line.
 fn find_each_opening(text: &str, from: usize) -> Option<PlaceholderSpan<'_>> {
+    const OPENING: &str = "{{#each";
     let mut cursor = from;
-    while let Some(rel) = text[cursor..].find("{{#each ") {
-        let start = cursor + rel;
-        let path_start = start + "{{#each ".len();
-        let rel_close = text[path_start..].find("}}")?;
-        let inner = &text[path_start..path_start + rel_close];
-        if inner.contains('\n') || inner.contains('\r') {
-            cursor = path_start;
+    loop {
+        let start = cursor + text[cursor..].find(OPENING)?;
+        let after_tag = start + OPENING.len();
+        let whitespace = text[after_tag..]
+            .find(|c: char| !js::is_js_whitespace(c))
+            .unwrap_or(text.len() - after_tag);
+        if whitespace == 0 {
+            cursor = start + 1;
             continue;
         }
-        let end = path_start + rel_close + 2;
+        let path_start = after_tag + whitespace;
+        let line_end = line_end(text, path_start);
+        let Some(close) = text[path_start..line_end].find("}}") else {
+            cursor = skip_rest_of_each_line(text, path_start);
+            continue;
+        };
+        let end = path_start + close + 2;
         return Some(PlaceholderSpan {
             start,
             end,
             text: &text[start..end],
-            inner,
+            inner: &text[path_start..path_start + close],
         });
     }
-    None
+}
+
+/// Where the rest of a line after an unclosed `{{#each` ends: at its line
+/// terminator, or before a `{{#each` that only whitespace and a line break
+/// (or the end) follow.
+fn skip_rest_of_each_line(text: &str, from: usize) -> usize {
+    let mut at = from;
+    for c in text[from..].chars() {
+        let left_open = text[at..].strip_prefix("{{#each").is_some_and(|rest| {
+            let run = rest.find(|c: char| !js::is_js_whitespace(c));
+            run.is_none_or(|run| rest[..run].contains(is_line_terminator))
+        });
+        if is_line_terminator(c) || left_open {
+            break;
+        }
+        at += c.len_utf8();
+    }
+    at
 }
 
 fn find_value(
@@ -711,14 +773,10 @@ fn replace_named_placeholders(
 ) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pos = 0usize;
-    while let Some(span) = find_next_placeholder(text, pos) {
+    while let Some(span) = find_next_placeholder(text, pos, skip_loop_tags) {
         out.push_str(&text[pos..span.start]);
-        let trimmed = span.inner.trim();
-        let is_loop_tag = skip_loop_tags
-            && (trimmed.starts_with("#each ") || trimmed == "/each" || trimmed == "@index");
-        if is_loop_tag {
-            out.push_str(span.text);
-        } else if let Some(found) = find_value(lookup_chain, trimmed, empty_values.as_deref_mut()) {
+        let trimmed = js::js_trim(span.inner);
+        if let Some(found) = find_value(lookup_chain, trimmed, empty_values.as_deref_mut()) {
             out.push_str(&write_slot_or_text(found, slots, empty_as_blank));
         } else {
             out.push_str(span.text);
@@ -748,7 +806,7 @@ fn render_each_loops(
         };
         *budget -= 1;
 
-        let array_path = open.inner.trim();
+        let array_path = js::js_trim(open.inner);
         let body_start = open.end;
         pending_text.push_str(&template[position..open.start]);
 
@@ -895,7 +953,7 @@ fn scan_value_for_var_refs(value: &Value, refs: &mut BTreeSet<WorkflowVariableRe
     match value {
         Value::String(s) => {
             let mut pos = 0usize;
-            while let Some(span) = find_next_placeholder(s, pos) {
+            while let Some(span) = find_next_placeholder(s, pos, false) {
                 let inner = span.inner.trim();
                 if let Some(rest) = inner.strip_prefix("local.variables.") {
                     let name = rest.split(['.', '[']).next().unwrap_or("").trim();
@@ -1103,6 +1161,59 @@ mod tests {
         // JavaScript reads half of the emoji; Rust text cannot hold it.
         let half = TemplateEngine::deep_find(&data, "a.s.2");
         assert_eq!(half, Some(json!("\u{FFFD}")));
+    }
+
+    #[test]
+    fn placeholders_are_found_as_nodes_patterns_find_them() {
+        let data = data();
+        let cases = [
+            // "{{", the fewest characters up to "}}", then "}}": "{a.b" and
+            // "a {{a.b" name nothing.
+            ("{{{a.b}}}", "{{{a.b}}}"),
+            ("{{a {{a.b}}", "{{a {{a.b}}"),
+            ("{{a.b}}}", "5}"),
+            ("{{}} {{ }}", "{{}} {{ }}"),
+            // No line terminator in between, U+2028 and U+2029 included: a
+            // "{{" with no "}}" on its line takes the rest of the line.
+            ("{{a.b\u{2028}}} {{a.b}}", "{{a.b\u{2028}}} 5"),
+            ("{{a.b\u{2029}}} {{a.b}}", "{{a.b\u{2029}}} 5"),
+            ("{{a.b\n}} {{a.b}}", "{{a.b\n}} 5"),
+            // "{{#each" takes any white space before its path, line breaks
+            // too, and none at all is no opening.
+            ("{{#each\tlist}}{{name}};{{/each}}", "n0;n1;null;"),
+            ("{{#each\nlist}}{{name}};{{/each}}", "n0;n1;null;"),
+            ("{{#each \n}}x{{/each}}", ""),
+            ("{{#eachlist}}x{{/each}}", "{{#eachlist}}x{{/each}}"),
+            ("{{#each   ", "{{#each   "),
+            // An opening with no "}}" on its line is passed over, up to a
+            // "{{#each" that only white space follows to the line's end.
+            (
+                "{{#each nope {{#each\nlist}}{{name}}{{/each}}",
+                "{{#each nope n0n1null",
+            ),
+            (
+                "{{#each nope {{#each  \n  list}}{{name}}{{/each}} {{a.b}}",
+                "{{#each nope n0n1null 5",
+            ),
+            ("{{#each nope\n{{a.b}}", "{{#each nope\n5"),
+            // A loop's own tags stand only with a word boundary after them.
+            (
+                "{{#each list}}{{@index}}{{@index x}}{{ @index}}{{/each}}",
+                "0{{@index x}}{{ @index}}1{{@index x}}{{ @index}}2{{@index x}}{{ @index}}",
+            ),
+        ];
+        let rendered: Vec<(&str, String)> = cases
+            .iter()
+            .map(|(template, _)| {
+                let text = TemplateEngine::render_string(&data, template, false, None);
+                (*template, text)
+            })
+            .collect();
+        let expected: Vec<(&str, String)> = cases
+            .iter()
+            .map(|(template, text)| (*template, (*text).to_string()))
+            .collect();
+        assert_eq!(rendered, expected);
     }
 
     #[test]
