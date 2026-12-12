@@ -276,7 +276,9 @@ async fn a_code_issued_for_another_row_or_the_stored_digest_is_a_wrong_code() ->
 async fn a_resend_issues_a_fresh_code_that_then_verifies() -> TestResult {
     for kind in KINDS {
         let fx = Fixture::new()?;
-        let mut used_up = live_row(&fx, kind, ROW, OWNER, "000000");
+        // No code the server issues is "used-up", so the fresh digest can
+        // never be the old one by chance.
+        let mut used_up = live_row(&fx, kind, ROW, OWNER, "used-up");
         used_up.verification_failed_attempts = 5;
         used_up.verification_code_sent_at_ms = Some(fx.now_ms() - 61_000);
         fx.store.insert_notification_channel(used_up);
@@ -292,7 +294,7 @@ async fn a_resend_issues_a_fresh_code_that_then_verifies() -> TestResult {
         );
         assert_ne!(
             fresh.verification_code_digest,
-            live_row(&fx, kind, ROW, OWNER, "000000").verification_code_digest
+            live_row(&fx, kind, ROW, OWNER, "used-up").verification_code_digest
         );
     }
     Ok(())
