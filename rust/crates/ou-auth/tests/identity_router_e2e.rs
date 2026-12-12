@@ -650,7 +650,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     assert_eq!(st, StatusCode::OK);
 
     app.store
-        .seed_reseller("res-1", "partner", "ResellerPass1!", &app.secret)?;
+        .seed_reseller("res-1", "partner", "ResellerPass1!");
     let (st, _, res_auth) = app
         .post_json(
             "/api/identity/reseller/auth/res-1",
@@ -659,7 +659,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert!(res_auth["token"].is_string());
+    assert!(res_auth["access"].is_string());
 
     let (st, _, cert_bytes) = app
         .get_req("/api/identity/saml-signing-certificate", &[])

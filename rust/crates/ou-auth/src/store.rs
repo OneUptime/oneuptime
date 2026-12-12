@@ -2,7 +2,7 @@
 //! (`InMemoryIdentityStore`) for end-to-end Identity, Session, SSO/OIDC, Passkey,
 //! and StatusPage/Dashboard/Form Private User routes.
 
-use crate::crypto_tokens::{generate_opaque_token, PasswordHash};
+use crate::crypto_tokens::generate_opaque_token;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::saml::{GlobalSsoAttachment, SsoTeamMembershipOutcome};
 use crate::AuthError;
@@ -174,17 +174,16 @@ pub struct OidcProviderConfig {
     pub global_attachments: Vec<GlobalSsoAttachment>,
 }
 
-/// Reseller partner credential record.
+/// Reseller partner credential record (`Reseller` in Node).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResellerRecord {
-    /// Reseller UUID / ID.
+    /// The reseller's id in its sign-in route (`Reseller.resellerId`).
     pub id: String,
     /// Username.
     pub username: String,
-    /// Plain/hashed password check (stored hashed via `PasswordHash`).
-    pub password_hash: String,
-    /// Salt.
-    pub password_salt: Option<String>,
+    /// The password as Node keeps it (`Reseller.password`, text OneUptime
+    /// staff set), compared in constant time at sign-in.
+    pub password: String,
 }
 
 /// Private-access resource scope (StatusPage, Dashboard, or Form).
@@ -517,26 +516,16 @@ impl InMemoryIdentityStore {
             .insert(invitation.token.clone(), invitation);
     }
 
-    /// Seeds a reseller account with a hashed password.
-    pub fn seed_reseller(
-        &self,
-        id: &str,
-        username: &str,
-        plain_password: &str,
-        secret: &str,
-    ) -> Result<(), AuthError> {
-        let salt = PasswordHash::generate_salt();
-        let hash = PasswordHash::hash(plain_password, &salt, secret)?;
+    /// Seeds a reseller account.
+    pub fn seed_reseller(&self, id: &str, username: &str, password: &str) {
         self.inner.write().resellers.insert(
             id.to_string(),
             ResellerRecord {
                 id: id.to_string(),
                 username: username.to_string(),
-                password_hash: hash,
-                password_salt: Some(salt),
+                password: password.to_string(),
             },
         );
-        Ok(())
     }
 
     /// Seeds a StatusPage, Dashboard, or Form private-access resource.

@@ -363,3 +363,76 @@ fn authenticator_codes_match_otpauth_within_three_steps() -> TestResult {
     assert!(verify_totp_code(secret, &first, 0));
     Ok(())
 }
+
+/// Node's `/reseller/auth/:resellerid` (`Reseller.ts`): the reseller's
+/// password as Node keeps it (`Reseller.password`) compared in constant
+/// time, the partner's token answered as `access` and good for a year, and
+/// every wrong answer the same refusal.
+#[tokio::test]
+async fn a_reseller_signs_in_as_node_answers_it() -> TestResult {
+    use ou_auth::crypto_tokens::{DecodeOptions, JsonWebToken, JsonWebTokenPurpose};
+    let app = App::new()?;
+    app.store
+        .seed_reseller("appsumo", "partner", "Reseller-Pass-1");
+
+    let (status, _, body) = app
+        .post(
+            "/api/identity/reseller/auth/appsumo",
+            json!({ "username": "partner", "password": "Reseller-Pass-1" }),
+            &[],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let access = body["access"].as_str().ok_or("access")?;
+    let decoded = JsonWebToken::verify_for_purpose(
+        &app.state.config.token_signing_key,
+        access,
+        JsonWebTokenPurpose::Reseller,
+        DecodeOptions::default(),
+    )?;
+    assert_eq!(decoded.claims["resellerId"], "appsumo");
+    let lifetime =
+        decoded.expires_at_ms.unwrap_or_default() - decoded.issued_at_ms.unwrap_or_default();
+    assert_eq!(lifetime, 365 * 24 * 60 * 60 * 1000);
+
+    for (route, wrong) in [
+        (
+            "appsumo",
+            json!({ "username": "partner", "password": "wrong" }),
+        ),
+        (
+            "appsumo",
+            json!({ "username": "someone", "password": "Reseller-Pass-1" }),
+        ),
+        (
+            "nobody",
+            json!({ "username": "partner", "password": "Reseller-Pass-1" }),
+        ),
+    ] {
+        let (status, _, body) = app
+            .post(&format!("/api/identity/reseller/auth/{route}"), wrong, &[])
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body["message"],
+            "Reseller not found or username and password is incorrect"
+        );
+    }
+    for (missing, message) in [
+        (
+            json!({ "password": "Reseller-Pass-1" }),
+            "Username not found",
+        ),
+        (
+            json!({ "username": "partner", "password": "" }),
+            "Password not found",
+        ),
+    ] {
+        let (status, _, body) = app
+            .post("/api/identity/reseller/auth/appsumo", missing, &[])
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["message"], message);
+    }
+    Ok(())
+}

@@ -1674,40 +1674,39 @@ async fn handle_send_sso_sign_in_links(
         .into_response())
 }
 
+/// Node's `Reseller.ts`: a reseller partner signs in with the username and
+/// password OneUptime staff set for it, and gets a token that names it, for a
+/// year, as `access`. Every wrong answer is the same refusal.
 async fn handle_reseller_auth(
     State(state): State<Arc<IdentityAppState>>,
     Path(reseller_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let data = payload_data(&body);
-    let username = CredentialGuard::assert_present(field_str(data, "username"), "Username", None)?;
-    let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
+    const REFUSED: &str = "Reseller not found or username and password is incorrect";
+    const RESELLER_TOKEN_LIFETIME_SECONDS: i64 = 365 * 24 * 60 * 60;
+    let present = |key: &str| field_str(&body, key).filter(|s| !s.is_empty());
+    let username =
+        present("username").ok_or_else(|| AuthError::BadData("Username not found".to_string()))?;
+    let password =
+        present("password").ok_or_else(|| AuthError::BadData("Password not found".to_string()))?;
     let reseller = state
         .store
         .find_reseller(&reseller_id)
         .await?
-        .filter(|r| r.username == username)
-        .ok_or_else(|| AuthError::BadData("Invalid reseller credentials.".to_string()))?;
-    let ok = PasswordHash::verify(
-        password,
-        &reseller.password_hash,
-        reseller.password_salt.as_deref(),
-        &state.config.encryption_secret,
-    )?;
-    if !ok {
-        return Err(AuthError::BadData(
-            "Invalid reseller credentials.".to_string(),
-        ));
+        .filter(|r| r.username == username && !r.password.is_empty())
+        .ok_or_else(|| AuthError::BadData(REFUSED.to_string()))?;
+    if !PasswordHash::timing_safe_equal(password, &reseller.password) {
+        return Err(AuthError::BadData(REFUSED.to_string()));
     }
     let token = JsonWebToken::sign_reseller_token(
         &state.config.token_signing_key,
         &ResellerClaims {
             reseller_id: reseller.id,
         },
-        24 * 3600,
+        RESELLER_TOKEN_LIFETIME_SECONDS,
         None,
     )?;
-    Ok((StatusCode::OK, Json(json!({ "token": token }))).into_response())
+    Ok((StatusCode::OK, Json(json!({ "access": token }))).into_response())
 }
 
 async fn handle_mobile_sso_exchange(
