@@ -12,7 +12,17 @@ use crate::components::{
 };
 use crate::types::WorkflowError;
 
-/// Generates dynamic BaseModel triggers and CRUD actions for a single `ou-schema-ir` table.
+/// Tables Node offers no Create, Update or Delete step for, as OneUptime
+/// alone writes them (`EnableWorkflowOn.writeSteps: false`): the schema IR
+/// does not carry that setting.
+const TABLES_WITHOUT_WRITE_STEPS: &[&str] = &["IncomingCallLog"];
+
+/// The steps and triggers Node's `BaseModelComponent.getComponents` offers
+/// for a table: the Find steps where workflows read it, the Create, Update
+/// and Delete steps and triggers where they write it, and On Create or
+/// Update where they both create and update it. A Many step is titled with
+/// the plural name ("Find Many Labels"). The arguments listed as JSON are
+/// those Node types JSON, Query or Select, which a run fills in as JSON.
 pub fn base_model_descriptors_for_table(table: &PgTableDescriptor) -> Vec<ComponentDescriptor> {
     if !(table.workflow_create
         || table.workflow_read
@@ -23,6 +33,7 @@ pub fn base_model_descriptors_for_table(table: &PgTableDescriptor) -> Vec<Compon
     }
 
     let model_id = pascal_case_to_dashes(table.table_name);
+    let writes = !TABLES_WITHOUT_WRITE_STEPS.contains(&table.table_name);
     let mut out = Vec::new();
 
     let mut mk = |suffix: &str,
@@ -31,9 +42,14 @@ pub fn base_model_descriptors_for_table(table: &PgTableDescriptor) -> Vec<Compon
                   is_trigger: bool,
                   dry_run: bool,
                   json_args: &[&str]| {
+        let name = if suffix.ends_with("-many") {
+            table.plural_name
+        } else {
+            table.singular_name
+        };
         out.push(ComponentDescriptor {
             id: format!("{model_id}-{suffix}"),
-            title: format!("{title_prefix} {}", table.singular_name),
+            title: format!("{title_prefix} {name}"),
             category,
             is_trigger,
             is_dry_run_executable: dry_run,
@@ -58,21 +74,24 @@ pub fn base_model_descriptors_for_table(table: &PgTableDescriptor) -> Vec<Compon
             true,
             &["select"],
         );
+    }
+    if table.workflow_create && writes {
         mk(
             "create-one",
             "Create One",
             ComponentCategory::BaseModelAction,
             false,
             false,
-            &["data"],
+            &["json"],
         );
+        // Its JSON Array is a list of JSON, which Node does not fill in as JSON.
         mk(
             "create-many",
             "Create Many",
             ComponentCategory::BaseModelAction,
             false,
             false,
-            &["data"],
+            &[],
         );
     }
     if table.workflow_read {
@@ -102,6 +121,8 @@ pub fn base_model_descriptors_for_table(table: &PgTableDescriptor) -> Vec<Compon
             true,
             &["select", "listen-on"],
         );
+    }
+    if table.workflow_update && writes {
         mk(
             "update-one",
             "Update One",
@@ -130,14 +151,17 @@ pub fn base_model_descriptors_for_table(table: &PgTableDescriptor) -> Vec<Compon
         );
     }
     if table.workflow_delete {
+        // On Delete has no settings in Node.
         mk(
             "on-delete",
             "On Delete",
             ComponentCategory::BaseModelTrigger,
             true,
             true,
-            &["select"],
+            &[],
         );
+    }
+    if table.workflow_delete && writes {
         mk(
             "delete-one",
             "Delete One",
@@ -302,5 +326,165 @@ fn extract_json_map(val: Option<&Value>) -> Map<String, Value> {
         Some(Value::Object(m)) => m.clone(),
         Some(Value::String(s)) => serde_json::from_str::<Map<String, Value>>(s).unwrap_or_default(),
         _ => Map::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Expected values are what Node's steps and triggers do with the same
+    //! arguments, run against a database holding the same records.
+
+    use super::*;
+    use ou_schema_ir::pg_tables;
+
+    fn table(name: &str) -> Result<&'static PgTableDescriptor, String> {
+        pg_tables()
+            .iter()
+            .find(|table| table.table_name == name)
+            .ok_or(format!("no table {name}"))
+    }
+
+    #[test]
+    fn a_table_offers_node_s_steps_and_triggers() -> Result<(), String> {
+        let offered: Vec<Value> = base_model_descriptors_for_table(table("Label")?)
+            .into_iter()
+            .map(|desc| {
+                json!([
+                    desc.id,
+                    desc.title,
+                    desc.category == ComponentCategory::BaseModelTrigger,
+                    desc.is_trigger,
+                    desc.is_dry_run_executable,
+                    desc.out_ports,
+                    desc.json_argument_ids,
+                    desc.table_name
+                ])
+            })
+            .collect();
+        let step = |id: &str, title: &str, dry_run: bool, json: Value| {
+            json!([
+                id,
+                title,
+                false,
+                false,
+                dry_run,
+                ["success", "error"],
+                json,
+                "Label"
+            ])
+        };
+        let trigger = |id: &str, title: &str, json: Value| {
+            json!([id, title, true, true, true, ["success"], json, "Label"])
+        };
+        assert_eq!(
+            offered,
+            vec![
+                trigger("label-on-create", "On Create Label", json!(["select"])),
+                step(
+                    "label-create-one",
+                    "Create One Label",
+                    false,
+                    json!(["json"])
+                ),
+                step("label-create-many", "Create Many Labels", false, json!([])),
+                step(
+                    "label-find-one",
+                    "Find One Label",
+                    true,
+                    json!(["query", "select"])
+                ),
+                step(
+                    "label-find-many",
+                    "Find Many Labels",
+                    true,
+                    json!(["query", "select"])
+                ),
+                trigger(
+                    "label-on-update",
+                    "On Update Label",
+                    json!(["select", "listen-on"])
+                ),
+                step(
+                    "label-update-one",
+                    "Update One Label",
+                    false,
+                    json!(["query", "data"])
+                ),
+                step(
+                    "label-update-many",
+                    "Update Many Labels",
+                    false,
+                    json!(["query", "data"])
+                ),
+                trigger(
+                    "label-on-create-or-update",
+                    "On Create or Update Label",
+                    json!(["select", "listen-on"])
+                ),
+                trigger("label-on-delete", "On Delete Label", json!([])),
+                step(
+                    "label-delete-one",
+                    "Delete One Label",
+                    false,
+                    json!(["query"])
+                ),
+                step(
+                    "label-delete-many",
+                    "Delete Many Labels",
+                    false,
+                    json!(["query"])
+                ),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_table_offers_only_what_workflows_may_do_with_it() -> Result<(), String> {
+        let ids = |name: &str| -> Result<Vec<String>, String> {
+            Ok(base_model_descriptors_for_table(table(name)?)
+                .into_iter()
+                .map(|desc| desc.id)
+                .collect())
+        };
+        // Workflows only read probes.
+        assert_eq!(ids("Probe")?, ["probe-find-one", "probe-find-many"]);
+        // They create, read and delete data assets, but do not update them.
+        assert_eq!(
+            ids("DataAsset")?,
+            [
+                "data-asset-on-create",
+                "data-asset-create-one",
+                "data-asset-create-many",
+                "data-asset-find-one",
+                "data-asset-find-many",
+                "data-asset-on-delete",
+                "data-asset-delete-one",
+                "data-asset-delete-many",
+            ]
+        );
+        // OneUptime alone writes incoming call logs: workflows hear of and
+        // read them.
+        assert_eq!(
+            ids("IncomingCallLog")?,
+            [
+                "incoming-call-log-on-create",
+                "incoming-call-log-find-one",
+                "incoming-call-log-find-many",
+                "incoming-call-log-on-update",
+                "incoming-call-log-on-create-or-update",
+            ]
+        );
+        let hidden = pg_tables()
+            .iter()
+            .find(|table| {
+                !(table.workflow_create
+                    || table.workflow_read
+                    || table.workflow_update
+                    || table.workflow_delete)
+            })
+            .ok_or("every table is offered")?;
+        assert!(base_model_descriptors_for_table(hidden).is_empty());
+        Ok(())
     }
 }
