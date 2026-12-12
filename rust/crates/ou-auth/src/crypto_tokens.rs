@@ -1,0 +1,2447 @@
+//! Cryptographic token signing, password hashing, strict purpose-bound HS256 JWTs,
+//! exact OneUptime cookie definitions, `CredentialGuard`, `MasterAdminTwoFactorRequirement`,
+//! TOTP (RFC 6238), and backup code verification.
+
+use crate::{AuthError, HttpProtocol};
+use chrono::{DateTime, Utc};
+use data_encoding::BASE32_NOPAD;
+use hmac::{Hmac, Mac};
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use subtle::ConstantTimeEq;
+use uuid::Uuid;
+
+// ============================================================================
+// 1. TokenSigningKey
+// ============================================================================
+
+/// 256-bit (32-byte) key represented as 64 lowercase hex characters.
+const INSTALLATION_KEY_BYTES: usize = 32;
+
+/// Key used to sign OneUptime's own tokens (JWTs, confirmation tokens, OIDC state cookies).
+///
+/// Uses operator-set `ENCRYPTION_SECRET` when it is not unset or a shipped placeholder
+/// (`"secret"`, `"please-change-this-to-random-value"`). Otherwise uses a loaded or
+/// freshly generated 64-lowercase-hex installation key.
+#[derive(Clone)]
+pub struct TokenSigningKey {
+    operator_secret: Option<String>,
+    installation_key: Option<String>,
+    process_key: String,
+}
+
+impl std::fmt::Debug for TokenSigningKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenSigningKey")
+            .field(
+                "is_encryption_secret_used",
+                &self.is_encryption_secret_used(),
+            )
+            .field(
+                "is_installation_key_loaded",
+                &self.is_installation_key_loaded(),
+            )
+            .finish()
+    }
+}
+
+impl TokenSigningKey {
+    /// Constructs a `TokenSigningKey` from an optional `ENCRYPTION_SECRET`.
+    pub fn from_encryption_secret(secret: Option<&str>) -> Self {
+        let operator_secret = if ou_crypto::is_encryption_secret_insecure(secret) {
+            None
+        } else {
+            secret.map(ToString::to_string)
+        };
+        Self {
+            operator_secret,
+            installation_key: None,
+            process_key: Self::generate_installation_key(),
+        }
+    }
+
+    /// Generates 256 bits of CSPRNG entropy encoded as 64 lowercase hex characters.
+    pub fn generate_installation_key() -> String {
+        let mut buf = [0u8; INSTALLATION_KEY_BYTES];
+        rand::rngs::OsRng.fill_bytes(&mut buf);
+        hex::encode(buf)
+    }
+
+    /// Returns `true` if `key` is exactly 64 lowercase ASCII hexadecimal characters.
+    pub fn is_well_formed_installation_key(key: &str) -> bool {
+        key.len() == INSTALLATION_KEY_BYTES * 2
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    /// Loads a persisted 64-hex installation key (used when `ENCRYPTION_SECRET` is a placeholder).
+    pub fn use_installation_key(&mut self, key: impl Into<String>) -> Result<(), AuthError> {
+        let k = key.into();
+        if !Self::is_well_formed_installation_key(&k) {
+            return Err(AuthError::BadData(
+                "The stored token signing key is not 64 hexadecimal characters, so OneUptime will not sign with it."
+                    .to_string(),
+            ));
+        }
+        self.installation_key = Some(k);
+        Ok(())
+    }
+
+    /// Whether the operator's `ENCRYPTION_SECRET` is active as the signing key.
+    pub fn is_encryption_secret_used(&self) -> bool {
+        self.operator_secret.is_some()
+    }
+
+    /// Whether an installation key has been explicitly loaded.
+    pub fn is_installation_key_loaded(&self) -> bool {
+        self.installation_key.is_some()
+    }
+
+    /// Returns the active signing key material.
+    pub fn active_key(&self) -> &str {
+        if let Some(ref sec) = self.operator_secret {
+            return sec;
+        }
+        if let Some(ref inst) = self.installation_key {
+            return inst;
+        }
+        &self.process_key
+    }
+
+    /// Derives a purpose-bound 32-byte key: `HMAC-SHA256(key = active_key, message = label)`.
+    pub fn derive_key(&self, label: &str) -> [u8; 32] {
+        ou_crypto::derive_purpose_key(self.active_key(), label)
+    }
+}
+
+// ============================================================================
+// 2. PasswordHash (scrypt + HMAC-SHA256 pepper + rotation + anti-enumeration)
+// ============================================================================
+
+/// Current scrypt prefix written for new password hashes.
+pub const PASSWORD_HASH_CURRENT_PREFIX: &str = "scrypt$N=16384,r=8,p=1$";
+
+/// Outcome of verifying a password with rotation support.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordVerifyOutcome {
+    /// Whether the password matched either current or previous secret.
+    pub matched: bool,
+    /// Whether the match came from `ENCRYPTION_SECRET_PREVIOUS` (caller should re-hash).
+    pub matched_previous_secret: bool,
+    /// Whether the stored hash should be upgraded to current scrypt parameters or current secret.
+    pub needs_upgrade: bool,
+}
+
+/// Password hashing, legacy fallback, key rotation, and anti-enumeration helpers.
+#[derive(Debug, Clone, Copy)]
+pub struct PasswordHash;
+
+impl PasswordHash {
+    /// Generates a random 64-lowercase-hex-char salt (32 CSPRNG bytes).
+    pub fn generate_salt() -> String {
+        ou_crypto::generate_password_salt()
+    }
+
+    /// Parses a stored scrypt hash with strict parameter ceilings (`N <= 2^20`, `r <= 32`, `p <= 16`).
+    pub fn parse(stored: &str) -> Option<ou_crypto::ParsedScryptHash> {
+        ou_crypto::parse_scrypt_hash(stored)
+    }
+
+    /// Hashes `plain` with `salt` and `encryption_secret` pepper into
+    /// `scrypt$N=16384,r=8,p=1$<64 hex>`.
+    pub fn hash(plain: &str, salt: &str, encryption_secret: &str) -> Result<String, AuthError> {
+        ou_crypto::hash_password(plain, salt, encryption_secret).map_err(AuthError::from)
+    }
+
+    /// Returns `true` if `stored` is non-empty and not using the current scrypt prefix.
+    pub fn needs_upgrade(stored: &str) -> bool {
+        if stored.is_empty() {
+            return false;
+        }
+        ou_crypto::password_needs_upgrade(stored)
+    }
+
+    /// Legacy salted SHA-256 (`SHA256("v2:<salt>:<secret>:<value>")`).
+    pub fn legacy_hash_v2(plain: &str, secret: &str, salt: &str) -> String {
+        ou_crypto::legacy_hash_v2(plain, secret, salt)
+    }
+
+    /// Legacy bare SHA-256 (`SHA256("<secret><value>")`).
+    pub fn legacy_hash_bare(plain: &str, secret: &str) -> String {
+        ou_crypto::legacy_hash_bare(plain, secret)
+    }
+
+    /// Constant-time string comparison (SHA-256 hashed fixed-length compare via `subtle`).
+    pub fn timing_safe_equal(a: &str, b: &str) -> bool {
+        ou_crypto::timing_safe_equal(a, b)
+    }
+
+    /// Verifies `plain` against `stored` using `secret`.
+    ///
+    /// For legacy SHA-256 hashes, also spends a dummy scrypt derivation so timing matches
+    /// scrypt verification (anti-enumeration parity with `PasswordHash.ts`).
+    pub fn verify(
+        plain: &str,
+        stored: &str,
+        salt: Option<&str>,
+        secret: &str,
+    ) -> Result<bool, AuthError> {
+        if plain.is_empty() || stored.is_empty() {
+            return Ok(false);
+        }
+        let is_scrypt = Self::parse(stored).is_some();
+        let matched = ou_crypto::verify_password(plain, stored, salt, secret)?;
+        if !is_scrypt {
+            Self::spend_single_derivation(plain, secret)?;
+        }
+        Ok(matched)
+    }
+
+    /// Verifies `plain` against `current_secret`, falling back to `previous_secret` when set.
+    pub fn verify_with_rotation(
+        plain: &str,
+        stored: &str,
+        salt: Option<&str>,
+        current_secret: &str,
+        previous_secret: Option<&str>,
+    ) -> Result<PasswordVerifyOutcome, AuthError> {
+        if Self::verify(plain, stored, salt, current_secret)? {
+            return Ok(PasswordVerifyOutcome {
+                matched: true,
+                matched_previous_secret: false,
+                needs_upgrade: Self::needs_upgrade(stored),
+            });
+        }
+        if let Some(prev) = previous_secret.filter(|p| !p.is_empty() && *p != current_secret) {
+            if Self::verify(plain, stored, salt, prev)? {
+                return Ok(PasswordVerifyOutcome {
+                    matched: true,
+                    matched_previous_secret: true,
+                    needs_upgrade: true,
+                });
+            }
+        }
+        Ok(PasswordVerifyOutcome {
+            matched: false,
+            matched_previous_secret: false,
+            needs_upgrade: false,
+        })
+    }
+
+    /// Anti-enumeration dummy work for sign-ins with no account or no password set:
+    /// spends 1 scrypt derivation (or 2 while `ENCRYPTION_SECRET_PREVIOUS` is active).
+    pub fn spend_verification_time(
+        plain: &str,
+        current_secret: &str,
+        previous_secret: Option<&str>,
+    ) -> Result<(), AuthError> {
+        if plain.is_empty() {
+            return Ok(());
+        }
+        Self::spend_single_derivation(plain, current_secret)?;
+        if previous_secret
+            .filter(|p| !p.is_empty() && *p != current_secret)
+            .is_some()
+        {
+            Self::spend_single_derivation(plain, current_secret)?;
+        }
+        Ok(())
+    }
+
+    fn spend_single_derivation(plain: &str, secret: &str) -> Result<(), AuthError> {
+        let salt = Self::generate_salt();
+        let _ = ou_crypto::hash_password(plain, &salt, secret)?;
+        Ok(())
+    }
+}
+
+// ============================================================================
+// 3. JsonWebToken & Strict JsonWebTokenPurpose Enforcement
+// ============================================================================
+
+/// Default / maximum access token lifetime in seconds (15 minutes).
+pub const DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS: i64 = 15 * 60;
+
+/// Legacy rolling-upgrade max access token lifetime in seconds (15 minutes).
+pub const EARLIER_RELEASE_ACCESS_TOKEN_LIFETIME_SECONDS: i64 = 15 * 60;
+
+/// Default SSO sign-in proof lifetime in seconds (30 days).
+pub const SSO_SIGN_IN_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
+
+/// Exact wire message when a JWT is rejected.
+pub const INVALID_TOKEN_MESSAGE: &str = "AccessToken is invalid or expired";
+
+/// Valid `ssoProviderType` values accepted on SSO tokens (including rolling-upgrade tolerance).
+pub const VALID_SSO_PROVIDER_TYPES: &[&str] = &[
+    "ProjectSSO",
+    "GlobalSSO",
+    "ProjectOIDC",
+    "GlobalOIDC",
+    "StatusPageSSO",
+    "StatusPageOIDC",
+    "DashboardSSO",
+    "DashboardOIDC",
+    "FormSSO",
+    "FormOIDC",
+];
+
+/// Strict purpose claim embedded in every OneUptime JWT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum JsonWebTokenPurpose {
+    /// Dashboard user session access token (`"user-session"`).
+    #[serde(rename = "user-session")]
+    UserSession,
+    /// Browser sign-out cookie token (`"user-session-sign-out"`).
+    #[serde(rename = "user-session-sign-out")]
+    UserSessionSignOut,
+    /// Project or Global SSO sign-in proof (`"sso-sign-in"`).
+    #[serde(rename = "sso-sign-in")]
+    SsoSignIn,
+    /// Status page private user access token (`"status-page-session"`).
+    #[serde(rename = "status-page-session")]
+    StatusPageSession,
+    /// Status page private user sign-out cookie token (`"status-page-session-sign-out"`).
+    #[serde(rename = "status-page-session-sign-out")]
+    StatusPageSessionSignOut,
+    /// Dashboard private user access token (`"dashboard-private-user-session"`).
+    #[serde(rename = "dashboard-private-user-session")]
+    DashboardPrivateUserSession,
+    /// Dashboard private user sign-out cookie token (`"dashboard-private-user-session-sign-out"`).
+    #[serde(rename = "dashboard-private-user-session-sign-out")]
+    DashboardPrivateUserSessionSignOut,
+    /// Form private user access token (`"form-private-user-session"`).
+    #[serde(rename = "form-private-user-session")]
+    FormPrivateUserSession,
+    /// Form private user sign-out cookie token (`"form-private-user-session-sign-out"`).
+    #[serde(rename = "form-private-user-session-sign-out")]
+    FormPrivateUserSessionSignOut,
+    /// Reseller partner authentication token (`"reseller"`).
+    #[serde(rename = "reseller")]
+    Reseller,
+    /// Project SSO new-account confirmation token (`"project-sso-confirmation"`).
+    #[serde(rename = "project-sso-confirmation")]
+    ProjectSsoConfirmation,
+}
+
+impl JsonWebTokenPurpose {
+    /// Exact wire string written to the JWT `"purpose"` claim.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UserSession => "user-session",
+            Self::UserSessionSignOut => "user-session-sign-out",
+            Self::SsoSignIn => "sso-sign-in",
+            Self::StatusPageSession => "status-page-session",
+            Self::StatusPageSessionSignOut => "status-page-session-sign-out",
+            Self::DashboardPrivateUserSession => "dashboard-private-user-session",
+            Self::DashboardPrivateUserSessionSignOut => "dashboard-private-user-session-sign-out",
+            Self::FormPrivateUserSession => "form-private-user-session",
+            Self::FormPrivateUserSessionSignOut => "form-private-user-session-sign-out",
+            Self::Reseller => "reseller",
+            Self::ProjectSsoConfirmation => "project-sso-confirmation",
+        }
+    }
+}
+
+/// Options controlling JWT verification.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DecodeOptions {
+    /// Accept an expired token (for `POST /identity/logout` ending its own session).
+    pub accept_expired: bool,
+    /// Explicit timestamp for deterministic verification in tests.
+    pub now: Option<DateTime<Utc>>,
+}
+
+/// Claims for a dashboard user session access token (`JsonWebTokenPurpose::UserSession`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserSessionClaims {
+    /// User UUID.
+    pub user_id: String,
+    /// User email address.
+    pub email: String,
+    /// Display name.
+    pub name: String,
+    /// Optional timezone string.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    /// Whether this user is a master admin.
+    pub is_master_admin: bool,
+    /// Whether this was a global (non-project-SSO) login.
+    pub is_global_login: bool,
+    /// Active `UserSession` UUID.
+    pub session_id: String,
+    /// Optional sign-in timestamp in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed_in_at: Option<i64>,
+    /// Optional last-active timestamp in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<i64>,
+}
+
+/// Claims for a session sign-out cookie (`JsonWebTokenPurpose::UserSessionSignOut`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSignOutClaims {
+    /// User UUID.
+    pub user_id: String,
+    /// Session UUID.
+    pub session_id: String,
+}
+
+/// Claims for an SSO sign-in proof (`JsonWebTokenPurpose::SsoSignIn`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SsoSignInClaims {
+    /// User UUID.
+    pub user_id: String,
+    /// Optional project UUID (present for project SSO, absent for global SSO).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// User display name.
+    pub name: String,
+    /// User email.
+    pub email: String,
+    /// Always `false` on SSO tokens.
+    pub is_master_admin: bool,
+    /// Always `false` on SSO tokens.
+    pub is_general_login: bool,
+    /// SSO provider UUID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sso_provider_id: Option<String>,
+    /// SSO provider type discriminator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sso_provider_type: Option<String>,
+}
+
+/// Claims for a status page private user session (`JsonWebTokenPurpose::StatusPageSession`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageSessionClaims {
+    /// Private user UUID.
+    pub user_id: String,
+    /// Private user email.
+    pub email: String,
+    /// Status page UUID.
+    pub status_page_id: String,
+    /// Session UUID.
+    pub session_id: String,
+}
+
+/// Claims for a status page sign-out cookie (`JsonWebTokenPurpose::StatusPageSessionSignOut`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageSignOutClaims {
+    /// Status page UUID.
+    pub status_page_id: String,
+    /// Private user UUID.
+    pub user_id: String,
+    /// Session UUID.
+    pub session_id: String,
+}
+
+/// Claims for a dashboard private user session or sign-out cookie (no email/name PII).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardPrivateUserSessionClaims {
+    /// Dashboard UUID.
+    pub dashboard_id: String,
+    /// Private user UUID.
+    pub user_id: String,
+    /// Session UUID.
+    pub session_id: String,
+}
+
+/// Claims for a form private user session or sign-out cookie (no email/name PII).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormPrivateUserSessionClaims {
+    /// Form UUID.
+    pub form_id: String,
+    /// Private user UUID.
+    pub user_id: String,
+    /// Session UUID.
+    pub session_id: String,
+}
+
+/// Claims for a reseller API token (`JsonWebTokenPurpose::Reseller`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResellerClaims {
+    /// Reseller UUID.
+    pub reseller_id: String,
+}
+
+/// Claims for a hosted project-SSO new-account confirmation token (`JsonWebTokenPurpose::ProjectSsoConfirmation`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSsoConfirmationClaims {
+    /// Email address asserted by the project IdP.
+    pub email: String,
+    /// Optional display name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `"saml"` or `"oidc"`.
+    pub kind: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Provider UUID.
+    pub provider_id: String,
+}
+
+/// Decoded HS256 JWT payload plus timestamps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedJwt {
+    /// Verified JSON claims object.
+    pub claims: Map<String, Value>,
+    /// Issued-at timestamp in milliseconds (`iat * 1000`), if present.
+    pub issued_at_ms: Option<i64>,
+    /// Expiry timestamp in milliseconds (`exp * 1000`), if present.
+    pub expires_at_ms: Option<i64>,
+}
+
+/// HS256 JWT signer & strict purpose-checking verifier backed by `TokenSigningKey`.
+#[derive(Debug, Clone, Copy)]
+pub struct JsonWebToken;
+
+impl JsonWebToken {
+    /// Signs an arbitrary JSON claim object with `purpose`, `iat`, and `exp`.
+    pub fn sign_with_purpose(
+        key: &TokenSigningKey,
+        mut claims: Map<String, Value>,
+        purpose: JsonWebTokenPurpose,
+        expires_in_seconds: i64,
+        now: Option<DateTime<Utc>>,
+    ) -> Result<String, AuthError> {
+        let now_ts = now.unwrap_or_else(Utc::now).timestamp();
+        let ttl = expires_in_seconds.max(0);
+        claims.insert(
+            "purpose".to_string(),
+            Value::String(purpose.as_str().to_string()),
+        );
+        claims.insert("iat".to_string(), Value::from(now_ts));
+        claims.insert("exp".to_string(), Value::from(now_ts + ttl));
+        ou_crypto::sign_hs256_jwt(&claims, key.active_key()).map_err(AuthError::from)
+    }
+
+    /// Signs a generic short-lived state/payload JWT (e.g. OIDC state cookie, master password cookie).
+    pub fn sign_json_payload(
+        key: &TokenSigningKey,
+        mut payload: Map<String, Value>,
+        expires_in_seconds: i64,
+        now: Option<DateTime<Utc>>,
+    ) -> Result<String, AuthError> {
+        let now_ts = now.unwrap_or_else(Utc::now).timestamp();
+        let ttl = expires_in_seconds.max(0);
+        payload.insert("iat".to_string(), Value::from(now_ts));
+        payload.insert("exp".to_string(), Value::from(now_ts + ttl));
+        ou_crypto::sign_hs256_jwt(&payload, key.active_key()).map_err(AuthError::from)
+    }
+
+    /// Verifies and decodes a generic signed JSON payload (checking `exp` and `nbf`).
+    pub fn decode_json_payload(
+        key: &TokenSigningKey,
+        token: &str,
+        options: DecodeOptions,
+    ) -> Result<Map<String, Value>, AuthError> {
+        let claims: Map<String, Value> = ou_crypto::verify_hs256_jwt(token, key.active_key())
+            .map_err(|_| AuthError::BadData(INVALID_TOKEN_MESSAGE.to_string()))?;
+        Self::check_time_claims(&claims, options)?;
+        Ok(claims)
+    }
+
+    /// Signs a dashboard user session access token (`user-session`, capped at 15 minutes).
+    pub fn sign_user_login_token(
+        key: &TokenSigningKey,
+        claims: &UserSessionClaims,
+        expires_in_seconds: i64,
+        now: Option<DateTime<Utc>>,
+    ) -> Result<String, AuthError> {
+        let ttl = if expires_in_seconds > 0 {
+            expires_in_seconds.min(DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS)
+        } else {
+            DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS
+        };
+        let obj = to_claim_map(claims)?;
+        Self::sign_with_purpose(key, obj, JsonWebTokenPurpose::UserSession, ttl, now)
+    }
+
+    /// Signs a browser sign-out cookie token (`user-session-sign-out`).
+    pub fn sign_session_sign_out_token(
+        key: &TokenSigningKey,
+        claims: &SessionSignOutClaims,
+        expires_in_seconds: i64,
+        now: Option<DateTime<Utc>>,
+    ) -> Result<String, AuthError> {
+        let obj = to_claim_map(claims)?;
+        Self::sign_with_purpose(
+            key,
+            obj,
+            JsonWebTokenPurpose::UserSessionSignOut,
+            expires_in_seconds.max(0),
+            now,
+        )
+    }
+
+    /// Signs an SSO sign-in proof token (`sso-sign-in`, capped at 30 days).
+    pub fn sign_sso_token(
+        key: &TokenSigningKey,
+        claims: &SsoSignInClaims,
+        expires_in_seconds: Option<i64>,
+        now: Option<DateTime<Utc>>,
+    ) -> Result<String, AuthError> {
+        let ttl = match expires_in_seconds {
+            Some(s) if s > 0 => s.min(SSO_SIGN_IN_LIFETIME_SECONDS),
+            _ => SSO_SIGN_IN_LIFETIME_SECONDS,
+        };
+        let obj = to_claim_map(claims)?;
+        Self::sign_with_purpose(key, obj, JsonWebTokenPurpose::SsoSignIn, ttl, now)
+    }
+
+    /// Signs a status page private user session token (`status-page-session`).
+    pub fn sign_status_page_session_token(
+        key: &TokenSigningKey,
+        claims: &StatusPageSessionClaims,
+        expires_in_seconds: i64,
+        now: Option<DateTime<Utc>>,
+    ) -> Result<String, AuthError> {
+        let ttl = if expires_in_seconds > 0 {
+            expires_in_seconds.min(DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS)
+        } else {
+            DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS
+        };
+        let obj = to_claim_map(claims)?;
+        Self::sign_with_purpose(key, obj, JsonWebTokenPurpose::StatusPageSession, ttl, now)
+    }
+
+    /// Signs a status page sign-out cookie token (`status-page-session-sign-out`).
+    pub fn sign_status_page_sign_out_token(
+        key: &TokenSigningKey,
+        claims: &StatusPageSignOutClaims,
+        expires_in_seconds: i64,
+        now: Option<DateTime<Utc>>,
+    ) -> Result<String, AuthError> {
+        let obj = to_claim_map(claims)?;
+        Self::sign_with_purpose(
+            key,
+            obj,
+            JsonWebTokenPurpose::StatusPageSessionSignOut,
+            expires_in_seconds.max(0),
+            now,
+        )
+    }
+
+    /// Signs a dashboard private user access or sign-out token.
+    pub fn sign_dashboard_private_user_token(
+        key: &TokenSigningKey,
+        claims: &DashboardPrivateUserSessionClaims,
+        purpose: JsonWebTokenPurpose,
+        expires_in_seconds: i64,
+        now: Option<DateTime<Utc>>,
+    ) -> Result<String, AuthError> {
+        if !matches!(
+            purpose,
+            JsonWebTokenPurpose::DashboardPrivateUserSession
+                | JsonWebTokenPurpose::DashboardPrivateUserSessionSignOut
+        ) {
+            return Err(AuthError::BadData(
+                "Invalid purpose for dashboard private user token.".to_string(),
+            ));
+        }
+        let ttl = if purpose == JsonWebTokenPurpose::DashboardPrivateUserSession {
+            if expires_in_seconds > 0 {
+                expires_in_seconds.min(DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS)
+            } else {
+                DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS
+            }
+        } else {
+            expires_in_seconds.max(0)
+        };
+        let obj = to_claim_map(claims)?;
+        Self::sign_with_purpose(key, obj, purpose, ttl, now)
+    }
+
+    /// Signs a form private user access or sign-out token.
+    pub fn sign_form_private_user_token(
+        key: &TokenSigningKey,
+        claims: &FormPrivateUserSessionClaims,
+        purpose: JsonWebTokenPurpose,
+        expires_in_seconds: i64,
+        now: Option<DateTime<Utc>>,
+    ) -> Result<String, AuthError> {
+        if !matches!(
+            purpose,
+            JsonWebTokenPurpose::FormPrivateUserSession
+                | JsonWebTokenPurpose::FormPrivateUserSessionSignOut
+        ) {
+            return Err(AuthError::BadData(
+                "Invalid purpose for form private user token.".to_string(),
+            ));
+        }
+        let ttl = if purpose == JsonWebTokenPurpose::FormPrivateUserSession {
+            if expires_in_seconds > 0 {
+                expires_in_seconds.min(DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS)
+            } else {
+                DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS
+            }
+        } else {
+            expires_in_seconds.max(0)
+        };
+        let obj = to_claim_map(claims)?;
+        Self::sign_with_purpose(key, obj, purpose, ttl, now)
+    }
+
+    /// Signs a reseller token (`reseller`).
+    pub fn sign_reseller_token(
+        key: &TokenSigningKey,
+        claims: &ResellerClaims,
+        expires_in_seconds: i64,
+        now: Option<DateTime<Utc>>,
+    ) -> Result<String, AuthError> {
+        let obj = to_claim_map(claims)?;
+        Self::sign_with_purpose(
+            key,
+            obj,
+            JsonWebTokenPurpose::Reseller,
+            expires_in_seconds.max(60),
+            now,
+        )
+    }
+
+    /// Signs a project SSO new-account confirmation token (`project-sso-confirmation`, 24h default).
+    pub fn sign_project_sso_confirmation_token(
+        key: &TokenSigningKey,
+        claims: &ProjectSsoConfirmationClaims,
+        expires_in_seconds: i64,
+        now: Option<DateTime<Utc>>,
+    ) -> Result<String, AuthError> {
+        let obj = to_claim_map(claims)?;
+        Self::sign_with_purpose(
+            key,
+            obj,
+            JsonWebTokenPurpose::ProjectSsoConfirmation,
+            expires_in_seconds.max(60),
+            now,
+        )
+    }
+
+    /// Verifies HS256 signature, expiration, and strict `purpose` enforcement (with narrow
+    /// rolling-upgrade legacy tolerance for `UserSession <= 15m`, `SsoSignIn`, `StatusPageSession`).
+    pub fn verify_for_purpose(
+        key: &TokenSigningKey,
+        token: &str,
+        expected_purpose: JsonWebTokenPurpose,
+        options: DecodeOptions,
+    ) -> Result<DecodedJwt, AuthError> {
+        let claims = Self::decode_json_payload(key, token, options)?;
+        if !Self::is_for(&claims, expected_purpose) {
+            return Err(AuthError::BadData(INVALID_TOKEN_MESSAGE.to_string()));
+        }
+        let issued_at_ms = claims
+            .get("iat")
+            .and_then(Value::as_i64)
+            .map(|s| s.saturating_mul(1000));
+        let expires_at_ms = claims
+            .get("exp")
+            .and_then(Value::as_i64)
+            .map(|s| s.saturating_mul(1000));
+        Ok(DecodedJwt {
+            claims,
+            issued_at_ms,
+            expires_at_ms,
+        })
+    }
+
+    /// Typed decode helper that verifies purpose and deserializes `T`.
+    pub fn decode_typed<T: for<'de> Deserialize<'de>>(
+        key: &TokenSigningKey,
+        token: &str,
+        expected_purpose: JsonWebTokenPurpose,
+        options: DecodeOptions,
+    ) -> Result<T, AuthError> {
+        let decoded = Self::verify_for_purpose(key, token, expected_purpose, options)?;
+        serde_json::from_value(Value::Object(decoded.claims))
+            .map_err(|_| AuthError::BadData(INVALID_TOKEN_MESSAGE.to_string()))
+    }
+
+    /// Exact parity with `JSONWebToken.isFor` in `packages/Common/Server/Utils/JsonWebToken.ts`.
+    pub fn is_for(claims: &Map<String, Value>, purpose: JsonWebTokenPurpose) -> bool {
+        let claimed_purpose = claims.get("purpose").and_then(Value::as_str);
+        let has_purpose_claim = claims.contains_key("purpose");
+        let names_status_page = is_truthy_string(claims.get("statusPageId"));
+        let names_session = is_truthy_string(claims.get("sessionId"));
+        let names_sso_provider = is_truthy_string(claims.get("ssoProviderType"))
+            || is_truthy_string(claims.get("ssoProviderId"));
+
+        match purpose {
+            JsonWebTokenPurpose::UserSession => {
+                if names_status_page || names_sso_provider {
+                    return false;
+                }
+                if claimed_purpose == Some(JsonWebTokenPurpose::UserSession.as_str()) {
+                    return true;
+                }
+                // Narrow rolling-upgrade legacy tolerance: no purpose claim and lifetime <= 15m.
+                !has_purpose_claim
+                    && lives_at_most(claims, EARLIER_RELEASE_ACCESS_TOKEN_LIFETIME_SECONDS)
+            }
+            JsonWebTokenPurpose::SsoSignIn => {
+                if names_status_page || names_session {
+                    return false;
+                }
+                if claimed_purpose == Some(JsonWebTokenPurpose::SsoSignIn.as_str()) {
+                    return true;
+                }
+                !has_purpose_claim
+                    && claims
+                        .get("ssoProviderType")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| VALID_SSO_PROVIDER_TYPES.contains(&t))
+            }
+            JsonWebTokenPurpose::StatusPageSession => {
+                if claimed_purpose == Some(JsonWebTokenPurpose::StatusPageSession.as_str()) {
+                    return names_status_page;
+                }
+                !has_purpose_claim && names_status_page && names_session
+            }
+            JsonWebTokenPurpose::UserSessionSignOut => {
+                claimed_purpose == Some(JsonWebTokenPurpose::UserSessionSignOut.as_str())
+                    && !names_status_page
+                    && !names_sso_provider
+                    && is_uuid_claim(claims.get("userId"))
+                    && is_uuid_claim(claims.get("sessionId"))
+            }
+            JsonWebTokenPurpose::StatusPageSessionSignOut => {
+                claimed_purpose == Some(JsonWebTokenPurpose::StatusPageSessionSignOut.as_str())
+                    && !names_sso_provider
+                    && is_uuid_claim(claims.get("statusPageId"))
+                    && is_uuid_claim(claims.get("userId"))
+                    && is_uuid_claim(claims.get("sessionId"))
+            }
+            JsonWebTokenPurpose::DashboardPrivateUserSession
+            | JsonWebTokenPurpose::DashboardPrivateUserSessionSignOut => {
+                claimed_purpose == Some(purpose.as_str())
+                    && !names_status_page
+                    && !names_sso_provider
+                    && is_uuid_claim(claims.get("dashboardId"))
+                    && is_uuid_claim(claims.get("userId"))
+                    && is_uuid_claim(claims.get("sessionId"))
+            }
+            JsonWebTokenPurpose::FormPrivateUserSession
+            | JsonWebTokenPurpose::FormPrivateUserSessionSignOut => {
+                claimed_purpose == Some(purpose.as_str())
+                    && !names_status_page
+                    && !names_sso_provider
+                    && is_uuid_claim(claims.get("formId"))
+                    && is_uuid_claim(claims.get("userId"))
+                    && is_uuid_claim(claims.get("sessionId"))
+            }
+            JsonWebTokenPurpose::Reseller => {
+                claimed_purpose == Some(JsonWebTokenPurpose::Reseller.as_str())
+                    && !names_status_page
+                    && !names_session
+                    && !names_sso_provider
+                    && is_truthy_string(claims.get("resellerId"))
+            }
+            JsonWebTokenPurpose::ProjectSsoConfirmation => {
+                claimed_purpose == Some(JsonWebTokenPurpose::ProjectSsoConfirmation.as_str())
+                    && !names_status_page
+                    && !names_session
+                    && is_truthy_string(claims.get("email"))
+                    && is_uuid_claim(claims.get("projectId"))
+                    && is_uuid_claim(claims.get("providerId"))
+            }
+        }
+    }
+
+    fn check_time_claims(
+        claims: &Map<String, Value>,
+        options: DecodeOptions,
+    ) -> Result<(), AuthError> {
+        let now_ts = options.now.unwrap_or_else(Utc::now).timestamp();
+        if let Some(nbf) = claims.get("nbf").and_then(Value::as_i64) {
+            if now_ts < nbf {
+                return Err(AuthError::BadData(INVALID_TOKEN_MESSAGE.to_string()));
+            }
+        }
+        if !options.accept_expired {
+            if let Some(exp) = claims.get("exp").and_then(Value::as_i64) {
+                if now_ts >= exp {
+                    return Err(AuthError::BadData(INVALID_TOKEN_MESSAGE.to_string()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn to_claim_map<T: Serialize>(value: &T) -> Result<Map<String, Value>, AuthError> {
+    match serde_json::to_value(value) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err(AuthError::Internal(
+            "Failed to serialize JWT claims object.".to_string(),
+        )),
+    }
+}
+
+fn is_truthy_string(val: Option<&Value>) -> bool {
+    val.and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn is_uuid_claim(val: Option<&Value>) -> bool {
+    val.and_then(Value::as_str)
+        .is_some_and(|s| Uuid::parse_str(s).is_ok())
+}
+
+fn lives_at_most(claims: &Map<String, Value>, max_seconds: i64) -> bool {
+    match (
+        claims.get("iat").and_then(Value::as_i64),
+        claims.get("exp").and_then(Value::as_i64),
+    ) {
+        (Some(iat), Some(exp)) => exp >= iat && (exp - iat) <= max_seconds,
+        _ => false,
+    }
+}
+
+// ============================================================================
+// 4. Exact OneUptime Cookie Definitions & Set-Cookie Builders
+// ============================================================================
+
+/// Exact cookie names matching `CookieName.ts` and `Cookie.ts`.
+pub mod cookie_names {
+    /// User access token JWT cookie (`HttpOnly`).
+    pub const USER_TOKEN: &str = "user-token";
+    /// User opaque refresh token cookie (`HttpOnly`).
+    pub const USER_REFRESH_TOKEN: &str = "user-refresh-token";
+    /// User sign-out cookie (`HttpOnly`, `SameSite=Strict`, `Path=/identity/logout`).
+    pub const USER_SIGN_OUT: &str = "user-sign-out";
+    /// Client-readable user ID cookie.
+    pub const USER_ID: &str = "user-id";
+    /// Client-readable user email cookie.
+    pub const USER_EMAIL: &str = "user-email";
+    /// Client-readable user display name cookie.
+    pub const USER_NAME: &str = "user-name";
+    /// Client-readable user timezone cookie.
+    pub const USER_TIMEZONE: &str = "user-timezone";
+    /// Client-readable master-admin indicator cookie.
+    pub const USER_IS_MASTER_ADMIN: &str = "user-is-master-admin";
+    /// Client-readable profile picture ID cookie.
+    pub const USER_PROFILE_PIC_ID: &str = "user-profile-pic-id";
+    /// Global SSO JWT cookie (`HttpOnly`).
+    pub const GLOBAL_SSO_TOKEN: &str = "global-sso-token";
+    /// Passkey anonymous login challenge cookie (`HttpOnly`, `SameSite=Strict`).
+    pub const PASSKEY_LOGIN: &str = "oneuptime-passkey-login";
+
+    /// Path for the user sign-out cookie (`POST /identity/logout`).
+    pub const SESSION_SIGN_OUT_PATH: &str = "/identity/logout";
+    /// Path prefix for status page sign-out cookies.
+    pub const STATUS_PAGE_SIGN_OUT_PATH_PREFIX: &str = "/status-page-identity-api/logout";
+    /// Path for public dashboard private user cookies.
+    pub const PUBLIC_DASHBOARD_API_PATH: &str = "/public-dashboard-api";
+    /// Path prefix for public dashboard private user sign-out cookies.
+    pub const DASHBOARD_SIGN_OUT_PATH_PREFIX: &str = "/public-dashboard-api/private-user/logout";
+    /// Path for form private user cookies.
+    pub const FORM_API_PATH: &str = "/api/form";
+    /// Path prefix for form private user sign-out cookies.
+    pub const FORM_SIGN_OUT_PATH_PREFIX: &str = "/api/form/private-user/logout";
+
+    /// Per-project SSO cookie name: `sso-<projectId>`.
+    pub fn project_sso_cookie(project_id: &str) -> String {
+        format!("sso-{project_id}")
+    }
+
+    /// Status page private user access token cookie: `user-token-<statusPageId>`.
+    pub fn status_page_token_cookie(status_page_id: &str) -> String {
+        format!("user-token-{status_page_id}")
+    }
+
+    /// Status page private user refresh token cookie: `user-refresh-token-<statusPageId>`.
+    pub fn status_page_refresh_token_cookie(status_page_id: &str) -> String {
+        format!("user-refresh-token-{status_page_id}")
+    }
+
+    /// Status page private user sign-out cookie: `user-sign-out-<statusPageId>`.
+    pub fn status_page_sign_out_cookie(status_page_id: &str) -> String {
+        format!("user-sign-out-{status_page_id}")
+    }
+
+    /// Status page master password cookie: `status-page-master-password-<statusPageId>`.
+    pub fn status_page_master_password_cookie(status_page_id: &str) -> String {
+        format!("status-page-master-password-{status_page_id}")
+    }
+
+    /// Status page sign-out cookie path: `/status-page-identity-api/logout/<statusPageId>`.
+    pub fn status_page_sign_out_path(status_page_id: &str) -> String {
+        format!("{STATUS_PAGE_SIGN_OUT_PATH_PREFIX}/{status_page_id}")
+    }
+
+    /// Dashboard private user access token cookie: `dashboard-private-user-token-<dashboardId>`.
+    pub fn dashboard_private_user_token_cookie(dashboard_id: &str) -> String {
+        format!("dashboard-private-user-token-{dashboard_id}")
+    }
+
+    /// Dashboard private user refresh token cookie: `dashboard-private-user-refresh-token-<dashboardId>`.
+    pub fn dashboard_private_user_refresh_token_cookie(dashboard_id: &str) -> String {
+        format!("dashboard-private-user-refresh-token-{dashboard_id}")
+    }
+
+    /// Dashboard private user sign-out cookie: `dashboard-private-user-sign-out-<dashboardId>`.
+    pub fn dashboard_private_user_sign_out_cookie(dashboard_id: &str) -> String {
+        format!("dashboard-private-user-sign-out-{dashboard_id}")
+    }
+
+    /// Dashboard master password cookie: `dashboard-master-password-<dashboardId>`.
+    pub fn dashboard_master_password_cookie(dashboard_id: &str) -> String {
+        format!("dashboard-master-password-{dashboard_id}")
+    }
+
+    /// Dashboard sign-out cookie path: `/public-dashboard-api/private-user/logout/<dashboardId>`.
+    pub fn dashboard_sign_out_path(dashboard_id: &str) -> String {
+        format!("{DASHBOARD_SIGN_OUT_PATH_PREFIX}/{dashboard_id}")
+    }
+
+    /// Form private user access token cookie: `form-private-user-token-<formId>`.
+    pub fn form_private_user_token_cookie(form_id: &str) -> String {
+        format!("form-private-user-token-{form_id}")
+    }
+
+    /// Form private user refresh token cookie: `form-private-user-refresh-token-<formId>`.
+    pub fn form_private_user_refresh_token_cookie(form_id: &str) -> String {
+        format!("form-private-user-refresh-token-{form_id}")
+    }
+
+    /// Form private user sign-out cookie: `form-private-user-sign-out-<formId>`.
+    pub fn form_private_user_sign_out_cookie(form_id: &str) -> String {
+        format!("form-private-user-sign-out-{form_id}")
+    }
+
+    /// Form sign-out cookie path: `/api/form/private-user/logout/<formId>`.
+    pub fn form_sign_out_path(form_id: &str) -> String {
+        format!("{FORM_SIGN_OUT_PATH_PREFIX}/{form_id}")
+    }
+}
+
+/// Cookie `SameSite` attribute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SameSite {
+    /// `SameSite=Lax` (default for most OneUptime cookies).
+    Lax,
+    /// `SameSite=Strict` (sign-out cookies, passkey challenge cookie).
+    Strict,
+    /// `SameSite=None` (requires `Secure`; used for HTTPS SAML mobile intent cookie).
+    None,
+}
+
+impl SameSite {
+    /// Wire header representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lax => "Lax",
+            Self::Strict => "Strict",
+            Self::None => "None",
+        }
+    }
+}
+
+/// Structured HTTP `Set-Cookie` builder matching OneUptime's `CookieUtil`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltCookie {
+    /// Cookie name.
+    pub name: String,
+    /// Raw cookie value.
+    pub value: String,
+    /// Path attribute (default `"/"`).
+    pub path: String,
+    /// Optional `Max-Age` in seconds.
+    pub max_age: Option<i64>,
+    /// `HttpOnly` flag.
+    pub http_only: bool,
+    /// `SameSite` attribute.
+    pub same_site: SameSite,
+    /// `Secure` flag (automatically enabled on HTTPS or when `SameSite=None`).
+    pub secure: bool,
+}
+
+impl BuiltCookie {
+    /// Starts a new cookie with `Path=/`, `SameSite=Lax`, and `Secure` derived from `protocol`.
+    pub fn new(name: impl Into<String>, value: impl Into<String>, protocol: HttpProtocol) -> Self {
+        Self {
+            name: name.into(),
+            value: value.into(),
+            path: "/".to_string(),
+            max_age: None,
+            http_only: false,
+            same_site: SameSite::Lax,
+            secure: protocol.is_https(),
+        }
+    }
+
+    /// Builds an expiring cookie (`Max-Age=0`) that removes `name` at `path`.
+    pub fn removal(
+        name: impl Into<String>,
+        path: impl Into<String>,
+        protocol: HttpProtocol,
+        http_only: bool,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            value: String::new(),
+            path: path.into(),
+            max_age: Some(0),
+            http_only,
+            same_site: SameSite::Lax,
+            secure: protocol.is_https(),
+        }
+    }
+
+    /// Sets `HttpOnly`.
+    pub fn http_only(mut self, enabled: bool) -> Self {
+        self.http_only = enabled;
+        self
+    }
+
+    /// Sets `SameSite` (automatically sets `Secure` when `SameSite::None`).
+    pub fn same_site(mut self, same_site: SameSite) -> Self {
+        self.same_site = same_site;
+        if same_site == SameSite::None {
+            self.secure = true;
+        }
+        self
+    }
+
+    /// Sets `Path`.
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = path.into();
+        self
+    }
+
+    /// Sets `Max-Age` in seconds.
+    pub fn max_age(mut self, seconds: i64) -> Self {
+        self.max_age = Some(seconds.max(0));
+        self
+    }
+
+    /// Formats the complete `Set-Cookie` header value.
+    pub fn to_header_value(&self) -> String {
+        let encoded_val = if needs_cookie_encoding(&self.value) {
+            utf8_percent_encode(&self.value, NON_ALPHANUMERIC).to_string()
+        } else {
+            self.value.clone()
+        };
+        let mut out = format!("{}={}; Path={}", self.name, encoded_val, self.path);
+        if let Some(max_age) = self.max_age {
+            out.push_str(&format!("; Max-Age={max_age}"));
+        }
+        if self.http_only {
+            out.push_str("; HttpOnly");
+        }
+        out.push_str(&format!("; SameSite={}", self.same_site.as_str()));
+        if self.secure {
+            out.push_str("; Secure");
+        }
+        out
+    }
+}
+
+fn needs_cookie_encoding(value: &str) -> bool {
+    value
+        .bytes()
+        .any(|b| b <= 0x20 || b == b';' || b == b',' || b == b'"' || b == b'\\' || b >= 0x7f)
+}
+
+/// Parameters for building the full user session cookie bundle (`CookieUtil.setUserCookie`).
+#[derive(Debug, Clone)]
+pub struct UserSessionCookieInput<'a> {
+    /// User UUID.
+    pub user_id: &'a str,
+    /// User email.
+    pub email: &'a str,
+    /// User display name.
+    pub name: &'a str,
+    /// Optional timezone.
+    pub timezone: Option<&'a str>,
+    /// Whether master admin.
+    pub is_master_admin: bool,
+    /// Optional profile picture UUID.
+    pub profile_pic_id: Option<&'a str>,
+    /// Signed access token JWT (`user-session`).
+    pub access_token: &'a str,
+    /// Access token TTL in seconds.
+    pub access_token_ttl_seconds: i64,
+    /// Opaque refresh token.
+    pub refresh_token: &'a str,
+    /// Refresh token TTL in seconds.
+    pub refresh_token_ttl_seconds: i64,
+    /// Signed sign-out cookie JWT (`user-session-sign-out`).
+    pub sign_out_token: &'a str,
+    /// Protocol for `Secure` flag.
+    pub protocol: HttpProtocol,
+}
+
+/// Builds the full user session `Set-Cookie` bundle matching `CookieUtil.setUserCookie`.
+pub fn build_user_session_cookies(input: &UserSessionCookieInput<'_>) -> Vec<BuiltCookie> {
+    let p = input.protocol;
+    let refresh_ttl = input.refresh_token_ttl_seconds.max(0);
+    let mut cookies = vec![
+        BuiltCookie::new(cookie_names::USER_TOKEN, input.access_token, p)
+            .http_only(true)
+            .max_age(input.access_token_ttl_seconds),
+        BuiltCookie::new(cookie_names::USER_REFRESH_TOKEN, input.refresh_token, p)
+            .http_only(true)
+            .max_age(refresh_ttl),
+        BuiltCookie::new(cookie_names::USER_SIGN_OUT, input.sign_out_token, p)
+            .http_only(true)
+            .same_site(SameSite::Strict)
+            .path(cookie_names::SESSION_SIGN_OUT_PATH)
+            .max_age(refresh_ttl),
+        BuiltCookie::new(cookie_names::USER_ID, input.user_id, p).max_age(refresh_ttl),
+        BuiltCookie::new(cookie_names::USER_EMAIL, input.email, p).max_age(refresh_ttl),
+        BuiltCookie::new(cookie_names::USER_NAME, input.name, p).max_age(refresh_ttl),
+        BuiltCookie::new(
+            cookie_names::USER_IS_MASTER_ADMIN,
+            if input.is_master_admin {
+                "true"
+            } else {
+                "false"
+            },
+            p,
+        )
+        .max_age(refresh_ttl),
+    ];
+    if let Some(tz) = input.timezone.filter(|v| !v.is_empty()) {
+        cookies.push(BuiltCookie::new(cookie_names::USER_TIMEZONE, tz, p).max_age(refresh_ttl));
+    }
+    if let Some(pic) = input.profile_pic_id.filter(|v| !v.is_empty()) {
+        cookies
+            .push(BuiltCookie::new(cookie_names::USER_PROFILE_PIC_ID, pic, p).max_age(refresh_ttl));
+    }
+    cookies
+}
+
+/// Builds removal cookies for signing a user out completely.
+pub fn build_user_logout_cookies(protocol: HttpProtocol) -> Vec<BuiltCookie> {
+    vec![
+        BuiltCookie::removal(cookie_names::USER_TOKEN, "/", protocol, true),
+        BuiltCookie::removal(cookie_names::USER_REFRESH_TOKEN, "/", protocol, true),
+        BuiltCookie::removal(
+            cookie_names::USER_SIGN_OUT,
+            cookie_names::SESSION_SIGN_OUT_PATH,
+            protocol,
+            true,
+        )
+        .same_site(SameSite::Strict),
+        BuiltCookie::removal(cookie_names::USER_ID, "/", protocol, false),
+        BuiltCookie::removal(cookie_names::USER_EMAIL, "/", protocol, false),
+        BuiltCookie::removal(cookie_names::USER_NAME, "/", protocol, false),
+        BuiltCookie::removal(cookie_names::USER_TIMEZONE, "/", protocol, false),
+        BuiltCookie::removal(cookie_names::USER_IS_MASTER_ADMIN, "/", protocol, false),
+        BuiltCookie::removal(cookie_names::USER_PROFILE_PIC_ID, "/", protocol, false),
+        BuiltCookie::removal(cookie_names::GLOBAL_SSO_TOKEN, "/", protocol, true),
+    ]
+}
+
+/// Builds a per-project SSO cookie (`sso-<projectId>`).
+pub fn build_project_sso_cookie(
+    project_id: &str,
+    sso_token: &str,
+    ttl_seconds: i64,
+    protocol: HttpProtocol,
+) -> BuiltCookie {
+    BuiltCookie::new(
+        cookie_names::project_sso_cookie(project_id),
+        sso_token,
+        protocol,
+    )
+    .http_only(true)
+    .max_age(ttl_seconds)
+}
+
+/// Builds the global SSO cookie (`global-sso-token`).
+pub fn build_global_sso_cookie(
+    global_sso_token: &str,
+    ttl_seconds: i64,
+    protocol: HttpProtocol,
+) -> BuiltCookie {
+    BuiltCookie::new(cookie_names::GLOBAL_SSO_TOKEN, global_sso_token, protocol)
+        .http_only(true)
+        .max_age(ttl_seconds)
+}
+
+/// Builds status page private user session cookies.
+pub fn build_status_page_session_cookies(
+    status_page_id: &str,
+    access_token: &str,
+    refresh_token: &str,
+    sign_out_token: &str,
+    access_ttl_seconds: i64,
+    refresh_ttl_seconds: i64,
+    protocol: HttpProtocol,
+) -> Vec<BuiltCookie> {
+    vec![
+        BuiltCookie::new(
+            cookie_names::status_page_token_cookie(status_page_id),
+            access_token,
+            protocol,
+        )
+        .http_only(true)
+        .max_age(access_ttl_seconds),
+        BuiltCookie::new(
+            cookie_names::status_page_refresh_token_cookie(status_page_id),
+            refresh_token,
+            protocol,
+        )
+        .http_only(true)
+        .max_age(refresh_ttl_seconds),
+        BuiltCookie::new(
+            cookie_names::status_page_sign_out_cookie(status_page_id),
+            sign_out_token,
+            protocol,
+        )
+        .http_only(true)
+        .same_site(SameSite::Strict)
+        .path(cookie_names::status_page_sign_out_path(status_page_id))
+        .max_age(refresh_ttl_seconds),
+    ]
+}
+
+/// Builds dashboard private user session cookies scoped to `/public-dashboard-api`.
+pub fn build_dashboard_private_user_cookies(
+    dashboard_id: &str,
+    access_token: &str,
+    refresh_token: &str,
+    sign_out_token: &str,
+    access_ttl_seconds: i64,
+    refresh_ttl_seconds: i64,
+    protocol: HttpProtocol,
+) -> Vec<BuiltCookie> {
+    vec![
+        BuiltCookie::new(
+            cookie_names::dashboard_private_user_token_cookie(dashboard_id),
+            access_token,
+            protocol,
+        )
+        .http_only(true)
+        .path(cookie_names::PUBLIC_DASHBOARD_API_PATH)
+        .max_age(access_ttl_seconds),
+        BuiltCookie::new(
+            cookie_names::dashboard_private_user_refresh_token_cookie(dashboard_id),
+            refresh_token,
+            protocol,
+        )
+        .http_only(true)
+        .path(cookie_names::PUBLIC_DASHBOARD_API_PATH)
+        .max_age(refresh_ttl_seconds),
+        BuiltCookie::new(
+            cookie_names::dashboard_private_user_sign_out_cookie(dashboard_id),
+            sign_out_token,
+            protocol,
+        )
+        .http_only(true)
+        .same_site(SameSite::Strict)
+        .path(cookie_names::dashboard_sign_out_path(dashboard_id))
+        .max_age(refresh_ttl_seconds),
+    ]
+}
+
+/// Builds form private user session cookies scoped to `/api/form`.
+pub fn build_form_private_user_cookies(
+    form_id: &str,
+    access_token: &str,
+    refresh_token: &str,
+    sign_out_token: &str,
+    access_ttl_seconds: i64,
+    refresh_ttl_seconds: i64,
+    protocol: HttpProtocol,
+) -> Vec<BuiltCookie> {
+    vec![
+        BuiltCookie::new(
+            cookie_names::form_private_user_token_cookie(form_id),
+            access_token,
+            protocol,
+        )
+        .http_only(true)
+        .path(cookie_names::FORM_API_PATH)
+        .max_age(access_ttl_seconds),
+        BuiltCookie::new(
+            cookie_names::form_private_user_refresh_token_cookie(form_id),
+            refresh_token,
+            protocol,
+        )
+        .http_only(true)
+        .path(cookie_names::FORM_API_PATH)
+        .max_age(refresh_ttl_seconds),
+        BuiltCookie::new(
+            cookie_names::form_private_user_sign_out_cookie(form_id),
+            sign_out_token,
+            protocol,
+        )
+        .http_only(true)
+        .same_site(SameSite::Strict)
+        .path(cookie_names::form_sign_out_path(form_id))
+        .max_age(refresh_ttl_seconds),
+    ]
+}
+
+/// Parses an HTTP `Cookie` request header into a `name -> value` map.
+pub fn parse_cookie_header(raw: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for pair in raw.split(';') {
+        if let Some((k, v)) = pair.split_once('=') {
+            let key = k.trim();
+            if !key.is_empty() {
+                map.insert(key.to_string(), v.trim().to_string());
+            }
+        }
+    }
+    map
+}
+
+// ============================================================================
+// 5. CredentialGuard
+// ============================================================================
+
+/// Guards unauthenticated identity lookups against null, empty, or whitespace-only identifiers.
+#[derive(Debug, Clone, Copy)]
+pub struct CredentialGuard;
+
+impl CredentialGuard {
+    /// Returns `true` if `value` is a non-empty, non-whitespace string with no NUL bytes.
+    pub fn is_present_str(value: Option<&str>) -> bool {
+        match value {
+            Some(s) => !s.trim().is_empty() && !s.contains('\0'),
+            None => false,
+        }
+    }
+
+    /// Returns `true` if a JSON value is safe to use as an authentication predicate.
+    pub fn is_present_value(value: Option<&Value>) -> bool {
+        match value {
+            None | Some(Value::Null) => false,
+            Some(Value::String(s)) => Self::is_present_str(Some(s)),
+            Some(Value::Array(arr)) => !arr.is_empty(),
+            Some(Value::Object(obj)) => !obj.is_empty(),
+            Some(Value::Bool(_) | Value::Number(_)) => true,
+        }
+    }
+
+    /// Returns the trimmed string if present, or `AuthError::BadData` (`"<field_label> is required."`
+    /// or `custom_message`).
+    pub fn assert_present<'a>(
+        value: Option<&'a str>,
+        field_label: &str,
+        custom_message: Option<&str>,
+    ) -> Result<&'a str, AuthError> {
+        match value {
+            Some(s) if Self::is_present_str(Some(s)) => Ok(s.trim()),
+            _ => Err(AuthError::BadData(
+                custom_message
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("{field_label} is required.")),
+            )),
+        }
+    }
+
+    /// Asserts every `(value, field_label, custom_message)` entry is present, reporting the first failure.
+    pub fn assert_all_present<'a>(
+        fields: &[(&'a Option<String>, &'a str, Option<&'a str>)],
+    ) -> Result<(), AuthError> {
+        for (value, label, msg) in fields {
+            let _ = Self::assert_present(value.as_deref(), label, *msg)?;
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// 6. MasterAdminTwoFactorRequirement (Fail-Closed)
+// ============================================================================
+
+/// Minimal account projection evaluated by `MasterAdminTwoFactorRequirement`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TwoFactorRequirementAccount {
+    /// Whether the account has master admin privileges.
+    pub is_master_admin: bool,
+    /// Whether the account has its own 2FA switch turned on.
+    pub enable_two_factor_auth: bool,
+    /// Whether the account's password was auto-generated (SSO-only account, not password-authenticated).
+    pub is_password_generated: bool,
+}
+
+/// Server-wide master admin 2FA requirement policy (`MasterAdminTwoFactorRequirement.ts`).
+#[derive(Debug, Clone, Copy)]
+pub struct MasterAdminTwoFactorRequirement;
+
+impl MasterAdminTwoFactorRequirement {
+    /// Whether the server's master-admin 2FA requirement covers `account`:
+    /// master admins whose password is NOT auto-generated.
+    pub const fn is_covered(account: TwoFactorRequirementAccount) -> bool {
+        account.is_master_admin && !account.is_password_generated
+    }
+
+    /// Evaluates whether a sign-in for `account` requires a second factor.
+    ///
+    /// - If `account.enable_two_factor_auth` is `true`, returns `Ok(true)` immediately.
+    /// - If `!is_covered(account)`, returns `Ok(false)` without querying config.
+    /// - Otherwise evaluates `read_server_switch()`: **fails closed** (`Err`) if the config
+    ///   cannot be read!
+    pub fn is_required_of<F>(
+        account: TwoFactorRequirementAccount,
+        read_server_switch: F,
+    ) -> Result<bool, AuthError>
+    where
+        F: FnOnce() -> Result<bool, AuthError>,
+    {
+        if account.enable_two_factor_auth {
+            return Ok(true);
+        }
+        if !Self::is_covered(account) {
+            return Ok(false);
+        }
+        read_server_switch()
+    }
+}
+
+// ============================================================================
+// 7. RFC 6238 TOTP & Two-Factor Backup Codes
+// ============================================================================
+
+type HmacSha1 = Hmac<Sha1>;
+
+/// Generates a random 20-byte base32-encoded TOTP secret.
+pub fn generate_totp_secret() -> String {
+    let mut bytes = [0u8; 20];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    BASE32_NOPAD.encode(&bytes)
+}
+
+/// Computes a 6-digit RFC 6238 TOTP code for `secret_base32` at Unix timestamp `unix_seconds`.
+pub fn generate_totp_code(secret_base32: &str, unix_seconds: u64) -> Result<String, AuthError> {
+    let normalized = secret_base32
+        .trim()
+        .trim_end_matches('=')
+        .replace(' ', "")
+        .to_ascii_uppercase();
+    let key = BASE32_NOPAD
+        .decode(normalized.as_bytes())
+        .map_err(|_| AuthError::BadData("Invalid TOTP secret.".to_string()))?;
+    let counter = unix_seconds / 30;
+    let mut mac = HmacSha1::new_from_slice(&key)
+        .map_err(|_| AuthError::BadData("Invalid TOTP secret length.".to_string()))?;
+    mac.update(&counter.to_be_bytes());
+    let hash = mac.finalize().into_bytes();
+    let offset = usize::from(hash[19] & 0x0f);
+    let binary = ((u32::from(hash[offset]) & 0x7f) << 24)
+        | (u32::from(hash[offset + 1]) << 16)
+        | (u32::from(hash[offset + 2]) << 8)
+        | u32::from(hash[offset + 3]);
+    Ok(format!("{:06}", binary % 1_000_000))
+}
+
+/// Verifies a 6-digit TOTP code against `secret_base32` with a ±1 step (30s) window in constant time.
+pub fn verify_totp_code(
+    secret_base32: &str,
+    code: &str,
+    now_unix_seconds: u64,
+) -> Result<bool, AuthError> {
+    let trimmed = code.trim();
+    if trimmed.len() != 6 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(false);
+    }
+    for delta in [-30i64, 0, 30] {
+        let ts = now_unix_seconds.saturating_add_signed(delta);
+        let expected = generate_totp_code(secret_base32, ts)?;
+        if bool::from(expected.as_bytes().ct_eq(trimmed.as_bytes())) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Generates `count` 8-character uppercase alphanumeric backup codes and returns `(display, sha256_hex)`.
+pub fn generate_backup_codes(count: usize) -> Vec<(String, String)> {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut raw = [0u8; 8];
+        rand::rngs::OsRng.fill_bytes(&mut raw);
+        let code: String = raw
+            .iter()
+            .map(|b| ALPHABET[usize::from(*b) % ALPHABET.len()] as char)
+            .collect();
+        let display = format!("{}-{}", &code[..4], &code[4..]);
+        let hash = hash_backup_code(&code);
+        out.push((display, hash));
+    }
+    out
+}
+
+/// Normalizes and hashes a backup code with SHA-256 hex.
+pub fn hash_backup_code(code: &str) -> String {
+    let normalized: String = code
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    hex::encode(Sha256::digest(normalized.as_bytes()))
+}
+
+/// Generates a CSPRNG opaque token encoded as 64 lowercase hex chars.
+pub fn generate_opaque_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn token_signing_key_uses_operator_secret_or_bootstraps_installation_key(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let op = TokenSigningKey::from_encryption_secret(Some("my-strong-operator-secret-xyz"));
+        assert!(op.is_encryption_secret_used());
+        assert!(!op.is_installation_key_loaded());
+        assert_eq!(op.active_key(), "my-strong-operator-secret-xyz");
+        let _ = format!("{op:?}");
+
+        // Placeholders & unset never sign with the placeholder string.
+        for placeholder in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("secret"),
+            Some("please-change-this-to-random-value"),
+        ] {
+            let mut key = TokenSigningKey::from_encryption_secret(placeholder);
+            assert!(!key.is_encryption_secret_used());
+            assert!(TokenSigningKey::is_well_formed_installation_key(
+                key.active_key()
+            ));
+            assert_ne!(key.active_key(), "secret");
+            assert_ne!(key.active_key(), "please-change-this-to-random-value");
+
+            let inst = TokenSigningKey::generate_installation_key();
+            assert!(TokenSigningKey::is_well_formed_installation_key(&inst));
+            key.use_installation_key(&inst)?;
+            assert!(key.is_installation_key_loaded());
+            assert_eq!(key.active_key(), inst);
+
+            // Reject malformed installation keys
+            assert!(key.use_installation_key("too-short").is_err());
+            assert!(key.use_installation_key("Z".repeat(64)).is_err());
+        }
+
+        // derive_key matches ou_crypto::derive_purpose_key
+        let derived = op.derive_key("project-sso-confirmation");
+        assert_eq!(
+            derived,
+            ou_crypto::derive_purpose_key(
+                "my-strong-operator-secret-xyz",
+                "project-sso-confirmation"
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn password_hash_scrypt_legacy_rotation_and_anti_enumeration(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let salt = PasswordHash::generate_salt();
+        assert_eq!(salt.len(), 64);
+
+        let cur = "current-encryption-secret-123";
+        let prev = "previous-encryption-secret-456";
+
+        let hashed = PasswordHash::hash("CorrectHorseBatteryStaple!", &salt, cur)?;
+        assert!(hashed.starts_with(PASSWORD_HASH_CURRENT_PREFIX));
+        assert!(!PasswordHash::needs_upgrade(&hashed));
+        assert!(!PasswordHash::needs_upgrade(""));
+
+        let parsed = PasswordHash::parse(&hashed).ok_or("parse scrypt")?;
+        assert_eq!((parsed.n, parsed.r, parsed.p), (16_384, 8, 1));
+        assert!(PasswordHash::parse("scrypt$N=2097152,r=8,p=1$dead").is_none()); // > 2^20
+        assert!(PasswordHash::parse("scrypt$N=16384,r=33,p=1$dead").is_none()); // r > 32
+        assert!(PasswordHash::parse("scrypt$N=16384,r=8,p=17$dead").is_none()); // p > 16
+
+        // Direct verify & wrong password
+        assert!(PasswordHash::verify(
+            "CorrectHorseBatteryStaple!",
+            &hashed,
+            Some(&salt),
+            cur
+        )?);
+        assert!(!PasswordHash::verify("wrong", &hashed, Some(&salt), cur)?);
+        assert!(!PasswordHash::verify("", &hashed, Some(&salt), cur)?);
+        assert!(!PasswordHash::verify("pw", "", Some(&salt), cur)?);
+
+        // Rotation fallback from ENCRYPTION_SECRET_PREVIOUS
+        let old_hashed = PasswordHash::hash("CorrectHorseBatteryStaple!", &salt, prev)?;
+        let out = PasswordHash::verify_with_rotation(
+            "CorrectHorseBatteryStaple!",
+            &old_hashed,
+            Some(&salt),
+            cur,
+            Some(prev),
+        )?;
+        assert!(out.matched);
+        assert!(out.matched_previous_secret);
+        assert!(out.needs_upgrade);
+
+        let cur_out = PasswordHash::verify_with_rotation(
+            "CorrectHorseBatteryStaple!",
+            &hashed,
+            Some(&salt),
+            cur,
+            Some(prev),
+        )?;
+        assert!(cur_out.matched);
+        assert!(!cur_out.matched_previous_secret);
+        assert!(!cur_out.needs_upgrade);
+
+        let miss =
+            PasswordHash::verify_with_rotation("wrong", &hashed, Some(&salt), cur, Some(prev))?;
+        assert!(!miss.matched);
+
+        // Legacy salted SHA-256 and bare SHA-256
+        let v2 = PasswordHash::legacy_hash_v2("legacy-pass", cur, &salt);
+        assert!(PasswordHash::needs_upgrade(&v2));
+        assert!(PasswordHash::verify("legacy-pass", &v2, Some(&salt), cur)?);
+
+        let bare = PasswordHash::legacy_hash_bare("legacy-pass", cur);
+        assert!(PasswordHash::verify(
+            "legacy-pass",
+            &bare,
+            Some(&salt),
+            cur
+        )?);
+        assert!(PasswordHash::verify("legacy-pass", &bare, None, cur)?);
+
+        // Constant-time equal & spend_verification_time
+        assert!(PasswordHash::timing_safe_equal("abc", "abc"));
+        assert!(!PasswordHash::timing_safe_equal("abc", "abd"));
+        PasswordHash::spend_verification_time("", cur, Some(prev))?;
+        PasswordHash::spend_verification_time("nonexistent-user-pw", cur, Some(prev))?;
+        Ok(())
+    }
+
+    #[test]
+    fn jwt_purpose_enforcement_and_rolling_upgrade_tolerance(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let key = TokenSigningKey::from_encryption_secret(Some("jwt-test-secret-01"));
+        let now = Utc
+            .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
+            .single()
+            .ok_or("now")?;
+        let user_id = Uuid::new_v4().to_string();
+        let session_id = Uuid::new_v4().to_string();
+        let project_id = Uuid::new_v4().to_string();
+        let status_page_id = Uuid::new_v4().to_string();
+        let dashboard_id = Uuid::new_v4().to_string();
+        let form_id = Uuid::new_v4().to_string();
+        let provider_id = Uuid::new_v4().to_string();
+
+        // 1. UserSession token cannot be used as SsoSignIn, StatusPageSession, SignOut, etc.
+        let user_tok = JsonWebToken::sign_user_login_token(
+            &key,
+            &UserSessionClaims {
+                user_id: user_id.clone(),
+                email: "alice@example.com".to_string(),
+                name: "Alice".to_string(),
+                timezone: Some("UTC".to_string()),
+                is_master_admin: false,
+                is_global_login: true,
+                session_id: session_id.clone(),
+                signed_in_at: Some(now.timestamp_millis()),
+                last_active_at: Some(now.timestamp_millis()),
+            },
+            900,
+            Some(now),
+        )?;
+        let decoded: UserSessionClaims = JsonWebToken::decode_typed(
+            &key,
+            &user_tok,
+            JsonWebTokenPurpose::UserSession,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )?;
+        assert_eq!(decoded.user_id, user_id);
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &user_tok,
+            JsonWebTokenPurpose::SsoSignIn,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_err());
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &user_tok,
+            JsonWebTokenPurpose::UserSessionSignOut,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_err());
+
+        // Expired token rejected normally, accepted with accept_expired = true
+        let after_exp = now + chrono::Duration::seconds(901);
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &user_tok,
+            JsonWebTokenPurpose::UserSession,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(after_exp),
+            },
+        )
+        .is_err());
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &user_tok,
+            JsonWebTokenPurpose::UserSession,
+            DecodeOptions {
+                accept_expired: true,
+                now: Some(after_exp),
+            },
+        )
+        .is_ok());
+
+        // 2. All other purposes round-trip & reject cross-purpose confusion
+        let sign_out_tok = JsonWebToken::sign_session_sign_out_token(
+            &key,
+            &SessionSignOutClaims {
+                user_id: user_id.clone(),
+                session_id: session_id.clone(),
+            },
+            3600,
+            Some(now),
+        )?;
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &sign_out_tok,
+            JsonWebTokenPurpose::UserSessionSignOut,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_ok());
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &sign_out_tok,
+            JsonWebTokenPurpose::UserSession,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_err());
+
+        let sso_tok = JsonWebToken::sign_sso_token(
+            &key,
+            &SsoSignInClaims {
+                user_id: user_id.clone(),
+                project_id: Some(project_id.clone()),
+                name: "Alice".to_string(),
+                email: "alice@example.com".to_string(),
+                is_master_admin: false,
+                is_general_login: false,
+                sso_provider_id: Some(provider_id.clone()),
+                sso_provider_type: Some("ProjectSSO".to_string()),
+            },
+            None,
+            Some(now),
+        )?;
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &sso_tok,
+            JsonWebTokenPurpose::SsoSignIn,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_ok());
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &sso_tok,
+            JsonWebTokenPurpose::UserSession,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_err());
+
+        let sp_tok = JsonWebToken::sign_status_page_session_token(
+            &key,
+            &StatusPageSessionClaims {
+                user_id: user_id.clone(),
+                email: "reader@example.com".to_string(),
+                status_page_id: status_page_id.clone(),
+                session_id: session_id.clone(),
+            },
+            600,
+            Some(now),
+        )?;
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &sp_tok,
+            JsonWebTokenPurpose::StatusPageSession,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_ok());
+
+        let sp_so = JsonWebToken::sign_status_page_sign_out_token(
+            &key,
+            &StatusPageSignOutClaims {
+                status_page_id: status_page_id.clone(),
+                user_id: user_id.clone(),
+                session_id: session_id.clone(),
+            },
+            3600,
+            Some(now),
+        )?;
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &sp_so,
+            JsonWebTokenPurpose::StatusPageSessionSignOut,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_ok());
+
+        let dash_tok = JsonWebToken::sign_dashboard_private_user_token(
+            &key,
+            &DashboardPrivateUserSessionClaims {
+                dashboard_id: dashboard_id.clone(),
+                user_id: user_id.clone(),
+                session_id: session_id.clone(),
+            },
+            JsonWebTokenPurpose::DashboardPrivateUserSession,
+            900,
+            Some(now),
+        )?;
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &dash_tok,
+            JsonWebTokenPurpose::DashboardPrivateUserSession,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_ok());
+        assert!(JsonWebToken::sign_dashboard_private_user_token(
+            &key,
+            &DashboardPrivateUserSessionClaims {
+                dashboard_id,
+                user_id: user_id.clone(),
+                session_id: session_id.clone(),
+            },
+            JsonWebTokenPurpose::UserSession,
+            900,
+            Some(now),
+        )
+        .is_err());
+
+        let form_tok = JsonWebToken::sign_form_private_user_token(
+            &key,
+            &FormPrivateUserSessionClaims {
+                form_id: form_id.clone(),
+                user_id: user_id.clone(),
+                session_id: session_id.clone(),
+            },
+            JsonWebTokenPurpose::FormPrivateUserSession,
+            900,
+            Some(now),
+        )?;
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &form_tok,
+            JsonWebTokenPurpose::FormPrivateUserSession,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_ok());
+        assert!(JsonWebToken::sign_form_private_user_token(
+            &key,
+            &FormPrivateUserSessionClaims {
+                form_id,
+                user_id: user_id.clone(),
+                session_id: session_id.clone(),
+            },
+            JsonWebTokenPurpose::Reseller,
+            900,
+            Some(now),
+        )
+        .is_err());
+
+        let reseller_tok = JsonWebToken::sign_reseller_token(
+            &key,
+            &ResellerClaims {
+                reseller_id: "reseller-1".to_string(),
+            },
+            3600,
+            Some(now),
+        )?;
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &reseller_tok,
+            JsonWebTokenPurpose::Reseller,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_ok());
+
+        let confirm_tok = JsonWebToken::sign_project_sso_confirmation_token(
+            &key,
+            &ProjectSsoConfirmationClaims {
+                email: "new@example.com".to_string(),
+                name: Some("New User".to_string()),
+                kind: "saml".to_string(),
+                project_id: project_id.clone(),
+                provider_id: provider_id.clone(),
+            },
+            24 * 3600,
+            Some(now),
+        )?;
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &confirm_tok,
+            JsonWebTokenPurpose::ProjectSsoConfirmation,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_ok());
+
+        // 3. Narrow legacy rolling-upgrade tolerance (no purpose claim)
+        let mut legacy_user = Map::new();
+        legacy_user.insert("userId".to_string(), Value::String(user_id.clone()));
+        legacy_user.insert("sessionId".to_string(), Value::String(session_id.clone()));
+        let legacy_user_15m =
+            JsonWebToken::sign_json_payload(&key, legacy_user.clone(), 900, Some(now))?;
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &legacy_user_15m,
+            JsonWebTokenPurpose::UserSession,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_ok());
+        // >15m legacy user token rejected!
+        let legacy_user_30d =
+            JsonWebToken::sign_json_payload(&key, legacy_user, 30 * 86400, Some(now))?;
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &legacy_user_30d,
+            JsonWebTokenPurpose::UserSession,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_err());
+
+        // Legacy SSO token accepted only with valid ssoProviderType
+        let mut legacy_sso = Map::new();
+        legacy_sso.insert("userId".to_string(), Value::String(user_id.clone()));
+        legacy_sso.insert(
+            "ssoProviderType".to_string(),
+            Value::String("GlobalSSO".to_string()),
+        );
+        let legacy_sso_tok = JsonWebToken::sign_json_payload(&key, legacy_sso, 86400, Some(now))?;
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &legacy_sso_tok,
+            JsonWebTokenPurpose::SsoSignIn,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_ok());
+
+        // Legacy StatusPageSession token accepted when naming statusPageId & sessionId
+        let mut legacy_sp = Map::new();
+        legacy_sp.insert("statusPageId".to_string(), Value::String(status_page_id));
+        legacy_sp.insert("sessionId".to_string(), Value::String(session_id));
+        let legacy_sp_tok = JsonWebToken::sign_json_payload(&key, legacy_sp, 900, Some(now))?;
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &legacy_sp_tok,
+            JsonWebTokenPurpose::StatusPageSession,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_ok());
+
+        // nbf in the future rejected
+        let mut future_nbf = Map::new();
+        future_nbf.insert("nbf".to_string(), Value::from(now.timestamp() + 60));
+        let nbf_tok = JsonWebToken::sign_json_payload(&key, future_nbf, 600, Some(now))?;
+        assert!(JsonWebToken::decode_json_payload(
+            &key,
+            &nbf_tok,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(now),
+            },
+        )
+        .is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn cookies_credential_guard_master_admin_2fa_and_totp() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // Cookies
+        let cookies = build_user_session_cookies(&UserSessionCookieInput {
+            user_id: "u1",
+            email: "a@b.com",
+            name: "Alice Smith",
+            timezone: Some("America/New_York"),
+            is_master_admin: true,
+            profile_pic_id: Some("pic-1"),
+            access_token: "tok.a.b",
+            access_token_ttl_seconds: 900,
+            refresh_token: "ref123",
+            refresh_token_ttl_seconds: 86400,
+            sign_out_token: "so.a.b",
+            protocol: HttpProtocol::Https,
+        });
+        let sign_out_hdr = cookies
+            .iter()
+            .find(|c| c.name == cookie_names::USER_SIGN_OUT)
+            .ok_or("missing sign-out cookie")?
+            .to_header_value();
+        assert!(sign_out_hdr.contains("HttpOnly"));
+        assert!(sign_out_hdr.contains("SameSite=Strict"));
+        assert!(sign_out_hdr.contains("Path=/identity/logout"));
+        assert!(sign_out_hdr.contains("Secure"));
+
+        let name_hdr = cookies
+            .iter()
+            .find(|c| c.name == cookie_names::USER_NAME)
+            .ok_or("missing user-name")?
+            .to_header_value();
+        assert!(name_hdr.contains("Alice%20Smith"));
+
+        let logout_cookies = build_user_logout_cookies(HttpProtocol::Http);
+        assert!(logout_cookies
+            .iter()
+            .all(|c| !c.to_header_value().contains("Secure")));
+
+        let sso = build_project_sso_cookie("p1", "jwt", 3600, HttpProtocol::Https);
+        assert!(sso.to_header_value().starts_with("sso-p1=jwt;"));
+        let gsso = build_global_sso_cookie("gjwt", 3600, HttpProtocol::Https);
+        assert!(gsso.to_header_value().starts_with("global-sso-token=gjwt;"));
+
+        let sp_cookies =
+            build_status_page_session_cookies("sp1", "a", "r", "s", 900, 3600, HttpProtocol::Https);
+        assert_eq!(sp_cookies.len(), 3);
+        assert_eq!(sp_cookies[0].name, "user-token-sp1");
+        assert_eq!(sp_cookies[2].path, "/status-page-identity-api/logout/sp1");
+
+        let dash_cookies = build_dashboard_private_user_cookies(
+            "d1",
+            "a",
+            "r",
+            "s",
+            900,
+            3600,
+            HttpProtocol::Https,
+        );
+        assert_eq!(dash_cookies[0].name, "dashboard-private-user-token-d1");
+        assert_eq!(dash_cookies[0].path, "/public-dashboard-api");
+        assert_eq!(
+            dash_cookies[2].path,
+            "/public-dashboard-api/private-user/logout/d1"
+        );
+
+        let form_cookies =
+            build_form_private_user_cookies("f1", "a", "r", "s", 900, 3600, HttpProtocol::Https);
+        assert_eq!(form_cookies[0].name, "form-private-user-token-f1");
+        assert_eq!(form_cookies[0].path, "/api/form");
+        assert_eq!(form_cookies[2].path, "/api/form/private-user/logout/f1");
+
+        assert_eq!(
+            cookie_names::status_page_master_password_cookie("sp1"),
+            "status-page-master-password-sp1"
+        );
+        assert_eq!(
+            cookie_names::dashboard_master_password_cookie("d1"),
+            "dashboard-master-password-d1"
+        );
+
+        let parsed = parse_cookie_header("user-token=abc; user-id=u1; empty=");
+        assert_eq!(parsed.get("user-token").map(String::as_str), Some("abc"));
+        assert_eq!(parsed.get("user-id").map(String::as_str), Some("u1"));
+
+        // SameSite=None forces Secure even on HTTP
+        let none_cookie = BuiltCookie::new("x", "y", HttpProtocol::Http).same_site(SameSite::None);
+        assert!(none_cookie
+            .to_header_value()
+            .contains("SameSite=None; Secure"));
+
+        // CredentialGuard
+        assert!(!CredentialGuard::is_present_str(None));
+        assert!(!CredentialGuard::is_present_str(Some("")));
+        assert!(!CredentialGuard::is_present_str(Some("   \t\n")));
+        assert!(!CredentialGuard::is_present_str(Some("abc\0def")));
+        assert!(CredentialGuard::is_present_str(Some("token-1")));
+        assert!(!CredentialGuard::is_present_value(None));
+        assert!(!CredentialGuard::is_present_value(Some(&Value::Null)));
+        assert!(!CredentialGuard::is_present_value(Some(&Value::String(
+            "  ".to_string()
+        ))));
+        assert!(CredentialGuard::is_present_value(Some(&Value::Bool(true))));
+        assert!(CredentialGuard::assert_present(None, "Email", None).is_err());
+        assert_eq!(
+            CredentialGuard::assert_present(Some("  ok  "), "Email", None)?,
+            "ok"
+        );
+        let a = Some("val".to_string());
+        let b: Option<String> = None;
+        assert!(CredentialGuard::assert_all_present(&[
+            (&a, "A", None),
+            (&b, "B", Some("Custom B"))
+        ])
+        .is_err());
+
+        // MasterAdminTwoFactorRequirement (fail-closed!)
+        let regular_user = TwoFactorRequirementAccount {
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            is_password_generated: false,
+        };
+        assert!(!MasterAdminTwoFactorRequirement::is_required_of(
+            regular_user,
+            || { Err(AuthError::ServiceUnavailable("db down".to_string())) }
+        )?);
+
+        let sso_admin = TwoFactorRequirementAccount {
+            is_master_admin: true,
+            enable_two_factor_auth: false,
+            is_password_generated: true,
+        };
+        assert!(!MasterAdminTwoFactorRequirement::is_covered(sso_admin));
+        assert!(!MasterAdminTwoFactorRequirement::is_required_of(
+            sso_admin,
+            || { Err(AuthError::ServiceUnavailable("db down".to_string())) }
+        )?);
+
+        let own_2fa_user = TwoFactorRequirementAccount {
+            is_master_admin: false,
+            enable_two_factor_auth: true,
+            is_password_generated: false,
+        };
+        assert!(MasterAdminTwoFactorRequirement::is_required_of(
+            own_2fa_user,
+            || { Err(AuthError::ServiceUnavailable("db down".to_string())) }
+        )?);
+
+        let covered_admin = TwoFactorRequirementAccount {
+            is_master_admin: true,
+            enable_two_factor_auth: false,
+            is_password_generated: false,
+        };
+        assert!(MasterAdminTwoFactorRequirement::is_required_of(
+            covered_admin,
+            || Ok(true)
+        )?);
+        assert!(!MasterAdminTwoFactorRequirement::is_required_of(
+            covered_admin,
+            || Ok(false)
+        )?);
+        assert!(
+            MasterAdminTwoFactorRequirement::is_required_of(covered_admin, || {
+                Err(AuthError::ServiceUnavailable(
+                    "config unavailable".to_string(),
+                ))
+            })
+            .is_err()
+        );
+
+        // TOTP & Backup codes
+        let secret = generate_totp_secret();
+        let code = generate_totp_code(&secret, 1_700_000_000)?;
+        assert_eq!(code.len(), 6);
+        assert!(verify_totp_code(&secret, &code, 1_700_000_000)?);
+        assert!(verify_totp_code(&secret, &code, 1_700_000_030)?); // +1 step skew
+        assert!(!verify_totp_code(&secret, "000000", 1_700_000_999)?);
+        assert!(!verify_totp_code(&secret, "bad", 1_700_000_000)?);
+
+        let codes = generate_backup_codes(4);
+        assert_eq!(codes.len(), 4);
+        assert_eq!(hash_backup_code(&codes[0].0), codes[0].1);
+        assert_eq!(generate_opaque_token().len(), 64);
+
+        // Additional edge branches: parse_cookie_header, CredentialGuard arrays/objects/all_present ok,
+        // TOTP invalid secret, JWT expired / nbf / zero TTL defaults / bad signature / typed mismatch / missing iat
+        let cookies = parse_cookie_header("a=1; ; b=2=3; =empty");
+        assert_eq!(cookies.get("a").map(String::as_str), Some("1"));
+        assert_eq!(cookies.get("b").map(String::as_str), Some("2=3"));
+        assert!(!CredentialGuard::is_present_value(Some(
+            &serde_json::json!([])
+        )));
+        assert!(CredentialGuard::is_present_value(Some(&serde_json::json!(
+            [1]
+        ))));
+        assert!(!CredentialGuard::is_present_value(Some(
+            &serde_json::json!({})
+        )));
+        assert!(CredentialGuard::is_present_value(Some(
+            &serde_json::json!({"k":1})
+        )));
+        CredentialGuard::assert_all_present(&[(&a, "A", None)])?;
+        assert!(generate_totp_code("!!!bad-base32!!!", 100).is_err());
+
+        let key = TokenSigningKey::from_encryption_secret(Some("strong-secret-edge-test"));
+        let base_t = Utc
+            .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+            .single()
+            .ok_or("ts")?;
+        assert!(
+            JsonWebToken::decode_json_payload(&key, "not.a.jwt", DecodeOptions::default()).is_err()
+        );
+        let uid = Uuid::new_v4().to_string();
+        let sid = Uuid::new_v4().to_string();
+        let pid = Uuid::new_v4().to_string();
+        // Zero TTL falls back to default 15m / 30d
+        let t_usr = JsonWebToken::sign_user_login_token(
+            &key,
+            &UserSessionClaims {
+                user_id: uid.clone(),
+                email: "e@example.com".to_string(),
+                name: "E".to_string(),
+                timezone: None,
+                is_master_admin: false,
+                is_global_login: true,
+                session_id: sid.clone(),
+                signed_in_at: None,
+                last_active_at: None,
+            },
+            0,
+            Some(base_t),
+        )?;
+        // Expired check
+        assert!(JsonWebToken::verify_for_purpose(
+            &key,
+            &t_usr,
+            JsonWebTokenPurpose::UserSession,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(base_t + chrono::Duration::seconds(1000)),
+            }
+        )
+        .is_err());
+        // decode_typed deserialization error
+        assert!(JsonWebToken::decode_typed::<ResellerClaims>(
+            &key,
+            &t_usr,
+            JsonWebTokenPurpose::UserSession,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(base_t)
+            }
+        )
+        .is_err());
+
+        // nbf in future rejected
+        let mut nbf_map = Map::new();
+        nbf_map.insert("nbf".to_string(), Value::from(base_t.timestamp() + 300));
+        let nbf_tok = JsonWebToken::sign_json_payload(&key, nbf_map, 600, Some(base_t))?;
+        assert!(JsonWebToken::decode_json_payload(
+            &key,
+            &nbf_tok,
+            DecodeOptions {
+                accept_expired: false,
+                now: Some(base_t)
+            }
+        )
+        .is_err());
+
+        // Other 0-TTL fallbacks + sso explicit ttl
+        let _ = JsonWebToken::sign_sso_token(
+            &key,
+            &SsoSignInClaims {
+                user_id: uid.clone(),
+                email: "e@example.com".to_string(),
+                project_id: Some(pid.clone()),
+                name: "E".to_string(),
+                is_master_admin: false,
+                is_general_login: false,
+                sso_provider_type: Some("project".to_string()),
+                sso_provider_id: Some(pid.clone()),
+            },
+            Some(300),
+            Some(base_t),
+        )?;
+        let _ = JsonWebToken::sign_status_page_session_token(
+            &key,
+            &StatusPageSessionClaims {
+                user_id: uid.clone(),
+                email: "e@example.com".to_string(),
+                status_page_id: pid.clone(),
+                session_id: sid.clone(),
+            },
+            0,
+            Some(base_t),
+        )?;
+        let _ = JsonWebToken::sign_dashboard_private_user_token(
+            &key,
+            &DashboardPrivateUserSessionClaims {
+                user_id: uid.clone(),
+                dashboard_id: pid.clone(),
+                session_id: sid.clone(),
+            },
+            JsonWebTokenPurpose::DashboardPrivateUserSession,
+            0,
+            Some(base_t),
+        )?;
+        let _ = JsonWebToken::sign_form_private_user_token(
+            &key,
+            &FormPrivateUserSessionClaims {
+                user_id: uid,
+                form_id: pid,
+                session_id: sid,
+            },
+            JsonWebTokenPurpose::FormPrivateUserSession,
+            0,
+            Some(base_t),
+        )?;
+        assert!(!lives_at_most(&Map::new(), 900));
+
+        Ok(())
+    }
+}
