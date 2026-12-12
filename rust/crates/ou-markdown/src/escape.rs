@@ -2160,12 +2160,44 @@ fn positions_followed_by(source: &str, byte: u8, follows: fn(Option<u8>) -> bool
     positions
 }
 
-fn is_position_in_inline_code_span(line: &str, offset_in_line: usize) -> bool {
-    let ranges = read_line_inline(line, 0, line.len());
-    ranges
-        .code_spans
-        .iter()
-        .any(|&(s, e)| offset_in_line >= s && offset_in_line < e)
+/// Node's `getLineCodeSpans` (`UntrustedMarkdown.ts`): the code spans of the
+/// line `source[start..end]`, as `[start, end)` offsets. A backtick run opens
+/// one that the next run of the same length on the line closes; a backslash
+/// before a run does not keep it from opening or closing one.
+fn line_code_spans(source: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let bytes = source.as_bytes();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut idx = start;
+    while idx < end {
+        if bytes[idx] == b'`' {
+            let len = byte_run_len(bytes, idx, end);
+            runs.push((idx, len));
+            idx += len;
+        } else {
+            idx += 1;
+        }
+    }
+
+    // For each run, the next run of the same length, found from the end.
+    let mut next_of_same_length = vec![None; runs.len()];
+    let mut last_by_length: HashMap<usize, usize> = HashMap::new();
+    for (run_idx, &(_, len)) in runs.iter().enumerate().rev() {
+        next_of_same_length[run_idx] = last_by_length.insert(len, run_idx);
+    }
+
+    let mut spans = Vec::new();
+    let mut run_idx = 0usize;
+    while run_idx < runs.len() {
+        match next_of_same_length[run_idx] {
+            Some(closer) => {
+                let (closer_start, closer_len) = runs[closer];
+                spans.push((runs[run_idx].0, closer_start + closer_len));
+                run_idx = closer + 1;
+            }
+            None => run_idx += 1,
+        }
+    }
+    spans
 }
 
 fn extract_empty_alt_image_label(source: &str, bang_pos: usize) -> Option<String> {
@@ -2299,8 +2331,14 @@ fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
     let mut next_completion = 0usize;
     let mut next_paragraph_end = 0usize;
 
+    // Node's findWithoutLexing: the line of the last opener, its code spans,
+    // and the first of them that does not end before the opener - all only
+    // move forward, as the openers do.
     let bytes = source.as_bytes();
     let mut line_idx = 0usize;
+    let mut spans_of_line = None;
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut span_idx = 0usize;
     let mut search_from = 0usize;
     while let Some(rel) = source[search_from..].find("![") {
         let bang = search_from + rel;
@@ -2323,13 +2361,21 @@ fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
             continue;
         }
 
-        while line_idx < lines.len() && lines[line_idx].1 < bang {
+        while lines[line_idx].1 < bang {
             line_idx += 1;
         }
         let (ls, le) = lines[line_idx];
+        if spans_of_line != Some(line_idx) {
+            spans = line_code_spans(&source, ls, le);
+            spans_of_line = Some(line_idx);
+            span_idx = 0;
+        }
+        while spans.get(span_idx).is_some_and(|&(_, end)| end <= bang) {
+            span_idx += 1;
+        }
         let line_str = &source[ls..le];
         let is_indented = line_str.starts_with("    ") || line_str.starts_with('\t');
-        let in_code = is_indented || is_position_in_inline_code_span(line_str, bang - ls);
+        let in_code = is_indented || spans.get(span_idx).is_some_and(|&(start, _)| start < bang);
 
         if in_code {
             edits.push(Edit {

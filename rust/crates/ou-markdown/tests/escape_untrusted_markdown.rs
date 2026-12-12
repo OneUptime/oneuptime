@@ -93,3 +93,44 @@ fn a_blank_line_ends_what_can_complete_an_image() {
     assert_eq!(neutralized("![a] (b)"), "\\![a] (b)");
     assert_eq!(neutralized("![a] b"), "![a] b");
 }
+
+#[test]
+fn an_image_in_code_gets_a_joiner_instead_of_a_backslash() {
+    // A backslash would show in code; the joiner cannot be seen.
+    assert_eq!(neutralized("`![a](b)`"), format!("`!{WJ}[a](b)`"));
+    assert_eq!(neutralized("    ![a](b)"), format!("    !{WJ}[a](b)"));
+    assert_eq!(neutralized("\t![a](b)"), format!("\t!{WJ}[a](b)"));
+    assert_eq!(neutralized("   ![a](b)"), "   \\![a](b)");
+}
+
+#[test]
+fn a_code_span_closes_at_the_next_run_of_the_same_length() {
+    assert_eq!(
+        neutralized("`` ` ![a](b) ``"),
+        format!("`` ` !{WJ}[a](b) ``")
+    );
+    assert_eq!(
+        neutralized("`a`` ![x](y) ``"),
+        format!("`a`` !{WJ}[x](y) ``")
+    );
+    assert_eq!(neutralized("``a ![x](y)"), "``a \\![x](y)");
+    assert_eq!(neutralized("`a` ![x](y) `b`"), "`a` \\![x](y) `b`");
+}
+
+#[test]
+fn each_image_is_placed_against_the_code_spans_of_its_own_line() {
+    assert_eq!(
+        neutralized("`![a](b)` ![c](d)"),
+        format!("`!{WJ}[a](b)` \\![c](d)")
+    );
+    assert_eq!(
+        neutralized("x\n`![a](b)`\n![c](d)"),
+        format!("x\n`!{WJ}[a](b)`\n\\![c](d)")
+    );
+}
+
+#[test]
+fn a_backslash_does_not_keep_a_backtick_from_opening_a_code_span() {
+    // getLineCodeSpans pairs backtick runs with no regard to backslashes.
+    assert_eq!(neutralized("\\`a ![x](y) `"), format!("\\`a !{WJ}[x](y) `"));
+}
