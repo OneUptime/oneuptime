@@ -28,7 +28,7 @@ pub const NOT_YET_PORTED: &[&str] = &[
     "the data migration UpdateGlobalConfigFromEnv, which copies SMTP, Twilio and SendGrid settings from this server's configuration into GlobalConfig",
     "the ENCRYPTION_SECRET check (InstanceEncryptionKeyCheck)",
     "the startup migrations: CreateFirstAdminFromConfiguration, SeedBundledGlobalRunner, SeedGlobalLlmProviderFromEnv and SeedHelpAndSupportFromConfiguration",
-    "MigrationRun records, which OneUptime Health reads",
+    "the records OneUptime Health and the instance's change log read: MigrationRun, InstanceChangeEvent (migrations-ran) and ClickhouseSchemaSync",
 ];
 
 /// Where the upgrade guide is.

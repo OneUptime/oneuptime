@@ -5,7 +5,9 @@ mod migrate;
 use axum::{routing::get, Json, Router};
 use clap::{Parser, Subcommand};
 use ou_config::{AppConfig, AppRole, EnvSource};
-use ou_runtime::{build_runtime_router, init_tracing, RuntimeState, ShutdownController};
+use ou_runtime::{
+    build_runtime_router, init_tracing_on, LogStream, RuntimeState, ShutdownController,
+};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -128,7 +130,13 @@ where
     };
 
     let config = AppConfig::from_env(env, role_override, cli.port).map_err(|e| e.to_string())?;
-    init_tracing(config.json_logs);
+    // A command that prints a report keeps standard output for it.
+    let logs = if cli.command.is_some() || cli.check_config {
+        LogStream::Stderr
+    } else {
+        LogStream::Stdout
+    };
+    init_tracing_on(config.json_logs, logs);
 
     if let Some(Command::Migrate {
         dry_run,
