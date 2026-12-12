@@ -473,3 +473,39 @@ fn json_is_found_in_an_answer_as_extract_json_from_text_finds_it() -> TestResult
     );
     Ok(())
 }
+
+#[test]
+fn structured_output_is_the_first_candidate_matching_the_schema() -> TestResult {
+    let schema = json!({"type": "object", "required": ["severity"], "properties": {"severity": {"type": "string"}}});
+    let empty = parse_and_validate_structured_output(" ", &schema).err();
+    assert_eq!(
+        empty.map(|f| (f.error, f.validation_errors.len())),
+        Some((
+            "AI response was empty; expected JSON matching the output schema.".to_string(),
+            0
+        ))
+    );
+    let text = "```json\n{\"severity\": 1}\n```\nor {\"severity\": \"high\"}";
+    let matched = parse_and_validate_structured_output(text, &schema).map_err(|f| f.error)?;
+    assert_eq!(matched.value, json!({"severity": "high"}));
+    assert_eq!(matched.method, JsonExtractionMethod::Embedded);
+    assert_eq!(matched.formatted_json, "{\n  \"severity\": \"high\"\n}");
+    let repaired = parse_and_validate_structured_output("{\"severity\": \"low\",}", &schema)
+        .map_err(|f| f.error)?;
+    assert_eq!(repaired.method, JsonExtractionMethod::Repaired);
+
+    let failure = parse_and_validate_structured_output("{\"severity\": 1}", &schema).err();
+    assert_eq!(
+        failure.map(|f| (f.error, f.validation_errors.len())),
+        Some((
+            "AI structured output failed JSON Schema validation: $.severity: expected type string, got number".to_string(),
+            1
+        ))
+    );
+    let nothing = parse_and_validate_structured_output("nothing", &schema).err();
+    assert_eq!(
+        nothing.map(|f| f.error),
+        Some("AI response did not contain valid JSON matching the output schema.".to_string())
+    );
+    Ok(())
+}

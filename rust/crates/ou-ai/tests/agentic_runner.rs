@@ -251,7 +251,7 @@ async fn structured_output_is_repaired_or_refused() -> TestResult {
     assert!(!result.success);
     assert_eq!(
         result.error_message.as_deref(),
-        Some("could not extract valid JSON matching outputSchema")
+        Some("AI response did not contain valid JSON matching the output schema.")
     );
 
     // JSON that fails the schema, no repairs allowed: refused with errors.
@@ -259,7 +259,7 @@ async fn structured_output_is_repaired_or_refused() -> TestResult {
     let result = run.run(&request).await;
     assert_eq!(
         result.error_message.as_deref(),
-        Some("structured output failed JSON Schema validation")
+        Some("AI structured output failed JSON Schema validation: $.severity: required property is missing")
     );
     assert!(!result.validation_errors.is_empty());
 
@@ -284,5 +284,42 @@ async fn structured_output_is_repaired_or_refused() -> TestResult {
     assert!(result.success);
     assert_eq!(result.structured_output, Some(json!({"severity": "high"})));
     assert_eq!(result.schema_repair_attempts, 1);
+    // The answer is the value, indented as JSON.stringify(value, null, 2).
+    assert_eq!(result.content, "{\n  \"severity\": \"high\"\n}");
+    assert_eq!(
+        result.structured_output_raw.as_deref(),
+        Some(result.content.as_str())
+    );
+
+    // A blank answer is not sent back to the model with the repair turn.
+    let (run, script) = runner(vec![answer(" "), answer(r#"{"severity": "low"}"#)]);
+    let result = run.run(&request).await;
+    assert!(result.success);
+    let asked = script.asked.lock();
+    let repair_turns = &asked[1].messages;
+    assert!(!repair_turns
+        .iter()
+        .any(|m| m.role == MessageRole::Assistant));
+    assert!(repair_turns.iter().any(|m| m.content.starts_with(
+        "Your previous response could not be accepted as valid structured JSON: AI response was empty"
+    )));
+    drop(asked);
+
+    // No repair once the run's tokens are spent.
+    let (run, script) = runner(vec![answer("no json"), answer(r#"{"severity": "low"}"#)]);
+    request.run_limits = Some(AIAgentRunLimits {
+        max_wall_clock_ms: 60_000,
+        max_model_calls: None,
+        max_tool_calls: None,
+        max_total_tokens: Some(15),
+    });
+    let result = run.run(&request).await;
+    assert!(!result.success);
+    assert_eq!(
+        (result.schema_repair_attempts, result.llm_call_count),
+        (0, 1)
+    );
+    assert_eq!(result.content, "no json");
+    assert_eq!(script.asked.lock().len(), 1);
     Ok(())
 }

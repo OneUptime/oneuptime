@@ -697,6 +697,77 @@ pub fn extract_json_from_text(text: &str) -> Result<ExtractedJson, String> {
         .ok_or_else(|| "Response did not contain valid JSON.".to_string())
 }
 
+/// Structured output that matched its schema: Node's successful
+/// `ParseAndValidateStructuredOutputResult`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructuredOutputMatch {
+    /// The value that matched.
+    pub value: Value,
+    /// The value as JSON indented by two spaces.
+    pub formatted_json: String,
+    /// Where in the answer the value was found.
+    pub method: JsonExtractionMethod,
+}
+
+/// Why an answer gave no structured output matching its schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredOutputFailure {
+    /// What went wrong, in Node's words.
+    pub error: String,
+    /// The first candidate's validation errors, when a candidate parsed.
+    pub validation_errors: Vec<JsonSchemaValidationError>,
+}
+
+/// Node's `parseAndValidateStructuredOutput`: the first candidate that
+/// parses and matches `schema`, trying every candidate as it is before
+/// any repaired one.
+pub fn parse_and_validate_structured_output(
+    text: &str,
+    schema: &Value,
+) -> Result<StructuredOutputMatch, StructuredOutputFailure> {
+    let trimmed = js_trim(text);
+    if trimmed.is_empty() {
+        return Err(StructuredOutputFailure {
+            error: "AI response was empty; expected JSON matching the output schema.".to_string(),
+            validation_errors: Vec::new(),
+        });
+    }
+    let candidates = collect_json_candidates(trimmed);
+    let strict = candidates.iter().filter_map(|candidate| {
+        serde_json::from_str::<Value>(&candidate.raw)
+            .ok()
+            .map(|value| (value, candidate.source))
+    });
+    let repaired = candidates.iter().filter_map(|candidate| {
+        try_repaired_parse(&candidate.raw).map(|(value, _)| (value, JsonExtractionMethod::Repaired))
+    });
+    let mut first_failure: Option<Vec<JsonSchemaValidationError>> = None;
+    for (value, method) in strict.chain(repaired) {
+        let errors = validate_against_json_schema(&value, schema);
+        if errors.is_empty() {
+            return Ok(StructuredOutputMatch {
+                formatted_json: format!("{value:#}"),
+                value,
+                method,
+            });
+        }
+        first_failure.get_or_insert(errors);
+    }
+    Err(match first_failure {
+        Some(errors) => StructuredOutputFailure {
+            error: format!(
+                "AI structured output failed JSON Schema validation: {}",
+                format_schema_validation_errors(&errors)
+            ),
+            validation_errors: errors,
+        },
+        None => StructuredOutputFailure {
+            error: "AI response did not contain valid JSON matching the output schema.".to_string(),
+            validation_errors: Vec::new(),
+        },
+    })
+}
+
 /// Validates `value` against `schema`, collecting up to `MAX_VALIDATION_ERRORS`.
 pub fn validate_against_json_schema(
     value: &Value,
@@ -1608,7 +1679,6 @@ impl AgenticStepRunner {
             let calls = resp.tool_calls.clone().unwrap_or_default();
             if calls.is_empty() {
                 final_content = resp.content;
-                messages.push(LLMMessage::assistant(final_content.clone(), None));
                 break;
             }
 
@@ -1671,82 +1741,60 @@ impl AgenticStepRunner {
             .unwrap_or(DEFAULT_SCHEMA_REPAIR_ATTEMPTS)
             .min(MAX_SCHEMA_REPAIR_ATTEMPTS);
         let mut repair_attempts = 0u32;
+        let mut parsed = parse_and_validate_structured_output(&final_content, &schema);
 
+        // Node's finalizeAnswer: repair while repairs and tokens are left.
         loop {
-            match extract_json_from_text(&final_content) {
-                Ok(extracted) => {
-                    let errors = validate_against_json_schema(&extracted.value, &schema);
-                    if errors.is_empty() {
-                        return AgenticStepRunResult {
-                            success: true,
-                            content: final_content,
-                            structured_output: Some(extracted.value),
-                            structured_output_raw: Some(extracted.raw),
-                            error_message: None,
-                            validation_errors: Vec::new(),
-                            llm_call_count,
-                            tool_call_count,
-                            total_tokens,
-                            schema_repair_attempts: repair_attempts,
-                            stop_reason,
-                            tool_executions,
-                            redaction_count,
-                        };
-                    }
-                    if repair_attempts >= max_repairs {
-                        return AgenticStepRunResult {
-                            success: false,
-                            content: final_content,
-                            structured_output: None,
-                            structured_output_raw: Some(extracted.raw),
-                            error_message: Some(
-                                "structured output failed JSON Schema validation".to_string(),
-                            ),
-                            validation_errors: errors,
-                            llm_call_count,
-                            tool_call_count,
-                            total_tokens,
-                            schema_repair_attempts: repair_attempts,
-                            stop_reason,
-                            tool_executions,
-                            redaction_count,
-                        };
-                    }
-                    messages.push(LLMMessage::user(build_structured_output_repair_prompt(
-                        "", &errors, &schema,
-                    )));
+            let failure = match parsed {
+                Ok(found) => {
+                    return AgenticStepRunResult {
+                        success: true,
+                        content: found.formatted_json.clone(),
+                        structured_output: Some(found.value),
+                        structured_output_raw: Some(found.formatted_json),
+                        error_message: None,
+                        validation_errors: Vec::new(),
+                        llm_call_count,
+                        tool_call_count,
+                        total_tokens,
+                        schema_repair_attempts: repair_attempts,
+                        stop_reason,
+                        tool_executions,
+                        redaction_count,
+                    };
                 }
-                Err(parse_err) => {
-                    let repair_prompt =
-                        build_structured_output_repair_prompt(&parse_err, &[], &schema);
-                    let errs = vec![JsonSchemaValidationError {
-                        path: "$".to_string(),
-                        message: parse_err,
-                    }];
-                    if repair_attempts >= max_repairs {
-                        return AgenticStepRunResult {
-                            success: false,
-                            content: final_content,
-                            structured_output: None,
-                            structured_output_raw: None,
-                            error_message: Some(
-                                "could not extract valid JSON matching outputSchema".to_string(),
-                            ),
-                            validation_errors: errs,
-                            llm_call_count,
-                            tool_call_count,
-                            total_tokens,
-                            schema_repair_attempts: repair_attempts,
-                            stop_reason,
-                            tool_executions,
-                            redaction_count,
-                        };
-                    }
-                    messages.push(LLMMessage::user(repair_prompt));
-                }
+                Err(failure) => failure,
+            };
+            let out_of_tokens = limits
+                .max_total_tokens
+                .is_some_and(|max| total_tokens >= max);
+            if repair_attempts >= max_repairs || out_of_tokens {
+                return AgenticStepRunResult {
+                    success: false,
+                    content: final_content.trim().to_string(),
+                    structured_output: None,
+                    structured_output_raw: None,
+                    error_message: Some(failure.error),
+                    validation_errors: failure.validation_errors,
+                    llm_call_count,
+                    tool_call_count,
+                    total_tokens,
+                    schema_repair_attempts: repair_attempts,
+                    stop_reason,
+                    tool_executions,
+                    redaction_count,
+                };
             }
 
             repair_attempts = repair_attempts.saturating_add(1);
+            if !final_content.trim().is_empty() {
+                messages.push(LLMMessage::assistant(final_content.clone(), None));
+            }
+            messages.push(LLMMessage::user(build_structured_output_repair_prompt(
+                &failure.error,
+                &failure.validation_errors,
+                &schema,
+            )));
             let repair_req = LLMCompletionRequest {
                 messages: messages.clone(),
                 temperature: Some(0.0),
@@ -1767,7 +1815,6 @@ impl AgenticStepRunner {
                         total_tokens = total_tokens.saturating_add(usage.total_tokens);
                     }
                     final_content = repaired.content;
-                    messages.push(LLMMessage::assistant(final_content.clone(), None));
                 }
                 Err(e) => {
                     return AgenticStepRunResult {
@@ -1787,6 +1834,7 @@ impl AgenticStepRunner {
                     };
                 }
             }
+            parsed = parse_and_validate_structured_output(&final_content, &schema);
         }
     }
 
