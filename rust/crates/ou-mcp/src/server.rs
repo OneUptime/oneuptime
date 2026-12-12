@@ -850,9 +850,10 @@ fn challenge_to_response(ch: BearerChallenge) -> Response {
         })),
     )
         .into_response();
-    if let Ok(val) = HeaderValue::from_str(&ch.header_value) {
-        resp.headers_mut().insert(header::WWW_AUTHENTICATE, val);
-    }
+    // A challenge naming an unusable configured host is sent without the header.
+    let challenge = HeaderValue::from_str(&ch.header_value).ok();
+    resp.headers_mut()
+        .extend(challenge.map(|val| (header::WWW_AUTHENTICATE, val)));
     // RouteHandler's sendChallenge: a refusal names a credential, so it is never stored.
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -1294,7 +1295,7 @@ async fn mcp_post_handler(
 
     let mut resp = match format {
         ResponseFormat::ServerSentEvents => {
-            let data = serde_json::to_string(&response_value).unwrap_or_else(|_| "{}".to_string());
+            let data = response_value.to_string();
             let sse_body = format!("event: message\ndata: {data}\n\n");
             (
                 StatusCode::OK,
@@ -1316,16 +1317,12 @@ async fn mcp_post_handler(
 }
 
 fn attach_mcp_headers(resp: &mut Response, protocol_version: &str, session_id: Option<&str>) {
-    if let Ok(val) = HeaderValue::from_str(protocol_version) {
-        resp.headers_mut()
-            .insert(HeaderName::from_static(HEADER_MCP_PROTOCOL_VERSION), val);
-    }
-    if let Some(sid) = session_id {
-        if let Ok(val) = HeaderValue::from_str(sid) {
-            resp.headers_mut()
-                .insert(HeaderName::from_static(HEADER_MCP_SESSION_ID), val);
-        }
-    }
+    // Both are always valid header values (a dated version this server speaks, a UUID).
+    let version = HeaderValue::from_str(protocol_version).ok();
+    let session = session_id.and_then(|sid| HeaderValue::from_str(sid).ok());
+    let headers = resp.headers_mut();
+    headers.extend(version.map(|v| (HeaderName::from_static(HEADER_MCP_PROTOCOL_VERSION), v)));
+    headers.extend(session.map(|v| (HeaderName::from_static(HEADER_MCP_SESSION_ID), v)));
 }
 
 async fn dispatch_jsonrpc_message(
@@ -1469,7 +1466,7 @@ async fn dispatch_jsonrpc_message(
 
             match result {
                 Ok(val) => {
-                    let text = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+                    let text = val.to_string();
                     Some(jsonrpc_ok(
                         id,
                         json!({
@@ -1677,7 +1674,7 @@ async fn mcp_events_sse_handler(
             .iter()
             .filter(|e| e.project_id == project_id && e.id > last_id)
             .map(|e| {
-                let data = serde_json::to_string(&e.payload).unwrap_or_else(|_| "{}".to_string());
+                let data = e.payload.to_string();
                 Ok(Event::default()
                     .id(e.id.to_string())
                     .event(e.event_type.clone())
@@ -2138,4 +2135,27 @@ fn parse_form<T: for<'de> Deserialize<'de>>(raw: &[u8]) -> Result<T, OAuthError>
             format!("Invalid parameters: {e}"),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Deserialize)]
+    struct Strict {
+        count: u32,
+    }
+
+    /// A form whose fields do not fit the target type is an OAuth `invalid_request`. No parameter
+    /// type the endpoints read can fail this way - every field is an optional string - so only a
+    /// stricter type shows it.
+    #[test]
+    fn a_form_that_does_not_fit_is_an_invalid_request() {
+        let parsed: Result<Strict, OAuthError> = parse_form(b"count=many");
+        let refused = parsed.map(|strict| strict.count).err();
+        assert_eq!(
+            refused.map(|e| (e.status, e.code.to_string())),
+            Some((StatusCode::BAD_REQUEST, "invalid_request".to_string()))
+        );
+    }
 }

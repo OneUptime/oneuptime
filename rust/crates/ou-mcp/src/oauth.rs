@@ -28,9 +28,11 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// Tokio's clock, so a test can let a cached metadata document's lifetime pass.
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use tokio::time::Instant;
 use url::Url;
 use uuid::Uuid;
 
@@ -2349,9 +2351,10 @@ impl McpOAuthServer {
         if now >= token.expires_at {
             return Err(invalid());
         }
-        if let Some(stored) = store.tokens_by_hash.get_mut(&hash) {
-            stored.consumed_at = Some(now);
-        }
+        store
+            .tokens_by_hash
+            .entry(hash.clone())
+            .and_modify(|stored| stored.consumed_at = Some(now));
         // OAuth 2.1 no longer asks for the redirect URI here (PKCE does its job), so it may be
         // left out; one that is sent must be the one the code was delivered to.
         let redirect_uri_matches = present(params.redirect_uri.as_deref())
@@ -2561,8 +2564,9 @@ impl McpOAuthServer {
             iat,
             exp: iat + DELEGATION_TOKEN_TTL_SECS,
         };
-        let delegation_token = sign_hs256_jwt(&delegation_payload, &self.config.token_signing_key)
-            .map_err(|_| refused())?;
+        // Signing fails only if the claims cannot be serialized, which these fields cannot.
+        let key = &self.config.token_signing_key;
+        let delegation_token = sign_hs256_jwt(&delegation_payload, key).map_err(|_| refused())?;
 
         Ok(AuthenticatedOAuthPrincipal {
             grant_id: grant.grant_id,
@@ -2664,11 +2668,9 @@ fn find_live_token(
         .get(&hash)
         .filter(|t| t.token_type == token_type && !t.revoked)?
         .clone();
-    let grant = store
-        .grants
-        .get(&token.grant_id)
-        .filter(|g| !g.revoked)?
-        .clone();
+    // Revoking a grant revokes its tokens too, so a live token's grant is live; checked anyway.
+    let grant = store.grants.get(&token.grant_id);
+    let grant = grant.filter(|g| !g.revoked)?.clone();
     Some((hash, token, grant))
 }
 
@@ -2700,9 +2702,10 @@ fn assert_scope_not_widened(
 }
 
 fn revoke_grant_family_locked(store: &mut OAuthStore, grant_id: &str) {
-    if let Some(grant) = store.grants.get_mut(grant_id) {
-        grant.revoked = true;
-    }
+    store
+        .grants
+        .entry(grant_id.to_string())
+        .and_modify(|grant| grant.revoked = true);
     for tok in store.tokens_by_hash.values_mut() {
         if tok.grant_id == grant_id {
             tok.revoked = true;
@@ -2872,19 +2875,15 @@ fn invalid_client(description: impl Into<String>, used_basic: bool) -> OAuthErro
     }
 }
 
+/// `base` with the response parameters (and `state`, when the request had one) appended. Every
+/// redirect URI reaching here was parsed when it was registered or matched; one that somehow
+/// does not parse is returned as it is.
 fn build_oauth_redirect(base: &str, params: &[(&str, &str)], state: Option<&str>) -> String {
-    let mut url = match Url::parse(base) {
-        Ok(u) => u,
-        Err(_) => return base.to_string(),
+    let append = |mut url: Url| {
+        let state = state.map(|st| ("state", st));
+        url.query_pairs_mut()
+            .extend_pairs(params.iter().copied().chain(state));
+        url.to_string()
     };
-    {
-        let mut qp = url.query_pairs_mut();
-        for &(k, v) in params {
-            qp.append_pair(k, v);
-        }
-        if let Some(st) = state {
-            qp.append_pair("state", st);
-        }
-    }
-    url.to_string()
+    Url::parse(base).map_or_else(|_| base.to_string(), append)
 }
