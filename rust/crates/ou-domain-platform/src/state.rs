@@ -1,0 +1,2296 @@
+//! Shared domain models, trait-based storage/provider interfaces, and
+//! complete in-memory reference implementations for `ou-domain-platform`.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, Utc};
+use ou_security::{
+    FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore, OnCallCalendarFeedRateLimit,
+    OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit, PublicDashboardRateLimitConfig,
+};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tokio::sync::{watch, Mutex, Semaphore};
+use uuid::Uuid;
+
+// ============================================================================
+// Authentication / Caller Principal
+// ============================================================================
+
+/// Kind of credential that authenticated the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CredentialKind {
+    /// Interactive human user session (cookie/JWT).
+    HumanSession,
+    /// Project API key (`apikey` header).
+    ApiKey,
+    /// Master API key.
+    MasterApiKey,
+}
+
+/// Authenticated caller extracted from request headers for domain guards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallerPrincipal {
+    /// Credential kind.
+    pub kind: CredentialKind,
+    /// Authenticated user ID (present for human sessions).
+    pub user_id: Option<String>,
+    /// Display name or email of the user.
+    pub user_name: Option<String>,
+    /// Active project/tenant ID (`tenantid` header).
+    pub project_id: Option<String>,
+    /// Granted project permissions (e.g., `ProjectOwner`, `ProjectAdmin`, `ReadSlo`).
+    pub permissions: HashSet<String>,
+    /// Whether this principal can read every record of the project (no label restriction).
+    pub reads_every_record_in_project: bool,
+    /// Whether the caller has project membership.
+    pub is_project_member: bool,
+    /// Resource kinds the caller is permitted to create (for ToolImport).
+    pub creatable_resource_kinds: HashSet<String>,
+    /// Optional read-only credential flag (e.g., read-only MCP token).
+    pub is_read_only: bool,
+}
+
+impl CallerPrincipal {
+    /// Returns `true` if caller holds `ProjectOwner` or `ProjectAdmin`.
+    pub fn is_owner_or_admin(&self) -> bool {
+        self.permissions.contains("ProjectOwner") || self.permissions.contains("ProjectAdmin")
+    }
+
+    /// Returns `true` if caller holds any of `allowed` (or is owner/admin).
+    pub fn has_any_permission(&self, allowed: &[&str]) -> bool {
+        if self.is_owner_or_admin() || self.kind == CredentialKind::MasterApiKey {
+            return true;
+        }
+        allowed.iter().any(|p| self.permissions.contains(*p))
+    }
+}
+
+// ============================================================================
+// Configuration
+// ============================================================================
+
+/// Installation and runtime configuration for `ou-domain-platform`.
+#[derive(Debug)]
+pub struct PlatformConfig {
+    /// Mounted app name (default `"api"`). `StatusAPI` and `VersionAPI` mount on
+    /// both `/{app_name}` and `/`.
+    pub app_name: String,
+    /// Application version returned by `GET /version`.
+    pub app_version: String,
+    /// Git commit SHA returned by `GET /version`.
+    pub git_sha: String,
+    /// Public HTTP protocol (`"http"` or `"https"`).
+    pub http_protocol: String,
+    /// Public host (e.g., `"oneuptime.com"`).
+    pub host: String,
+    /// Encryption secret used for encrypting calendar feed tokens for `/current`.
+    pub encryption_secret: String,
+    /// Enables 3-day billing TTL on `ShortLink`.
+    pub is_billing_enabled: bool,
+    /// Kill switch (`DISABLE_ON_CALL_CALENDAR_FEED`) returning 503 + `Retry-After`.
+    pub disable_on_call_calendar_feed: AtomicBool,
+    /// Hard timeout ceiling for `/status/ready` (default `3500` ms).
+    pub ready_check_timeout_ms: u64,
+    /// Health check result TTL cache duration (default `5000` ms).
+    pub health_check_cache_ttl_ms: u64,
+    /// Max concurrent `.ics` calendar feed renders (default `4`).
+    pub calendar_render_concurrency: usize,
+    /// Retry-After seconds returned on kill switch or render cap.
+    pub calendar_kill_switch_retry_after_secs: u64,
+    /// Graceful shutdown flag (immediately fails `/status/ready` with 503).
+    pub graceful_shutdown: AtomicBool,
+    /// Process liveness error (causes `/status/live` to return 500 without hitting datastores).
+    pub process_liveness_error: RwLock<Option<String>>,
+    /// Deterministic clock override for tests (`None` uses `Utc::now()`).
+    pub now_override: RwLock<Option<DateTime<Utc>>>,
+}
+
+impl Default for PlatformConfig {
+    fn default() -> Self {
+        Self {
+            app_name: "api".to_string(),
+            app_version: "18.7.0".to_string(),
+            git_sha: "dev".to_string(),
+            http_protocol: "https".to_string(),
+            host: "oneuptime.com".to_string(),
+            encryption_secret: "oneuptime-platform-dev-secret-key".to_string(),
+            is_billing_enabled: true,
+            disable_on_call_calendar_feed: AtomicBool::new(false),
+            ready_check_timeout_ms: 3500,
+            health_check_cache_ttl_ms: 5000,
+            calendar_render_concurrency: 4,
+            calendar_kill_switch_retry_after_secs: 3600,
+            graceful_shutdown: AtomicBool::new(false),
+            process_liveness_error: RwLock::new(None),
+            now_override: RwLock::new(None),
+        }
+    }
+}
+
+impl PlatformConfig {
+    /// Returns the current wall clock or deterministic test override.
+    pub fn now(&self) -> DateTime<Utc> {
+        self.now_override.read().unwrap_or_else(Utc::now)
+    }
+
+    /// Sets or clears the deterministic clock override.
+    pub fn set_now(&self, now: Option<DateTime<Utc>>) {
+        *self.now_override.write() = now;
+    }
+
+    /// Returns whether graceful shutdown is in progress.
+    pub fn is_shutting_down(&self) -> bool {
+        self.graceful_shutdown.load(Ordering::SeqCst)
+    }
+
+    /// Returns whether the on-call calendar feed kill switch is engaged.
+    pub fn is_calendar_feed_disabled(&self) -> bool {
+        self.disable_on_call_calendar_feed.load(Ordering::SeqCst)
+    }
+}
+
+// ============================================================================
+// Wave 5 Models: SLOs, Status Pages, Scheduled Maintenance, Forms
+// ============================================================================
+
+/// SLI type for a Service Level Objective.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SliType {
+    /// Time-based monitor uptime SLI.
+    #[serde(rename = "Monitor Uptime")]
+    MonitorUptime,
+    /// Span-based request success SLI.
+    #[serde(rename = "Request Success")]
+    RequestSuccess,
+    /// Span-based request latency SLI.
+    #[serde(rename = "Request Latency")]
+    RequestLatency,
+    /// Telemetry metric (Counter or Histogram) SLI.
+    #[serde(rename = "Metric")]
+    Metric,
+}
+
+impl SliType {
+    /// Returns `true` for event-based SLIs (`RequestSuccess`, `RequestLatency`, `Metric`).
+    pub const fn is_event_sli(self) -> bool {
+        matches!(
+            self,
+            Self::RequestSuccess | Self::RequestLatency | Self::Metric
+        )
+    }
+
+    /// Returns `true` for trace request SLIs (`RequestSuccess`, `RequestLatency`).
+    pub const fn is_request_sli(self) -> bool {
+        matches!(self, Self::RequestSuccess | Self::RequestLatency)
+    }
+}
+
+/// How multi-monitor downtime is combined for Monitor Uptime SLIs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SloMultiMonitorMode {
+    /// Downtime when any attached monitor is down (interval union).
+    #[default]
+    AnyDown,
+    /// Sum of downtime / sum of monitored seconds across attached monitors.
+    MonitorSecondsAverage,
+}
+
+/// SLO compliance window kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SloWindowType {
+    /// Rolling `window_days` ending at `now`.
+    #[default]
+    Rolling,
+    /// Calendar month in an IANA timezone.
+    CalendarMonth,
+}
+
+/// SLO health status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SloStatus {
+    /// Within error budget.
+    #[default]
+    Healthy,
+    /// Remaining error budget at or below at-risk threshold.
+    #[serde(rename = "At Risk")]
+    AtRisk,
+    /// Error budget exhausted (`<= 0%`).
+    #[serde(rename = "Budget Exhausted")]
+    BudgetExhausted,
+    /// Missing configuration or monitors.
+    Misconfigured,
+    /// Evaluation paused.
+    Paused,
+}
+
+/// One monitor status timeline interval used by Monitor Uptime SLIs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorTimelineEntry {
+    /// Monitor ID.
+    pub monitor_id: String,
+    /// Status ID (compared against downtime status IDs).
+    pub status_id: String,
+    /// Inclusive start instant.
+    pub starts_at: DateTime<Utc>,
+    /// Exclusive end instant (`None` = still ongoing at `now`).
+    pub ends_at: Option<DateTime<Utc>>,
+    /// True when monitoring was turned off or before the monitor's first check.
+    pub is_monitoring_off: bool,
+}
+
+/// One 5-minute `SloHistory` bucket for request or metric event SLIs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SloEventBucket {
+    /// Start of the 5-minute bucket.
+    pub bucket_start: DateTime<Utc>,
+    /// Good event count.
+    pub good_count: u64,
+    /// Total event count.
+    pub total_count: u64,
+    /// Optional `resource.service.version` for canary release checks.
+    pub service_version: Option<String>,
+}
+
+/// Metric SLI kind (`Counter` or `Histogram`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SloMetricKind {
+    /// Monotonic counter delta matching `good_filter`.
+    Counter,
+    /// Explicit-bucket histogram with observations `le <= good_at_or_under`.
+    Histogram,
+}
+
+/// Metric SLI configuration (`metricQueryConfig`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SloMetricQueryConfig {
+    /// Metric name (must not start with `oneuptime.`).
+    pub metric_name: String,
+    /// Counter or Histogram.
+    pub kind: SloMetricKind,
+    /// Counter good-event attribute filter (e.g., `@http.response.status_code:<500`).
+    pub good_filter: Option<String>,
+    /// Histogram upper bound for good observations (must be > 0).
+    pub good_at_or_under: Option<f64>,
+    /// Optional series narrowing filter.
+    pub filter: Option<String>,
+}
+
+/// Burn rate rule stored on an SLO.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SloBurnRateRuleRecord {
+    /// Rule ID.
+    pub id: String,
+    /// Parent SLO ID.
+    pub slo_id: String,
+    /// Project ID.
+    pub project_id: String,
+    /// Rule name.
+    pub name: String,
+    /// Share of budget percentage (e.g. 2, 5, 10).
+    pub budget_percentage: f64,
+    /// Burn rate threshold.
+    pub burn_rate_threshold: f64,
+    /// Long window minutes.
+    pub long_window_in_minutes: u32,
+    /// Short window minutes.
+    pub short_window_in_minutes: u32,
+    /// Optional refire suppression minutes.
+    pub refire_suppression_minutes: Option<u32>,
+    /// Alert severity preference (`MostSevere` or `LeastSevere`).
+    pub alert_severity: String,
+    /// Whether rule is enabled.
+    pub is_enabled: bool,
+}
+
+/// Error budget policy tier stored on an SLO.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SloErrorBudgetPolicyTierRecord {
+    /// Tier ID.
+    pub id: String,
+    /// Parent SLO ID.
+    pub slo_id: String,
+    /// Project ID.
+    pub project_id: String,
+    /// Tier name (`Caution`, `Reliability first`, `Budget exhausted`).
+    pub name: String,
+    /// Remaining budget threshold percentage (`0..=100`).
+    pub threshold_percentage: f64,
+    /// Markdown policy agreement ("what we do").
+    pub what_we_do: String,
+    /// Whether entering this tier freezes deployments.
+    pub freezes_deployments: bool,
+}
+
+/// Stored Service Level Objective record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SloRecord {
+    /// SLO UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Human-readable SLO name.
+    pub name: String,
+    /// SLI type.
+    pub sli_type: SliType,
+    /// Target percentage (`0 < target < 100`).
+    pub target_percentage: f64,
+    /// Rolling or CalendarMonth window.
+    pub window_type: SloWindowType,
+    /// Rolling window days (default 30).
+    pub window_days: Option<u32>,
+    /// IANA timezone (default `"UTC"`).
+    pub timezone: Option<String>,
+    /// Multi-monitor combination mode.
+    pub multi_monitor_mode: SloMultiMonitorMode,
+    /// Attached monitor IDs (for Monitor Uptime).
+    pub monitor_ids: Vec<String>,
+    /// Monitor ID -> display name mapping (for monthly reports).
+    pub monitor_names: BTreeMap<String, String>,
+    /// Monitor status IDs considered downtime.
+    pub downtime_status_ids: Vec<String>,
+    /// Monitor timelines for Monitor Uptime evaluation.
+    pub monitor_timelines: Vec<MonitorTimelineEntry>,
+    /// Optional `firstMeasuredAt` timestamp per monitor (time before is excluded).
+    pub monitor_first_measured_at: BTreeMap<String, DateTime<Utc>>,
+    /// 5-minute `SloHistory` event buckets (for Request/Metric SLIs).
+    pub event_buckets: Vec<SloEventBucket>,
+    /// Optional metric query configuration (for Metric SLIs).
+    pub metric_query_config: Option<SloMetricQueryConfig>,
+    /// Current status.
+    pub status: SloStatus,
+    /// At-risk remaining budget threshold percentage (default 25.0).
+    pub at_risk_threshold_percentage: f64,
+    /// Currently active policy tier ID.
+    pub active_policy_tier_id: Option<String>,
+    /// Currently active policy tier name.
+    pub active_policy_tier_name: Option<String>,
+    /// Deploy gate flag (`false` when frozen by policy tier).
+    pub deployments_allowed: bool,
+    /// Timestamp when deployments were first frozen across consecutive freezing tiers.
+    pub deployments_frozen_at: Option<DateTime<Utc>>,
+}
+
+/// Stored Status Page record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageRecord {
+    /// Status Page UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Display name.
+    pub name: String,
+    /// Description / SEO summary.
+    pub description: String,
+    /// Custom domain hostname (e.g., `"status.acme.com"`).
+    pub custom_domain: Option<String>,
+    /// Base URL for links.
+    pub base_url: String,
+    /// Whether publicly visible.
+    pub is_public: bool,
+    /// Whether archived / disabled.
+    pub is_archived: bool,
+    /// Whether search engine indexing is enabled.
+    pub is_search_engine_indexing_enabled: bool,
+    /// Optional master password (plaintext or hashed in tests).
+    pub master_password: Option<String>,
+    /// Whether SSO is enabled.
+    pub sso_enabled: bool,
+    /// Whether OIDC is enabled.
+    pub oidc_enabled: bool,
+    /// CNAME verification token.
+    pub cname_verification_token: Option<String>,
+    /// Custom domain readiness proof.
+    pub custom_domain_readiness_proof: Option<String>,
+    /// ACME challenge token -> response value.
+    pub acme_challenges: BTreeMap<String, String>,
+    /// Overall status label (e.g. `"Operational"`, `"Degraded"`).
+    pub overall_status: String,
+    /// Overall uptime percentage.
+    pub uptime_percentage: f64,
+    /// Listed resource IDs/names.
+    pub resources: Vec<Value>,
+    /// Public incidents shown on the status page.
+    pub incidents: Vec<Value>,
+    /// Public episodes shown on the status page.
+    pub episodes: Vec<Value>,
+    /// Public scheduled maintenance events shown on the status page.
+    pub scheduled_maintenances: Vec<Value>,
+    /// Public announcements shown on the status page.
+    pub announcements: Vec<Value>,
+    /// Embedded form IDs attached to the status page.
+    pub embedded_form_ids: Vec<String>,
+    /// Asset blobs (favicon, logo, dark-theme-logo, cover-image, attachments) keyed by key.
+    pub assets: BTreeMap<String, Vec<u8>>,
+}
+
+/// Status page subscriber record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageSubscriberRecord {
+    /// Subscriber UUID.
+    pub id: String,
+    /// Status Page UUID.
+    pub status_page_id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Subscriber email/phone/webhook destination.
+    pub subscriber_email: Option<String>,
+    /// Secret unsubscribe/manage token (never exposed by legacy redirect!).
+    pub unsubscribe_token: String,
+    /// Whether confirmed.
+    pub is_confirmed: bool,
+    /// Whether unsubscribed.
+    pub is_unsubscribed: bool,
+    /// Subscribed resource IDs.
+    pub subscribed_resource_ids: Vec<String>,
+}
+
+/// Ordered stage of a Scheduled Maintenance state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MaintenanceStage {
+    /// Initial scheduled state (`isScheduledState`).
+    Scheduled = 1,
+    /// Custom intermediate state between Scheduled and Ongoing.
+    PreOngoingCustom = 2,
+    /// Active ongoing maintenance (`isOngoingState`).
+    Ongoing = 3,
+    /// Custom intermediate state between Ongoing and Ended.
+    PostOngoingCustom = 4,
+    /// Ended state (`isEndedState`).
+    Ended = 5,
+    /// Resolved state (`isResolvedState`).
+    Resolved = 6,
+}
+
+/// Stored Scheduled Maintenance event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledMaintenanceRecord {
+    /// Maintenance UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Title.
+    pub title: String,
+    /// Description.
+    pub description: String,
+    /// Start instant.
+    pub starts_at: DateTime<Utc>,
+    /// End instant.
+    pub ends_at: DateTime<Utc>,
+    /// Current forward-only stage.
+    pub current_stage: MaintenanceStage,
+    /// Current state display name.
+    pub current_state_name: String,
+    /// Linked monitor IDs paused during Ongoing.
+    pub monitor_ids: Vec<String>,
+    /// Linked status page IDs.
+    pub status_page_ids: Vec<String>,
+    /// State transition timeline.
+    pub timeline: Vec<MaintenanceTimelineRow>,
+    /// Public and internal note attachments (`noteId:fileId` -> bytes).
+    pub attachments: BTreeMap<String, Vec<u8>>,
+    /// Public note approval status map (`noteId` -> status).
+    pub public_note_approvals: BTreeMap<String, String>,
+    /// Last modified timestamp (used for `.ics` DTSTAMP).
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One row in a Scheduled Maintenance state timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaintenanceTimelineRow {
+    /// Stage entered.
+    pub stage: MaintenanceStage,
+    /// State name.
+    pub state_name: String,
+    /// When entered.
+    pub starts_at: DateTime<Utc>,
+    /// When exited (`None` for current state).
+    pub ends_at: Option<DateTime<Utc>>,
+}
+
+/// Stored Form record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormRecord {
+    /// Form UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Public share key UUID.
+    pub share_key: String,
+    /// Optional custom domain hostname.
+    pub custom_domain: Option<String>,
+    /// Optional CNAME verification token.
+    pub cname_verification_token: Option<String>,
+    /// Form title.
+    pub title: String,
+    /// Form description.
+    pub description: String,
+    /// Questions schema.
+    pub fields: Vec<Value>,
+    /// Whether form is enabled.
+    pub is_enabled: bool,
+    /// Whether visitors must sign in.
+    pub require_sign_in: bool,
+    /// Allowed client IP CIDRs/addresses (empty = allow all).
+    pub ip_allowlist: Vec<String>,
+}
+
+/// Stored Form follow-up record (submitted request + replies + followers).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormFollowUpRecord {
+    /// Record ID (created incident/alert/request ID).
+    pub record_id: String,
+    /// Record type (`incident`, `alert`, `request`).
+    pub record_type: String,
+    /// Form ID.
+    pub form_id: String,
+    /// Project ID.
+    pub project_id: String,
+    /// Submitter email.
+    pub submitter_email: String,
+    /// Submitted answers.
+    pub answers: Value,
+    /// Replies timeline.
+    pub replies: Vec<Value>,
+    /// Follower list (`id` -> email).
+    pub followers: BTreeMap<String, String>,
+    /// Whether submitter stopped following.
+    pub stopped_emails: HashSet<String>,
+}
+
+// ============================================================================
+// Wave 6 Models: Security, Data Observability/Security/Sources, Dashboards,
+// Integrations, Topology
+// ============================================================================
+
+/// Status of a Security Playbook Run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlaybookRunStatus {
+    /// Queued for execution.
+    Queued,
+    /// Actively running.
+    Running,
+    /// Paused awaiting two-person approval.
+    #[serde(rename = "Waiting for Approval")]
+    WaitingForApproval,
+    /// Completed successfully.
+    Completed,
+    /// Rejected by approver.
+    Rejected,
+    /// Failed during execution.
+    Failed,
+}
+
+/// State of a contained target within a playbook step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybookStepTarget {
+    /// Target identifier (IP, username, host ID).
+    pub value: String,
+    /// Target kind (`ip`, `user`, `host`).
+    pub kind: String,
+    /// State (`Pending`, `Contained`, `Skipped`, `Undone`).
+    pub state: String,
+}
+
+/// One step result inside a Security Playbook Run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybookStepResult {
+    /// Step ID.
+    pub step_id: String,
+    /// Step index.
+    pub step_index: usize,
+    /// Step title.
+    pub title: String,
+    /// Proposed / contained targets.
+    pub targets: Vec<PlaybookStepTarget>,
+    /// Approval decision (`Approved` / `Rejected`).
+    pub decision: Option<String>,
+    /// User ID who decided.
+    pub decided_by_user_id: Option<String>,
+    /// Comment left by approver.
+    pub decision_comment: Option<String>,
+    /// Kept target values on approval.
+    pub kept_targets: Vec<String>,
+}
+
+/// Stored Security Playbook Run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityPlaybookRunRecord {
+    /// Run UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Linked Security Case UUID.
+    pub security_case_id: Option<String>,
+    /// Playbook display name.
+    pub playbook_name: String,
+    /// Current status.
+    pub status: PlaybookRunStatus,
+    /// User ID who started the run (cannot self-approve!).
+    pub triggered_by_user_id: String,
+    /// Active step index.
+    pub current_step_index: usize,
+    /// Step results.
+    pub step_results: Vec<PlaybookStepResult>,
+    /// Monotonic version for atomic compare-and-set.
+    pub version: u64,
+}
+
+/// Stored Security Case record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityCaseRecord {
+    /// Case UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Title.
+    pub title: String,
+    /// Severity.
+    pub severity: String,
+    /// Status.
+    pub status: String,
+    /// Linked incident ID once declared.
+    pub declared_incident_id: Option<String>,
+    /// AI triage status.
+    pub ai_triage_status: String,
+    /// AI response status (`Idle`, `Running`, `TakenOver`, `Paged`).
+    pub ai_response_status: String,
+    /// AI response action statuses (`actionId` -> `Pending` | `Approved` | `Declined`).
+    pub ai_response_actions: BTreeMap<String, String>,
+    /// Evidence files (`evidenceId` -> `(file_name, bytes)`).
+    pub evidence_files: BTreeMap<String, (String, Vec<u8>)>,
+    /// Attached event IDs.
+    pub attached_events: Vec<Value>,
+}
+
+/// Entry served by a Security Blocklist Feed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlocklistFeedEntry {
+    /// IP address or CIDR (e.g. `"203.0.113.5"` or `"198.51.100.0/24"` or `"2001:db8::/32"`).
+    pub address: String,
+    /// Whether this entry is IPv6 (`false` = IPv4).
+    pub is_ipv6: bool,
+    /// Optional comment explaining why it is blocked.
+    pub comment: Option<String>,
+    /// Whether currently active (non-expired, non-lifted).
+    pub active: bool,
+}
+
+/// Stored Security Blocklist Feed record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityBlocklistFeedRecord {
+    /// Feed UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Feed name.
+    pub name: String,
+    /// SHA-256 hex digest of current secret (`None` when revoked).
+    pub secret_hash: Option<String>,
+    /// SHA-256 hex digest of previous secret during 24h rotation grace.
+    pub previous_secret_hash: Option<String>,
+    /// Expiration instant of the previous secret (24h after rotation).
+    pub previous_secret_expires_at: Option<DateTime<Utc>>,
+    /// Allowed source firewall IPs (empty = allow any IP).
+    pub source_ip_allowlist: Vec<String>,
+    /// Active blocked entries for this feed.
+    pub entries: Vec<BlocklistFeedEntry>,
+    /// Protected addresses that MUST NEVER appear in the served blocklist.
+    pub protected_addresses: HashSet<String>,
+    /// Simulates inability to read protected addresses -> returns HTTP 503 + Retry-After.
+    pub protection_check_unavailable: bool,
+    /// Total successful fetches recorded (non-HEAD 200/304).
+    pub fetch_count: u64,
+    /// Last fetched timestamp.
+    pub last_fetched_at: Option<DateTime<Utc>>,
+}
+
+/// Stored Data Source record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataSourceRecord {
+    /// Data source UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Name.
+    pub name: String,
+    /// Connector type (e.g., `"Prometheus"`, `"Loki"`, `"ClickHouse"`, `"Postgres"`).
+    pub data_source_type: String,
+    /// Connection endpoint URL.
+    pub endpoint: String,
+}
+
+/// Stored Dashboard record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardRecord {
+    /// Dashboard UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Title.
+    pub name: String,
+    /// Description.
+    pub description: String,
+    /// Custom domain hostname.
+    pub custom_domain: Option<String>,
+    /// Whether publicly shared.
+    pub is_public: bool,
+    /// Whether archived.
+    pub is_archived: bool,
+    /// Optional master password.
+    pub master_password: Option<String>,
+    /// Stored PromQL widget queries (`widgetId` -> PromQL expression).
+    pub stored_promql_queries: BTreeMap<String, String>,
+    /// Widget config JSON.
+    pub view_config: Value,
+    /// Asset bytes (favicon, logo, dark-theme-logo).
+    pub assets: BTreeMap<String, Vec<u8>>,
+}
+
+// ============================================================================
+// Phase 5.9 Models: Calendar Feeds, ShortLinks, ToolImport
+// ============================================================================
+
+/// Scope of an `.ics` calendar feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CalendarFeedKind {
+    /// Personal user shifts (`/on-call-calendar/user/:token/shifts.ics`).
+    OnCallUser,
+    /// Single schedule shifts (`/on-call-calendar/schedule/:token/schedule.ics`).
+    OnCallSchedule,
+    /// Project-wide shifts (`/on-call-calendar/project/:token/project.ics`).
+    OnCallProject,
+    /// Project-wide scheduled maintenance (`/scheduled-maintenance-calendar/project/:token/maintenance.ics`).
+    ScheduledMaintenanceProject,
+}
+
+/// One materialized on-call shift used to render `.ics` feeds and `/my-shifts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarShiftEvent {
+    /// Unique stable event UID.
+    pub uid: String,
+    /// Schedule UUID.
+    pub schedule_id: String,
+    /// Schedule display name.
+    pub schedule_name: String,
+    /// Assigned user UUID.
+    pub user_id: String,
+    /// Assigned user display name.
+    pub user_name: String,
+    /// Inclusive shift start (UTC).
+    pub start: DateTime<Utc>,
+    /// Exclusive shift end (UTC).
+    pub end: DateTime<Utc>,
+    /// Summary text.
+    pub summary: String,
+    /// Optional description text.
+    pub description: Option<String>,
+    /// Optional link URL.
+    pub url: Option<String>,
+    /// Last-modified instant (determines deterministic DTSTAMP / ETag).
+    pub last_modified: DateTime<Utc>,
+}
+
+/// Stored capability-token calendar feed row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarFeedRecord {
+    /// Feed row UUID.
+    pub id: String,
+    /// Feed kind.
+    pub kind: CalendarFeedKind,
+    /// Project UUID.
+    pub project_id: String,
+    /// Owner user UUID (for `OnCallUser`).
+    pub user_id: Option<String>,
+    /// Target schedule UUID (for `OnCallSchedule`).
+    pub schedule_id: Option<String>,
+    /// Calendar display name.
+    pub calendar_name: String,
+    /// Whether the feed is enabled (`false` -> 200 empty VCALENDAR).
+    pub is_enabled: bool,
+    /// Whether the project's plan includes calendar feeds (`false` -> 200 empty VCALENDAR).
+    pub plan_enabled: bool,
+    /// Whether the personal feed owner is still an active project member (`false` -> 200 empty VCALENDAR).
+    pub owner_is_project_member: bool,
+    /// Encrypted plaintext token (read ONLY by `/current`, never by public `.ics` routes).
+    pub encrypted_token: String,
+    /// Unkeyed SHA-256 hex digest of the active 43-char base64url token.
+    pub token_hash: String,
+    /// Last 4 characters of token for UI display.
+    pub token_hint: String,
+    /// When last rotated.
+    pub rotated_at: DateTime<Utc>,
+    /// Previous token's unkeyed SHA-256 hex digest (30-day grace returning 200 empty VCALENDAR).
+    pub previous_token_hash: Option<String>,
+    /// End of 30-day grace period for `previous_token_hash`.
+    pub previous_token_expires_at: Option<DateTime<Utc>>,
+    /// Past window days (default 2, max 60).
+    pub past_days: u32,
+    /// Future window days (default 90, 7..=180).
+    pub future_days: u32,
+    /// Refresh interval ISO 8601 duration (default `"PT1H"`).
+    pub refresh_interval: String,
+    /// Last modified instant of schedule/maintenance inputs.
+    pub last_modified: DateTime<Utc>,
+    /// Total fetches served.
+    pub fetch_count: u64,
+    /// Last fetched timestamp.
+    pub last_fetched_at: Option<DateTime<Utc>>,
+    /// Last fetched User-Agent classification.
+    pub last_fetched_client: Option<String>,
+    /// Whether last render truncated `future_days` due to `MAX_EVENTS = 5000`.
+    pub last_render_truncated: bool,
+    /// Optional simulated render error (triggers stale-while-error `Warning: 110` or 503).
+    pub simulate_render_error: bool,
+    /// Optional simulated render delay in ms (for testing concurrency cap = 4).
+    pub simulate_render_delay_ms: u64,
+}
+
+/// Cached rendered `.ics` body for stale-while-error fallback and ETag matching.
+#[derive(Debug, Clone)]
+pub struct CachedCalendarBody {
+    /// Serialized RFC 5545 body.
+    pub body: String,
+    /// Strong quoted ETag (`"..."`).
+    pub etag: String,
+    /// Last-Modified instant.
+    pub last_modified: DateTime<Utc>,
+    /// When cached.
+    pub cached_at: DateTime<Utc>,
+}
+
+/// Stored ShortLink record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortLinkRecord {
+    /// ShortLink UUID.
+    pub id: String,
+    /// 8-character random short ID.
+    pub short_id: String,
+    /// Destination URL.
+    pub link: String,
+    /// Creation timestamp (subject to 3-day TTL when billing is enabled).
+    pub created_at: DateTime<Utc>,
+}
+
+/// All 11 supported external ToolImport sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ToolImportSource {
+    /// Atlassian Opsgenie.
+    OpsGenie,
+    /// PagerDuty.
+    PagerDuty,
+    /// incident.io.
+    IncidentIo,
+    /// Splunk On-Call (VictorOps).
+    SplunkOnCall,
+    /// Grafana OnCall.
+    GrafanaOnCall,
+    /// UptimeRobot.
+    UptimeRobot,
+    /// Atlassian Statuspage.
+    AtlassianStatuspage,
+    /// Better Stack.
+    BetterStack,
+    /// Pingdom.
+    Pingdom,
+    /// StatusCake.
+    StatusCake,
+    /// Uptime Kuma (file upload).
+    UptimeKuma,
+}
+
+impl ToolImportSource {
+    /// Parses exact source name.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "OpsGenie" => Some(Self::OpsGenie),
+            "PagerDuty" => Some(Self::PagerDuty),
+            "IncidentIo" => Some(Self::IncidentIo),
+            "SplunkOnCall" => Some(Self::SplunkOnCall),
+            "GrafanaOnCall" => Some(Self::GrafanaOnCall),
+            "UptimeRobot" => Some(Self::UptimeRobot),
+            "AtlassianStatuspage" => Some(Self::AtlassianStatuspage),
+            "BetterStack" => Some(Self::BetterStack),
+            "Pingdom" => Some(Self::Pingdom),
+            "StatusCake" => Some(Self::StatusCake),
+            "UptimeKuma" => Some(Self::UptimeKuma),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` if this source is file-upload based (`UptimeKuma`).
+    pub const fn is_upload_source(self) -> bool {
+        matches!(self, Self::UptimeKuma)
+    }
+
+    /// Resource kinds this source can import.
+    pub const fn resource_kinds(self) -> &'static [&'static str] {
+        match self {
+            Self::OpsGenie
+            | Self::PagerDuty
+            | Self::IncidentIo
+            | Self::SplunkOnCall
+            | Self::GrafanaOnCall => &["team", "onCallPolicy", "onCallSchedule", "escalationRule"],
+            Self::UptimeRobot
+            | Self::BetterStack
+            | Self::Pingdom
+            | Self::StatusCake
+            | Self::UptimeKuma => &["monitor", "statusPage"],
+            Self::AtlassianStatuspage => {
+                &["statusPage", "statusPageResource", "statusPageSubscriber"]
+            }
+        }
+    }
+}
+
+/// Lifecycle state machine of a ToolImport run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolImportRunStatus {
+    /// Actively reading from external tool API / file.
+    Reading,
+    /// Preview ready; awaiting creator to start or cancel.
+    ReadyToReview,
+    /// Actively importing selected resources into OneUptime.
+    Importing,
+    /// Import finished successfully.
+    Completed,
+    /// Read or import failed.
+    Failed,
+    /// Cancelled by creator.
+    Cancelled,
+    /// Preview expired before starting.
+    Expired,
+}
+
+impl ToolImportRunStatus {
+    /// Returns `true` when the run is actively executing (`Reading` or `Importing`).
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Reading | Self::Importing)
+    }
+}
+
+/// Progress snapshot on a ToolImport run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolImportProgress {
+    /// Items processed so far.
+    pub done: u64,
+    /// Total items planned.
+    pub total: u64,
+    /// Optional active resource kind.
+    pub kind: Option<String>,
+}
+
+/// Outcome summary counts on a completed ToolImport report.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolImportOutcomeCounts {
+    /// Created items.
+    pub created: u64,
+    /// Skipped items.
+    pub skipped: u64,
+    /// Failed items.
+    pub failed: u64,
+}
+
+/// Stored ToolImport run row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolImportRunRecord {
+    /// Run UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Creator user UUID.
+    pub created_by_user_id: String,
+    /// Creator display name.
+    pub created_by_user_name: Option<String>,
+    /// External tool source.
+    pub source: ToolImportSource,
+    /// Optional region (e.g., `"US"`, `"EU"`).
+    pub region: Option<String>,
+    /// Write-only API key: held transiently only during `Reading`, ALWAYS purged (`None`)
+    /// once read finishes and NEVER serialized into API responses.
+    #[serde(skip_serializing)]
+    pub transient_api_key: Option<String>,
+    /// Current state.
+    pub status: ToolImportRunStatus,
+    /// Optional detected account name.
+    pub account_name: Option<String>,
+    /// Progress indicator.
+    pub progress: Option<ToolImportProgress>,
+    /// Preview plan (present while `ReadyToReview`, cleared on cancel/complete).
+    pub preview: Option<Value>,
+    /// Final import report.
+    pub report: Option<Value>,
+    /// Final outcome counts.
+    pub counts: Option<ToolImportOutcomeCounts>,
+    /// Error message when `Failed`.
+    pub error: Option<String>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Completion timestamp.
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+// ============================================================================
+// Provider & Storage Traits
+// ============================================================================
+
+/// Result of querying a data source (`DataSourceAPI`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataSourceQueryResult {
+    /// `"TimeSeries"` or `"Table"`.
+    pub result_kind: String,
+    /// Returned series or rows.
+    pub data: Value,
+    /// Applied service narrowing IDs (if any).
+    pub narrowed_service_ids: Option<Vec<String>>,
+    /// Applied series labels (if any).
+    pub narrowed_series_labels: Option<Map<String, Value>>,
+}
+
+/// Validated query input passed to `DataSourceExecutor::execute_query`.
+#[derive(Debug, Clone)]
+pub struct DataSourceQueryRequest<'a> {
+    /// Target external data source (`None` for built-in project metrics).
+    pub source: Option<&'a DataSourceRecord>,
+    /// Query text (already validated `1..=100_000` chars).
+    pub query: &'a str,
+    /// `"TimeSeries"` or `"Table"`.
+    pub result_kind: &'a str,
+    /// Inclusive window start.
+    pub start_date: DateTime<Utc>,
+    /// Exclusive window end.
+    pub end_date: DateTime<Utc>,
+    /// Optional positive step in seconds.
+    pub step_in_seconds: Option<u64>,
+    /// Optional validated narrowing service IDs (`<= 100`).
+    pub service_ids: Option<&'a [String]>,
+    /// Optional validated narrowing series labels (`<= 100`).
+    pub series_labels: Option<&'a Map<String, Value>>,
+}
+
+/// Pluggable data source connection tester & query executor.
+#[async_trait]
+pub trait DataSourceExecutor: Send + Sync + fmt::Debug {
+    /// Tests connectivity to a configured `DataSourceRecord`.
+    async fn test_connection(&self, source: &DataSourceRecord) -> Result<(), String>;
+
+    /// Executes a validated query against a configured or built-in data source.
+    async fn execute_query(
+        &self,
+        req: DataSourceQueryRequest<'_>,
+    ) -> Result<DataSourceQueryResult, String>;
+}
+
+/// Pluggable Video Call OAuth provider (Zoom, Google Meet, Microsoft Teams).
+#[async_trait]
+pub trait OAuthProvider: Send + Sync + fmt::Debug {
+    /// Builds the provider's OAuth authorization URL.
+    async fn authorize_url(&self, provider: &str, state_token: &str) -> Result<String, String>;
+
+    /// Exchanges an authorization code in the OAuth callback.
+    async fn handle_callback(
+        &self,
+        provider: &str,
+        code: &str,
+        state_token: Option<&str>,
+    ) -> Result<Value, String>;
+
+    /// Processes a provider webhook event (e.g., Zoom `endpoint.url_validation` / meeting events).
+    async fn handle_webhook_event(&self, provider: &str, payload: &Value) -> Result<Value, String>;
+}
+
+/// Pluggable dependency health probes behind `StatusAPI`.
+#[async_trait]
+pub trait HealthProbe: Send + Sync + fmt::Debug {
+    /// Readiness probe: checks Postgres + Valkey, intentionally omitting ClickHouse.
+    async fn check_ready(&self) -> Result<(), String>;
+    /// Process liveness probe: process state only, NEVER datastores.
+    async fn check_live(&self) -> Result<(), String>;
+    /// Postgres probe (`/status/database`).
+    async fn check_database(&self) -> Result<(), String>;
+    /// Valkey global cache probe (`/status/global-cache`).
+    async fn check_global_cache(&self) -> Result<(), String>;
+    /// ClickHouse analytics probe (`/status/analytics-database`).
+    async fn check_analytics_database(&self) -> Result<(), String>;
+}
+
+/// Preview payload produced by reading an external tool or uploaded export file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolImportReadOutput {
+    /// Account / organization name detected in external tool.
+    pub account_name: String,
+    /// Selectable items preview.
+    pub preview: Value,
+    /// Total items discovered.
+    pub total_items: u64,
+}
+
+/// Pluggable external tool importer backend (`ToolImportAPI`).
+#[async_trait]
+pub trait ImporterClient: Send + Sync + fmt::Debug {
+    /// Reads resources from an external tool API using a write-only API key.
+    async fn read_from_api(
+        &self,
+        source: ToolImportSource,
+        region: Option<&str>,
+        api_key: &str,
+        api_key_id: Option<&str>,
+        api_url: Option<&str>,
+    ) -> Result<ToolImportReadOutput, String>;
+
+    /// Parses an uploaded file export (e.g., Uptime Kuma JSON).
+    async fn read_from_upload(
+        &self,
+        source: ToolImportSource,
+        file_name: &str,
+        content: &str,
+    ) -> Result<ToolImportReadOutput, String>;
+
+    /// Imports selected keys into OneUptime and returns report + outcome counts.
+    async fn import_selected(
+        &self,
+        source: ToolImportSource,
+        selected_keys: &[String],
+        invite_team_id: Option<&str>,
+    ) -> Result<(Value, ToolImportOutcomeCounts), String>;
+}
+
+/// Trait-based persistence store backing all Wave 5, Wave 6, and Phase 5.9 engines.
+#[async_trait]
+pub trait PlatformStore: Send + Sync + fmt::Debug {
+    // -- SLOs ---------------------------------------------------------------
+    /// Loads an SLO by project & ID.
+    async fn get_slo(&self, project_id: &str, slo_id: &str) -> Option<SloRecord>;
+    /// Lists all SLOs for a project.
+    async fn list_slos(&self, project_id: &str) -> Vec<SloRecord>;
+    /// Inserts or updates an SLO.
+    async fn upsert_slo(&self, slo: SloRecord);
+    /// Lists burn rate rules for an SLO.
+    async fn list_burn_rate_rules(&self, slo_id: &str) -> Vec<SloBurnRateRuleRecord>;
+    /// Adds burn rate rules to an SLO.
+    async fn add_burn_rate_rules(&self, rules: Vec<SloBurnRateRuleRecord>);
+    /// Lists error budget policy tiers for an SLO.
+    async fn list_policy_tiers(&self, slo_id: &str) -> Vec<SloErrorBudgetPolicyTierRecord>;
+    /// Adds error budget policy tiers to an SLO.
+    async fn add_policy_tiers(&self, tiers: Vec<SloErrorBudgetPolicyTierRecord>);
+
+    // -- Status Pages & Subscribers -----------------------------------------
+    /// Looks up a status page by UUID or custom domain.
+    async fn find_status_page(&self, id_or_domain: &str) -> Option<StatusPageRecord>;
+    /// Upserts a status page.
+    async fn upsert_status_page(&self, page: StatusPageRecord);
+    /// Looks up a subscriber by ID.
+    async fn get_subscriber(&self, subscriber_id: &str) -> Option<StatusPageSubscriberRecord>;
+    /// Lists subscribers for a status page.
+    async fn list_subscribers(&self, status_page_id: &str) -> Vec<StatusPageSubscriberRecord>;
+    /// Upserts a subscriber.
+    async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord);
+
+    // -- Scheduled Maintenance ----------------------------------------------
+    /// Looks up a scheduled maintenance event by project & ID.
+    async fn get_scheduled_maintenance(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Option<ScheduledMaintenanceRecord>;
+    /// Lists all scheduled maintenance events in a project.
+    async fn list_scheduled_maintenances(
+        &self,
+        project_id: &str,
+    ) -> Vec<ScheduledMaintenanceRecord>;
+    /// Upserts a scheduled maintenance event.
+    async fn upsert_scheduled_maintenance(&self, record: ScheduledMaintenanceRecord);
+    /// Marks a batch of monitor IDs as paused or unpaused by maintenance.
+    async fn set_monitors_paused(&self, monitor_ids: &[String], paused: bool);
+    /// Returns the set of currently paused monitor IDs.
+    async fn paused_monitors(&self) -> HashSet<String>;
+
+    // -- Forms & Follow-Ups -------------------------------------------------
+    /// Looks up a form by share key.
+    async fn find_form_by_share_key(&self, share_key: &str) -> Option<FormRecord>;
+    /// Looks up a form by custom domain hostname.
+    async fn find_form_by_custom_domain(&self, domain: &str) -> Option<FormRecord>;
+    /// Looks up a form by ID.
+    async fn get_form(&self, form_id: &str) -> Option<FormRecord>;
+    /// Upserts a form.
+    async fn upsert_form(&self, form: FormRecord);
+    /// Looks up a follow-up record by `(record_type, record_id)`.
+    async fn get_follow_up(&self, record_type: &str, record_id: &str)
+        -> Option<FormFollowUpRecord>;
+    /// Lists follow-up records for a form and email.
+    async fn list_follow_ups_for_email(
+        &self,
+        form_id: &str,
+        email: &str,
+    ) -> Vec<FormFollowUpRecord>;
+    /// Upserts a follow-up record.
+    async fn upsert_follow_up(&self, record: FormFollowUpRecord);
+
+    // -- Security Cases, Playbooks & Blocklist Feeds ------------------------
+    /// Looks up a security case by project & ID.
+    async fn get_security_case(
+        &self,
+        project_id: &str,
+        case_id: &str,
+    ) -> Option<SecurityCaseRecord>;
+    /// Lists security cases in a project.
+    async fn list_security_cases(&self, project_id: &str) -> Vec<SecurityCaseRecord>;
+    /// Upserts a security case.
+    async fn upsert_security_case(&self, record: SecurityCaseRecord);
+    /// Looks up a playbook run by project & ID.
+    async fn get_playbook_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> Option<SecurityPlaybookRunRecord>;
+    /// Atomically compares `expected_version` and `expected_status` and replaces the run.
+    async fn cas_playbook_run(
+        &self,
+        expected_version: u64,
+        expected_status: PlaybookRunStatus,
+        updated: SecurityPlaybookRunRecord,
+    ) -> bool;
+    /// Inserts or overwrites a playbook run.
+    async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord);
+    /// Looks up a blocklist feed by ID (unauthenticated firewall lookup).
+    async fn get_blocklist_feed(&self, feed_id: &str) -> Option<SecurityBlocklistFeedRecord>;
+    /// Upserts a blocklist feed.
+    async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord);
+    /// Records a successful firewall fetch on a blocklist feed.
+    async fn record_blocklist_feed_fetch(&self, feed_id: &str, fetched_at: DateTime<Utc>);
+
+    // -- Data Sources & Dashboards ------------------------------------------
+    /// Looks up a data source by project & ID.
+    async fn get_data_source(&self, project_id: &str, id: &str) -> Option<DataSourceRecord>;
+    /// Upserts a data source.
+    async fn upsert_data_source(&self, record: DataSourceRecord);
+    /// Looks up a dashboard by UUID or custom domain.
+    async fn find_dashboard(&self, id_or_domain: &str) -> Option<DashboardRecord>;
+    /// Upserts a dashboard.
+    async fn upsert_dashboard(&self, record: DashboardRecord);
+
+    // -- Calendar Feeds (.ics) ----------------------------------------------
+    /// Looks up a calendar feed by `(kind, token_hash)` matching current or previous hash.
+    /// Returns `(feed, matched_previous_token)`.
+    async fn find_calendar_feed_by_token_hash(
+        &self,
+        kind: CalendarFeedKind,
+        token_hash: &str,
+    ) -> Option<(CalendarFeedRecord, bool)>;
+    /// Looks up a calendar feed by scope (`kind`, `project_id`, optional `user_id` or `schedule_id`).
+    async fn find_calendar_feed_by_scope(
+        &self,
+        kind: CalendarFeedKind,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
+    ) -> Option<CalendarFeedRecord>;
+    /// Upserts a calendar feed.
+    async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord);
+    /// Returns materialized on-call shift events for a feed scope.
+    async fn list_calendar_shifts(
+        &self,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
+    ) -> Vec<CalendarShiftEvent>;
+    /// Inserts materialized shifts for tests/adapters.
+    async fn set_calendar_shifts(&self, project_id: &str, shifts: Vec<CalendarShiftEvent>);
+
+    // -- ShortLinks ---------------------------------------------------------
+    /// Looks up a short link by its 8-char `short_id`.
+    async fn find_short_link(&self, short_id: &str) -> Option<ShortLinkRecord>;
+    /// Upserts a short link.
+    async fn upsert_short_link(&self, record: ShortLinkRecord);
+    /// Deletes a short link by `short_id`.
+    async fn delete_short_link(&self, short_id: &str);
+
+    // -- ToolImport ---------------------------------------------------------
+    /// Lists latest ToolImport runs for a project (newest first, capped at `limit`).
+    async fn list_tool_import_runs(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Vec<ToolImportRunRecord>;
+    /// Gets a ToolImport run by project & ID.
+    async fn get_tool_import_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> Option<ToolImportRunRecord>;
+    /// Upserts a ToolImport run.
+    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord);
+}
+
+// ============================================================================
+// Health Check Single-Flight + 5s TTL Coordinator
+// ============================================================================
+
+/// Cached health probe outcome (caches BOTH success and failure).
+#[derive(Debug, Clone)]
+pub enum CachedHealthOutcome {
+    /// Probe succeeded.
+    Ok,
+    /// Probe failed with HTTP status code and message.
+    Err {
+        /// HTTP status code (500 or 503).
+        status: u16,
+        /// Error message.
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct HealthCacheEntry {
+    outcome: CachedHealthOutcome,
+    expires_at: DateTime<Utc>,
+}
+
+/// Coordinates 5-second TTL caching and single-flight deduplication across health checks.
+#[derive(Debug, Default)]
+pub struct HealthCheckCoordinator {
+    cache: HashMap<String, HealthCacheEntry>,
+    inflight: HashMap<String, watch::Receiver<Option<CachedHealthOutcome>>>,
+}
+
+impl HealthCheckCoordinator {
+    /// Invalidates a cached health check entry immediately (e.g., on graceful shutdown).
+    pub fn invalidate(&mut self, check_name: &str) {
+        self.cache.remove(check_name);
+    }
+
+    /// Reads a non-expired cached outcome, if present.
+    pub fn get_cached(
+        &mut self,
+        check_name: &str,
+        now: DateTime<Utc>,
+    ) -> Option<CachedHealthOutcome> {
+        if let Some(entry) = self.cache.get(check_name) {
+            if now < entry.expires_at {
+                return Some(entry.outcome.clone());
+            }
+            self.cache.remove(check_name);
+        }
+        None
+    }
+
+    /// Returns an existing single-flight receiver if a probe is already running, or registers
+    /// a new flight and returns its sender for the leader task.
+    pub fn join_or_start(
+        &mut self,
+        check_name: &str,
+    ) -> Result<
+        watch::Sender<Option<CachedHealthOutcome>>,
+        watch::Receiver<Option<CachedHealthOutcome>>,
+    > {
+        if let Some(rx) = self.inflight.get(check_name) {
+            return Err(rx.clone());
+        }
+        let (tx, rx) = watch::channel(None);
+        self.inflight.insert(check_name.to_string(), rx);
+        Ok(tx)
+    }
+
+    /// Completes an in-flight probe, optionally caching its outcome for `ttl_ms`.
+    pub fn finish(
+        &mut self,
+        check_name: &str,
+        outcome: CachedHealthOutcome,
+        now: DateTime<Utc>,
+        ttl_ms: u64,
+        should_cache: bool,
+    ) {
+        self.inflight.remove(check_name);
+        if should_cache {
+            let ttl = Duration::milliseconds(i64::try_from(ttl_ms).unwrap_or(5000));
+            self.cache.insert(
+                check_name.to_string(),
+                HealthCacheEntry {
+                    outcome,
+                    expires_at: now + ttl,
+                },
+            );
+        } else {
+            self.cache.remove(check_name);
+        }
+    }
+}
+
+// ============================================================================
+// Complete In-Memory Reference Implementations
+// ============================================================================
+
+/// Thread-safe in-memory reference `PlatformStore`.
+#[derive(Debug, Default)]
+pub struct InMemoryPlatformStore {
+    slos: RwLock<HashMap<(String, String), SloRecord>>,
+    burn_rate_rules: RwLock<HashMap<String, Vec<SloBurnRateRuleRecord>>>,
+    policy_tiers: RwLock<HashMap<String, Vec<SloErrorBudgetPolicyTierRecord>>>,
+    status_pages: RwLock<HashMap<String, StatusPageRecord>>,
+    subscribers: RwLock<HashMap<String, StatusPageSubscriberRecord>>,
+    maintenances: RwLock<HashMap<(String, String), ScheduledMaintenanceRecord>>,
+    paused_monitor_ids: RwLock<HashSet<String>>,
+    forms: RwLock<HashMap<String, FormRecord>>,
+    follow_ups: RwLock<HashMap<(String, String), FormFollowUpRecord>>,
+    security_cases: RwLock<HashMap<(String, String), SecurityCaseRecord>>,
+    playbook_runs: RwLock<HashMap<(String, String), SecurityPlaybookRunRecord>>,
+    blocklist_feeds: RwLock<HashMap<String, SecurityBlocklistFeedRecord>>,
+    data_sources: RwLock<HashMap<(String, String), DataSourceRecord>>,
+    dashboards: RwLock<HashMap<String, DashboardRecord>>,
+    calendar_feeds: RwLock<HashMap<String, CalendarFeedRecord>>,
+    calendar_shifts: RwLock<HashMap<String, Vec<CalendarShiftEvent>>>,
+    short_links: RwLock<HashMap<String, ShortLinkRecord>>,
+    tool_import_runs: RwLock<HashMap<(String, String), ToolImportRunRecord>>,
+}
+
+impl InMemoryPlatformStore {
+    /// Creates an empty in-memory store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl PlatformStore for InMemoryPlatformStore {
+    async fn get_slo(&self, project_id: &str, slo_id: &str) -> Option<SloRecord> {
+        self.slos
+            .read()
+            .get(&(project_id.to_string(), slo_id.to_string()))
+            .cloned()
+    }
+
+    async fn list_slos(&self, project_id: &str) -> Vec<SloRecord> {
+        self.slos
+            .read()
+            .values()
+            .filter(|s| s.project_id == project_id)
+            .cloned()
+            .collect()
+    }
+
+    async fn upsert_slo(&self, slo: SloRecord) {
+        self.slos
+            .write()
+            .insert((slo.project_id.clone(), slo.id.clone()), slo);
+    }
+
+    async fn list_burn_rate_rules(&self, slo_id: &str) -> Vec<SloBurnRateRuleRecord> {
+        self.burn_rate_rules
+            .read()
+            .get(slo_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    async fn add_burn_rate_rules(&self, rules: Vec<SloBurnRateRuleRecord>) {
+        let mut guard = self.burn_rate_rules.write();
+        for rule in rules {
+            guard.entry(rule.slo_id.clone()).or_default().push(rule);
+        }
+    }
+
+    async fn list_policy_tiers(&self, slo_id: &str) -> Vec<SloErrorBudgetPolicyTierRecord> {
+        self.policy_tiers
+            .read()
+            .get(slo_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    async fn add_policy_tiers(&self, tiers: Vec<SloErrorBudgetPolicyTierRecord>) {
+        let mut guard = self.policy_tiers.write();
+        for tier in tiers {
+            guard.entry(tier.slo_id.clone()).or_default().push(tier);
+        }
+    }
+
+    async fn find_status_page(&self, id_or_domain: &str) -> Option<StatusPageRecord> {
+        let needle = id_or_domain.trim().to_ascii_lowercase();
+        let guard = self.status_pages.read();
+        if let Some(exact) = guard.get(id_or_domain) {
+            return Some(exact.clone());
+        }
+        guard
+            .values()
+            .find(|p| {
+                p.id.eq_ignore_ascii_case(&needle)
+                    || p.custom_domain
+                        .as_deref()
+                        .is_some_and(|d| d.eq_ignore_ascii_case(&needle))
+            })
+            .cloned()
+    }
+
+    async fn upsert_status_page(&self, page: StatusPageRecord) {
+        self.status_pages.write().insert(page.id.clone(), page);
+    }
+
+    async fn get_subscriber(&self, subscriber_id: &str) -> Option<StatusPageSubscriberRecord> {
+        self.subscribers.read().get(subscriber_id).cloned()
+    }
+
+    async fn list_subscribers(&self, status_page_id: &str) -> Vec<StatusPageSubscriberRecord> {
+        self.subscribers
+            .read()
+            .values()
+            .filter(|s| s.status_page_id == status_page_id)
+            .cloned()
+            .collect()
+    }
+
+    async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) {
+        self.subscribers
+            .write()
+            .insert(subscriber.id.clone(), subscriber);
+    }
+
+    async fn get_scheduled_maintenance(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Option<ScheduledMaintenanceRecord> {
+        self.maintenances
+            .read()
+            .get(&(project_id.to_string(), id.to_string()))
+            .cloned()
+    }
+
+    async fn list_scheduled_maintenances(
+        &self,
+        project_id: &str,
+    ) -> Vec<ScheduledMaintenanceRecord> {
+        self.maintenances
+            .read()
+            .values()
+            .filter(|m| m.project_id == project_id)
+            .cloned()
+            .collect()
+    }
+
+    async fn upsert_scheduled_maintenance(&self, record: ScheduledMaintenanceRecord) {
+        self.maintenances
+            .write()
+            .insert((record.project_id.clone(), record.id.clone()), record);
+    }
+
+    async fn set_monitors_paused(&self, monitor_ids: &[String], paused: bool) {
+        let mut guard = self.paused_monitor_ids.write();
+        for id in monitor_ids {
+            if paused {
+                guard.insert(id.clone());
+            } else {
+                guard.remove(id);
+            }
+        }
+    }
+
+    async fn paused_monitors(&self) -> HashSet<String> {
+        self.paused_monitor_ids.read().clone()
+    }
+
+    async fn find_form_by_share_key(&self, share_key: &str) -> Option<FormRecord> {
+        self.forms
+            .read()
+            .values()
+            .find(|f| f.share_key.eq_ignore_ascii_case(share_key))
+            .cloned()
+    }
+
+    async fn find_form_by_custom_domain(&self, domain: &str) -> Option<FormRecord> {
+        let host = domain.split(':').next().unwrap_or(domain).trim();
+        self.forms
+            .read()
+            .values()
+            .find(|f| {
+                f.custom_domain
+                    .as_deref()
+                    .is_some_and(|d| d.eq_ignore_ascii_case(host))
+            })
+            .cloned()
+    }
+
+    async fn get_form(&self, form_id: &str) -> Option<FormRecord> {
+        self.forms.read().get(form_id).cloned()
+    }
+
+    async fn upsert_form(&self, form: FormRecord) {
+        self.forms.write().insert(form.id.clone(), form);
+    }
+
+    async fn get_follow_up(
+        &self,
+        record_type: &str,
+        record_id: &str,
+    ) -> Option<FormFollowUpRecord> {
+        self.follow_ups
+            .read()
+            .get(&(record_type.to_string(), record_id.to_string()))
+            .cloned()
+    }
+
+    async fn list_follow_ups_for_email(
+        &self,
+        form_id: &str,
+        email: &str,
+    ) -> Vec<FormFollowUpRecord> {
+        let email_lc = email.trim().to_ascii_lowercase();
+        self.follow_ups
+            .read()
+            .values()
+            .filter(|r| {
+                r.form_id == form_id
+                    && (r.submitter_email.eq_ignore_ascii_case(&email_lc)
+                        || r.followers
+                            .values()
+                            .any(|e| e.eq_ignore_ascii_case(&email_lc)))
+            })
+            .cloned()
+            .collect()
+    }
+
+    async fn upsert_follow_up(&self, record: FormFollowUpRecord) {
+        self.follow_ups.write().insert(
+            (record.record_type.clone(), record.record_id.clone()),
+            record,
+        );
+    }
+
+    async fn get_security_case(
+        &self,
+        project_id: &str,
+        case_id: &str,
+    ) -> Option<SecurityCaseRecord> {
+        self.security_cases
+            .read()
+            .get(&(project_id.to_string(), case_id.to_string()))
+            .cloned()
+    }
+
+    async fn list_security_cases(&self, project_id: &str) -> Vec<SecurityCaseRecord> {
+        self.security_cases
+            .read()
+            .values()
+            .filter(|c| c.project_id == project_id)
+            .cloned()
+            .collect()
+    }
+
+    async fn upsert_security_case(&self, record: SecurityCaseRecord) {
+        self.security_cases
+            .write()
+            .insert((record.project_id.clone(), record.id.clone()), record);
+    }
+
+    async fn get_playbook_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> Option<SecurityPlaybookRunRecord> {
+        self.playbook_runs
+            .read()
+            .get(&(project_id.to_string(), run_id.to_string()))
+            .cloned()
+    }
+
+    async fn cas_playbook_run(
+        &self,
+        expected_version: u64,
+        expected_status: PlaybookRunStatus,
+        mut updated: SecurityPlaybookRunRecord,
+    ) -> bool {
+        let mut guard = self.playbook_runs.write();
+        let key = (updated.project_id.clone(), updated.id.clone());
+        let Some(current) = guard.get(&key) else {
+            return false;
+        };
+        if current.version != expected_version || current.status != expected_status {
+            return false;
+        }
+        updated.version = expected_version.saturating_add(1);
+        guard.insert(key, updated);
+        true
+    }
+
+    async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) {
+        self.playbook_runs
+            .write()
+            .insert((record.project_id.clone(), record.id.clone()), record);
+    }
+
+    async fn get_blocklist_feed(&self, feed_id: &str) -> Option<SecurityBlocklistFeedRecord> {
+        self.blocklist_feeds.read().get(feed_id).cloned()
+    }
+
+    async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) {
+        self.blocklist_feeds
+            .write()
+            .insert(record.id.clone(), record);
+    }
+
+    async fn record_blocklist_feed_fetch(&self, feed_id: &str, fetched_at: DateTime<Utc>) {
+        if let Some(feed) = self.blocklist_feeds.write().get_mut(feed_id) {
+            feed.fetch_count = feed.fetch_count.saturating_add(1);
+            feed.last_fetched_at = Some(fetched_at);
+        }
+    }
+
+    async fn get_data_source(&self, project_id: &str, id: &str) -> Option<DataSourceRecord> {
+        self.data_sources
+            .read()
+            .get(&(project_id.to_string(), id.to_string()))
+            .cloned()
+    }
+
+    async fn upsert_data_source(&self, record: DataSourceRecord) {
+        self.data_sources
+            .write()
+            .insert((record.project_id.clone(), record.id.clone()), record);
+    }
+
+    async fn find_dashboard(&self, id_or_domain: &str) -> Option<DashboardRecord> {
+        let needle = id_or_domain.trim().to_ascii_lowercase();
+        let guard = self.dashboards.read();
+        if let Some(exact) = guard.get(id_or_domain) {
+            return Some(exact.clone());
+        }
+        guard
+            .values()
+            .find(|d| {
+                d.id.eq_ignore_ascii_case(&needle)
+                    || d.custom_domain
+                        .as_deref()
+                        .is_some_and(|dom| dom.eq_ignore_ascii_case(&needle))
+            })
+            .cloned()
+    }
+
+    async fn upsert_dashboard(&self, record: DashboardRecord) {
+        self.dashboards.write().insert(record.id.clone(), record);
+    }
+
+    async fn find_calendar_feed_by_token_hash(
+        &self,
+        kind: CalendarFeedKind,
+        token_hash: &str,
+    ) -> Option<(CalendarFeedRecord, bool)> {
+        let guard = self.calendar_feeds.read();
+        for feed in guard.values().filter(|f| f.kind == kind) {
+            if feed.token_hash == token_hash {
+                return Some((feed.clone(), false));
+            }
+            if feed.previous_token_hash.as_deref() == Some(token_hash) {
+                return Some((feed.clone(), true));
+            }
+        }
+        None
+    }
+
+    async fn find_calendar_feed_by_scope(
+        &self,
+        kind: CalendarFeedKind,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
+    ) -> Option<CalendarFeedRecord> {
+        self.calendar_feeds
+            .read()
+            .values()
+            .find(|f| {
+                f.kind == kind
+                    && f.project_id == project_id
+                    && (user_id.is_none() || f.user_id.as_deref() == user_id)
+                    && (schedule_id.is_none() || f.schedule_id.as_deref() == schedule_id)
+            })
+            .cloned()
+    }
+
+    async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) {
+        self.calendar_feeds.write().insert(feed.id.clone(), feed);
+    }
+
+    async fn list_calendar_shifts(
+        &self,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
+    ) -> Vec<CalendarShiftEvent> {
+        self.calendar_shifts
+            .read()
+            .get(project_id)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| {
+                user_id.is_none_or(|u| s.user_id == u)
+                    && schedule_id.is_none_or(|sc| s.schedule_id == sc)
+            })
+            .collect()
+    }
+
+    async fn set_calendar_shifts(&self, project_id: &str, shifts: Vec<CalendarShiftEvent>) {
+        self.calendar_shifts
+            .write()
+            .insert(project_id.to_string(), shifts);
+    }
+
+    async fn find_short_link(&self, short_id: &str) -> Option<ShortLinkRecord> {
+        self.short_links.read().get(short_id).cloned()
+    }
+
+    async fn upsert_short_link(&self, record: ShortLinkRecord) {
+        self.short_links
+            .write()
+            .insert(record.short_id.clone(), record);
+    }
+
+    async fn delete_short_link(&self, short_id: &str) {
+        self.short_links.write().remove(short_id);
+    }
+
+    async fn list_tool_import_runs(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Vec<ToolImportRunRecord> {
+        let mut runs: Vec<ToolImportRunRecord> = self
+            .tool_import_runs
+            .read()
+            .values()
+            .filter(|r| r.project_id == project_id)
+            .cloned()
+            .collect();
+        runs.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+        runs.truncate(limit);
+        runs
+    }
+
+    async fn get_tool_import_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> Option<ToolImportRunRecord> {
+        self.tool_import_runs
+            .read()
+            .get(&(project_id.to_string(), run_id.to_string()))
+            .cloned()
+    }
+
+    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) {
+        self.tool_import_runs
+            .write()
+            .insert((record.project_id.clone(), record.id.clone()), record);
+    }
+}
+
+/// Reference in-memory `DataSourceExecutor`.
+#[derive(Debug, Default)]
+pub struct InMemoryDataSourceExecutor {
+    /// Optional error message to simulate failed connectivity test.
+    pub fail_test_message: RwLock<Option<String>>,
+}
+
+#[async_trait]
+impl DataSourceExecutor for InMemoryDataSourceExecutor {
+    async fn test_connection(&self, source: &DataSourceRecord) -> Result<(), String> {
+        if let Some(msg) = self.fail_test_message.read().clone() {
+            return Err(msg);
+        }
+        if source.endpoint.trim().is_empty() {
+            return Err("Data source endpoint URL is empty.".to_string());
+        }
+        Ok(())
+    }
+
+    async fn execute_query(
+        &self,
+        req: DataSourceQueryRequest<'_>,
+    ) -> Result<DataSourceQueryResult, String> {
+        let source_name = req.source.map_or("project-metrics", |s| s.name.as_str());
+        let data = if req.result_kind == "Table" {
+            json!({
+                "columns": ["timestamp", "source", "query", "value"],
+                "rows": [{
+                    "timestamp": req.start_date.to_rfc3339(),
+                    "source": source_name,
+                    "query": req.query,
+                    "value": 1.0
+                }]
+            })
+        } else {
+            json!({
+                "series": [{
+                    "name": source_name,
+                    "stepInSeconds": req.step_in_seconds.unwrap_or(60),
+                    "points": [
+                        { "timestamp": req.start_date.to_rfc3339(), "value": 1.0 },
+                        { "timestamp": req.end_date.to_rfc3339(), "value": 1.0 }
+                    ]
+                }]
+            })
+        };
+        Ok(DataSourceQueryResult {
+            result_kind: req.result_kind.to_string(),
+            data,
+            narrowed_service_ids: req.service_ids.map(<[String]>::to_vec),
+            narrowed_series_labels: req.series_labels.cloned(),
+        })
+    }
+}
+
+/// Reference in-memory `OAuthProvider` for Zoom, Google Meet, and Microsoft Teams.
+#[derive(Debug, Default)]
+pub struct InMemoryOAuthProvider;
+
+#[async_trait]
+impl OAuthProvider for InMemoryOAuthProvider {
+    async fn authorize_url(&self, provider: &str, state_token: &str) -> Result<String, String> {
+        let base = match provider {
+            "zoom" => "https://zoom.us/oauth/authorize",
+            "google-meet" => "https://accounts.google.com/o/oauth2/v2/auth",
+            "microsoft-teams" => "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            other => return Err(format!("Unsupported video call provider: {other}")),
+        };
+        Ok(format!("{base}?response_type=code&state={state_token}"))
+    }
+
+    async fn handle_callback(
+        &self,
+        provider: &str,
+        code: &str,
+        state_token: Option<&str>,
+    ) -> Result<Value, String> {
+        if code.trim().is_empty() {
+            return Err("Authorization code is required.".to_string());
+        }
+        Ok(json!({
+            "connected": true,
+            "provider": provider,
+            "state": state_token,
+            "connectionId": Uuid::new_v4().to_string()
+        }))
+    }
+
+    async fn handle_webhook_event(&self, provider: &str, payload: &Value) -> Result<Value, String> {
+        let event_type = payload
+            .get("event")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        if provider == "zoom" && event_type == "endpoint.url_validation" {
+            let plain_token = payload
+                .pointer("/payload/plainToken")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            return Ok(json!({
+                "plainToken": plain_token,
+                "encryptedToken": hex::encode(ou_crypto::derive_purpose_key("zoom-webhook-secret", plain_token))
+            }));
+        }
+        Ok(json!({
+            "received": true,
+            "provider": provider,
+            "event": event_type
+        }))
+    }
+}
+
+/// Reference in-memory `HealthProbe` with controllable latency, failures, and call counters.
+#[derive(Debug, Default)]
+pub struct InMemoryHealthProbe {
+    /// Simulated Postgres error (`None` = healthy).
+    pub postgres_error: RwLock<Option<String>>,
+    /// Simulated Valkey error (`None` = healthy).
+    pub valkey_error: RwLock<Option<String>>,
+    /// Simulated ClickHouse error (`None` = healthy). Intentionally NOT checked by `check_ready`!
+    pub clickhouse_error: RwLock<Option<String>>,
+    /// Simulated live check error.
+    pub live_error: RwLock<Option<String>>,
+    /// Optional delay on `check_ready` (ms) to exercise single-flight and 3500ms timeout.
+    pub ready_delay_ms: RwLock<u64>,
+    /// Invocation counters keyed by probe name.
+    pub call_counts: RwLock<HashMap<String, u64>>,
+}
+
+impl InMemoryHealthProbe {
+    /// Returns how many times `probe` was executed.
+    pub fn calls(&self, probe: &str) -> u64 {
+        self.call_counts.read().get(probe).copied().unwrap_or(0)
+    }
+
+    fn bump(&self, probe: &str) {
+        let mut guard = self.call_counts.write();
+        let entry = guard.entry(probe.to_string()).or_insert(0);
+        *entry = entry.saturating_add(1);
+    }
+}
+
+#[async_trait]
+impl HealthProbe for InMemoryHealthProbe {
+    async fn check_ready(&self) -> Result<(), String> {
+        self.bump("ready");
+        let delay = *self.ready_delay_ms.read();
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+        // Readiness checks Postgres + Valkey, intentionally omitting ClickHouse!
+        if let Some(err) = self.postgres_error.read().clone() {
+            return Err(err);
+        }
+        if let Some(err) = self.valkey_error.read().clone() {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn check_live(&self) -> Result<(), String> {
+        self.bump("live");
+        if let Some(err) = self.live_error.read().clone() {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn check_database(&self) -> Result<(), String> {
+        self.bump("database");
+        if let Some(err) = self.postgres_error.read().clone() {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn check_global_cache(&self) -> Result<(), String> {
+        self.bump("global-cache");
+        if let Some(err) = self.valkey_error.read().clone() {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn check_analytics_database(&self) -> Result<(), String> {
+        self.bump("analytics-database");
+        if let Some(err) = self.clickhouse_error.read().clone() {
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+/// Reference in-memory `ImporterClient`.
+#[derive(Debug, Default)]
+pub struct InMemoryImporterClient {
+    /// Optional simulated read failure.
+    pub fail_read_message: RwLock<Option<String>>,
+    /// Optional simulated import failure.
+    pub fail_import_message: RwLock<Option<String>>,
+}
+
+#[async_trait]
+impl ImporterClient for InMemoryImporterClient {
+    async fn read_from_api(
+        &self,
+        source: ToolImportSource,
+        region: Option<&str>,
+        api_key: &str,
+        _api_key_id: Option<&str>,
+        _api_url: Option<&str>,
+    ) -> Result<ToolImportReadOutput, String> {
+        if let Some(err) = self.fail_read_message.read().clone() {
+            return Err(err);
+        }
+        if api_key.trim().is_empty() {
+            return Err("API key is required.".to_string());
+        }
+        let kinds = source.resource_kinds();
+        let items: Vec<Value> = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, kind)| {
+                json!({
+                    "key": format!("{kind}:{}", i + 1),
+                    "kind": kind,
+                    "name": format!("Imported {kind} #{}", i + 1)
+                })
+            })
+            .collect();
+        Ok(ToolImportReadOutput {
+            account_name: format!("{source:?}-{}", region.unwrap_or("default")),
+            total_items: items.len() as u64,
+            preview: json!({ "items": items }),
+        })
+    }
+
+    async fn read_from_upload(
+        &self,
+        source: ToolImportSource,
+        file_name: &str,
+        content: &str,
+    ) -> Result<ToolImportReadOutput, String> {
+        if let Some(err) = self.fail_read_message.read().clone() {
+            return Err(err);
+        }
+        let parsed: Value = serde_json::from_str(content)
+            .map_err(|_| format!("Uploaded file {file_name} is not valid JSON."))?;
+        let count = parsed
+            .get("monitors")
+            .and_then(Value::as_array)
+            .map_or(1, Vec::len) as u64;
+        Ok(ToolImportReadOutput {
+            account_name: format!("{source:?}:{file_name}"),
+            total_items: count,
+            preview: json!({
+                "fileName": file_name,
+                "items": [{ "key": "monitor:1", "kind": "monitor", "name": "Uploaded Monitor" }]
+            }),
+        })
+    }
+
+    async fn import_selected(
+        &self,
+        source: ToolImportSource,
+        selected_keys: &[String],
+        invite_team_id: Option<&str>,
+    ) -> Result<(Value, ToolImportOutcomeCounts), String> {
+        if let Some(err) = self.fail_import_message.read().clone() {
+            return Err(err);
+        }
+        let created = selected_keys.len() as u64;
+        let report = json!({
+            "source": source,
+            "inviteTeamId": invite_team_id,
+            "importedKeys": selected_keys
+        });
+        let counts = ToolImportOutcomeCounts {
+            created,
+            skipped: 0,
+            failed: 0,
+        };
+        Ok((report, counts))
+    }
+}
+
+// ============================================================================
+// Top-Level Shared Platform State
+// ============================================================================
+
+/// Shared Axum router state for `ou-domain-platform`.
+#[derive(Debug)]
+pub struct PlatformDomainState {
+    /// Installation & runtime configuration.
+    pub config: PlatformConfig,
+    /// Persistence backend (`PlatformStore`).
+    pub store: Arc<dyn PlatformStore>,
+    /// Data source connector executor (`DataSourceExecutor`).
+    pub data_source_executor: Arc<dyn DataSourceExecutor>,
+    /// Video call OAuth provider (`OAuthProvider`).
+    pub oauth_provider: Arc<dyn OAuthProvider>,
+    /// Health probes (`HealthProbe`).
+    pub health_probe: Arc<dyn HealthProbe>,
+    /// External tool importer client (`ImporterClient`).
+    pub importer_client: Arc<dyn ImporterClient>,
+    /// Separate read/submit form rate limiter (`ou-security`).
+    pub form_rate_limit: FormRateLimit,
+    /// Calendar feed rate limiter (`ou-security`).
+    pub calendar_rate_limit: OnCallCalendarFeedRateLimit,
+    /// Public dashboard rate limiter (`ou-security`).
+    pub public_dashboard_rate_limit: PublicDashboardRateLimit,
+    /// Render concurrency semaphore (`RENDER_CONCURRENCY = 4`).
+    pub calendar_render_semaphore: Arc<Semaphore>,
+    /// Stale-while-error & body cache for `.ics` feeds keyed by feed ID.
+    pub calendar_body_cache: RwLock<HashMap<String, CachedCalendarBody>>,
+    /// 5s TTL + single-flight coordinator for `StatusAPI`.
+    pub health_coordinator: Mutex<HealthCheckCoordinator>,
+}
+
+impl PlatformDomainState {
+    /// Constructs a `PlatformDomainState` with all in-memory reference implementations.
+    pub fn in_memory() -> Self {
+        Self::with_components(
+            PlatformConfig::default(),
+            Arc::new(InMemoryPlatformStore::new()),
+            Arc::new(InMemoryDataSourceExecutor::default()),
+            Arc::new(InMemoryOAuthProvider),
+            Arc::new(InMemoryHealthProbe::default()),
+            Arc::new(InMemoryImporterClient::default()),
+        )
+    }
+
+    /// Constructs a `PlatformDomainState` with custom config and trait adapters.
+    pub fn with_components(
+        config: PlatformConfig,
+        store: Arc<dyn PlatformStore>,
+        data_source_executor: Arc<dyn DataSourceExecutor>,
+        oauth_provider: Arc<dyn OAuthProvider>,
+        health_probe: Arc<dyn HealthProbe>,
+        importer_client: Arc<dyn ImporterClient>,
+    ) -> Self {
+        let rl_store = Arc::new(InMemoryRateLimitStore::new());
+        let concurrency = config.calendar_render_concurrency.max(1);
+        Self {
+            config,
+            store,
+            data_source_executor,
+            oauth_provider,
+            health_probe,
+            importer_client,
+            form_rate_limit: FormRateLimit::new(rl_store.clone(), FormRateLimitConfig::default()),
+            calendar_rate_limit: OnCallCalendarFeedRateLimit::new(
+                rl_store.clone(),
+                OnCallCalendarFeedRateLimitConfig::default(),
+            ),
+            public_dashboard_rate_limit: PublicDashboardRateLimit::new(
+                rl_store,
+                PublicDashboardRateLimitConfig::default(),
+            ),
+            calendar_render_semaphore: Arc::new(Semaphore::new(concurrency)),
+            calendar_body_cache: RwLock::new(HashMap::new()),
+            health_coordinator: Mutex::new(HealthCheckCoordinator::default()),
+        }
+    }
+
+    /// Replaces the `FormRateLimit` (useful for tests exercising custom tight limits).
+    pub fn with_form_rate_limit(mut self, rate_limit: FormRateLimit) -> Self {
+        self.form_rate_limit = rate_limit;
+        self
+    }
+
+    /// Triggers graceful shutdown and immediately invalidates cached `/status/ready` success.
+    pub async fn begin_graceful_shutdown(&self) {
+        self.config.graceful_shutdown.store(true, Ordering::SeqCst);
+        self.health_coordinator.lock().await.invalidate("ready");
+    }
+}
