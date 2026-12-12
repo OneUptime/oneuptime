@@ -11,9 +11,12 @@ pub use crate::store::*;
 
 use crate::account_links::{
     has_expired, hash_link_token, is_hyphenated_uuid, read_magic_link_token,
-    INCOMPLETE_RESET_LINK_MESSAGE, MAGIC_LINK_EXPIRY_MINUTES, MAGIC_LINK_INVALID_MESSAGE,
-    RESET_LINK_EXPIRED_MESSAGE, RESET_LINK_INVALID_MESSAGE, RESET_PASSWORD_LINK_EXPIRY_DAYS,
-    SET_PASSWORD_LINK_EXPIRY_DAYS,
+    EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE, INCOMPLETE_RESET_LINK_MESSAGE,
+    INCOMPLETE_VERIFICATION_LINK_MESSAGE, MAGIC_LINK_EXPIRY_MINUTES, MAGIC_LINK_INVALID_MESSAGE,
+    REGISTRATION_LINK_EXPIRY_DAYS, RESET_LINK_EXPIRED_MESSAGE, RESET_LINK_INVALID_MESSAGE,
+    RESET_PASSWORD_LINK_EXPIRY_DAYS, SET_PASSWORD_LINK_EXPIRY_DAYS, UNVERIFIED_SIGN_IN_MESSAGE,
+    VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE, VERIFICATION_LINK_EXPIRED_MESSAGE,
+    VERIFICATION_LINK_INVALID_MESSAGE, VERIFY_EMAIL_LINK_EXPIRY_DAYS,
 };
 use crate::account_mail::{
     AccountMail, AccountMailKind, AccountMailer, UndeliveredAccountMailer, PRODUCT_NAME,
@@ -59,11 +62,11 @@ use crate::project_sso_confirmation::{
 };
 use crate::request_fields::{self, present_password, typed_text, TextType};
 use crate::saml::{
-    create_saml_request_url, filter_project_teams, is_usable_single_logout_url,
-    verify_saml_response, GlobalSsoProvisioning, ProjectSsoGateOutcome, ProjectSsoGateUser,
-    ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse,
-    SamlLogoutMessageKind, SamlProviderKind, SamlServiceProvider, SamlSingleLogout,
-    SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
+    create_saml_request_url, encode_uri_component, filter_project_teams,
+    is_usable_single_logout_url, verify_saml_response, GlobalSsoProvisioning,
+    ProjectSsoGateOutcome, ProjectSsoGateUser, ProjectSsoIdentityBinding, ProjectSsoSignInGate,
+    SamlAssertionOneTimeUse, SamlLogoutMessageKind, SamlProviderKind, SamlServiceProvider,
+    SamlSingleLogout, SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
     PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE, PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
     PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE,
     SAML_SIGN_OUT_NOT_CONFIRMED_TITLE, SAML_SIGN_OUT_NOT_SET_UP_MESSAGE,
@@ -868,11 +871,31 @@ async fn verify_password_credentials(
         ));
     }
     if !user.is_email_verified {
-        return Err(AuthError::BadData(
-            "Email is not verified. Please check your inbox for a verification link.".to_string(),
-        ));
+        send_verification_email(state, &user).await?;
+        return Err(AuthError::BadData(UNVERIFIED_SIGN_IN_MESSAGE.to_string()));
     }
     Ok(user)
+}
+
+/// Mails `user` a fresh link to verify their address, working for a day
+/// (`AuthenticationEmail.sendVerificationEmail`): what a sign-in with the
+/// password of an account whose address is not verified yet is sent.
+async fn send_verification_email(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<(), AuthError> {
+    let token = mint_email_link(state, user, VERIFY_EMAIL_LINK_EXPIRY_DAYS).await?;
+    let server = state.config.server_address();
+    state
+        .mailer
+        .send(AccountMail {
+            kind: AccountMailKind::SignUpWelcome,
+            to: user.email.clone(),
+            subject: "Please verify email.".to_string(),
+            link: Some(format!("{server}/accounts/verify-email/{token}")),
+        })
+        .await;
+    Ok(())
 }
 
 async fn requires_two_factor(
@@ -974,6 +997,13 @@ async fn handle_login_with_magic_link(
     finish_login_response(&state, &user, &headers).await
 }
 
+/// Node's `/signup`. On OneUptime's cloud, where an address is proved by
+/// email (`EmailProvedSignUp.isProvedByEmail`), every address is answered
+/// alike - "check your email" - before anything that depends on it is done,
+/// and only then acted on ([`act_on_address`]): the answer and how long it
+/// takes say nothing about whether the address has an account. A server
+/// that does not prove addresses signs a new account in at once, and so
+/// cannot avoid refusing a taken address as taken.
 async fn handle_signup(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
@@ -993,12 +1023,6 @@ async fn handle_signup(
     if !is_valid_email(email) {
         return Err(AuthError::BadData("Invalid email address.".to_string()));
     }
-    if state.store.find_user_by_email(email).await?.is_some() {
-        return Err(AuthError::BadData(
-            "User with this email already exists.".to_string(),
-        ));
-    }
-
     let is_first = state.store.count_users().await? == 0;
     if is_first && settings.first_account_setup_token.is_some() {
         return Err(AuthError::BadData(
@@ -1006,46 +1030,136 @@ async fn handle_signup(
                 .to_string(),
         ));
     }
+    let account = NewAccount {
+        email: email.to_ascii_lowercase(),
+        name: name.to_string(),
+        password: password.to_string(),
+        is_first,
+    };
 
+    if state.config.is_billing_enabled {
+        let after_answer = state.after_answer.clone();
+        after_answer.run(async move {
+            let acted = act_on_address(&state, &account).await;
+            acted.unwrap_or_else(|error| tracing::error!(%error, "A sign-up was not acted on."));
+        });
+        let answer = json!({ "_miscData": { "emailVerificationRequired": true } });
+        return Ok((StatusCode::OK, Json(answer)).into_response());
+    }
+
+    if state.store.find_user_by_email(email).await?.is_some() {
+        return Err(AuthError::BadData(
+            "User with this email already exists.".to_string(),
+        ));
+    }
+    let user = create_account(&state, &account, true).await?;
+    finish_login_response(&state, &user, &headers).await
+}
+
+/// What a sign-up asks for: the account's address, name and password, and
+/// whether it is the server's first account, which becomes its master admin.
+struct NewAccount {
+    email: String,
+    name: String,
+    password: String,
+    is_first: bool,
+}
+
+/// Saves `account` as a new account, its address verified or not.
+async fn create_account(
+    state: &IdentityAppState,
+    account: &NewAccount,
+    is_email_verified: bool,
+) -> Result<UserRecord, AuthError> {
     let salt = PasswordHash::generate_salt();
-    let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
-    let user = state
+    let hash = PasswordHash::hash(&account.password, &salt, &state.config.encryption_secret)?;
+    state
         .store
         .upsert_user(UserRecord {
             id: Uuid::new_v4().to_string(),
-            email: email.to_ascii_lowercase(),
-            name: name.to_string(),
+            email: account.email.clone(),
+            name: account.name.clone(),
             timezone: None,
             profile_pic_id: None,
             password_hash: hash,
             password_salt: Some(salt),
             is_password_generated: false,
-            is_email_verified: !state.config.is_billing_enabled,
+            is_email_verified,
             is_blocked: false,
-            is_master_admin: is_first,
+            is_master_admin: account.is_first,
             enable_two_factor_auth: false,
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: Vec::new(),
-            email_verification_token: Some(generate_opaque_token()),
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,
             magic_link_expires_at: None,
         })
-        .await?;
+        .await
+}
 
-    if !user.is_email_verified {
-        return Ok((
-            StatusCode::OK,
-            Json(json!({
-                "user": { "id": user.id, "email": user.email },
-                "emailVerificationRequired": true,
-            })),
-        )
-            .into_response());
-    }
-    finish_login_response(&state, &user, &headers).await
+/// What a sign-up does with its address once every address has had the same
+/// answer (`EmailProvedSignUp.actOnAddress`):
+///
+/// - no account: one is made, its address unverified, and its welcome asks
+///   it to verify the address - signing in waits for that;
+/// - an account that has signed up: nothing is made or changed, and its
+///   owner is told someone tried to sign up with their address;
+/// - an account nobody has signed up to yet (an invitation's): its link to
+///   finish setting up.
+async fn act_on_address(state: &IdentityAppState, account: &NewAccount) -> Result<(), AuthError> {
+    let server = state.config.server_address();
+    let mail = match state.store.find_user_by_email(&account.email).await? {
+        None => {
+            let user = create_account(state, account, false).await?;
+            let token = mint_email_link(state, &user, VERIFY_EMAIL_LINK_EXPIRY_DAYS).await?;
+            AccountMail {
+                kind: AccountMailKind::SignUpWelcome,
+                to: user.email,
+                subject: format!("Welcome to {PRODUCT_NAME}. Please verify your email."),
+                link: Some(format!("{server}/accounts/verify-email/{token}")),
+            }
+        }
+        Some(user) if !user.password_hash.is_empty() => AccountMail {
+            kind: AccountMailKind::AccountAlreadyExists,
+            to: user.email,
+            subject: format!("You already have a {PRODUCT_NAME} account"),
+            link: Some(format!("{server}/accounts/login")),
+        },
+        Some(user) => {
+            let token = mint_email_link(state, &user, REGISTRATION_LINK_EXPIRY_DAYS).await?;
+            let email = encode_uri_component(&user.email);
+            AccountMail {
+                kind: AccountMailKind::CompleteRegistration,
+                to: user.email,
+                subject: format!("Finish setting up your {PRODUCT_NAME} account"),
+                link: Some(format!(
+                    "{server}/accounts/register?email={email}&token={token}"
+                )),
+            }
+        }
+    };
+    state.mailer.send(mail).await;
+    Ok(())
+}
+
+/// A new link emailed to `user`'s address, working for `days`
+/// (`EmailVerificationToken`): its token.
+async fn mint_email_link(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    days: i64,
+) -> Result<String, AuthError> {
+    let token = Uuid::new_v4().to_string();
+    let record = EmailVerificationTokenRecord {
+        token: token.clone(),
+        user_id: user.id.clone(),
+        email: user.email.clone(),
+        expires_at: Utc::now() + ChronoDuration::days(days),
+    };
+    state.store.save_email_verification_token(record).await?;
+    Ok(token)
 }
 
 async fn handle_first_account(
@@ -1094,7 +1208,6 @@ async fn handle_first_account(
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: Vec::new(),
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,
@@ -1154,7 +1267,6 @@ async fn handle_sign_up_invitation(
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: Vec::new(),
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,
@@ -1357,6 +1469,9 @@ async fn handle_send_magic_link(
     Ok(empty_success())
 }
 
+/// Node's `/verify-email`: the link a new account's welcome carries
+/// (`EmailVerificationToken`), while it works, verifies the address it was
+/// sent to, for the account it was sent for.
 async fn handle_verify_email(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
@@ -1365,37 +1480,55 @@ async fn handle_verify_email(
     let token = CredentialGuard::assert_present(
         typed_text(data, "token", TextType::ObjectId)
             .or_else(|| field_str(data, "verificationToken")),
-        "Verification Token",
-        None,
+        "Verification token",
+        Some(INCOMPLETE_VERIFICATION_LINK_MESSAGE),
     )?;
+    let invalid = || AuthError::BadData(VERIFICATION_LINK_INVALID_MESSAGE.to_string());
+    let link = state
+        .store
+        .find_email_verification_token(token)
+        .await?
+        .ok_or_else(invalid)?;
+    if has_expired(link.expires_at, Utc::now()) {
+        return Err(AuthError::BadData(
+            VERIFICATION_LINK_EXPIRED_MESSAGE.to_string(),
+        ));
+    }
     let mut user = state
         .store
-        .find_user_by_verification_token(token)
+        .find_user_by_email(&link.email)
         .await?
-        .ok_or_else(|| AuthError::BadData("Invalid email verification token.".to_string()))?;
+        .ok_or_else(invalid)?;
+    if !user.id.eq_ignore_ascii_case(&link.user_id) {
+        return Err(AuthError::BadData(
+            EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE.to_string(),
+        ));
+    }
     user.is_email_verified = true;
-    user.email_verification_token = None;
-    let _ = state.store.upsert_user(user).await?;
-    Ok((StatusCode::OK, Json(json!({ "verified": true }))).into_response())
+    let user = state.store.upsert_user(user).await?;
+    state
+        .mailer
+        .send(AccountMail {
+            kind: AccountMailKind::EmailVerified,
+            to: user.email.clone(),
+            subject: "Email Verified.".to_string(),
+            link: None,
+        })
+        .await;
+    let answer = json!({ "_miscData": { "email": user.email } });
+    Ok((StatusCode::OK, Json(answer)).into_response())
 }
 
-async fn handle_resend_verification_email(
-    State(state): State<Arc<IdentityAppState>>,
-    Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
-    let data = payload_data(&body);
-    let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    if let Some(mut user) = state.store.find_user_by_email(email).await? {
-        if !user.is_email_verified {
-            user.email_verification_token = Some(generate_opaque_token());
-            let _ = state.store.upsert_user(user).await?;
-        }
-    }
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "message": "Verification email sent if applicable." })),
-    )
-        .into_response())
+/// Node's `/resend-verification-email` mails a fresh verification link only
+/// for a credential its holder was entitled to - the signed resend token a
+/// sign-up hands back, or a link already emailed - and never for an address
+/// alone, which anyone could type to fill its owner's inbox. Neither is read
+/// here yet (no sign-up hands a resend token back, and the limits on how
+/// much mail a link buys are not ported), so every request gets Node's one
+/// refusal, which sends its reader to sign in: signing in with the password
+/// mails a fresh link.
+async fn handle_resend_verification_email() -> AuthError {
+    AuthError::BadData(VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE.to_string())
 }
 
 async fn handle_refresh_token(
@@ -2367,7 +2500,6 @@ async fn finish_social_provider_sign_in(
                     totp_secret: None,
                     pending_totp_secret: None,
                     backup_code_hashes: Vec::new(),
-                    email_verification_token: None,
                     reset_password_token: None,
                     reset_password_expires_at: None,
                     magic_link_token: None,
@@ -3839,7 +3971,6 @@ async fn complete_project_sso_login(
                 totp_secret: None,
                 pending_totp_secret: None,
                 backup_code_hashes: Vec::new(),
-                email_verification_token: None,
                 reset_password_token: None,
                 reset_password_expires_at: None,
                 magic_link_token: None,
@@ -3996,7 +4127,6 @@ async fn complete_global_sso_login(
                     totp_secret: None,
                     pending_totp_secret: None,
                     backup_code_hashes: Vec::new(),
-                    email_verification_token: None,
                     reset_password_token: None,
                     reset_password_expires_at: None,
                     magic_link_token: None,
@@ -4969,7 +5099,6 @@ mod tests {
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: Vec::new(),
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some(hash_link_token(token, "secret")),

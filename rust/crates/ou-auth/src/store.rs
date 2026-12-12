@@ -77,8 +77,6 @@ pub struct UserRecord {
     pub pending_totp_secret: Option<String>,
     /// SHA-256 hashes of unused backup codes.
     pub backup_code_hashes: Vec<String>,
-    /// Active email verification token.
-    pub email_verification_token: Option<String>,
     /// The password reset (or set-password) link's token, as Node keeps it:
     /// its hash (`HashedString.hashValue` with the encryption secret), never
     /// the token the email carries.
@@ -451,11 +449,6 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, AuthError>;
     /// Finds a user by UUID.
     async fn find_user_by_id(&self, user_id: &str) -> Result<Option<UserRecord>, AuthError>;
-    /// Finds a user by email verification token.
-    async fn find_user_by_verification_token(
-        &self,
-        token: &str,
-    ) -> Result<Option<UserRecord>, AuthError>;
     /// Finds a user by reset-password token.
     async fn find_user_by_reset_token(&self, token: &str) -> Result<Option<UserRecord>, AuthError>;
     /// Finds a user by magic-link token.
@@ -832,19 +825,6 @@ impl IdentityStore for InMemoryIdentityStore {
 
     async fn find_user_by_id(&self, user_id: &str) -> Result<Option<UserRecord>, AuthError> {
         Ok(self.inner.read().users.get(user_id).cloned())
-    }
-
-    async fn find_user_by_verification_token(
-        &self,
-        token: &str,
-    ) -> Result<Option<UserRecord>, AuthError> {
-        Ok(self
-            .inner
-            .read()
-            .users
-            .values()
-            .find(|u| u.email_verification_token.as_deref() == Some(token))
-            .cloned())
     }
 
     async fn find_user_by_reset_token(&self, token: &str) -> Result<Option<UserRecord>, AuthError> {

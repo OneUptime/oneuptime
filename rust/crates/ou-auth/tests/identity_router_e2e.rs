@@ -650,14 +650,13 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(su["emailVerificationRequired"], true);
-    assert!(su.get("verificationToken").is_none());
-    let ver_tok = hosted_app
-        .store
-        .find_user_by_email("unverified@example.com")
-        .await?
-        .and_then(|u| u.email_verification_token)
-        .ok_or("ver tok")?;
+    assert_eq!(
+        su,
+        json!({"_miscData": {"emailVerificationRequired": true}})
+    );
+    let mailed = hosted_app.state.after_answer.wait();
+    tokio::time::timeout(std::time::Duration::from_secs(30), mailed).await?;
+    let ver_tok = emailed_token(&hosted_app.mailer, "/accounts/verify-email/")?;
     let (st, _, _) = hosted_app
         .post_json("/api/identity/verify-email", json!({"token": ver_tok}), &[])
         .await?;
@@ -669,7 +668,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // 4. Invitations, Sign-in methods, Send SSO links, Reseller auth, SAML signing cert
     let proj_id = Uuid::new_v4().to_string();
@@ -1961,7 +1960,6 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: vec![],
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,
@@ -2429,7 +2427,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: vec![],
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some("ml-unv".to_string()),
@@ -2454,7 +2451,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: vec![],
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some(hash_link_token(ML_OK, &app.secret)),
@@ -2479,7 +2475,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: vec![],
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some(hash_link_token(ML_BLOCKED, &app.secret)),
@@ -2487,7 +2482,8 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         })
         .await?;
 
-    // Unverified login refused + resend verification email sets fresh token
+    // Unverified login refused (and mailed a fresh link); an address alone
+    // is resent nothing.
     let (st, _, _) = app
         .post_json(
             "/api/identity/login",
@@ -2503,7 +2499,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     // Empty password hash & wrong password
     let (st, _, _) = app
         .post_json(
@@ -3306,7 +3302,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: vec![],
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,

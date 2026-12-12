@@ -492,7 +492,6 @@ async fn create_account(
         totp_secret: None,
         pending_totp_secret: None,
         backup_code_hashes: Vec::new(),
-        email_verification_token: None,
         reset_password_token: None,
         reset_password_expires_at: None,
         magic_link_token: None,

@@ -69,7 +69,6 @@ fn nothing_secret_is_printed() {
                 totp_secret: Some(secret()),
                 pending_totp_secret: Some(secret()),
                 backup_code_hashes: vec![secret()],
-                email_verification_token: Some(secret()),
                 reset_password_token: Some(secret()),
                 reset_password_expires_at: None,
                 magic_link_token: Some(secret()),

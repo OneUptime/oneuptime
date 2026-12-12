@@ -234,20 +234,6 @@ async fn sign_out_ends_what_it_can_read_and_nothing_else() -> TestResult {
         .ok_or("account")?;
     assert_eq!(app.store.list_user_sessions(&account.id).await?.len(), 1);
     app.store.mark_session_reauthenticated("no-such-session");
-
-    // Nor does an address with no account, or one already verified.
-    let nobody = json!({ "data": { "email": "nobody@example.com" } });
-    let resent = status(&app, "/api/identity/resend-verification-email", nobody, &[]).await;
-    assert_eq!(resent, StatusCode::OK);
-    let resend = json!({ "data": { "email": "out@example.com" } });
-    let resent = status(&app, "/api/identity/resend-verification-email", resend, &[]).await;
-    assert_eq!(resent, StatusCode::OK);
-    let account = app
-        .store
-        .find_user_by_email("out@example.com")
-        .await?
-        .ok_or("account")?;
-    assert!(account.email_verification_token.is_none());
     Ok(())
 }
 

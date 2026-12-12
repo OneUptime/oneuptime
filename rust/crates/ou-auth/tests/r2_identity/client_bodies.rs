@@ -15,13 +15,14 @@ use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING
 use axum::http::StatusCode;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use ou_auth::account_mail::AccountMailKind;
 use ou_auth::crypto_tokens::{
     generate_backup_codes, generate_totp_code, generate_totp_secret, PasswordHash,
 };
 use ou_auth::router::{
-    IdentityStore, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord,
+    EmailVerificationTokenRecord, IdentityStore, PrivateResourceConfig, PrivateResourceKind,
+    PrivateUserRecord,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -207,8 +208,14 @@ async fn the_verification_page_sends_its_token_as_an_object_id() -> TestResult {
     let app = App::new()?;
     let mut account = user(ADA, &password())?;
     account.is_email_verified = false;
-    account.email_verification_token = Some(TOKEN.to_string());
+    let link = EmailVerificationTokenRecord {
+        token: TOKEN.to_string(),
+        user_id: account.id.clone(),
+        email: ADA.to_string(),
+        expires_at: Utc::now() + Duration::hours(1),
+    };
     app.store.upsert_user(account).await?;
+    app.store.save_email_verification_token(link).await?;
 
     // The accounts app's verification page, as Node writes it.
     let verify = json!({

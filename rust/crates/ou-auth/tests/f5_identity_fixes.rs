@@ -90,16 +90,10 @@ async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> Te
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["emailVerificationRequired"], true);
-    let pending = cloud
-        .store
-        .find_user_by_email("new@example.com")
-        .await?
-        .ok_or("new account")?;
-    let token = pending
-        .email_verification_token
-        .ok_or("verification token")?;
-    assert!(!body.to_string().contains(&token), "{body}");
+    // The verification link goes to the inbox alone: the answer is the same
+    // for every address, and carries nothing.
+    let alike = json!({ "_miscData": { "emailVerificationRequired": true } });
+    assert_eq!(body, alike);
     Ok(())
 }
 

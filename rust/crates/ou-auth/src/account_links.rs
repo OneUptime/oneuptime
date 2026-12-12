@@ -29,6 +29,38 @@ pub const RESET_LINK_EXPIRED_MESSAGE: &str =
 pub const MAGIC_LINK_INVALID_MESSAGE: &str =
     "This sign-in link has expired or has already been used. Please ask for a new one.";
 
+/// How long a new account's link to verify its address works
+/// (`OneUptimeDate.getOneDayAfter`).
+pub const VERIFY_EMAIL_LINK_EXPIRY_DAYS: i64 = 1;
+
+/// How long an unclaimed account's link to finish setting up works
+/// (`REGISTRATION_TOKEN_EXPIRY_IN_DAYS`).
+pub const REGISTRATION_LINK_EXPIRY_DAYS: i64 = 7;
+
+/// What a verification carrying no token is told
+/// (`INCOMPLETE_VERIFICATION_LINK_MESSAGE`).
+pub const INCOMPLETE_VERIFICATION_LINK_MESSAGE: &str = "This verification link is incomplete. Open the link from the email again, or sign in to get a new one.";
+
+/// What a verification link that names no account is told.
+pub const VERIFICATION_LINK_INVALID_MESSAGE: &str =
+    "Invalid link. Please sign in and we will send you a new link to verify your email.";
+
+/// What a verification link that has run out is told.
+pub const VERIFICATION_LINK_EXPIRED_MESSAGE: &str =
+    "Link expired. Please sign in and we will send you a new link to verify your email.";
+
+/// What a sign-in with the password of an account whose address is not
+/// verified yet is told, once a fresh link is on its way.
+pub const UNVERIFIED_SIGN_IN_MESSAGE: &str = "Email is not verified. We have sent you an email with the verification link. Please do not forget to check spam.";
+
+/// What every request to resend a verification link that is not served is
+/// told (`VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE`).
+pub const VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE: &str = "This verification request is no longer valid. Sign in with your email and password and we will send you a new verification link.";
+
+/// What a verification link is told when its address now belongs to
+/// another account (`EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE`).
+pub const EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE: &str = "This email address now belongs to another account, so your email address was not changed. Change it again to a different address.";
+
 /// A link's token as Node keeps it (`HashedString.hashValue(token,
 /// EncryptionSecret)`): the SHA-256 of the secret and the token, in hex, or
 /// nothing for no token.
