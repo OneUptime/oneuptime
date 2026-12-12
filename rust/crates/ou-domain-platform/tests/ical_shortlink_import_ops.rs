@@ -2039,3 +2039,30 @@ async fn a_short_link_is_looked_up_by_its_id_as_given() -> TestResult {
     assert_eq!(no_id.status, StatusCode::NOT_FOUND);
     Ok(())
 }
+
+/// ToolImportAPI's read and upload refuse a body naming no tool it knows
+/// with one message, whatever is wrong with `source`.
+#[tokio::test]
+async fn an_import_naming_no_known_tool_is_refused_in_nodes_words() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(state);
+    let alice = user_headers("alice", &project_id);
+    for path in ["/api/tool-import/read", "/api/tool-import/upload"] {
+        for body in [
+            json!({ "apiKey": "k", "fileName": "f", "content": "c" }),
+            json!({ "source": 7 }),
+            json!({ "source": "Nagios" }),
+            json!({ "source": "pagerduty" }),
+        ] {
+            let resp = send_json(&router, Method::POST, path, &alice, &body).await?;
+            assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{path} {body}");
+            assert_eq!(
+                resp.json()?["message"],
+                "Choose a tool to import from.",
+                "{path} {body}"
+            );
+        }
+    }
+    Ok(())
+}

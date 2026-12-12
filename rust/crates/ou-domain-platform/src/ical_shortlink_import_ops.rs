@@ -1569,6 +1569,14 @@ fn render_tool_import_view(
     Value::Object(map)
 }
 
+/// The tool a read or an upload names (`isToolImportSource`), or Node's refusal.
+fn requested_tool_import_source(body: &Value) -> Result<ToolImportSource, PlatformError> {
+    body.get("source")
+        .and_then(Value::as_str)
+        .and_then(ToolImportSource::parse)
+        .ok_or_else(|| PlatformError::BadData("Choose a tool to import from.".to_string()))
+}
+
 async fn ensure_no_active_import_run(
     state: &PlatformDomainState,
     project_id: &str,
@@ -1628,13 +1636,7 @@ async fn tool_import_read(
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
 
-    let source_raw = body
-        .get("source")
-        .and_then(Value::as_str)
-        .ok_or_else(|| PlatformError::BadData("source is required.".to_string()))?;
-    let source = ToolImportSource::parse(source_raw).ok_or_else(|| {
-        PlatformError::BadData(format!("Unsupported import source: {source_raw}"))
-    })?;
+    let source = requested_tool_import_source(&body)?;
     if source.is_upload_source() {
         return Err(PlatformError::BadData(
             "This source is imported by uploading an export file to /tool-import/upload."
@@ -1718,13 +1720,7 @@ async fn tool_import_upload(
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
 
-    let source_raw = body
-        .get("source")
-        .and_then(Value::as_str)
-        .ok_or_else(|| PlatformError::BadData("source is required.".to_string()))?;
-    let source = ToolImportSource::parse(source_raw).ok_or_else(|| {
-        PlatformError::BadData(format!("Unsupported import source: {source_raw}"))
-    })?;
+    let source = requested_tool_import_source(&body)?;
     if !source.is_upload_source() {
         return Err(PlatformError::BadData(
             "File upload import is only supported for file-based sources such as UptimeKuma."
