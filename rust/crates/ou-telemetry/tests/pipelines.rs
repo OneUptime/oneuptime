@@ -814,9 +814,9 @@ fn metric_pipeline_rules_all_8_types_service_precedence_and_reserved_prefix_guar
                 condition_type: MetricFilterConditionType::Contains,
                 value: Some("tok".into()),
             }],
-            rename_from_key: Some("secret".into()),
+            rename_from_key: None,
             rename_to_key: None,
-            add_attribute_key: None,
+            add_attribute_key: Some("secret".into()),
             add_attribute_value: None,
             redact_replacement: Some("[MASKED]".into()),
             sample_percentage: None,
@@ -828,9 +828,9 @@ fn metric_pipeline_rules_all_8_types_service_precedence_and_reserved_prefix_guar
             rule_type: MetricPipelineRuleType::RemoveAttribute,
             filter_condition: MetricFilterCombinator::All,
             filters: vec![],
-            rename_from_key: Some("drop_me".into()),
+            rename_from_key: None,
             rename_to_key: None,
-            add_attribute_key: None,
+            add_attribute_key: Some("drop_me".into()),
             add_attribute_value: None,
             redact_replacement: None,
             sample_percentage: None,
@@ -2400,4 +2400,39 @@ fn filters_read_queries_as_nodes_log_filter_evaluator_does() {
     ));
     // A query of white space alone, JavaScript's included, is empty.
     assert!(evaluate_filter(&slash, &compile_filter("\u{feff}", true)));
+}
+
+fn metric_rule(rule_type: MetricPipelineRuleType, sort_order: i32) -> MetricPipelineRule {
+    MetricPipelineRule {
+        id: format!("rule-{sort_order}"),
+        service_id: None,
+        rule_type,
+        filter_condition: MetricFilterCombinator::All,
+        filters: vec![],
+        rename_from_key: None,
+        rename_to_key: None,
+        add_attribute_key: None,
+        add_attribute_value: None,
+        redact_replacement: None,
+        sample_percentage: None,
+        sort_order,
+    }
+}
+
+#[test]
+fn remove_and_redact_attribute_rules_name_their_key_as_node_reads_it() -> TestResult {
+    // MetricPipelineEngine.ts reads the key of both from addAttributeKey
+    // alone ("For AddAttribute / RemoveAttribute / RedactAttribute: the
+    // attribute key to act on"); a rule naming it only in renameFromKey
+    // changes nothing.
+    let mut remove = metric_rule(MetricPipelineRuleType::RemoveAttribute, 1);
+    remove.rename_from_key = Some("a".into());
+    let mut redact = metric_rule(MetricPipelineRuleType::RedactAttribute, 2);
+    redact.rename_from_key = Some("b".into());
+    let row = make_metric("m", "svc-1", &[("a", "1"), ("b", "2")]);
+    let out =
+        MetricPipelineRuleService::apply_rules(row, &[remove, redact], || 0.0).ok_or("dropped")?;
+    assert_eq!(out.attributes.get("a").map(String::as_str), Some("1"));
+    assert_eq!(out.attributes.get("b").map(String::as_str), Some("2"));
+    Ok(())
 }

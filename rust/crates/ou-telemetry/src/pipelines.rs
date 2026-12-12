@@ -2315,12 +2315,7 @@ impl MetricPipelineRuleService {
                 Some(row)
             }
             MetricPipelineRuleType::RemoveAttribute => {
-                if let Some(key) = rule
-                    .add_attribute_key
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| rule.rename_from_key.as_deref().filter(|s| !s.is_empty()))
-                {
+                if let Some(key) = rule.add_attribute_key.as_deref().filter(|s| !s.is_empty()) {
                     if row.attributes.remove(key).is_some() {
                         *dirty_keys = true;
                     }
@@ -2328,12 +2323,7 @@ impl MetricPipelineRuleService {
                 Some(row)
             }
             MetricPipelineRuleType::RedactAttribute => {
-                if let Some(key) = rule
-                    .add_attribute_key
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| rule.rename_from_key.as_deref().filter(|s| !s.is_empty()))
-                {
+                if let Some(key) = rule.add_attribute_key.as_deref().filter(|s| !s.is_empty()) {
                     if let Some(slot) = row.attributes.get_mut(key) {
                         *slot = rule
                             .redact_replacement
