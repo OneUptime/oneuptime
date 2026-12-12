@@ -118,7 +118,8 @@ impl SandboxOptions {
 pub struct SandboxResult {
     /// Serialized JSON return value (`null` if undefined or on error).
     pub return_value: Value,
-    /// Captured `console.{log,info,warn,error}` messages (max 1,000 / 1 MiB).
+    /// Captured `console.log` messages (`VMRunner`'s caps: 1,000 messages,
+    /// 500,000 characters, 1,000,000 UTF-8 bytes).
     pub log_messages: Vec<String>,
     /// Captured `oneuptime.captureMetric` entries (max 100).
     pub captured_metrics: Vec<CapturedMetric>,
