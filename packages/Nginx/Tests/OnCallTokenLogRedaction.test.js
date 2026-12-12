@@ -22,6 +22,8 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
 
 const { readNginxConf, stripComments } = require("./NginxConfigParser");
@@ -60,9 +62,10 @@ function refererMapRegex() {
 
   assert.ok(ruleLine, "expected a regex rule in $oneuptime_logged_referer map");
 
-  const match = /^"~(\*)?([^"]+)"\s+"\$oneuptime_referer_base\?\[REDACTED\]";$/.exec(
-    ruleLine,
-  );
+  const match =
+    /^"~(\*)?([^"]+)"\s+"\$oneuptime_referer_base\?\[REDACTED\]";$/.exec(
+      ruleLine,
+    );
 
   assert.ok(
     match,
@@ -205,8 +208,15 @@ function containerEnvironment(appPort) {
     REALTIME_PORT: String(appPort),
     BILLING_ENABLED: "false",
     PROVISION_SSL: "false",
+    NGINX_RESOLVER: "127.0.0.1",
+    NGINX_LISTEN_ADDRESS: "",
+    NGINX_LISTEN_OPTIONS: "",
     NGINX_UPSTREAM_KEEPALIVE: "false",
     NGINX_STATUS_PAGE_PROXY_CACHE: "false",
+    NGINX_IPV6_SUPPORT_FILE: path.join(
+      os.tmpdir(),
+      `oneuptime-no-ipv6-${process.pid}-absent`,
+    ),
   };
 }
 
@@ -279,7 +289,8 @@ test(
 
     // Send a normal logged sentinel after them and wait for nginx to flush it,
     // proving the log is live and none of the tokenized requests were logged.
-    const sentinel = "/api/user-notification-log-timeline/get-list?sentinel=flush-check";
+    const sentinel =
+      "/api/user-notification-log-timeline/get-list?sentinel=flush-check";
     const sentinelAnswer = await requestNginx(nginx.port, sentinel);
     assert.equal(sentinelAnswer.status, 200);
     await waitForAccessLine(nginx, "sentinel=flush-check");
@@ -289,7 +300,10 @@ test(
     assert.ok(!accessLog.includes("acknowledge-page"), accessLog);
     assert.ok(!accessLog.includes("pass-on-page"), accessLog);
     assert.ok(!accessLog.includes("gather-input"), accessLog);
-    assert.ok(!accessLog.includes("custom-notification-channel/page"), accessLog);
+    assert.ok(
+      !accessLog.includes("custom-notification-channel/page"),
+      accessLog,
+    );
   },
 );
 
