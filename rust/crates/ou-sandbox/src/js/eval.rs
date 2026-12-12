@@ -423,7 +423,7 @@ impl Evaluator {
                     update,
                     body,
                 } => {
-                    let loop_env = EnvFrame::child(env);
+                    let mut loop_env = EnvFrame::child(env);
                     if let Some(init_stmt) = init {
                         self.exec_stmt(init_stmt, Arc::clone(&loop_env), depth + 1)
                             .await?;
@@ -447,6 +447,12 @@ impl Evaluator {
                             cf @ (ControlFlow::Return(_) | ControlFlow::Throw(_)) => {
                                 return Ok(cf);
                             }
+                        }
+                        // As with `let` in JavaScript, each iteration has
+                        // bindings of its own: a function made in one keeps
+                        // that iteration's values.
+                        if !loop_env.lock().vars.is_empty() {
+                            loop_env = EnvFrame::copy_of(&loop_env);
                         }
                         if let Some(upd) = update {
                             let _ = self

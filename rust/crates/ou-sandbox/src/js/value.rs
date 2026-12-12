@@ -50,6 +50,20 @@ impl EnvFrame {
         Ok(())
     }
 
+    /// A frame with `frame`'s parent and a copy of its bindings.
+    pub fn copy_of(frame: &Arc<Mutex<Self>>) -> Arc<Mutex<Self>> {
+        let source = frame.lock();
+        let mut copy = Self {
+            vars: BTreeMap::new(),
+            parent: source.parent.clone(),
+            charged: 0,
+        };
+        for (name, value) in &source.vars {
+            copy.bind(name.clone(), value.clone());
+        }
+        Arc::new(Mutex::new(copy))
+    }
+
     fn bind(&mut self, name: String, value: JsValue) {
         let bytes = BINDING_BYTES.saturating_add(name.len());
         if self.vars.insert(name, value).is_none() {
