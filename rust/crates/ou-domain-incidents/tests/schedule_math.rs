@@ -512,3 +512,61 @@ fn an_overnight_daily_restriction_is_two_shifts_a_night_split_at_midnight() -> T
     );
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// A layer's turns (Layer.ts getEvents)
+// ---------------------------------------------------------------------------
+
+/// Who is on call at each of `instants`, as a page to the schedule finds them.
+fn on_call_at(layers: &[LayerInput], instants: &[&str]) -> Result<Vec<Option<String>>, AnyError> {
+    instants
+        .iter()
+        .map(|at| {
+            Ok(ScheduleResolution::current_on_call_user(
+                layers,
+                &[],
+                None,
+                t(at)?,
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn the_first_turn_runs_from_the_layers_start_to_its_hand_off() -> TestResult {
+    // A hand-off days after the layer starts: Node's first turn runs from
+    // the layer's start to the hand-off (moveHandsOffTimeAfterCurrentEventStartTime
+    // never steps back), and the turns go on from there.
+    let mut layer = rotating(
+        "L1",
+        1,
+        &[A, B, C],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    layer.config.hand_off_time = t("2026-06-05T09:00:00Z")?;
+    let instants = [
+        "2026-06-02T12:00:00Z",
+        "2026-06-03T12:00:00Z",
+        "2026-06-04T12:00:00Z",
+        "2026-06-05T08:59:59Z",
+        "2026-06-05T09:00:00Z",
+        "2026-06-05T12:00:00Z",
+        "2026-06-06T12:00:00Z",
+    ];
+    let expected: Vec<Option<String>> = [A, A, A, A, B, B, C]
+        .iter()
+        .map(|user| Some((*user).to_string()))
+        .collect();
+    assert_eq!(
+        on_call_at(std::slice::from_ref(&layer), &instants)?,
+        expected
+    );
+
+    // The same with a restriction: its walk from the layer's start takes
+    // the first turn whole.
+    layer.config.restriction_times = daily((8, 0, 0), (18, 0, 0));
+    assert_eq!(on_call_at(&[layer], &instants)?, expected);
+    Ok(())
+}

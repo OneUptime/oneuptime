@@ -726,8 +726,14 @@ pub fn align_to_rotation_grid(
     }
 }
 
-/// Counts elapsed rotation periods between `start` and `target` (`>= 0` if `target >= start`).
-/// Used by O(1) analytical turn formula for `RestrictionType::None`.
+/// Counts the hand-offs of a layer that starts at `layer_start` on or before `target`: the
+/// turns that have passed by then. Used by O(1) analytical turn formula for
+/// `RestrictionType::None`.
+///
+/// As Node's `countElapsedRotationPeriods` (Layer.ts) counts them, from the first hand-off
+/// after the layer starts (`moveHandsOffTimeAfterCurrentEventStartTime`): `hand_off_time`
+/// itself when it is later than `layer_start` - the first turn runs from the layer's start
+/// to it, however long that is - else the first boundary of its grid after `layer_start`.
 pub fn count_elapsed_rotation_periods(
     hand_off_time: DateTime<Utc>,
     interval: RotationInterval,
@@ -735,9 +741,38 @@ pub fn count_elapsed_rotation_periods(
     layer_start: DateTime<Utc>,
     target: DateTime<Utc>,
 ) -> i64 {
-    let (_, _, k_start) = align_to_rotation_grid(hand_off_time, interval, tz, layer_start);
-    let (_, _, k_target) = align_to_rotation_grid(hand_off_time, interval, tz, target);
-    k_target - k_start
+    let first = next_hand_off(hand_off_time, interval, tz, layer_start);
+    if first > target {
+        return 0;
+    }
+    let (_, _, passed) = align_to_rotation_grid(first, interval, tz, target);
+    passed + 1
+}
+
+/// The first hand-off strictly after `at`: `hand_off_time` when it is later, else the
+/// smallest `hand_off_time + k * interval` after `at` (Node's
+/// `moveHandsOffTimeAfterCurrentEventStartTime`, which never steps back).
+fn next_hand_off(
+    hand_off_time: DateTime<Utc>,
+    interval: RotationInterval,
+    tz: Tz,
+    at: DateTime<Utc>,
+) -> DateTime<Utc> {
+    if hand_off_time > at {
+        return hand_off_time;
+    }
+    align_to_rotation_grid(hand_off_time, interval, tz, at).1
+}
+
+/// The turn of a layer `at` falls in, `[start, end)`: before the layer's hand-off, the
+/// first turn, from the layer's start to the hand-off; after it, the turn of the hand-off
+/// grid that holds `at`.
+fn turn_period_at(config: &LayerConfig, tz: Tz, at: DateTime<Utc>) -> UtcInterval {
+    if config.hand_off_time > at {
+        return (config.start_date_time_of_layer, config.hand_off_time);
+    }
+    let (start, end, _) = align_to_rotation_grid(config.hand_off_time, config.rotation, tz, at);
+    (start, end)
 }
 
 /// Merges overlapping or abutting `[start, end)` UTC intervals.
@@ -1043,12 +1078,8 @@ impl LayerUtil {
                 effective_start,
             );
             let mut turn_idx = elapsed.rem_euclid(user_count as i64) as usize;
-            let (mut period_start, mut period_end, _) = align_to_rotation_grid(
-                layer.config.hand_off_time,
-                layer.config.rotation,
-                tz,
-                effective_start,
-            );
+            let (mut period_start, mut period_end) =
+                turn_period_at(&layer.config, tz, effective_start);
             let mut events = Vec::new();
             let mut iterations = 0_usize;
 
@@ -1084,12 +1115,8 @@ impl LayerUtil {
         }
 
         // Restricted path (Daily / Weekly): simulate from `start_date_time_of_layer`.
-        let (mut period_start, mut period_end, _) = align_to_rotation_grid(
-            layer.config.hand_off_time,
-            layer.config.rotation,
-            tz,
-            layer.config.start_date_time_of_layer,
-        );
+        let (mut period_start, mut period_end) =
+            turn_period_at(&layer.config, tz, layer.config.start_date_time_of_layer);
         let mut turn_idx: usize = 0;
         let mut pre_iterations: usize = 0;
         let mut in_iterations: usize = 0;
