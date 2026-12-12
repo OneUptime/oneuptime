@@ -1,0 +1,2397 @@
+//! Multi-provider LLM client, SSE stream reassembler, reasoning extractor,
+//! per-endpoint 400 adaptation cache, and DNS-pinned SSRF egress guard.
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use ou_http_kit::{send_pinned_request, AllowlistEntry, HttpClientError, RetryConfig, SsrfPolicy};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use thiserror::Error;
+use url::Url;
+
+/// Hard response body cap for any LLM provider answer (`16 MiB`).
+pub const LLM_PROVIDER_MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
+/// Default provider response timeout in seconds (`120s`).
+pub const LLM_PROVIDER_DEFAULT_TIMEOUT_SECS: u64 = 120;
+/// Default Ollama response timeout in seconds (`300s`).
+pub const OLLAMA_DEFAULT_TIMEOUT_SECS: u64 = 300;
+/// Minimum allowed per-provider timeout (`10s`).
+pub const MIN_PROVIDER_TIMEOUT_SECS: u64 = 10;
+/// Maximum allowed per-provider timeout (`3600s`).
+pub const MAX_PROVIDER_TIMEOUT_SECS: u64 = 3_600;
+/// Interactive UI generation timeout (`240s`, below Nginx's 300s proxy timeout) with 0 retries.
+pub const INTERACTIVE_AI_GENERATION_TIMEOUT_MS: u64 = 240_000;
+/// Maximum streamed tool calls reassembled from a single SSE response.
+pub const MAX_STREAMED_TOOL_CALLS: usize = 128;
+/// Maximum Anthropic `cache_control` breakpoints allowed per request.
+pub const MAX_ANTHROPIC_CACHE_BREAKPOINTS: usize = 4;
+/// Default thinking token headroom added when an Anthropic model reserves thinking tokens.
+pub const DEFAULT_THINKING_RESERVE_TOKENS: u32 = 4_096;
+
+const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
+const DEFAULT_AZURE_API_VERSION: &str = "2024-08-01-preview";
+
+/// Supported LLM provider backends (exact wire parity with `LlmType.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LlmType {
+    /// OpenAI Chat Completions API.
+    OpenAI,
+    /// Azure OpenAI Service deployments.
+    AzureOpenAI,
+    /// Anthropic Messages API.
+    Anthropic,
+    /// Groq OpenAI-compatible API.
+    Groq,
+    /// Mistral Chat Completions API.
+    Mistral,
+    /// Ollama `/api/chat` wire format.
+    Ollama,
+    /// Generic OpenAI-compatible server (vLLM, LocalAI, LM Studio, Model Studio, etc.).
+    OpenAICompatible,
+}
+
+impl LlmType {
+    /// Default base URL for cloud providers when `base_url` is unset.
+    pub const fn default_base_url(self) -> Option<&'static str> {
+        match self {
+            Self::OpenAI => Some("https://api.openai.com/v1"),
+            Self::Anthropic => Some("https://api.anthropic.com"),
+            Self::Groq => Some("https://api.groq.com/openai/v1"),
+            Self::Mistral => Some("https://api.mistral.ai/v1"),
+            Self::Ollama => Some("http://localhost:11434"),
+            Self::AzureOpenAI | Self::OpenAICompatible => None,
+        }
+    }
+
+    /// Default model name used when a provider row omits one.
+    pub const fn default_model(self) -> &'static str {
+        match self {
+            Self::OpenAI | Self::AzureOpenAI => "gpt-4o-mini",
+            Self::Anthropic => "claude-3-5-sonnet-latest",
+            Self::Groq => "llama-3.3-70b-versatile",
+            Self::Mistral => "mistral-large-latest",
+            Self::Ollama => "llama3.2",
+            Self::OpenAICompatible => "default",
+        }
+    }
+
+    /// Default per-request timeout in seconds for this provider kind.
+    pub const fn default_timeout_secs(self) -> u64 {
+        match self {
+            Self::Ollama => OLLAMA_DEFAULT_TIMEOUT_SECS,
+            _ => LLM_PROVIDER_DEFAULT_TIMEOUT_SECS,
+        }
+    }
+}
+
+/// Role of a single turn in an LLM conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageRole {
+    /// System prompt instructions.
+    System,
+    /// Human / caller turn.
+    User,
+    /// Model turn (text and/or tool calls).
+    Assistant,
+    /// Tool execution output responding to a prior `tool_call_id`.
+    Tool,
+}
+
+/// JSON-Schema tool definition exposed to the LLM.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LLMToolDefinition {
+    /// Unique tool name.
+    pub name: String,
+    /// Concise description of what the tool does.
+    pub description: String,
+    /// JSON Schema describing the tool's input object.
+    pub input_schema: Value,
+}
+
+/// Single tool invocation returned by an LLM.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LLMToolCall {
+    /// Provider-issued tool call ID.
+    pub id: String,
+    /// Tool name to invoke.
+    pub name: String,
+    /// Parsed JSON object arguments (empty object when `arguments_parse_error` is set).
+    pub arguments: Map<String, Value>,
+    /// Preserved parse error when provider returned malformed argument JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arguments_parse_error: Option<String>,
+}
+
+/// Unified chat message across all 7 LLM providers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LLMMessage {
+    /// Message role.
+    pub role: MessageRole,
+    /// Message text content.
+    pub content: String,
+    /// Tool calls requested by an assistant turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<LLMToolCall>>,
+    /// Identifier of the tool call answered by a `Tool` message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+impl LLMMessage {
+    /// Constructs a `system` message.
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::System,
+            content: content.into(),
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
+
+    /// Constructs a `user` message.
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::User,
+            content: content.into(),
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
+
+    /// Constructs an `assistant` message.
+    pub fn assistant(content: impl Into<String>, tool_calls: Option<Vec<LLMToolCall>>) -> Self {
+        Self {
+            role: MessageRole::Assistant,
+            content: content.into(),
+            tool_calls,
+            tool_call_id: None,
+        }
+    }
+
+    /// Constructs a `tool` message answering `tool_call_id`.
+    pub fn tool(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::Tool,
+            content: content.into(),
+            tool_calls: None,
+            tool_call_id: Some(tool_call_id.into()),
+        }
+    }
+}
+
+/// Token usage reported by a provider call.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LLMUsage {
+    /// Total input tokens including cached read/write tokens.
+    pub prompt_tokens: u64,
+    /// Generated output tokens.
+    pub completion_tokens: u64,
+    /// Combined input + output tokens.
+    pub total_tokens: u64,
+    /// Input tokens served from provider prompt cache, if reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    /// Input tokens written into provider prompt cache, if reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_creation_tokens: Option<u64>,
+}
+
+/// Normalized generation stop reason across all providers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// Normal end-of-turn stop.
+    Stop,
+    /// Model requested one or more tool calls.
+    ToolUse,
+    /// Output truncated at token cap (`finish_reason=length`, Anthropic `max_tokens`, Ollama `length`).
+    Length,
+}
+
+/// Structured reasoning extracted out of a model's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LLMReplyReasoning {
+    /// True when the reply closed a reasoning block opened by the model's chat template.
+    pub started_inside_reasoning: bool,
+    /// Extracted reasoning text (stripped out of `content`).
+    pub text: String,
+    /// True if generation ended while still inside an unclosed reasoning block.
+    pub ended_inside_reasoning: bool,
+}
+
+/// Stored LLM provider configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LLMProviderConfig {
+    /// Provider wire type.
+    pub llm_type: LlmType,
+    /// Optional API key (optional for Ollama and self-hosted OpenAI-compatible gateways).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Optional custom endpoint URL (required for AzureOpenAI and OpenAICompatible).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Model / deployment identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
+    /// Operator-configured unowned global provider (allows RFC1918 ClusterIP, still blocks loopback/metadata).
+    #[serde(default)]
+    pub is_global_provider: bool,
+    /// Optional per-provider timeout override in seconds (clamped `10..=3600`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_timeout_in_seconds: Option<u64>,
+    /// Optional Azure API version override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub azure_api_version: Option<String>,
+}
+
+impl LLMProviderConfig {
+    /// Computes the effective per-attempt HTTP timeout clamped to `10s..=3600s`.
+    pub fn effective_timeout(&self, request_override_ms: Option<u64>) -> Duration {
+        let base_secs = self
+            .request_timeout_in_seconds
+            .unwrap_or_else(|| self.llm_type.default_timeout_secs())
+            .clamp(MIN_PROVIDER_TIMEOUT_SECS, MAX_PROVIDER_TIMEOUT_SECS);
+        let base = Duration::from_secs(base_secs);
+        match request_override_ms {
+            Some(ms) => {
+                let min_ms = MIN_PROVIDER_TIMEOUT_SECS * 1_000;
+                let max_ms = MAX_PROVIDER_TIMEOUT_SECS * 1_000;
+                Duration::from_millis(ms.clamp(min_ms, max_ms))
+            }
+            None => base,
+        }
+    }
+
+    /// Resolves the model name, falling back to the provider's default model.
+    pub fn effective_model(&self) -> String {
+        self.model_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.llm_type.default_model())
+            .to_string()
+    }
+}
+
+/// Request sent to `LLMClient::complete`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LLMCompletionRequest {
+    /// Conversation messages.
+    pub messages: Vec<LLMMessage>,
+    /// Optional sampling temperature.
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    /// Optional maximum output tokens.
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    /// Optional provider-specific extra parameters.
+    #[serde(default)]
+    pub additional_params: Option<Map<String, Value>>,
+    /// Optional tool definitions exposed to the model.
+    #[serde(default)]
+    pub tools: Option<Vec<LLMToolDefinition>>,
+    /// Optional per-attempt timeout in milliseconds.
+    #[serde(default)]
+    pub request_timeout_in_ms: Option<u64>,
+    /// Number of transport retries after the initial attempt (0 for interactive endpoints).
+    #[serde(default)]
+    pub request_retries: Option<u32>,
+    /// When `true`, caller-owned fields override `additional_params`.
+    #[serde(default)]
+    pub protect_request_parameters: bool,
+    /// When `false`, suppresses provider HTTP error body details to avoid echoing prompt content.
+    #[serde(default = "default_include_error_details")]
+    pub include_provider_error_details: bool,
+    /// Optional OpenAI `prompt_cache_key`.
+    #[serde(default)]
+    pub prompt_cache_key: Option<String>,
+    /// Provider configuration.
+    pub llm_provider_config: LLMProviderConfig,
+}
+
+fn default_include_error_details() -> bool {
+    true
+}
+
+impl LLMCompletionRequest {
+    /// Configures this request for interactive UI endpoints (`240s` timeout, `0` retries).
+    pub fn into_interactive(mut self) -> Self {
+        self.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);
+        self.request_retries = Some(0);
+        self
+    }
+}
+
+/// Unified response returned by `LLMClient::complete`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LLMCompletionResponse {
+    /// Final assistant content with model reasoning stripped out.
+    pub content: String,
+    /// Tool calls emitted by the model, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<LLMToolCall>>,
+    /// Normalized stop reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<StopReason>,
+    /// Token accounting, if reported by provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<LLMUsage>,
+    /// Effective model identifier that answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
+    /// Extracted reasoning metadata & text, if the reply carried reasoning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<LLMReplyReasoning>,
+}
+
+/// Errors produced by the LLM wire layer.
+#[derive(Debug, Error)]
+pub enum LlmError {
+    /// Provider configuration is incomplete or invalid.
+    #[error("invalid LLM provider configuration: {0}")]
+    InvalidConfig(String),
+    /// SSRF guard refused the provider URL or resolved IP.
+    #[error("LLM provider egress blocked: {0}")]
+    SsrfBlocked(String),
+    /// Provider returned an HTTP redirect (forbidden to prevent SSRF/key leak).
+    #[error("LLM provider returned redirect status {0}, which is refused")]
+    RedirectRefused(u16),
+    /// Provider response exceeded `LLM_PROVIDER_MAX_ANSWER_BYTES`.
+    #[error("LLM provider answer exceeded maximum allowed size of {max_bytes} bytes")]
+    AnswerTooLarge {
+        /// Configured byte limit.
+        max_bytes: usize,
+    },
+    /// Provider returned a non-2xx HTTP status (scrubbed of internal addresses and optional details).
+    #[error("LLM provider HTTP {status}: {message}")]
+    ProviderHttp {
+        /// HTTP status code.
+        status: u16,
+        /// Scrubbed error summary.
+        message: String,
+    },
+    /// Network or DNS error.
+    #[error("LLM provider transport error: {0}")]
+    Transport(String),
+    /// Provider returned an unparseable response payload.
+    #[error("invalid LLM provider response: {0}")]
+    InvalidResponse(String),
+}
+
+// ============================================================================
+// 1. Model Reasoning Extraction (ModelReasoning.ts parity)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy)]
+struct ReasoningTags {
+    open: &'static str,
+    close: &'static str,
+    case_sensitive: bool,
+    closes_template_block: bool,
+}
+
+const REASONING_TAGS: &[ReasoningTags] = &[
+    ReasoningTags {
+        open: "<think>",
+        close: "</think>",
+        case_sensitive: false,
+        closes_template_block: true,
+    },
+    ReasoningTags {
+        open: "<thinking>",
+        close: "</thinking>",
+        case_sensitive: false,
+        closes_template_block: false,
+    },
+    ReasoningTags {
+        open: "<thought>",
+        close: "</thought>",
+        case_sensitive: false,
+        closes_template_block: false,
+    },
+    ReasoningTags {
+        open: "<reasoning>",
+        close: "</reasoning>",
+        case_sensitive: false,
+        closes_template_block: false,
+    },
+    ReasoningTags {
+        open: "<reason>",
+        close: "</reason>",
+        case_sensitive: false,
+        closes_template_block: false,
+    },
+    ReasoningTags {
+        open: "<seed:think>",
+        close: "</seed:think>",
+        case_sensitive: false,
+        closes_template_block: false,
+    },
+    ReasoningTags {
+        open: "<|begin_of_thought|>",
+        close: "<|end_of_thought|>",
+        case_sensitive: false,
+        closes_template_block: false,
+    },
+    ReasoningTags {
+        open: "◁think▷",
+        close: "◁/think▷",
+        case_sensitive: false,
+        closes_template_block: false,
+    },
+    ReasoningTags {
+        open: "[THINK]",
+        close: "[/THINK]",
+        case_sensitive: true,
+        closes_template_block: false,
+    },
+];
+
+/// Parsed outcome of stripping reasoning wrappers from a model's text output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelReasoningReading {
+    /// Final answer with reasoning blocks removed.
+    pub answer: String,
+    /// Extracted reasoning text without tags (empty when `had_reasoning == false`).
+    pub reasoning: String,
+    /// True if any reasoning wrapper was stripped.
+    pub had_reasoning: bool,
+    /// True if the reply closed a template-opened `</think>` block it never opened.
+    pub closed_block_it_never_opened: bool,
+    /// True if the reply ended inside an unclosed reasoning block.
+    pub ended_inside_reasoning: bool,
+}
+
+/// Extracts and strips model reasoning wrappers (`<think>...</think>`, etc.) while
+/// ignoring tags that appear inside Markdown code fences, indented code lines,
+/// inline backtick spans, or after a backslash escape.
+#[derive(Debug, Default)]
+pub struct ModelReasoning;
+
+impl ModelReasoning {
+    /// Reads `text` and separates the final answer from leading/template reasoning blocks.
+    pub fn read(text: &str) -> ModelReasoningReading {
+        if text.is_empty() {
+            return Self::no_reasoning(text);
+        }
+
+        let folded = text.to_ascii_lowercase();
+        let mut code_ranges: Option<Vec<(usize, usize)>> = None;
+        let mut reasoning_parts: Vec<String> = Vec::new();
+        let mut closed_block_it_never_opened = false;
+        let mut answer_start = skip_whitespace(text, 0);
+
+        let opens_with_block = opening_at(text, &folded, answer_start).is_some();
+        if opens_with_block {
+            let line_start = line_start_of(text, answer_start);
+            if is_indented_code_prefix(&text[line_start..answer_start]) {
+                return Self::no_reasoning(text);
+            }
+        } else {
+            let mut first_close: Option<(usize, ReasoningTags)> = None;
+            for &tags in REASONING_TAGS {
+                if !tags.closes_template_block {
+                    continue;
+                }
+                let ranges = code_ranges.get_or_insert_with(|| find_code_ranges(text));
+                if let Some(close_at) = find_unopened_close(text, &folded, tags, ranges) {
+                    if first_close.is_none_or(|(best, _)| close_at < best) {
+                        first_close = Some((close_at, tags));
+                    }
+                }
+            }
+            let Some((close_at, tags)) = first_close else {
+                return Self::no_reasoning(text);
+            };
+            reasoning_parts.push(text[..close_at].to_string());
+            closed_block_it_never_opened = true;
+            answer_start = skip_whitespace(text, close_at + tags.close.len());
+        }
+
+        while let Some(tags) = opening_at(text, &folded, answer_start) {
+            let block_start = answer_start + tags.open.len();
+            let search = if tags.case_sensitive {
+                text
+            } else {
+                folded.as_str()
+            };
+            match search[block_start..].find(tags.close) {
+                None => {
+                    reasoning_parts.push(text[block_start..].to_string());
+                    return ModelReasoningReading {
+                        answer: String::new(),
+                        reasoning: join_reasoning(&reasoning_parts),
+                        had_reasoning: true,
+                        closed_block_it_never_opened,
+                        ended_inside_reasoning: true,
+                    };
+                }
+                Some(rel_close) => {
+                    let close_at = block_start + rel_close;
+                    reasoning_parts.push(text[block_start..close_at].to_string());
+                    answer_start = skip_whitespace(text, close_at + tags.close.len());
+                }
+            }
+        }
+
+        if reasoning_parts.is_empty() {
+            return Self::no_reasoning(text);
+        }
+
+        ModelReasoningReading {
+            answer: text[answer_start..].to_string(),
+            reasoning: join_reasoning(&reasoning_parts),
+            had_reasoning: true,
+            closed_block_it_never_opened,
+            ended_inside_reasoning: false,
+        }
+    }
+
+    /// Convenience helper returning only the answer text without reasoning blocks.
+    pub fn remove_from(text: &str) -> String {
+        Self::read(text).answer
+    }
+
+    fn no_reasoning(text: &str) -> ModelReasoningReading {
+        ModelReasoningReading {
+            answer: text.to_string(),
+            reasoning: String::new(),
+            had_reasoning: false,
+            closed_block_it_never_opened: false,
+            ended_inside_reasoning: false,
+        }
+    }
+}
+
+fn join_reasoning(parts: &[String]) -> String {
+    parts
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn skip_whitespace(text: &str, mut pos: usize) -> usize {
+    for (rel, ch) in text[pos..].char_indices() {
+        if !ch.is_whitespace() && ch != '\u{feff}' {
+            return pos + rel;
+        }
+    }
+    pos = text.len();
+    pos
+}
+
+fn line_start_of(text: &str, offset: usize) -> usize {
+    text[..offset].rfind('\n').map_or(0, |idx| idx + 1)
+}
+
+fn is_indented_code_prefix(prefix: &str) -> bool {
+    if prefix.starts_with("    ") {
+        return true;
+    }
+    let bytes = prefix.as_bytes();
+    let mut spaces = 0usize;
+    for &b in bytes {
+        if b == b' ' {
+            spaces += 1;
+            if spaces >= 4 {
+                return true;
+            }
+        } else {
+            return b == b'\t';
+        }
+    }
+    false
+}
+
+fn opening_at(as_written: &str, folded: &str, pos: usize) -> Option<ReasoningTags> {
+    for &tags in REASONING_TAGS {
+        let haystack = if tags.case_sensitive {
+            as_written
+        } else {
+            folded
+        };
+        if haystack.get(pos..)?.starts_with(tags.open) {
+            return Some(tags);
+        }
+    }
+    None
+}
+
+fn is_escaped(text: &str, offset: usize) -> bool {
+    offset > 0 && text.as_bytes().get(offset - 1) == Some(&b'\\')
+}
+
+fn is_in_code(ranges: &[(usize, usize)], offset: usize) -> bool {
+    let mut low = 0usize;
+    let mut high = ranges.len();
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let (start, end) = ranges[mid];
+        if offset < start {
+            high = mid;
+        } else if offset >= end {
+            low = mid + 1;
+        } else {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_fence_run(line: &str) -> Option<(u8, usize, &str)> {
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    let first = *trimmed.as_bytes().first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let len = trimmed.bytes().take_while(|&b| b == first).count();
+    if len >= 3 {
+        Some((first, len, &trimmed[len..]))
+    } else {
+        None
+    }
+}
+
+fn find_code_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut open_fence: Option<(u8, usize, usize)> = None;
+    let mut line_start = 0usize;
+    while line_start <= text.len() {
+        let line_end = text[line_start..]
+            .find('\n')
+            .map_or(text.len(), |r| line_start + r);
+        let line = &text[line_start..line_end];
+        let fence = parse_fence_run(line);
+        if let Some((fchar, flen, fstart)) = open_fence {
+            if let Some((c, len, rest)) = fence {
+                if c == fchar && len >= flen && rest.trim().is_empty() {
+                    ranges.push((fstart, line_end));
+                    open_fence = None;
+                }
+            }
+        } else if let Some((c, len, rest)) = fence {
+            if !(c == b'`' && rest.contains('`')) {
+                open_fence = Some((c, len, line_start));
+            }
+        } else if is_indented_code_prefix(line) {
+            ranges.push((line_start, line_end));
+        } else {
+            add_line_code_spans(line, line_start, &mut ranges);
+        }
+        if line_end == text.len() {
+            break;
+        }
+        line_start = line_end + 1;
+    }
+    if let Some((_, _, fstart)) = open_fence {
+        ranges.push((fstart, text.len()));
+    }
+    ranges
+}
+
+fn add_line_code_spans(line: &str, line_start: usize, ranges: &mut Vec<(usize, usize)>) {
+    if !line.contains('`') {
+        return;
+    }
+    let bytes = line.as_bytes();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            runs.push((start, i - start));
+        } else {
+            i += 1;
+        }
+    }
+    let mut idx = 0usize;
+    while idx < runs.len() {
+        let (start_a, len_a) = runs[idx];
+        if let Some(rel_b) = runs[idx + 1..]
+            .iter()
+            .position(|&(_, len_b)| len_b == len_a)
+        {
+            let closer_idx = idx + 1 + rel_b;
+            let (start_b, len_b) = runs[closer_idx];
+            ranges.push((line_start + start_a, line_start + start_b + len_b));
+            idx = closer_idx + 1;
+        } else {
+            idx += 1;
+        }
+    }
+}
+
+fn find_unopened_close(
+    as_written: &str,
+    folded: &str,
+    tags: ReasoningTags,
+    code_ranges: &[(usize, usize)],
+) -> Option<usize> {
+    let search = if tags.case_sensitive {
+        as_written
+    } else {
+        folded
+    };
+    let mut from = 0usize;
+    while let Some(rel_close) = search[from..].find(tags.close) {
+        let close_at = from + rel_close;
+        if !is_escaped(as_written, close_at) && !is_in_code(code_ranges, close_at) {
+            let mut open_from = 0usize;
+            while let Some(rel_open) = search[open_from..close_at].find(tags.open) {
+                let open_at = open_from + rel_open;
+                if !is_escaped(as_written, open_at) && !is_in_code(code_ranges, open_at) {
+                    return None;
+                }
+                open_from = open_at + tags.open.len();
+            }
+            return Some(close_at);
+        }
+        from = close_at + tags.close.len();
+    }
+    None
+}
+
+// ============================================================================
+// 2. SSE Streamed Answer Reassembly (LLMStreamedAnswer.ts parity)
+// ============================================================================
+
+/// Assembled representation of an OpenAI-compatible `chat.completion.chunk` SSE stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LLMStreamedAnswerReading {
+    /// Synthetic non-streamed OpenAI response JSON object `{ choices, usage?, model? }`.
+    pub body: Map<String, Value>,
+    /// Optional stream-level error message reported by an `error` event.
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct StreamedToolCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+#[derive(Debug, Default)]
+struct StreamedMessage {
+    content: Vec<String>,
+    reasoning: Vec<String>,
+    tool_calls: Vec<Option<StreamedToolCall>>,
+    has_content: bool,
+    finish_reason: Option<String>,
+    usage: Option<Value>,
+    model: Option<String>,
+    error_message: Option<String>,
+    read_chunk: bool,
+}
+
+/// Reassembles streamed `text/event-stream` `chat.completion.chunk` payloads into a unified body.
+#[derive(Debug, Default)]
+pub struct LLMStreamedAnswer;
+
+impl LLMStreamedAnswer {
+    /// Parses a complete SSE response body, returning `None` if no valid chunk was found.
+    pub fn read(text: &str) -> Option<LLMStreamedAnswerReading> {
+        let mut msg = StreamedMessage::default();
+        for data in Self::read_events(text) {
+            if data.trim() == "[DONE]" {
+                break;
+            }
+            let Ok(Value::Object(chunk)) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
+            Self::add_chunk(&mut msg, &chunk);
+        }
+
+        if !msg.read_chunk {
+            return None;
+        }
+
+        let mut assembled = Map::new();
+        assembled.insert("role".to_string(), Value::String("assistant".to_string()));
+        assembled.insert(
+            "content".to_string(),
+            if msg.has_content {
+                Value::String(msg.content.concat())
+            } else {
+                Value::Null
+            },
+        );
+        if !msg.reasoning.is_empty() {
+            assembled.insert(
+                "reasoning_content".to_string(),
+                Value::String(msg.reasoning.concat()),
+            );
+        }
+        let tool_calls: Vec<Value> = msg
+            .tool_calls
+            .into_iter()
+            .flatten()
+            .map(|c| {
+                json!({
+                    "id": c.id,
+                    "type": "function",
+                    "function": {
+                        "name": c.name,
+                        "arguments": c.arguments,
+                    }
+                })
+            })
+            .collect();
+        if !tool_calls.is_empty() {
+            assembled.insert("tool_calls".to_string(), Value::Array(tool_calls));
+        }
+
+        let mut choice = Map::new();
+        choice.insert("index".to_string(), json!(0));
+        choice.insert("message".to_string(), Value::Object(assembled));
+        choice.insert(
+            "finish_reason".to_string(),
+            msg.finish_reason.map_or(Value::Null, Value::String),
+        );
+
+        let mut body = Map::new();
+        body.insert(
+            "choices".to_string(),
+            Value::Array(vec![Value::Object(choice)]),
+        );
+        if let Some(usage) = msg.usage {
+            body.insert("usage".to_string(), usage);
+        }
+        if let Some(model) = msg.model {
+            body.insert("model".to_string(), Value::String(model));
+        }
+
+        Some(LLMStreamedAnswerReading {
+            body,
+            error_message: msg.error_message,
+        })
+    }
+
+    fn read_events(text: &str) -> Vec<String> {
+        let mut events = Vec::new();
+        let mut data_lines: Vec<&str> = Vec::new();
+        for raw_line in text.split('\n') {
+            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            if line.is_empty() {
+                if !data_lines.is_empty() {
+                    events.push(data_lines.join("\n"));
+                    data_lines.clear();
+                }
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                let value = rest.strip_prefix(' ').unwrap_or(rest);
+                data_lines.push(value);
+            }
+        }
+        if !data_lines.is_empty() {
+            events.push(data_lines.join("\n"));
+        }
+        events
+    }
+
+    fn add_chunk(msg: &mut StreamedMessage, chunk: &Map<String, Value>) {
+        if let Some(err_val) = chunk.get("error") {
+            let extracted = match err_val {
+                Value::String(s) if !s.is_empty() => Some(s.clone()),
+                Value::Object(obj) => obj
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .or_else(|| Some("the stream ended with an error".to_string())),
+                Value::String(_) => Some("the stream ended with an error".to_string()),
+                _ => None,
+            };
+            if let Some(err_msg) = extracted {
+                msg.read_chunk = true;
+                msg.error_message = Some(err_msg);
+                return;
+            }
+        }
+
+        if let Some(model) = chunk
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            msg.model = Some(model.to_string());
+        }
+
+        if let Some(usage @ Value::Object(_)) = chunk.get("usage") {
+            msg.read_chunk = true;
+            msg.usage = Some(usage.clone());
+        }
+
+        let Some(Value::Array(choices)) = chunk.get("choices") else {
+            return;
+        };
+        msg.read_chunk = true;
+
+        for raw_choice in choices {
+            let Some(choice) = raw_choice.as_object() else {
+                continue;
+            };
+            if choice
+                .get("index")
+                .and_then(Value::as_u64)
+                .is_some_and(|idx| idx != 0)
+            {
+                continue;
+            }
+            if let Some(delta) = choice
+                .get("delta")
+                .and_then(Value::as_object)
+                .or_else(|| choice.get("message").and_then(Value::as_object))
+            {
+                Self::add_delta(msg, delta);
+            }
+            if let Some(fr) = choice
+                .get("finish_reason")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                msg.finish_reason = Some(fr.to_string());
+            }
+        }
+    }
+
+    fn add_delta(msg: &mut StreamedMessage, delta: &Map<String, Value>) {
+        if let Some(content) = delta.get("content") {
+            match content {
+                Value::String(s) => {
+                    msg.has_content = true;
+                    msg.content.push(s.clone());
+                }
+                Value::Array(parts) => {
+                    for part in parts {
+                        let Some(obj) = part.as_object() else {
+                            continue;
+                        };
+                        let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
+                        if ty == "thinking" || ty == "reasoning" {
+                            let text = read_part_text(obj);
+                            if !text.is_empty() {
+                                msg.reasoning.push(text);
+                            }
+                        } else if let Some(text) = obj.get("text").and_then(Value::as_str) {
+                            msg.has_content = true;
+                            msg.content.push(text.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for key in ["reasoning_content", "reasoning"] {
+            if let Some(r) = delta
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                msg.reasoning.push(r.to_string());
+            }
+        }
+
+        if let Some(Value::Array(tool_calls)) = delta.get("tool_calls") {
+            for raw_call in tool_calls {
+                if let Some(call) = raw_call.as_object() {
+                    Self::add_tool_call_piece(msg, call);
+                }
+            }
+        }
+    }
+
+    fn add_tool_call_piece(msg: &mut StreamedMessage, piece: &Map<String, Value>) {
+        let id = piece.get("id").and_then(Value::as_str).unwrap_or("");
+        let slot = if let Some(idx) = piece.get("index").and_then(Value::as_u64) {
+            usize::try_from(idx).unwrap_or(MAX_STREAMED_TOOL_CALLS)
+        } else if !id.is_empty() {
+            msg.tool_calls
+                .iter()
+                .position(|c| c.as_ref().is_some_and(|existing| existing.id == id))
+                .unwrap_or(msg.tool_calls.len())
+        } else {
+            msg.tool_calls.len()
+        };
+
+        if slot >= MAX_STREAMED_TOOL_CALLS {
+            return;
+        }
+        if msg.tool_calls.len() <= slot {
+            msg.tool_calls.resize_with(slot + 1, || None);
+        }
+        let call = msg.tool_calls[slot].get_or_insert_with(StreamedToolCall::default);
+        if !id.is_empty() && call.id.is_empty() {
+            call.id = id.to_string();
+        }
+        let Some(func) = piece.get("function").and_then(Value::as_object) else {
+            return;
+        };
+        if let Some(name) = func
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            if call.name.is_empty() {
+                call.name = name.to_string();
+            }
+        }
+        match func.get("arguments") {
+            Some(Value::String(chunk)) => call.arguments.push_str(chunk),
+            Some(obj @ Value::Object(_)) => {
+                if let Ok(serialized) = serde_json::to_string(obj) {
+                    call.arguments = serialized;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn read_part_text(part: &Map<String, Value>) -> String {
+    for key in ["thinking", "reasoning", "text"] {
+        match part.get(key) {
+            Some(Value::String(s)) => return s.clone(),
+            Some(Value::Array(items)) => {
+                let mut out = String::new();
+                for item in items {
+                    if let Some(s) = item.as_str() {
+                        out.push_str(s);
+                    } else if let Some(s) = item.get("text").and_then(Value::as_str) {
+                        out.push_str(s);
+                    }
+                }
+                return out;
+            }
+            _ => {}
+        }
+    }
+    String::new()
+}
+
+// ============================================================================
+// 3. Per-Endpoint Request Adaptation Cache (400 error learning)
+// ============================================================================
+
+/// Which output-token parameter spelling an OpenAI-style endpoint accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TokenLimitParam {
+    /// Legacy `max_tokens`.
+    #[default]
+    Default,
+    /// Modern reasoning-model `max_completion_tokens`.
+    MaxCompletionTokens,
+    /// Explicitly locked back to `max_tokens`.
+    MaxTokens,
+}
+
+/// Anthropic prompt-cache breakpoint tier (`Conversation -> ToolsAndSystem -> Off`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AnthropicPromptCache {
+    /// Mark tools, system prompt, and recent conversation turns (up to 4 breakpoints).
+    #[default]
+    Conversation,
+    /// Mark tools and system prompt only.
+    ToolsAndSystem,
+    /// Omit all `cache_control` markers.
+    Off,
+}
+
+impl AnthropicPromptCache {
+    /// Steps down one prompt-cache level; returns `None` when already `Off`.
+    pub const fn step_down(self) -> Option<Self> {
+        match self {
+            Self::Conversation => Some(Self::ToolsAndSystem),
+            Self::ToolsAndSystem => Some(Self::Off),
+            Self::Off => None,
+        }
+    }
+}
+
+/// Learned per-endpoint compatibility profile.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RequestAdaptation {
+    /// OpenAI wire token-limit field spelling.
+    pub token_limit_param: TokenLimitParam,
+    /// Sampling or extension params rejected by this endpoint (`temperature`, `top_p`, `prompt_cache_key`, etc.).
+    pub unsupported_params: BTreeSet<String>,
+    /// Anthropic wire: reserve extra thinking tokens on top of caller `max_tokens`.
+    pub reserves_thinking_room: bool,
+    /// Anthropic wire: prompt-cache breakpoint tier.
+    pub anthropic_prompt_cache: AnthropicPromptCache,
+}
+
+impl RequestAdaptation {
+    /// Seeds initial compatibility heuristics from model name (e.g., OpenAI o1/o3/o4/gpt-5 reasoning families).
+    pub fn for_model(llm_type: LlmType, model: &str) -> Self {
+        let lower = model.to_ascii_lowercase();
+        let mut adaptation = Self::default();
+        if matches!(
+            llm_type,
+            LlmType::OpenAI | LlmType::AzureOpenAI | LlmType::OpenAICompatible
+        ) && is_openai_reasoning_model(&lower)
+        {
+            adaptation.token_limit_param = TokenLimitParam::MaxCompletionTokens;
+            adaptation
+                .unsupported_params
+                .insert("temperature".to_string());
+            adaptation.unsupported_params.insert("top_p".to_string());
+        }
+        if llm_type == LlmType::Anthropic && lower.contains("thinking") {
+            adaptation.reserves_thinking_room = true;
+        }
+        adaptation
+    }
+
+    /// Inspects an HTTP 400 error body and mutates `self` if a known compatibility rule applies.
+    /// Returns `true` when the adaptation changed and retrying the request is worthwhile.
+    pub fn learn_from_400(&mut self, llm_type: LlmType, error_body: &str) -> bool {
+        let lower = error_body.to_ascii_lowercase();
+        let mut changed = false;
+
+        // 1. max_tokens <-> max_completion_tokens adaptation
+        if lower.contains("max_completion_tokens")
+            && (lower.contains("max_tokens") || lower.contains("unsupported parameter"))
+            && self.token_limit_param != TokenLimitParam::MaxCompletionTokens
+        {
+            self.token_limit_param = TokenLimitParam::MaxCompletionTokens;
+            changed = true;
+        } else if lower.contains("max_completion_tokens")
+            && (lower.contains("unrecognized")
+                || lower.contains("unknown")
+                || lower.contains("extra_forbidden"))
+            && self.token_limit_param != TokenLimitParam::MaxTokens
+        {
+            self.token_limit_param = TokenLimitParam::MaxTokens;
+            changed = true;
+        }
+
+        // 2. Rejected sampling or prompt_cache_key params
+        for param in [
+            "temperature",
+            "top_p",
+            "prompt_cache_key",
+            "presence_penalty",
+            "frequency_penalty",
+        ] {
+            if lower.contains(param)
+                && (lower.contains("unsupported")
+                    || lower.contains("not supported")
+                    || lower.contains("unrecognized")
+                    || lower.contains("unknown")
+                    || lower.contains("does not support")
+                    || lower.contains("invalid"))
+                && self.unsupported_params.insert(param.to_string())
+            {
+                changed = true;
+            }
+        }
+
+        // 3. Anthropic thinking headroom & cache_control step-down
+        if llm_type == LlmType::Anthropic {
+            if lower.contains("cache_control") {
+                if let Some(next_tier) = self.anthropic_prompt_cache.step_down() {
+                    self.anthropic_prompt_cache = next_tier;
+                    changed = true;
+                }
+            }
+            if (lower.contains("thinking") || lower.contains("budget_tokens"))
+                && lower.contains("max_tokens")
+                && !self.reserves_thinking_room
+            {
+                self.reserves_thinking_room = true;
+                changed = true;
+            }
+        }
+
+        changed
+    }
+}
+
+fn is_openai_reasoning_model(lower: &str) -> bool {
+    lower.starts_with("o1")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+        || lower.contains("/o1")
+        || lower.contains("/o3")
+        || lower.contains("/o4")
+}
+
+/// Thread-safe cache of learned `RequestAdaptation` profiles keyed by `(LlmType, endpoint, model)`.
+#[derive(Debug, Default)]
+pub struct RequestAdaptationCache {
+    entries: RwLock<HashMap<String, RequestAdaptation>>,
+}
+
+impl RequestAdaptationCache {
+    /// Creates an empty adaptation cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn key(llm_type: LlmType, endpoint: &str, model: &str) -> String {
+        format!("{llm_type:?}|{endpoint}|{}", model.to_ascii_lowercase())
+    }
+
+    /// Returns the cached adaptation for `(llm_type, endpoint, model)` or initializes one from heuristics.
+    pub fn get_or_init(&self, llm_type: LlmType, endpoint: &str, model: &str) -> RequestAdaptation {
+        let k = Self::key(llm_type, endpoint, model);
+        if let Some(existing) = self.entries.read().get(&k) {
+            return existing.clone();
+        }
+        RequestAdaptation::for_model(llm_type, model)
+    }
+
+    /// Persists an updated adaptation for `(llm_type, endpoint, model)`.
+    pub fn store(
+        &self,
+        llm_type: LlmType,
+        endpoint: &str,
+        model: &str,
+        adaptation: RequestAdaptation,
+    ) {
+        let k = Self::key(llm_type, endpoint, model);
+        self.entries.write().insert(k, adaptation);
+    }
+}
+
+// ============================================================================
+// 4. SSRF Guard, Error Scrubbing & DNS Abstraction
+// ============================================================================
+
+/// Builds the exact `SsrfPolicy` for an LLM provider call:
+/// - `is_global_provider == true`: permits RFC1918 private IPs (in-cluster vLLM / ClusterIP)
+///   while STILL refusing loopback, link-local, cloud metadata, and forbidden hostnames.
+/// - `is_global_provider == false`: blocks ALL non-public CIDRs.
+pub fn build_llm_ssrf_policy(
+    is_global_provider: bool,
+    extra_allowlist: Vec<AllowlistEntry>,
+) -> SsrfPolicy {
+    SsrfPolicy {
+        allowed_protocols: vec!["http".to_string(), "https".to_string()],
+        allow_private_networks: is_global_provider,
+        allowlist: extra_allowlist,
+        opaque_errors: false,
+    }
+}
+
+/// Scrubs internal IP literals and cluster/local hostnames from provider error messages.
+pub fn scrub_internal_addresses(message: &str) -> String {
+    let mut out = Vec::new();
+    for token in message.split_whitespace() {
+        let clean = token
+            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\''));
+        let host_part = clean
+            .strip_prefix("http://")
+            .or_else(|| clean.strip_prefix("https://"))
+            .unwrap_or(clean)
+            .split('/')
+            .next()
+            .unwrap_or(clean);
+        let bare = host_part
+            .strip_prefix('[')
+            .and_then(|s| s.split(']').next())
+            .unwrap_or_else(|| host_part.split(':').next().unwrap_or(host_part));
+        let is_ip = bare.parse::<IpAddr>().is_ok() || host_part.parse::<IpAddr>().is_ok();
+        let lower = bare.to_ascii_lowercase();
+        let is_internal_host = lower.ends_with(".internal")
+            || lower.ends_with(".local")
+            || lower.ends_with(".svc")
+            || lower.contains(".svc.cluster.");
+        if is_ip || is_internal_host {
+            out.push("[redacted-address]");
+        } else {
+            out.push(token);
+        }
+    }
+    out.join(" ")
+}
+
+/// Pluggable DNS lookup trait used to pin validated IPs into `ou_http_kit::send_pinned_request`.
+#[async_trait]
+pub trait DnsLookup: Send + Sync + std::fmt::Debug {
+    /// Resolves `host` and `port` into IP addresses.
+    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, LlmError>;
+}
+
+/// Production DNS resolver backed by `tokio::net::lookup_host`.
+#[derive(Debug, Default)]
+pub struct SystemDnsLookup;
+
+#[async_trait]
+impl DnsLookup for SystemDnsLookup {
+    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, LlmError> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(vec![ip]);
+        }
+        let addrs = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|e| LlmError::Transport(scrub_internal_addresses(&e.to_string())))?;
+        let ips: Vec<IpAddr> = addrs.map(|sa| sa.ip()).collect();
+        Ok(ips)
+    }
+}
+
+/// Deterministic static DNS resolver for testing SSRF and pinned mock servers.
+#[derive(Debug, Default)]
+pub struct StaticDnsLookup {
+    records: RwLock<HashMap<String, Vec<IpAddr>>>,
+}
+
+impl StaticDnsLookup {
+    /// Creates an empty static DNS table.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Binds `host` (case-insensitive) to `ips`.
+    pub fn insert(&self, host: impl Into<String>, ips: Vec<IpAddr>) {
+        self.records
+            .write()
+            .insert(host.into().to_ascii_lowercase(), ips);
+    }
+}
+
+#[async_trait]
+impl DnsLookup for StaticDnsLookup {
+    async fn resolve(&self, host: &str, _port: u16) -> Result<Vec<IpAddr>, LlmError> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(vec![ip]);
+        }
+        let key = host.to_ascii_lowercase();
+        Ok(self.records.read().get(&key).cloned().unwrap_or_default())
+    }
+}
+
+// ============================================================================
+// 5. Unified 7-Provider LLM Client
+// ============================================================================
+
+/// Multi-provider SSRF-guarded LLM client with streaming SSE fallback and 400 adaptation.
+#[derive(Debug)]
+pub struct LLMClient {
+    adaptations: RequestAdaptationCache,
+    dns: Arc<dyn DnsLookup>,
+    extra_allowlist: Vec<AllowlistEntry>,
+    max_answer_bytes: usize,
+}
+
+impl Default for LLMClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LLMClient {
+    /// Builds a production `LLMClient` using system DNS and `LLM_PROVIDER_MAX_ANSWER_BYTES` (16 MiB).
+    pub fn new() -> Self {
+        Self {
+            adaptations: RequestAdaptationCache::new(),
+            dns: Arc::new(SystemDnsLookup),
+            extra_allowlist: Vec::new(),
+            max_answer_bytes: LLM_PROVIDER_MAX_ANSWER_BYTES,
+        }
+    }
+
+    /// Replaces the DNS lookup implementation (e.g. `StaticDnsLookup` for deterministic tests).
+    pub fn with_dns(mut self, dns: Arc<dyn DnsLookup>) -> Self {
+        self.dns = dns;
+        self
+    }
+
+    /// Appends explicit SSRF allowlist entries (for operator-allowlisted or local mock test hosts).
+    pub fn with_extra_allowlist(mut self, entries: Vec<AllowlistEntry>) -> Self {
+        self.extra_allowlist = entries;
+        self
+    }
+
+    /// Overrides the maximum response size cap (never exceeds `LLM_PROVIDER_MAX_ANSWER_BYTES`).
+    pub fn with_max_answer_bytes(mut self, bytes: usize) -> Self {
+        self.max_answer_bytes = bytes.min(LLM_PROVIDER_MAX_ANSWER_BYTES);
+        self
+    }
+
+    /// Returns a reference to the per-endpoint adaptation cache.
+    pub fn adaptations(&self) -> &RequestAdaptationCache {
+        &self.adaptations
+    }
+
+    /// Resolves the target HTTP endpoint URL for `config`.
+    pub fn resolve_endpoint_url(config: &LLMProviderConfig) -> Result<String, LlmError> {
+        let raw_base = config
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| config.llm_type.default_base_url())
+            .ok_or_else(|| {
+                LlmError::InvalidConfig(format!(
+                    "{:?} requires a baseUrl to be configured",
+                    config.llm_type
+                ))
+            })?;
+        let base = raw_base.trim_end_matches('/');
+
+        let endpoint = match config.llm_type {
+            LlmType::OpenAI | LlmType::Groq | LlmType::Mistral | LlmType::OpenAICompatible => {
+                if base.ends_with("/chat/completions") {
+                    base.to_string()
+                } else {
+                    format!("{base}/chat/completions")
+                }
+            }
+            LlmType::AzureOpenAI => {
+                if base.contains("/chat/completions") {
+                    base.to_string()
+                } else {
+                    let deployment = config.effective_model();
+                    let api_version = config
+                        .azure_api_version
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(DEFAULT_AZURE_API_VERSION);
+                    format!(
+                        "{base}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
+                    )
+                }
+            }
+            LlmType::Anthropic => {
+                if base.ends_with("/v1/messages") {
+                    base.to_string()
+                } else if base.ends_with("/v1") {
+                    format!("{base}/messages")
+                } else {
+                    format!("{base}/v1/messages")
+                }
+            }
+            LlmType::Ollama => {
+                if base.ends_with("/api/chat") {
+                    base.to_string()
+                } else {
+                    format!("{base}/api/chat")
+                }
+            }
+        };
+
+        Ok(endpoint)
+    }
+
+    /// Executes a completion request against any of the 7 supported LLM providers.
+    pub async fn complete(
+        &self,
+        request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        let cfg = &request.llm_provider_config;
+        let endpoint = Self::resolve_endpoint_url(cfg)?;
+        let model = cfg.effective_model();
+        let parsed_url = Url::parse(&endpoint)
+            .map_err(|e| LlmError::InvalidConfig(format!("malformed endpoint URL: {e}")))?;
+        let host = parsed_url
+            .host_str()
+            .ok_or_else(|| LlmError::InvalidConfig("endpoint URL missing host".to_string()))?
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
+        let port = parsed_url.port_or_known_default().unwrap_or(443);
+
+        let policy = build_llm_ssrf_policy(cfg.is_global_provider, self.extra_allowlist.clone());
+        let resolved_ips = self.dns.resolve(&host, port).await?;
+        policy
+            .validate_url_and_ips(&endpoint, &resolved_ips)
+            .map_err(|e| LlmError::SsrfBlocked(scrub_internal_addresses(&e.to_string())))?;
+
+        let timeout = cfg.effective_timeout(request.request_timeout_in_ms);
+        let retries = request.request_retries.unwrap_or(1);
+        let retry_cfg = RetryConfig {
+            max_attempts: retries.saturating_add(1),
+            base_delay: Duration::from_millis(100),
+            max_delay: Duration::from_secs(5),
+            request_timeout: timeout,
+            max_response_bytes: self.max_answer_bytes,
+        };
+
+        let headers = build_provider_headers(cfg)?;
+        let mut adaptation = self
+            .adaptations
+            .get_or_init(cfg.llm_type, &endpoint, &model);
+
+        // Allow up to 4 adaptation rounds on HTTP 400 (token param, sampling params, cache_control tiers, thinking room).
+        for attempt_adapt in 0..5u8 {
+            let body_json = build_provider_request_body(request, &model, &adaptation);
+            let body_bytes = Bytes::from(
+                serde_json::to_vec(&body_json)
+                    .map_err(|e| LlmError::InvalidConfig(e.to_string()))?,
+            );
+
+            let response = send_pinned_request(
+                &policy,
+                &retry_cfg,
+                Method::POST,
+                &endpoint,
+                resolved_ips.clone(),
+                headers.clone(),
+                Some(body_bytes),
+            )
+            .await
+            .map_err(|err| match err {
+                HttpClientError::Ssrf(e) => {
+                    LlmError::SsrfBlocked(scrub_internal_addresses(&e.to_string()))
+                }
+                HttpClientError::ResponseTooLarge { max_bytes } => {
+                    LlmError::AnswerTooLarge { max_bytes }
+                }
+                HttpClientError::Transport(e) => LlmError::Transport(scrub_internal_addresses(&e)),
+            })?;
+
+            if response.status.is_redirection() {
+                return Err(LlmError::RedirectRefused(response.status.as_u16()));
+            }
+
+            if response.status == StatusCode::BAD_REQUEST && attempt_adapt < 4 {
+                let err_text = String::from_utf8_lossy(&response.body);
+                if adaptation.learn_from_400(cfg.llm_type, &err_text) {
+                    self.adaptations
+                        .store(cfg.llm_type, &endpoint, &model, adaptation.clone());
+                    continue;
+                }
+            }
+
+            if !response.status.is_success() {
+                let message = if request.include_provider_error_details {
+                    let raw = String::from_utf8_lossy(&response.body);
+                    let trimmed = raw.trim();
+                    let snippet = truncate_chars(trimmed, 512);
+                    scrub_internal_addresses(&snippet)
+                } else {
+                    "provider request failed (details withheld)".to_string()
+                };
+                return Err(LlmError::ProviderHttp {
+                    status: response.status.as_u16(),
+                    message,
+                });
+            }
+
+            return parse_provider_response(cfg.llm_type, &model, &response.body);
+        }
+
+        Err(LlmError::ProviderHttp {
+            status: 400,
+            message: "request adaptation exhausted".to_string(),
+        })
+    }
+}
+
+fn build_provider_headers(cfg: &LLMProviderConfig) -> Result<HeaderMap, LlmError> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+
+    let api_key = cfg
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match cfg.llm_type {
+        LlmType::OpenAI | LlmType::Groq | LlmType::Mistral => {
+            let key = api_key.ok_or_else(|| {
+                LlmError::InvalidConfig(format!("{:?} requires an API key", cfg.llm_type))
+            })?;
+            let val = HeaderValue::from_str(&format!("Bearer {key}"))
+                .map_err(|_| LlmError::InvalidConfig("invalid API key header value".to_string()))?;
+            headers.insert(http::header::AUTHORIZATION, val);
+        }
+        LlmType::AzureOpenAI => {
+            let key = api_key.ok_or_else(|| {
+                LlmError::InvalidConfig("AzureOpenAI requires an API key".to_string())
+            })?;
+            let val = HeaderValue::from_str(key)
+                .map_err(|_| LlmError::InvalidConfig("invalid API key header value".to_string()))?;
+            headers.insert(HeaderName::from_static("api-key"), val);
+        }
+        LlmType::Anthropic => {
+            let key = api_key.ok_or_else(|| {
+                LlmError::InvalidConfig("Anthropic requires an API key".to_string())
+            })?;
+            let val = HeaderValue::from_str(key)
+                .map_err(|_| LlmError::InvalidConfig("invalid API key header value".to_string()))?;
+            headers.insert(HeaderName::from_static("x-api-key"), val);
+            headers.insert(
+                HeaderName::from_static("anthropic-version"),
+                HeaderValue::from_static(DEFAULT_ANTHROPIC_VERSION),
+            );
+        }
+        LlmType::Ollama | LlmType::OpenAICompatible => {
+            if let Some(key) = api_key {
+                let val = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
+                    LlmError::InvalidConfig("invalid API key header value".to_string())
+                })?;
+                headers.insert(http::header::AUTHORIZATION, val);
+            }
+        }
+    }
+
+    Ok(headers)
+}
+
+/// Builds the JSON request body for `request.llm_provider_config.llm_type` applying `adaptation`.
+pub fn build_provider_request_body(
+    request: &LLMCompletionRequest,
+    model: &str,
+    adaptation: &RequestAdaptation,
+) -> Value {
+    match request.llm_provider_config.llm_type {
+        LlmType::Anthropic => build_anthropic_request_body(request, model, adaptation),
+        LlmType::Ollama => build_ollama_request_body(request, model, adaptation),
+        LlmType::OpenAI
+        | LlmType::AzureOpenAI
+        | LlmType::Groq
+        | LlmType::Mistral
+        | LlmType::OpenAICompatible => build_openai_request_body(request, model, adaptation),
+    }
+}
+
+fn build_openai_request_body(
+    request: &LLMCompletionRequest,
+    model: &str,
+    adaptation: &RequestAdaptation,
+) -> Value {
+    let mut body = Map::new();
+    if !request.protect_request_parameters {
+        if let Some(ref extra) = request.additional_params {
+            for (k, v) in extra {
+                if !adaptation.unsupported_params.contains(k) {
+                    body.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+
+    body.insert("model".to_string(), Value::String(model.to_string()));
+    let messages: Vec<Value> = request
+        .messages
+        .iter()
+        .map(|m| {
+            let mut obj = Map::new();
+            obj.insert("role".to_string(), json!(m.role));
+            obj.insert("content".to_string(), Value::String(m.content.clone()));
+            if let Some(ref id) = m.tool_call_id {
+                obj.insert("tool_call_id".to_string(), Value::String(id.clone()));
+            }
+            if let Some(ref calls) = m.tool_calls {
+                let arr: Vec<Value> = calls
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "id": c.id,
+                            "type": "function",
+                            "function": {
+                                "name": c.name,
+                                "arguments": serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".to_string())
+                            }
+                        })
+                    })
+                    .collect();
+                obj.insert("tool_calls".to_string(), Value::Array(arr));
+            }
+            Value::Object(obj)
+        })
+        .collect();
+    body.insert("messages".to_string(), Value::Array(messages));
+
+    if let Some(temp) = request.temperature {
+        if !adaptation.unsupported_params.contains("temperature") {
+            body.insert("temperature".to_string(), json!(temp));
+        }
+    }
+    if let Some(max_tokens) = request.max_tokens {
+        match adaptation.token_limit_param {
+            TokenLimitParam::MaxCompletionTokens => {
+                body.remove("max_tokens");
+                body.insert("max_completion_tokens".to_string(), json!(max_tokens));
+            }
+            TokenLimitParam::Default | TokenLimitParam::MaxTokens => {
+                body.remove("max_completion_tokens");
+                body.insert("max_tokens".to_string(), json!(max_tokens));
+            }
+        }
+    }
+    if let Some(ref key) = request.prompt_cache_key {
+        if request.llm_provider_config.llm_type == LlmType::OpenAI
+            && !adaptation.unsupported_params.contains("prompt_cache_key")
+        {
+            body.insert("prompt_cache_key".to_string(), Value::String(key.clone()));
+        }
+    }
+    if let Some(ref tools) = request.tools {
+        if !tools.is_empty() {
+            let arr: Vec<Value> = tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": t.input_schema
+                        }
+                    })
+                })
+                .collect();
+            body.insert("tools".to_string(), Value::Array(arr));
+        }
+    }
+
+    if request.protect_request_parameters {
+        if let Some(ref extra) = request.additional_params {
+            for (k, v) in extra {
+                if !body.contains_key(k) && !adaptation.unsupported_params.contains(k) {
+                    body.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+
+    Value::Object(body)
+}
+
+fn build_anthropic_request_body(
+    request: &LLMCompletionRequest,
+    model: &str,
+    adaptation: &RequestAdaptation,
+) -> Value {
+    let mut body = Map::new();
+    body.insert("model".to_string(), Value::String(model.to_string()));
+    let caller_max = request.max_tokens.unwrap_or(4_096);
+    let effective_max = if adaptation.reserves_thinking_room {
+        caller_max.saturating_add(DEFAULT_THINKING_RESERVE_TOKENS)
+    } else {
+        caller_max
+    };
+    body.insert("max_tokens".to_string(), json!(effective_max));
+    if adaptation.reserves_thinking_room {
+        body.insert(
+            "thinking".to_string(),
+            json!({ "type": "enabled", "budget_tokens": DEFAULT_THINKING_RESERVE_TOKENS }),
+        );
+    } else if let Some(temp) = request.temperature {
+        if !adaptation.unsupported_params.contains("temperature") {
+            body.insert("temperature".to_string(), json!(temp));
+        }
+    }
+
+    let mut breakpoints_used = 0usize;
+    let ephemeral = json!({ "type": "ephemeral" });
+
+    // 1. Tools (up to 1 cache breakpoint on last tool)
+    if let Some(ref tools) = request.tools {
+        if !tools.is_empty() {
+            let mut tool_vals: Vec<Value> = tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "input_schema": t.input_schema
+                    })
+                })
+                .collect();
+            if adaptation.anthropic_prompt_cache != AnthropicPromptCache::Off
+                && breakpoints_used < MAX_ANTHROPIC_CACHE_BREAKPOINTS
+            {
+                if let Some(Value::Object(last)) = tool_vals.last_mut() {
+                    last.insert("cache_control".to_string(), ephemeral.clone());
+                    breakpoints_used += 1;
+                }
+            }
+            body.insert("tools".to_string(), Value::Array(tool_vals));
+        }
+    }
+
+    // 2. System messages (1 cache breakpoint on last system block)
+    let system_texts: Vec<&str> = request
+        .messages
+        .iter()
+        .filter(|m| m.role == MessageRole::System && !m.content.is_empty())
+        .map(|m| m.content.as_str())
+        .collect();
+    if !system_texts.is_empty() {
+        let mut sys_blocks: Vec<Value> = system_texts
+            .into_iter()
+            .map(|t| json!({ "type": "text", "text": t }))
+            .collect();
+        if adaptation.anthropic_prompt_cache != AnthropicPromptCache::Off
+            && breakpoints_used < MAX_ANTHROPIC_CACHE_BREAKPOINTS
+        {
+            if let Some(Value::Object(last)) = sys_blocks.last_mut() {
+                last.insert("cache_control".to_string(), ephemeral.clone());
+                breakpoints_used += 1;
+            }
+        }
+        body.insert("system".to_string(), Value::Array(sys_blocks));
+    }
+
+    // 3. Conversation messages (at most 2 breakpoints in Conversation mode, total <= 4)
+    let mut conv: Vec<Value> = Vec::new();
+    for m in &request.messages {
+        match m.role {
+            MessageRole::System => {}
+            MessageRole::User => {
+                conv.push(json!({
+                    "role": "user",
+                    "content": [{ "type": "text", "text": m.content }]
+                }));
+            }
+            MessageRole::Assistant => {
+                let mut blocks = Vec::new();
+                if !m.content.is_empty() {
+                    blocks.push(json!({ "type": "text", "text": m.content }));
+                }
+                if let Some(ref calls) = m.tool_calls {
+                    for c in calls {
+                        blocks.push(json!({
+                            "type": "tool_use",
+                            "id": c.id,
+                            "name": c.name,
+                            "input": c.arguments
+                        }));
+                    }
+                }
+                if blocks.is_empty() {
+                    blocks.push(json!({ "type": "text", "text": "" }));
+                }
+                conv.push(json!({ "role": "assistant", "content": blocks }));
+            }
+            MessageRole::Tool => {
+                conv.push(json!({
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": m.tool_call_id.clone().unwrap_or_default(),
+                        "content": m.content
+                    }]
+                }));
+            }
+        }
+    }
+
+    if adaptation.anthropic_prompt_cache == AnthropicPromptCache::Conversation
+        && breakpoints_used < MAX_ANTHROPIC_CACHE_BREAKPOINTS
+    {
+        if let Some(Value::Object(last_msg)) = conv.last_mut() {
+            if let Some(Value::Array(blocks)) = last_msg.get_mut("content") {
+                if let Some(Value::Object(last_block)) = blocks.last_mut() {
+                    last_block.insert("cache_control".to_string(), ephemeral);
+                }
+            }
+        }
+    }
+    body.insert("messages".to_string(), Value::Array(conv));
+    Value::Object(body)
+}
+
+fn build_ollama_request_body(
+    request: &LLMCompletionRequest,
+    model: &str,
+    adaptation: &RequestAdaptation,
+) -> Value {
+    let mut body = Map::new();
+    body.insert("model".to_string(), Value::String(model.to_string()));
+    body.insert("stream".to_string(), Value::Bool(false));
+    let messages: Vec<Value> = request
+        .messages
+        .iter()
+        .map(|m| {
+            json!({
+                "role": m.role,
+                "content": m.content
+            })
+        })
+        .collect();
+    body.insert("messages".to_string(), Value::Array(messages));
+    let mut options = Map::new();
+    if let Some(temp) = request.temperature {
+        if !adaptation.unsupported_params.contains("temperature") {
+            options.insert("temperature".to_string(), json!(temp));
+        }
+    }
+    if let Some(max_tokens) = request.max_tokens {
+        options.insert("num_predict".to_string(), json!(max_tokens));
+    }
+    if !options.is_empty() {
+        body.insert("options".to_string(), Value::Object(options));
+    }
+    if let Some(ref tools) = request.tools {
+        if !tools.is_empty() {
+            let arr: Vec<Value> = tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": t.input_schema
+                        }
+                    })
+                })
+                .collect();
+            body.insert("tools".to_string(), Value::Array(arr));
+        }
+    }
+    Value::Object(body)
+}
+
+/// Parses a raw HTTP response body from any of the 7 providers into `LLMCompletionResponse`.
+pub fn parse_provider_response(
+    llm_type: LlmType,
+    requested_model: &str,
+    body: &[u8],
+) -> Result<LLMCompletionResponse, LlmError> {
+    let text = std::str::from_utf8(body)
+        .map_err(|e| LlmError::InvalidResponse(format!("non-UTF-8 provider response: {e}")))?;
+    match llm_type {
+        LlmType::Anthropic => parse_anthropic_response(requested_model, text),
+        LlmType::Ollama => parse_ollama_response(requested_model, text),
+        LlmType::OpenAI
+        | LlmType::AzureOpenAI
+        | LlmType::Groq
+        | LlmType::Mistral
+        | LlmType::OpenAICompatible => parse_openai_response(requested_model, text),
+    }
+}
+
+fn parse_openai_response(
+    requested_model: &str,
+    text: &str,
+) -> Result<LLMCompletionResponse, LlmError> {
+    let root: Map<String, Value> = match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(obj)) => obj,
+        _ => {
+            let streamed = LLMStreamedAnswer::read(text).ok_or_else(|| {
+                LlmError::InvalidResponse("response was neither JSON nor SSE stream".to_string())
+            })?;
+            if let Some(err) = streamed.error_message {
+                return Err(LlmError::ProviderHttp {
+                    status: 502,
+                    message: scrub_internal_addresses(&err),
+                });
+            }
+            streamed.body
+        }
+    };
+
+    let model_name = root
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(requested_model)
+        .to_string();
+
+    let choice = root
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_object)
+        .ok_or_else(|| LlmError::InvalidResponse("missing choices[0]".to_string()))?;
+
+    let message = choice
+        .get("message")
+        .and_then(Value::as_object)
+        .ok_or_else(|| LlmError::InvalidResponse("missing choices[0].message".to_string()))?;
+
+    let mut raw_content = String::new();
+    let mut external_reasoning = Vec::new();
+    match message.get("content") {
+        Some(Value::String(s)) => raw_content.push_str(s),
+        Some(Value::Array(parts)) => {
+            for part in parts {
+                if let Some(obj) = part.as_object() {
+                    let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
+                    if ty == "thinking" || ty == "reasoning" {
+                        let r = read_part_text(obj);
+                        if !r.is_empty() {
+                            external_reasoning.push(r);
+                        }
+                    } else if let Some(t) = obj.get("text").and_then(Value::as_str) {
+                        raw_content.push_str(t);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    for key in ["reasoning_content", "reasoning"] {
+        if let Some(r) = message
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            external_reasoning.push(r.to_string());
+        }
+    }
+
+    let reading = ModelReasoning::read(&raw_content);
+    let mut reasoning_parts = external_reasoning;
+    if !reading.reasoning.is_empty() {
+        reasoning_parts.push(reading.reasoning.clone());
+    }
+    let reasoning = if reading.had_reasoning || !reasoning_parts.is_empty() {
+        Some(LLMReplyReasoning {
+            started_inside_reasoning: reading.closed_block_it_never_opened,
+            text: join_reasoning(&reasoning_parts),
+            ended_inside_reasoning: reading.ended_inside_reasoning,
+        })
+    } else {
+        None
+    };
+
+    let tool_calls = parse_openai_tool_calls(message.get("tool_calls"));
+    let finish_reason = choice
+        .get("finish_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let stop_reason = match finish_reason {
+        "length" => Some(StopReason::Length),
+        "tool_calls" | "function_call" => Some(StopReason::ToolUse),
+        "stop" => Some(StopReason::Stop),
+        _ if tool_calls.as_ref().is_some_and(|c| !c.is_empty()) => Some(StopReason::ToolUse),
+        _ => Some(StopReason::Stop),
+    };
+
+    let usage = root.get("usage").and_then(Value::as_object).map(|u| {
+        let prompt_tokens = u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
+        let completion_tokens = u
+            .get("completion_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let total_tokens = u
+            .get("total_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
+        let cached_input_tokens = u
+            .get("prompt_tokens_details")
+            .and_then(Value::as_object)
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64);
+        let cache_creation_tokens = u
+            .get("prompt_tokens_details")
+            .and_then(Value::as_object)
+            .and_then(|d| d.get("cache_creation_tokens"))
+            .and_then(Value::as_u64);
+        LLMUsage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            cached_input_tokens,
+            cache_creation_tokens,
+        }
+    });
+
+    Ok(LLMCompletionResponse {
+        content: reading.answer,
+        tool_calls,
+        stop_reason,
+        usage,
+        model_name: Some(model_name),
+        reasoning,
+    })
+}
+
+fn parse_openai_tool_calls(raw: Option<&Value>) -> Option<Vec<LLMToolCall>> {
+    let arr = raw?.as_array()?;
+    let mut out = Vec::new();
+    for (idx, item) in arr.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("call_{idx}"));
+        let Some(func) = obj.get("function").and_then(Value::as_object) else {
+            continue;
+        };
+        let name = func
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let (arguments, arguments_parse_error) = parse_tool_arguments(func.get("arguments"));
+        out.push(LLMToolCall {
+            id,
+            name,
+            arguments,
+            arguments_parse_error,
+        });
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Parses tool call arguments while preserving parse errors instead of throwing.
+pub fn parse_tool_arguments(raw: Option<&Value>) -> (Map<String, Value>, Option<String>) {
+    match raw {
+        None | Some(Value::Null) => (Map::new(), None),
+        Some(Value::Object(map)) => (map.clone(), None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return (Map::new(), None);
+            }
+            match serde_json::from_str::<Value>(trimmed) {
+                Ok(Value::Object(map)) => (map, None),
+                Ok(_) => (
+                    Map::new(),
+                    Some("Tool arguments JSON must be an object".to_string()),
+                ),
+                Err(e) => (
+                    Map::new(),
+                    Some(format!("Invalid tool arguments JSON: {e}")),
+                ),
+            }
+        }
+        Some(_) => (
+            Map::new(),
+            Some("Tool arguments must be a JSON object or JSON string".to_string()),
+        ),
+    }
+}
+
+fn parse_anthropic_response(
+    requested_model: &str,
+    text: &str,
+) -> Result<LLMCompletionResponse, LlmError> {
+    let root: Map<String, Value> = serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .ok_or_else(|| LlmError::InvalidResponse("invalid Anthropic JSON body".to_string()))?;
+
+    let model_name = root
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(requested_model)
+        .to_string();
+
+    let mut content_parts = Vec::new();
+    let mut thinking_parts = Vec::new();
+    let mut tool_calls = Vec::new();
+
+    if let Some(Value::Array(blocks)) = root.get("content") {
+        for block in blocks {
+            let Some(obj) = block.as_object() else {
+                continue;
+            };
+            match obj.get("type").and_then(Value::as_str).unwrap_or("") {
+                "text" => {
+                    if let Some(t) = obj.get("text").and_then(Value::as_str) {
+                        content_parts.push(t.to_string());
+                    }
+                }
+                "thinking" => {
+                    if let Some(t) = obj.get("thinking").and_then(Value::as_str) {
+                        thinking_parts.push(t.to_string());
+                    }
+                }
+                "tool_use" => {
+                    let id = obj
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let name = obj
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let (arguments, arguments_parse_error) = parse_tool_arguments(obj.get("input"));
+                    tool_calls.push(LLMToolCall {
+                        id,
+                        name,
+                        arguments,
+                        arguments_parse_error,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let joined_text = content_parts.concat();
+    let reading = ModelReasoning::read(&joined_text);
+    if !reading.reasoning.is_empty() {
+        thinking_parts.push(reading.reasoning);
+    }
+    let reasoning = if reading.had_reasoning || !thinking_parts.is_empty() {
+        Some(LLMReplyReasoning {
+            started_inside_reasoning: reading.closed_block_it_never_opened,
+            text: join_reasoning(&thinking_parts),
+            ended_inside_reasoning: reading.ended_inside_reasoning,
+        })
+    } else {
+        None
+    };
+
+    let stop_reason = match root
+        .get("stop_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+    {
+        "max_tokens" => Some(StopReason::Length),
+        "tool_use" => Some(StopReason::ToolUse),
+        _ => Some(StopReason::Stop),
+    };
+
+    // Anthropic reports input_tokens WITHOUT cached tokens — add cache_read + cache_creation back.
+    let usage = root.get("usage").and_then(Value::as_object).map(|u| {
+        let base_in = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+        let cache_read = u.get("cache_read_input_tokens").and_then(Value::as_u64);
+        let cache_create = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
+        let prompt_tokens = base_in
+            .saturating_add(cache_read.unwrap_or(0))
+            .saturating_add(cache_create.unwrap_or(0));
+        let completion_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+        LLMUsage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: prompt_tokens.saturating_add(completion_tokens),
+            cached_input_tokens: cache_read,
+            cache_creation_tokens: cache_create,
+        }
+    });
+
+    Ok(LLMCompletionResponse {
+        content: reading.answer,
+        tool_calls: if tool_calls.is_empty() {
+            None
+        } else {
+            Some(tool_calls)
+        },
+        stop_reason,
+        usage,
+        model_name: Some(model_name),
+        reasoning,
+    })
+}
+
+fn parse_ollama_response(
+    requested_model: &str,
+    text: &str,
+) -> Result<LLMCompletionResponse, LlmError> {
+    let root: Map<String, Value> = serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .ok_or_else(|| LlmError::InvalidResponse("invalid Ollama JSON body".to_string()))?;
+
+    let model_name = root
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(requested_model)
+        .to_string();
+
+    let message = root
+        .get("message")
+        .and_then(Value::as_object)
+        .ok_or_else(|| LlmError::InvalidResponse("missing Ollama message object".to_string()))?;
+
+    let raw_content = message.get("content").and_then(Value::as_str).unwrap_or("");
+    let reading = ModelReasoning::read(raw_content);
+    let mut reasoning_parts = Vec::new();
+    if let Some(thinking) = message
+        .get("thinking")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        reasoning_parts.push(thinking.to_string());
+    }
+    if !reading.reasoning.is_empty() {
+        reasoning_parts.push(reading.reasoning);
+    }
+    let reasoning = if reading.had_reasoning || !reasoning_parts.is_empty() {
+        Some(LLMReplyReasoning {
+            started_inside_reasoning: reading.closed_block_it_never_opened,
+            text: join_reasoning(&reasoning_parts),
+            ended_inside_reasoning: reading.ended_inside_reasoning,
+        })
+    } else {
+        None
+    };
+
+    let tool_calls = parse_openai_tool_calls(message.get("tool_calls"));
+    let stop_reason = match root
+        .get("done_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+    {
+        "length" => Some(StopReason::Length),
+        _ if tool_calls.as_ref().is_some_and(|c| !c.is_empty()) => Some(StopReason::ToolUse),
+        _ => Some(StopReason::Stop),
+    };
+
+    let prompt_tokens = root
+        .get("prompt_eval_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let completion_tokens = root.get("eval_count").and_then(Value::as_u64).unwrap_or(0);
+    let usage = if root.contains_key("prompt_eval_count") || root.contains_key("eval_count") {
+        Some(LLMUsage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: prompt_tokens.saturating_add(completion_tokens),
+            cached_input_tokens: None,
+            cache_creation_tokens: None,
+        })
+    } else {
+        None
+    };
+
+    Ok(LLMCompletionResponse {
+        content: reading.answer,
+        tool_calls,
+        stop_reason,
+        usage,
+        model_name: Some(model_name),
+        reasoning,
+    })
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let end = s
+        .char_indices()
+        .nth(max_chars)
+        .map_or(s.len(), |(idx, _)| idx);
+    format!("{}...", &s[..end])
+}

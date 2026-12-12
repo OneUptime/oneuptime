@@ -1803,6 +1803,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-ai"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "chrono",
+ "http",
+ "http-body-util",
+ "ou-cache",
+ "ou-http-kit",
+ "ou-wire",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tower",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "ou-analytics-api"
 version = "18.7.0"
 dependencies = [
@@ -2185,6 +2208,40 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "ou-mcp"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "flate2",
+ "futures",
+ "hex",
+ "http",
+ "http-body-util",
+ "moka",
+ "ou-base-api",
+ "ou-cache",
+ "ou-crypto",
+ "ou-http-kit",
+ "ou-schema-ir",
+ "parking_lot",
+ "percent-encoding",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "tower",
+ "url",
  "uuid",
 ]
 

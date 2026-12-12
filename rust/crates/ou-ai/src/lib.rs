@@ -1,0 +1,169 @@
+//! OneUptime AI Engine (`ou-ai`, Phase 6.5 / `#13750`):
+//! - `llm`: 7 LLM providers (`OpenAI`, `AzureOpenAI`, `Anthropic`, `Groq`, `Mistral`, `Ollama`,
+//!   `OpenAICompatible`), SSE `chat.completion.chunk` reassembly, reasoning stripping,
+//!   per-endpoint 400 `RequestAdaptation` cache, and DNS-pinned SSRF egress guard.
+//! - `governance`: `Project.enableAi` kill switch, atomic billing & locked auto-recharge with 1h
+//!   backoff, stable `LlmLog` feature ledger, UTC-midnight `AiDailyUsageCounter`,
+//!   `AIAgentRunLimits`, `ToolOutputPager`, `AgentLoopDetector` (cyrb53), `UntrustedText`,
+//!   `ToolResultSerializer::redact`, and `AIRunPrivacyFilter`/`ReadAudience`.
+//! - `agentic`: Reusable `AgenticStepRunner` with bounded 22-tool read-only observability toolbox,
+//!   external read-only MCP tool dispatch, and JSON Schema structured output extraction + repair.
+//! - `pipelines`: Complete Axum HTTP router and domain services for Ask AI Chat, SRE
+//!   Investigations, Postmortems & Notes, AI Insights & Exceptions, Auto-Remediation, Security AI,
+//!   Code-Fix Server APIs, Billing/Usage, LLM Providers, and External MCP Servers.
+
+pub mod agentic;
+pub mod governance;
+pub mod llm;
+pub mod pipelines;
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use ou_wire::{build_error_response, ErrorField, ExceptionCode};
+use serde_json::Value;
+use std::sync::Arc;
+use thiserror::Error;
+
+pub use agentic::{
+    build_observability_toolbox_definitions, build_structured_output_instructions,
+    build_structured_output_repair_prompt, extract_json_from_text, parse_output_json_schema,
+    strip_json_comments_and_trailing_commas, validate_against_json_schema, AgenticStepRunRequest,
+    AgenticStepRunResult, AgenticStepRunner, AgenticStepToolExecutionSummary, AgenticToolSource,
+    ExternalMcpToolExecutor, ExternalReadOnlyMcpTool, ExtractedJson, InMemoryObservabilityExecutor,
+    JsonExtractionMethod, JsonSchemaValidationError, LlmCompletionBackend,
+    ObservabilityToolExecutor, ToolExecutionOutcome, AGENTIC_OBSERVABILITY_TOOL_NAMES,
+    DEFAULT_AGENTIC_MAX_STEPS, DEFAULT_AGENTIC_MAX_TOOL_CALLS, DEFAULT_SCHEMA_REPAIR_ATTEMPTS,
+    MAX_AGENTIC_MAX_STEPS, MAX_OUTPUT_SCHEMA_BYTES, MAX_SCHEMA_DEPTH, MAX_SCHEMA_REPAIR_ATTEMPTS,
+    MAX_VALIDATION_DEPTH, MAX_VALIDATION_ERRORS, MIN_AGENTIC_MAX_STEPS,
+};
+pub use governance::{
+    agent_loop_result_key, canonical_arguments, escape_untrusted_context, fingerprint_text,
+    frame_memory_reference, frame_untrusted_tool_result, get_daily_usage_lanes,
+    has_agent_truncation_marker, is_autonomous_ai_feature, quoted_untrusted_line, untrusted_line,
+    AIAgentRunLimits, AIBillingService, AIRunPrivacyFilter, AIRunStopReason, AgentLoopDetector,
+    AgentLoopToolCall, AgentLoopVerdict, AiDailyUsageCounter, AiDailyUsageLane, AiDayUsageSnapshot,
+    AlwaysSucceedCharger, AutoRechargeCharger, DailyUsageLimits, GovernanceError, LlmLogEntry,
+    LlmLogStatus, LlmLogStore, PagedToolOutput, ProjectBillingState, ReadAudience,
+    RedactionOptions, RedactionResult, ToolOutputPage, ToolOutputPager, ToolResultSerializer,
+    AI_ALERT_INVESTIGATION_FEATURE, AI_AUTO_RECHARGE_FAILED_MESSAGE,
+    AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE, AI_CONFIDENCE_CLASSIFICATION_FEATURE,
+    AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE, AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
+    AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE, AI_DATA_SECURITY_FINDING_VERDICTS_FEATURE,
+    AI_DATA_SECURITY_ISSUE_ANALYSIS_FEATURE, AI_DATA_SECURITY_ISSUE_GROUP_NAME_FEATURE,
+    AI_DATA_SECURITY_PULL_REQUEST_REVIEW_FEATURE, AI_DATA_SECURITY_RECORD_DRAFT_FEATURE,
+    AI_DATA_SECURITY_SCRUB_RULES_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
+    AI_DETECTION_RULE_DRAFT_FEATURE, AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE,
+    AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE, AI_INVESTIGATION_GRADING_FEATURE,
+    AI_INVESTIGATION_TLDR_FEATURE, AI_PRODUCTION_REVIEW_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
+    AI_REMEDIATION_PLANNING_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE, AUTONOMOUS_AI_FEATURES,
+    AUTO_RECHARGE_FAILURE_BACKOFF_SECS, DEFAULT_RUN_WALL_CLOCK_MS, LEGACY_AUTONOMOUS_AI_FEATURES,
+    MAX_STORED_TOOL_OUTPUT_CHARS, MAX_TOOL_OUTPUT_READ_CHARS, NO_PROGRESS_ROUNDS_BEFORE_NUDGE,
+    NO_PROGRESS_ROUNDS_BEFORE_STOP, READ_TOOL_OUTPUT_TOOL_NAME, REPEATED_FAILURE_LIMIT,
+    RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
+    WORKSPACE_CHAT_RUN_WALL_CLOCK_MS,
+};
+pub use llm::{
+    build_llm_ssrf_policy, build_provider_request_body, parse_provider_response,
+    parse_tool_arguments, scrub_internal_addresses, AnthropicPromptCache, DnsLookup, LLMClient,
+    LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig, LLMReplyReasoning,
+    LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall, LLMToolDefinition, LLMUsage,
+    LlmError, LlmType, MessageRole, ModelReasoning, ModelReasoningReading, RequestAdaptation,
+    RequestAdaptationCache, StaticDnsLookup, StopReason, SystemDnsLookup, TokenLimitParam,
+    DEFAULT_THINKING_RESERVE_TOKENS, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
+    LLM_PROVIDER_DEFAULT_TIMEOUT_SECS, LLM_PROVIDER_MAX_ANSWER_BYTES,
+    MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS, MAX_STREAMED_TOOL_CALLS,
+    MIN_PROVIDER_TIMEOUT_SECS, OLLAMA_DEFAULT_TIMEOUT_SECS,
+};
+pub use pipelines::{
+    AiState, AutoMergeDecision, AutoMergeEligibilityGate, CodeFixTaskRecord, CommandPolicyVerdict,
+    ConfidenceLevel, ConfidenceSignal, ExternalMcpServerEntry, GitOpsInspector, GlobalLlmEntry,
+    InvestigationGrade, InvestigationGrader, InvestigationRecord, InvestigationSubjectLock,
+    InvestigationTldr, OpenPullRequestCap, PostmortemMemoryExtractor, RemediationHandoff,
+    RemediationHandoffState, SecurityCaseAiRecord,
+};
+
+/// Wire-compliant HTTP error type for `ou-ai` routes.
+#[derive(Debug, Error)]
+pub enum AiError {
+    /// HTTP 400 Bad Data.
+    #[error("{0}")]
+    BadData(String),
+    /// HTTP 402 Payment Required.
+    #[error("{0}")]
+    PaymentRequired(String),
+    /// HTTP 403 Forbidden.
+    #[error("{0}")]
+    Forbidden(String),
+    /// HTTP 404 Not Found.
+    #[error("{0}")]
+    NotFound(String),
+    /// HTTP 409 Conflict.
+    #[error("{0}")]
+    Conflict(String),
+    /// HTTP 429 Too Many Requests.
+    #[error("{0}")]
+    TooManyRequests(String),
+    /// HTTP 500 Internal Server Error.
+    #[error("{0}")]
+    Internal(String),
+}
+
+impl AiError {
+    /// Maps this error to OneUptime's exact `ExceptionCode`.
+    pub const fn exception_code(&self) -> ExceptionCode {
+        match self {
+            Self::BadData(_) => ExceptionCode::BadDataException,
+            Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
+            Self::Forbidden(_) => ExceptionCode::ForbiddenException,
+            Self::NotFound(_) => ExceptionCode::NotFoundException,
+            Self::Conflict(_) => ExceptionCode::ConflictException,
+            Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
+            Self::Internal(_) => ExceptionCode::ServerException,
+        }
+    }
+}
+
+impl From<GovernanceError> for AiError {
+    fn from(err: GovernanceError) -> Self {
+        match err {
+            GovernanceError::AiDisabled => Self::BadData(AI_DISABLED_MESSAGE.to_string()),
+            GovernanceError::InsufficientBalance(m) => Self::PaymentRequired(m),
+            GovernanceError::DailyLimitExceeded { .. } => Self::TooManyRequests(err.to_string()),
+            GovernanceError::ProjectNotFound(m) => Self::NotFound(m),
+            GovernanceError::RechargePaymentFailed(m) => Self::PaymentRequired(m),
+        }
+    }
+}
+
+impl From<LlmError> for AiError {
+    fn from(err: LlmError) -> Self {
+        match err {
+            LlmError::InvalidConfig(m) | LlmError::SsrfBlocked(m) => Self::BadData(m),
+            other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
+impl IntoResponse for AiError {
+    fn into_response(self) -> Response {
+        let envelope = build_error_response(
+            self.exception_code(),
+            &self.to_string(),
+            ErrorField::Message,
+            None,
+            None,
+            None,
+        );
+        let status =
+            StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        (status, Json(Value::Object(envelope.body))).into_response()
+    }
+}
+
+/// Builds the complete `ou-ai` Axum HTTP router covering Ask AI Chat, SRE Investigations,
+/// Postmortems & Notes, AI Insights & Exceptions, Auto-Remediation, Security AI, Code-Fix APIs,
+/// Billing/Usage, LLM Providers, and External MCP Servers.
+pub fn build_router(state: Arc<AiState>) -> Router {
+    pipelines::build_pipelines_router(state)
+}

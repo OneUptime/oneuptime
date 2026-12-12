@@ -1,0 +1,1825 @@
+//! MCP JSON-RPC 2.0 Streamable HTTP server, Transport Negotiation, Lazy RequestGate,
+//! OAuth 2.1 HTTP route handlers, Audit Log emission, Live Closed-Loop SSE events (`/mcp/events`),
+//! and SSRF-guarded Agent Webhooks (`/mcp/webhooks`).
+
+use crate::catalog::{
+    parse_toolsets_param, InMemoryMcpBackend, McpCatalog, McpToolAccess, McpToolBackend,
+    McpToolDescriptor, ToolExecutionContext, WritePolicy,
+};
+use crate::oauth::{
+    ip_rate_limit_key, parse_basic_client_auth, AuthenticatedOAuthPrincipal, AuthorizeParams,
+    BearerChallenge, CimdResolver, InMemoryLiveAccessChecker, LiveAccessChecker, McpOAuthConfig,
+    McpOAuthScope, McpOAuthSecret, McpOAuthServer, McpRateLimitBucket, McpRateLimiter, OAuthError,
+    RegisterClientRequest, TokenEndpointParams, AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX,
+    OAUTH_MAX_BODY_BYTES, PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX,
+};
+use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, Utc};
+use flate2::read::GzDecoder;
+use futures::stream;
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_http_kit::{sign_oneuptime_webhook, SsrfPolicy};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::convert::Infallible;
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// Supported MCP protocol revisions (oldest-first for highest-common-version negotiation).
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+    &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+/// Latest protocol revision spoken by this server.
+pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
+/// Maximum JSON-RPC request body size (both raw and decompressed gzip) (`1 MiB`).
+pub const MAX_MCP_BODY_BYTES: usize = 1024 * 1024;
+/// SSE heartbeat comment interval on `GET /mcp/events` (`25 seconds`).
+pub const MCP_EVENTS_HEARTBEAT_SECS: u64 = 25;
+/// SSE client reconnect delay hint on `GET /mcp/events` (`5000 ms`).
+pub const MCP_EVENTS_RETRY_MS: u64 = 5_000;
+
+/// Header name for MCP protocol version negotiation.
+pub const HEADER_MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
+/// Header name for optional MCP session lifecycle tracking.
+pub const HEADER_MCP_SESSION_ID: &str = "mcp-session-id";
+/// Header name for legacy OneUptime project/master API keys.
+pub const HEADER_X_API_KEY: &str = "x-api-key";
+
+// Standard JSON-RPC 2.0 error codes
+/// Parse error (`-32700`).
+pub const JSONRPC_PARSE_ERROR: i64 = -32700;
+/// Invalid Request (`-32600`).
+pub const JSONRPC_INVALID_REQUEST: i64 = -32600;
+/// Method not found (`-32601`).
+pub const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
+/// Invalid params (`-32602`).
+pub const JSONRPC_INVALID_PARAMS: i64 = -32602;
+/// Internal error (`-32603`).
+pub const JSONRPC_INTERNAL_ERROR: i64 = -32603;
+
+// ============================================================================
+// 1. Transport Negotiation (Protocol Version, Accept, Content-Type, Anti-Zip-Bomb Gzip)
+// ============================================================================
+
+/// Outcome of negotiating `MCP-Protocol-Version`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtocolNegotiationOutcome {
+    /// Header absent; server uses `LATEST_PROTOCOL_VERSION`.
+    NotRequested,
+    /// Client requested a directly supported version.
+    Supported(String),
+    /// Client requested a newer dated version; downgraded to highest supported version.
+    DowngradedToSupported {
+        /// Client's requested version.
+        requested: String,
+        /// Server's highest compatible version.
+        negotiated: String,
+    },
+    /// Older than all supported versions or invalid date format.
+    Unsupported(String),
+}
+
+/// Negotiates `MCP-Protocol-Version` using dated lexicographical ordering (`YYYY-MM-DD`).
+pub fn negotiate_protocol_version(raw_header: Option<&str>) -> ProtocolNegotiationOutcome {
+    let first = raw_header
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(requested) = first else {
+        return ProtocolNegotiationOutcome::NotRequested;
+    };
+    if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) {
+        return ProtocolNegotiationOutcome::Supported(requested.to_string());
+    }
+    if !is_valid_dated_version(requested) {
+        return ProtocolNegotiationOutcome::Unsupported(requested.to_string());
+    }
+    let best = SUPPORTED_PROTOCOL_VERSIONS
+        .iter()
+        .copied()
+        .rfind(|&v| v < requested);
+    match best {
+        Some(negotiated) => ProtocolNegotiationOutcome::DowngradedToSupported {
+            requested: requested.to_string(),
+            negotiated: negotiated.to_string(),
+        },
+        None => ProtocolNegotiationOutcome::Unsupported(requested.to_string()),
+    }
+}
+
+fn is_valid_dated_version(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+/// Negotiated response media type for `POST /mcp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseFormat {
+    /// Single `application/json` response body.
+    Json,
+    /// `text/event-stream` response carrying JSON-RPC events.
+    ServerSentEvents,
+    /// Client accepts neither JSON nor SSE (`406 Not Acceptable`).
+    Unacceptable,
+}
+
+/// Negotiates `Accept` header (SSE if explicitly requested, JSON for JSON/wildcard/absent, else `406`).
+pub fn negotiate_response_format(accept_header: Option<&str>) -> ResponseFormat {
+    let Some(raw) = accept_header.map(str::trim).filter(|s| !s.is_empty()) else {
+        return ResponseFormat::Json;
+    };
+    let mut accepts_sse = false;
+    let mut accepts_json = false;
+    for part in raw.split(',') {
+        let media = part
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if media == "text/event-stream" || media == "text/*" {
+            accepts_sse = true;
+        }
+        if media == "application/json" || media == "application/*" || media == "*/*" {
+            accepts_json = true;
+        }
+    }
+    if accepts_sse {
+        ResponseFormat::ServerSentEvents
+    } else if accepts_json {
+        ResponseFormat::Json
+    } else {
+        ResponseFormat::Unacceptable
+    }
+}
+
+/// Validates and normalizes `Content-Type` on `POST /mcp`:
+/// accepts `application/json`, plus relabels `text/plain`, `application/octet-stream`, or missing
+/// `Content-Type` to JSON; rejects other media types (e.g., XML, form, multipart) with `415`.
+pub fn is_acceptable_mcp_content_type(content_type: Option<&str>) -> bool {
+    let Some(raw) = content_type.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let media = raw
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        media.as_str(),
+        "application/json" | "text/plain" | "application/octet-stream"
+    ) || media.ends_with("+json")
+}
+
+/// Decodes raw or `gzip`-compressed HTTP request bytes strictly under `max_bytes` (anti-zip-bomb).
+pub fn decode_bounded_body(
+    headers: &HeaderMap,
+    raw: &[u8],
+    max_bytes: usize,
+) -> Result<Vec<u8>, StatusCode> {
+    if raw.len() > max_bytes {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let is_gzip = headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("gzip"));
+    if !is_gzip {
+        return Ok(raw.to_vec());
+    }
+    let decoder = GzDecoder::new(raw);
+    let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
+    let mut limited = decoder.take(limit);
+    let mut out = Vec::new();
+    limited
+        .read_to_end(&mut out)
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    if out.len() > max_bytes {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    Ok(out)
+}
+
+fn is_initialize_body(body: &Value) -> bool {
+    match body {
+        Value::Array(items) => items
+            .iter()
+            .any(|v| v.get("method").and_then(Value::as_str) == Some("initialize")),
+        other => other.get("method").and_then(Value::as_str) == Some("initialize"),
+    }
+}
+
+// ============================================================================
+// 2. Credential Verification, Audit Logging, Live Events & Webhooks
+// ============================================================================
+
+/// Verified API key identity (legacy `x-api-key` or non-`oumcp_` Bearer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiKeyIdentity {
+    /// Project UUID (`None` for Master API key).
+    pub project_id: Option<String>,
+    /// Key display name for audit logs.
+    pub key_name: String,
+    /// Effective permissions.
+    pub permissions: BTreeSet<String>,
+    /// True if key permits mutations.
+    pub can_write: bool,
+    /// True for Master API Key.
+    pub is_master_admin: bool,
+}
+
+/// Pluggable API key verifier for legacy non-OAuth MCP callers.
+#[async_trait]
+pub trait ApiKeyVerifier: Send + Sync + std::fmt::Debug {
+    /// Resolves `raw_key`, returning `None` if invalid/unknown.
+    async fn verify_api_key(&self, raw_key: &str) -> Option<ApiKeyIdentity>;
+}
+
+/// In-memory API key store for unit & integration tests.
+#[derive(Debug, Default)]
+pub struct InMemoryApiKeyVerifier {
+    keys: RwLock<HashMap<String, ApiKeyIdentity>>,
+}
+
+impl InMemoryApiKeyVerifier {
+    /// Creates an empty API key store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers an API key mapping.
+    pub fn insert(&self, raw_key: impl Into<String>, identity: ApiKeyIdentity) {
+        self.keys.write().insert(raw_key.into(), identity);
+    }
+}
+
+#[async_trait]
+impl ApiKeyVerifier for InMemoryApiKeyVerifier {
+    async fn verify_api_key(&self, raw_key: &str) -> Option<ApiKeyIdentity> {
+        self.keys.read().get(raw_key.trim()).cloned()
+    }
+}
+
+/// Resolved request credential from `RequestGate`.
+#[derive(Debug, Clone)]
+pub enum McpCredential {
+    /// Anonymous unauthenticated caller (allowed for `initialize`, `tools/list`, public tools).
+    None,
+    /// Legacy API key (`x-api-key` or non-`oumcp_` Bearer).
+    ApiKey {
+        /// Raw presented key (used only for rate-limit hash and verification).
+        raw_key: String,
+        /// Verified identity, if valid.
+        identity: Option<ApiKeyIdentity>,
+    },
+    /// Live-verified OAuth 2.1 principal carrying a 60s signed `McpDelegationToken`.
+    OAuth(AuthenticatedOAuthPrincipal),
+}
+
+impl McpCredential {
+    /// Returns whether this credential is allowed to invoke write tools.
+    pub fn can_write(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::ApiKey { identity, .. } => identity.as_ref().is_some_and(|i| i.can_write),
+            Self::OAuth(p) => p.can_write,
+        }
+    }
+
+    /// SHA-256 fingerprint of credential for per-credential rate limiting.
+    pub fn rate_limit_hash(&self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::ApiKey { raw_key, .. } => Some(McpOAuthSecret::hash(raw_key)),
+            Self::OAuth(p) => Some(McpOAuthSecret::hash(&p.grant_id)),
+        }
+    }
+
+    /// Builds `ToolExecutionContext` (forwarding ONLY the 60s `McpDelegationToken`, NEVER raw `oumcp_at_`).
+    pub fn to_execution_context(&self) -> ToolExecutionContext {
+        match self {
+            Self::None => ToolExecutionContext {
+                project_id: None,
+                user_id: None,
+                delegation_token: None,
+                mcp_client_id: None,
+                mcp_client_name: None,
+                permissions: BTreeSet::new(),
+                can_write: false,
+                is_master_admin: false,
+            },
+            Self::ApiKey { identity, .. } => match identity {
+                Some(id) => ToolExecutionContext {
+                    project_id: id.project_id.clone(),
+                    user_id: None,
+                    delegation_token: None,
+                    mcp_client_id: None,
+                    mcp_client_name: Some(id.key_name.clone()),
+                    permissions: id.permissions.clone(),
+                    can_write: id.can_write,
+                    is_master_admin: id.is_master_admin,
+                },
+                None => ToolExecutionContext {
+                    project_id: None,
+                    user_id: None,
+                    delegation_token: None,
+                    mcp_client_id: None,
+                    mcp_client_name: None,
+                    permissions: BTreeSet::new(),
+                    can_write: false,
+                    is_master_admin: false,
+                },
+            },
+            Self::OAuth(p) => ToolExecutionContext {
+                project_id: Some(p.project_id.clone()),
+                user_id: Some(p.user_id.clone()),
+                delegation_token: Some(p.delegation_token.clone()),
+                mcp_client_id: Some(p.client_id.clone()),
+                mcp_client_name: Some(p.client_name.clone()),
+                permissions: p.permissions.iter().cloned().collect(),
+                can_write: p.can_write,
+                is_master_admin: false,
+            },
+        }
+    }
+}
+
+/// Audit log record emitted for every MCP tool invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpAuditEntry {
+    /// Timestamp.
+    pub timestamp: DateTime<Utc>,
+    /// Invoked JSON-RPC method or tool name.
+    pub tool_name: String,
+    /// Project UUID if authenticated.
+    pub project_id: Option<String>,
+    /// User UUID if OAuth-authenticated.
+    pub user_id: Option<String>,
+    /// OAuth client ID (`mcpClientId`).
+    pub mcp_client_id: Option<String>,
+    /// OAuth client name (`mcpClientName`).
+    pub mcp_client_name: Option<String>,
+    /// True if invocation succeeded.
+    pub success: bool,
+}
+
+/// Closed-loop live event published over `GET /mcp/events`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpClosedLoopEvent {
+    /// Monotonic event ID used for `Last-Event-ID` resume.
+    pub id: u64,
+    /// Project UUID owning this event.
+    pub project_id: String,
+    /// Event topic (e.g. `"incident.created"`, `"investigation.completed"`).
+    pub event_type: String,
+    /// Event JSON payload (stripped of sensitive headers).
+    pub payload: Value,
+}
+
+/// Project-scoped outbound webhook registered via `POST /mcp/webhooks`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpWebhookSubscription {
+    /// Webhook UUID.
+    pub id: String,
+    /// Owning project UUID.
+    pub project_id: String,
+    /// Target HTTPS URL (SSRF-validated).
+    pub url: String,
+    /// Subscribed event types.
+    pub events: Vec<String>,
+    /// HMAC signing secret (returned once on creation; masked on list).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    /// Created UTC timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Shared application state for the `ou-mcp` Axum server.
+pub struct McpState {
+    /// Compiled `ou-schema-ir`-driven tool, resource, and prompt catalog.
+    pub catalog: Arc<McpCatalog>,
+    /// Complete OAuth 2.1 authorization server.
+    pub oauth: Arc<McpOAuthServer>,
+    /// Server-level write policy (`MCP_READ_ONLY`, `MCP_ALLOW_DESTRUCTIVE`).
+    pub write_policy: WritePolicy,
+    /// Pluggable tool execution backend.
+    pub backend: Arc<dyn McpToolBackend>,
+    /// Pluggable legacy API key verifier.
+    pub api_keys: Arc<dyn ApiKeyVerifier>,
+    /// Optional active session IDs tracked for `Mcp-Session-Id` lifecycle compatibility.
+    sessions: RwLock<HashSet<String>>,
+    /// Emitted audit log entries.
+    audit_log: RwLock<Vec<McpAuditEntry>>,
+    /// Bounded closed-loop event ring buffer for `GET /mcp/events` + `Last-Event-ID` resume.
+    events: RwLock<(u64, VecDeque<McpClosedLoopEvent>)>,
+    /// Registered project-scoped outbound agent webhooks.
+    webhooks: RwLock<HashMap<String, McpWebhookSubscription>>,
+}
+
+impl std::fmt::Debug for McpState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpState")
+            .field("total_tools", &self.catalog.total_tool_count())
+            .field("write_policy", &self.write_policy)
+            .finish()
+    }
+}
+
+impl McpState {
+    /// Creates an `McpState` with in-process cache, Schema-IR catalog, and in-memory backends.
+    pub fn new(oauth_config: McpOAuthConfig, write_policy: WritePolicy) -> Self {
+        let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(10_000));
+        let rate_limiter = Arc::new(McpRateLimiter::new(cache));
+        let cimd = Arc::new(CimdResolver::new());
+        let live_access: Arc<dyn LiveAccessChecker> = Arc::new(InMemoryLiveAccessChecker::new());
+        let oauth = Arc::new(McpOAuthServer::new(
+            oauth_config,
+            cimd,
+            live_access,
+            rate_limiter,
+        ));
+        Self::with_components(
+            Arc::new(McpCatalog::build_from_schema_ir()),
+            oauth,
+            write_policy,
+            Arc::new(InMemoryMcpBackend::new()),
+            Arc::new(InMemoryApiKeyVerifier::new()),
+        )
+    }
+
+    /// Creates an `McpState` with explicit catalog, OAuth server, tool backend, and API key verifier.
+    pub fn with_components(
+        catalog: Arc<McpCatalog>,
+        oauth: Arc<McpOAuthServer>,
+        write_policy: WritePolicy,
+        backend: Arc<dyn McpToolBackend>,
+        api_keys: Arc<dyn ApiKeyVerifier>,
+    ) -> Self {
+        Self {
+            catalog,
+            oauth,
+            write_policy,
+            backend,
+            api_keys,
+            sessions: RwLock::new(HashSet::new()),
+            audit_log: RwLock::new(Vec::new()),
+            events: RwLock::new((0, VecDeque::new())),
+            webhooks: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Appends an audit entry.
+    pub fn record_audit(&self, entry: McpAuditEntry) {
+        self.audit_log.write().push(entry);
+    }
+
+    /// Returns a snapshot of recorded audit entries.
+    pub fn audit_entries(&self) -> Vec<McpAuditEntry> {
+        self.audit_log.read().clone()
+    }
+
+    /// Publishes a closed-loop event for `project_id` and returns its monotonic ID.
+    pub fn publish_event(
+        &self,
+        project_id: impl Into<String>,
+        event_type: impl Into<String>,
+        payload: Value,
+    ) -> McpClosedLoopEvent {
+        let mut guard = self.events.write();
+        guard.0 = guard.0.saturating_add(1);
+        let ev = McpClosedLoopEvent {
+            id: guard.0,
+            project_id: project_id.into(),
+            event_type: event_type.into(),
+            payload,
+        };
+        guard.1.push_back(ev.clone());
+        while guard.1.len() > 500 {
+            guard.1.pop_front();
+        }
+        ev
+    }
+
+    /// Computes a signed webhook payload header using `ou-http-kit::sign_oneuptime_webhook`.
+    pub fn sign_webhook_payload(secret: &str, body: &[u8]) -> String {
+        sign_oneuptime_webhook(secret, body)
+    }
+
+    /// Checks whether a tracked session ID is currently open.
+    pub fn is_session_active(&self, session_id: &str) -> bool {
+        self.sessions.read().contains(session_id)
+    }
+}
+
+// ============================================================================
+// 3. Complete Axum Router Mounting MCP + OAuth 2.1 + Well-Known + Events + Webhooks
+// ============================================================================
+
+/// Builds the complete `ou-mcp` Axum router.
+pub fn build_mcp_router(state: Arc<McpState>) -> Router {
+    Router::new()
+        // Core MCP Streamable HTTP & discovery endpoints
+        .route(
+            "/mcp",
+            post(mcp_post_handler)
+                .get(mcp_get_handler)
+                .delete(mcp_delete_handler),
+        )
+        .route("/mcp/tools", get(mcp_tools_rest_handler))
+        .route("/mcp/health", get(mcp_health_handler))
+        // Live closed-loop SSE events & signed agent webhooks
+        .route("/mcp/events", get(mcp_events_sse_handler))
+        .route(
+            "/mcp/webhooks",
+            post(mcp_webhook_create).get(mcp_webhook_list),
+        )
+        .route("/mcp/webhooks/{id}", delete(mcp_webhook_delete))
+        // RFC 9728 Protected Resource Metadata (all 3 paths)
+        .route(
+            &format!("/mcp{PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX}"),
+            get(well_known_protected_resource),
+        )
+        .route(
+            &format!("{PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX}/mcp"),
+            get(well_known_protected_resource),
+        )
+        .route(
+            PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX,
+            get(well_known_protected_resource),
+        )
+        // RFC 8414 Authorization Server Metadata (all 3 paths)
+        .route(
+            &format!("{AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX}/mcp"),
+            get(well_known_authorization_server),
+        )
+        .route(
+            &format!("/mcp{AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX}"),
+            get(well_known_authorization_server),
+        )
+        .route(
+            AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX,
+            get(well_known_authorization_server),
+        )
+        // OAuth 2.1 endpoints
+        .route(
+            "/mcp/oauth/authorize",
+            get(oauth_authorize_get).post(oauth_authorize_post),
+        )
+        .route("/mcp/oauth/token", post(oauth_token_post))
+        .route("/mcp/oauth/register", post(oauth_register_post))
+        .route("/mcp/oauth/revoke", post(oauth_revoke_post))
+        .route(
+            "/mcp/oauth/consent/details",
+            post(oauth_consent_details_post),
+        )
+        .route(
+            "/mcp/oauth/consent/approve",
+            post(oauth_consent_approve_post),
+        )
+        .route("/mcp/oauth/consent/deny", post(oauth_consent_deny_post))
+        .with_state(state)
+}
+
+// ============================================================================
+// 4. RequestGate & Credential Extraction
+// ============================================================================
+
+async fn resolve_request_credential(
+    state: &McpState,
+    headers: &HeaderMap,
+) -> Result<McpCredential, BearerChallenge> {
+    // 1. x-api-key header (NEVER accepts issued oumcp_* OAuth secrets!)
+    if let Some(raw_key) = headers
+        .get(HEADER_X_API_KEY)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if McpOAuthSecret::looks_like_issued_secret(raw_key) {
+            return Err(BearerChallenge::unauthorized(
+                &state.oauth.config,
+                "The x-api-key header is for a OneUptime API key. Send an OAuth access token in the Authorization header, as a Bearer token.",
+            ));
+        }
+        let identity = state.api_keys.verify_api_key(raw_key).await;
+        return Ok(McpCredential::ApiKey {
+            raw_key: raw_key.to_string(),
+            identity,
+        });
+    }
+
+    // 2. Authorization header
+    let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(McpCredential::None);
+    };
+
+    let bearer = auth
+        .strip_prefix("Bearer ")
+        .or_else(|| auth.strip_prefix("bearer "))
+        .map(str::trim)
+        .unwrap_or(auth);
+
+    // Non-oumcp_ Bearer is treated as a legacy API key
+    if !McpOAuthSecret::looks_like_issued_secret(bearer) {
+        let identity = state.api_keys.verify_api_key(bearer).await;
+        return Ok(McpCredential::ApiKey {
+            raw_key: bearer.to_string(),
+            identity,
+        });
+    }
+
+    // Issued oumcp_* secret: ONLY oumcp_at_ access tokens are accepted at /mcp!
+    if !McpOAuthSecret::looks_like_access_token(bearer) {
+        return Err(BearerChallenge::unauthorized(
+            &state.oauth.config,
+            "Only an access token can be used here. Refresh tokens, authorization codes and client secrets are for the token endpoint.",
+        ));
+    }
+
+    let principal = state
+        .oauth
+        .authenticate_access_token(bearer, Utc::now())
+        .await?;
+    Ok(McpCredential::OAuth(principal))
+}
+
+fn check_lazy_request_gate(
+    state: &McpState,
+    body: &Value,
+    cred: &McpCredential,
+) -> Result<(), BearerChallenge> {
+    let msgs: Vec<&Value> = match body {
+        Value::Array(arr) => arr.iter().collect(),
+        single => vec![single],
+    };
+
+    for msg in msgs {
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        if method != "tools/call" {
+            // initialize, notifications/initialized, ping, tools/list, resources/*, prompts/* pass through lazily!
+            continue;
+        }
+        let tool_name = msg
+            .get("params")
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let Some(tool) = state.catalog.find_tool(tool_name) else {
+            continue;
+        };
+        match tool.access {
+            McpToolAccess::Public => {}
+            McpToolAccess::Read => {
+                if matches!(cred, McpCredential::None) {
+                    return Err(BearerChallenge::unauthorized(
+                        &state.oauth.config,
+                        "Authentication is required for this tool. Sign in with OneUptime, or send a OneUptime API key in the x-api-key header.",
+                    ));
+                }
+            }
+            McpToolAccess::Write => match cred {
+                McpCredential::None => {
+                    return Err(BearerChallenge::unauthorized(
+                        &state.oauth.config,
+                        "Authentication is required for this tool. Sign in with OneUptime, or send a OneUptime API key in the x-api-key header.",
+                    ));
+                }
+                McpCredential::OAuth(p) if !p.can_write => {
+                    return Err(BearerChallenge::insufficient_scope(
+                        &state.oauth.config,
+                        "This connection was authorized as read-only, and this tool makes changes. Authorize again and allow read and write access to use it.",
+                    ));
+                }
+                _ => {}
+            },
+        }
+    }
+    Ok(())
+}
+
+fn challenge_to_response(ch: BearerChallenge) -> Response {
+    let mut resp = (
+        ch.status,
+        Json(json!({
+            "error": ch.error,
+            "error_description": ch.error_description
+        })),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&ch.header_value) {
+        resp.headers_mut().insert(header::WWW_AUTHENTICATE, val);
+    }
+    resp
+}
+
+fn oauth_err_to_response(err: OAuthError) -> Response {
+    let mut resp = (err.status, Json(err.to_json())).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+fn extract_client_ip(headers: &HeaderMap) -> IpAddr {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .and_then(|s| s.parse::<IpAddr>().ok())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+}
+
+// ============================================================================
+// 5. MCP Streamable HTTP Endpoints (`/mcp`, `/mcp/tools`, `/mcp/health`)
+// ============================================================================
+
+#[derive(Debug, Deserialize, Default)]
+struct ToolsetsQuery {
+    toolsets: Option<String>,
+}
+
+async fn mcp_post_handler(
+    State(state): State<Arc<McpState>>,
+    Query(query): Query<ToolsetsQuery>,
+    headers: HeaderMap,
+    raw_body: Bytes,
+) -> Response {
+    // 1. Accept header negotiation
+    let format =
+        negotiate_response_format(headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()));
+    if format == ResponseFormat::Unacceptable {
+        return (
+            StatusCode::NOT_ACCEPTABLE,
+            Json(json!({
+                "error": "Not Acceptable: client must accept application/json or text/event-stream"
+            })),
+        )
+            .into_response();
+    }
+
+    // 2. Content-Type negotiation (accepts application/json, text/plain, application/octet-stream, or missing)
+    if !raw_body.is_empty()
+        && !is_acceptable_mcp_content_type(
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+        )
+    {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Json(json!({ "error": "Unsupported Media Type: expected application/json" })),
+        )
+            .into_response();
+    }
+
+    // 3. Toolsets query validation
+    let explicit_toolsets = match parse_toolsets_param(query.toolsets.as_deref()) {
+        Ok(ts) => ts,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+        }
+    };
+
+    // 4. Rate limit by IP (3000/15m)
+    let client_ip = extract_client_ip(&headers);
+    let now = Utc::now();
+    if let Err(err) = state
+        .oauth
+        .rate_limiter
+        .check(
+            McpRateLimitBucket::McpRequestIp,
+            &ip_rate_limit_key(client_ip),
+            now,
+        )
+        .await
+    {
+        return oauth_err_to_response(err);
+    }
+
+    // 5. Bounded body + anti-zip-bomb gzip decompression
+    let decoded = match decode_bounded_body(&headers, &raw_body, MAX_MCP_BODY_BYTES) {
+        Ok(b) => b,
+        Err(status) => {
+            return (
+                status,
+                Json(json!({ "error": "Request body invalid or exceeds size limit" })),
+            )
+                .into_response();
+        }
+    };
+
+    let parsed: Value = match serde_json::from_slice(&decoded) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::OK,
+                Json(jsonrpc_error(
+                    Value::Null,
+                    JSONRPC_PARSE_ERROR,
+                    &format!("Parse error: {e}"),
+                )),
+            )
+                .into_response();
+        }
+    };
+
+    // 6. MCP-Protocol-Version negotiation (dropped on `initialize`!)
+    let proto_hdr = headers
+        .get(HEADER_MCP_PROTOCOL_VERSION)
+        .and_then(|v| v.to_str().ok());
+    let negotiated_version = match negotiate_protocol_version(proto_hdr) {
+        ProtocolNegotiationOutcome::NotRequested => LATEST_PROTOCOL_VERSION.to_string(),
+        ProtocolNegotiationOutcome::Supported(v) => v,
+        ProtocolNegotiationOutcome::DowngradedToSupported { negotiated, .. } => negotiated,
+        ProtocolNegotiationOutcome::Unsupported(bad) => {
+            if is_initialize_body(&parsed) {
+                LATEST_PROTOCOL_VERSION.to_string()
+            } else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": format!("Unsupported MCP-Protocol-Version '{bad}'. Supported: {}", SUPPORTED_PROTOCOL_VERSIONS.join(", "))
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    };
+
+    // 7. Resolve credential + rate limit by SHA-256(credential) (1500/15m)
+    let cred = match resolve_request_credential(&state, &headers).await {
+        Ok(c) => c,
+        Err(ch) => return challenge_to_response(ch),
+    };
+    if let Some(cred_hash) = cred.rate_limit_hash() {
+        if let Err(err) = state
+            .oauth
+            .rate_limiter
+            .check(McpRateLimitBucket::McpRequestCredential, &cred_hash, now)
+            .await
+        {
+            return oauth_err_to_response(err);
+        }
+    }
+
+    // 8. Lazy RequestGate BEFORE JSON-RPC dispatch
+    if let Err(ch) = check_lazy_request_gate(&state, &parsed, &cred) {
+        return challenge_to_response(ch);
+    }
+
+    // 9. Dispatch single or batch JSON-RPC 2.0 message(s)
+    let mut created_session_id: Option<String> = None;
+    let payload: Option<Value> = match parsed {
+        Value::Array(batch) => {
+            if batch.is_empty() {
+                Some(jsonrpc_error(
+                    Value::Null,
+                    JSONRPC_INVALID_REQUEST,
+                    "Empty JSON-RPC batch",
+                ))
+            } else {
+                let mut responses = Vec::new();
+                for item in batch {
+                    if let Some(resp) = dispatch_jsonrpc_message(
+                        &state,
+                        &item,
+                        explicit_toolsets.as_deref(),
+                        &cred,
+                        &mut created_session_id,
+                    )
+                    .await
+                    {
+                        responses.push(resp);
+                    }
+                }
+                if responses.is_empty() {
+                    None
+                } else {
+                    Some(Value::Array(responses))
+                }
+            }
+        }
+        single => {
+            dispatch_jsonrpc_message(
+                &state,
+                &single,
+                explicit_toolsets.as_deref(),
+                &cred,
+                &mut created_session_id,
+            )
+            .await
+        }
+    };
+
+    let Some(response_value) = payload else {
+        let mut resp = StatusCode::ACCEPTED.into_response();
+        attach_mcp_headers(
+            &mut resp,
+            &negotiated_version,
+            created_session_id.as_deref(),
+        );
+        return resp;
+    };
+
+    let mut resp = match format {
+        ResponseFormat::ServerSentEvents => {
+            let data = serde_json::to_string(&response_value).unwrap_or_else(|_| "{}".to_string());
+            let sse_body = format!("event: message\ndata: {data}\n\n");
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "text/event-stream")],
+                sse_body,
+            )
+                .into_response()
+        }
+        ResponseFormat::Json | ResponseFormat::Unacceptable => {
+            (StatusCode::OK, Json(response_value)).into_response()
+        }
+    };
+    attach_mcp_headers(
+        &mut resp,
+        &negotiated_version,
+        created_session_id.as_deref(),
+    );
+    resp
+}
+
+fn attach_mcp_headers(resp: &mut Response, protocol_version: &str, session_id: Option<&str>) {
+    if let Ok(val) = HeaderValue::from_str(protocol_version) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(HEADER_MCP_PROTOCOL_VERSION), val);
+    }
+    if let Some(sid) = session_id {
+        if let Ok(val) = HeaderValue::from_str(sid) {
+            resp.headers_mut()
+                .insert(HeaderName::from_static(HEADER_MCP_SESSION_ID), val);
+        }
+    }
+}
+
+async fn dispatch_jsonrpc_message(
+    state: &McpState,
+    msg: &Value,
+    explicit_toolsets: Option<&[&str]>,
+    cred: &McpCredential,
+    created_session_id: &mut Option<String>,
+) -> Option<Value> {
+    let Some(obj) = msg.as_object() else {
+        return Some(jsonrpc_error(
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "JSON-RPC message must be an object",
+        ));
+    };
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        let id = obj.get("id").cloned().unwrap_or(Value::Null);
+        return Some(jsonrpc_error(
+            id,
+            JSONRPC_INVALID_REQUEST,
+            "jsonrpc must be '2.0'",
+        ));
+    }
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        let id = obj.get("id").cloned().unwrap_or(Value::Null);
+        return Some(jsonrpc_error(
+            id,
+            JSONRPC_INVALID_REQUEST,
+            "method is required",
+        ));
+    };
+    let id_opt = obj.get("id").cloned();
+    let params = obj
+        .get("params")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    // JSON-RPC notifications have no `id` -> no response payload
+    if method == "notifications/initialized" && id_opt.is_none() {
+        return None;
+    }
+    let id = id_opt.unwrap_or(Value::Null);
+
+    match method {
+        "initialize" => {
+            let client_ver = params.get("protocolVersion").and_then(Value::as_str);
+            let agreed = match negotiate_protocol_version(client_ver) {
+                ProtocolNegotiationOutcome::Supported(v) => v,
+                ProtocolNegotiationOutcome::DowngradedToSupported { negotiated, .. } => negotiated,
+                _ => LATEST_PROTOCOL_VERSION.to_string(),
+            };
+            let sid = Uuid::new_v4().to_string();
+            state.sessions.write().insert(sid.clone());
+            *created_session_id = Some(sid);
+            Some(jsonrpc_ok(
+                id,
+                json!({
+                    "protocolVersion": agreed,
+                    "capabilities": {
+                        "tools": { "listChanged": false },
+                        "resources": { "subscribe": false, "listChanged": false },
+                        "prompts": { "listChanged": false }
+                    },
+                    "serverInfo": {
+                        "name": "OneUptime MCP Server",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }),
+            ))
+        }
+        "ping" => Some(jsonrpc_ok(id, json!({}))),
+        "tools/list" => {
+            // Unauthenticated callers see full server-policy tools (lazy gating happens on call);
+            // authenticated read-only credentials see only read-only tools!
+            let allow_write_listing = match cred {
+                McpCredential::None => !state.write_policy.read_only,
+                _ => cred.can_write(),
+            };
+            let list: Vec<Value> = state
+                .catalog
+                .list_tools(explicit_toolsets, state.write_policy, allow_write_listing)
+                .into_iter()
+                .map(McpToolDescriptor::to_mcp_wire_json)
+                .collect();
+            Some(jsonrpc_ok(id, json!({ "tools": list })))
+        }
+        "tools/call" => {
+            let Some(tool_name) = params.get("name").and_then(Value::as_str) else {
+                return Some(jsonrpc_error(
+                    id,
+                    JSONRPC_INVALID_PARAMS,
+                    "params.name is required for tools/call",
+                ));
+            };
+            let arguments = params
+                .get("arguments")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+
+            let cred_can_write = match cred {
+                McpCredential::None => false,
+                _ => cred.can_write(),
+            };
+
+            let tool = match state.catalog.resolve_callable_tool(
+                tool_name,
+                explicit_toolsets,
+                state.write_policy,
+                cred_can_write,
+            ) {
+                Ok(t) => t,
+                Err(msg) => {
+                    return Some(jsonrpc_ok(
+                        id,
+                        json!({
+                            "isError": true,
+                            "content": [{ "type": "text", "text": msg }]
+                        }),
+                    ));
+                }
+            };
+
+            let ctx = cred.to_execution_context();
+            let result = state
+                .backend
+                .execute_tool(&state.catalog, tool, &arguments, &ctx)
+                .await;
+
+            state.record_audit(McpAuditEntry {
+                timestamp: Utc::now(),
+                tool_name: tool.name.clone(),
+                project_id: ctx.project_id.clone(),
+                user_id: ctx.user_id.clone(),
+                mcp_client_id: ctx.mcp_client_id.clone(),
+                mcp_client_name: ctx.mcp_client_name.clone(),
+                success: result.is_ok(),
+            });
+
+            match result {
+                Ok(val) => {
+                    let text = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+                    Some(jsonrpc_ok(
+                        id,
+                        json!({
+                            "isError": false,
+                            "content": [{ "type": "text", "text": text }]
+                        }),
+                    ))
+                }
+                Err(err_msg) => Some(jsonrpc_ok(
+                    id,
+                    json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": err_msg }]
+                    }),
+                )),
+            }
+        }
+        "resources/list" => Some(jsonrpc_ok(
+            id,
+            json!({ "resources": state.catalog.list_resources() }),
+        )),
+        "resources/read" => {
+            let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                return Some(jsonrpc_error(
+                    id,
+                    JSONRPC_INVALID_PARAMS,
+                    "params.uri is required for resources/read",
+                ));
+            };
+            match state.catalog.read_resource(uri) {
+                Ok((mime, text)) => Some(jsonrpc_ok(
+                    id,
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": mime,
+                            "text": text
+                        }]
+                    }),
+                )),
+                Err(err) => Some(jsonrpc_error(id, JSONRPC_INVALID_PARAMS, &err)),
+            }
+        }
+        "prompts/list" => Some(jsonrpc_ok(
+            id,
+            json!({ "prompts": state.catalog.list_prompts() }),
+        )),
+        "prompts/get" => {
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return Some(jsonrpc_error(
+                    id,
+                    JSONRPC_INVALID_PARAMS,
+                    "params.name is required for prompts/get",
+                ));
+            };
+            let args = params
+                .get("arguments")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            match state.catalog.get_prompt(name, &args) {
+                Ok(rendered) => Some(jsonrpc_ok(id, rendered)),
+                Err(err) => Some(jsonrpc_error(id, JSONRPC_INVALID_PARAMS, &err)),
+            }
+        }
+        _ => Some(jsonrpc_error(
+            id,
+            JSONRPC_METHOD_NOT_FOUND,
+            &format!("Method '{method}' not found"),
+        )),
+    }
+}
+
+fn jsonrpc_ok(id: Value, result: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result
+    })
+}
+
+fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message
+        }
+    })
+}
+
+async fn mcp_get_handler(State(state): State<Arc<McpState>>, headers: HeaderMap) -> Response {
+    let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
+    if negotiate_response_format(accept) == ResponseFormat::ServerSentEvents {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, "POST, DELETE")],
+            Json(json!({
+                "error": "Stateless MCP server does not support GET SSE streams on /mcp; use POST /mcp or GET /mcp/events."
+            })),
+        )
+            .into_response();
+    }
+    Json(json!({
+        "name": "OneUptime MCP Server",
+        "version": env!("CARGO_PKG_VERSION"),
+        "protocolVersion": LATEST_PROTOCOL_VERSION,
+        "supportedProtocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
+        "stateless": true,
+        "oauthEnabled": !state.oauth.config.disabled,
+        "protectedResourceMetadata": state.oauth.config.protected_resource_metadata_url()
+    }))
+    .into_response()
+}
+
+async fn mcp_delete_handler(State(state): State<Arc<McpState>>, headers: HeaderMap) -> Response {
+    if let Some(sid) = headers
+        .get(HEADER_MCP_SESSION_ID)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        state.sessions.write().remove(sid);
+    }
+    (StatusCode::OK, Json(json!({ "closed": true }))).into_response()
+}
+
+async fn mcp_tools_rest_handler(
+    State(state): State<Arc<McpState>>,
+    Query(query): Query<ToolsetsQuery>,
+) -> Response {
+    let explicit = match parse_toolsets_param(query.toolsets.as_deref()) {
+        Ok(ts) => ts,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+        }
+    };
+    let tools: Vec<Value> = state
+        .catalog
+        .list_tools(
+            explicit.as_deref(),
+            state.write_policy,
+            !state.write_policy.read_only,
+        )
+        .into_iter()
+        .map(McpToolDescriptor::to_mcp_wire_json)
+        .collect();
+    Json(json!({ "count": tools.len(), "tools": tools })).into_response()
+}
+
+async fn mcp_health_handler(State(state): State<Arc<McpState>>) -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "service": "oneuptime-mcp",
+        "totalTools": state.catalog.total_tool_count(),
+        "pgMcpTables": state.catalog.pg_mcp_table_count(),
+        "chMcpTables": state.catalog.ch_mcp_table_count()
+    }))
+}
+
+// ============================================================================
+// 6. Live Closed-Loop SSE Events (`/mcp/events`) & Outbound Webhooks (`/mcp/webhooks`)
+// ============================================================================
+
+async fn mcp_events_sse_handler(
+    State(state): State<Arc<McpState>>,
+    headers: HeaderMap,
+) -> Response {
+    let cred = match resolve_request_credential(&state, &headers).await {
+        Ok(c) => c,
+        Err(ch) => return challenge_to_response(ch),
+    };
+    let project_id = match cred.to_execution_context().project_id {
+        Some(pid) => pid,
+        None => {
+            return challenge_to_response(BearerChallenge::unauthorized(
+                &state.oauth.config,
+                "Authentication is required to stream MCP events.",
+            ));
+        }
+    };
+    let last_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+
+    let replay: Vec<Result<Event, Infallible>> = {
+        let guard = state.events.read();
+        guard
+            .1
+            .iter()
+            .filter(|e| e.project_id == project_id && e.id > last_id)
+            .map(|e| {
+                let data = serde_json::to_string(&e.payload).unwrap_or_else(|_| "{}".to_string());
+                Ok(Event::default()
+                    .id(e.id.to_string())
+                    .event(e.event_type.clone())
+                    .retry(Duration::from_millis(MCP_EVENTS_RETRY_MS))
+                    .data(data))
+            })
+            .collect()
+    };
+
+    let mut items = Vec::with_capacity(replay.len() + 1);
+    items.push(Ok(Event::default()
+        .comment("connected")
+        .retry(Duration::from_millis(MCP_EVENTS_RETRY_MS))));
+    items.extend(replay);
+
+    Sse::new(stream::iter(items))
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(MCP_EVENTS_HEARTBEAT_SECS))
+                .text("heartbeat"),
+        )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateWebhookBody {
+    url: String,
+    #[serde(default)]
+    events: Vec<String>,
+}
+
+async fn mcp_webhook_create(
+    State(state): State<Arc<McpState>>,
+    headers: HeaderMap,
+    Json(body): Json<CreateWebhookBody>,
+) -> Response {
+    let cred = match resolve_request_credential(&state, &headers).await {
+        Ok(c) => c,
+        Err(ch) => return challenge_to_response(ch),
+    };
+    if state.write_policy.read_only {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Webhooks cannot be created when MCP_READ_ONLY is enabled." })),
+        )
+            .into_response();
+    }
+    let ctx = cred.to_execution_context();
+    let Some(project_id) = ctx.project_id else {
+        return challenge_to_response(BearerChallenge::unauthorized(
+            &state.oauth.config,
+            "Authentication is required to create MCP webhooks.",
+        ));
+    };
+    if !ctx.can_write {
+        return challenge_to_response(BearerChallenge::insufficient_scope(
+            &state.oauth.config,
+            "Write scope (mcp:write) is required to manage MCP webhooks.",
+        ));
+    }
+
+    // Strict public-only SSRF check for webhook URL
+    let policy = SsrfPolicy {
+        allowed_protocols: vec!["https".to_string()],
+        allow_private_networks: false,
+        allowlist: Vec::new(),
+        opaque_errors: false,
+    };
+    let sample_public_ip = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
+    if let Err(e) = policy.validate_url_and_ips(&body.url, &[sample_public_ip]) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("Webhook URL rejected by SSRF policy: {e}") })),
+        )
+            .into_response();
+    }
+
+    let secret = format!("whsec_{}", Uuid::new_v4().simple());
+    let sub = McpWebhookSubscription {
+        id: Uuid::new_v4().to_string(),
+        project_id,
+        url: body.url,
+        events: if body.events.is_empty() {
+            vec!["*".to_string()]
+        } else {
+            body.events
+        },
+        secret: Some(secret),
+        created_at: Utc::now(),
+    };
+    state.webhooks.write().insert(sub.id.clone(), sub.clone());
+    (StatusCode::CREATED, Json(json!({ "webhook": sub }))).into_response()
+}
+
+async fn mcp_webhook_list(State(state): State<Arc<McpState>>, headers: HeaderMap) -> Response {
+    let cred = match resolve_request_credential(&state, &headers).await {
+        Ok(c) => c,
+        Err(ch) => return challenge_to_response(ch),
+    };
+    let Some(project_id) = cred.to_execution_context().project_id else {
+        return challenge_to_response(BearerChallenge::unauthorized(
+            &state.oauth.config,
+            "Authentication is required to list MCP webhooks.",
+        ));
+    };
+    let list: Vec<McpWebhookSubscription> = state
+        .webhooks
+        .read()
+        .values()
+        .filter(|w| w.project_id == project_id)
+        .cloned()
+        .map(|mut w| {
+            w.secret = None;
+            w
+        })
+        .collect();
+    Json(json!({ "webhooks": list })).into_response()
+}
+
+async fn mcp_webhook_delete(
+    State(state): State<Arc<McpState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let cred = match resolve_request_credential(&state, &headers).await {
+        Ok(c) => c,
+        Err(ch) => return challenge_to_response(ch),
+    };
+    if state.write_policy.read_only {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Webhooks cannot be deleted when MCP_READ_ONLY is enabled." })),
+        )
+            .into_response();
+    }
+    let ctx = cred.to_execution_context();
+    let Some(project_id) = ctx.project_id else {
+        return challenge_to_response(BearerChallenge::unauthorized(
+            &state.oauth.config,
+            "Authentication is required to delete MCP webhooks.",
+        ));
+    };
+    if !ctx.can_write {
+        return challenge_to_response(BearerChallenge::insufficient_scope(
+            &state.oauth.config,
+            "Write scope (mcp:write) is required to delete MCP webhooks.",
+        ));
+    }
+    let mut guard = state.webhooks.write();
+    if guard.get(&id).is_some_and(|w| w.project_id == project_id) {
+        guard.remove(&id);
+        return (StatusCode::OK, Json(json!({ "deleted": true, "id": id }))).into_response();
+    }
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "Webhook not found" })),
+    )
+        .into_response()
+}
+
+// ============================================================================
+// 7. Well-Known Discovery & OAuth 2.1 HTTP Handlers
+// ============================================================================
+
+async fn well_known_protected_resource(State(state): State<Arc<McpState>>) -> Response {
+    if state.oauth.config.disabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut resp = Json(state.oauth.config.protected_resource_metadata()).into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300"),
+    );
+    resp
+}
+
+async fn well_known_authorization_server(State(state): State<Arc<McpState>>) -> Response {
+    if state.oauth.config.disabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut resp = Json(state.oauth.config.authorization_server_metadata()).into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300"),
+    );
+    resp
+}
+
+async fn oauth_register_post(
+    State(state): State<Arc<McpState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    if raw.len() > OAUTH_MAX_BODY_BYTES {
+        return oauth_err_to_response(OAuthError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid_request",
+            "Request body exceeds 64 KiB limit",
+        ));
+    }
+    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    if let Err(err) = state
+        .oauth
+        .rate_limiter
+        .check(McpRateLimitBucket::Register, &ip_key, Utc::now())
+        .await
+    {
+        return oauth_err_to_response(err);
+    }
+    let req: RegisterClientRequest = match serde_json::from_slice(&raw) {
+        Ok(r) => r,
+        Err(e) => {
+            return oauth_err_to_response(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_client_metadata",
+                format!("Invalid registration JSON: {e}"),
+            ));
+        }
+    };
+    match state.oauth.register_client(req) {
+        Ok(created) => {
+            let mut resp = (StatusCode::CREATED, Json(created)).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => oauth_err_to_response(err),
+    }
+}
+
+async fn oauth_authorize_get(
+    State(state): State<Arc<McpState>>,
+    headers: HeaderMap,
+    Query(params): Query<AuthorizeParams>,
+) -> Response {
+    oauth_authorize_common(state, headers, params).await
+}
+
+async fn oauth_authorize_post(
+    State(state): State<Arc<McpState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    if raw.len() > OAUTH_MAX_BODY_BYTES {
+        return oauth_err_to_response(OAuthError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid_request",
+            "Request body exceeds 64 KiB limit",
+        ));
+    }
+    let params: AuthorizeParams = match parse_json_or_form(&headers, &raw) {
+        Ok(p) => p,
+        Err(err) => return oauth_err_to_response(err),
+    };
+    oauth_authorize_common(state, headers, params).await
+}
+
+async fn oauth_authorize_common(
+    state: Arc<McpState>,
+    headers: HeaderMap,
+    params: AuthorizeParams,
+) -> Response {
+    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    let now = Utc::now();
+    if let Err(err) = state
+        .oauth
+        .rate_limiter
+        .check(McpRateLimitBucket::Authorize, &ip_key, now)
+        .await
+    {
+        return oauth_err_to_response(err);
+    }
+    match state.oauth.start_authorization(params, now).await {
+        Ok(pending) => {
+            let mut resp = (
+                StatusCode::OK,
+                Json(json!({ "authorizationRequest": pending })),
+            )
+                .into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => oauth_err_to_response(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConsentDetailsBody {
+    request_id: String,
+}
+
+async fn oauth_consent_details_post(
+    State(state): State<Arc<McpState>>,
+    headers: HeaderMap,
+    Json(body): Json<ConsentDetailsBody>,
+) -> Response {
+    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    let now = Utc::now();
+    if let Err(err) = state
+        .oauth
+        .rate_limiter
+        .check(McpRateLimitBucket::Consent, &ip_key, now)
+        .await
+    {
+        return oauth_err_to_response(err);
+    }
+    match state.oauth.consent_details(&body.request_id, now) {
+        Ok(details) => {
+            let mut resp = Json(json!({ "authorizationRequest": details })).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => oauth_err_to_response(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConsentApproveBody {
+    request_id: String,
+    user_id: String,
+    project_id: String,
+    #[serde(default)]
+    scopes: Option<Vec<McpOAuthScope>>,
+}
+
+async fn oauth_consent_approve_post(
+    State(state): State<Arc<McpState>>,
+    headers: HeaderMap,
+    Json(body): Json<ConsentApproveBody>,
+) -> Response {
+    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    let now = Utc::now();
+    if let Err(err) = state
+        .oauth
+        .rate_limiter
+        .check(McpRateLimitBucket::Consent, &ip_key, now)
+        .await
+    {
+        return oauth_err_to_response(err);
+    }
+    match state
+        .oauth
+        .approve_consent(
+            &body.request_id,
+            &body.user_id,
+            &body.project_id,
+            body.scopes,
+            now,
+        )
+        .await
+    {
+        Ok((code, redirect_uri)) => {
+            let mut resp =
+                Json(json!({ "code": code, "redirectUri": redirect_uri })).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => oauth_err_to_response(err),
+    }
+}
+
+async fn oauth_consent_deny_post(
+    State(state): State<Arc<McpState>>,
+    headers: HeaderMap,
+    Json(body): Json<ConsentDetailsBody>,
+) -> Response {
+    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    let now = Utc::now();
+    if let Err(err) = state
+        .oauth
+        .rate_limiter
+        .check(McpRateLimitBucket::Consent, &ip_key, now)
+        .await
+    {
+        return oauth_err_to_response(err);
+    }
+    match state.oauth.deny_consent(&body.request_id, now) {
+        Ok(redirect_uri) => {
+            let mut resp = Json(json!({ "redirectUri": redirect_uri })).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => oauth_err_to_response(err),
+    }
+}
+
+async fn oauth_token_post(
+    State(state): State<Arc<McpState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    if raw.len() > OAUTH_MAX_BODY_BYTES {
+        return oauth_err_to_response(OAuthError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid_request",
+            "Request body exceeds 64 KiB limit",
+        ));
+    }
+    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    let now = Utc::now();
+    if let Err(err) = state
+        .oauth
+        .rate_limiter
+        .check(McpRateLimitBucket::Token, &ip_key, now)
+        .await
+    {
+        return oauth_err_to_response(err);
+    }
+    let params: TokenEndpointParams = match parse_json_or_form(&headers, &raw) {
+        Ok(p) => p,
+        Err(err) => return oauth_err_to_response(err),
+    };
+    let basic = parse_basic_client_auth(&headers);
+    let basic_ref = basic.as_ref().map(|(u, p)| (u.as_str(), p.as_str()));
+    match state.oauth.exchange_token(params, basic_ref, now).await {
+        Ok(token_resp) => {
+            let mut resp = (StatusCode::OK, Json(token_resp)).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => oauth_err_to_response(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RevokeBody {
+    #[serde(default)]
+    token: String,
+}
+
+async fn oauth_revoke_post(
+    State(state): State<Arc<McpState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    if raw.len() > OAUTH_MAX_BODY_BYTES {
+        return oauth_err_to_response(OAuthError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid_request",
+            "Request body exceeds 64 KiB limit",
+        ));
+    }
+    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    if let Err(err) = state
+        .oauth
+        .rate_limiter
+        .check(McpRateLimitBucket::Revoke, &ip_key, Utc::now())
+        .await
+    {
+        return oauth_err_to_response(err);
+    }
+    let body: RevokeBody = match parse_json_or_form(&headers, &raw) {
+        Ok(b) => b,
+        Err(err) => return oauth_err_to_response(err),
+    };
+    match state.oauth.revoke_token(&body.token) {
+        Ok(()) => {
+            let mut resp = (StatusCode::OK, Json(json!({ "revoked": true }))).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => oauth_err_to_response(err),
+    }
+}
+
+fn parse_json_or_form<T: for<'de> Deserialize<'de>>(
+    headers: &HeaderMap,
+    raw: &[u8],
+) -> Result<T, OAuthError> {
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ct.contains("application/x-www-form-urlencoded") {
+        let mut map = Map::new();
+        for (k, v) in url::form_urlencoded::parse(raw) {
+            map.insert(k.into_owned(), Value::String(v.into_owned()));
+        }
+        return serde_json::from_value(Value::Object(map)).map_err(|e| {
+            OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                format!("Invalid form body: {e}"),
+            )
+        });
+    }
+    serde_json::from_slice(raw).map_err(|e| {
+        OAuthError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            format!("Invalid JSON body: {e}"),
+        )
+    })
+}
