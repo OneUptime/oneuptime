@@ -230,6 +230,11 @@ fn invalid_timezone() -> ClickHouseError {
     )
 }
 
+/// Node accepts only the names of its zone list (`Timezone.ts`, through
+/// `TimezoneAlias.isListedName`), spelled as the list spells them; that list
+/// is not ported, so this checks the shape of an IANA name instead, after
+/// trimming it, and refuses what it refuses in Node's words.
+///
 /// Validates and canonicalizes an IANA timezone name (supporting common legacy
 /// aliases like `US/Pacific-New` -> `America/Los_Angeles`, `Asia/Calcutta` ->
 /// `Asia/Kolkata`, `Etc/UTC` -> `UTC`), refusing malformed/SQL-like inputs.
@@ -568,6 +573,13 @@ pub fn unwrap_wire_scalar(value: &Value) -> &Value {
 }
 
 /// Extracts a plain string representation of a primitive or tagged scalar wire value.
+///
+/// A list or a map where one value belongs is refused. Node binds its text
+/// instead (`['a','b']` as the client writes a list, `[object Object]`), which
+/// no stored value equals, so the filter quietly matches nothing. A number is
+/// written as serde_json writes it: Node writes it with `String()`, which
+/// differs only for a float with no fraction (`1.0` is "1") or beyond 1e21,
+/// and no JSON a browser sends holds such a float.
 pub fn wire_value_to_string(value: &Value) -> Result<String, ClickHouseError> {
     let unwrapped = unwrap_wire_scalar(value);
     match unwrapped {
@@ -1180,6 +1192,9 @@ impl<'a> StatementGenerator<'a> {
     ) -> Result<Statement, ClickHouseError> {
         let mut stmt = Statement::new();
         for (key, value) in query {
+            // A null filter is no filter. Node binds null as `\N`, which
+            // ClickHouse reads as '' for a text column (so it matches the blank
+            // rows) and refuses for a number or a date column.
             if value.is_null() {
                 continue;
             }
@@ -1480,6 +1495,9 @@ impl<'a> StatementGenerator<'a> {
                 stmt.push_sql(" IS NULL)");
                 Ok(())
             }
+            // A range missing an end is refused here; Node sends it with
+            // the end's parameter unset, which ClickHouse refuses
+            // (UNKNOWN_QUERY_PARAMETER).
             K::InBetween => {
                 let start_v = obj.get("startValue").ok_or_else(|| {
                     ClickHouseError::BadQuery(format!(
@@ -1505,6 +1523,11 @@ impl<'a> StatementGenerator<'a> {
                 stmt.push_sql(&format!(" {end_op} "));
                 self.push_typed_value(stmt, col, end_v, false)
             }
+            // A value that is not a list is no list, so no filter, here and
+            // in the IncludesNone forms below (as AttributeFilterStatement's
+            // membershipValues reads one). Node's `Includes.fromJSON` iterates
+            // it instead: a text becomes the list of its characters, and a
+            // number fails to deserialize.
             K::Includes => {
                 let Some(arr) = raw_val.as_array() else {
                     return Ok(());
@@ -1751,6 +1774,9 @@ impl<'a> StatementGenerator<'a> {
         map_obj: &Map<String, Value>,
         table_alias: Option<&str>,
     ) -> Result<(), ClickHouseError> {
+        // Node also prunes KubernetesCostAllocationV1.labels on labelKeys
+        // (its mapKeysColumn); that prefilter only skips granules, so leaving
+        // it out reads more and answers the same.
         let has_attribute_keys =
             col.key == "attributes" && self.table.find_column("attributeKeys").is_some();
 
@@ -1943,6 +1969,10 @@ impl<'a> StatementGenerator<'a> {
                             );
                             return Ok(());
                         }
+                        // A threshold that is no number is refused, as
+                        // AttributeFilterStatement's `numeric` refuses one.
+                        // Node's map branch reads it with Number(): a blank is
+                        // 0, and other text NaN, which matches no row.
                         "GreaterThan" | "GreaterThanOrEqual" | "LessThan" | "LessThanOrEqual" => {
                             let sym = match op_type {
                                 "GreaterThan" => ">",
@@ -1958,6 +1988,12 @@ impl<'a> StatementGenerator<'a> {
                             stmt.push_param(ChParamType::Double, num.to_string());
                             return Ok(());
                         }
+                        // InBetween and the OrNull forms are read as their
+                        // names say. Node has no branch for them on a map key:
+                        // it compares the key's value with the operator's text
+                        // (QueryOperator.toString), so NotEqualOrNull "x"
+                        // matches the rows that equal "x", and a range matches
+                        // none.
                         "InBetween" => {
                             let start_v = obj.get("startValue").unwrap_or(&Value::Null);
                             let end_v = obj.get("endValue").unwrap_or(&Value::Null);
@@ -2046,6 +2082,9 @@ impl<'a> StatementGenerator<'a> {
                             stmt.push_text_in_list(&vals, any_kept_out_of_plan(&vals));
                             return Ok(());
                         }
+                        // Any other operator is refused. Node compares the
+                        // key's value with its text, '[object Object]' for a
+                        // list, so it quietly matches nothing.
                         other => {
                             return Err(ClickHouseError::BadQuery(format!(
                                 "Unsupported query operator {other} on map key: {map_key}"
@@ -2971,7 +3010,9 @@ impl<'a> StatementGenerator<'a> {
         let limit = if req.limit == 0 { 1000 } else { req.limit };
         let settings = QuerySettings::for_aggregate();
 
-        // Single-pass Top-K grouped query
+        // Single-pass Top-K grouped query. Node's MetricService alone reads
+        // topK (the generic AnalyticsDatabaseService ignores it); only metric
+        // charts send one, and this applies it on any table.
         if let Some(top_k) = req.top_k {
             if !req.group_by.is_empty() || has_attr_keys {
                 let stmt = self.build_single_pass_top_k_statement(
@@ -3374,6 +3415,11 @@ impl<'a> StatementGenerator<'a> {
     }
 }
 
+/// A bound given as a tagged date (`{"_type": "DateTime", ...}`) is read
+/// here. Node's comparison operators keep their value as the JSON it came
+/// in (`GreaterThan.fromJSON`), which `toValidDate` does not read, so Node
+/// falls back to the 7 days before now for such a bound: a scope looked at
+/// with an older time filter finds none of its occurrences there.
 fn resolve_exception_scope_time_bounds(
     query: &Map<String, Value>,
 ) -> (DateTime<Utc>, DateTime<Utc>) {

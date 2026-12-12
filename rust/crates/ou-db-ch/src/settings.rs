@@ -383,6 +383,9 @@ impl QuerySettings {
             parts.push(format!("optimize_use_projections = {}", u8::from(v)));
         }
 
+        // Node writes these verbatim. A key that is no setting name is left
+        // out and a quote is dropped from a text, so one cannot end the
+        // clause.
         for (key, value) in &self.additional_settings {
             if is_valid_setting_key(key) {
                 parts.push(format!("{key} = {}", value.format_sql()));
