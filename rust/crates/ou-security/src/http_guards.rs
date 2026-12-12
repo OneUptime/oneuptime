@@ -651,15 +651,26 @@ pub enum MultipartError {
         /// Exact Multer-compatible limit code (e.g. `LIMIT_FILE_SIZE`, `LIMIT_FILE_COUNT`).
         code: &'static str,
     },
-    /// Malformed `Content-Type`, missing boundary, invalid headers, or truncated body (`400`).
-    #[error("Malformed multipart request: {0}")]
+    /// The whole body is over the route's byte limit (`413`), refused as the body
+    /// reader in front of multer refuses it, in `RequestBodyRefusal.ts`'s words.
+    #[error("{}", too_large_message(*limit))]
+    TooLarge {
+        /// The route's byte limit.
+        limit: usize,
+    },
+    /// Malformed `Content-Type`, missing boundary, invalid headers, or truncated body
+    /// (`400`): busboy's own words for what went wrong, which Node keeps out of its
+    /// answer and answers with `multipartMalformed` instead.
+    #[error(
+        "The request body is not the multipart form its Content-Type header says it is, so this did not finish. Check the body and the boundary its Content-Type names, then send the request again."
+    )]
     Malformed(String),
 }
 
 impl IntoResponse for MultipartError {
     fn into_response(self) -> Response<Body> {
         let status = match self {
-            Self::LimitExceeded { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::LimitExceeded { .. } | Self::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Malformed(_) => StatusCode::BAD_REQUEST,
         };
         (
@@ -689,13 +700,13 @@ impl MultipartFormData {
         content_type: Option<&str>,
         body: &[u8],
     ) -> Result<ParsedMultipart, MultipartError> {
-        let boundary = extract_multipart_boundary(content_type)?;
-
+        // The body is read, and held to its limit, before busboy reads its boundary.
         if body.len() > self.limits.max_body_bytes {
-            return Err(MultipartError::LimitExceeded {
-                code: "LIMIT_BODY_SIZE",
+            return Err(MultipartError::TooLarge {
+                limit: self.limits.max_body_bytes,
             });
         }
+        let boundary = extract_multipart_boundary(content_type)?;
 
         let delim = format!("--{boundary}");
         let delim_bytes = delim.as_bytes();
@@ -793,10 +804,10 @@ impl MultipartFormData {
                         code: "LIMIT_FIELD_VALUE",
                     });
                 }
-                let val = String::from_utf8(part_body.to_vec()).map_err(|_| {
-                    MultipartError::Malformed("Field is not valid UTF-8".to_string())
-                })?;
-                parsed.fields.push(MultipartField { name, value: val });
+                // busboy decodes a field as UTF-8 the way `Buffer#utf8Slice` does:
+                // what is not UTF-8 becomes U+FFFD, and the form is still read.
+                let value = String::from_utf8_lossy(part_body).into_owned();
+                parsed.fields.push(MultipartField { name, value });
             }
         }
 
@@ -821,8 +832,8 @@ impl MultipartFormData {
 
         let (mut parts, body) = req.into_parts();
         let Ok(raw) = axum::body::to_bytes(body, self.limits.max_body_bytes).await else {
-            return MultipartError::LimitExceeded {
-                code: "LIMIT_BODY_SIZE",
+            return MultipartError::TooLarge {
+                limit: self.limits.max_body_bytes,
             }
             .into_response();
         };

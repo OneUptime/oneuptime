@@ -785,3 +785,94 @@ fn a_cloud_events_handshake_is_told_by_which_headers_were_sent() -> TestResult {
     ));
     Ok(())
 }
+
+/// Node reads a multipart body with a byte limit before busboy sees it, then
+/// answers busboy's malformed-body errors with `multipartMalformed` and a body over
+/// the limit as any other body over it; busboy reads a field that is not UTF-8
+/// with U+FFFD in place of what it cannot read.
+#[tokio::test]
+async fn multipart_bodies_are_read_and_refused_as_node_does() -> TestResult {
+    let malformed = "The request body is not the multipart form its Content-Type header says it is, so this did not finish. Check the body and the boundary its Content-Type names, then send the request again.";
+    let parser = MultipartFormData::new(MultipartLimits {
+        max_body_bytes: 1_048_576,
+        ..MultipartLimits::default()
+    });
+    let app = Router::new()
+        .route("/upload", post(|| async { "read" }))
+        .layer(from_fn(move |req, next| parser.handle(req, next)));
+    let send = |content_type: &'static str, body: Vec<u8>| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::post("/upload")
+                        .header("content-type", content_type)
+                        .body(Body::from(body))?,
+                )
+                .await?;
+            let status = response.status();
+            Ok::<_, Box<dyn std::error::Error>>((status, json_body(response).await?))
+        }
+    };
+
+    let (status, body) = send("multipart/form-data", b"--x\r\n".to_vec()).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, serde_json::json!({ "error": malformed }));
+
+    // A form that reads, and a body that is no form at all, reach the route.
+    for (content_type, body) in [
+        (
+            "multipart/form-data; boundary=x",
+            b"--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nb\r\n--x--\r\n".to_vec(),
+        ),
+        ("application/json", b"{}".to_vec()),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/upload")
+                    .header("content-type", content_type)
+                    .body(Body::from(body))?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK, "{content_type}");
+    }
+
+    let (status, body) = send("multipart/form-data; boundary=x", vec![b'a'; 1_048_577]).await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        body,
+        serde_json::json!({ "error": "What was sent is larger than the 1\u{a0}MB OneUptime takes in one request to this address, so this did not finish. Try again with less at once." })
+    );
+    assert_eq!(
+        MultipartError::TooLarge {
+            limit: LARGE_REQUEST_BODY_BYTES
+        }
+        .to_string(),
+        "What was sent is larger than the 50 MB OneUptime takes in one request, so this did not finish. Try again with less at once, such as a smaller file."
+    );
+
+    // The limit is met before the boundary is looked for.
+    let small = MultipartFormData::new(MultipartLimits {
+        max_body_bytes: 4,
+        ..MultipartLimits::default()
+    });
+    assert_eq!(
+        small.parse(Some("multipart/form-data"), b"more than four"),
+        Err(MultipartError::TooLarge { limit: 4 })
+    );
+
+    let mut latin1 = b"--x\r\nContent-Disposition: form-data; name=\"city\"\r\n\r\nM".to_vec();
+    latin1.extend_from_slice(&[0xfc]);
+    latin1.extend_from_slice(b"nchen\r\n--x--\r\n");
+    let parsed =
+        MultipartFormData::default().parse(Some("multipart/form-data; boundary=x"), &latin1)?;
+    assert_eq!(
+        parsed.fields,
+        vec![MultipartField {
+            name: "city".to_string(),
+            value: "M\u{FFFD}nchen".to_string(),
+        }]
+    );
+    Ok(())
+}

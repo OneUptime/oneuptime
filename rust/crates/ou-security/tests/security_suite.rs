@@ -2542,9 +2542,7 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
     let ct = Some("multipart/form-data; boundary=B");
     assert_eq!(
         mp.parse(ct, &vec![b'x'; 250]),
-        Err(MultipartError::LimitExceeded {
-            code: "LIMIT_BODY_SIZE"
-        })
+        Err(MultipartError::TooLarge { limit: 200 })
     );
     assert!(matches!(
         mp.parse(
@@ -2560,10 +2558,14 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
     let mut bad_utf8_mp = b"--B\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\n".to_vec();
     bad_utf8_mp.extend_from_slice(&[0xff, 0xfe]);
     bad_utf8_mp.extend_from_slice(b"\r\n--B--\r\n");
-    assert!(matches!(
-        mp.parse(ct, &bad_utf8_mp),
-        Err(MultipartError::Malformed(_))
-    ));
+    // busboy reads a field that is not UTF-8 with U+FFFD in place of what it cannot read.
+    assert_eq!(
+        mp.parse(ct, &bad_utf8_mp)?.fields,
+        vec![MultipartField {
+            name: "f".to_string(),
+            value: "\u{FFFD}\u{FFFD}".to_string(),
+        }]
+    );
 
     // 5. CaptchaVerifier network error & non-JSON response
     let bad_hcaptcha = Router::new().route("/bad", post(|| async { (StatusCode::OK, "not-json") }));
