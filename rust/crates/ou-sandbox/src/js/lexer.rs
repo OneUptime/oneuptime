@@ -320,37 +320,88 @@ fn is_ident_continue(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
-fn read_escape(source: &str, pos: usize) -> Result<(char, usize), SandboxError> {
-    let rest = &source[pos..];
-    let mut chars = rest.chars();
-    let Some(esc) = chars.next() else {
+/// The escape after a backslash at `pos`, as JavaScript reads it: the
+/// character it writes (none for a line continuation) and where the source
+/// goes on. An escape that names no special character is the character
+/// itself (`\'`, `\a`).
+fn read_escape(source: &str, pos: usize) -> Result<(Option<char>, usize), SandboxError> {
+    let Some(esc) = source.get(pos..).and_then(|rest| rest.chars().next()) else {
         return Err(SandboxError::SyntaxError(
             "Unterminated string escape".to_string(),
         ));
     };
     let next_pos = pos + esc.len_utf8();
-    match esc {
-        'n' => Ok(('\n', next_pos)),
-        'r' => Ok(('\r', next_pos)),
-        't' => Ok(('\t', next_pos)),
-        '\\' => Ok(('\\', next_pos)),
-        '\'' => Ok(('\'', next_pos)),
-        '"' => Ok(('"', next_pos)),
-        '`' => Ok(('`', next_pos)),
-        '$' => Ok(('$', next_pos)),
-        '0' => Ok(('\0', next_pos)),
-        'u' => {
-            let hex_str = source.get(next_pos..next_pos + 4).ok_or_else(|| {
-                SandboxError::SyntaxError("Incomplete unicode escape".to_string())
+    let ch = match esc {
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        'b' => '\u{8}',
+        'f' => '\u{c}',
+        'v' => '\u{b}',
+        '0' => '\0',
+        'x' => {
+            let code = hex_digits(source, next_pos, 2).ok_or_else(|| {
+                SandboxError::SyntaxError("Invalid hexadecimal escape sequence".to_string())
             })?;
-            let code = u32::from_str_radix(hex_str, 16)
-                .map_err(|_| SandboxError::SyntaxError("Invalid unicode escape".to_string()))?;
-            let ch = char::from_u32(code)
-                .ok_or_else(|| SandboxError::SyntaxError("Invalid unicode scalar".to_string()))?;
-            Ok((ch, next_pos + 4))
+            return Ok((char::from_u32(code), next_pos + 2));
         }
-        other => Ok((other, next_pos)),
+        'u' => return read_unicode_escape(source, next_pos),
+        // A backslash before a line break joins the lines.
+        '\r' if source.as_bytes().get(next_pos) == Some(&b'\n') => {
+            return Ok((None, next_pos + 1));
+        }
+        '\r' | '\n' | '\u{2028}' | '\u{2029}' => return Ok((None, next_pos)),
+        other => other,
+    };
+    Ok((Some(ch), next_pos))
+}
+
+/// The number `count` hex digits at `pos` write, if they are there.
+fn hex_digits(source: &str, pos: usize, count: usize) -> Option<u32> {
+    let digits = source.get(pos..pos + count)?;
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
     }
+    u32::from_str_radix(digits, 16).ok()
+}
+
+/// What `\u` writes, its `u` behind `pos`: four hex digits or a code point in
+/// braces. A surrogate pair written as two escapes is one character; a lone
+/// surrogate, which a Rust string cannot hold, is U+FFFD.
+fn read_unicode_escape(source: &str, pos: usize) -> Result<(Option<char>, usize), SandboxError> {
+    let invalid = || SandboxError::SyntaxError("Invalid Unicode escape sequence".to_string());
+    if source.as_bytes().get(pos) == Some(&b'{') {
+        let digits = source
+            .get(pos + 1..)
+            .and_then(|rest| rest.split_once('}'))
+            .map(|(digits, _)| digits)
+            .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(invalid)?;
+        let code = u32::from_str_radix(digits, 16)
+            .ok()
+            .filter(|code| *code <= 0x10_ffff)
+            .ok_or_else(|| SandboxError::SyntaxError("Undefined Unicode code-point".to_string()))?;
+        return Ok((
+            Some(char::from_u32(code).unwrap_or('\u{fffd}')),
+            pos + digits.len() + 2,
+        ));
+    }
+    let unit = hex_digits(source, pos, 4).ok_or_else(invalid)?;
+    let after = pos + 4;
+    let low = (0xd800..0xdc00)
+        .contains(&unit)
+        .then(|| source.get(after..after + 2))
+        .flatten()
+        .filter(|escape| *escape == "\\u")
+        .and_then(|_| hex_digits(source, after + 2, 4))
+        .filter(|low| (0xdc00..0xe000).contains(low));
+    Ok(match low {
+        Some(low) => (
+            char::from_u32(0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)),
+            after + 6,
+        ),
+        None => (Some(char::from_u32(unit).unwrap_or('\u{fffd}')), after),
+    })
 }
 
 fn read_string(source: &str, start: usize, quote: u8) -> Result<(String, usize), SandboxError> {
@@ -364,7 +415,7 @@ fn read_string(source: &str, start: usize, quote: u8) -> Result<(String, usize),
         }
         if b == b'\\' {
             let (ch, next) = read_escape(source, pos + 1)?;
-            out.push(ch);
+            out.extend(ch);
             pos = next;
         } else {
             let ch = source[pos..]
@@ -394,7 +445,7 @@ fn read_template(source: &str, start: usize) -> Result<(RawTemplateParts, usize)
         }
         if b == b'\\' {
             let (ch, next) = read_escape(source, pos + 1)?;
-            current_text.push(ch);
+            current_text.extend(ch);
             pos = next;
         } else if b == b'$' && pos + 1 < bytes.len() && bytes[pos + 1] == b'{' {
             pos += 2;
