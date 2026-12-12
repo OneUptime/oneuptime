@@ -790,3 +790,72 @@ async fn a_french_page_keeps_its_marks_with_their_words_outside_code_and_tags() 
     );
     Ok(())
 }
+
+fn screens() -> DocsScreenManifest {
+    use ou_frontend_host::docs::ScreenAsset;
+    let mut manifest = DocsScreenManifest::default();
+    manifest.shots.insert(
+        "monitor-page".to_string(),
+        HashMap::from([
+            (
+                "en".to_string(),
+                ScreenAsset {
+                    src: "/docs/static/images/screens/en/monitor-page.webp".to_string(),
+                    width: 1200,
+                    height: 800,
+                },
+            ),
+            (
+                "de".to_string(),
+                ScreenAsset {
+                    src: "/docs/static/images/screens/de/monitor-page.webp".to_string(),
+                    width: 1200,
+                    height: 810,
+                },
+            ),
+        ]),
+    );
+    manifest
+}
+
+#[tokio::test]
+async fn raw_markdown_points_a_screen_address_at_its_picture_as_with_screen_addresses() -> TestResult
+{
+    use ou_frontend_host::docs::expand_screen_addresses_in_markdown;
+    // DocsScreenFiles.ts withScreenAddresses: `](` then white space, `screen:` and a
+    // shot's name becomes `](` and the picture's address in the page's language (the
+    // English one when the shot is not drawn in it); the rest of the image - its
+    // title - stays, and a shot with no picture keeps the address it has.
+    let manifest = screens();
+    assert_eq!(
+        expand_screen_addresses_in_markdown(
+            "![Page](screen:monitor-page \"The page\") and ![Again]( screen:monitor-page)",
+            "fr",
+            &manifest,
+        ),
+        "![Page](/docs/static/images/screens/en/monitor-page.webp \"The page\") and ![Again](/docs/static/images/screens/en/monitor-page.webp)"
+    );
+    assert_eq!(
+        expand_screen_addresses_in_markdown("![Seite](screen:monitor-page)", "de", &manifest),
+        "![Seite](/docs/static/images/screens/de/monitor-page.webp)"
+    );
+    for kept in [
+        "![Gone](screen:no-such-shot)",
+        "Write (screen:monitor-page) in prose.",
+        "![Open](screen:monitor-page",
+        "![Upper](screen:Monitor-Page)",
+        "[日本語](日本語)",
+    ] {
+        let expected = if kept == "![Open](screen:monitor-page" {
+            "![Open](/docs/static/images/screens/en/monitor-page.webp"
+        } else {
+            kept
+        };
+        assert_eq!(
+            expand_screen_addresses_in_markdown(kept, "en", &manifest),
+            expected,
+            "{kept}"
+        );
+    }
+    Ok(())
+}

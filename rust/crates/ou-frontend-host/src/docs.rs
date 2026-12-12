@@ -984,7 +984,12 @@ pub fn localize_docs_href(href: &str, lang: &str) -> String {
     format!("/docs/{resolved_lang}/{category}/{page}{suffix}")
 }
 
-/// Expands `screen:<shot>` image references inside raw markdown (for `/docs/as-markdown/*` and `llms-full.txt`).
+/// Expands `screen:<shot>` image addresses inside raw markdown (for `/docs/as-markdown/*`
+/// and `llms-full.txt`) as DocsScreenFiles.ts's withScreenAddresses does: each
+/// `](<white space>screen:<name>` - a name of lower-case words joined by `-` - becomes `](`
+/// and the shot's picture in `content_lang`, or in English when it is not drawn in it; the
+/// rest of the image (its title, its `)`) stays, and a shot with no picture keeps its
+/// address.
 pub fn expand_screen_addresses_in_markdown(
     markdown: &str,
     content_lang: &str,
@@ -992,27 +997,45 @@ pub fn expand_screen_addresses_in_markdown(
 ) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut rest = markdown;
-    while let Some(pos) = rest.find("(screen:") {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + 8..];
-        let Some(end) = after.find(')') else {
-            out.push_str(&rest[pos..]);
-            return out;
-        };
-        let shot = &after[..end];
-        if let Some(asset) = screens.resolve(shot, content_lang) {
-            out.push('(');
-            out.push_str(&asset.src);
-            out.push(')');
-        } else {
-            out.push_str("(screen:");
-            out.push_str(shot);
-            out.push(')');
+    while let Some(pos) = rest.find("](") {
+        let after = &rest[pos + 2..];
+        let spaced = after.trim_start_matches(is_js_space);
+        let shot = spaced
+            .strip_prefix("screen:")
+            .map(|named| &named[..screen_name_length(named)])
+            .filter(|name| !name.is_empty())
+            .and_then(|name| Some((name, screens.resolve(name, content_lang)?)));
+        match shot {
+            Some((name, asset)) => {
+                out.push_str(&rest[..pos]);
+                out.push_str("](");
+                out.push_str(&asset.src);
+                rest = &spaced["screen:".len() + name.len()..];
+            }
+            None => {
+                out.push_str(&rest[..pos + 2]);
+                rest = after;
+            }
         }
-        rest = &after[end + 1..];
     }
     out.push_str(rest);
     out
+}
+
+/// How long the shot's name at the start of `text` is, as DocsScreenFiles.ts's
+/// `[a-z0-9]+(?:-[a-z0-9]+)*` reads it: 0 when there is none.
+fn screen_name_length(text: &str) -> usize {
+    let word = |at: usize| {
+        text[at..]
+            .bytes()
+            .take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            .count()
+    };
+    let mut length = word(0);
+    while length > 0 && text[length..].starts_with('-') && word(length + 1) > 0 {
+        length += 1 + word(length + 1);
+    }
+    length
 }
 
 /// The UI string a callout's label is drawn with (Render.ts LABEL_KEYS) and its English
