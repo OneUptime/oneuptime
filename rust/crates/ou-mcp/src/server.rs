@@ -2141,18 +2141,12 @@ fn parse_form<T: for<'de> Deserialize<'de>>(raw: &[u8]) -> Result<T, OAuthError>
 mod tests {
     use super::*;
 
-    #[derive(Debug, Deserialize)]
-    struct Strict {
-        count: u32,
-    }
-
     /// A form whose fields do not fit the target type is an OAuth `invalid_request`. No parameter
     /// type the endpoints read can fail this way - every field is an optional string - so only a
     /// stricter type shows it.
     #[test]
     fn a_form_that_does_not_fit_is_an_invalid_request() {
-        let parsed: Result<Strict, OAuthError> = parse_form(b"count=many");
-        let refused = parsed.map(|strict| strict.count).err();
+        let refused = parse_form::<u32>(b"count=many").err();
         assert_eq!(
             refused.map(|e| (e.status, e.code.to_string())),
             Some((StatusCode::BAD_REQUEST, "invalid_request".to_string()))

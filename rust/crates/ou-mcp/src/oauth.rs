@@ -2566,7 +2566,9 @@ impl McpOAuthServer {
         };
         // Signing fails only if the claims cannot be serialized, which these fields cannot.
         let key = &self.config.token_signing_key;
-        let delegation_token = sign_hs256_jwt(&delegation_payload, key).map_err(|_| refused())?;
+        let delegation_token = sign_hs256_jwt(&delegation_payload, key)
+            .ok()
+            .ok_or_else(refused)?;
 
         Ok(AuthenticatedOAuthPrincipal {
             grant_id: grant.grant_id,
@@ -2885,5 +2887,6 @@ fn build_oauth_redirect(base: &str, params: &[(&str, &str)], state: Option<&str>
             .extend_pairs(params.iter().copied().chain(state));
         url.to_string()
     };
-    Url::parse(base).map_or_else(|_| base.to_string(), append)
+    let unparsed = base.to_string();
+    Url::parse(base).map_or(unparsed, append)
 }
