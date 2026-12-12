@@ -620,18 +620,14 @@ fn add_calendar_months(date: NaiveDate, months: i32) -> NaiveDate {
     NaiveDate::from_ymd_opt(new_year, new_month, clamped_day).unwrap_or(date)
 }
 
-/// Returns the number of days in `(year, month)`.
+/// Returns the number of days in `(year, month)` of the Gregorian calendar.
 fn days_in_month(year: i32, month: u32) -> u32 {
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-    let first_this = NaiveDate::from_ymd_opt(year, month, 1);
-    let first_next = NaiveDate::from_ymd_opt(next_year, next_month, 1);
-    match (first_this, first_next) {
-        (Some(a), Some(b)) => (b - a).num_days().max(28) as u32,
-        _ => 30,
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
     }
 }
 
@@ -1115,20 +1111,18 @@ impl LayerUtil {
 
                 let seg_s = period_start.max(effective_start);
                 let seg_e = period_end.min(window_end);
-                if seg_e > seg_s {
-                    let slices = subtract_holidays(vec![(seg_s, seg_e)], &layer.holidays);
-                    for (s, e) in slices {
-                        events.push(ScheduleEvent {
-                            user_id: layer.users[turn_idx].clone(),
-                            starts_at: s,
-                            ends_at: e,
-                            priority: layer.priority,
-                            layer_id: layer.layer_id.clone(),
-                            rotation_turn_index: turn_idx,
-                            rotation_period_starts_at_ms: period_start.timestamp_millis(),
-                            override_meta: None,
-                        });
-                    }
+                let slices = subtract_holidays(vec![(seg_s, seg_e)], &layer.holidays);
+                for (s, e) in slices.into_iter().filter(|(s, e)| e > s) {
+                    events.push(ScheduleEvent {
+                        user_id: layer.users[turn_idx].clone(),
+                        starts_at: s,
+                        ends_at: e,
+                        priority: layer.priority,
+                        layer_id: layer.layer_id.clone(),
+                        rotation_turn_index: turn_idx,
+                        rotation_period_starts_at_ms: period_start.timestamp_millis(),
+                        override_meta: None,
+                    });
                 }
 
                 turn_idx = (turn_idx + 1) % user_count;
@@ -1269,10 +1263,7 @@ impl LayerUtil {
                         }
                     }
                     // Resume 1 second after higher-priority interval ends.
-                    let after = ce + Duration::seconds(1);
-                    if after > current_start {
-                        current_start = after;
-                    }
+                    current_start = current_start.max(ce + Duration::seconds(1));
                     scan += 1;
                 }
 
