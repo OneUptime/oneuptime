@@ -312,11 +312,20 @@ pub struct PlannedUserDelivery {
 }
 
 /// An in-flight rule claim kept across crashes / failed give-backs.
+///
+/// Serialized exactly as Node keeps it in Redis (`OnCallRuleClaims.toCacheValue` in
+/// `Common/Server/Utils/OnCall/OnCallRuleClaimsInFlight.ts`):
+/// `{"claimKey", "ruleId", "claimedAt": <ms since epoch>, "owed"}`, with a missing
+/// `owed` read as `false`, so Node and Rust workers sharing one Valkey settle each
+/// other's claims.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OnCallRuleClaimInFlight {
     pub claim_key: String,
     pub rule_id: String,
+    #[serde(rename = "claimedAt")]
     pub claimed_at_ms: i64,
+    #[serde(default)]
     pub owed: bool,
 }
 
@@ -359,8 +368,10 @@ impl OnCallRuleClaimStore {
         }
     }
 
+    /// The Redis key Node keeps a log's claim under: `GlobalCache.formatKey` joins
+    /// namespace and key with `-`.
     fn cache_key(log_id: &str) -> String {
-        format!("{ON_CALL_RULE_CLAIM_CACHE_NAMESPACE}:{log_id}")
+        format!("{ON_CALL_RULE_CLAIM_CACHE_NAMESPACE}-{log_id}")
     }
 
     /// Atomically claim `(log_id, claim_key)` at `claimed_at`. Returns `true` if newly claimed.
@@ -414,34 +425,43 @@ impl OnCallRuleClaimStore {
 
     /// Keep an in-flight claim marker (best-effort Redis/cache + local mirror).
     pub async fn keep_in_flight(&self, log_id: &str, claim: OnCallRuleClaimInFlight) {
-        self.in_flight_local
-            .lock()
-            .insert(log_id.to_owned(), claim.clone());
         if let Some(cache) = &self.cache {
-            if let Ok(serialized) = serde_json::to_string(&claim) {
-                let _ = cache
-                    .set(
-                        &Self::cache_key(log_id),
-                        serialized,
-                        Duration::from_secs(ON_CALL_RULE_CLAIM_CACHE_TTL_SECS),
-                    )
-                    .await;
-            }
+            // Node's `OnCallRuleClaims.toCacheValue`. A cache that is down keeps nothing,
+            // as in Node: the local mirror still has it.
+            let kept = json!({
+                "claimKey": claim.claim_key,
+                "ruleId": claim.rule_id,
+                "claimedAt": claim.claimed_at_ms,
+                "owed": claim.owed,
+            });
+            let _ = cache
+                .set(
+                    &Self::cache_key(log_id),
+                    kept.to_string(),
+                    Duration::from_secs(ON_CALL_RULE_CLAIM_CACHE_TTL_SECS),
+                )
+                .await;
         }
+        self.in_flight_local.lock().insert(log_id.to_owned(), claim);
     }
 
-    /// Read an in-flight claim marker if present.
+    /// Read an in-flight claim marker if present: the cache's, else the local mirror's.
     pub async fn read_in_flight(&self, log_id: &str) -> Option<OnCallRuleClaimInFlight> {
         if let Some(cache) = &self.cache {
-            if let Ok(Some(raw)) = cache.get(&Self::cache_key(log_id)).await {
-                if let Ok(parsed) = serde_json::from_str::<OnCallRuleClaimInFlight>(&raw) {
-                    if !parsed.claim_key.is_empty() && parsed.claimed_at_ms > 0 {
-                        return Some(parsed);
-                    }
-                }
+            let kept = cache.get(&Self::cache_key(log_id)).await.ok().flatten();
+            if let Some(claim) = kept.as_deref().and_then(Self::from_cache_value) {
+                return Some(claim);
             }
         }
         self.in_flight_local.lock().get(log_id).cloned()
+    }
+
+    /// Node's `OnCallRuleClaims.fromCacheValue`: the kept claim, or `None` for anything
+    /// that is not one (no claim key, no positive claim moment, not JSON).
+    fn from_cache_value(value: &str) -> Option<OnCallRuleClaimInFlight> {
+        serde_json::from_str::<OnCallRuleClaimInFlight>(value)
+            .ok()
+            .filter(|claim| !claim.claim_key.is_empty() && claim.claimed_at_ms > 0)
     }
 
     /// Forget an in-flight claim marker after send handoff or give-back.
@@ -452,7 +472,15 @@ impl OnCallRuleClaimStore {
         }
     }
 
-    /// Settle a potentially orphaned in-flight claim on a subsequent tick.
+    /// Settle a potentially orphaned in-flight claim on a subsequent tick, as Node's
+    /// `UserOnCallLogService.settleRuleClaimInFlight` does:
+    ///
+    /// - a claim younger than the settle window and not owed back may still be on its way
+    ///   (it is kept *before* the claim is taken): left alone, `NotYet`;
+    /// - one whose rule wrote a notification since it was taken may have been sent: it
+    ///   stands, `Settled`;
+    /// - any other is given back when the log still holds it at the same moment
+    ///   (`GivenBack`, so the rule is sent again), and stands when it does not (`Settled`).
     pub async fn settle_in_flight_claim(
         &self,
         log_id: &str,
@@ -463,37 +491,25 @@ impl OnCallRuleClaimStore {
             return OnCallRuleClaimSettlement::Settled;
         };
 
-        let log_holds_same_claim = self
-            .claims
-            .lock()
-            .get(log_id)
-            .and_then(|m| m.get(&claim.claim_key))
-            .copied()
-            == Some(claim.claimed_at_ms);
-
-        if !log_holds_same_claim {
-            self.forget_in_flight(log_id).await;
-            return OnCallRuleClaimSettlement::Settled;
+        if !claim.owed {
+            let elapsed_ms = now.timestamp_millis() - claim.claimed_at_ms;
+            if elapsed_ms < ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS * 1_000 {
+                return OnCallRuleClaimSettlement::NotYet;
+            }
+            if notification_row_exists_since_claim {
+                self.forget_in_flight(log_id).await;
+                return OnCallRuleClaimSettlement::Settled;
+            }
         }
 
-        if claim.owed {
-            self.release_claim(log_id, &claim.claim_key, claim.claimed_at_ms);
-            self.forget_in_flight(log_id).await;
-            return OnCallRuleClaimSettlement::GivenBack;
-        }
-
-        let elapsed_ms = now.timestamp_millis() - claim.claimed_at_ms;
-        if elapsed_ms < ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS * 1_000 {
-            return OnCallRuleClaimSettlement::NotYet;
-        }
-
-        if notification_row_exists_since_claim {
-            self.forget_in_flight(log_id).await;
-            OnCallRuleClaimSettlement::Settled
-        } else {
-            self.release_claim(log_id, &claim.claim_key, claim.claimed_at_ms);
-            self.forget_in_flight(log_id).await;
+        // `release_claim` gives the claim back only while the log holds it at the very
+        // moment it was taken: Node's `isClaimTakenAt` and `releaseNotificationRuleClaim`.
+        let released = self.release_claim(log_id, &claim.claim_key, claim.claimed_at_ms);
+        self.forget_in_flight(log_id).await;
+        if released {
             OnCallRuleClaimSettlement::GivenBack
+        } else {
+            OnCallRuleClaimSettlement::Settled
         }
     }
 }
