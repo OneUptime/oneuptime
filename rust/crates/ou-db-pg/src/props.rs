@@ -1,0 +1,821 @@
+//! Caller context, permission models, subscription plans, and structured database/RBAC errors
+//! matching OneUptime's `DatabaseCommonInteractionProps` and `Permission.ts`.
+
+use crate::metadata::is_scope_exempt_permission;
+use ou_wire::{build_error_response, ErrorField, ExceptionCode, WireErrorResponse};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map};
+use std::collections::HashMap;
+use thiserror::Error;
+
+/// CRUD operation kind evaluated by the permission and query layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DatabaseRequestType {
+    /// Insert a new row.
+    Create,
+    /// Query, count, or fetch rows.
+    Read,
+    /// Modify existing row(s).
+    Update,
+    /// Soft-delete or delete row(s).
+    Delete,
+}
+
+impl DatabaseRequestType {
+    /// Lowercase operation verb for refusal messages and audit events.
+    pub const fn verb(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Read => "read",
+            Self::Update => "update",
+            Self::Delete => "delete",
+        }
+    }
+
+    /// Returns `true` for Create, Update, and Delete.
+    pub const fn is_write(self) -> bool {
+        !matches!(self, Self::Read)
+    }
+}
+
+/// Caller identity class matching `packages/Common/Types/UserType.ts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UserType {
+    /// Project API key credential.
+    #[serde(rename = "API")]
+    Api,
+    /// Interactive signed-in user or MCP OAuth delegated user.
+    User,
+    /// Instance-wide master administrator or master API key.
+    MasterAdmin,
+    /// Unauthenticated public caller.
+    Public,
+    /// Automated workflow step executing as a project principal.
+    Workflow,
+}
+
+/// Narrowing scope attached to a `UserPermission` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PermissionScope {
+    /// Reaches all records in the project (unless narrowed by labels).
+    All,
+    /// Reaches only records owned by the caller or the granting team.
+    Owned,
+    /// Reaches only records carrying one of the row's labels.
+    Labels,
+}
+
+/// Billing subscription plan tier ordered from lowest (`Free`) to highest (`Enterprise`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum PlanType {
+    /// Free tier (rank 0).
+    Free = 0,
+    /// Growth tier (rank 1).
+    Growth = 1,
+    /// Scale tier (rank 2).
+    Scale = 2,
+    /// Enterprise tier (rank 3).
+    Enterprise = 3,
+}
+
+impl PlanType {
+    /// Parses a plan tier name case-insensitively.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "free" => Some(Self::Free),
+            "growth" => Some(Self::Growth),
+            "scale" => Some(Self::Scale),
+            "enterprise" => Some(Self::Enterprise),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` if `self` satisfies a gate requiring `required`.
+    pub const fn satisfies(self, required: Self) -> bool {
+        (self as u8) >= (required as u8)
+    }
+
+    /// Canonical display name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Free => "Free",
+            Self::Growth => "Growth",
+            Self::Scale => "Scale",
+            Self::Enterprise => "Enterprise",
+        }
+    }
+}
+
+/// Single allow or block permission row granted on a team or API key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserPermission {
+    /// OneUptime `Permission` enum name (e.g. `"ReadIncident"`, `"ProjectAdmin"`).
+    pub permission: String,
+    /// Label UUIDs narrowing this allow or block row (empty = unlabelled / table-wide).
+    #[serde(default)]
+    pub label_ids: Vec<String>,
+    /// When `true`, revokes `permission` (table-wide if `label_ids` is empty, or for matching labels).
+    #[serde(default)]
+    pub is_block_permission: bool,
+    /// Optional grant scope (`All`, `Owned`, `Labels`).
+    #[serde(default)]
+    pub scope: Option<PermissionScope>,
+    /// Team ID that granted or blocked this permission row, if from a team membership.
+    #[serde(default)]
+    pub team_id: Option<String>,
+    /// Human-readable team name for refusal messages when blocked.
+    #[serde(default)]
+    pub team_name: Option<String>,
+}
+
+impl UserPermission {
+    /// Creates an allow permission row with no labels and `All` scope.
+    pub fn allow(permission: impl Into<String>) -> Self {
+        Self {
+            permission: permission.into(),
+            label_ids: Vec::new(),
+            is_block_permission: false,
+            scope: Some(PermissionScope::All),
+            team_id: None,
+            team_name: None,
+        }
+    }
+
+    /// Creates a block permission row (table-wide unless labels are added).
+    pub fn block(permission: impl Into<String>) -> Self {
+        Self {
+            permission: permission.into(),
+            label_ids: Vec::new(),
+            is_block_permission: true,
+            scope: None,
+            team_id: None,
+            team_name: None,
+        }
+    }
+
+    /// Attaches label IDs (normalized to trimmed lowercase) to this permission row.
+    pub fn with_labels<I, S>(mut self, labels: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.label_ids = labels
+            .into_iter()
+            .map(|s| s.into().trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self
+    }
+
+    /// Sets the `PermissionScope` on this row.
+    pub const fn with_scope(mut self, scope: PermissionScope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    /// Attaches the granting/blocking team ID and optional human-readable team name.
+    pub fn with_team(
+        mut self,
+        team_id: impl Into<String>,
+        team_name: Option<impl Into<String>>,
+    ) -> Self {
+        self.team_id = Some(team_id.into().trim().to_ascii_lowercase());
+        self.team_name = team_name.map(Into::into);
+        self
+    }
+
+    /// Returns `true` if this row is a block row.
+    pub const fn is_block_row(&self) -> bool {
+        self.is_block_permission
+    }
+
+    /// Returns `true` if this row is an allow row.
+    pub const fn is_allow_row(&self) -> bool {
+        !self.is_block_permission
+    }
+
+    /// Returns `true` if this row carries one or more label IDs.
+    pub fn has_labels(&self) -> bool {
+        !self.label_ids.is_empty()
+    }
+
+    /// Exact parity with `isLimitedToLabels` in `Permission.ts`:
+    /// labels narrow any row except an `Owned` row or an `All` row of a scope-exempt role.
+    pub fn is_limited_to_labels(&self) -> bool {
+        if self.label_ids.is_empty() {
+            return false;
+        }
+        if self.scope == Some(PermissionScope::Owned) {
+            return false;
+        }
+        !(self.scope == Some(PermissionScope::All) && is_scope_exempt_permission(&self.permission))
+    }
+
+    /// Exact parity with `HeldPermissionsUtil.isProjectWideRow`:
+    /// whether this allow row reaches every record of the project.
+    pub fn is_project_wide(&self) -> bool {
+        if self.is_block_permission {
+            return false;
+        }
+        if self.scope == Some(PermissionScope::Owned) {
+            return is_scope_exempt_permission(&self.permission);
+        }
+        !self.is_limited_to_labels()
+    }
+
+    /// Returns `true` if this allow row is actively scoped to owned records.
+    pub fn is_owned_scoped(&self) -> bool {
+        self.is_allow_row()
+            && self.scope == Some(PermissionScope::Owned)
+            && !is_scope_exempt_permission(&self.permission)
+    }
+}
+
+/// Global user access metadata across all projects the user belongs to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserGlobalAccessPermission {
+    /// Project UUIDs the user belongs to.
+    #[serde(default)]
+    pub project_ids: Vec<String>,
+    /// Global permissions held everywhere (e.g. `"CurrentUser"`, `"User"`).
+    #[serde(default)]
+    pub global_permissions: Vec<String>,
+}
+
+/// Per-project permission snapshot for a user or API key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserTenantAccessPermission {
+    /// Allow and block permission rows in this project.
+    #[serde(default)]
+    pub permissions: Vec<UserPermission>,
+    /// `true` when the project requires SSO sign-in that this request has not satisfied yet.
+    #[serde(default)]
+    pub is_sso_sign_in_awaited: bool,
+}
+
+/// Complete caller context matching OneUptime's `DatabaseCommonInteractionProps`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionProps {
+    /// Internal server root bypass (skips RBAC, edition, plan, and tenant isolation).
+    #[serde(default)]
+    pub is_root: bool,
+    /// Master admin bypass (still enforces `EditionPermissions` on creates/updates).
+    #[serde(default)]
+    pub is_master_admin: bool,
+    /// Identity class of the caller.
+    pub user_type: UserType,
+    /// Signed-in user's UUID, if any.
+    #[serde(default)]
+    pub user_id: Option<String>,
+    /// Active session UUID, if any.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Single-tenant project UUID, if scoped to one tenant.
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    /// `true` when the request spans multiple tenants (`is-multi-tenant-query: true`).
+    #[serde(default)]
+    pub is_multi_tenant_request: bool,
+    /// When `true`, skips `PgHooks` callbacks.
+    #[serde(default)]
+    pub ignore_hooks: bool,
+    /// When `true` (e.g. read-only MCP OAuth grant or read-only credential), refuses all writes with 422.
+    #[serde(default)]
+    pub is_read_only_credential: bool,
+    /// Global permissions and accessible project list.
+    #[serde(default)]
+    pub user_global_access_permission: Option<UserGlobalAccessPermission>,
+    /// Per-project permissions keyed by lowercase project UUID.
+    #[serde(default)]
+    pub user_tenant_access_permission: HashMap<String, UserTenantAccessPermission>,
+    /// Team UUIDs the caller is an accepted member of in the active tenant.
+    #[serde(default)]
+    pub user_team_ids: Vec<String>,
+    /// Active subscription plan for the tenant, if billing is enabled.
+    #[serde(default)]
+    pub current_plan: Option<PlanType>,
+    /// `true` when the tenant's subscription is unpaid/past-due.
+    #[serde(default)]
+    pub is_subscription_unpaid: bool,
+    /// Whether the running instance has an active Enterprise Edition license.
+    #[serde(default = "default_true")]
+    pub is_enterprise_edition: bool,
+    /// Project API key UUID for audit attribution.
+    #[serde(default)]
+    pub api_key_id: Option<String>,
+    /// Project API key or `"Master API Key"` label for audit attribution.
+    #[serde(default)]
+    pub api_key_name: Option<String>,
+    /// MCP OAuth grant UUID for audit attribution.
+    #[serde(default)]
+    pub mcp_oauth_grant_id: Option<String>,
+    /// MCP OAuth client name for audit attribution.
+    #[serde(default)]
+    pub mcp_client_name: Option<String>,
+    /// Workflow UUID for audit attribution.
+    #[serde(default)]
+    pub workflow_id: Option<String>,
+    /// Workflow name for audit attribution.
+    #[serde(default)]
+    pub workflow_name: Option<String>,
+    /// Inbound request correlation ID.
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// Whether read queries may route to a read replica.
+    #[serde(default)]
+    pub use_read_replica: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+impl Default for InteractionProps {
+    fn default() -> Self {
+        Self::public()
+    }
+}
+
+impl InteractionProps {
+    /// Creates an internal root context (`is_root: true`).
+    pub fn root() -> Self {
+        Self {
+            is_root: true,
+            is_master_admin: false,
+            user_type: UserType::MasterAdmin,
+            user_id: None,
+            session_id: None,
+            tenant_id: None,
+            is_multi_tenant_request: false,
+            ignore_hooks: false,
+            is_read_only_credential: false,
+            user_global_access_permission: None,
+            user_tenant_access_permission: HashMap::new(),
+            user_team_ids: Vec::new(),
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            is_enterprise_edition: true,
+            api_key_id: None,
+            api_key_name: None,
+            mcp_oauth_grant_id: None,
+            mcp_client_name: None,
+            workflow_id: None,
+            workflow_name: None,
+            request_id: None,
+            use_read_replica: false,
+        }
+    }
+
+    /// Creates a master-admin context (`is_master_admin: true`, subject to `EditionPermissions`).
+    pub fn master_admin(user_id: Option<impl Into<String>>) -> Self {
+        Self {
+            is_root: false,
+            is_master_admin: true,
+            user_type: UserType::MasterAdmin,
+            user_id: user_id.map(Into::into),
+            ..Self::public()
+        }
+    }
+
+    /// Creates an unauthenticated public caller context.
+    pub fn public() -> Self {
+        Self {
+            is_root: false,
+            is_master_admin: false,
+            user_type: UserType::Public,
+            user_id: None,
+            session_id: None,
+            tenant_id: None,
+            is_multi_tenant_request: false,
+            ignore_hooks: false,
+            is_read_only_credential: false,
+            user_global_access_permission: None,
+            user_tenant_access_permission: HashMap::new(),
+            user_team_ids: Vec::new(),
+            current_plan: None,
+            is_subscription_unpaid: false,
+            is_enterprise_edition: true,
+            api_key_id: None,
+            api_key_name: None,
+            mcp_oauth_grant_id: None,
+            mcp_client_name: None,
+            workflow_id: None,
+            workflow_name: None,
+            request_id: None,
+            use_read_replica: false,
+        }
+    }
+
+    /// Creates a signed-in user context scoped to a single tenant (or tenantless if `None`).
+    pub fn for_user(user_id: impl Into<String>, tenant_id: Option<impl Into<String>>) -> Self {
+        Self {
+            user_type: UserType::User,
+            user_id: Some(user_id.into().trim().to_ascii_lowercase()),
+            tenant_id: tenant_id.map(|t| t.into().trim().to_ascii_lowercase()),
+            ..Self::public()
+        }
+    }
+
+    /// Creates a project API key context pinned to `tenant_id`.
+    pub fn for_api_key(
+        tenant_id: impl Into<String>,
+        api_key_id: impl Into<String>,
+        api_key_name: Option<impl Into<String>>,
+    ) -> Self {
+        Self {
+            user_type: UserType::Api,
+            tenant_id: Some(tenant_id.into().trim().to_ascii_lowercase()),
+            api_key_id: Some(api_key_id.into().trim().to_ascii_lowercase()),
+            api_key_name: api_key_name.map(Into::into),
+            ..Self::public()
+        }
+    }
+
+    /// Returns `true` when the request carries no authenticated identity.
+    pub fn is_anonymous(&self) -> bool {
+        !self.is_root
+            && !self.is_master_admin
+            && self.user_type == UserType::Public
+            && self.user_id.is_none()
+            && self.api_key_id.is_none()
+            && self.workflow_id.is_none()
+            && self.mcp_oauth_grant_id.is_none()
+    }
+
+    /// Returns the normalized (lowercase) tenant ID if present.
+    pub fn normalized_tenant_id(&self) -> Option<String> {
+        self.tenant_id
+            .as_deref()
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| !t.is_empty())
+    }
+
+    /// Returns the tenant permission snapshot for `tenant_id` (case-insensitive lookup).
+    pub fn tenant_access(&self, tenant_id: &str) -> Option<&UserTenantAccessPermission> {
+        let lower = tenant_id.trim().to_ascii_lowercase();
+        self.user_tenant_access_permission
+            .get(&lower)
+            .or_else(|| self.user_tenant_access_permission.get(tenant_id))
+    }
+
+    /// Returns a cloned `InteractionProps` pinned to a single tenant (for multi-tenant fan-out).
+    pub fn pinned_to_tenant(&self, tenant_id: &str) -> Self {
+        let mut copy = self.clone();
+        copy.tenant_id = Some(tenant_id.trim().to_ascii_lowercase());
+        copy.is_multi_tenant_request = false;
+        copy
+    }
+
+    /// Computes audit actor attribution `(actor_type, actor_id)` for write stamping.
+    pub fn actor_attribution(&self) -> (&'static str, Option<String>) {
+        if let Some(grant_id) = &self.mcp_oauth_grant_id {
+            return ("MCPOAuth", Some(grant_id.clone()));
+        }
+        if let Some(wf_id) = &self.workflow_id {
+            return ("Workflow", Some(wf_id.clone()));
+        }
+        if let Some(key_id) = &self.api_key_id {
+            return ("APIKey", Some(key_id.clone()));
+        }
+        if self.is_master_admin {
+            if self.api_key_name.is_some() {
+                return ("MasterAPIKey", None);
+            }
+            return ("MasterAdmin", self.user_id.clone());
+        }
+        if self.is_root {
+            return ("System", self.user_id.clone());
+        }
+        if let Some(uid) = &self.user_id {
+            return ("User", Some(uid.clone()));
+        }
+        ("Public", None)
+    }
+
+    /// Stable caller key for read-your-writes tracking (`ReadReplicaRouter`).
+    pub fn writer_key(&self) -> Option<String> {
+        if let Some(uid) = &self.user_id {
+            return Some(format!("user:{}", uid.to_ascii_lowercase()));
+        }
+        if let Some(key_id) = &self.api_key_id {
+            return Some(format!("apikey:{}", key_id.to_ascii_lowercase()));
+        }
+        if let Some(wf_id) = &self.workflow_id {
+            return Some(format!("workflow:{}", wf_id.to_ascii_lowercase()));
+        }
+        if let Some(grant_id) = &self.mcp_oauth_grant_id {
+            return Some(format!("mcp:{}", grant_id.to_ascii_lowercase()));
+        }
+        None
+    }
+}
+
+/// Unified database, query compilation, RBAC, and service error with exact `ExceptionCode` mapping.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum DbError {
+    /// Invalid request data, malformed UUID, bad filter/sort/select, or SQLSTATE 23503/22P02 (`400`).
+    #[error("{0}")]
+    BadData(String),
+    /// Unique constraint violation on a `name` or `slug` column (`400`, `refusalCode: "name_taken"`).
+    #[error("{message}")]
+    NameTaken {
+        /// Human-readable message (never echoing conflicting values).
+        message: String,
+        /// Violated key column names.
+        key_columns: Vec<String>,
+        /// Postgres constraint/index name, if reported.
+        constraint: Option<String>,
+    },
+    /// Unique constraint violation on a non-name column (`400`, `refusalCode: "value_taken"`).
+    #[error("{message}")]
+    ValueTaken {
+        /// Human-readable message (never echoing conflicting values).
+        message: String,
+        /// Violated key column names.
+        key_columns: Vec<String>,
+        /// Postgres constraint/index name, if reported.
+        constraint: Option<String>,
+    },
+    /// Missing, expired, or invalid credentials (`401`).
+    #[error("{0}")]
+    NotAuthenticated(String),
+    /// Unpaid subscription, insufficient billing plan, or missing Enterprise license (`402`).
+    #[error("{0}")]
+    PaymentRequired(String),
+    /// Blocked project or forbidden operation (`403`).
+    #[error("{0}")]
+    Forbidden(String),
+    /// Record missing, cross-tenant, or unreadable by caller (`404`).
+    #[error("{0}")]
+    NotFound(String),
+    /// Requested tenant/project does not exist (`405`).
+    #[error("{0}")]
+    TenantNotFound(String),
+    /// Project requires SSO sign-in (`406`).
+    #[error("{0}")]
+    SsoRequired(String),
+    /// Resource conflict (`409`).
+    #[error("{0}")]
+    Conflict(String),
+    /// Authenticated caller lacks permission or is blocked (`422` in OneUptime!).
+    #[error("{0}")]
+    NotAuthorized(String),
+    /// Rate limit exceeded (`429`).
+    #[error("{0}")]
+    TooManyRequests(String),
+    /// Internal database or execution error (`500`).
+    #[error("{0}")]
+    Database(String),
+    /// Transient service unavailability (`503`).
+    #[error("{0}")]
+    ServiceUnavailable(String),
+    /// Database statement timeout (`504`).
+    #[error("{0}")]
+    QueryTimeout(String),
+}
+
+impl DbError {
+    /// Exact OneUptime `ExceptionCode` for this error.
+    pub const fn exception_code(&self) -> ExceptionCode {
+        match self {
+            Self::BadData(_) | Self::NameTaken { .. } | Self::ValueTaken { .. } => {
+                ExceptionCode::BadDataException
+            }
+            Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
+            Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
+            Self::Forbidden(_) => ExceptionCode::ForbiddenException,
+            Self::NotFound(_) => ExceptionCode::NotFoundException,
+            Self::TenantNotFound(_) => ExceptionCode::TenantNotFoundException,
+            Self::SsoRequired(_) => ExceptionCode::SsoAuthorizationException,
+            Self::Conflict(_) => ExceptionCode::ConflictException,
+            Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
+            Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
+            Self::Database(_) => ExceptionCode::ServerException,
+            Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
+            Self::QueryTimeout(_) => ExceptionCode::QueryTimeoutException,
+        }
+    }
+
+    /// HTTP status code matching OneUptime wire conventions.
+    pub const fn http_status(&self) -> u16 {
+        self.exception_code().http_status()
+    }
+
+    /// Builds an exact OneUptime HTTP wire error envelope via `ou_wire::build_error_response`.
+    pub fn to_wire_error(&self, field: ErrorField, request_id: Option<&str>) -> WireErrorResponse {
+        let mut details = Map::new();
+        match self {
+            Self::NameTaken {
+                key_columns,
+                constraint,
+                ..
+            } => {
+                details.insert("refusalCode".to_string(), json!("name_taken"));
+                if !key_columns.is_empty() {
+                    details.insert("keyColumns".to_string(), json!(key_columns));
+                }
+                if let Some(c) = constraint {
+                    details.insert("constraint".to_string(), json!(c));
+                }
+            }
+            Self::ValueTaken {
+                key_columns,
+                constraint,
+                ..
+            } => {
+                details.insert("refusalCode".to_string(), json!("value_taken"));
+                if !key_columns.is_empty() {
+                    details.insert("keyColumns".to_string(), json!(key_columns));
+                }
+                if let Some(c) = constraint {
+                    details.insert("constraint".to_string(), json!(c));
+                }
+            }
+            _ => {}
+        }
+        let details_opt = if details.is_empty() {
+            None
+        } else {
+            Some(&details)
+        };
+        build_error_response(
+            self.exception_code(),
+            &self.to_string(),
+            field,
+            details_opt,
+            request_id,
+            None,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn props_plans_permissions_and_error_mappings_work() {
+        assert_eq!(DatabaseRequestType::Create.verb(), "create");
+        assert_eq!(DatabaseRequestType::Read.verb(), "read");
+        assert_eq!(DatabaseRequestType::Update.verb(), "update");
+        assert_eq!(DatabaseRequestType::Delete.verb(), "delete");
+        assert!(!DatabaseRequestType::Read.is_write());
+        assert!(DatabaseRequestType::Create.is_write());
+        assert!(DatabaseRequestType::Update.is_write());
+        assert!(DatabaseRequestType::Delete.is_write());
+
+        // Plan ordering & parsing
+        assert_eq!(PlanType::parse("free"), Some(PlanType::Free));
+        assert_eq!(PlanType::parse("GROWTH"), Some(PlanType::Growth));
+        assert_eq!(PlanType::parse("Scale"), Some(PlanType::Scale));
+        assert_eq!(PlanType::parse("enterprise"), Some(PlanType::Enterprise));
+        assert_eq!(PlanType::parse("unknown"), None);
+        assert!(PlanType::Enterprise.satisfies(PlanType::Scale));
+        assert!(PlanType::Growth.satisfies(PlanType::Growth));
+        assert!(!PlanType::Free.satisfies(PlanType::Growth));
+        assert_eq!(PlanType::Free.as_str(), "Free");
+        assert_eq!(PlanType::Growth.as_str(), "Growth");
+        assert_eq!(PlanType::Scale.as_str(), "Scale");
+        assert_eq!(PlanType::Enterprise.as_str(), "Enterprise");
+
+        // UserPermission label & scope semantics
+        let wide = UserPermission::allow("ReadIncident");
+        assert!(wide.is_allow_row());
+        assert!(!wide.is_block_row());
+        assert!(!wide.has_labels());
+        assert!(!wide.is_limited_to_labels());
+        assert!(wide.is_project_wide());
+        assert!(!wide.is_owned_scoped());
+
+        let labelled = UserPermission::allow("ReadIncident").with_labels(["LBL-1"]);
+        assert!(labelled.has_labels());
+        assert!(labelled.is_limited_to_labels());
+        assert!(!labelled.is_project_wide());
+
+        let owned = UserPermission::allow("ReadIncident")
+            .with_scope(PermissionScope::Owned)
+            .with_labels(["lbl-ignored"])
+            .with_team("TEAM-1", Some("SRE"));
+        assert!(!owned.is_limited_to_labels());
+        assert!(!owned.is_project_wide());
+        assert!(owned.is_owned_scoped());
+        assert_eq!(owned.team_id.as_deref(), Some("team-1"));
+        assert_eq!(owned.team_name.as_deref(), Some("SRE"));
+
+        // Scope-exempt role stays project-wide even with Owned or labels+All
+        let admin_owned = UserPermission::allow("ProjectAdmin").with_scope(PermissionScope::Owned);
+        assert!(admin_owned.is_project_wide());
+        assert!(!admin_owned.is_owned_scoped());
+        let owner_labels = UserPermission::allow("ProjectOwner").with_labels(["lbl-1"]);
+        assert!(!owner_labels.is_limited_to_labels());
+        assert!(owner_labels.is_project_wide());
+
+        let blk = UserPermission::block("DeleteIncident");
+        assert!(blk.is_block_row());
+        assert!(!blk.is_project_wide());
+
+        // InteractionProps constructors & attribution
+        let pub_props = InteractionProps::default();
+        assert!(pub_props.is_anonymous());
+        assert_eq!(pub_props.actor_attribution(), ("Public", None));
+        assert_eq!(pub_props.writer_key(), None);
+
+        let root = InteractionProps::root();
+        assert!(!root.is_anonymous());
+        assert_eq!(root.actor_attribution(), ("System", None));
+
+        let mut ma = InteractionProps::master_admin(Some("u-1"));
+        assert_eq!(ma.actor_attribution(), ("MasterAdmin", Some("u-1".into())));
+        ma.api_key_name = Some("Master API Key".into());
+        assert_eq!(ma.actor_attribution(), ("MasterAPIKey", None));
+
+        let mut user = InteractionProps::for_user("U-1", Some("P-1"));
+        assert!(!user.is_anonymous());
+        assert_eq!(user.normalized_tenant_id().as_deref(), Some("p-1"));
+        assert_eq!(user.actor_attribution(), ("User", Some("u-1".into())));
+        assert_eq!(user.writer_key().as_deref(), Some("user:u-1"));
+        user.user_tenant_access_permission.insert(
+            "p-1".to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![wide],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        assert!(user.tenant_access("P-1").is_some());
+        let pinned = user.pinned_to_tenant("P-2");
+        assert_eq!(pinned.tenant_id.as_deref(), Some("p-2"));
+        assert!(!pinned.is_multi_tenant_request);
+
+        let key = InteractionProps::for_api_key("P-1", "K-1", Some("CI Key"));
+        assert_eq!(key.actor_attribution(), ("APIKey", Some("k-1".into())));
+        assert_eq!(key.writer_key().as_deref(), Some("apikey:k-1"));
+
+        let mut wf = InteractionProps::public();
+        wf.user_type = UserType::Workflow;
+        wf.workflow_id = Some("wf-1".into());
+        assert_eq!(wf.actor_attribution(), ("Workflow", Some("wf-1".into())));
+        assert_eq!(wf.writer_key().as_deref(), Some("workflow:wf-1"));
+
+        let mut mcp = InteractionProps::public();
+        mcp.user_type = UserType::User;
+        mcp.mcp_oauth_grant_id = Some("g-1".into());
+        assert_eq!(mcp.actor_attribution(), ("MCPOAuth", Some("g-1".into())));
+        assert_eq!(mcp.writer_key().as_deref(), Some("mcp:g-1"));
+
+        // DbError HTTP status & wire envelopes
+        let cases = [
+            (DbError::BadData("bad".into()), 400),
+            (
+                DbError::NameTaken {
+                    message: "Name taken".into(),
+                    key_columns: vec!["name".into()],
+                    constraint: Some("uq_name".into()),
+                },
+                400,
+            ),
+            (
+                DbError::ValueTaken {
+                    message: "Value taken".into(),
+                    key_columns: vec!["email".into()],
+                    constraint: Some("uq_email".into()),
+                },
+                400,
+            ),
+            (DbError::NotAuthenticated("login".into()), 401),
+            (DbError::PaymentRequired("upgrade".into()), 402),
+            (DbError::Forbidden("blocked".into()), 403),
+            (DbError::NotFound("missing".into()), 404),
+            (DbError::TenantNotFound("no tenant".into()), 405),
+            (DbError::SsoRequired("sso".into()), 406),
+            (DbError::Conflict("conflict".into()), 409),
+            (DbError::NotAuthorized("denied".into()), 422),
+            (DbError::TooManyRequests("slow down".into()), 429),
+            (DbError::Database("db boom".into()), 500),
+            (DbError::ServiceUnavailable("down".into()), 503),
+            (DbError::QueryTimeout("timeout".into()), 504),
+        ];
+        for (err, expected_status) in cases {
+            assert_eq!(err.http_status(), expected_status);
+            let wire = err.to_wire_error(ErrorField::Message, Some("deadbeef-1234"));
+            assert_eq!(wire.status, expected_status);
+        }
+        let nt_wire = DbError::NameTaken {
+            message: "Name taken".into(),
+            key_columns: vec!["name".into()],
+            constraint: Some("uq_name".into()),
+        }
+        .to_wire_error(ErrorField::Message, None);
+        assert_eq!(nt_wire.body["refusalCode"], json!("name_taken"));
+        let vt_wire = DbError::ValueTaken {
+            message: "Value taken".into(),
+            key_columns: vec!["email".into()],
+            constraint: Some("uq_email".into()),
+        }
+        .to_wire_error(ErrorField::Message, None);
+        assert_eq!(vt_wire.body["refusalCode"], json!("value_taken"));
+    }
+}

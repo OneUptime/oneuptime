@@ -1959,10 +1959,18 @@ version = "18.7.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "ou-cache",
+ "ou-crypto",
+ "ou-schema-ir",
+ "ou-wire",
+ "parking_lot",
+ "rand 0.8.8",
  "serde",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",
+ "tracing",
  "uuid",
 ]
 

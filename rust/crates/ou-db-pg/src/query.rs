@@ -1,0 +1,3074 @@
+//! 100% parameterized PostgreSQL SQL compiler (`$1..$N`, ZERO user-value interpolation).
+//!
+//! Supports:
+//! - All 56 OneUptime `ObjectType` wrappers & query operators
+//! - `UUIDColumnFilter` normalization & strict Postgres UUID validation
+//! - Many-to-One relation filter rewrite (direct FK equality + nested `EXISTS`)
+//! - Many-to-Many (`EntityArray`) `EXISTS` subqueries (zero row-multiplying `JOIN`s)
+//! - Composite `owners` (`OwnedBy`), `linkedTo` (`LinkedTo`), and scalar-only `filterGroups` (`FilterGroups`)
+//! - JSONB `customFields` bound-key (`CAST($k AS TEXT)`), scalar+array `@>`, and guarded numeric ordering
+//! - `Select` sanitizer (`_id` inclusion, relation `true -> {_id: true}`, max depth `< 3`)
+//! - Default sort (`@ListOrderColumn` or `createdAt DESC`) + `_id ASC` tiebreaker
+//! - `PagedFind` execution planner (`SinglePrimaryKeyLookup`, `FlatSingleQuery`, `TwoStepToManyPaging`, `ReadApartMultiToMany`)
+//! - `CappedCount` (`LIMIT upTo + 1`), `CountByGroup` (`1..=3` cols, max `1000` groups, `hasMore`)
+//! - `RetiredColumns` query/select/sort handling and soft-delete `"deletedAt" IS NULL` default
+
+use crate::metadata::{
+    find_column, find_link_table_relation, find_relation, is_count_by_group_column,
+    is_retired_column, join_table_columns, list_order_spec, target_table_of, OwnerTableRegistry,
+};
+use crate::props::{DbError, InteractionProps};
+use chrono::{DateTime, Utc};
+use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
+use ou_wire::ObjectType;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+/// Example UUID cited in malformed UUID validation errors.
+pub const EXAMPLE_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
+/// Maximum glob patterns permitted in a single `Wildcard`/`NotWildcard` filter.
+pub const MAX_WILDCARD_PATTERNS: usize = 50;
+/// Maximum keys permitted in a single JSONB (`customFields`) query object.
+pub const MAX_JSON_QUERY_KEYS: usize = 50;
+/// Maximum values per key in a JSONB `Includes`/`Wildcard` filter.
+pub const MAX_JSON_QUERY_VALUES_PER_KEY: usize = 200;
+/// Maximum byte length of a JSONB query key.
+pub const MAX_JSON_QUERY_KEY_LENGTH: usize = 500;
+/// Maximum columns in a single `count-by-group` request.
+pub const COUNT_BY_GROUP_MAX_COLUMNS: usize = 3;
+/// Maximum groups returned by `count-by-group` (`hasMore: true` if exceeded).
+pub const COUNT_BY_GROUP_MAX_GROUPS: usize = 1_000;
+/// Maximum relation nesting depth allowed in `select` (depth `>= 3` is rejected).
+pub const MAX_SELECT_DEPTH: usize = 2;
+
+/// Regex used in Postgres SQL to guard numeric casts on arbitrary JSONB text values.
+pub const NUMERIC_TEXT_SQL_REGEX: &str = r"^\s*-?[0-9]+(\.[0-9]+)?\s*$";
+
+/// Strongly-typed bound SQL parameter (`$1..$N`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SqlParam {
+    /// `TEXT` / `VARCHAR`.
+    Text(String),
+    /// `UUID`.
+    Uuid(Uuid),
+    /// `BOOLEAN`.
+    Bool(bool),
+    /// `BIGINT` / `INTEGER`.
+    I64(i64),
+    /// `DOUBLE PRECISION` / `NUMERIC`.
+    F64(f64),
+    /// `JSONB` payload.
+    Json(Value),
+    /// `TIMESTAMPTZ`.
+    Timestamp(DateTime<Utc>),
+    /// `TEXT[]`.
+    TextArray(Vec<String>),
+    /// `UUID[]`.
+    UuidArray(Vec<Uuid>),
+    /// Explicit SQL `NULL`.
+    Null,
+}
+
+/// Fully compiled PostgreSQL statement with strictly positional `$1..$N` parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompiledSql {
+    /// Parameterized SQL string.
+    pub sql: String,
+    /// Ordered bound parameter values (`params[i]` binds to `$(i + 1)`).
+    pub params: Vec<SqlParam>,
+}
+
+/// Sequential `$1..$N` parameter allocator.
+#[derive(Debug, Default)]
+pub struct ParamBinder {
+    params: Vec<SqlParam>,
+    alias_counter: usize,
+}
+
+impl ParamBinder {
+    /// Creates an empty parameter binder.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Binds `param` and returns its PostgreSQL placeholder (`"$1"`, `"$2"`, ...).
+    pub fn push(&mut self, param: SqlParam) -> String {
+        self.params.push(param);
+        format!("${}", self.params.len())
+    }
+
+    /// Generates a unique table/subquery alias (`r1`, `r2`, ...).
+    pub fn next_alias(&mut self, prefix: &str) -> String {
+        self.alias_counter += 1;
+        format!("{prefix}{}", self.alias_counter)
+    }
+
+    /// Consumes the binder and returns all bound parameters.
+    pub fn into_params(self) -> Vec<SqlParam> {
+        self.params
+    }
+}
+
+/// Validates and double-quotes a PostgreSQL identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+pub fn quote_ident(name: &str) -> Result<String, DbError> {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return Err(DbError::BadData("Empty SQL identifier.".to_string()));
+    };
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(DbError::BadData(format!("Invalid SQL identifier: {name}")));
+    }
+    Ok(format!("\"{name}\""))
+}
+
+/// Validates a PostgreSQL UUID string, returning `400 BadData` on syntax error.
+pub fn validate_uuid(raw: &str) -> Result<Uuid, DbError> {
+    let trimmed = raw.trim();
+    Uuid::parse_str(trimmed).map_err(|_| {
+        DbError::BadData(format!(
+            "Invalid UUID \"{trimmed}\". Expected a UUID such as {EXAMPLE_UUID}."
+        ))
+    })
+}
+
+/// Extracts and validates a UUID from a bare string or `{"_type": "ObjectID", "value": "..."}` wrapper.
+pub fn extract_uuid(value: &Value) -> Result<Uuid, DbError> {
+    match value {
+        Value::String(s) => validate_uuid(s),
+        Value::Object(map) if map.get("_type").and_then(Value::as_str) == Some("ObjectID") => {
+            let raw = map.get("value").and_then(Value::as_str).ok_or_else(|| {
+                DbError::BadData(format!(
+                    "Invalid ObjectID value. Expected a UUID such as {EXAMPLE_UUID}."
+                ))
+            })?;
+            validate_uuid(raw)
+        }
+        _ => Err(DbError::BadData(format!(
+            "Expected a UUID string or ObjectID, such as {EXAMPLE_UUID}."
+        ))),
+    }
+}
+
+/// Single-pass glob-to-LIKE translator (`* -> %`, `? -> _`, literal `%`, `_`, `\`, `\*`, `\?`, `\\`).
+pub fn glob_to_like_pattern(glob: &str) -> String {
+    let mut out = String::with_capacity(glob.len() + 4);
+    let mut chars = glob.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => match chars.next() {
+                None => out.push_str(r"\\"),
+                Some(escaped) => push_escaped_like_char(&mut out, escaped),
+            },
+            '*' => out.push('%'),
+            '?' => out.push('_'),
+            other => push_escaped_like_char(&mut out, other),
+        }
+    }
+    out
+}
+
+/// Escapes `%`, `_`, and `\` so `ILIKE ... ESCAPE '\'` matches literal text.
+pub fn escape_like_literal(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4);
+    for ch in raw.chars() {
+        push_escaped_like_char(&mut out, ch);
+    }
+    out
+}
+
+fn push_escaped_like_char(out: &mut String, ch: char) {
+    match ch {
+        '\\' => out.push_str(r"\\"),
+        '%' => out.push_str(r"\%"),
+        '_' => out.push_str(r"\_"),
+        _ => out.push(ch),
+    }
+}
+
+/// Result of inspecting a query object for retired columns (`deletedByUserId`, `deletedByUser`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetiredQuerySanitization {
+    /// Query object with retired columns removed.
+    pub query: Map<String, Value>,
+    /// `true` when a retired column predicate can never match an always-NULL column.
+    pub matches_nothing: bool,
+}
+
+/// Returns `true` when a filter value matches a permanently NULL column.
+pub fn holds_for_empty_column(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Object(map) => matches!(
+            map.get("_type").and_then(Value::as_str),
+            Some(
+                "IsNull"
+                    | "EqualToOrNull"
+                    | "NotEqualOrNull"
+                    | "GreaterThanOrNull"
+                    | "LessThanOrNull"
+                    | "IncludesNoneOrNull"
+                    | "NotContains"
+                    | "NotWildcard"
+            )
+        ),
+        _ => false,
+    }
+}
+
+/// Strips retired columns from `query` (including 1-level nested relation filters).
+pub fn sanitize_retired_query(
+    table: &PgTableDescriptor,
+    query: &Map<String, Value>,
+) -> RetiredQuerySanitization {
+    let mut cleaned = Map::new();
+    let mut matches_nothing = false;
+
+    for (key, val) in query {
+        if is_retired_column(table, key) {
+            if !holds_for_empty_column(val) {
+                matches_nothing = true;
+            }
+            continue;
+        }
+        if let Some(rel) = find_relation(table, key) {
+            if let (Some(target), Some(nested)) = (target_table_of(rel), val.as_object()) {
+                if nested.get("_type").is_none() {
+                    let sub = sanitize_retired_query(target, nested);
+                    if sub.matches_nothing {
+                        matches_nothing = true;
+                    }
+                    if !sub.query.is_empty() {
+                        cleaned.insert(key.clone(), Value::Object(sub.query));
+                    }
+                    continue;
+                }
+            }
+        }
+        cleaned.insert(key.clone(), val.clone());
+    }
+
+    RetiredQuerySanitization {
+        query: cleaned,
+        matches_nothing,
+    }
+}
+
+/// Strips retired columns from `select`, returning the sanitized map and the retired names removed.
+pub fn sanitize_retired_select(
+    table: &PgTableDescriptor,
+    select: &Map<String, Value>,
+) -> (Map<String, Value>, Vec<String>) {
+    let mut cleaned = Map::new();
+    let mut retired = Vec::new();
+    for (k, v) in select {
+        if is_retired_column(table, k) {
+            retired.push(k.clone());
+        } else {
+            cleaned.insert(k.clone(), v.clone());
+        }
+    }
+    (cleaned, retired)
+}
+
+/// Strips retired columns from `sort` (including 1-level relation sorts).
+pub fn sanitize_retired_sort(
+    table: &PgTableDescriptor,
+    sort: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut cleaned = Map::new();
+    for (k, v) in sort {
+        if is_retired_column(table, k) {
+            continue;
+        }
+        if let Some(rel) = find_relation(table, k) {
+            if let (Some(target), Some(nested)) = (target_table_of(rel), v.as_object()) {
+                let mut nested_clean = Map::new();
+                for (nk, nv) in nested {
+                    if !is_retired_column(target, nk) {
+                        nested_clean.insert(nk.clone(), nv.clone());
+                    }
+                }
+                if !nested_clean.is_empty() {
+                    cleaned.insert(k.clone(), Value::Object(nested_clean));
+                }
+                continue;
+            }
+        }
+        cleaned.insert(k.clone(), v.clone());
+    }
+    cleaned
+}
+
+/// Sanitized relation entry inside a `SelectPlan`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedRelation {
+    /// Relation property name on parent table.
+    pub property_name: &'static str,
+    /// `"many-to-one"` or `"many-to-many"`.
+    pub relation_type: &'static str,
+    /// Target table name.
+    pub target_table: &'static str,
+    /// Join column (for M2O).
+    pub join_column: Option<&'static str>,
+    /// Join table (for M2M).
+    pub join_table: Option<&'static str>,
+    /// Sanitized nested scalar columns selected on the target table.
+    pub target_columns: Vec<String>,
+}
+
+/// Validated and normalized `SELECT` projection plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectPlan {
+    /// Sanitized select map (always contains `"_id": true`; entity `true` coerced to `{"_id": true}`).
+    pub select_map: Map<String, Value>,
+    /// Scalar columns selected on the root table.
+    pub scalar_columns: Vec<String>,
+    /// Many-to-One relations selected.
+    pub m2o_relations: Vec<SelectedRelation>,
+    /// Many-to-Many relations selected.
+    pub m2m_relations: Vec<SelectedRelation>,
+    /// Retired columns stripped from `select` (caller backfills as `null` in responses).
+    pub retired_columns: Vec<String>,
+}
+
+/// Sanitizes and validates a `select` object against `table`:
+/// - Strips retired columns into `retired_columns`
+/// - Always includes `_id`
+/// - Coerces relation `true` -> `{"_id": true}`
+/// - Rejects relation nesting depth `>= 3`
+pub fn sanitize_select(
+    table: &PgTableDescriptor,
+    raw_select: Option<&Map<String, Value>>,
+) -> Result<SelectPlan, DbError> {
+    let empty = Map::new();
+    let input = raw_select.unwrap_or(&empty);
+    let (without_retired, retired_columns) = sanitize_retired_select(table, input);
+
+    let mut select_map = Map::new();
+    let mut scalar_set = BTreeSet::new();
+    let mut m2o_relations = Vec::new();
+    let mut m2m_relations = Vec::new();
+
+    if find_column(table, "_id").is_some() {
+        scalar_set.insert("_id".to_string());
+        select_map.insert("_id".to_string(), Value::Bool(true));
+    }
+
+    if without_retired.is_empty() {
+        // Default projection selects all non-relation scalar columns except secret/hashed when empty.
+        for col in table.columns() {
+            scalar_set.insert(col.name.to_string());
+            select_map.insert(col.name.to_string(), Value::Bool(true));
+        }
+    } else {
+        for (key, val) in &without_retired {
+            if val == &Value::Bool(false) || val.is_null() {
+                continue;
+            }
+            if let Some(rel) = find_relation(table, key) {
+                let target = target_table_of(rel).ok_or_else(|| {
+                    DbError::BadData(format!(
+                        "Unknown target table '{}' for relation '{key}'.",
+                        rel.target_table
+                    ))
+                })?;
+                let (nested_map, target_cols) = sanitize_nested_select(target, val, 1)?;
+                select_map.insert(key.clone(), Value::Object(nested_map));
+                let entry = SelectedRelation {
+                    property_name: rel.property_name,
+                    relation_type: rel.relation_type,
+                    target_table: rel.target_table,
+                    join_column: rel.join_column,
+                    join_table: rel.join_table,
+                    target_columns: target_cols,
+                };
+                if rel.relation_type == "many-to-many" {
+                    m2m_relations.push(entry);
+                } else {
+                    if let Some(fk) = rel.join_column {
+                        scalar_set.insert(fk.to_string());
+                    }
+                    m2o_relations.push(entry);
+                }
+            } else if find_column(table, key).is_some() {
+                if !matches!(val, Value::Bool(true)) {
+                    return Err(DbError::BadData(format!(
+                        "Scalar column '{key}' on '{}' must be selected with boolean true.",
+                        table.table_name
+                    )));
+                }
+                scalar_set.insert(key.clone());
+                select_map.insert(key.clone(), Value::Bool(true));
+            } else {
+                return Err(DbError::BadData(format!(
+                    "Unknown select column '{key}' on '{}'.",
+                    table.table_name
+                )));
+            }
+        }
+    }
+
+    Ok(SelectPlan {
+        select_map,
+        scalar_columns: scalar_set.into_iter().collect(),
+        m2o_relations,
+        m2m_relations,
+        retired_columns,
+    })
+}
+
+fn sanitize_nested_select(
+    target: &PgTableDescriptor,
+    val: &Value,
+    depth: usize,
+) -> Result<(Map<String, Value>, Vec<String>), DbError> {
+    if depth > MAX_SELECT_DEPTH {
+        return Err(DbError::BadData(format!(
+            "Select nesting depth {} exceeds maximum allowed depth of {}.",
+            depth, MAX_SELECT_DEPTH
+        )));
+    }
+
+    // Coerce relation: true -> { "_id": true }
+    if val == &Value::Bool(true) {
+        let mut map = Map::new();
+        map.insert("_id".to_string(), Value::Bool(true));
+        return Ok((map, vec!["_id".to_string()]));
+    }
+
+    let obj = val.as_object().ok_or_else(|| {
+        DbError::BadData(format!(
+            "Relation select for '{}' must be true or an object.",
+            target.table_name
+        ))
+    })?;
+
+    let mut out_map = Map::new();
+    let mut cols = BTreeSet::new();
+    cols.insert("_id".to_string());
+    out_map.insert("_id".to_string(), Value::Bool(true));
+
+    for (k, v) in obj {
+        if v == &Value::Bool(false) || v.is_null() {
+            continue;
+        }
+        if is_retired_column(target, k) {
+            return Err(DbError::BadData(format!(
+                "Cannot select retired column '{k}' through relation '{}'.",
+                target.table_name
+            )));
+        }
+        if let Some(sub_rel) = find_relation(target, k) {
+            let sub_target = target_table_of(sub_rel).ok_or_else(|| {
+                DbError::BadData(format!(
+                    "Unknown relation target '{}'.",
+                    sub_rel.target_table
+                ))
+            })?;
+            let (sub_map, _) = sanitize_nested_select(sub_target, v, depth + 1)?;
+            out_map.insert(k.clone(), Value::Object(sub_map));
+            if let Some(fk) = sub_rel.join_column {
+                cols.insert(fk.to_string());
+            }
+        } else if find_column(target, k).is_some() {
+            cols.insert(k.clone());
+            out_map.insert(k.clone(), Value::Bool(true));
+        } else {
+            return Err(DbError::BadData(format!(
+                "Unknown column '{k}' on related table '{}'.",
+                target.table_name
+            )));
+        }
+    }
+
+    Ok((out_map, cols.into_iter().collect()))
+}
+
+/// Sort direction (`ASC` or `DESC`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortDirection {
+    /// Ascending (`1` / `"ASC"`).
+    Asc,
+    /// Descending (`-1` / `"DESC"`).
+    Desc,
+}
+
+impl SortDirection {
+    /// Parses a OneUptime wire sort value (`1`, `-1`, `"ASC"`, `"DESC"`).
+    pub fn parse(val: &Value) -> Result<Self, DbError> {
+        match val {
+            Value::Number(n) if n.as_i64() == Some(1) => Ok(Self::Asc),
+            Value::Number(n) if n.as_i64() == Some(-1) => Ok(Self::Desc),
+            Value::String(s) => match s.trim().to_ascii_uppercase().as_str() {
+                "ASC" | "1" => Ok(Self::Asc),
+                "DESC" | "-1" => Ok(Self::Desc),
+                _ => Err(DbError::BadData(format!(
+                    "Invalid sort direction \"{s}\". Expected ASC, DESC, 1, or -1."
+                ))),
+            },
+            _ => Err(DbError::BadData(
+                "Invalid sort direction. Expected ASC, DESC, 1, or -1.".to_string(),
+            )),
+        }
+    }
+
+    /// SQL keyword.
+    pub const fn as_sql(self) -> &'static str {
+        match self {
+            Self::Asc => "ASC",
+            Self::Desc => "DESC",
+        }
+    }
+}
+
+/// Single validated sort key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortItem {
+    /// Column name on root table.
+    pub column: String,
+    /// Sort direction.
+    pub direction: SortDirection,
+}
+
+/// Validates and compiles `ORDER BY` clauses:
+/// - Applies default sort (`@ListOrderColumn` / `NUMBERED_LIST_TABLES` or `createdAt DESC`)
+/// - Always appends `"_id" ASC` deterministic tiebreaker
+pub fn compile_sort(
+    table: &PgTableDescriptor,
+    alias: &str,
+    raw_sort: Option<&Map<String, Value>>,
+) -> Result<(Vec<SortItem>, String), DbError> {
+    let empty = Map::new();
+    let cleaned = sanitize_retired_sort(table, raw_sort.unwrap_or(&empty));
+
+    let mut items = Vec::new();
+    if cleaned.is_empty() {
+        if let Some(spec) = list_order_spec(table.table_name) {
+            if find_column(table, spec.column).is_some() {
+                items.push(SortItem {
+                    column: spec.column.to_string(),
+                    direction: if spec.descending {
+                        SortDirection::Desc
+                    } else {
+                        SortDirection::Asc
+                    },
+                });
+            }
+        } else if find_column(table, "createdAt").is_some() {
+            items.push(SortItem {
+                column: "createdAt".to_string(),
+                direction: SortDirection::Desc,
+            });
+        }
+    } else {
+        for (col_name, dir_val) in &cleaned {
+            if find_column(table, col_name).is_none() {
+                return Err(DbError::BadData(format!(
+                    "Unknown sort column '{col_name}' on '{}'.",
+                    table.table_name
+                )));
+            }
+            let direction = SortDirection::parse(dir_val)?;
+            items.push(SortItem {
+                column: col_name.clone(),
+                direction,
+            });
+        }
+    }
+
+    if find_column(table, "_id").is_some() && !items.iter().any(|i| i.column == "_id") {
+        items.push(SortItem {
+            column: "_id".to_string(),
+            direction: SortDirection::Asc,
+        });
+    }
+
+    let mut parts = Vec::with_capacity(items.len());
+    for item in &items {
+        let qcol = quote_ident(&item.column)?;
+        parts.push(format!("{alias}.{qcol} {}", item.direction.as_sql()));
+    }
+    Ok((items, parts.join(", ")))
+}
+
+/// Additional parameterized SQL fragment injected by RBAC (e.g. label/owned/parent scope).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScopePredicate {
+    /// Always false (empty grant set).
+    False,
+    /// `NOT EXISTS` labelled block on a table with a `labels` join table.
+    NotHasAnyLabel {
+        /// Join table name (e.g. `"IncidentLabel"`).
+        join_table: String,
+        /// Source FK column (e.g. `"incidentId"`).
+        source_fk: String,
+        /// Target FK column (`"labelId"`).
+        target_fk: String,
+        /// Blocked label UUIDs.
+        label_ids: Vec<Uuid>,
+    },
+    /// `EXISTS` label grant on a table with a `labels` join table.
+    HasAnyLabel {
+        /// Join table name.
+        join_table: String,
+        /// Source FK column.
+        source_fk: String,
+        /// Target FK column.
+        target_fk: String,
+        /// Allowed label UUIDs.
+        label_ids: Vec<Uuid>,
+    },
+    /// `EXISTS` owner grant on user/team owner tables (using strictly grant-row `team_ids`).
+    OwnedByGrant {
+        /// User owner table name.
+        owner_user_table: String,
+        /// Team owner table name.
+        owner_team_table: String,
+        /// Resource FK column in owner tables.
+        fk_column: String,
+        /// Caller's user UUID, if any.
+        user_id: Option<Uuid>,
+        /// Strictly the team UUIDs from the granting `Owned` permission rows.
+        grant_team_ids: Vec<Uuid>,
+    },
+    /// `@CanAccessIfCanReadOn` parent inheritance subquery.
+    ParentReadable {
+        /// FK column on child table.
+        child_fk_column: String,
+        /// Target parent table name.
+        parent_table: String,
+        /// Nested scope predicates evaluated against the parent table alias.
+        parent_predicates: Vec<ScopePredicate>,
+    },
+    /// Logical OR of two or more predicates (e.g. Label Grant OR Owned Grant).
+    Or(Vec<ScopePredicate>),
+    /// Logical AND of predicates.
+    And(Vec<ScopePredicate>),
+}
+
+impl ScopePredicate {
+    /// Compiles this RBAC scope predicate into a parameterized SQL boolean expression.
+    pub fn compile(&self, alias: &str, binder: &mut ParamBinder) -> Result<String, DbError> {
+        match self {
+            Self::False => Ok("FALSE".to_string()),
+            Self::NotHasAnyLabel {
+                join_table,
+                source_fk,
+                target_fk,
+                label_ids,
+            } => {
+                if label_ids.is_empty() {
+                    return Ok("TRUE".to_string());
+                }
+                let jt = quote_ident(join_table)?;
+                let sfk = quote_ident(source_fk)?;
+                let tfk = quote_ident(target_fk)?;
+                let sub = binder.next_alias("lb");
+                let p = binder.push(SqlParam::UuidArray(label_ids.clone()));
+                Ok(format!(
+                    "NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\" AND {sub}.{tfk} = ANY({p}::uuid[]))"
+                ))
+            }
+            Self::HasAnyLabel {
+                join_table,
+                source_fk,
+                target_fk,
+                label_ids,
+            } => {
+                if label_ids.is_empty() {
+                    return Ok("FALSE".to_string());
+                }
+                let jt = quote_ident(join_table)?;
+                let sfk = quote_ident(source_fk)?;
+                let tfk = quote_ident(target_fk)?;
+                let sub = binder.next_alias("lg");
+                let p = binder.push(SqlParam::UuidArray(label_ids.clone()));
+                Ok(format!(
+                    "EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\" AND {sub}.{tfk} = ANY({p}::uuid[]))"
+                ))
+            }
+            Self::OwnedByGrant {
+                owner_user_table,
+                owner_team_table,
+                fk_column,
+                user_id,
+                grant_team_ids,
+            } => {
+                let fk = quote_ident(fk_column)?;
+                let mut branches = Vec::new();
+                if let Some(uid) = user_id {
+                    let ut = quote_ident(owner_user_table)?;
+                    let sub = binder.next_alias("ou");
+                    let p = binder.push(SqlParam::Uuid(*uid));
+                    branches.push(format!(
+                        "EXISTS (SELECT 1 FROM {ut} {sub} WHERE {sub}.{fk} = {alias}.\"_id\" AND {sub}.\"deletedAt\" IS NULL AND {sub}.\"userId\" = {p})"
+                    ));
+                }
+                if !grant_team_ids.is_empty() {
+                    let tt = quote_ident(owner_team_table)?;
+                    let sub = binder.next_alias("ot");
+                    let p = binder.push(SqlParam::UuidArray(grant_team_ids.clone()));
+                    branches.push(format!(
+                        "EXISTS (SELECT 1 FROM {tt} {sub} WHERE {sub}.{fk} = {alias}.\"_id\" AND {sub}.\"deletedAt\" IS NULL AND {sub}.\"teamId\" = ANY({p}::uuid[]))"
+                    ));
+                }
+                if branches.is_empty() {
+                    Ok("FALSE".to_string())
+                } else {
+                    Ok(format!("({})", branches.join(" OR ")))
+                }
+            }
+            Self::ParentReadable {
+                child_fk_column,
+                parent_table,
+                parent_predicates,
+            } => {
+                let fk = quote_ident(child_fk_column)?;
+                let pt = quote_ident(parent_table)?;
+                let sub = binder.next_alias("pr");
+                let mut conds = vec![
+                    format!("{sub}.\"_id\" = {alias}.{fk}"),
+                    format!("{sub}.\"deletedAt\" IS NULL"),
+                ];
+                for pred in parent_predicates {
+                    conds.push(pred.compile(&sub, binder)?);
+                }
+                Ok(format!(
+                    "EXISTS (SELECT 1 FROM {pt} {sub} WHERE {})",
+                    conds.join(" AND ")
+                ))
+            }
+            Self::Or(items) => {
+                if items.is_empty() {
+                    return Ok("FALSE".to_string());
+                }
+                let mut parts = Vec::with_capacity(items.len());
+                for item in items {
+                    parts.push(item.compile(alias, binder)?);
+                }
+                Ok(format!("({})", parts.join(" OR ")))
+            }
+            Self::And(items) => {
+                if items.is_empty() {
+                    return Ok("TRUE".to_string());
+                }
+                let mut parts = Vec::with_capacity(items.len());
+                for item in items {
+                    parts.push(item.compile(alias, binder)?);
+                }
+                Ok(format!("({})", parts.join(" AND ")))
+            }
+        }
+    }
+}
+
+/// One scoped query branch (single tenant, or one project inside a multi-tenant ORed read).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScopedQueryBranch {
+    /// Sanitized query map for this branch.
+    pub query: Map<String, Value>,
+    /// RBAC scope predicates ANDed onto this branch.
+    pub scope_predicates: Vec<ScopePredicate>,
+}
+
+/// Options governing `WHERE` compilation.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WhereOptions {
+    /// When `false` (default), appends `alias."deletedAt" IS NULL` if the table has `deletedAt`.
+    pub include_deleted: bool,
+    /// Internal guard forbidding `MultiSearch` inside nested relation filters.
+    pub in_nested_relation: bool,
+    /// Internal guard restricting `FilterGroups` to scalar-only filters.
+    pub scalar_only: bool,
+}
+
+/// Compiles one or more `ScopedQueryBranch`es into a combined parameterized `WHERE` expression.
+pub fn compile_branches_where(
+    table: &PgTableDescriptor,
+    alias: &str,
+    branches: &[ScopedQueryBranch],
+    props: &InteractionProps,
+    include_deleted: bool,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    if branches.is_empty() {
+        return Ok("FALSE".to_string());
+    }
+    let opts = WhereOptions {
+        include_deleted,
+        in_nested_relation: false,
+        scalar_only: false,
+    };
+    if branches.len() == 1 {
+        return compile_single_branch_where(table, alias, &branches[0], props, opts, binder);
+    }
+    let mut compiled = Vec::with_capacity(branches.len());
+    for branch in branches {
+        let frag = compile_single_branch_where(table, alias, branch, props, opts, binder)?;
+        compiled.push(format!("({frag})"));
+    }
+    Ok(format!("({})", compiled.join(" OR ")))
+}
+
+fn compile_single_branch_where(
+    table: &PgTableDescriptor,
+    alias: &str,
+    branch: &ScopedQueryBranch,
+    props: &InteractionProps,
+    opts: WhereOptions,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let mut clauses = Vec::new();
+    if !opts.include_deleted && find_column(table, "deletedAt").is_some() {
+        clauses.push(format!("{alias}.\"deletedAt\" IS NULL"));
+    }
+
+    let retired = sanitize_retired_query(table, &branch.query);
+    if retired.matches_nothing {
+        return Ok("FALSE".to_string());
+    }
+
+    for (key, val) in &retired.query {
+        let frag = compile_field_predicate(table, alias, key, val, props, opts, binder)?;
+        clauses.push(frag);
+    }
+
+    for pred in &branch.scope_predicates {
+        clauses.push(pred.compile(alias, binder)?);
+    }
+
+    if clauses.is_empty() {
+        Ok("TRUE".to_string())
+    } else {
+        Ok(clauses.join(" AND "))
+    }
+}
+
+fn compile_field_predicate(
+    table: &PgTableDescriptor,
+    alias: &str,
+    key: &str,
+    val: &Value,
+    props: &InteractionProps,
+    opts: WhereOptions,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    // 1. Composite top-level filters: owners (OwnedBy), linkedTo (LinkedTo), filterGroups (FilterGroups)
+    if let Some(tag) = val
+        .as_object()
+        .and_then(|m| m.get("_type"))
+        .and_then(Value::as_str)
+    {
+        match ObjectType::parse(tag) {
+            Some(ObjectType::OwnedBy) => {
+                if opts.scalar_only || opts.in_nested_relation {
+                    return Err(DbError::BadData(
+                        "OwnedBy filter is only permitted at the top level of a query.".to_string(),
+                    ));
+                }
+                return compile_owned_by(table, alias, val, props, binder);
+            }
+            Some(ObjectType::LinkedTo) => {
+                if opts.scalar_only || opts.in_nested_relation {
+                    return Err(DbError::BadData(
+                        "LinkedTo filter is only permitted at the top level of a query."
+                            .to_string(),
+                    ));
+                }
+                return compile_linked_to(table, alias, val, binder);
+            }
+            Some(ObjectType::FilterGroups) => {
+                if opts.scalar_only || opts.in_nested_relation {
+                    return Err(DbError::BadData(
+                        "FilterGroups cannot be nested inside another FilterGroups or relation filter."
+                            .to_string(),
+                    ));
+                }
+                return compile_filter_groups(table, alias, val, props, binder);
+            }
+            Some(ObjectType::MultiSearch) => {
+                if opts.in_nested_relation {
+                    return Err(DbError::BadData(
+                        "MultiSearch is not allowed inside nested relation filters.".to_string(),
+                    ));
+                }
+                return compile_multi_search(table, alias, val, binder);
+            }
+            _ => {}
+        }
+    }
+
+    // Also handle top-level key names "owners", "linkedTo", "filterGroups" if passed without _type tag
+    if key == "owners" && find_column(table, "owners").is_none() {
+        if opts.scalar_only || opts.in_nested_relation {
+            return Err(DbError::BadData(
+                "owners filter is only permitted at the top level.".to_string(),
+            ));
+        }
+        return compile_owned_by(table, alias, val, props, binder);
+    }
+    if key == "linkedTo" && find_column(table, "linkedTo").is_none() {
+        if opts.scalar_only || opts.in_nested_relation {
+            return Err(DbError::BadData(
+                "linkedTo filter is only permitted at the top level.".to_string(),
+            ));
+        }
+        return compile_linked_to(table, alias, val, binder);
+    }
+    if key == "filterGroups" && find_column(table, "filterGroups").is_none() {
+        if opts.scalar_only || opts.in_nested_relation {
+            return Err(DbError::BadData(
+                "filterGroups cannot be nested.".to_string(),
+            ));
+        }
+        return compile_filter_groups(table, alias, val, props, binder);
+    }
+
+    // 2. Relation filters (Many-to-One & Many-to-Many)
+    if let Some(rel) = find_relation(table, key) {
+        if opts.scalar_only {
+            return Err(DbError::BadData(format!(
+                "Relation filter '{key}' is not allowed inside FilterGroups (scalar columns only)."
+            )));
+        }
+        return compile_relation_filter(table, alias, rel, val, props, binder);
+    }
+
+    // 3. Scalar / JSONB column filters
+    let col = find_column(table, key).ok_or_else(|| {
+        DbError::BadData(format!(
+            "Unknown query column '{key}' on '{}'.",
+            table.table_name
+        ))
+    })?;
+
+    if col.sql_type == "jsonb" {
+        if let Some(obj) = val.as_object() {
+            if obj.get("_type").is_none() {
+                return compile_jsonb_object_filter(alias, col, obj, binder);
+            }
+        }
+    }
+
+    compile_scalar_column_filter(alias, col, val, binder)
+}
+
+fn compile_multi_search(
+    table: &PgTableDescriptor,
+    alias: &str,
+    val: &Value,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let map = val
+        .as_object()
+        .ok_or_else(|| DbError::BadData("MultiSearch must be an object.".to_string()))?;
+    let term = map.get("value").and_then(Value::as_str).unwrap_or("");
+    let fields = map
+        .get("fields")
+        .and_then(Value::as_array)
+        .ok_or_else(|| DbError::BadData("MultiSearch requires a 'fields' array.".to_string()))?;
+    if fields.is_empty() {
+        return Err(DbError::BadData(
+            "MultiSearch requires at least one field.".to_string(),
+        ));
+    }
+    let like_val = format!("%{}%", escape_like_literal(term));
+    let p = binder.push(SqlParam::Text(like_val));
+    let mut parts = Vec::with_capacity(fields.len());
+    for f in fields {
+        let name = f.as_str().ok_or_else(|| {
+            DbError::BadData("MultiSearch field name must be string.".to_string())
+        })?;
+        let col = find_column(table, name).ok_or_else(|| {
+            DbError::BadData(format!(
+                "Unknown MultiSearch column '{name}' on '{}'.",
+                table.table_name
+            ))
+        })?;
+        let qcol = quote_ident(col.name)?;
+        parts.push(format!(
+            "CAST({alias}.{qcol} AS TEXT) ILIKE {p} ESCAPE '\\'"
+        ));
+    }
+    Ok(format!("({})", parts.join(" OR ")))
+}
+
+fn compile_relation_filter(
+    table: &PgTableDescriptor,
+    alias: &str,
+    rel: &PgRelationDescriptor,
+    val: &Value,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    if rel.relation_type == "many-to-one" {
+        let fk = rel.join_column.ok_or_else(|| {
+            DbError::BadData(format!(
+                "Many-to-One relation '{}' has no join column.",
+                rel.property_name
+            ))
+        })?;
+        let fk_col = find_column(table, fk).ok_or_else(|| {
+            DbError::BadData(format!(
+                "Missing FK column '{fk}' on '{}'.",
+                table.table_name
+            ))
+        })?;
+        // Rewrite bare UUID, ObjectID, null, IsNull, NotNull, or scalar operator on FK directly!
+        if val.is_null()
+            || val.is_string()
+            || val
+                .as_object()
+                .is_some_and(|m| m.get("_type").and_then(Value::as_str).is_some())
+        {
+            return compile_scalar_column_filter(alias, fk_col, val, binder);
+        }
+        // Nested relation object filter: EXISTS subquery (no row duplication)
+        let nested_map = val.as_object().ok_or_else(|| {
+            DbError::BadData(format!(
+                "Invalid filter on relation '{}'.",
+                rel.property_name
+            ))
+        })?;
+        let target = target_table_of(rel).ok_or_else(|| {
+            DbError::BadData(format!(
+                "Unknown target table '{}' for relation '{}'.",
+                rel.target_table, rel.property_name
+            ))
+        })?;
+        let sub_alias = binder.next_alias("m2o");
+        let target_ident = quote_ident(target.table_name)?;
+        let qfk = quote_ident(fk)?;
+        let nested_branch = ScopedQueryBranch {
+            query: nested_map.clone(),
+            scope_predicates: Vec::new(),
+        };
+        let nested_where = compile_single_branch_where(
+            target,
+            &sub_alias,
+            &nested_branch,
+            props,
+            WhereOptions {
+                include_deleted: false,
+                in_nested_relation: true,
+                scalar_only: false,
+            },
+            binder,
+        )?;
+        return Ok(format!(
+            "EXISTS (SELECT 1 FROM {target_ident} {sub_alias} WHERE {sub_alias}.\"_id\" = {alias}.{qfk} AND ({nested_where}))"
+        ));
+    }
+
+    // Many-to-Many (EntityArray) subquery avoiding row-multiplying JOINs!
+    let join_table = rel.join_table.ok_or_else(|| {
+        DbError::BadData(format!(
+            "Many-to-Many relation '{}' has no join table.",
+            rel.property_name
+        ))
+    })?;
+    let (src_fk, dst_fk) = join_table_columns(table, rel);
+    let q_jt = quote_ident(join_table)?;
+    let q_src = quote_ident(&src_fk)?;
+    let q_dst = quote_ident(&dst_fk)?;
+
+    match val {
+        Value::Null => {
+            let sub = binder.next_alias("m2m");
+            Ok(format!(
+                "NOT EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\")"
+            ))
+        }
+        Value::String(_) => {
+            let id = extract_uuid(val)?;
+            let sub = binder.next_alias("m2m");
+            let p = binder.push(SqlParam::Uuid(id));
+            Ok(format!(
+                "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = {p})"
+            ))
+        }
+        Value::Array(items) => {
+            let ids = parse_uuid_list(items)?;
+            if ids.is_empty() {
+                return Ok("FALSE".to_string());
+            }
+            let sub = binder.next_alias("m2m");
+            let p = binder.push(SqlParam::UuidArray(ids));
+            Ok(format!(
+                "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = ANY({p}::uuid[]))"
+            ))
+        }
+        Value::Object(map) => {
+            if let Some(tag) = map.get("_type").and_then(Value::as_str) {
+                match ObjectType::parse(tag) {
+                    Some(ObjectType::ObjectID) => {
+                        let id = extract_uuid(val)?;
+                        let sub = binder.next_alias("m2m");
+                        let p = binder.push(SqlParam::Uuid(id));
+                        return Ok(format!(
+                            "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = {p})"
+                        ));
+                    }
+                    Some(ObjectType::IsNull) => {
+                        let sub = binder.next_alias("m2m");
+                        return Ok(format!(
+                            "NOT EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\")"
+                        ));
+                    }
+                    Some(ObjectType::NotNull) => {
+                        let sub = binder.next_alias("m2m");
+                        return Ok(format!(
+                            "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\")"
+                        ));
+                    }
+                    Some(ObjectType::Includes) => {
+                        let arr = map.get("value").and_then(Value::as_array).ok_or_else(|| {
+                            DbError::BadData("Includes requires an array value.".to_string())
+                        })?;
+                        let ids = parse_uuid_list(arr)?;
+                        if ids.is_empty() {
+                            return Ok("FALSE".to_string());
+                        }
+                        let sub = binder.next_alias("m2m");
+                        let p = binder.push(SqlParam::UuidArray(ids));
+                        return Ok(format!(
+                            "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = ANY({p}::uuid[]))"
+                        ));
+                    }
+                    Some(ObjectType::IncludesNone | ObjectType::IncludesNoneOrNull) => {
+                        let arr = map.get("value").and_then(Value::as_array).ok_or_else(|| {
+                            DbError::BadData("IncludesNone requires an array value.".to_string())
+                        })?;
+                        let ids = parse_uuid_list(arr)?;
+                        if ids.is_empty() {
+                            return Ok("TRUE".to_string());
+                        }
+                        let sub = binder.next_alias("m2m");
+                        let p = binder.push(SqlParam::UuidArray(ids));
+                        return Ok(format!(
+                            "NOT EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = ANY({p}::uuid[]))"
+                        ));
+                    }
+                    Some(ObjectType::IncludesAll) => {
+                        let arr = map.get("value").and_then(Value::as_array).ok_or_else(|| {
+                            DbError::BadData("IncludesAll requires an array value.".to_string())
+                        })?;
+                        let ids = parse_uuid_list(arr)?;
+                        if ids.is_empty() {
+                            return Ok("TRUE".to_string());
+                        }
+                        let mut parts = Vec::with_capacity(ids.len());
+                        for id in ids {
+                            let sub = binder.next_alias("m2m");
+                            let p = binder.push(SqlParam::Uuid(id));
+                            parts.push(format!(
+                                "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = {p})"
+                            ));
+                        }
+                        return Ok(format!("({})", parts.join(" AND ")));
+                    }
+                    Some(ObjectType::IncludesAnyOfGroups) => {
+                        let outer =
+                            map.get("value").and_then(Value::as_array).ok_or_else(|| {
+                                DbError::BadData(
+                                    "IncludesAnyOfGroups requires an array of ID arrays."
+                                        .to_string(),
+                                )
+                            })?;
+                        if outer.is_empty() {
+                            return Ok("FALSE".to_string());
+                        }
+                        let mut group_sql = Vec::with_capacity(outer.len());
+                        for g in outer {
+                            let arr = g.as_array().ok_or_else(|| {
+                                DbError::BadData(
+                                    "Each group in IncludesAnyOfGroups must be an array."
+                                        .to_string(),
+                                )
+                            })?;
+                            let ids = parse_uuid_list(arr)?;
+                            if ids.is_empty() {
+                                group_sql.push("TRUE".to_string());
+                            } else {
+                                let mut ands = Vec::with_capacity(ids.len());
+                                for id in ids {
+                                    let sub = binder.next_alias("m2m");
+                                    let p = binder.push(SqlParam::Uuid(id));
+                                    ands.push(format!(
+                                        "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = {p})"
+                                    ));
+                                }
+                                group_sql.push(format!("({})", ands.join(" AND ")));
+                            }
+                        }
+                        return Ok(format!("({})", group_sql.join(" OR ")));
+                    }
+                    _ => {
+                        return Err(DbError::BadData(format!(
+                            "Unsupported operator '{tag}' on many-to-many relation '{}'.",
+                            rel.property_name
+                        )));
+                    }
+                }
+            }
+
+            // Nested target table predicate via EXISTS (JOIN target)
+            let target = target_table_of(rel).ok_or_else(|| {
+                DbError::BadData(format!(
+                    "Unknown target table '{}' for relation '{}'.",
+                    rel.target_table, rel.property_name
+                ))
+            })?;
+            let sub_jt = binder.next_alias("m2m");
+            let sub_t = binder.next_alias("tgt");
+            let q_target = quote_ident(target.table_name)?;
+            let nested_branch = ScopedQueryBranch {
+                query: map.clone(),
+                scope_predicates: Vec::new(),
+            };
+            let nested_where = compile_single_branch_where(
+                target,
+                &sub_t,
+                &nested_branch,
+                props,
+                WhereOptions {
+                    include_deleted: false,
+                    in_nested_relation: true,
+                    scalar_only: false,
+                },
+                binder,
+            )?;
+            Ok(format!(
+                "EXISTS (SELECT 1 FROM {q_jt} {sub_jt} INNER JOIN {q_target} {sub_t} ON {sub_t}.\"_id\" = {sub_jt}.{q_dst} WHERE {sub_jt}.{q_src} = {alias}.\"_id\" AND ({nested_where}))"
+            ))
+        }
+        _ => Err(DbError::BadData(format!(
+            "Invalid filter value on many-to-many relation '{}'.",
+            rel.property_name
+        ))),
+    }
+}
+
+fn compile_owned_by(
+    table: &PgTableDescriptor,
+    alias: &str,
+    val: &Value,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let entry = OwnerTableRegistry::get(table.table_name).ok_or_else(|| {
+        DbError::BadData(format!(
+            "Table '{}' does not support ownership filters.",
+            table.table_name
+        ))
+    })?;
+    let map = val
+        .as_object()
+        .ok_or_else(|| DbError::BadData("OwnedBy filter must be an object.".to_string()))?;
+    let match_mode = map.get("match").and_then(Value::as_str).unwrap_or("AnyOf");
+    let me = map.get("me").and_then(Value::as_bool).unwrap_or(false);
+    let my_teams = map.get("myTeams").and_then(Value::as_bool).unwrap_or(false);
+
+    let mut user_ids = match map.get("userIds") {
+        Some(Value::Array(arr)) => parse_uuid_list(arr)?,
+        Some(_) => {
+            return Err(DbError::BadData(
+                "OwnedBy.userIds must be an array of UUIDs.".to_string(),
+            ))
+        }
+        None => Vec::new(),
+    };
+    let mut team_ids = match map.get("teamIds") {
+        Some(Value::Array(arr)) => parse_uuid_list(arr)?,
+        Some(_) => {
+            return Err(DbError::BadData(
+                "OwnedBy.teamIds must be an array of UUIDs.".to_string(),
+            ))
+        }
+        None => Vec::new(),
+    };
+
+    if me {
+        if let Some(uid_str) = &props.user_id {
+            let uid = validate_uuid(uid_str)?;
+            if !user_ids.contains(&uid) {
+                user_ids.push(uid);
+            }
+        }
+    }
+    if my_teams {
+        for tid_str in &props.user_team_ids {
+            let tid = validate_uuid(tid_str)?;
+            if !team_ids.contains(&tid) {
+                team_ids.push(tid);
+            }
+        }
+    }
+
+    let q_ut = quote_ident(entry.owner_user_table)?;
+    let q_tt = quote_ident(entry.owner_team_table)?;
+    let q_fk = quote_ident(entry.fk_column)?;
+
+    match match_mode {
+        "AnyOwner" => {
+            let su = binder.next_alias("ou");
+            let st = binder.next_alias("ot");
+            Ok(format!(
+                "(EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {su}.\"deletedAt\" IS NULL) OR EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {st}.\"deletedAt\" IS NULL))"
+            ))
+        }
+        "NoOwner" => {
+            let su = binder.next_alias("ou");
+            let st = binder.next_alias("ot");
+            Ok(format!(
+                "(NOT EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {su}.\"deletedAt\" IS NULL) AND NOT EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {st}.\"deletedAt\" IS NULL))"
+            ))
+        }
+        "AnyOf" | "NoneOf" => {
+            let mut branches = Vec::new();
+            if !user_ids.is_empty() {
+                let su = binder.next_alias("ou");
+                let p = binder.push(SqlParam::UuidArray(user_ids));
+                branches.push(format!(
+                    "EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {su}.\"deletedAt\" IS NULL AND {su}.\"userId\" = ANY({p}::uuid[]))"
+                ));
+            }
+            if !team_ids.is_empty() {
+                let st = binder.next_alias("ot");
+                let p = binder.push(SqlParam::UuidArray(team_ids));
+                branches.push(format!(
+                    "EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {st}.\"deletedAt\" IS NULL AND {st}.\"teamId\" = ANY({p}::uuid[]))"
+                ));
+            }
+            if branches.is_empty() {
+                return Ok(if match_mode == "NoneOf" {
+                    "TRUE".to_string()
+                } else {
+                    "FALSE".to_string()
+                });
+            }
+            let inner = format!("({})", branches.join(" OR "));
+            if match_mode == "NoneOf" {
+                Ok(format!("NOT {inner}"))
+            } else {
+                Ok(inner)
+            }
+        }
+        other => Err(DbError::BadData(format!(
+            "Unsupported OwnedBy match mode '{other}'. Expected AnyOf, NoneOf, AnyOwner, or NoOwner."
+        ))),
+    }
+}
+
+fn compile_linked_to(
+    table: &PgTableDescriptor,
+    alias: &str,
+    val: &Value,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let map = val
+        .as_object()
+        .ok_or_else(|| DbError::BadData("LinkedTo filter must be an object.".to_string()))?;
+    let match_mode = map.get("match").and_then(Value::as_str).unwrap_or("AnyOf");
+    if !matches!(match_mode, "AnyOf" | "NoneOf") {
+        return Err(DbError::BadData(format!(
+            "Unsupported LinkedTo match mode '{match_mode}'. Expected AnyOf or NoneOf."
+        )));
+    }
+    let relations = map
+        .get("relations")
+        .and_then(Value::as_object)
+        .ok_or_else(|| DbError::BadData("LinkedTo requires a 'relations' object.".to_string()))?;
+
+    let mut branches = Vec::new();
+    for (rel_name, ids_val) in relations {
+        let arr = ids_val.as_array().ok_or_else(|| {
+            DbError::BadData(format!(
+                "LinkedTo.relations.{rel_name} must be an array of UUIDs."
+            ))
+        })?;
+        let ids = parse_uuid_list(arr)?;
+        if ids.is_empty() {
+            continue;
+        }
+        if let Some(link) = find_link_table_relation(table.table_name, rel_name) {
+            let q_lt = quote_ident(link.link_table)?;
+            let q_rec = quote_ident(link.record_column)?;
+            let q_lnk = quote_ident(link.linked_column)?;
+            let sub = binder.next_alias("lt");
+            let p = binder.push(SqlParam::UuidArray(ids));
+            branches.push(format!(
+                "EXISTS (SELECT 1 FROM {q_lt} {sub} WHERE {sub}.{q_rec} = {alias}.\"_id\" AND {sub}.\"deletedAt\" IS NULL AND {sub}.{q_lnk} = ANY({p}::uuid[]))"
+            ));
+        } else if let Some(rel) = find_relation(table, rel_name) {
+            if rel.relation_type == "many-to-many" {
+                let jt = rel.join_table.ok_or_else(|| {
+                    DbError::BadData(format!("Relation '{rel_name}' has no join table."))
+                })?;
+                let (src_fk, dst_fk) = join_table_columns(table, rel);
+                let q_jt = quote_ident(jt)?;
+                let q_src = quote_ident(&src_fk)?;
+                let q_dst = quote_ident(&dst_fk)?;
+                let sub = binder.next_alias("lt");
+                let p = binder.push(SqlParam::UuidArray(ids));
+                branches.push(format!(
+                    "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = ANY({p}::uuid[]))"
+                ));
+            } else if let Some(fk) = rel.join_column {
+                let q_fk = quote_ident(fk)?;
+                let p = binder.push(SqlParam::UuidArray(ids));
+                branches.push(format!("{alias}.{q_fk} = ANY({p}::uuid[])"));
+            }
+        } else if let Some(col) = find_column(table, rel_name) {
+            let q_col = quote_ident(col.name)?;
+            let p = binder.push(SqlParam::UuidArray(ids));
+            branches.push(format!("{alias}.{q_col} = ANY({p}::uuid[])"));
+        } else {
+            return Err(DbError::BadData(format!(
+                "Unknown LinkedTo relation '{rel_name}' on '{}'.",
+                table.table_name
+            )));
+        }
+    }
+
+    if branches.is_empty() {
+        return Ok(if match_mode == "NoneOf" {
+            "TRUE".to_string()
+        } else {
+            "FALSE".to_string()
+        });
+    }
+    let combined = format!("({})", branches.join(" OR "));
+    if match_mode == "NoneOf" {
+        Ok(format!("NOT {combined}"))
+    } else {
+        Ok(combined)
+    }
+}
+
+fn compile_filter_groups(
+    table: &PgTableDescriptor,
+    alias: &str,
+    val: &Value,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let map = val
+        .as_object()
+        .ok_or_else(|| DbError::BadData("FilterGroups must be an object.".to_string()))?;
+    let match_mode = map.get("match").and_then(Value::as_str).unwrap_or("AnyOf");
+    if !matches!(match_mode, "AnyOf" | "NoneOf") {
+        return Err(DbError::BadData(format!(
+            "Unsupported FilterGroups match mode '{match_mode}'. Expected AnyOf or NoneOf."
+        )));
+    }
+    let groups = map
+        .get("groups")
+        .and_then(Value::as_array)
+        .ok_or_else(|| DbError::BadData("FilterGroups requires a 'groups' array.".to_string()))?;
+    if groups.is_empty() {
+        return Ok(if match_mode == "NoneOf" {
+            "TRUE".to_string()
+        } else {
+            "FALSE".to_string()
+        });
+    }
+
+    let scalar_opts = WhereOptions {
+        include_deleted: true,
+        in_nested_relation: false,
+        scalar_only: true,
+    };
+
+    let mut group_frags = Vec::with_capacity(groups.len());
+    for g in groups {
+        let g_obj = g.as_object().ok_or_else(|| {
+            DbError::BadData("Each group in FilterGroups must be an object.".to_string())
+        })?;
+        let branch = ScopedQueryBranch {
+            query: g_obj.clone(),
+            scope_predicates: Vec::new(),
+        };
+        let frag = compile_single_branch_where(table, alias, &branch, props, scalar_opts, binder)?;
+        group_frags.push(format!("({frag})"));
+    }
+
+    let combined = format!("({})", group_frags.join(" OR "));
+    if match_mode == "NoneOf" {
+        Ok(format!("NOT {combined}"))
+    } else {
+        Ok(combined)
+    }
+}
+
+fn compile_jsonb_object_filter(
+    alias: &str,
+    col: &PgColumnDescriptor,
+    obj: &Map<String, Value>,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    if obj.len() > MAX_JSON_QUERY_KEYS {
+        return Err(DbError::BadData(format!(
+            "JSON query on '{}' cannot filter more than {MAX_JSON_QUERY_KEYS} keys at once.",
+            col.name
+        )));
+    }
+    if obj.is_empty() {
+        return Ok("TRUE".to_string());
+    }
+    let qcol = quote_ident(col.name)?;
+    let col_ref = format!("{alias}.{qcol}");
+    let mut parts = Vec::with_capacity(obj.len());
+
+    for (raw_key, val) in obj {
+        if raw_key.len() > MAX_JSON_QUERY_KEY_LENGTH {
+            return Err(DbError::BadData(format!(
+                "JSON query key length exceeds maximum of {MAX_JSON_QUERY_KEY_LENGTH} bytes."
+            )));
+        }
+        let key_param = binder.push(SqlParam::Text(raw_key.clone()));
+        let key_cast = format!("CAST({key_param} AS TEXT)");
+        let as_text = format!("({col_ref} ->> {key_cast})");
+        let as_json = format!("({col_ref} -> {key_cast})");
+        let missing_or_null = format!(
+            "({col_ref} IS NULL OR NOT ({col_ref} ? {key_cast}) OR jsonb_typeof({as_json}) = 'null' OR {as_text} = '')"
+        );
+
+        let frag = compile_jsonb_key_predicate(
+            &col_ref,
+            &key_cast,
+            &as_text,
+            &as_json,
+            &missing_or_null,
+            val,
+            binder,
+        )?;
+        parts.push(frag);
+    }
+
+    Ok(format!("({})", parts.join(" AND ")))
+}
+
+fn jsonb_scalar_or_array_eq(
+    as_text: &str,
+    as_json: &str,
+    scalar: &Value,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let unwrapped = unwrap_typed_wire_scalar(scalar)?;
+    let text_str = value_to_plain_string(&unwrapped)?;
+    let p_text = binder.push(SqlParam::Text(text_str));
+    let p_arr = binder.push(SqlParam::Json(Value::Array(vec![unwrapped])));
+    Ok(format!(
+        "({as_text} = {p_text} OR (jsonb_typeof({as_json}) = 'array' AND {as_json} @> CAST({p_arr} AS jsonb)))"
+    ))
+}
+
+fn compile_jsonb_ordering(
+    as_text: &str,
+    sql_op: &str,
+    val: &Value,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let unwrapped = unwrap_typed_wire_scalar(val)?;
+    if let Some(num) = unwrapped.as_f64() {
+        let p_regex = binder.push(SqlParam::Text(NUMERIC_TEXT_SQL_REGEX.to_string()));
+        let p_num = binder.push(SqlParam::F64(num));
+        return Ok(format!(
+            "({as_text} ~ {p_regex} AND CAST({as_text} AS NUMERIC) {sql_op} {p_num})"
+        ));
+    }
+    let s = value_to_plain_string(&unwrapped)?;
+    let p = binder.push(SqlParam::Text(s));
+    Ok(format!("({as_text} {sql_op} {p})"))
+}
+
+fn compile_jsonb_key_predicate(
+    col_ref: &str,
+    key_cast: &str,
+    as_text: &str,
+    as_json: &str,
+    missing_or_null: &str,
+    val: &Value,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    if val.is_null() {
+        return Ok(missing_or_null.to_string());
+    }
+    if let Some(map) = val.as_object() {
+        if let Some(tag) = map.get("_type").and_then(Value::as_str) {
+            if let Some(op) = ObjectType::parse(tag) {
+                match op {
+                    ObjectType::IsNull => return Ok(missing_or_null.to_string()),
+                    ObjectType::NotNull => return Ok(format!("NOT {missing_or_null}")),
+                    ObjectType::EqualTo => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        return jsonb_scalar_or_array_eq(as_text, as_json, inner, binder);
+                    }
+                    ObjectType::EqualToOrNull => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        let eq = jsonb_scalar_or_array_eq(as_text, as_json, inner, binder)?;
+                        return Ok(format!("({eq} OR {missing_or_null})"));
+                    }
+                    ObjectType::NotEqual | ObjectType::NotEqualOrNull => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        let eq = jsonb_scalar_or_array_eq(as_text, as_json, inner, binder)?;
+                        return Ok(format!(
+                            "({col_ref} IS NULL OR NOT ({col_ref} ? {key_cast}) OR NOT {eq})"
+                        ));
+                    }
+                    ObjectType::GreaterThan => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        return compile_jsonb_ordering(as_text, ">", inner, binder);
+                    }
+                    ObjectType::GreaterThanOrEqual => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        return compile_jsonb_ordering(as_text, ">=", inner, binder);
+                    }
+                    ObjectType::GreaterThanOrNull => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        let cmp = compile_jsonb_ordering(as_text, ">", inner, binder)?;
+                        return Ok(format!("({cmp} OR {missing_or_null})"));
+                    }
+                    ObjectType::LessThan => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        return compile_jsonb_ordering(as_text, "<", inner, binder);
+                    }
+                    ObjectType::LessThanOrEqual => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        return compile_jsonb_ordering(as_text, "<=", inner, binder);
+                    }
+                    ObjectType::LessThanOrNull => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        let cmp = compile_jsonb_ordering(as_text, "<", inner, binder)?;
+                        return Ok(format!("({cmp} OR {missing_or_null})"));
+                    }
+                    ObjectType::InBetween => {
+                        let start = map.get("startValue").ok_or_else(|| {
+                            DbError::BadData("InBetween requires startValue.".to_string())
+                        })?;
+                        let end = map.get("endValue").ok_or_else(|| {
+                            DbError::BadData("InBetween requires endValue.".to_string())
+                        })?;
+                        let inc_end = map
+                            .get("includesEnd")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let lo = compile_jsonb_ordering(as_text, ">=", start, binder)?;
+                        let hi = compile_jsonb_ordering(
+                            as_text,
+                            if inc_end { "<=" } else { "<" },
+                            end,
+                            binder,
+                        )?;
+                        return Ok(format!("({lo} AND {hi})"));
+                    }
+                    ObjectType::Search
+                    | ObjectType::StartsWith
+                    | ObjectType::EndsWith
+                    | ObjectType::NotContains => {
+                        let raw = map.get("value").and_then(Value::as_str).unwrap_or("");
+                        let escaped = escape_like_literal(raw);
+                        let pattern = match op {
+                            ObjectType::StartsWith => format!("{escaped}%"),
+                            ObjectType::EndsWith => format!("%{escaped}"),
+                            _ => format!("%{escaped}%"),
+                        };
+                        let p = binder.push(SqlParam::Text(pattern));
+                        let elem = binder.next_alias("je");
+                        let matched = format!(
+                            "({as_text} ILIKE {p} ESCAPE '\\' OR (jsonb_typeof({as_json}) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text({as_json}) {elem}(v) WHERE {elem}.v ILIKE {p} ESCAPE '\\')))"
+                        );
+                        return if op == ObjectType::NotContains {
+                            Ok(format!("({missing_or_null} OR NOT {matched})"))
+                        } else {
+                            Ok(matched)
+                        };
+                    }
+                    ObjectType::Wildcard | ObjectType::NotWildcard => {
+                        let globs = extract_wildcard_patterns(map)?;
+                        if globs.len() > MAX_JSON_QUERY_VALUES_PER_KEY {
+                            return Err(DbError::BadData(format!(
+                                "JSON query key exceeds maximum of {MAX_JSON_QUERY_VALUES_PER_KEY} values."
+                            )));
+                        }
+                        if globs.is_empty() {
+                            return Ok(if op == ObjectType::NotWildcard {
+                                "TRUE".to_string()
+                            } else {
+                                "FALSE".to_string()
+                            });
+                        }
+                        let mut parts = Vec::with_capacity(globs.len());
+                        for g in globs {
+                            let p = binder.push(SqlParam::Text(glob_to_like_pattern(&g)));
+                            let elem = binder.next_alias("je");
+                            parts.push(format!(
+                                "({as_text} ILIKE {p} ESCAPE '\\' OR (jsonb_typeof({as_json}) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text({as_json}) {elem}(v) WHERE {elem}.v ILIKE {p} ESCAPE '\\')))"
+                            ));
+                        }
+                        let matched = format!("({})", parts.join(" OR "));
+                        return if op == ObjectType::NotWildcard {
+                            Ok(format!("({missing_or_null} OR NOT {matched})"))
+                        } else {
+                            Ok(matched)
+                        };
+                    }
+                    ObjectType::Includes
+                    | ObjectType::IncludesNone
+                    | ObjectType::IncludesNoneOrNull
+                    | ObjectType::IncludesAll => {
+                        let arr = map.get("value").and_then(Value::as_array).ok_or_else(|| {
+                            DbError::BadData("Includes operator requires an array.".to_string())
+                        })?;
+                        if arr.len() > MAX_JSON_QUERY_VALUES_PER_KEY {
+                            return Err(DbError::BadData(format!(
+                                "JSON query key exceeds maximum of {MAX_JSON_QUERY_VALUES_PER_KEY} values."
+                            )));
+                        }
+                        if arr.is_empty() {
+                            return Ok(match op {
+                                ObjectType::Includes => "FALSE".to_string(),
+                                _ => "TRUE".to_string(),
+                            });
+                        }
+                        let mut eqs = Vec::with_capacity(arr.len());
+                        for elem in arr {
+                            eqs.push(jsonb_scalar_or_array_eq(as_text, as_json, elem, binder)?);
+                        }
+                        return match op {
+                            ObjectType::Includes => Ok(format!("({})", eqs.join(" OR "))),
+                            ObjectType::IncludesAll => Ok(format!("({})", eqs.join(" AND "))),
+                            ObjectType::IncludesNone | ObjectType::IncludesNoneOrNull => {
+                                Ok(format!("({missing_or_null} OR NOT ({}))", eqs.join(" OR ")))
+                            }
+                            _ => Ok("FALSE".to_string()),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    jsonb_scalar_or_array_eq(as_text, as_json, val, binder)
+}
+
+fn compile_scalar_column_filter(
+    alias: &str,
+    col: &PgColumnDescriptor,
+    val: &Value,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let qcol = quote_ident(col.name)?;
+    let col_ref = format!("{alias}.{qcol}");
+
+    if val.is_null() {
+        return Ok(format!("{col_ref} IS NULL"));
+    }
+
+    if let Some(map) = val.as_object() {
+        if let Some(tag) = map.get("_type").and_then(Value::as_str) {
+            if let Some(op) = ObjectType::parse(tag) {
+                match op {
+                    ObjectType::IsNull => return Ok(format!("{col_ref} IS NULL")),
+                    ObjectType::NotNull => return Ok(format!("{col_ref} IS NOT NULL")),
+                    ObjectType::EqualTo => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        if inner.is_null() {
+                            return Ok(format!("{col_ref} IS NULL"));
+                        }
+                        let p = bind_column_value(col, inner, binder)?;
+                        return Ok(format!("{col_ref} = {p}"));
+                    }
+                    ObjectType::EqualToOrNull => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        if inner.is_null() {
+                            return Ok(format!("{col_ref} IS NULL"));
+                        }
+                        let p = bind_column_value(col, inner, binder)?;
+                        return Ok(format!("({col_ref} = {p} OR {col_ref} IS NULL)"));
+                    }
+                    ObjectType::NotEqual => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        if inner.is_null() {
+                            return Ok(format!("{col_ref} IS NOT NULL"));
+                        }
+                        let p = bind_column_value(col, inner, binder)?;
+                        return Ok(format!("{col_ref} <> {p}"));
+                    }
+                    ObjectType::NotEqualOrNull => {
+                        let inner = map.get("value").unwrap_or(&Value::Null);
+                        let p = bind_column_value(col, inner, binder)?;
+                        return Ok(format!("({col_ref} <> {p} OR {col_ref} IS NULL)"));
+                    }
+                    ObjectType::GreaterThan => {
+                        let p = bind_column_value(
+                            col,
+                            map.get("value").unwrap_or(&Value::Null),
+                            binder,
+                        )?;
+                        return Ok(format!("{col_ref} > {p}"));
+                    }
+                    ObjectType::GreaterThanOrEqual => {
+                        let p = bind_column_value(
+                            col,
+                            map.get("value").unwrap_or(&Value::Null),
+                            binder,
+                        )?;
+                        return Ok(format!("{col_ref} >= {p}"));
+                    }
+                    ObjectType::GreaterThanOrNull => {
+                        let p = bind_column_value(
+                            col,
+                            map.get("value").unwrap_or(&Value::Null),
+                            binder,
+                        )?;
+                        return Ok(format!("({col_ref} > {p} OR {col_ref} IS NULL)"));
+                    }
+                    ObjectType::LessThan => {
+                        let p = bind_column_value(
+                            col,
+                            map.get("value").unwrap_or(&Value::Null),
+                            binder,
+                        )?;
+                        return Ok(format!("{col_ref} < {p}"));
+                    }
+                    ObjectType::LessThanOrEqual => {
+                        let p = bind_column_value(
+                            col,
+                            map.get("value").unwrap_or(&Value::Null),
+                            binder,
+                        )?;
+                        return Ok(format!("{col_ref} <= {p}"));
+                    }
+                    ObjectType::LessThanOrNull => {
+                        let p = bind_column_value(
+                            col,
+                            map.get("value").unwrap_or(&Value::Null),
+                            binder,
+                        )?;
+                        return Ok(format!("({col_ref} < {p} OR {col_ref} IS NULL)"));
+                    }
+                    ObjectType::InBetween => {
+                        let start = map.get("startValue").ok_or_else(|| {
+                            DbError::BadData("InBetween requires startValue.".to_string())
+                        })?;
+                        let end = map.get("endValue").ok_or_else(|| {
+                            DbError::BadData("InBetween requires endValue.".to_string())
+                        })?;
+                        let includes_end = map
+                            .get("includesEnd")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let p_start = bind_column_value(col, start, binder)?;
+                        let p_end = bind_column_value(col, end, binder)?;
+                        let end_op = if includes_end { "<=" } else { "<" };
+                        return Ok(format!(
+                            "({col_ref} >= {p_start} AND {col_ref} {end_op} {p_end})"
+                        ));
+                    }
+                    ObjectType::Search => {
+                        let raw = map.get("value").and_then(Value::as_str).unwrap_or("");
+                        let p =
+                            binder.push(SqlParam::Text(format!("%{}%", escape_like_literal(raw))));
+                        return Ok(format!("CAST({col_ref} AS TEXT) ILIKE {p} ESCAPE '\\'"));
+                    }
+                    ObjectType::StartsWith => {
+                        let raw = map.get("value").and_then(Value::as_str).unwrap_or("");
+                        let p =
+                            binder.push(SqlParam::Text(format!("{}%", escape_like_literal(raw))));
+                        return Ok(format!("CAST({col_ref} AS TEXT) ILIKE {p} ESCAPE '\\'"));
+                    }
+                    ObjectType::EndsWith => {
+                        let raw = map.get("value").and_then(Value::as_str).unwrap_or("");
+                        let p =
+                            binder.push(SqlParam::Text(format!("%{}", escape_like_literal(raw))));
+                        return Ok(format!("CAST({col_ref} AS TEXT) ILIKE {p} ESCAPE '\\'"));
+                    }
+                    ObjectType::NotContains => {
+                        let raw = map.get("value").and_then(Value::as_str).unwrap_or("");
+                        let p =
+                            binder.push(SqlParam::Text(format!("%{}%", escape_like_literal(raw))));
+                        return Ok(format!(
+                            "({col_ref} IS NULL OR CAST({col_ref} AS TEXT) NOT ILIKE {p} ESCAPE '\\')"
+                        ));
+                    }
+                    ObjectType::Wildcard => {
+                        let globs = extract_wildcard_patterns(map)?;
+                        if globs.is_empty() {
+                            return Ok("FALSE".to_string());
+                        }
+                        let mut parts = Vec::with_capacity(globs.len());
+                        for g in globs {
+                            let p = binder.push(SqlParam::Text(glob_to_like_pattern(&g)));
+                            parts.push(format!("CAST({col_ref} AS TEXT) ILIKE {p} ESCAPE '\\'"));
+                        }
+                        return Ok(format!("({})", parts.join(" OR ")));
+                    }
+                    ObjectType::NotWildcard => {
+                        let globs = extract_wildcard_patterns(map)?;
+                        if globs.is_empty() {
+                            return Ok("TRUE".to_string());
+                        }
+                        let mut parts = Vec::with_capacity(globs.len());
+                        for g in globs {
+                            let p = binder.push(SqlParam::Text(glob_to_like_pattern(&g)));
+                            parts
+                                .push(format!("CAST({col_ref} AS TEXT) NOT ILIKE {p} ESCAPE '\\'"));
+                        }
+                        return Ok(format!("({col_ref} IS NULL OR ({}))", parts.join(" AND ")));
+                    }
+                    ObjectType::Includes
+                    | ObjectType::IncludesNone
+                    | ObjectType::IncludesNoneOrNull => {
+                        let arr = map.get("value").and_then(Value::as_array).ok_or_else(|| {
+                            DbError::BadData(format!("{tag} requires an array value."))
+                        })?;
+                        if arr.is_empty() {
+                            return Ok(if op == ObjectType::Includes {
+                                "FALSE".to_string()
+                            } else {
+                                "TRUE".to_string()
+                            });
+                        }
+                        let array_expr = bind_column_array(col, arr, binder)?;
+                        return match op {
+                            ObjectType::Includes => Ok(format!("{col_ref} = ANY({array_expr})")),
+                            ObjectType::IncludesNone => Ok(format!(
+                                "({col_ref} IS NOT NULL AND NOT ({col_ref} = ANY({array_expr})))"
+                            )),
+                            ObjectType::IncludesNoneOrNull => Ok(format!(
+                                "({col_ref} IS NULL OR NOT ({col_ref} = ANY({array_expr})))"
+                            )),
+                            _ => Ok("FALSE".to_string()),
+                        };
+                    }
+                    ObjectType::IncludesAll => {
+                        let arr = map.get("value").and_then(Value::as_array).ok_or_else(|| {
+                            DbError::BadData("IncludesAll requires an array value.".to_string())
+                        })?;
+                        if arr.is_empty() {
+                            return Ok("TRUE".to_string());
+                        }
+                        let mut parts = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            let p = bind_column_value(col, item, binder)?;
+                            parts.push(format!("{col_ref} = {p}"));
+                        }
+                        return Ok(format!("({})", parts.join(" AND ")));
+                    }
+                    ObjectType::IncludesAnyOfGroups => {
+                        let outer =
+                            map.get("value").and_then(Value::as_array).ok_or_else(|| {
+                                DbError::BadData(
+                                    "IncludesAnyOfGroups requires an array of arrays.".to_string(),
+                                )
+                            })?;
+                        if outer.is_empty() {
+                            return Ok("FALSE".to_string());
+                        }
+                        let mut groups_sql = Vec::with_capacity(outer.len());
+                        for g in outer {
+                            let arr = g.as_array().ok_or_else(|| {
+                                DbError::BadData(
+                                    "Each group in IncludesAnyOfGroups must be an array."
+                                        .to_string(),
+                                )
+                            })?;
+                            if arr.is_empty() {
+                                groups_sql.push("TRUE".to_string());
+                            } else {
+                                let mut ands = Vec::with_capacity(arr.len());
+                                for item in arr {
+                                    let p = bind_column_value(col, item, binder)?;
+                                    ands.push(format!("{col_ref} = {p}"));
+                                }
+                                groups_sql.push(format!("({})", ands.join(" AND ")));
+                            }
+                        }
+                        return Ok(format!("({})", groups_sql.join(" OR ")));
+                    }
+                    ObjectType::OnWatchlist | ObjectType::NotOnWatchlist => {
+                        let raw_id = map.get("value").and_then(Value::as_str).ok_or_else(|| {
+                            DbError::BadData(format!("{tag} requires a watchlist UUID string."))
+                        })?;
+                        let wl_id = validate_uuid(raw_id)?;
+                        let sub = binder.next_alias("wl");
+                        let p = binder.push(SqlParam::Uuid(wl_id));
+                        let exists = format!(
+                            "EXISTS (SELECT 1 FROM \"SecurityWatchlistItem\" {sub} WHERE {sub}.\"watchlistId\" = {p} AND {sub}.\"deletedAt\" IS NULL AND LOWER(CAST({col_ref} AS TEXT)) = LOWER({sub}.\"value\"))"
+                        );
+                        return if op == ObjectType::NotOnWatchlist {
+                            Ok(format!("({col_ref} IS NULL OR NOT {exists})"))
+                        } else {
+                            Ok(exists)
+                        };
+                    }
+                    // Typed wire scalar wrappers (ObjectID, Name, Email, DateTime, Port, etc.) fall through to equality!
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let p = bind_column_value(col, val, binder)?;
+    Ok(format!("{col_ref} = {p}"))
+}
+
+fn extract_wildcard_patterns(map: &Map<String, Value>) -> Result<Vec<String>, DbError> {
+    let globs = match map.get("value") {
+        Some(Value::String(single)) => vec![single.clone()],
+        Some(Value::Array(arr)) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item.as_str().ok_or_else(|| {
+                    DbError::BadData("Wildcard patterns must be strings.".to_string())
+                })?;
+                out.push(s.to_string());
+            }
+            out
+        }
+        _ => {
+            return Err(DbError::BadData(
+                "Wildcard filter requires a string or array of strings.".to_string(),
+            ))
+        }
+    };
+    if globs.len() > MAX_WILDCARD_PATTERNS {
+        return Err(DbError::BadData(format!(
+            "A wildcard filter can hold at most {MAX_WILDCARD_PATTERNS} patterns. Filter by fewer at once."
+        )));
+    }
+    Ok(globs)
+}
+
+fn parse_uuid_list(items: &[Value]) -> Result<Vec<Uuid>, DbError> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        out.push(extract_uuid(item)?);
+    }
+    Ok(out)
+}
+
+/// Unwraps typed scalar OneUptime wire envelopes (`ObjectID`, `Name`, `Email`, `DateTime`, `Port`, etc.).
+pub fn unwrap_typed_wire_scalar(val: &Value) -> Result<Value, DbError> {
+    let Some(map) = val.as_object() else {
+        return Ok(val.clone());
+    };
+    let Some(tag) = map.get("_type").and_then(Value::as_str) else {
+        return Ok(val.clone());
+    };
+    match ObjectType::parse(tag) {
+        Some(
+            ObjectType::ObjectID
+            | ObjectType::Decimal
+            | ObjectType::Name
+            | ObjectType::Email
+            | ObjectType::Phone
+            | ObjectType::Color
+            | ObjectType::Domain
+            | ObjectType::Version
+            | ObjectType::IP
+            | ObjectType::Route
+            | ObjectType::URL
+            | ObjectType::Permission
+            | ObjectType::Port
+            | ObjectType::Hostname
+            | ObjectType::HashedString
+            | ObjectType::DateTime
+            | ObjectType::PositiveNumber,
+        ) => Ok(map.get("value").cloned().unwrap_or(Value::Null)),
+        Some(
+            ObjectType::Recurring
+            | ObjectType::RestrictionTimes
+            | ObjectType::MonitorSteps
+            | ObjectType::MonitorStep
+            | ObjectType::MonitorCriteria
+            | ObjectType::MonitorCriteriaInstance
+            | ObjectType::DashboardComponent
+            | ObjectType::DashboardViewConfig
+            | ObjectType::Buffer,
+        ) => Ok(val.clone()),
+        _ => Ok(val.clone()),
+    }
+}
+
+fn value_to_plain_string(val: &Value) -> Result<String, DbError> {
+    match val {
+        Value::String(s) => Ok(s.clone()),
+        Value::Bool(b) => Ok(b.to_string()),
+        Value::Number(n) => Ok(n.to_string()),
+        _ => Err(DbError::BadData(
+            "Expected a scalar text, number, or boolean value.".to_string(),
+        )),
+    }
+}
+
+/// Binds a value according to `col.sql_type` into `ParamBinder`.
+pub fn bind_column_value(
+    col: &PgColumnDescriptor,
+    raw: &Value,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let val = unwrap_typed_wire_scalar(raw)?;
+    if val.is_null() {
+        return Ok(binder.push(SqlParam::Null));
+    }
+    match col.sql_type {
+        "uuid" => {
+            let uuid = extract_uuid(&val)?;
+            Ok(binder.push(SqlParam::Uuid(uuid)))
+        }
+        "boolean" => {
+            let b = match &val {
+                Value::Bool(b) => *b,
+                Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                    "true" | "1" | "yes" => true,
+                    "false" | "0" | "no" => false,
+                    _ => {
+                        return Err(DbError::BadData(format!(
+                            "Invalid boolean value \"{s}\" for column '{}'.",
+                            col.name
+                        )))
+                    }
+                },
+                Value::Number(n) if n.as_i64() == Some(1) => true,
+                Value::Number(n) if n.as_i64() == Some(0) => false,
+                _ => {
+                    return Err(DbError::BadData(format!(
+                        "Invalid boolean value for column '{}'.",
+                        col.name
+                    )))
+                }
+            };
+            Ok(binder.push(SqlParam::Bool(b)))
+        }
+        "integer" | "int4" | "smallint" | "bigint" => {
+            let n = match &val {
+                Value::Number(num) => num.as_i64(),
+                Value::String(s) => s.trim().parse::<i64>().ok(),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                DbError::BadData(format!("Invalid integer value for column '{}'.", col.name))
+            })?;
+            Ok(binder.push(SqlParam::I64(n)))
+        }
+        "decimal" => {
+            let n = match &val {
+                Value::Number(num) => num.as_f64(),
+                Value::String(s) => s.trim().parse::<f64>().ok(),
+                _ => None,
+            }
+            .filter(|f| f.is_finite())
+            .ok_or_else(|| {
+                DbError::BadData(format!("Invalid numeric value for column '{}'.", col.name))
+            })?;
+            Ok(binder.push(SqlParam::F64(n)))
+        }
+        "timestamptz" => {
+            let s = val.as_str().ok_or_else(|| {
+                DbError::BadData(format!(
+                    "Invalid timestamp value for column '{}'.",
+                    col.name
+                ))
+            })?;
+            let ts = parse_timestamp(s).ok_or_else(|| {
+                DbError::BadData(format!(
+                    "Invalid ISO-8601 timestamp \"{s}\" for column '{}'.",
+                    col.name
+                ))
+            })?;
+            Ok(binder.push(SqlParam::Timestamp(ts)))
+        }
+        "jsonb" => Ok(binder.push(SqlParam::Json(val))),
+        _ => {
+            let s = value_to_plain_string(&val)?;
+            Ok(binder.push(SqlParam::Text(s)))
+        }
+    }
+}
+
+fn parse_timestamp(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        return date
+            .and_hms_opt(0, 0, 0)
+            .map(|naive| DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc));
+    }
+    None
+}
+
+fn bind_column_array(
+    col: &PgColumnDescriptor,
+    items: &[Value],
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    if col.sql_type == "uuid" {
+        let uuids = parse_uuid_list(items)?;
+        let p = binder.push(SqlParam::UuidArray(uuids));
+        return Ok(format!("{p}::uuid[]"));
+    }
+    let mut texts = Vec::with_capacity(items.len());
+    for item in items {
+        let unwrapped = unwrap_typed_wire_scalar(item)?;
+        texts.push(value_to_plain_string(&unwrapped)?);
+    }
+    let p = binder.push(SqlParam::TextArray(texts));
+    Ok(format!("{p}::text[]"))
+}
+
+/// Strategy chosen by `PagedFind` planner to avoid row multiplication and redundant queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindStrategy {
+    /// Query pins `_id` to a single UUID and selects no M2M relations.
+    SinglePrimaryKeyLookup,
+    /// Flat scalar columns (plus optional M2O `LEFT JOIN`s) in a single SQL query.
+    FlatSingleQuery,
+    /// Exactly 1 M2M relation selected: 2-step ID paging + M2M hydration.
+    TwoStepToManyPaging,
+    /// 2+ M2M relations selected: paginated primary rows + independent read-apart batch per M2M.
+    ReadApartMultiToMany,
+}
+
+/// Compiled `PagedFind` execution plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PagedFindPlan {
+    /// Chosen execution strategy.
+    pub strategy: FindStrategy,
+    /// Primary SQL query (`SELECT ... FROM "Table" t0 ... ORDER BY ... LIMIT $l OFFSET $s`).
+    pub primary_sql: CompiledSql,
+    /// Sanitized `SelectPlan`.
+    pub select_plan: SelectPlan,
+    /// Validated `SortItem` list.
+    pub sort_items: Vec<SortItem>,
+}
+
+/// Determines whether a query pins `_id` to a single UUID value.
+pub fn single_pk_lookup_id(branches: &[ScopedQueryBranch]) -> Option<Uuid> {
+    if branches.len() != 1 {
+        return None;
+    }
+    let id_val = branches[0].query.get("_id")?;
+    if let Ok(uuid) = extract_uuid(id_val) {
+        return Some(uuid);
+    }
+    if let Some(map) = id_val.as_object() {
+        if map.get("_type").and_then(Value::as_str) == Some("EqualTo") {
+            return map.get("value").and_then(|v| extract_uuid(v).ok());
+        }
+    }
+    None
+}
+
+/// Compiles a complete `PagedFind` query plan.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_paged_find(
+    table: &PgTableDescriptor,
+    branches: &[ScopedQueryBranch],
+    raw_select: Option<&Map<String, Value>>,
+    raw_sort: Option<&Map<String, Value>>,
+    skip: u64,
+    limit: u32,
+    props: &InteractionProps,
+    include_deleted: bool,
+) -> Result<PagedFindPlan, DbError> {
+    let select_plan = sanitize_select(table, raw_select)?;
+    let (sort_items, order_by_sql) = compile_sort(table, "t0", raw_sort)?;
+
+    let strategy = match select_plan.m2m_relations.len() {
+        0 => {
+            if single_pk_lookup_id(branches).is_some() && skip == 0 && limit == 1 {
+                FindStrategy::SinglePrimaryKeyLookup
+            } else {
+                FindStrategy::FlatSingleQuery
+            }
+        }
+        1 => FindStrategy::TwoStepToManyPaging,
+        _ => FindStrategy::ReadApartMultiToMany,
+    };
+
+    let mut binder = ParamBinder::new();
+    let q_table = quote_ident(table.table_name)?;
+
+    let mut select_exprs = Vec::with_capacity(select_plan.scalar_columns.len());
+    for col_name in &select_plan.scalar_columns {
+        let qcol = quote_ident(col_name)?;
+        select_exprs.push(format!("t0.{qcol}"));
+    }
+
+    let where_sql =
+        compile_branches_where(table, "t0", branches, props, include_deleted, &mut binder)?;
+    let p_limit = binder.push(SqlParam::I64(i64::from(limit)));
+    let p_offset = binder.push(SqlParam::I64(i64::try_from(skip).unwrap_or(i64::MAX)));
+
+    let order_clause = if order_by_sql.is_empty() {
+        String::new()
+    } else {
+        format!(" ORDER BY {order_by_sql}")
+    };
+
+    let sql = if strategy == FindStrategy::SinglePrimaryKeyLookup {
+        format!(
+            "SELECT {} FROM {q_table} t0 WHERE {where_sql} LIMIT 1",
+            select_exprs.join(", ")
+        )
+    } else {
+        format!(
+            "SELECT {} FROM {q_table} t0 WHERE {where_sql}{order_clause} LIMIT {p_limit} OFFSET {p_offset}",
+            select_exprs.join(", ")
+        )
+    };
+
+    Ok(PagedFindPlan {
+        strategy,
+        primary_sql: CompiledSql {
+            sql,
+            params: binder.into_params(),
+        },
+        select_plan,
+        sort_items,
+    })
+}
+
+/// Compiles an exact or capped `COUNT(*)` query (`LIMIT up_to + 1` when `up_to` is provided).
+pub fn compile_capped_count(
+    table: &PgTableDescriptor,
+    branches: &[ScopedQueryBranch],
+    up_to: Option<u64>,
+    props: &InteractionProps,
+    include_deleted: bool,
+) -> Result<CompiledSql, DbError> {
+    let mut binder = ParamBinder::new();
+    let q_table = quote_ident(table.table_name)?;
+    let where_sql =
+        compile_branches_where(table, "t0", branches, props, include_deleted, &mut binder)?;
+
+    let sql = if let Some(cap) = up_to {
+        if cap == 0 {
+            return Err(DbError::BadData(
+                "countUpTo must be at least 1.".to_string(),
+            ));
+        }
+        let p_cap = binder.push(SqlParam::I64(
+            i64::try_from(cap.saturating_add(1)).unwrap_or(i64::MAX),
+        ));
+        format!(
+            "SELECT COUNT(*)::bigint AS \"count\" FROM (SELECT 1 FROM {q_table} t0 WHERE {where_sql} LIMIT {p_cap}) AS _capped"
+        )
+    } else {
+        format!("SELECT COUNT(*)::bigint AS \"count\" FROM {q_table} t0 WHERE {where_sql}")
+    };
+
+    Ok(CompiledSql {
+        sql,
+        params: binder.into_params(),
+    })
+}
+
+/// Validates and compiles a `POST /<path>/count-by-group` SQL query
+/// (`1..=3` groupable columns, `LIMIT 1001` to detect `hasMore`).
+pub fn compile_count_by_group(
+    table: &PgTableDescriptor,
+    branches: &[ScopedQueryBranch],
+    group_by: &[String],
+    props: &InteractionProps,
+    include_deleted: bool,
+) -> Result<CompiledSql, DbError> {
+    if group_by.is_empty() || group_by.len() > COUNT_BY_GROUP_MAX_COLUMNS {
+        return Err(DbError::BadData(format!(
+            "A grouped count names from 1 to {COUNT_BY_GROUP_MAX_COLUMNS} columns in groupBy."
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    let mut group_cols = Vec::with_capacity(group_by.len());
+    for col_name in group_by {
+        let qcol = quote_ident(col_name)?;
+        if !seen.insert(col_name.as_str()) {
+            return Err(DbError::BadData(format!(
+                "The column \"{col_name}\" is named twice in groupBy. Name each column once."
+            )));
+        }
+        let col = find_column(table, col_name).ok_or_else(|| {
+            DbError::BadData(format!(
+                "Unknown groupBy column '{col_name}' on '{}'.",
+                table.table_name
+            ))
+        })?;
+        if !is_count_by_group_column(col) {
+            return Err(DbError::BadData(format!(
+                "Column '{col_name}' on '{}' cannot be used in count-by-group.",
+                table.table_name
+            )));
+        }
+        group_cols.push(format!("t0.{qcol}"));
+    }
+
+    let mut binder = ParamBinder::new();
+    let q_table = quote_ident(table.table_name)?;
+    let where_sql =
+        compile_branches_where(table, "t0", branches, props, include_deleted, &mut binder)?;
+    let p_limit = binder.push(SqlParam::I64((COUNT_BY_GROUP_MAX_GROUPS + 1) as i64));
+    let cols_csv = group_cols.join(", ");
+
+    let sql = format!(
+        "SELECT {cols_csv}, COUNT(*)::bigint AS \"_count\" FROM {q_table} t0 WHERE {where_sql} GROUP BY {cols_csv} ORDER BY \"_count\" DESC LIMIT {p_limit}"
+    );
+
+    Ok(CompiledSql {
+        sql,
+        params: binder.into_params(),
+    })
+}
+
+/// Compiles a parameterized `INSERT INTO "Table" (...) VALUES ($1, ...) RETURNING "_id"`.
+pub fn compile_insert(
+    table: &PgTableDescriptor,
+    row: &Map<String, Value>,
+) -> Result<CompiledSql, DbError> {
+    let q_table = quote_ident(table.table_name)?;
+    let mut binder = ParamBinder::new();
+    let mut cols = Vec::new();
+    let mut placeholders = Vec::new();
+
+    for (key, val) in row {
+        let Some(col) = find_column(table, key) else {
+            continue;
+        };
+        cols.push(quote_ident(col.name)?);
+        placeholders.push(bind_column_value(col, val, &mut binder)?);
+    }
+
+    if cols.is_empty() {
+        return Err(DbError::BadData(format!(
+            "No writable columns provided for insert into '{}'.",
+            table.table_name
+        )));
+    }
+
+    let sql = format!(
+        "INSERT INTO {q_table} ({}) VALUES ({}) RETURNING \"_id\"",
+        cols.join(", "),
+        placeholders.join(", ")
+    );
+    Ok(CompiledSql {
+        sql,
+        params: binder.into_params(),
+    })
+}
+
+/// Exact monotonic `updatedAt` SQL expression matching `DatabaseService.MONOTONIC_UPDATED_AT_SQL`.
+pub const MONOTONIC_UPDATED_AT_SQL: &str = "GREATEST(date_trunc('milliseconds', clock_timestamp()), COALESCE(date_trunc('milliseconds', \"updatedAt\") + interval '1 millisecond', date_trunc('milliseconds', clock_timestamp())))";
+
+/// Compiles a parameterized `UPDATE "Table" t0 SET ... WHERE ...` with monotonic `"updatedAt"`.
+pub fn compile_update(
+    table: &PgTableDescriptor,
+    branches: &[ScopedQueryBranch],
+    patch: &Map<String, Value>,
+    props: &InteractionProps,
+) -> Result<CompiledSql, DbError> {
+    let q_table = quote_ident(table.table_name)?;
+    let mut binder = ParamBinder::new();
+    let mut sets = Vec::new();
+
+    for (key, val) in patch {
+        if key == "updatedAt" {
+            continue;
+        }
+        let Some(col) = find_column(table, key) else {
+            continue;
+        };
+        let qcol = quote_ident(col.name)?;
+        let p = bind_column_value(col, val, &mut binder)?;
+        sets.push(format!("{qcol} = {p}"));
+    }
+
+    if find_column(table, "updatedAt").is_some() {
+        sets.push(format!("\"updatedAt\" = {MONOTONIC_UPDATED_AT_SQL}"));
+    }
+    if find_column(table, "version").is_some() {
+        sets.push("\"version\" = COALESCE(\"version\", 1) + 1".to_string());
+    }
+
+    if sets.is_empty() {
+        return Err(DbError::BadData("No columns to update.".to_string()));
+    }
+
+    let where_sql = compile_branches_where(table, "t0", branches, props, false, &mut binder)?;
+    let sql = format!(
+        "UPDATE {q_table} t0 SET {} WHERE {where_sql}",
+        sets.join(", ")
+    );
+    Ok(CompiledSql {
+        sql,
+        params: binder.into_params(),
+    })
+}
+
+/// Compiles a parameterized soft-delete (`UPDATE ... SET "deletedAt" = NOW()`) or hard-delete (`DELETE FROM`).
+pub fn compile_delete(
+    table: &PgTableDescriptor,
+    branches: &[ScopedQueryBranch],
+    hard_delete: bool,
+    props: &InteractionProps,
+) -> Result<CompiledSql, DbError> {
+    let q_table = quote_ident(table.table_name)?;
+    let mut binder = ParamBinder::new();
+    let where_sql = compile_branches_where(table, "t0", branches, props, false, &mut binder)?;
+    let sql = if !hard_delete && find_column(table, "deletedAt").is_some() {
+        format!(
+            "UPDATE {q_table} t0 SET \"deletedAt\" = NOW(), \"updatedAt\" = {MONOTONIC_UPDATED_AT_SQL} WHERE {where_sql}"
+        )
+    } else {
+        format!("DELETE FROM {q_table} t0 WHERE {where_sql}")
+    };
+    Ok(CompiledSql {
+        sql,
+        params: binder.into_params(),
+    })
+}
+
+/// Compiles a parameterized M2M hydration batch read `SELECT "src", "dst" FROM "JoinTable" WHERE "src" = ANY($1::uuid[])`.
+pub fn compile_m2m_batch_read(
+    join_table: &str,
+    src_col: &str,
+    dst_col: &str,
+    src_ids: &[Uuid],
+) -> Result<CompiledSql, DbError> {
+    let q_jt = quote_ident(join_table)?;
+    let q_src = quote_ident(src_col)?;
+    let q_dst = quote_ident(dst_col)?;
+    let mut binder = ParamBinder::new();
+    let p = binder.push(SqlParam::UuidArray(src_ids.to_vec()));
+    Ok(CompiledSql {
+        sql: format!("SELECT {q_src}, {q_dst} FROM {q_jt} WHERE {q_src} = ANY({p}::uuid[])"),
+        params: binder.into_params(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_schema_ir::find_pg_table;
+    use serde_json::json;
+
+    const U1: &str = "11111111-1111-4111-8111-111111111111";
+    const U2: &str = "22222222-2222-4222-8222-222222222222";
+    const U3: &str = "33333333-3333-4333-8333-333333333333";
+
+    fn branch(val: Value) -> ScopedQueryBranch {
+        ScopedQueryBranch {
+            query: val.as_object().cloned().unwrap_or_default(),
+            scope_predicates: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn uuid_validation_glob_translation_and_identifiers() -> Result<(), Box<dyn std::error::Error>>
+    {
+        assert_eq!(quote_ident("_id")?, "\"_id\"");
+        assert!(quote_ident("").is_err());
+        assert!(quote_ident("1bad").is_err());
+        assert!(quote_ident("bad;DROP TABLE").is_err());
+
+        assert_eq!(validate_uuid(U1)?.to_string(), U1);
+        assert!(validate_uuid("not-a-uuid").is_err());
+        assert_eq!(
+            extract_uuid(&json!({"_type": "ObjectID", "value": U2}))?.to_string(),
+            U2
+        );
+        assert!(extract_uuid(&json!({"_type": "ObjectID", "value": 123})).is_err());
+        assert!(extract_uuid(&json!(42)).is_err());
+
+        // Single-pass glob-to-LIKE translation
+        assert_eq!(glob_to_like_pattern("api-*"), "api-%");
+        assert_eq!(glob_to_like_pattern("a?c"), "a_c");
+        assert_eq!(glob_to_like_pattern("100%_raw"), r"100\%\_raw");
+        assert_eq!(glob_to_like_pattern(r"a\*b\?c\\d\"), r"a*b?c\\d\\");
+        assert_eq!(escape_like_literal(r"a%b_c\d"), r"a\%b\_c\\d");
+        Ok(())
+    }
+
+    #[test]
+    fn all_scalar_operators_and_sql_injection_resistance() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let evil = "'; DROP TABLE \"Incident\"; --";
+
+        let q = json!({
+            "title": evil,
+            "description": {"_type": "Search", "value": "50%_off"},
+            "slug": {"_type": "StartsWith", "value": "prod_"},
+            "rootCause": {"_type": "EndsWith", "value": "%err"},
+            "remediationNotes": {"_type": "NotContains", "value": "secret"},
+            "postmortemNote": {"_type": "Wildcard", "value": ["svc-*", "db-?"]},
+            "postmortemAttachments": {"_type": "IsNull"},
+            "incidentNumber": {"_type": "InBetween", "startValue": 1, "endValue": 10, "includesEnd": false},
+            "isVisibleOnStatusPage": {"_type": "EqualTo", "value": true},
+            "isOwnerNotifiedOfResourceCreation": {"_type": "EqualToOrNull", "value": false},
+            "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": {"_type": "NotEqual", "value": true},
+            "isCreatedAutomatically": {"_type": "NotEqualOrNull", "value": false},
+            "declaredAt": {"_type": "GreaterThanOrEqual", "value": "2026-01-01T00:00:00Z"},
+            "createdAt": {"_type": "LessThanOrNull", "value": "2026-12-31"},
+            "updatedAt": {"_type": "GreaterThanOrNull", "value": "2026-01-01T00:00:00Z"},
+            "projectId": {"_type": "Includes", "value": [U1, {"_type": "ObjectID", "value": U2}]},
+            "currentIncidentStateId": {"_type": "IncludesNone", "value": [U3]},
+            "incidentSeverityId": {"_type": "IncludesNoneOrNull", "value": [U3]},
+            "createdByUserId": {"_type": "NotNull"}
+        });
+
+        let mut binder = ParamBinder::new();
+        let sql = compile_branches_where(incident, "t0", &[branch(q)], &props, false, &mut binder)?;
+        let params = binder.into_params();
+        assert!(!sql.contains("DROP TABLE"));
+        assert!(sql.contains("t0.\"deletedAt\" IS NULL"));
+        assert!(sql.contains("ESCAPE '\\'"));
+        assert!(sql.contains("t0.\"incidentNumber\" >= "));
+        assert!(sql.contains(" AND t0.\"incidentNumber\" < "));
+        assert!(params
+            .iter()
+            .any(|p| matches!(p, SqlParam::Text(s) if s == evil)));
+        assert!(params
+            .iter()
+            .any(|p| matches!(p, SqlParam::Text(s) if s == "%50\\%\\_off%")));
+
+        // Additional operators: GreaterThan, LessThan, LessThanOrEqual, NotWildcard, MultiSearch,
+        // IncludesAll, IncludesAnyOfGroups, OnWatchlist, NotOnWatchlist
+        let q2 = json!({
+            "incidentNumber": {"_type": "GreaterThan", "value": 5},
+            "version": {"_type": "LessThan", "value": 9},
+            "title": {"_type": "NotWildcard", "value": "tmp-*"},
+            "slug": {"_type": "IncludesAll", "value": ["a"]},
+            "rootCause": {"_type": "IncludesAnyOfGroups", "value": [["x", "y"], []]},
+            "description": {"_type": "OnWatchlist", "value": U1},
+            "remediationNotes": {"_type": "NotOnWatchlist", "value": U2},
+            "_search": {"_type": "MultiSearch", "value": "outage", "fields": ["title", "description"]}
+        });
+        let mut b2 = ParamBinder::new();
+        let sql2 = compile_branches_where(incident, "t0", &[branch(q2)], &props, true, &mut b2)?;
+        assert!(sql2.contains("SecurityWatchlistItem"));
+        assert!(sql2.contains("NOT ILIKE"));
+        assert!(sql2.contains("CAST(t0.\"title\" AS TEXT) ILIKE"));
+
+        // Wildcard limit (>50 patterns) refused with 400
+        let too_many: Vec<String> = (0..51).map(|i| format!("p-{i}*")).collect();
+        let mut b3 = ParamBinder::new();
+        assert!(compile_branches_where(
+            incident,
+            "t0",
+            &[branch(
+                json!({"title": {"_type": "Wildcard", "value": too_many}})
+            )],
+            &props,
+            false,
+            &mut b3
+        )
+        .is_err());
+
+        // Empty wildcard & empty includes edge cases
+        let mut b4 = ParamBinder::new();
+        let s4 = compile_branches_where(
+            incident,
+            "t0",
+            &[branch(json!({
+                "title": {"_type": "Wildcard", "value": []},
+                "slug": {"_type": "NotWildcard", "value": []},
+                "projectId": {"_type": "Includes", "value": []},
+                "currentIncidentStateId": {"_type": "IncludesNone", "value": []},
+                "incidentSeverityId": {"_type": "IncludesAll", "value": []},
+                "rootCause": {"_type": "IncludesAnyOfGroups", "value": []}
+            }))],
+            &props,
+            true,
+            &mut b4,
+        )?;
+        assert!(s4.contains("FALSE"));
+        assert!(s4.contains("TRUE"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn relations_owned_by_linked_to_filter_groups_and_jsonb(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let team = find_pg_table("Team").ok_or("Team")?;
+        let mut props = InteractionProps::for_user(U1, Some(U2));
+        props.user_team_ids = vec![U3.to_string()];
+
+        // 1. M2O direct rewrite & nested EXISTS + M2M subqueries
+        let rel_q = json!({
+            "project": U2,
+            "currentIncidentState": {"name": "Investigating"},
+            "labels": {"_type": "Includes", "value": [U1, U2]},
+            "monitors": {"_type": "IncludesAll", "value": [U1, U3]},
+            "onCallDutyPolicies": {"_type": "IncludesNone", "value": [U2]},
+            "hosts": {"_type": "IncludesAnyOfGroups", "value": [[U1], [U2, U3]]}
+        });
+        let mut b = ParamBinder::new();
+        let sql = compile_branches_where(incident, "t0", &[branch(rel_q)], &props, false, &mut b)?;
+        assert!(sql.contains("t0.\"projectId\" = $"));
+        assert!(sql.contains("EXISTS (SELECT 1 FROM \"IncidentState\""));
+        assert!(sql.contains("EXISTS (SELECT 1 FROM \"IncidentLabel\""));
+        assert!(sql.contains("NOT EXISTS (SELECT 1 FROM \"IncidentOnCallDutyPolicy\""));
+
+        // MultiSearch forbidden inside nested relation filter
+        let bad_nested = json!({
+            "currentIncidentState": {
+                "_s": {"_type": "MultiSearch", "value": "x", "fields": ["name"]}
+            }
+        });
+        let mut b_bad = ParamBinder::new();
+        assert!(compile_branches_where(
+            incident,
+            "t0",
+            &[branch(bad_nested)],
+            &props,
+            false,
+            &mut b_bad
+        )
+        .is_err());
+
+        // 2. OwnedBy (AnyOf with me+myTeams, NoneOf, AnyOwner, NoOwner)
+        for mode in ["AnyOf", "NoneOf", "AnyOwner", "NoOwner"] {
+            let mut bo = ParamBinder::new();
+            let osql = compile_branches_where(
+                incident,
+                "t0",
+                &[branch(json!({
+                    "owners": {"_type": "OwnedBy", "match": mode, "me": true, "myTeams": true, "userIds": [], "teamIds": []}
+                }))],
+                &props,
+                false,
+                &mut bo,
+            )?;
+            assert!(osql.contains("IncidentOwnerUser"));
+            assert!(osql.contains("IncidentOwnerTeam"));
+        }
+
+        // 3. LinkedTo on Team.members (link table) & Incident.labels (M2M) & Incident.project (M2O)
+        let mut bl = ParamBinder::new();
+        let lsql = compile_branches_where(
+            team,
+            "t0",
+            &[branch(json!({
+                "linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"members": [U1]}}
+            }))],
+            &props,
+            false,
+            &mut bl,
+        )?;
+        assert!(lsql.contains("TeamMember"));
+
+        let mut bl2 = ParamBinder::new();
+        let lsql2 = compile_branches_where(
+            incident,
+            "t0",
+            &[branch(json!({
+                "linkedTo": {"_type": "LinkedTo", "match": "NoneOf", "relations": {"labels": [U1], "project": [U2]}}
+            }))],
+            &props,
+            false,
+            &mut bl2,
+        )?;
+        assert!(lsql2.contains("NOT ("));
+        assert!(lsql2.contains("IncidentLabel"));
+
+        // 4. FilterGroups (scalar-only; rejects nested relations & nested FilterGroups)
+        let mut bfg = ParamBinder::new();
+        let fgsql = compile_branches_where(
+            incident,
+            "t0",
+            &[branch(json!({
+                "filterGroups": {
+                    "_type": "FilterGroups",
+                    "match": "AnyOf",
+                    "groups": [
+                        {"title": "A"},
+                        {"isVisibleOnStatusPage": true}
+                    ]
+                }
+            }))],
+            &props,
+            false,
+            &mut bfg,
+        )?;
+        assert!(fgsql.contains(" OR "));
+
+        let mut bfg_bad = ParamBinder::new();
+        assert!(compile_branches_where(
+            incident,
+            "t0",
+            &[branch(json!({
+                "filterGroups": {
+                    "_type": "FilterGroups",
+                    "match": "AnyOf",
+                    "groups": [{"labels": {"_type": "Includes", "value": [U1]}}]
+                }
+            }))],
+            &props,
+            false,
+            &mut bfg_bad
+        )
+        .is_err());
+
+        // 5. JSONB customFields with bound keys, scalar+array @>, guarded numeric ordering & limits
+        let evil_key = "Team'; DROP TABLE \"Incident\"; --";
+        let mut bj = ParamBinder::new();
+        let jsql = compile_branches_where(
+            incident,
+            "t0",
+            &[branch(json!({
+                "customFields": {
+                    evil_key: "Payments",
+                    "score": {"_type": "GreaterThan", "value": 42},
+                    "tier": {"_type": "NotEqual", "value": "free"},
+                    "notes": {"_type": "Search", "value": "urgent"},
+                    "env": {"_type": "Wildcard", "value": ["prod-*"]},
+                    "tags": {"_type": "Includes", "value": ["a", "b"]},
+                    "emptyField": {"_type": "IsNull"},
+                    "presentField": {"_type": "NotNull"},
+                    "rangeField": {"_type": "InBetween", "startValue": 1, "endValue": 5, "includesEnd": false}
+                }
+            }))],
+            &props,
+            false,
+            &mut bj,
+        )?;
+        let jparams = bj.into_params();
+        assert!(!jsql.contains("DROP TABLE"));
+        assert!(jsql.contains("CAST($1 AS TEXT)") || jsql.contains("CAST($"));
+        assert!(jsql.contains("@>"));
+        assert!(jsql.contains("CAST((t0.\"customFields\" ->> CAST("));
+        assert!(jparams
+            .iter()
+            .any(|p| matches!(p, SqlParam::Text(k) if k == evil_key)));
+
+        // JSONB key count & length limits refused
+        let mut too_many_keys = Map::new();
+        for i in 0..=MAX_JSON_QUERY_KEYS {
+            too_many_keys.insert(format!("k{i}"), json!("v"));
+        }
+        let mut bj_bad = ParamBinder::new();
+        assert!(compile_branches_where(
+            incident,
+            "t0",
+            &[branch(
+                json!({"customFields": Value::Object(too_many_keys)})
+            )],
+            &props,
+            false,
+            &mut bj_bad
+        )
+        .is_err());
+
+        let mut bj_long = ParamBinder::new();
+        assert!(compile_branches_where(
+            incident,
+            "t0",
+            &[branch(
+                json!({"customFields": {"k".repeat(MAX_JSON_QUERY_KEY_LENGTH + 1): "v"}})
+            )],
+            &props,
+            false,
+            &mut bj_long
+        )
+        .is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn select_sort_paged_find_capped_count_count_by_group_and_retired_columns(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let site_rule = find_pg_table("NetworkSiteAssignmentRule").ok_or("SiteRule")?;
+        let props = InteractionProps::root();
+
+        // Select sanitizer: includes _id, coerces relation true -> {_id: true}, strips retired, rejects depth >= 3
+        let raw_sel = json!({
+            "title": true,
+            "project": true,
+            "deletedByUserId": true,
+            "labels": {"name": true}
+        });
+        let sp = sanitize_select(incident, raw_sel.as_object())?;
+        assert!(sp.scalar_columns.contains(&"_id".to_string()));
+        assert_eq!(sp.select_map["project"], json!({"_id": true}));
+        assert_eq!(sp.retired_columns, vec!["deletedByUserId"]);
+        assert_eq!(sp.m2m_relations.len(), 1);
+
+        // Depth 3 rejected (Incident -> project -> reseller -> createdByUser)
+        let depth3 = json!({
+            "project": {
+                "reseller": {
+                    "createdByUser": {"email": true}
+                }
+            }
+        });
+        assert!(sanitize_select(incident, depth3.as_object()).is_err());
+
+        // Sort: default createdAt DESC + _id ASC; descending @ListOrderColumn -> priority DESC + _id ASC
+        let (_, inc_sort) = compile_sort(incident, "t0", None)?;
+        assert_eq!(inc_sort, "t0.\"createdAt\" DESC, t0.\"_id\" ASC");
+        let (_, rule_sort) = compile_sort(site_rule, "t0", None)?;
+        assert_eq!(rule_sort, "t0.\"priority\" DESC, t0.\"_id\" ASC");
+        let (_, custom_sort) = compile_sort(
+            incident,
+            "t0",
+            json!({"title": 1, "deletedByUserId": -1}).as_object(),
+        )?;
+        assert_eq!(custom_sort, "t0.\"title\" ASC, t0.\"_id\" ASC");
+
+        // PagedFind strategies: SinglePK, FlatSingleQuery, TwoStepToMany, ReadApartMultiToMany
+        let pk_plan = compile_paged_find(
+            incident,
+            &[branch(json!({"_id": U1}))],
+            json!({"title": true}).as_object(),
+            None,
+            0,
+            1,
+            &props,
+            false,
+        )?;
+        assert_eq!(pk_plan.strategy, FindStrategy::SinglePrimaryKeyLookup);
+
+        let flat_plan = compile_paged_find(
+            incident,
+            &[branch(json!({}))],
+            json!({"title": true, "project": true}).as_object(),
+            None,
+            0,
+            10,
+            &props,
+            false,
+        )?;
+        assert_eq!(flat_plan.strategy, FindStrategy::FlatSingleQuery);
+
+        let two_step = compile_paged_find(
+            incident,
+            &[branch(json!({}))],
+            json!({"title": true, "labels": true}).as_object(),
+            None,
+            0,
+            10,
+            &props,
+            false,
+        )?;
+        assert_eq!(two_step.strategy, FindStrategy::TwoStepToManyPaging);
+
+        let read_apart = compile_paged_find(
+            incident,
+            &[branch(json!({}))],
+            json!({"title": true, "labels": true, "monitors": true}).as_object(),
+            None,
+            0,
+            10,
+            &props,
+            false,
+        )?;
+        assert_eq!(read_apart.strategy, FindStrategy::ReadApartMultiToMany);
+
+        // CappedCount
+        let exact = compile_capped_count(incident, &[branch(json!({}))], None, &props, false)?;
+        assert!(!exact.sql.contains("LIMIT"));
+        let capped =
+            compile_capped_count(incident, &[branch(json!({}))], Some(100), &props, false)?;
+        assert!(capped.sql.contains("LIMIT $1"));
+        assert_eq!(capped.params, vec![SqlParam::I64(101)]);
+        assert!(
+            compile_capped_count(incident, &[branch(json!({}))], Some(0), &props, false).is_err()
+        );
+
+        // CountByGroup
+        let cbg = compile_count_by_group(
+            incident,
+            &[branch(json!({}))],
+            &[
+                "currentIncidentStateId".to_string(),
+                "isVisibleOnStatusPage".to_string(),
+            ],
+            &props,
+            false,
+        )?;
+        assert!(cbg.sql.contains("GROUP BY"));
+        assert!(cbg.sql.contains("LIMIT $1"));
+        assert_eq!(cbg.params, vec![SqlParam::I64(1001)]);
+        // Forbidden: _id, 0 cols, 4 cols, duplicate col
+        assert!(
+            compile_count_by_group(incident, &[branch(json!({}))], &[], &props, false).is_err()
+        );
+        assert!(compile_count_by_group(
+            incident,
+            &[branch(json!({}))],
+            &["_id".to_string()],
+            &props,
+            false
+        )
+        .is_err());
+        assert!(compile_count_by_group(
+            incident,
+            &[branch(json!({}))],
+            &[
+                "currentIncidentStateId".to_string(),
+                "currentIncidentStateId".to_string()
+            ],
+            &props,
+            false
+        )
+        .is_err());
+
+        // Retired columns in query: IsNull dropped (matches), EqualTo -> matches_nothing (FALSE)
+        let r_ok = sanitize_retired_query(
+            incident,
+            json!({"deletedByUserId": {"_type": "IsNull"}, "title": "x"})
+                .as_object()
+                .ok_or("obj")?,
+        );
+        assert!(!r_ok.matches_nothing);
+        assert!(!r_ok.query.contains_key("deletedByUserId"));
+
+        let r_none = sanitize_retired_query(
+            incident,
+            json!({"deletedByUserId": U1}).as_object().ok_or("obj")?,
+        );
+        assert!(r_none.matches_nothing);
+
+        // Insert / Update / Delete / M2M batch read
+        let ins = compile_insert(
+            incident,
+            json!({"_id": U1, "projectId": U2, "title": "Outage"})
+                .as_object()
+                .ok_or("obj")?,
+        )?;
+        assert!(ins.sql.starts_with("INSERT INTO \"Incident\""));
+        let upd = compile_update(
+            incident,
+            &[branch(json!({"_id": U1}))],
+            json!({"title": "Resolved"}).as_object().ok_or("obj")?,
+            &props,
+        )?;
+        assert!(upd.sql.contains("clock_timestamp()"));
+        let del_soft = compile_delete(incident, &[branch(json!({"_id": U1}))], false, &props)?;
+        assert!(del_soft.sql.contains("SET \"deletedAt\" = NOW()"));
+        let del_hard = compile_delete(incident, &[branch(json!({"_id": U1}))], true, &props)?;
+        assert!(del_hard.sql.starts_with("DELETE FROM \"Incident\""));
+        let m2m_read = compile_m2m_batch_read(
+            "IncidentLabel",
+            "incidentId",
+            "labelId",
+            &[validate_uuid(U1)?],
+        )?;
+        assert!(m2m_read.sql.contains("IncidentLabel"));
+
+        Ok(())
+    }
+}

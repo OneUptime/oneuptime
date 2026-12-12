@@ -1,5 +1,55 @@
 //! PostgreSQL pool, baseline DDL snapshot, advisory-locked schema & data
-//! migration runners, and static `OnlineDdl` guard (`ou-db-pg`).
+//! migration runners, static `OnlineDdl` guard, parameterized query compiler,
+//! multi-tenant RBAC engine, and generic `PgService` (`ou-db-pg`).
+
+pub mod metadata;
+pub mod props;
+pub mod query;
+pub mod rbac;
+pub mod service;
+
+pub use metadata::{
+    find_column, find_link_table_relation, find_relation, find_table, has_markdown_columns,
+    is_count_by_group_column, is_excluded_for_read, is_owner_only_column, is_retired_column,
+    is_scope_exempt_permission, is_server_owned_on_create, is_server_owned_on_update,
+    join_table_columns, list_order_spec, list_relation_columns, operational_wildcard_for,
+    parent_access_rule, table_name_to_join_fk, target_table_of, BillingPlanGate,
+    BillingPlanGateRegistry, LinkTableRelation, ListOrderSpec, OwnerTableEntry, OwnerTableRegistry,
+    ParentAccessRule, COUNT_BY_GROUP_COLUMN_TYPES, EXCLUDED_COLUMNS_FOR_READ, LINK_TABLE_RELATIONS,
+    LIST_ORDER_SPECS, NUMBERED_LIST_TABLES, OPERATIONAL_RESOURCE_WILDCARDS, OWNER_ONLY_COLUMNS,
+    RETIRED_COLUMNS, SCOPE_EXEMPT_PERMISSIONS, SYSTEM_SERVER_OWNED_COLUMNS,
+};
+pub use props::{
+    DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
+};
+pub use query::{
+    compile_branches_where, compile_capped_count, compile_count_by_group, compile_delete,
+    compile_insert, compile_m2m_batch_read, compile_paged_find, compile_sort, compile_update,
+    escape_like_literal, extract_uuid, glob_to_like_pattern, holds_for_empty_column, quote_ident,
+    sanitize_retired_query, sanitize_retired_select, sanitize_retired_sort, sanitize_select,
+    single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid, CompiledSql, FindStrategy,
+    PagedFindPlan, ParamBinder, RetiredQuerySanitization, ScopePredicate, ScopedQueryBranch,
+    SelectPlan, SelectedRelation, SortDirection, SortItem, SqlParam, WhereOptions,
+    COUNT_BY_GROUP_MAX_COLUMNS, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID, MAX_JSON_QUERY_KEYS,
+    MAX_JSON_QUERY_KEY_LENGTH, MAX_JSON_QUERY_VALUES_PER_KEY, MAX_SELECT_DEPTH,
+    MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
+};
+pub use rbac::{
+    ColumnWithholdingPlan, HeldPermissions, RbacCreateResult, RbacEngine, RbacQueryResult,
+    RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH,
+};
+pub use service::{
+    can_emit_workflow_for_record, compute_move_in_list, parse_list_changes, AuditEmitter,
+    AuditEvent, CountByGroupExecRequest, CountByGroupResult, CountByGroupRow, CountExecRequest,
+    CountResult, CreateResult, DeleteExecRequest, FindExecRequest, FindResult, InMemoryPgExecutor,
+    InsertExecRequest, ListChange, ListChanges, M2mWrite, MoveInListExecRequest, MoveInListResult,
+    MovedRow, NoopPgHooks, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
+    PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision,
+    ReadReplicaRouter, RealtimeEvent, RealtimeEventEmitter, RecordOwnershipInfo,
+    RecordingAuditEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,
+    WorkflowTriggerEmitter, WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
