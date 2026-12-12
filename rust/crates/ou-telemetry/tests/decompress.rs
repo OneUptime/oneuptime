@@ -460,3 +460,35 @@ fn zstd_body_of_several_frames_decodes_every_frame_as_node_does() -> TestResult 
     );
     Ok(())
 }
+
+#[test]
+fn zstd_frame_whose_checksum_does_not_match_is_refused_as_in_node() -> TestResult {
+    // Node's zstdCompressSync with ZSTD_c_checksumFlag 1: each frame ends in
+    // the low 32 bits of the XXH64 of its content.
+    let hello = node_frame("28b52ffd240631000068656c6c6f20d23be1a9")?;
+    let world = node_frame("28b52ffd2405290000776f726c64ef51ee66")?;
+    // A compressed (not raw) block: 86 bytes from 35.
+    let repeated = node_frame("28b52ffd24568d0000586162632d74686520656e64010028ea86767cf903")?;
+
+    assert_eq!(
+        unzstd(&[hello.clone(), world.clone()].concat())?,
+        b"hello world"
+    );
+    let mut expected = b"abc".repeat(26);
+    expected.extend_from_slice(b"-the end");
+    assert_eq!(unzstd(&repeated)?, expected);
+
+    // Node: "Restored data doesn't match checksum".
+    let mut corrupt = hello;
+    if let Some(last) = corrupt.last_mut() {
+        *last ^= 0xff;
+    }
+    for body in [corrupt.clone(), [corrupt, world].concat()] {
+        let err = unzstd(&body)
+            .err()
+            .ok_or("a frame with a wrong checksum decoded")?;
+        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+        assert!(matches!(err, DecompressError::InvalidStream(_)));
+    }
+    Ok(())
+}

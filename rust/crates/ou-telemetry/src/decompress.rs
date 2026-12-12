@@ -377,7 +377,8 @@ pub fn decompress_payload_with_limit(
 /// Undoes a zstd body as libzstd does under Node's `zlib.zstdDecompress`
 /// (`OtelPayloadDecompression.ts`): every frame is decoded, one after another,
 /// into one output under one cap; skippable frames are passed over; each data
-/// frame's window is checked before it is decoded. Once a frame has been read,
+/// frame's window is checked before it is decoded, and its checksum, when it
+/// has one, after. Once a frame has been read,
 /// decoding stops before bytes that start no frame (fewer than four, or neither
 /// magic number) and leaves them unread, as libzstd's `ZSTD_isFrame` does.
 fn decompress_zstd_frames(
@@ -394,6 +395,14 @@ fn decompress_zstd_frames(
             validate_zstd_window(rest, max_window_bytes)?;
             let mut decoder = StreamingDecoder::new(&mut rest).map_err(invalid_stream)?;
             read_bounded(&mut decoder, &mut out, limit)?;
+            // ruzstd reads a frame's checksum but leaves checking it to the caller.
+            let frame = decoder.into_frame_decoder();
+            let declared = frame.get_checksum_from_data();
+            if declared.is_some() && declared != frame.get_calculated_checksum() {
+                return Err(DecompressError::InvalidStream(
+                    "zstd frame checksum does not match its content".to_string(),
+                ));
+            }
         }
         if !leading_magic(rest).is_some_and(|m| m == ZSTD_MAGIC || is_skippable_magic(m)) {
             return Ok(out);
