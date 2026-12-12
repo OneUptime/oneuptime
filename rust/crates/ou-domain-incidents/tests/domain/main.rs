@@ -2,5 +2,6 @@
 //! a module ports Node code, its tests pin what the Node code does.
 
 mod common;
+mod sla;
 mod state;
 mod state_timeline;
