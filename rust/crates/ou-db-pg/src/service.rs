@@ -147,6 +147,15 @@ fn is_js_space(c: char) -> bool {
     c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
 }
 
+/// `Faker.generateName()`: 10 characters picked from `a-z`, `A-Z` and `0-9`.
+fn random_name() -> String {
+    rand::thread_rng()
+        .sample_iter(&rand::distributions::Alphanumeric)
+        .take(10)
+        .map(char::from)
+        .collect()
+}
+
 /// Generates a URL-safe OneUptime slug matching `Slug.getSlug(name, maxLength)`.
 #[derive(Debug, Clone, Copy)]
 pub struct Slug;
@@ -3099,24 +3108,21 @@ impl PgService {
             };
         data.insert("_id".to_string(), Value::String(record_id.to_string()));
 
-        // Automatic slug generation (@SlugifyColumn)
+        // Node's generateSlug (@SlugifyColumn): the slug is written from its source column
+        // over any slug the data holds. A source that is missing or blank is a random name
+        // (Faker.generateName), so every record has a slug; one that is not text (its column
+        // is text) is read as missing, where Node would slug its String().
         if let (Some(src_col), Some(dst_col)) = (table.slugify_column, table.save_slug_to_column) {
-            let needs_slug = data
-                .get(dst_col)
+            let source = data
+                .get(src_col)
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .is_none_or(str::is_empty);
-            if needs_slug {
-                if let Some(src_val) = data.get(src_col).and_then(Value::as_str) {
-                    let max_len = find_column(table, dst_col)
-                        .and_then(|c| c.length)
-                        .and_then(|s| s.parse::<usize>().ok());
-                    let slug = Slug::get_slug(src_val, max_len);
-                    if !slug.is_empty() {
-                        data.insert(dst_col.to_string(), Value::String(slug));
-                    }
-                }
-            }
+                .filter(|s| !s.trim_matches(is_js_space).is_empty())
+                .map_or_else(random_name, ToString::to_string);
+            let max_len = find_column(table, dst_col)
+                .and_then(|c| c.length)
+                .and_then(|s| s.parse::<usize>().ok());
+            let slug = Slug::get_slug(&source, max_len);
+            data.insert(dst_col.to_string(), Value::String(slug));
         }
 
         // Timestamps, version, and UserAttribution stamping
@@ -4584,6 +4590,49 @@ mod tests {
             Some("Second")
         );
         assert_eq!(table_name_from_detail("in table \"unclosed"), None);
+    }
+
+    /// Node's `generateSlug`: a create writes the slug from its source over any slug it was
+    /// sent, and from a random 10-character name when the source is missing or blank.
+    #[tokio::test]
+    async fn a_created_record_is_slugged_as_node_slugs_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        );
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let root = InteractionProps::root();
+        let slug_of = |record: &PgRow| {
+            record
+                .get("slug")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let sent = row_of(json!({"projectId": P1, "title": "Disk full", "slug": "mine"}));
+        let slug = slug_of(&service.create(incident, sent, &root, vec![]).await?.record)
+            .ok_or("no slug")?;
+        assert!(slug.starts_with("disk-full-") && slug.len() == 20, "{slug}");
+        let untitled = [
+            json!({"projectId": P1}),
+            json!({"projectId": P1, "title": " \u{feff} "}),
+        ];
+        for data in untitled {
+            let slug = slug_of(
+                &service
+                    .create(incident, row_of(data), &root, vec![])
+                    .await?
+                    .record,
+            )
+            .ok_or("no slug")?;
+            let (name, digits) = slug.split_once('-').ok_or("no dash")?;
+            let random_name = name.len() == 10
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+            assert!(random_name && digits.len() == 10, "{slug}");
+        }
+        Ok(())
     }
 
     /// Node's `Faker.getRandomNumbers(10)` picks each of a slug's digits from 1 to 9.
@@ -6600,7 +6649,6 @@ mod tests {
         service.register_hooks("Service", Arc::new(ListSendingHooks));
         assert!(std::ptr::eq(service.rbac(), &service.config.rbac));
         let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
-        let incident = find_pg_table("Incident").ok_or("Incident")?;
         let label_tbl = find_pg_table("Label").ok_or("Label")?;
         let service_tbl = find_pg_table("Service").ok_or("Service")?;
         let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
@@ -6615,8 +6663,7 @@ mod tests {
         let project = json!({"_id": P1, "name": "Acme"});
         exec.seed_row("Project", row_of(project));
 
-        // Creates: a null _id is no _id; root may choose the _id; hooks ignored; a slug
-        // from a blank title, and from none, is not written.
+        // Creates: a null _id is no _id; root may choose the _id; hooks ignored.
         let first = service
             .create(
                 monitor,
@@ -6634,19 +6681,6 @@ mod tests {
             .create(monitor, row_of(json!({"name": "Second"})), &quiet, vec![])
             .await?;
         let second_id = id_of(&second.record)?;
-        let blank = service
-            .create(incident, row_of(json!({"title": "   "})), &owner, vec![])
-            .await?;
-        assert_eq!(blank.record.get("slug"), None);
-        let untitled = service
-            .create(
-                incident,
-                row_of(json!({"description": "No title"})),
-                &owner,
-                vec![],
-            )
-            .await?;
-        assert_eq!(untitled.record.get("slug"), None);
         // A client's _id is refused on a table with no hooks.
         let own_id = service
             .create(
