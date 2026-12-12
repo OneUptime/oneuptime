@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -3491,8 +3491,12 @@ pub struct IncidentsDomainState {
     pub transcript_provider: Arc<dyn TranscriptProvider>,
     /// Outbound notification & holiday refresh dispatcher.
     pub notification_dispatcher: Arc<dyn NotificationDispatcher>,
-    /// `ENCRYPTION_SECRET` used for private title HMAC grouping keys and link/keypad tokens.
+    /// `ENCRYPTION_SECRET`, which keys private title HMAC grouping keys - and signs page links
+    /// and call keypad tokens when it is the operator's own and no token signing key is set.
     pub encryption_secret: String,
+    /// The key this server signs its own tokens with, as the composing binary passes it
+    /// (`set_token_signing_key`).
+    token_signing_key: OnceLock<String>,
     /// The Twilio accounts a key press on a page's call may be signed with: the projects'
     /// Twilio configs and the server's own account (`set_twilio_accounts`).
     twilio_accounts: RwLock<Arc<dyn crate::twilio::TwilioAccountSource>>,
@@ -3584,6 +3588,7 @@ impl IncidentsDomainState {
             transcript_provider,
             notification_dispatcher,
             encryption_secret: secret,
+            token_signing_key: OnceLock::new(),
             twilio_accounts: RwLock::new(Arc::new(crate::twilio::InMemoryTwilioAccounts::new())),
             public_base_url: RwLock::new(None),
             twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog::default(),
@@ -3628,13 +3633,30 @@ impl IncidentsDomainState {
         )
     }
 
+    /// Signs and checks this server's own tokens - its page links, its calls' keypad tokens -
+    /// with `key`: the installation's token signing key (Node `TokenSigningKey.get`, ou-auth's
+    /// `TokenSigningKey::active_key`). That is `ENCRYPTION_SECRET` when the operator set one,
+    /// and on an installation still on a shipped placeholder its own key, kept in Postgres
+    /// (`InstanceTokenSigningKey`), so every process signs and checks with the same one. Set
+    /// once, as the server starts and before it serves a route, as Node loads it.
+    pub fn set_token_signing_key(&self, key: impl Into<String>) -> Result<(), DomainError> {
+        self.token_signing_key.set(key.into()).map_err(|_| {
+            DomainError::Conflict(
+                "This server's token signing key is set once, as it starts.".to_string(),
+            )
+        })
+    }
+
     /// The key this server signs and checks its own tokens with (Node `TokenSigningKey.get`):
-    /// `ENCRYPTION_SECRET` when the operator set one, never a value this repository ships. An
-    /// installation still on a shipped placeholder signs with a key of its own kept in Postgres
-    /// (`InstanceTokenSigningKey`), which this crate is not given: there it takes no token.
+    /// the one the composing binary set (`set_token_signing_key`), or until then
+    /// `ENCRYPTION_SECRET` - never a value this repository ships, which anybody could sign a
+    /// token with: with none, no token is taken.
     pub fn token_signing_key(&self) -> Option<&str> {
-        (!ou_crypto::is_encryption_secret_insecure(Some(&self.encryption_secret)))
-            .then_some(self.encryption_secret.as_str())
+        let key = self
+            .token_signing_key
+            .get()
+            .map_or(self.encryption_secret.as_str(), String::as_str);
+        (!ou_crypto::is_encryption_secret_insecure(Some(key))).then_some(key)
     }
 
     /// Where the Twilio accounts a request Twilio posted may be signed with are read from:

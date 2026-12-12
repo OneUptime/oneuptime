@@ -147,6 +147,11 @@ fn access(permissions: &[&str]) -> UserTenantAccessPermission {
 }
 
 async fn world() -> Result<World, Box<dyn std::error::Error>> {
+    world_on("enc-secret").await
+}
+
+/// The world of a server whose `ENCRYPTION_SECRET` is `encryption_secret`.
+async fn world_on(encryption_secret: &str) -> Result<World, Box<dyn std::error::Error>> {
     let auth = Arc::new(InMemoryAuthResolver::new("oncall-test-secret"));
     for project in [PROJ, OTHER_PROJ] {
         auth.add_project(ProjectAuthState {
@@ -214,7 +219,7 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
         },
     );
     let (state, _incidents, store, dispatcher, _transcripts, clock) =
-        IncidentsDomainState::in_memory(auth, "enc-secret");
+        IncidentsDomainState::in_memory(auth, encryption_secret);
     clock.set(t0());
     let app = ou_domain_incidents::build_router(Arc::clone(&state));
     Ok(World {
@@ -4399,27 +4404,78 @@ async fn a_ladder_applies_the_project_s_default_and_needs_a_step() -> TestResult
     Ok(())
 }
 
+/// A server still on a shipped `ENCRYPTION_SECRET` takes no token signed with it - anybody can
+/// sign with a key this repository ships - but signs and checks with the installation's own
+/// key once the composing binary passes it (`TokenSigningKey`, `InstanceTokenSigningKey`): the
+/// links and the call keypad of its pages answer.
 #[tokio::test]
-async fn a_server_on_a_shipped_secret_takes_no_page_token() -> TestResult {
-    let auth = Arc::new(InMemoryAuthResolver::new("oncall-test-secret"));
+async fn a_server_on_a_shipped_secret_signs_its_pages_with_its_own_key() -> TestResult {
     let shipped = "please-change-this-to-random-value";
-    let (state, ..) = IncidentsDomainState::in_memory(auth, shipped);
-    // Anybody can sign with a key this repository ships, so no token signed with it is
-    // taken (`TokenSigningKey`): the key is not this server's own.
-    assert_eq!(state.token_signing_key(), None);
-    let token = sign_page_link_token(shipped, MEMBER, t0()).ok_or("not signed")?;
-    assert!(!is_valid_page_link_token(
-        Some(&token),
-        MEMBER,
-        state.token_signing_key(),
-        t0()
-    ));
+    let w = world_on(shipped).await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let run = w.start(INCIDENT).await?;
+    let item = first_message(&w, &run.id, MEMBER).await?;
+    let uri = format!("/user-notification-log-timeline/acknowledge/{}", item.id);
+    let signed_with_shipped = sign_page_link_token(shipped, &item.id, t0()).ok_or("not signed")?;
     assert!(is_valid_page_link_token(
-        Some(&token),
-        MEMBER,
+        Some(&signed_with_shipped),
+        &item.id,
         Some(shipped),
         t0()
     ));
+
+    // With no key of its own yet, it takes no token.
+    assert_eq!(w.state.token_signing_key(), None);
+    let (status, _) = w
+        .post_form(&uri, format!("pageToken={signed_with_shipped}"))
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The installation's own key, set once as the server starts.
+    let own_key = "a1".repeat(32);
+    w.state.set_token_signing_key(own_key.clone())?;
+    assert_eq!(w.state.token_signing_key(), Some(own_key.as_str()));
+    assert_eq!(
+        w.state.set_token_signing_key("b2".repeat(32)),
+        Err(DomainError::Conflict(
+            "This server's token signing key is set once, as it starts.".to_string()
+        ))
+    );
+    assert_eq!(w.state.token_signing_key(), Some(own_key.as_str()));
+
+    // A token signed with the shipped secret is still refused; one signed with its own key
+    // acknowledges - from the call's keypad too.
+    let (status, _) = w
+        .post_form(&uri, format!("pageToken={signed_with_shipped}"))
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, page) = w
+        .get(
+            &format!("{uri}?pageToken={}", w.page_token(&item.id)?),
+            Who::Anonymous,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page.as_str().unwrap_or_default().contains("<form"),
+        "{page}"
+    );
+    w.twilio();
+    let query = format!("token={}", w.call_token(&item.id, false, None)?);
+    let (status, _, said) = w
+        .press(&item.id, &query, &["1"], Some(TWILIO_TOKEN))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(
+        w.run(&run.id).await?.acknowledged_by_user_id.as_deref(),
+        Some(MEMBER)
+    );
+
+    // A shipped placeholder passed as the key signs nothing either.
+    let placeholder = world_on(shipped).await?;
+    placeholder.state.set_token_signing_key("secret")?;
+    assert_eq!(placeholder.state.token_signing_key(), None);
     Ok(())
 }
 

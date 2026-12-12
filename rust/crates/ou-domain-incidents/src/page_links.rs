@@ -8,6 +8,18 @@
 //! carry a token signed with the server's token signing key (`TokenSigningKey`), naming the
 //! notification and what it is for, and a call's keypad callback carries a call token signed
 //! with the same key.
+//!
+//! Node also lets a link with no token acknowledge a page sent before its links carried one,
+//! for a week after it was sent (`OnCallAcknowledgeLink`'s `SentBeforeTokens`, counted from
+//! the first run of the data migration `RequireTokenToAcknowledgeOnCallPages`, or for any page
+//! while it has not run). This release takes no such link. It starts only on a database where
+//! that migration has run - ou-db-pg's baseline refuses one whose data migrations are behind
+//! (`DataMigrationsBehind`) and records them all on a new one - so the open-ended grace of an
+//! upgrade still under way never applies, and a page without a token was sent by a Node
+//! release older than the migration, whose grace in Node ends a week and an hour after the
+//! migration first ran. An installation that moves to this release within that week loses
+//! the links of those pages a few days early - their person acknowledges in the app - and
+//! no link without a token stops a page.
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
