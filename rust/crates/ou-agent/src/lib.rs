@@ -63,35 +63,92 @@ pub fn build_default_registry() -> CollectorRegistry {
 /// Helpers shared by the collector test suites.
 #[cfg(test)]
 pub(crate) mod test_support {
+    use parking_lot::Mutex;
+    use std::fs::{self, File};
     use std::io;
+    use std::path::Path;
+    use std::sync::Once;
+    use std::thread::{self, ThreadId};
     use tempfile::NamedTempFile;
-    use tracing::subscriber::DefaultGuard;
+    use tracing_subscriber::fmt::writer::OptionalWriter;
+
+    /// The file each capturing test thread's events go to.
+    static CAPTURES: Mutex<Vec<(ThreadId, File)>> = Mutex::new(Vec::new());
+    static INSTALL: Once = Once::new();
 
     /// Captures this thread's `tracing` output (DEBUG and above) until dropped, so
     /// tests can assert on what a code path logged.
+    ///
+    /// One process-wide subscriber writes every event to the file of the thread that
+    /// emitted it. A per-thread default subscriber lost events whenever tests ran in
+    /// parallel: while a single dispatcher is registered, `tracing` decides whether a
+    /// callsite is wanted from the registering thread's default alone, so a callsite
+    /// first reached on a thread that captured nothing was cached as never wanted, and
+    /// the capturing test's own event there was dropped.
     pub(crate) struct LogCapture {
-        _guard: DefaultGuard,
         file: NamedTempFile,
     }
 
     impl LogCapture {
         pub(crate) fn start() -> io::Result<Self> {
+            INSTALL.call_once(|| {
+                let subscriber = tracing_subscriber::fmt()
+                    .with_max_level(tracing::Level::DEBUG)
+                    .with_ansi(false)
+                    .with_writer(capture_writer)
+                    .finish();
+                // Fails only if a global subscriber is already set; none else is here.
+                let _ = tracing::subscriber::set_global_default(subscriber);
+            });
+            // A callsite reached while the subscriber was being installed may have cached
+            // "never wanted"; ask every callsite again.
+            tracing::callsite::rebuild_interest_cache();
             let file = NamedTempFile::new()?;
-            let subscriber = tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::DEBUG)
-                .with_ansi(false)
-                .with_writer(file.reopen()?)
-                .finish();
-            Ok(Self {
-                _guard: tracing::subscriber::set_default(subscriber),
-                file,
-            })
+            CAPTURES
+                .lock()
+                .push((thread::current().id(), file.reopen()?));
+            Ok(Self { file })
         }
 
-        /// Everything logged since `start`.
+        /// Everything this thread logged since `start`.
         pub(crate) fn text(&self) -> io::Result<String> {
-            std::fs::read_to_string(self.file.path())
+            fs::read_to_string(self.file.path())
         }
+    }
+
+    impl Drop for LogCapture {
+        fn drop(&mut self) {
+            let me = thread::current().id();
+            CAPTURES.lock().retain(|(id, _)| *id != me);
+        }
+    }
+
+    /// The emitting thread's capture file, or nowhere when that thread captures nothing.
+    fn capture_writer() -> OptionalWriter<File> {
+        let me = thread::current().id();
+        CAPTURES
+            .lock()
+            .iter()
+            .find(|(id, _)| *id == me)
+            .and_then(|(_, file)| file.try_clone().ok())
+            .map_or_else(OptionalWriter::none, OptionalWriter::some)
+    }
+
+    /// Writes an executable `/bin/sh` script at `path`.
+    ///
+    /// A child process writes it, so this process never holds it open for writing:
+    /// exec'ing a file fails with ETXTBSY ("Text file busy") while any process has it
+    /// open for writing, and a child another test thread is forking right then holds a
+    /// copy of every descriptor open here until it execs.
+    pub(crate) fn write_script(path: &Path, body: &str) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$0""#])
+            .arg(path)
+            .arg(body)
+            .status()?;
+        assert!(written.success(), "could not write {}", path.display());
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
     }
 }
 

@@ -1299,6 +1299,7 @@ mod tests {
     use crate::config::{AgentRuntimeConfig, CollectorKind};
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
+    use crate::test_support::write_script;
     use axum::http::HeaderMap;
     use axum::routing::post;
     use axum::Router;
@@ -1307,7 +1308,6 @@ mod tests {
     use std::future::IntoFuture;
     use std::io::Read;
     use std::net::SocketAddr;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -1435,8 +1435,7 @@ mod tests {
     ) -> TestResult {
         let dir = tempdir()?;
         let kubectl = dir.path().join("echo-kubectl.sh");
-        fs::write(&kubectl, "#!/bin/sh\necho \"ARGS=$*\"\n")?;
-        fs::set_permissions(&kubectl, fs::Permissions::from_mode(0o755))?;
+        write_script(&kubectl, "#!/bin/sh\necho \"ARGS=$*\"\n")?;
         let exec = executor_in(dir.path(), &kubectl)?;
         let job = parse_claimed_k8s_job(&json!({
             "jobId": "j-timeout",
@@ -1838,11 +1837,10 @@ mod tests {
 
         // Create a tiny fake kubectl script that prints kubeconfig mode + KUBERC + args
         let fake_kubectl = dir.path().join("fake-kubectl.sh");
-        fs::write(
+        write_script(
             &fake_kubectl,
             "#!/bin/sh\necho \"KUBERC=$KUBERC ARGS=$*\"\n",
         )?;
-        fs::set_permissions(&fake_kubectl, fs::Permissions::from_mode(0o755))?;
 
         let sa = ServiceAccountPaths {
             token: token_path,
@@ -2201,12 +2199,7 @@ mod tests {
         assert!(!refused_res.success);
 
         let fail_script = work_tmp.path().join("fail_kubectl.sh");
-        fs::write(&fail_script, "#!/bin/sh\necho 'boom stderr' >&2\nexit 2\n")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&fail_script, fs::Permissions::from_mode(0o755))?;
-        }
+        write_script(&fail_script, "#!/bin/sh\necho 'boom stderr' >&2\nexit 2\n")?;
         exec.kubectl_binary = fail_script.to_string_lossy().to_string();
         let valid_job = make(
             "AiInvestigation",
@@ -2222,12 +2215,7 @@ mod tests {
 
         // Timeout
         let slow_script = work_tmp.path().join("slow_kubectl.sh");
-        fs::write(&slow_script, "#!/bin/sh\nsleep 2\n")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&slow_script, fs::Permissions::from_mode(0o755))?;
-        }
+        write_script(&slow_script, "#!/bin/sh\nsleep 2\n")?;
         exec.kubectl_binary = slow_script.to_string_lossy().to_string();
         let mut timeout_job = valid_job.clone();
         timeout_job.timeout_ms = 50;
