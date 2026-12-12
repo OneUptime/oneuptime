@@ -1075,3 +1075,56 @@ async fn scim_authentication_refusals_say_what_node_says() -> TestResult {
     assert!(headers.contains_key(header::WWW_AUTHENTICATE));
     Ok(())
 }
+
+/// Node creates a user as `readScimUserResource` reads the body
+/// (`createProjectScimUser`): an identity provider that provisions someone
+/// inactive with `"active": "False"` (or `"Active": false`) gets an inactive
+/// user, never an active one.
+#[tokio::test]
+async fn users_created_inactive_stay_inactive() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "client-a", "secret-a");
+    let page = connection("project-a", "bearer-p", "client-p", "secret-p");
+    let (id, page_id) = (conn.id, page.id);
+    let identity = build_scim_identity_router(state_with(trial_license(), vec![conn], vec![page]));
+    for (uri, bearer, body, active) in [
+        (
+            format!("/scim/v2/{id}/Users"),
+            "bearer-a",
+            json!({ "userName": "a@acme.com", "active": "False" }),
+            false,
+        ),
+        (
+            format!("/scim/v2/{id}/Users"),
+            "bearer-a",
+            json!({ "userName": "b@acme.com", "Active": false }),
+            false,
+        ),
+        (
+            format!("/scim/v2/{id}/Users"),
+            "bearer-a",
+            json!({ "userName": "c@acme.com", "active": "maybe" }),
+            true,
+        ),
+        (
+            format!("/scim/v2/{id}/Users"),
+            "bearer-a",
+            json!({ "userName": "d@acme.com" }),
+            true,
+        ),
+        (
+            format!("/status-page-scim/v2/{page_id}/Users"),
+            "bearer-p",
+            json!({ "userName": "e@acme.com", "active": " false " }),
+            false,
+        ),
+    ] {
+        let (status, _, user) =
+            send(&identity, scim_send(Method::POST, &uri, bearer, &body)?).await?;
+        assert_eq!(
+            (status, &user["active"]),
+            (StatusCode::CREATED, &json!(active)),
+            "{body}"
+        );
+    }
+    Ok(())
+}

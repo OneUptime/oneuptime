@@ -1322,7 +1322,7 @@ async fn create_user_inner(
             .and_then(|v| v.as_str())
             .unwrap_or(user_name)
             .to_string(),
-        active: body.get("active").and_then(|v| v.as_bool()).unwrap_or(true),
+        active: requested_user_active(&body, true).unwrap_or(true),
         groups: BTreeSet::new(),
     };
     let out = user_to_scim_json(&user);
