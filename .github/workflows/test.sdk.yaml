@@ -1,0 +1,51 @@
+name: SDK Test
+
+permissions:
+  contents: read
+
+# Supersede in-flight runs for the same branch/PR: only the newest commit needs CI.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+  # Not on every push to main: each pull request was tested on its merge
+  # with main, and main runs this nightly and on demand instead
+  # (Tests/Ops/PullRequestChecksNotOnPush.test.js says why).
+  schedule:
+    - cron: "37 1 * * *"
+  workflow_dispatch:
+
+jobs:
+  # @oneuptime/sdk (packages/SDK): the models `oneuptime generate ts-sdk`
+  # writes, and the client written by hand around them. Whether the models
+  # are the ones the generator writes today is the Rust workflow's to check
+  # (`oneuptime generate all --check`, rust.yml).
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI_PIPELINE_ID: ${{github.run_number}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          # Restores ~/.npm so the npm install below resolves from cache
+          # instead of re-downloading the tree from the registry every run.
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      - name: Install SDK dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/SDK
+          command: ci
+      # The client's tests, held to full coverage by jest.config.json, and
+      # the generated models compiled against their descriptors
+      # (Tests/GeneratedTypes.test.ts).
+      - name: Test the SDK
+        run: cd packages/SDK && npm test
+      # Every generated model, the client, and the tests' own fixtures.
+      - name: Compile the SDK
+        run: cd packages/SDK && npm run compile

@@ -219,6 +219,22 @@ jobs:
           timeout_minutes: 30
           max_attempts: 3
           command: cd packages/CLI && npm run compile && npm run dep-check
+      # @oneuptime/sdk: every generated model, the client written around them,
+      # and the package npm would publish (npm run build). It links no
+      # Common: it resolves from its own node_modules alone, as test.sdk.yaml
+      # also compiles it.
+      - name: Install SDK dependencies
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/SDK
+      - name: Compile SDK
+        if: ${{ !cancelled() }}
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 30
+          max_attempts: 3
+          command: cd packages/SDK && npm run compile && npm run build && npm run dep-check
       - name: Install E2E dependencies
         if: ${{ !cancelled() }}
         uses: ./.github/actions/npm-install
