@@ -1,0 +1,1242 @@
+//! Handshake credential extraction, `RealtimeJoinAccess`, `RealtimeReaders`
+//! (30s TTL / 10,000-entry LRU), `RealtimeAudience` (dedup + bounded concurrency),
+//! `RealtimeSessions` (60s renewal notice, hard expiry, 10k/1h ended-session LRU),
+//! and `RealtimeAccessChanges` (all 8 access-change kinds, chunked <=500).
+
+use crate::rooms::JoinOutcome;
+use async_trait::async_trait;
+use http::HeaderMap;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use thiserror::Error;
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+/// Reader cache TTL (`30 seconds`, matching `RealtimeReaders.ENTRY_TTL_IN_MS`).
+pub const READER_CACHE_TTL_MS: u64 = 30_000;
+
+/// Maximum cached readers (`10_000`, matching `RealtimeReaders.MAX_ENTRIES`).
+pub const READER_CACHE_MAX_ENTRIES: usize = 10_000;
+
+/// Renewal warning lead time before token expiry (`60 seconds`, `RENEWAL_NOTICE_IN_MS`).
+pub const SESSION_RENEWAL_NOTICE_MS: u64 = 60_000;
+
+/// How long ended sessions are remembered (`1 hour`, `ENDED_MEMORY_IN_MS`).
+pub const SESSION_ENDED_MEMORY_MS: u64 = 60 * 60 * 1000;
+
+/// Maximum remembered ended sessions (`10_000`, `MAX_ENDED_ENTRIES`).
+pub const SESSION_MAX_ENDED_ENTRIES: usize = 10_000;
+
+/// Global concurrent audience read limit (`READ_LIMITS.maxRunning = 8`).
+pub const AUDIENCE_MAX_RUNNING: usize = 8;
+
+/// Per-project concurrent audience read limit (`READ_LIMITS.maxRunningPerProject = 4`).
+pub const AUDIENCE_MAX_RUNNING_PER_PROJECT: usize = 4;
+
+/// Valkey/PubSub channel for cross-replica access changes (`RealtimeAccessChanges.CHANNEL`).
+pub const ACCESS_CHANGES_CHANNEL: &str = "oneuptime:realtime:access-changes";
+
+/// Maximum session IDs carried in one `SessionsEnded` message (`MAX_SESSIONS_PER_MESSAGE = 500`).
+pub const MAX_SESSIONS_PER_MESSAGE: usize = 500;
+
+/// Clock abstraction for deterministic TTL and session-expiry testing.
+pub trait RealtimeClock: Send + Sync + std::fmt::Debug {
+    /// Current UNIX epoch timestamp in milliseconds.
+    fn now_ms(&self) -> u64;
+}
+
+/// Production wall clock backed by `SystemTime::now()`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemRealtimeClock;
+
+impl RealtimeClock for SystemRealtimeClock {
+    fn now_ms(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0)
+    }
+}
+
+/// Controllable clock for unit and integration tests.
+#[derive(Debug)]
+pub struct ManualRealtimeClock {
+    now_ms: AtomicU64,
+}
+
+impl ManualRealtimeClock {
+    /// Creates a clock starting at `initial_ms`.
+    pub fn new(initial_ms: u64) -> Self {
+        Self {
+            now_ms: AtomicU64::new(initial_ms),
+        }
+    }
+
+    /// Advances the clock by `delta_ms` milliseconds.
+    pub fn advance_ms(&self, delta_ms: u64) {
+        self.now_ms.fetch_add(delta_ms, Ordering::SeqCst);
+    }
+
+    /// Sets the clock to an exact millisecond timestamp.
+    pub fn set_ms(&self, value_ms: u64) {
+        self.now_ms.store(value_ms, Ordering::SeqCst);
+    }
+}
+
+impl RealtimeClock for ManualRealtimeClock {
+    fn now_ms(&self) -> u64 {
+        self.now_ms.load(Ordering::SeqCst)
+    }
+}
+
+// ============================================================================
+// 1. Handshake Cookie & Header Credential Extraction
+// ============================================================================
+
+/// Credentials extracted from a Socket.IO / Engine.IO HTTP handshake.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HandshakeCredentials {
+    /// `Authorization: Bearer <token>` header value, if present.
+    pub bearer_token: Option<String>,
+    /// `user-token` cookie value, if present.
+    pub user_token_cookie: Option<String>,
+    /// Project-scoped SSO tokens keyed by lowercased `project_id`
+    /// (from `sso-<projectId>` cookies and `x-sso-tokens` header).
+    pub sso_tokens: HashMap<String, String>,
+    /// Instance-wide global SSO token (from `global-sso-token` cookie or `x-global-sso-token`).
+    pub global_sso_token: Option<String>,
+}
+
+impl HandshakeCredentials {
+    /// Extracts access and SSO tokens from HTTP handshake headers (`Cookie`,
+    /// `Authorization: Bearer`, `x-sso-tokens`, `x-global-sso-token`).
+    pub fn from_headers(headers: &HeaderMap) -> Self {
+        let mut creds = Self::default();
+
+        // Parse all Cookie headers
+        for cookie_hdr in headers.get_all(http::header::COOKIE) {
+            if let Ok(raw) = cookie_hdr.to_str() {
+                for pair in raw.split(';') {
+                    let Some((raw_k, raw_v)) = pair.split_once('=') else {
+                        continue;
+                    };
+                    let key = raw_k.trim();
+                    let val = raw_v.trim().trim_matches('"');
+                    if val.is_empty() {
+                        continue;
+                    }
+                    if key == "user-token" {
+                        creds.user_token_cookie = Some(val.to_string());
+                    } else if key == "global-sso-token" {
+                        creds.global_sso_token = Some(val.to_string());
+                    } else if let Some(proj) = key.strip_prefix("sso-") {
+                        let proj_clean = proj.trim().to_ascii_lowercase();
+                        if !proj_clean.is_empty() {
+                            creds.sso_tokens.insert(proj_clean, val.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        // Authorization: Bearer <token>
+        if let Some(auth_val) = headers
+            .get(http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+        {
+            if auth_val.len() > 7 && auth_val[..7].eq_ignore_ascii_case("bearer ") {
+                let tok = auth_val[7..].trim();
+                if !tok.is_empty() {
+                    creds.bearer_token = Some(tok.to_string());
+                }
+            }
+        }
+
+        // x-sso-tokens header (JSON object {"<projectId>": "<token>"} or comma-separated k=v)
+        if let Some(raw_sso) = headers
+            .get("x-sso-tokens")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(raw_sso) {
+                for (k, v) in map {
+                    let k_clean = k.trim().to_ascii_lowercase();
+                    let v_clean = v.trim();
+                    if !k_clean.is_empty() && !v_clean.is_empty() {
+                        creds.sso_tokens.insert(k_clean, v_clean.to_string());
+                    }
+                }
+            } else {
+                for entry in raw_sso.split(',') {
+                    if let Some((k, v)) = entry.split_once('=') {
+                        let k_clean = k.trim().to_ascii_lowercase();
+                        let v_clean = v.trim();
+                        if !k_clean.is_empty() && !v_clean.is_empty() {
+                            creds.sso_tokens.insert(k_clean, v_clean.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        // x-global-sso-token header
+        if let Some(global_tok) = headers
+            .get("x-global-sso-token")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            creds.global_sso_token = Some(global_tok.to_string());
+        }
+
+        creds
+    }
+
+    /// Returns the active access token (`Authorization: Bearer` preferred, else `user-token` cookie).
+    pub fn access_token(&self) -> Option<&str> {
+        self.bearer_token
+            .as_deref()
+            .or(self.user_token_cookie.as_deref())
+    }
+
+    /// Returns the project-specific SSO token for `project_id`, if present.
+    pub fn sso_token_for(&self, project_id: &str) -> Option<&str> {
+        self.sso_tokens
+            .get(&project_id.trim().to_ascii_lowercase())
+            .map(String::as_str)
+    }
+}
+
+// ============================================================================
+// 2. Pluggable RealtimeAuthProvider & Session Types
+// ============================================================================
+
+/// Error returned when a backing auth or permission lookup fails transiently.
+#[derive(Debug, Error)]
+#[error("realtime auth provider error: {0}")]
+pub struct AuthProviderError(pub String);
+
+/// Identity stored on a socket after joining (`RealtimeReaderIdentity`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RealtimeReaderIdentity {
+    /// Authenticated user UUID.
+    pub user_id: String,
+    /// Whether the user's token asserted master-admin authority.
+    pub is_master_admin: bool,
+}
+
+/// Session timing facts used to enforce dynamic server session lengths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionFacts {
+    /// Timestamp (ms) when sign-in began.
+    pub signed_in_at_ms: u64,
+    /// Timestamp (ms) of last recorded user activity.
+    pub last_active_at_ms: u64,
+    /// Whether this sign-in was established via SSO.
+    pub is_sso_sign_in: bool,
+}
+
+/// Configurable server-wide session length ceilings (`SessionLengths`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionLengths {
+    /// Maximum total lifetime for standard sign-ins, in milliseconds.
+    pub max_session_lifetime_ms: Option<u64>,
+    /// Maximum idle time since `last_active_at_ms`, in milliseconds.
+    pub idle_timeout_ms: Option<u64>,
+    /// Maximum total lifetime for SSO sign-ins, in milliseconds.
+    pub sso_max_session_lifetime_ms: Option<u64>,
+}
+
+impl SessionLengths {
+    /// Computes the earliest millisecond timestamp at which a session with `facts` ends.
+    pub fn session_end_ms(&self, facts: &SessionFacts) -> u64 {
+        let mut end = u64::MAX;
+        let lifetime = if facts.is_sso_sign_in {
+            self.sso_max_session_lifetime_ms
+                .or(self.max_session_lifetime_ms)
+        } else {
+            self.max_session_lifetime_ms
+        };
+        if let Some(lt) = lifetime {
+            end = end.min(facts.signed_in_at_ms.saturating_add(lt));
+        }
+        if let Some(idle) = self.idle_timeout_ms {
+            end = end.min(facts.last_active_at_ms.saturating_add(idle));
+        }
+        end
+    }
+}
+
+/// Session state attached to an authenticated realtime socket (`RealtimeSocketSession`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RealtimeSocketSession {
+    /// Authenticated user UUID.
+    pub user_id: String,
+    /// Whether the token asserted master-admin authority.
+    pub is_master_admin: bool,
+    /// Optional `UserSession` UUID.
+    pub session_id: Option<String>,
+    /// Access token `iat` timestamp in milliseconds.
+    pub issued_at_ms: u64,
+    /// Effective session expiry timestamp in milliseconds.
+    pub expires_at_ms: u64,
+    /// Optional session facts for dynamic session-length enforcement.
+    pub session_facts: Option<SessionFacts>,
+}
+
+impl RealtimeSocketSession {
+    /// Projects this session down to its `RealtimeReaderIdentity`.
+    pub fn identity(&self) -> RealtimeReaderIdentity {
+        RealtimeReaderIdentity {
+            user_id: self.user_id.clone(),
+            is_master_admin: self.is_master_admin,
+        }
+    }
+}
+
+/// Cached per-person, per-project reader context (`RealtimeReader`).
+#[derive(Debug, Clone)]
+pub struct RealtimeReader {
+    /// Composite cache key `{user_id}|{project_id}|{master-admin|user}`.
+    pub key: String,
+    /// Reader identity.
+    pub identity: RealtimeReaderIdentity,
+    /// Lowercased project UUID.
+    pub project_id: String,
+    /// Effective master-admin standing (verified against account, not just token).
+    pub effective_master_admin: bool,
+    /// Team IDs held by this user in `project_id`.
+    pub team_ids: Vec<String>,
+    /// Optional memoized read answers scoped to this cached reader's lifetime.
+    remembered: Arc<Mutex<HashMap<String, Vec<String>>>>,
+}
+
+impl RealtimeReader {
+    /// Creates a new `RealtimeReader`.
+    pub fn new(
+        key: String,
+        identity: RealtimeReaderIdentity,
+        project_id: String,
+        effective_master_admin: bool,
+        team_ids: Vec<String>,
+    ) -> Self {
+        Self {
+            key,
+            identity,
+            project_id,
+            effective_master_admin,
+            team_ids,
+            remembered: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Reads a memoized record-ID result kept with this reader, if present.
+    pub fn get_remembered(&self, cache_key: &str) -> Option<Vec<String>> {
+        self.remembered.lock().get(cache_key).cloned()
+    }
+
+    /// Stores a memoized record-ID result for the lifetime of this cached reader.
+    pub fn set_remembered(&self, cache_key: String, ids: Vec<String>) {
+        self.remembered.lock().insert(cache_key, ids);
+    }
+}
+
+/// Postmortem collaboration access level for a reader on an incident.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostmortemAccess {
+    /// User may not read the incident.
+    Denied,
+    /// User may read the postmortem but not edit it.
+    ReadOnly,
+    /// User may read and collaboratively edit the postmortem.
+    ReadWrite,
+}
+
+/// Decision returned by `RealtimeAuthProvider::authenticate_join`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandshakeAuthResult {
+    /// Handshake session is valid and permitted in the project.
+    Allowed {
+        /// Authenticated socket session.
+        session: RealtimeSocketSession,
+        /// Whether the user may read the requested model (always `true` for project usage).
+        can_read_model: bool,
+    },
+    /// Missing, invalid, expired, or blocked user session.
+    AuthenticationRequired,
+    /// Project requires SSO not satisfied by the handshake credentials.
+    SsoRequired,
+    /// Valid session lacking membership/permission or project is blocked.
+    NotAuthorized,
+}
+
+/// Pluggable authentication, authorization, and record-readability provider.
+#[async_trait]
+pub trait RealtimeAuthProvider: Send + Sync + std::fmt::Debug {
+    /// Verifies handshake credentials and project access for a room join or recheck.
+    async fn authenticate_join(
+        &self,
+        creds: &HandshakeCredentials,
+        tenant_id: &str,
+        model_name: Option<&str>,
+    ) -> Result<HandshakeAuthResult, AuthProviderError>;
+
+    /// Loads current reader permissions for `(identity, project_id)`, or `Ok(None)` if
+    /// the user is blocked, removed from the project, or the project is blocked.
+    async fn load_reader(
+        &self,
+        identity: &RealtimeReaderIdentity,
+        project_id: &str,
+    ) -> Result<Option<RealtimeReader>, AuthProviderError>;
+
+    /// Fast-path check: returns `true` if `reader` may read EVERY record of `model_name`
+    /// in `reader.project_id` without a per-batch DB query.
+    async fn reads_every_record(&self, reader: &RealtimeReader, model_name: &str) -> bool;
+
+    /// Returns the subset of `model_ids` that `reader` is permitted to read for `model_name`.
+    async fn get_readable_ids(
+        &self,
+        reader: &RealtimeReader,
+        model_name: &str,
+        model_ids: &[String],
+    ) -> Result<Vec<String>, AuthProviderError>;
+
+    /// Checks read/write access for collaborative postmortem editing on `incident_id`.
+    async fn check_postmortem_access(
+        &self,
+        reader: &RealtimeReader,
+        incident_id: &str,
+    ) -> Result<PostmortemAccess, AuthProviderError> {
+        let _ = (reader, incident_id);
+        Ok(PostmortemAccess::ReadWrite)
+    }
+
+    /// Returns active server-wide session length rules, if configured.
+    async fn session_lengths(&self) -> Result<Option<SessionLengths>, AuthProviderError> {
+        Ok(None)
+    }
+}
+
+// ============================================================================
+// 3. RealtimeReaders (30s TTL / 10,000-entry LRU cache)
+// ============================================================================
+
+#[derive(Debug, Clone)]
+struct CachedReaderEntry {
+    user_id: String,
+    project_id: String,
+    expires_at_ms: u64,
+    last_used_seq: u64,
+    reader: Option<RealtimeReader>,
+}
+
+/// Per-person, per-project reader permission cache (`30s` TTL, `10,000`-entry LRU).
+#[derive(Debug)]
+pub struct RealtimeReaders {
+    ttl_ms: u64,
+    max_entries: usize,
+    clock: Arc<dyn RealtimeClock>,
+    seq: AtomicU64,
+    entries: Mutex<HashMap<String, CachedReaderEntry>>,
+}
+
+impl Default for RealtimeReaders {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RealtimeReaders {
+    /// Creates a cache with production defaults (`30s` TTL, `10,000` entries).
+    pub fn new() -> Self {
+        Self::with_config(
+            READER_CACHE_TTL_MS,
+            READER_CACHE_MAX_ENTRIES,
+            Arc::new(SystemRealtimeClock),
+        )
+    }
+
+    /// Creates a cache with custom TTL, capacity, and clock (for tests).
+    pub fn with_config(ttl_ms: u64, max_entries: usize, clock: Arc<dyn RealtimeClock>) -> Self {
+        Self {
+            ttl_ms,
+            max_entries: max_entries.max(1),
+            clock,
+            seq: AtomicU64::new(1),
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Canonical cache key matching `RealtimeReaders.getKey`:
+    /// `{user_id_lower}|{project_id_lower}|{master-admin|user}`.
+    pub fn key_for(identity: &RealtimeReaderIdentity, project_id: &str) -> String {
+        let role = if identity.is_master_admin {
+            "master-admin"
+        } else {
+            "user"
+        };
+        format!(
+            "{}|{}|{role}",
+            identity.user_id.trim().to_ascii_lowercase(),
+            project_id.trim().to_ascii_lowercase()
+        )
+    }
+
+    /// Returns a cached `RealtimeReader` or loads one from `provider` (errors are never cached).
+    pub async fn get_reader(
+        &self,
+        provider: &dyn RealtimeAuthProvider,
+        identity: &RealtimeReaderIdentity,
+        project_id: &str,
+    ) -> Result<Option<RealtimeReader>, AuthProviderError> {
+        let key = Self::key_for(identity, project_id);
+        let now = self.clock.now_ms();
+
+        {
+            let mut guard = self.entries.lock();
+            if let Some(entry) = guard.get_mut(&key) {
+                if entry.expires_at_ms > now {
+                    entry.last_used_seq = self.seq.fetch_add(1, Ordering::Relaxed);
+                    return Ok(entry.reader.clone());
+                }
+                guard.remove(&key);
+            }
+        }
+
+        let loaded = provider.load_reader(identity, project_id).await?;
+        let next_seq = self.seq.fetch_add(1, Ordering::Relaxed);
+
+        {
+            let mut guard = self.entries.lock();
+            if !guard.contains_key(&key) && guard.len() >= self.max_entries {
+                if let Some(evict_key) = guard
+                    .iter()
+                    .min_by_key(|(_, e)| e.last_used_seq)
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&evict_key);
+                }
+            }
+            guard.insert(
+                key,
+                CachedReaderEntry {
+                    user_id: identity.user_id.trim().to_ascii_lowercase(),
+                    project_id: project_id.trim().to_ascii_lowercase(),
+                    expires_at_ms: now.saturating_add(self.ttl_ms),
+                    last_used_seq: next_seq,
+                    reader: loaded.clone(),
+                },
+            );
+        }
+
+        Ok(loaded)
+    }
+
+    /// Invalidates cached entries for `user_id` (optionally scoped to one `project_id`).
+    pub fn forget_user(&self, user_id: &str, project_id: Option<&str>) {
+        let u = user_id.trim().to_ascii_lowercase();
+        let p = project_id.map(|id| id.trim().to_ascii_lowercase());
+        let mut guard = self.entries.lock();
+        guard.retain(|_, entry| {
+            if entry.user_id != u {
+                return true;
+            }
+            if let Some(ref target_proj) = p {
+                return &entry.project_id != target_proj;
+            }
+            false
+        });
+    }
+
+    /// Invalidates cached entries for every user in `project_id`.
+    pub fn forget_project(&self, project_id: &str) {
+        let p = project_id.trim().to_ascii_lowercase();
+        self.entries.lock().retain(|_, entry| entry.project_id != p);
+    }
+
+    /// Clears all cached readers.
+    pub fn clear(&self) {
+        self.entries.lock().clear();
+    }
+
+    /// Number of entries currently stored.
+    pub fn len(&self) -> usize {
+        self.entries.lock().len()
+    }
+
+    /// Returns `true` if no entries are cached.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+// ============================================================================
+// 4. RealtimeAudience (dedup across tabs + reads_every_record + bounded concurrency)
+// ============================================================================
+
+/// Computes which record IDs each distinct listening user may read, deduplicating
+/// across multiple sockets/tabs and enforcing bounded global + per-project concurrency.
+#[derive(Debug)]
+pub struct RealtimeAudience {
+    global_limiter: Arc<Semaphore>,
+    max_running_per_project: usize,
+    project_limiters: Mutex<HashMap<String, Arc<Semaphore>>>,
+}
+
+impl Default for RealtimeAudience {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Parameters for a single `RealtimeAudience::get_readable_ids` evaluation.
+#[derive(Debug, Clone, Copy)]
+pub struct AudienceQuery<'a> {
+    /// Project/tenant UUID.
+    pub tenant_id: &'a str,
+    /// Model name (e.g. `"Incident"`).
+    pub model_name: &'a str,
+    /// Listener identities (automatically deduplicated per person across tabs).
+    pub identities: &'a [RealtimeReaderIdentity],
+    /// Record IDs to check readability for.
+    pub model_ids: &'a [String],
+    /// Optional memoization prefix scoped to each cached reader's lifetime.
+    pub remember_as: Option<&'a str>,
+}
+
+impl RealtimeAudience {
+    /// Creates an audience resolver with production concurrency limits (`8` global, `4` per project).
+    pub fn new() -> Self {
+        Self::with_limits(AUDIENCE_MAX_RUNNING, AUDIENCE_MAX_RUNNING_PER_PROJECT)
+    }
+
+    /// Creates an audience resolver with custom concurrency limits.
+    pub fn with_limits(max_running: usize, max_running_per_project: usize) -> Self {
+        Self {
+            global_limiter: Arc::new(Semaphore::new(max_running.max(1))),
+            max_running_per_project: max_running_per_project.max(1),
+            project_limiters: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn project_semaphore(&self, tenant_id_lower: &str) -> Arc<Semaphore> {
+        let mut guard = self.project_limiters.lock();
+        guard
+            .entry(tenant_id_lower.to_string())
+            .or_insert_with(|| Arc::new(Semaphore::new(self.max_running_per_project)))
+            .clone()
+    }
+
+    /// Resolves readable lowercased record IDs per distinct `RealtimeReaders::key_for`
+    /// identity. Never errors: a listener whose lookup fails reads nothing (fail-closed).
+    pub async fn get_readable_ids(
+        &self,
+        provider: Arc<dyn RealtimeAuthProvider>,
+        readers_cache: Arc<RealtimeReaders>,
+        query: AudienceQuery<'_>,
+    ) -> HashMap<String, HashSet<String>> {
+        let mut distinct_ids: Vec<String> = query
+            .model_ids
+            .iter()
+            .map(|id| id.trim().to_ascii_lowercase())
+            .filter(|id| !id.is_empty())
+            .collect();
+        distinct_ids.sort();
+        distinct_ids.dedup();
+
+        if distinct_ids.is_empty() || query.identities.is_empty() {
+            return HashMap::new();
+        }
+
+        // Deduplicate per person across open sockets/tabs.
+        let mut people: HashMap<String, RealtimeReaderIdentity> = HashMap::new();
+        for identity in query.identities {
+            let key = RealtimeReaders::key_for(identity, query.tenant_id);
+            people.entry(key).or_insert_with(|| identity.clone());
+        }
+
+        let asked: HashSet<String> = distinct_ids.iter().cloned().collect();
+        let tenant_lower = query.tenant_id.trim().to_ascii_lowercase();
+        let project_sem = self.project_semaphore(&tenant_lower);
+
+        let mut handles = Vec::with_capacity(people.len());
+        for (reader_key, identity) in people {
+            let prov = provider.clone();
+            let cache = readers_cache.clone();
+            let global_sem = self.global_limiter.clone();
+            let proj_sem = project_sem.clone();
+            let tenant = query.tenant_id.to_string();
+            let model = query.model_name.to_string();
+            let ids = distinct_ids.clone();
+            let asked_set = asked.clone();
+            let remember_prefix = query.remember_as.map(ToString::to_string);
+
+            handles.push(tokio::spawn(async move {
+                let Ok(Some(reader)) = cache.get_reader(prov.as_ref(), &identity, &tenant).await
+                else {
+                    return (reader_key, HashSet::new());
+                };
+
+                // Fast path: reader reads every record of this model with zero DB queries.
+                if prov.reads_every_record(&reader, &model).await {
+                    return (reader_key, asked_set);
+                }
+
+                let memo_key = remember_prefix.map(|prefix| format!("{prefix}:{}", ids.join(",")));
+                if let Some(ref mk) = memo_key {
+                    if let Some(cached_ids) = reader.get_remembered(mk) {
+                        let filtered = cached_ids
+                            .into_iter()
+                            .map(|id| id.trim().to_ascii_lowercase())
+                            .filter(|id| asked_set.contains(id))
+                            .collect();
+                        return (reader_key, filtered);
+                    }
+                }
+
+                // Bounded concurrency: per-project permit + global permit.
+                let Ok(_proj_permit) = proj_sem.acquire_owned().await else {
+                    return (reader_key, HashSet::new());
+                };
+                let Ok(_global_permit) = global_sem.acquire_owned().await else {
+                    return (reader_key, HashSet::new());
+                };
+
+                match prov.get_readable_ids(&reader, &model, &ids).await {
+                    Ok(readable_ids) => {
+                        if let Some(mk) = memo_key {
+                            reader.set_remembered(mk, readable_ids.clone());
+                        }
+                        let filtered = readable_ids
+                            .into_iter()
+                            .map(|id| id.trim().to_ascii_lowercase())
+                            .filter(|id| asked_set.contains(id))
+                            .collect();
+                        (reader_key, filtered)
+                    }
+                    Err(_) => (reader_key, HashSet::new()),
+                }
+            }));
+        }
+
+        let mut out = HashMap::new();
+        for handle in handles {
+            if let Ok((key, set)) = handle.await {
+                out.insert(key, set);
+            }
+        }
+        out
+    }
+}
+
+// ============================================================================
+// 5. RealtimeSessions (60s renewal notice, hard expiry, 10k/1h ended LRU)
+// ============================================================================
+
+#[derive(Debug, Clone)]
+struct LiveSocketEntry {
+    session: RealtimeSocketSession,
+    renewal_sent: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EndedSessionEntry {
+    ended_at_ms: u64,
+    seq: u64,
+}
+
+/// Tracks active socket sessions, renewal notices (`SessionExpiring` 60s before expiry),
+/// hard expiry evictions, and the ended-session LRU (`10,000` entries, `1h` TTL).
+#[derive(Debug)]
+pub struct RealtimeSessions {
+    renewal_notice_ms: u64,
+    ended_memory_ms: u64,
+    max_ended_entries: usize,
+    clock: Arc<dyn RealtimeClock>,
+    seq: AtomicU64,
+    live: Mutex<HashMap<String, LiveSocketEntry>>,
+    ended_sockets: Mutex<HashSet<String>>,
+    ended: Mutex<HashMap<String, EndedSessionEntry>>,
+}
+
+impl Default for RealtimeSessions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RealtimeSessions {
+    /// Creates a `RealtimeSessions` tracker with production defaults (`60s` renewal, `1h`/`10k` ended LRU).
+    pub fn new() -> Self {
+        Self::with_config(
+            SESSION_RENEWAL_NOTICE_MS,
+            SESSION_ENDED_MEMORY_MS,
+            SESSION_MAX_ENDED_ENTRIES,
+            Arc::new(SystemRealtimeClock),
+        )
+    }
+
+    /// Creates a `RealtimeSessions` tracker with custom timings and clock (for tests).
+    pub fn with_config(
+        renewal_notice_ms: u64,
+        ended_memory_ms: u64,
+        max_ended_entries: usize,
+        clock: Arc<dyn RealtimeClock>,
+    ) -> Self {
+        Self {
+            renewal_notice_ms,
+            ended_memory_ms,
+            max_ended_entries: max_ended_entries.max(1),
+            clock,
+            seq: AtomicU64::new(1),
+            live: Mutex::new(HashMap::new()),
+            ended_sockets: Mutex::new(HashSet::new()),
+            ended: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Returns the clock timestamp in milliseconds.
+    pub fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
+    /// Registers or updates a live socket's session (an earlier expiry always wins).
+    pub fn begin(&self, socket_id: &str, session: RealtimeSocketSession) {
+        let mut live = self.live.lock();
+        if let Some(existing) = live.get_mut(socket_id) {
+            let earlier_expiry = existing.session.expires_at_ms.min(session.expires_at_ms);
+            existing.session = RealtimeSocketSession {
+                expires_at_ms: earlier_expiry,
+                ..session
+            };
+        } else {
+            live.insert(
+                socket_id.to_string(),
+                LiveSocketEntry {
+                    session,
+                    renewal_sent: false,
+                },
+            );
+        }
+    }
+
+    /// Returns the socket's active session, or `None` if not authenticated, ended, or expired.
+    pub fn get_active_session(&self, socket_id: &str) -> Option<RealtimeSocketSession> {
+        if self.ended_sockets.lock().contains(socket_id) {
+            return None;
+        }
+        let now = self.clock.now_ms();
+        let live = self.live.lock();
+        live.get(socket_id)
+            .filter(|e| e.session.expires_at_ms > now)
+            .map(|e| e.session.clone())
+    }
+
+    /// Returns `true` if `socket_id`'s session has been ended (it may join no further rooms).
+    pub fn has_ended(&self, socket_id: &str) -> bool {
+        self.ended_sockets.lock().contains(socket_id)
+    }
+
+    /// Marks `socket_id` as ended and removes it from live tracking.
+    /// Returns `true` iff this call transitioned the socket from active to ended.
+    pub fn end_socket(&self, socket_id: &str) -> bool {
+        self.live.lock().remove(socket_id);
+        self.ended_sockets.lock().insert(socket_id.to_string())
+    }
+
+    /// Removes all per-socket state when the transport disconnects.
+    pub fn forget_socket(&self, socket_id: &str) {
+        self.live.lock().remove(socket_id);
+        self.ended_sockets.lock().remove(socket_id);
+    }
+
+    /// Records ended sessions/user in the 10k/1h LRU and evicts all matching live sockets.
+    /// Returns the list of evicted socket IDs.
+    pub fn end_where(&self, user_id: Option<&str>, session_ids: &[String]) -> Vec<String> {
+        let norm_user = user_id
+            .map(|u| u.trim().to_ascii_lowercase())
+            .filter(|u| !u.is_empty());
+        let norm_sessions: HashSet<String> = session_ids
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        if norm_user.is_none() && norm_sessions.is_empty() {
+            return Vec::new();
+        }
+
+        // Record in ended LRU FIRST so concurrent joins immediately reject stale tokens.
+        let now = self.clock.now_ms();
+        if let Some(ref u) = norm_user {
+            self.remember_ended(format!("user:{u}"), now);
+        }
+        for s in &norm_sessions {
+            self.remember_ended(format!("session:{s}"), now);
+        }
+
+        let matching: Vec<String> = {
+            let live = self.live.lock();
+            live.iter()
+                .filter_map(|(sid, entry)| {
+                    let user_hit = norm_user
+                        .as_deref()
+                        .is_some_and(|u| entry.session.user_id.eq_ignore_ascii_case(u));
+                    let sess_hit = entry
+                        .session
+                        .session_id
+                        .as_deref()
+                        .is_some_and(|s| norm_sessions.contains(&s.to_ascii_lowercase()));
+                    (user_hit || sess_hit).then(|| sid.clone())
+                })
+                .collect()
+        };
+
+        let mut evicted = Vec::new();
+        for sid in matching {
+            if self.end_socket(&sid) {
+                evicted.push(sid);
+            }
+        }
+        evicted
+    }
+
+    /// Checks whether a session or user was recently ended (within `ended_memory_ms`) so
+    /// joins with tokens issued before the end are rejected (`RealtimeSessions.wasEnded`).
+    pub fn was_ended(&self, user_id: &str, session_id: Option<&str>, issued_at_ms: u64) -> bool {
+        let now = self.clock.now_ms();
+        if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let key = format!("session:{}", sid.to_ascii_lowercase());
+            if self.get_live_ended(&key, now).is_some() {
+                return true;
+            }
+        }
+        let user_key = format!("user:{}", user_id.trim().to_ascii_lowercase());
+        if let Some(entry) = self.get_live_ended(&user_key, now) {
+            return issued_at_ms <= entry.ended_at_ms;
+        }
+        false
+    }
+
+    /// Re-evaluates all live sockets against updated server `SessionLengths`.
+    /// Returns socket IDs whose session has already ended under the shortened rules.
+    pub fn apply_session_lengths(&self, lengths: Option<SessionLengths>) -> Vec<String> {
+        let Some(lengths) = lengths else {
+            return Vec::new();
+        };
+        let now = self.clock.now_ms();
+        let mut to_end = Vec::new();
+
+        {
+            let mut live = self.live.lock();
+            for (sid, entry) in live.iter_mut() {
+                let Some(facts) = entry.session.session_facts else {
+                    continue;
+                };
+                let new_end = lengths.session_end_ms(&facts);
+                if new_end <= now {
+                    to_end.push(sid.clone());
+                } else if new_end < entry.session.expires_at_ms {
+                    entry.session.expires_at_ms = new_end;
+                }
+            }
+        }
+
+        let mut evicted = Vec::new();
+        for sid in to_end {
+            if self.end_socket(&sid) {
+                evicted.push(sid);
+            }
+        }
+        evicted
+    }
+
+    /// Polls live sockets for due renewal notices (`SessionExpiring`, 60s before expiry)
+    /// and hard expirations (`AuthenticationRequired` + room eviction).
+    pub fn poll_due_events(&self) -> (Vec<String>, Vec<String>) {
+        let now = self.clock.now_ms();
+        let mut to_renew = Vec::new();
+        let mut to_expire = Vec::new();
+
+        {
+            let mut live = self.live.lock();
+            for (sid, entry) in live.iter_mut() {
+                if entry.session.expires_at_ms <= now {
+                    to_expire.push(sid.clone());
+                } else if !entry.renewal_sent
+                    && entry.session.expires_at_ms.saturating_sub(now) <= self.renewal_notice_ms
+                {
+                    entry.renewal_sent = true;
+                    to_renew.push(sid.clone());
+                }
+            }
+        }
+
+        let mut evicted = Vec::new();
+        for sid in to_expire {
+            if self.end_socket(&sid) {
+                evicted.push(sid);
+            }
+        }
+        (to_renew, evicted)
+    }
+
+    /// Number of currently tracked live sessions.
+    pub fn live_count(&self) -> usize {
+        self.live.lock().len()
+    }
+
+    /// Number of ended-session entries currently retained in the LRU.
+    pub fn ended_count(&self) -> usize {
+        self.ended.lock().len()
+    }
+
+    fn remember_ended(&self, key: String, ended_at_ms: u64) {
+        let next_seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let mut guard = self.ended.lock();
+        if !guard.contains_key(&key) && guard.len() >= self.max_ended_entries {
+            if let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, e)| e.seq)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert(
+            key,
+            EndedSessionEntry {
+                ended_at_ms,
+                seq: next_seq,
+            },
+        );
+    }
+
+    fn get_live_ended(&self, key: &str, now_ms: u64) -> Option<EndedSessionEntry> {
+        let mut guard = self.ended.lock();
+        let entry = *guard.get(key)?;
+        if now_ms.saturating_sub(entry.ended_at_ms) > self.ended_memory_ms {
+            guard.remove(key);
+            return None;
+        }
+        Some(entry)
+    }
+}
+
+// ============================================================================
+// 6. RealtimeJoinAccess
+// ============================================================================
+
+/// Coordinates handshake authentication, session-length clamping, ended-session checks,
+/// and `JoinOutcome` decisions (`RealtimeJoinAccess.ts` parity).
+#[derive(Debug)]
+pub struct RealtimeJoinAccess {
+    provider: Arc<dyn RealtimeAuthProvider>,
+    sessions: Arc<RealtimeSessions>,
+}
+
+impl RealtimeJoinAccess {
+    /// Creates a new `RealtimeJoinAccess` coordinator.
+    pub fn new(provider: Arc<dyn RealtimeAuthProvider>, sessions: Arc<RealtimeSessions>) -> Self {
+        Self { provider, sessions }
+    }
+
+    /// Authorizes a socket joining a project room (with optional model permission check).
+    pub async fn authorize_join(
+        &self,
+        socket_id: &str,
+        creds: &HandshakeCredentials,
+        tenant_id: &str,
+        model_name: Option<&str>,
+    ) -> JoinOutcome {
+        if self.sessions.has_ended(socket_id) {
+            return JoinOutcome::AuthenticationRequired;
+        }
+
+        let auth_result = match self
+            .provider
+            .authenticate_join(creds, tenant_id, model_name)
+            .await
+        {
+            Ok(res) => res,
+            Err(_) => return JoinOutcome::Failed,
+        };
+
+        let (mut session, can_read_model) = match auth_result {
+            HandshakeAuthResult::Allowed {
+                session,
+                can_read_model,
+            } => (session, can_read_model),
+            HandshakeAuthResult::AuthenticationRequired => {
+                return JoinOutcome::AuthenticationRequired
+            }
+            HandshakeAuthResult::SsoRequired => return JoinOutcome::SsoRequired,
+            HandshakeAuthResult::NotAuthorized => return JoinOutcome::NotAuthorized,
+        };
+
+        let now = self.sessions.now_ms();
+        if session.expires_at_ms <= now {
+            return JoinOutcome::AuthenticationRequired;
+        }
+
+        if let Some(facts) = session.session_facts {
+            match self.provider.session_lengths().await {
+                Ok(Some(lengths)) => {
+                    session.expires_at_ms =
+                        session.expires_at_ms.min(lengths.session_end_ms(&facts));
+                    if session.expires_at_ms <= now {
+                        return JoinOutcome::AuthenticationRequired;
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => return JoinOutcome::Failed,
+            }
+        }
+
+        if self.sessions.was_ended(
+            &session.user_id,
+            session.session_id.as_deref(),
+            session.issued_at_ms,
+        ) {
+            return JoinOutcome::AuthenticationRequired;
+        }
+
+        if !can_read_model {
+            return JoinOutcome::NotAuthorized;
+        }
+
+        self.sessions.begin(socket_id, session);
+        JoinOutcome::Joined
+    }
+}
+
+// ============================================================================
+// 7. RealtimeAccessChanges (all 8 kinds, chunked <=500)
+// ============================================================================
+
+/// All 8 cross-replica access-change event kinds (`RealtimeAccessChanges.ts` parity).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum AccessChange {
+    /// Team membership or permissions changed for a user and/or project.
+    #[serde(rename_all = "camelCase")]
+    PermissionsChanged {
+        /// Affected user UUID (`None` means every member of `project_id`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        user_id: Option<String>,
+        /// Affected project UUID (`None` means every project of `user_id`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        project_id: Option<String>,
+    },
+    /// User blocked/unblocked or master-admin flag changed.
+    #[serde(rename_all = "camelCase")]
+    AccountChanged {
+        /// Affected user UUID.
+        user_id: String,
+    },
+    /// Sessions revoked/signed out or all sessions of a user ended (chunked `<= 500`).
+    #[serde(rename_all = "camelCase")]
+    SessionsEnded {
+        /// Affected user UUID (ends all sessions of this user).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        user_id: Option<String>,
+        /// Specific session UUIDs ended.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_ids: Option<Vec<String>>,
+    },
+    /// Project or global SSO sign-in rules changed.
+    #[serde(rename_all = "camelCase")]
+    SignInRulesChanged {
+        /// Project UUID, or `None` for global instance-wide rules.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        project_id: Option<String>,
+    },
+    /// Master admin blocked or unblocked a project.
+    #[serde(rename_all = "camelCase")]
+    ProjectBlockChanged {
+        /// Affected project UUID.
+        project_id: String,
+    },
+    /// Master admin updated server session-length settings.
+    SessionLengthsChanged,
+    /// Product usage changed in a project (triggers `{}` emit to `{tenantId}-ProjectUsage`).
+    #[serde(rename_all = "camelCase")]
+    ProjectUsageChanged {
+        /// Affected project UUID.
+        project_id: String,
+    },
+    /// Instance-wide master API key was rotated, hashed, or toggled.
+    MasterApiKeyChanged,
+}
+
+/// Wire envelope published on `oneuptime:realtime:access-changes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessChangeEnvelope {
+    /// Originating node ID so the sender does not double-apply its own publication.
+    pub origin: String,
+    /// Access-change payload.
+    pub change: AccessChange,
+}
+
+impl AccessChange {
+    /// Splits `SessionsEnded` containing more than `MAX_SESSIONS_PER_MESSAGE` (500)
+    /// session IDs into bounded chunks; all other variants return a 1-element `Vec`.
+    pub fn split_for_publish(self) -> Vec<Self> {
+        match self {
+            Self::SessionsEnded {
+                user_id,
+                session_ids: Some(ids),
+            } if ids.len() > MAX_SESSIONS_PER_MESSAGE => ids
+                .chunks(MAX_SESSIONS_PER_MESSAGE)
+                .map(|chunk| Self::SessionsEnded {
+                    user_id: user_id.clone(),
+                    session_ids: Some(chunk.to_vec()),
+                })
+                .collect(),
+            other => vec![other],
+        }
+    }
+
+    /// Validates that required UUID fields are present and well-formed
+    /// (`RealtimeAccessChanges.validate` parity).
+    pub fn is_valid(&self) -> bool {
+        let is_uuid = |s: &str| Uuid::parse_str(s).is_ok();
+        let opt_uuid = |opt: &Option<String>| opt.as_deref().is_none_or(is_uuid);
+
+        match self {
+            Self::PermissionsChanged {
+                user_id,
+                project_id,
+            } => {
+                (user_id.is_some() || project_id.is_some())
+                    && opt_uuid(user_id)
+                    && opt_uuid(project_id)
+            }
+            Self::AccountChanged { user_id } => is_uuid(user_id),
+            Self::SessionsEnded {
+                user_id,
+                session_ids,
+            } => {
+                (user_id.is_some() || session_ids.is_some())
+                    && opt_uuid(user_id)
+                    && session_ids
+                        .as_ref()
+                        .is_none_or(|ids| ids.iter().all(|id| is_uuid(id)))
+            }
+            Self::SignInRulesChanged { project_id } => opt_uuid(project_id),
+            Self::ProjectBlockChanged { project_id } | Self::ProjectUsageChanged { project_id } => {
+                is_uuid(project_id)
+            }
+            Self::SessionLengthsChanged | Self::MasterApiKeyChanged => true,
+        }
+    }
+}

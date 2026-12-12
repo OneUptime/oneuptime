@@ -2041,6 +2041,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-realtime"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures",
+ "http",
+ "ou-cache",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "ou-runtime"
 version = "18.7.0"
 dependencies = [
@@ -2063,6 +2083,36 @@ dependencies = [
  "flate2",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ou-security"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "flate2",
+ "hex",
+ "http",
+ "http-body-util",
+ "ou-cache",
+ "ou-config",
+ "ou-crypto",
+ "ou-http-kit",
+ "parking_lot",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "tower",
+ "url",
+ "uuid",
 ]
 
 [[package]]
