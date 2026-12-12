@@ -958,3 +958,583 @@ async fn a_custom_fields_file_is_not_found_for_anybody_who_may_not_read_it() -> 
     }
     Ok(())
 }
+
+const ACCESS_TOKEN_REQUIRED: &str = "Unauthorized: Access token is required.";
+
+/// Every server setting a master admin reads or changes with their own
+/// session, never with the master API key.
+const MASTER_SESSION_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/api/global-config/sending-status"),
+    ("GET", "/api/global-config/messaging-channel-status"),
+    ("GET", "/api/global-config/email-log"),
+    ("GET", "/api/global-config/sessions-without-sso"),
+    ("POST", END_SESSIONS),
+    ("GET", "/api/global-config/saved-sign-in-settings"),
+    ("POST", CLEAR_SIGN_IN),
+    ("POST", "/api/global-config/setup-checklist/choice"),
+    ("POST", "/api/global-config/setup-checklist/hide"),
+    (
+        "GET",
+        "/api/global-config/resolved-record-retention/projects-reached",
+    ),
+    ("GET", "/api/global-config/twilio-environment"),
+    ("GET", "/api/global-config/email-environment"),
+    ("GET", "/api/global-config/update-status"),
+    ("GET", "/api/global-config/license"),
+    ("POST", "/api/global-config/call-and-sms-gateway/test"),
+    ("GET", "/api/global-config/server-alerts"),
+    ("POST", "/api/global-config/server-alerts/test"),
+    ("GET", DESTINATIONS),
+    ("POST", DESTINATIONS),
+    (
+        "POST",
+        "/api/global-config/server-alerts/destinations/remove",
+    ),
+    ("POST", "/api/global-config/server-alerts/destinations/test"),
+    ("POST", "/api/global-config/server-products"),
+    ("GET", "/api/global-config/master-api-key"),
+    ("POST", "/api/global-config/master-api-key"),
+];
+
+fn request<'a>(fx: &'a Fixture, method: &str, uri: &str) -> Call<'a> {
+    if method == "GET" {
+        fx.get(uri)
+    } else {
+        fx.post(uri).json(json!({}))
+    }
+}
+
+#[track_caller]
+fn assert_refused(reply: &Reply, status: StatusCode, message: &str, route: &str) {
+    assert_eq!(
+        (reply.status, reply.message()),
+        (status, message),
+        "{route}"
+    );
+}
+
+/// The server's settings are a master admin's, read and changed through
+/// their own session: anonymous callers are asked to sign in, the master
+/// API key is refused as a request without an access token (a static key
+/// must not change the server's settings), and everybody else is not a
+/// master admin. Nothing changes.
+#[tokio::test]
+async fn the_server_settings_take_a_master_admins_own_session() -> TestResult {
+    let fx = Fixture::new()?;
+    let before = serde_json::to_value(fx.store.get_global_config().await?)?;
+    for (method, uri) in MASTER_SESSION_ROUTES {
+        let route = format!("{method} {uri}");
+        let reply = request(&fx, method, uri).send().await?;
+        assert_refused(&reply, StatusCode::UNAUTHORIZED, SIGN_IN_FIRST, &route);
+        let reply = request(&fx, method, uri).as_master_api_key().send().await?;
+        assert_refused(
+            &reply,
+            StatusCode::UNAUTHORIZED,
+            ACCESS_TOKEN_REQUIRED,
+            &route,
+        );
+        for call in [
+            request(&fx, method, uri).as_owner(),
+            request(&fx, method, uri).as_member(),
+            request(&fx, method, uri).as_outsider(),
+            request(&fx, method, uri).as_api_key(),
+            request(&fx, method, uri).as_read_only_mcp(),
+        ] {
+            let reply = call.send().await?;
+            assert_refused(
+                &reply,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                MASTER_ONLY,
+                &route,
+            );
+        }
+    }
+    assert_eq!(
+        serde_json::to_value(fx.store.get_global_config().await?)?,
+        before
+    );
+    Ok(())
+}
+
+/// The setup checklist is read by a master admin, or by the master API key
+/// that `npm run doctor` asks with (Node's
+/// `isAuthorizedMasterAdminOrMasterApiKeyMiddleware`).
+#[tokio::test]
+async fn the_setup_checklist_is_read_by_a_master_admin_or_the_master_api_key() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/global-config/setup-checklist";
+    for call in [fx.get(uri).as_master(), fx.get(uri).as_master_api_key()] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "hidden": false, "choices": {} }));
+    }
+    fx.get(uri)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
+    for call in [fx.get(uri).as_owner(), fx.get(uri).as_api_key()] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    }
+    Ok(())
+}
+
+/// A master admin makes a choice for a step of the checklist, and hides
+/// it; both are kept, and the checklist reads them back.
+#[tokio::test]
+async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestResult {
+    let fx = Fixture::new()?;
+    let choice = "/api/global-config/setup-checklist/choice";
+    let reply = fx
+        .post(choice)
+        .as_master()
+        .json(json!({ "step": "backups", "choice": "backed-up" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "choices": { "backups": "backed-up" } }));
+    let reply = fx
+        .post(choice)
+        .as_master()
+        .json(json!({ "step": "email", "choice": "email-and-push-only" }))
+        .send()
+        .await?;
+    let both = json!({ "backups": "backed-up", "email": "email-and-push-only" });
+    assert_eq!(reply.json, json!({ "choices": both }));
+    for (body, message) in [
+        (json!({ "choice": "backed-up" }), "step is required."),
+        (
+            json!({ "step": "  ", "choice": "backed-up" }),
+            "step is required.",
+        ),
+        (
+            json!({ "step": 7, "choice": "backed-up" }),
+            "step is required.",
+        ),
+        (json!({ "step": "backups" }), "choice is required."),
+        (
+            json!({ "step": "backups", "choice": null }),
+            "choice is required.",
+        ),
+    ] {
+        fx.post(choice)
+            .as_master()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, message);
+    }
+
+    let hide = "/api/global-config/setup-checklist/hide";
+    let reply = fx.post(hide).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "hidden": true }));
+    let cfg = fx.store.get_global_config().await?;
+    assert!(cfg.setup_checklist_hidden);
+    assert_eq!(serde_json::to_value(&cfg.setup_checklist_choices)?, both);
+    let reply = fx
+        .get("/api/global-config/setup-checklist")
+        .as_master()
+        .send()
+        .await?;
+    assert_eq!(reply.json, json!({ "hidden": true, "choices": both }));
+    let reply = fx
+        .post(hide)
+        .as_master()
+        .json(json!({ "hidden": false }))
+        .send()
+        .await?;
+    assert_eq!(reply.json, json!({ "hidden": false }));
+    assert!(!fx.store.get_global_config().await?.setup_checklist_hidden);
+    Ok(())
+}
+
+/// Whether the server's email and Twilio are set up, as the sending
+/// status, the channel status and the environment pages tell a master
+/// admin, and the email log as it is kept.
+#[tokio::test]
+async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResult {
+    let fx = Fixture::new()?;
+    let expect = |uri: &'static str, body: Value| (uri, body);
+    let set_up = [
+        expect(
+            "/api/global-config/sending-status",
+            json!({ "emailConfigured": true, "twilioConfigured": true }),
+        ),
+        expect(
+            "/api/global-config/messaging-channel-status",
+            json!({ "email": true, "sms": true, "call": true }),
+        ),
+        expect(
+            "/api/global-config/twilio-environment",
+            json!({ "configured": true }),
+        ),
+        expect(
+            "/api/global-config/email-environment",
+            json!({ "configured": true }),
+        ),
+        expect("/api/global-config/email-log", json!({ "logs": [] })),
+    ];
+    for (uri, body) in set_up {
+        let reply = fx.get(uri).as_master().send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, body, "{uri}");
+    }
+
+    let log = json!({ "to": "ops@acme.test", "status": "Sent" });
+    configure(&fx, |cfg| {
+        cfg.email_configured = false;
+        cfg.twilio_configured = false;
+        cfg.email_logs = vec![log.clone()];
+    })
+    .await?;
+    let not_set_up = [
+        expect(
+            "/api/global-config/sending-status",
+            json!({ "emailConfigured": false, "twilioConfigured": false }),
+        ),
+        expect(
+            "/api/global-config/messaging-channel-status",
+            json!({ "email": false, "sms": false, "call": false }),
+        ),
+        expect(
+            "/api/global-config/twilio-environment",
+            json!({ "configured": false }),
+        ),
+        expect(
+            "/api/global-config/email-environment",
+            json!({ "configured": false }),
+        ),
+        expect("/api/global-config/email-log", json!({ "logs": [log] })),
+    ];
+    for (uri, body) in not_set_up {
+        let reply = fx.get(uri).as_master().send().await?;
+        assert_eq!(reply.json, body, "{uri}");
+    }
+    Ok(())
+}
+
+/// What the Require SSO card counts: the sessions signed in without SSO,
+/// and the people other than master admins who still have a password or
+/// other local sign-in saved.
+#[tokio::test]
+async fn the_require_sso_card_counts_sessions_and_saved_sign_in_settings() -> TestResult {
+    let fx = Fixture::new()?;
+    let sessions = "/api/global-config/sessions-without-sso";
+    let saved = "/api/global-config/saved-sign-in-settings";
+    let reply = fx.get(sessions).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "sessionCount": 4 }));
+    let reply = fx.get(saved).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "clearableUserCount": 3 }));
+
+    let mut owner = user(&fx, OWNER).await?;
+    owner.has_local_sign_in = false;
+    owner.password_hash = Some("scrypt-hash".to_string());
+    owner.sessions_without_sso = 5;
+    fx.store.upsert_user(owner).await?;
+    let mut outsider = user(&fx, OUTSIDER).await?;
+    outsider.has_local_sign_in = false;
+    outsider.sessions_without_sso = 0;
+    fx.store.upsert_user(outsider).await?;
+    let reply = fx.get(sessions).as_master().send().await?;
+    assert_eq!(reply.json, json!({ "sessionCount": 7 }));
+    let reply = fx.get(saved).as_master().send().await?;
+    assert_eq!(reply.json, json!({ "clearableUserCount": 2 }));
+    Ok(())
+}
+
+/// How many projects keep resolved incidents or alerts a server maximum
+/// would clean up, out of all projects.
+#[tokio::test]
+async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/global-config/resolved-record-retention/projects-reached";
+    let reply = fx.get(uri).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "projectsReached": 0, "totalProjects": 2 })
+    );
+    let mut acme = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
+    acme.retention.eligible_incidents = 3;
+    fx.store.upsert_project(acme).await?;
+    let reply = fx.get(uri).as_master().send().await?;
+    assert_eq!(
+        reply.json,
+        json!({ "projectsReached": 1, "totalProjects": 2 })
+    );
+    let mut other = fx
+        .store
+        .get_project(OTHER_PROJECT)
+        .await?
+        .ok_or("no project")?;
+    other.retention.eligible_alerts = 1;
+    fx.store.upsert_project(other).await?;
+    let reply = fx.get(uri).as_master().send().await?;
+    assert_eq!(
+        reply.json,
+        json!({ "projectsReached": 2, "totalProjects": 2 })
+    );
+    Ok(())
+}
+
+/// What a master admin is told of this installation's version and edition.
+#[tokio::test]
+async fn a_master_admin_reads_the_version_and_the_edition() -> TestResult {
+    let fx = Fixture::new()?;
+    let reply = fx
+        .get("/api/global-config/update-status")
+        .as_master()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "currentVersion": "18.7.0", "upToDate": true })
+    );
+    let license = "/api/global-config/license";
+    let reply = fx.get(license).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "edition": "Enterprise", "active": true })
+    );
+    fx.resolver.set_enterprise_edition(false);
+    let reply = fx.get(license).as_master().send().await?;
+    assert_eq!(
+        reply.json,
+        json!({ "edition": "Community", "active": true })
+    );
+    Ok(())
+}
+
+/// Trying the call and SMS gateway takes a number to try it on.
+#[tokio::test]
+async fn trying_the_call_and_sms_gateway_takes_a_number() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/global-config/call-and-sms-gateway/test";
+    let reply = fx
+        .post(uri)
+        .as_master()
+        .json(json!({ "to": "+15551230100" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "ok": true, "to": "+15551230100" }));
+    for body in [
+        json!({}),
+        json!({ "to": "  " }),
+        json!({ "to": 15551230100_u64 }),
+    ] {
+        fx.post(uri)
+            .as_master()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                "Destination phone number 'to' is required.",
+            );
+    }
+    Ok(())
+}
+
+/// The Outage Notifications card counts the destinations, and a test goes
+/// to each of them.
+#[tokio::test]
+async fn the_outage_notifications_card_counts_and_tests_the_destinations() -> TestResult {
+    let fx = Fixture::new()?;
+    let alerts = "/api/global-config/server-alerts";
+    let test = "/api/global-config/server-alerts/test";
+    let reply = fx.get(alerts).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "destinationCount": 0, "enabled": false })
+    );
+    let reply = fx.post(test).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "sent": true, "deliveredCount": 0 }));
+
+    configure(&fx, |cfg| {
+        cfg.server_alert_destinations = vec![
+            destination("d1", "slack", SLACK_HOOK),
+            destination("d2", "webhook", "https://alerts.example.com/in"),
+        ];
+    })
+    .await?;
+    let reply = fx.get(alerts).as_master().send().await?;
+    assert_eq!(
+        reply.json,
+        json!({ "destinationCount": 2, "enabled": true })
+    );
+    let reply = fx.post(test).as_master().send().await?;
+    assert_eq!(reply.json, json!({ "sent": true, "deliveredCount": 2 }));
+    Ok(())
+}
+
+/// A destination is added with its kind and where it goes, and removed or
+/// sent a test by its id.
+#[tokio::test]
+async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id() -> TestResult {
+    let fx = Fixture::new()?;
+    for (body, message) in [
+        (json!({ "target": SLACK_HOOK }), "kind is required."),
+        (
+            json!({ "kind": 3, "target": SLACK_HOOK }),
+            "kind is required.",
+        ),
+        (json!({ "kind": "slack" }), "target is required."),
+        (
+            json!({ "kind": "slack", "target": " " }),
+            "target is required.",
+        ),
+    ] {
+        fx.post(DESTINATIONS)
+            .as_master()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, message);
+    }
+    assert!(destinations(&fx).await?.is_empty());
+
+    configure(&fx, |cfg| {
+        cfg.server_alert_destinations = vec![
+            destination("d1", "slack", SLACK_HOOK),
+            destination("d2", "webhook", "https://alerts.example.com/in"),
+        ];
+    })
+    .await?;
+    let remove = "/api/global-config/server-alerts/destinations/remove";
+    let test = "/api/global-config/server-alerts/destinations/test";
+    for uri in [remove, test] {
+        for body in [json!({}), json!({ "id": 1 })] {
+            fx.post(uri)
+                .as_master()
+                .json(body)
+                .send()
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, "id is required.");
+        }
+    }
+    fx.post(test)
+        .as_master()
+        .json(json!({ "id": "d9" }))
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Server alert destination not found.");
+    let reply = fx
+        .post(test)
+        .as_master()
+        .json(json!({ "id": "d2" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "sent": true, "id": "d2" }));
+
+    let reply = fx
+        .post(remove)
+        .as_master()
+        .json(json!({ "id": "d9" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "removed": false, "id": "d9" }));
+    let reply = fx
+        .post(remove)
+        .as_master()
+        .json(json!({ "id": "d1" }))
+        .send()
+        .await?;
+    assert_eq!(reply.json, json!({ "removed": true, "id": "d1" }));
+    assert_eq!(
+        destinations(&fx).await?,
+        vec![destination(
+            "d2",
+            "webhook",
+            "https://alerts.example.com/in"
+        )]
+    );
+    Ok(())
+}
+
+/// A master admin turns the server's products on and off: only true or
+/// false is taken, and the products as they now stand are answered.
+#[tokio::test]
+async fn a_master_admin_switches_the_servers_products() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/global-config/server-products";
+    let reply = fx
+        .post(uri)
+        .as_master()
+        .json(json!({ "products": { "network": false, "kubernetes": "off", "ai": true } }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    let mut products = every_product_on();
+    products["network"] = json!(false);
+    products["ai"] = json!(true);
+    assert_eq!(reply.json, json!({ "products": products }));
+    assert_eq!(
+        serde_json::to_value(fx.store.get_global_config().await?.server_products)?,
+        products
+    );
+    let reply = fx.get(uri).as_master().send().await?;
+    assert_eq!(reply.json, json!({ "products": products }));
+
+    for body in [json!({}), json!({ "products": ["network"] })] {
+        fx.post(uri)
+            .as_master()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "products object is required.");
+    }
+    Ok(())
+}
+
+/// The master API key is shown once, when it is made, and never again: the
+/// server keeps a hash of it and its last four characters, and no cache may
+/// keep the answer. Making another replaces it.
+#[tokio::test]
+async fn the_master_api_key_is_shown_once_and_kept_as_a_hash() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/global-config/master-api-key";
+    let reply = fx.get(uri).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "configured": false, "apiKeyHint": null })
+    );
+
+    let reply = fx.post(uri).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.header("cache-control"), Some("no-store"));
+    let key = reply.json["apiKey"].as_str().ok_or("no key")?.to_string();
+    uuid::Uuid::parse_str(&key)?;
+    let hint = key[key.len() - 4..].to_string();
+    assert_eq!(reply.json, json!({ "apiKey": key, "apiKeyHint": hint }));
+    let cfg = fx.store.get_global_config().await?;
+    let hash = cfg.master_api_key_hash.ok_or("no hash")?;
+    assert_eq!(hash.len(), 64);
+    assert!(!hash.contains(&key));
+    assert_eq!(cfg.master_api_key_hint.as_deref(), Some(hint.as_str()));
+    let reply = fx.get(uri).as_master().send().await?;
+    assert_eq!(
+        reply.json,
+        json!({ "configured": true, "apiKeyHint": hint })
+    );
+
+    let reply = fx.post(uri).as_master().send().await?;
+    let second = reply.json["apiKey"].as_str().ok_or("no key")?;
+    assert_ne!(second, key);
+    assert_ne!(
+        fx.store.get_global_config().await?.master_api_key_hash,
+        Some(hash)
+    );
+    Ok(())
+}
