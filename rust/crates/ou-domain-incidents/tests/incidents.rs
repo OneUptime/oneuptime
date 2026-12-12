@@ -12,8 +12,9 @@ use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantA
 use ou_domain_incidents::state::{
     AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind, EpisodeMemberRecord,
     EpisodeRecord, FileRecord, InMemoryIncidentsStore, IncidentRecord, IncidentVideoCallRecord,
-    IncidentsDomainState, IncidentsStore, MonitorSummary, NoteKind, NoteRecord, PrivacyScope,
-    ProjectRecord, RootCauseSuggestionStatus, StatusPageSummary,
+    IncidentsDomainState, IncidentsStore, MonitorSummary, NoteKind, NoteRecord,
+    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, RootCauseSuggestionStatus,
+    StatusPageSummary,
 };
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
@@ -38,6 +39,9 @@ const ALERT_1: &str = "e1111111-1111-4111-8111-111111111111";
 const EP_1: &str = "f1111111-1111-4111-8111-111111111111";
 const EP_2: &str = "f2222222-2222-4222-8222-222222222222";
 const CALL_1: &str = "c1111111-1111-4111-8111-111111111111";
+const ACTION_1: &str = "51111111-1111-4111-8111-111111111111";
+const ACTION_2: &str = "52222222-2222-4222-8222-222222222222";
+const REPO_1: &str = "41111111-1111-4111-8111-111111111111";
 const KEY_1: &str = "91111111-aaaa-4aaa-8aaa-111111111111";
 const NOTE_1: &str = "b1111111-1111-4111-8111-111111111111";
 const FILE_1: &str = "a1111111-1111-4111-8111-111111111111";
@@ -260,6 +264,17 @@ fn ids_of(list: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn action_item(id: &str, incident_id: &str, title: &str) -> PostmortemActionItemRecord {
+    PostmortemActionItemRecord {
+        id: id.to_string(),
+        project_id: PROJ.to_string(),
+        incident_id: incident_id.to_string(),
+        title: title.to_string(),
+        due_date: None,
+        is_completed: false,
+    }
 }
 
 /// Who a request comes from: the headers it carries.
@@ -1637,6 +1652,157 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
     assert_eq!(
         outcomes,
         json!({ "totalCount": 3, "byOutcome": { "confirmed": 3 }, "byModel": { "gpt-4o": 3 } })
+    );
+    Ok(())
+}
+
+// ============================================================================
+// `IncidentPostmortemActionItemAPI`
+// ============================================================================
+
+const SIGNED_IN_USER_REQUIRED: &str = "A logged-in user session is required.";
+
+/// `trackFromPostmortemNote`: a person tracks them (`CommonAPI.assertAuthenticatedUser`);
+/// the incident is read with their props (the database layer's refusal, then "The incident
+/// was not found, or you cannot read it. ..."); each new item is created with their props,
+/// a checked one as done.
+#[tokio::test]
+async fn tracking_postmortem_action_items_reads_and_creates_as_the_caller() -> TestResult {
+    let w = World::new().await?;
+    let mut inc = incident(INC_1);
+    inc.postmortem_note = "## Action items\n- [ ] Add alerts\n* [ ] Add a runbook\n- [x] Rotate keys\n  - [X] Page the DB team\n- [ ]   \nSee the timeline.".to_string();
+    w.store.upsert_incident(inc).await?;
+    let mut secret = incident(INC_2);
+    secret.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_incident(secret).await?;
+    let uri = "/incident-postmortem-action-item/track-from-postmortem";
+    let body = json!({ "incidentId": INC_1 });
+    let not_found = "The incident was not found, or you cannot read it. Open the incident again, then track its action items.";
+
+    let key = w.api_key(KEY_1, &["ProjectOwner"], false)?;
+    assert_refused(
+        &w.post(uri, &key, body.clone()).await?,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        SIGNED_IN_USER_REQUIRED,
+    );
+    let alert_viewer = w.sign_in(LIMITED, &["AlertViewer"])?;
+    assert_refused(
+        &w.post(uri, &alert_viewer, body.clone()).await?,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        READ_INCIDENTS_REFUSAL,
+    );
+    let viewer = w.sign_in(MEMBER, &["IncidentViewer"])?;
+    for missing in [INC_2, "d9999999-9999-4999-8999-999999999999"] {
+        let answer = w
+            .post(uri, &viewer, json!({ "incidentId": missing }))
+            .await?;
+        assert_refused(&answer, StatusCode::BAD_REQUEST, not_found);
+    }
+    let answer = w.post(uri, &viewer, body.clone()).await?;
+    assert_refused(&answer, StatusCode::UNPROCESSABLE_ENTITY, &refusal("create", "postmortem action items", "Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Create Postmortem Action Item"));
+    assert!(w.store.list_action_items(INC_1).await?.is_empty());
+
+    let tracker = w.sign_in(
+        MEMBER,
+        &["IncidentViewer", "CreateIncidentPostmortemActionItem"],
+    )?;
+    let (status, tracked) = w.post(uri, &tracker, body.clone()).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tracked, json!({ "trackedCount": 4, "listedCount": 4 }));
+    let mut items: Vec<(String, bool)> = w
+        .store
+        .list_action_items(INC_1)
+        .await?
+        .into_iter()
+        .map(|item| (item.title, item.is_completed))
+        .collect();
+    items.sort();
+    assert_eq!(
+        items,
+        vec![
+            ("Add a runbook".to_string(), false),
+            ("Add alerts".to_string(), false),
+            ("Page the DB team".to_string(), true),
+            ("Rotate keys".to_string(), true),
+        ]
+    );
+
+    // Nothing new to create: a reader may ask again.
+    let (status, tracked) = w.post(uri, &viewer, body).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tracked, json!({ "trackedCount": 0, "listedCount": 4 }));
+    Ok(())
+}
+
+/// `PostmortemActionItemCodeTasks.start`: a person asks; the item is read with their props
+/// ("The action item was not found, or you cannot read it. ..."); asking takes permission
+/// to edit it; a closed item is refused; the project's AI switch is asked; and what they
+/// add is at most 3000 characters.
+#[tokio::test]
+async fn starting_an_action_item_code_task_follows_node() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let mut secret = incident(INC_2);
+    secret.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_incident(secret).await?;
+    w.store
+        .upsert_action_item(action_item(ACTION_1, INC_1, "Add alerts"))
+        .await?;
+    w.store
+        .upsert_action_item(action_item(ACTION_2, INC_2, "Rotate keys"))
+        .await?;
+    let uri = "/incident-postmortem-action-item/start-code-task";
+    let ask =
+        |item: &str| json!({ "kind": "PullRequest", "actionItemId": item, "repositoryId": REPO_1 });
+    let not_found = "The action item was not found, or you cannot read it. Open the postmortem again, then ask again.";
+
+    let key = w.api_key(KEY_1, &["ProjectOwner"], false)?;
+    assert_refused(
+        &w.post(uri, &key, ask(ACTION_1)).await?,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        SIGNED_IN_USER_REQUIRED,
+    );
+    let alert_viewer = w.sign_in(LIMITED, &["AlertViewer"])?;
+    assert_refused(&w.post(uri, &alert_viewer, ask(ACTION_1)).await?, StatusCode::UNPROCESSABLE_ENTITY, &refusal("read", "postmortem action items", "Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Postmortem Action Item"));
+    let viewer = w.sign_in(MEMBER, &["IncidentViewer"])?;
+    for missing in [ACTION_2, "59999999-9999-4999-8999-999999999999"] {
+        assert_refused(
+            &w.post(uri, &viewer, ask(missing)).await?,
+            StatusCode::BAD_REQUEST,
+            not_found,
+        );
+    }
+    assert_refused(&w.post(uri, &viewer, ask(ACTION_1)).await?, StatusCode::UNPROCESSABLE_ENTITY, "Asking OneUptime AI to write an action item's pull request takes permission to edit the action item. Ask a Project Admin for the Edit Postmortem Action Item permission.");
+
+    let editor = w.sign_in(
+        MEMBER,
+        &["IncidentViewer", "EditIncidentPostmortemActionItem"],
+    )?;
+    let too_long = json!({ "kind": "Test", "actionItemId": ACTION_1, "repositoryId": REPO_1, "instructions": format!("  {}  ", "a".repeat(3001)) });
+    let answer = w.post(uri, &editor, too_long).await?;
+    assert_refused(&answer, StatusCode::BAD_REQUEST, "What you add for OneUptime AI can be at most 3000 characters. Shorten it, and put the rest in the action item's description.");
+    let just_fits = json!({ "kind": "Test", "actionItemId": ACTION_1, "repositoryId": REPO_1, "instructions": format!("  {}  ", "a".repeat(3000)) });
+    let (status, started) = w.post(uri, &editor, just_fits).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(started["taskId"]
+        .as_str()
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()));
+
+    let mut project = ProjectRecord::new(PROJ, "Acme");
+    project.enable_ai = false;
+    w.store.upsert_project(project).await?;
+    assert_refused(
+        &w.post(uri, &editor, ask(ACTION_1)).await?,
+        StatusCode::BAD_REQUEST,
+        AI_DISABLED,
+    );
+    let mut done = action_item(ACTION_1, INC_1, "Add alerts");
+    done.is_completed = true;
+    w.store.upsert_action_item(done).await?;
+    assert_refused(
+        &w.post(uri, &editor, ask(ACTION_1)).await?,
+        StatusCode::BAD_REQUEST,
+        "This action item is closed. Reopen it first, then ask OneUptime AI for its pull request.",
     );
     Ok(())
 }

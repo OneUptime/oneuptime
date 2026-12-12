@@ -1775,6 +1775,58 @@ async fn handle_public_note_approval_policy(
 // IncidentPostmortemActionItemAPI
 // ============================================================================
 
+/// What Node's `CommonAPI.assertAuthenticatedUser` tells a caller who is not a person.
+const SIGNED_IN_USER_REQUIRED: &str = "A logged-in user session is required.";
+
+/// `IncidentPostmortemActionItem` create permissions.
+const ACTION_ITEM_CREATE: TableAccess = TableAccess {
+    records: "postmortem action items",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("IncidentAdmin", "Incident Admin"),
+        ("IncidentMember", "Incident Member"),
+        (
+            "CreateIncidentPostmortemActionItem",
+            "Create Postmortem Action Item",
+        ),
+    ],
+};
+
+/// `IncidentPostmortemActionItem` read permissions.
+const ACTION_ITEM_READ: TableAccess = TableAccess {
+    records: "postmortem action items",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("IncidentAdmin", "Incident Admin"),
+        ("IncidentMember", "Incident Member"),
+        ("IncidentViewer", "Incident Viewer"),
+        (
+            "ReadIncidentPostmortemActionItem",
+            "Read Postmortem Action Item",
+        ),
+    ],
+};
+
+/// Who may change an action item (`POSTMORTEM_ACTION_ITEM_UPDATE_PERMISSIONS`).
+const ACTION_ITEM_UPDATE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "IncidentAdmin",
+    "IncidentMember",
+    "EditIncidentPostmortemActionItem",
+];
+
+/// Most characters of what a caller adds for OneUptime AI
+/// (`MAX_ACTION_ITEM_INSTRUCTIONS_LENGTH`).
+const MAX_ACTION_ITEM_INSTRUCTIONS_LENGTH: usize = 3000;
+
+/// `IncidentPostmortemActionItemService.trackFromPostmortemNote`.
 async fn track_action_items_from_postmortem(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -1789,10 +1841,7 @@ async fn track_action_items_from_postmortem(
         Some(body_map.clone()),
     )
     .await?;
-    let _user_id = assert_authenticated_user(
-        &props,
-        "This endpoint requires a signed-in user session, not an API key.",
-    )?;
+    let _user_id = assert_authenticated_user(&props, SIGNED_IN_USER_REQUIRED)?;
     let project_id = assert_tenant_scoped(&props)?;
     state
         .assert_product_enabled(Some(&project_id), "Incidents")
@@ -1811,66 +1860,85 @@ async fn track_action_items_from_postmortem(
         "Say which incident you mean: its id is missing or is not an id.",
     )?;
 
+    // The incident is read with the caller's props: the database layer refuses a caller who
+    // may not read incidents, and one they cannot see is not found.
+    INCIDENT_READ.assert_held(&props, &project_id, "read")?;
+    let teams = caller_teams(&state, &props, &project_id).await;
     let incident = state
         .incidents_store
         .get_incident(&incident_id)
         .await?
-        .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+        .filter(|i| {
+            i.project_id.eq_ignore_ascii_case(&project_id)
+                && can_access_related_record(&i.privacy, &project_id, &props, &teams)
+        })
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "The incident was not found, or you cannot read it. Open the incident again, then track its action items."
+                    .to_string(),
+            )
+        })?;
 
-    // Extract markdown checklist items (`- [ ] ...` or `* [ ] ...`).
-    let listed: Vec<String> = incident
+    // Extract markdown checklist items (`- [ ] ...` or `* [ ] ...`); a checked one is done.
+    let listed: Vec<(String, bool)> = incident
         .postmortem_note
         .lines()
         .filter_map(|line| {
             let trimmed = line.trim();
-            let rest = trimmed
+            let (rest, is_done) = trimmed
                 .strip_prefix("- [ ] ")
                 .or_else(|| trimmed.strip_prefix("* [ ] "))
-                .or_else(|| trimmed.strip_prefix("- [x] "))
-                .or_else(|| trimmed.strip_prefix("- [X] "))?;
+                .map(|rest| (rest, false))
+                .or_else(|| {
+                    trimmed
+                        .strip_prefix("- [x] ")
+                        .or_else(|| trimmed.strip_prefix("- [X] "))
+                        .map(|rest| (rest, true))
+                })?;
             let title = rest.trim();
-            if title.is_empty() {
-                None
-            } else {
-                Some(title.to_string())
-            }
+            (!title.is_empty()).then(|| (title.to_string(), is_done))
         })
         .collect();
 
-    let existing = state
+    let existing_titles: HashSet<String> = state
         .incidents_store
         .list_action_items(&incident_id)
-        .await?;
-    let existing_titles: HashSet<String> = existing
+        .await?
         .iter()
         .map(|i| i.title.trim().to_lowercase())
         .collect();
+    let untracked: Vec<&(String, bool)> = listed
+        .iter()
+        .filter(|(title, _)| !existing_titles.contains(&title.to_lowercase()))
+        .collect();
+    if !untracked.is_empty() {
+        // Each item is created with the caller's props.
+        assert_credential_can_write(&props)?;
+        ACTION_ITEM_CREATE.assert_held(&props, &project_id, "create")?;
+    }
 
-    let mut tracked_count = 0usize;
-    for title in &listed {
-        if !existing_titles.contains(&title.to_lowercase()) {
-            state
-                .incidents_store
-                .upsert_action_item(PostmortemActionItemRecord {
-                    id: Uuid::new_v4().to_string(),
-                    project_id: project_id.clone(),
-                    incident_id: incident_id.clone(),
-                    title: title.clone(),
-                    due_date: None,
-                    is_completed: false,
-                })
-                .await?;
-            tracked_count += 1;
-        }
+    for (title, is_done) in &untracked {
+        state
+            .incidents_store
+            .upsert_action_item(PostmortemActionItemRecord {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.clone(),
+                incident_id: incident_id.clone(),
+                title: title.clone(),
+                due_date: None,
+                is_completed: *is_done,
+            })
+            .await?;
     }
 
     Ok(json_no_cache(&json!({
-        "trackedCount": tracked_count,
+        "trackedCount": untracked.len(),
         "listedCount": listed.len(),
     })))
 }
 
+/// `PostmortemActionItemCodeTasks.start`, as far as this port goes: the code task's
+/// repository and gate checks are not ported.
 async fn start_action_item_code_task(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -1885,10 +1953,7 @@ async fn start_action_item_code_task(
         Some(body_map.clone()),
     )
     .await?;
-    let _user_id = assert_authenticated_user(
-        &props,
-        "This endpoint requires a signed-in user session, not an API key.",
-    )?;
+    let _user_id = assert_authenticated_user(&props, SIGNED_IN_USER_REQUIRED)?;
     let project_id = assert_tenant_scoped(&props)?;
     state
         .assert_product_enabled(Some(&project_id), "Incidents")
@@ -1935,17 +2000,70 @@ async fn start_action_item_code_task(
             )
         })?;
 
+    // The item is read with the caller's props: refused without a read permission, and
+    // not found when it is another project's or its private incident is out of sight.
+    ACTION_ITEM_READ.assert_held(&props, &project_id, "read")?;
     let item = state
         .incidents_store
         .get_action_item(&action_item_id)
         .await?
-        .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Action item not found.".to_string()))?;
+        .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id));
+    let incident = match &item {
+        Some(item) => {
+            state
+                .incidents_store
+                .get_incident(&item.incident_id)
+                .await?
+        }
+        None => None,
+    };
+    let teams = caller_teams(&state, &props, &project_id).await;
+    let item = item
+        .filter(|_| {
+            incident.as_ref().is_some_and(|inc| {
+                can_access_related_record(&inc.privacy, &project_id, &props, &teams)
+            })
+        })
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "The action item was not found, or you cannot read it. Open the postmortem again, then ask again."
+                    .to_string(),
+            )
+        })?;
 
-    let instructions = body_map.get("instructions").and_then(Value::as_str);
+    if !holds_any_permission(&props, &project_id, ACTION_ITEM_UPDATE_PERMISSIONS) {
+        return Err(DomainError::NotAuthorized(
+            "Asking OneUptime AI to write an action item's pull request takes permission to edit the action item. Ask a Project Admin for the Edit Postmortem Action Item permission."
+                .to_string(),
+        ));
+    }
+    if item.is_completed {
+        return Err(DomainError::BadData(
+            "This action item is closed. Reopen it first, then ask OneUptime AI for its pull request."
+                .to_string(),
+        ));
+    }
+    assert_project_ai_enabled(&state, &project_id).await?;
+
+    let instructions = body_map
+        .get("instructions")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if instructions.encode_utf16().count() > MAX_ACTION_ITEM_INSTRUCTIONS_LENGTH {
+        return Err(DomainError::BadData(format!(
+            "What you add for OneUptime AI can be at most {MAX_ACTION_ITEM_INSTRUCTIONS_LENGTH} characters. Shorten it, and put the rest in the action item's description."
+        )));
+    }
     let task_id = state
         .ai_provider
-        .start_code_task(&project_id, &item.id, kind, &repository_id, instructions)
+        .start_code_task(
+            &project_id,
+            &item.id,
+            kind,
+            &repository_id,
+            Some(instructions),
+        )
         .await?;
 
     Ok(json_no_cache(&json!({ "taskId": task_id })))
