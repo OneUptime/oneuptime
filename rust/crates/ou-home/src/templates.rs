@@ -1022,6 +1022,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_tag_filter_skips_tags_that_have_no_page() -> Result<(), Box<dyn std::error::Error>> {
+        // AllTagsFilter.ejs: `if (!tagPath) { continue; }`.
+        let engine = test_engine()?;
+        let html = engine.render(
+            "Blog/Partials/AllTagsFilter.html.j2",
+            &serde_json::json!({ "allTags": ["Rust", " ", "Open Telemetry"] }),
+        )?;
+        let chips: Vec<&str> = html
+            .match_indices(r#"data-tag=""#)
+            .filter_map(|(at, prefix)| html[at + prefix.len()..].split('"').next())
+            .collect();
+        assert_eq!(chips, ["all", "/blog/tag/rust", "/blog/tag/open-telemetry"]);
+        Ok(())
+    }
+
+    #[test]
     fn js_regex_test_runs_regex_literals_as_javascript_does(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let out = render_source(
