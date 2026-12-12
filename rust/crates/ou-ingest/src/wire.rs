@@ -653,19 +653,10 @@ pub fn parse_multipart_form(
             ));
         }
 
-        let next_delim = find_subsequence(body, &delimiter, pos).ok_or_else(|| {
-            WireCodecError::InvalidMultipart("closing boundary not found".to_string())
-        })?;
-        let mut part_end = next_delim;
-        if part_end >= 2 && body.get(part_end - 2..part_end) == Some(b"\r\n") {
-            part_end -= 2;
-        } else if part_end >= 1 && body.get(part_end - 1) == Some(&b'\n') {
-            part_end -= 1;
-        }
-        // A boundary straight after the previous one's line break leaves an
-        // empty part: that line break is the previous boundary's, not this
-        // part's, so the part never ends before it starts.
-        let part_end = part_end.max(pos);
+        let (next_delim, part_end) =
+            next_line_delimiter(body, &delimiter, pos).ok_or_else(|| {
+                WireCodecError::InvalidMultipart("closing boundary not found".to_string())
+            })?;
 
         let part = &body[pos..part_end];
         let (header_bytes, payload) = if let Some(sep) = find_subsequence(part, b"\r\n\r\n", 0) {
@@ -703,6 +694,30 @@ pub fn parse_multipart_form(
     }
 
     Ok(result)
+}
+
+/// The next `delimiter` at the start of a line, searching from `part_start`
+/// (the start of a part), and where that part ends: before the line break
+/// that precedes the delimiter. RFC 2046 puts every boundary after a line
+/// break, so the delimiter's text anywhere else in a line is the part's
+/// content, as busboy (Node's parser) reads it. A delimiter straight after
+/// the previous boundary's line break leaves an empty part: that line break
+/// is the boundary's, so the part never ends before it starts.
+fn next_line_delimiter(body: &[u8], delimiter: &[u8], part_start: usize) -> Option<(usize, usize)> {
+    let mut from = part_start;
+    loop {
+        let at = find_subsequence(body, delimiter, from)?;
+        let before = &body[..at];
+        let line_break = if before.ends_with(b"\r\n") {
+            2
+        } else {
+            usize::from(before.ends_with(b"\n"))
+        };
+        if line_break > 0 {
+            return Some((at, (at - line_break).max(part_start)));
+        }
+        from = at + 1;
+    }
 }
 
 fn find_subsequence(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {

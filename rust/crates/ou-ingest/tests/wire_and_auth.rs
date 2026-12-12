@@ -672,3 +672,22 @@ fn an_empty_multipart_part_is_refused_not_a_panic() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_boundary_inside_a_line_is_part_of_the_content() -> TestResult {
+    // RFC 2046: a boundary follows a line break. busboy reads "--b" in the
+    // middle of a line as content; so does this parser, with CRLF and LF.
+    let ct = "multipart/form-data; boundary=b";
+    let crlf = "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx--b y\r\n--b--\r\n";
+    let parsed = parse_multipart_form(ct, crlf.as_bytes(), 1)?;
+    assert_eq!(parsed.field("a"), Some("x--b y"));
+    let lf = "--b\nContent-Disposition: form-data; name=\"a\"\n\nx--b\n--b--";
+    let parsed = parse_multipart_form(ct, lf.as_bytes(), 1)?;
+    assert_eq!(parsed.field("a"), Some("x--b"));
+    // With no boundary after a line break, the body has no closing boundary.
+    match parse_multipart_form(ct, b"--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx--b--", 1) {
+        Err(WireCodecError::InvalidMultipart(msg)) => assert_eq!(msg, "closing boundary not found"),
+        other => return Err(format!("expected a refusal, got {other:?}").into()),
+    }
+    Ok(())
+}
