@@ -275,23 +275,18 @@ impl MicrosoftTeamsServiceUrl {
         let Ok(parsed) = Url::parse(trimmed) else {
             return false;
         };
-        if parsed.scheme() != "https"
-            || parsed.port().is_some()
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-        {
-            return false;
-        }
-        let Some(host) = parsed.host_str() else {
-            return false;
-        };
-        let lower = host.to_ascii_lowercase();
-        if lower == "smba.trafficmanager.net" {
-            return true;
-        }
-        lower.ends_with(".teams.microsoft.com")
-            || lower.ends_with(".teams.microsoft.us")
-            || lower.ends_with(".botapi.skype.com")
+        // An `https` URL always has a host, so the host check needs no other branch.
+        parsed.scheme() == "https"
+            && parsed.port().is_none()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.host_str().is_some_and(|host| {
+                let lower = host.to_ascii_lowercase();
+                lower == "smba.trafficmanager.net"
+                    || lower.ends_with(".teams.microsoft.com")
+                    || lower.ends_with(".teams.microsoft.us")
+                    || lower.ends_with(".botapi.skype.com")
+            })
     }
 
     /// Resolves a stored `serviceUrl`: returns the cloud's default when absent, or
@@ -308,20 +303,25 @@ impl MicrosoftTeamsServiceUrl {
     }
 }
 
-/// Validates that a Microsoft Graph `@odata.nextLink` URL stays on a trusted
-/// Microsoft Graph host over HTTPS with no custom port or credentials.
-pub fn validate_graph_next_link(next_link: &str) -> Result<Url, TeamsError> {
-    let parsed = Url::parse(next_link.trim())
-        .map_err(|_| TeamsError::UntrustedGraphNextLink(next_link.to_owned()))?;
+/// Validates that a Microsoft Graph `@odata.nextLink` URL stays on `cloud`'s own
+/// Microsoft Graph host over HTTPS with no custom port or credentials, so a
+/// Graph token is never sent to another cloud's hosts (Node
+/// `MicrosoftTeamsHosts.isGraphUrl`: a GCC High token never goes to
+/// `graph.microsoft.com`).
+pub fn validate_graph_next_link(
+    next_link: &str,
+    cloud: MicrosoftTeamsCloud,
+) -> Result<Url, TeamsError> {
+    let untrusted = || TeamsError::UntrustedGraphNextLink(next_link.to_owned());
+    let parsed = Url::parse(next_link.trim()).map_err(|_| untrusted())?;
+    let graph_host = cloud.hosts().graph_origin.trim_start_matches("https://");
     if parsed.scheme() != "https"
         || parsed.port().is_some()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
-        || !parsed
-            .host_str()
-            .is_some_and(MicrosoftTeamsCloud::is_graph_host)
+        || parsed.host_str() != Some(graph_host)
     {
-        return Err(TeamsError::UntrustedGraphNextLink(next_link.to_owned()));
+        return Err(untrusted());
     }
     Ok(parsed)
 }
@@ -332,20 +332,17 @@ pub fn is_valid_teams_incoming_webhook_url(raw_url: &str) -> bool {
     let Ok(parsed) = Url::parse(raw_url.trim()) else {
         return false;
     };
-    if parsed.scheme() != "https"
-        || parsed.port().is_some()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-    {
-        return false;
-    }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    TEAMS_INCOMING_WEBHOOK_DOMAINS
-        .iter()
-        .any(|d| lower == *d || lower.ends_with(&format!(".{d}")))
+    // An `https` URL always has a host, so the host check needs no other branch.
+    parsed.scheme() == "https"
+        && parsed.port().is_none()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.host_str().is_some_and(|host| {
+            let lower = host.trim_end_matches('.').to_ascii_lowercase();
+            TEAMS_INCOMING_WEBHOOK_DOMAINS
+                .iter()
+                .any(|d| lower == *d || lower.ends_with(&format!(".{d}")))
+        })
 }
 
 // ============================================================================

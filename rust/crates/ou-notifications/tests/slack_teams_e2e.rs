@@ -354,10 +354,16 @@ async fn teams_four_cloud_table_ssrf_jwks_rs256_and_card_retry_ladder() -> TestR
     );
 
     // @odata.nextLink and Incoming Webhook allowlists
-    assert!(
-        validate_graph_next_link("https://graph.microsoft.com/v1.0/teams?$skiptoken=1").is_ok()
-    );
-    assert!(validate_graph_next_link("https://evil.com/v1.0/teams").is_err());
+    assert!(validate_graph_next_link(
+        "https://graph.microsoft.com/v1.0/teams?$skiptoken=1",
+        MicrosoftTeamsCloud::Commercial
+    )
+    .is_ok());
+    assert!(validate_graph_next_link(
+        "https://evil.com/v1.0/teams",
+        MicrosoftTeamsCloud::Commercial
+    )
+    .is_err());
     assert!(is_valid_teams_incoming_webhook_url(
         "https://contoso.webhook.office.com/webhookb2/abc"
     ));
