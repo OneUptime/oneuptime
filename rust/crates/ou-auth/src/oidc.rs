@@ -26,7 +26,7 @@ use ou_http_kit::ssrf::SsrfPolicy;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::net::IpAddr;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -501,6 +501,16 @@ pub fn verify_asymmetric_id_token(
     jwks: &JwkSet,
     validation: &IdTokenValidation<'_>,
 ) -> Result<Map<String, Value>, AuthError> {
+    verify_id_token_and_alg(id_token, jwks, validation).map(|(claims, _)| claims)
+}
+
+/// [`verify_asymmetric_id_token`], answering the algorithm the token was
+/// signed with too.
+fn verify_id_token_and_alg(
+    id_token: &str,
+    jwks: &JwkSet,
+    validation: &IdTokenValidation<'_>,
+) -> Result<(Map<String, Value>, String), AuthError> {
     let mut parts = id_token.split('.');
     let header_b64 = parts
         .next()
@@ -644,7 +654,87 @@ pub fn verify_asymmetric_id_token(
         }
     }
 
-    Ok(claims)
+    Ok((claims, alg.to_string()))
+}
+
+/// What openid-client's `tokenHash.validate` asks of an ID token's
+/// `at_hash` when the token endpoint also answered an access token: the
+/// base64url of the left half of the access token's hash, by the hash the
+/// token's signing algorithm uses (an Ed25519 signature's is SHA-512).
+fn check_access_token_hash(
+    claims: &Map<String, Value>,
+    alg: &str,
+    access_token: Option<&str>,
+) -> Result<(), AuthError> {
+    let (Some(claimed), Some(access_token)) = (claims.get("at_hash"), access_token) else {
+        return Ok(());
+    };
+    let claimed = claimed
+        .as_str()
+        .filter(|claimed| !claimed.is_empty())
+        .ok_or_else(|| AuthError::BadData("at_hash must be a non-empty string".to_string()))?;
+    let digest = match alg {
+        "RS256" | "PS256" | "ES256" => Sha256::digest(access_token).to_vec(),
+        "RS384" | "PS384" | "ES384" => Sha384::digest(access_token).to_vec(),
+        _ => Sha512::digest(access_token).to_vec(),
+    };
+    let expected = URL_SAFE_NO_PAD.encode(&digest[..digest.len() / 2]);
+    if claimed != expected {
+        return Err(AuthError::BadData(format!(
+            "at_hash mismatch, expected {expected}, got: {claimed}"
+        )));
+    }
+    Ok(())
+}
+
+/// The longest ID token Continue with Google and Sign in with Microsoft
+/// read (`RemoteJwtVerifier`'s `MAX_TOKEN_LENGTH`).
+const MAX_PROVIDER_TOKEN_LENGTH: usize = 16 * 1024;
+
+/// The keys of `jwks` that may have signed a Google or Microsoft ID token,
+/// as `RemoteJwtVerifier` picks them: the token is signed with RS256 and
+/// names its key, and the key is one of the set's RSA signing keys by that
+/// ID. A token that breaks a rule is refused with Node's words for it.
+pub fn provider_signing_keys(id_token: &str, jwks: &JwkSet) -> Result<JwkSet, String> {
+    if id_token.is_empty() || id_token.len() > MAX_PROVIDER_TOKEN_LENGTH {
+        return Err("The token is missing or malformed.".to_string());
+    }
+    let header = match id_token.find('.') {
+        Some(end) if end > 0 => &id_token[..end],
+        _ => return Err("The token is malformed.".to_string()),
+    };
+    let header: Map<String, Value> = URL_SAFE_NO_PAD
+        .decode(header)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| "The token header is malformed.".to_string())?;
+    if header.get("alg").and_then(Value::as_str) != Some("RS256") {
+        return Err("The token is not signed with RS256.".to_string());
+    }
+    let kid = header
+        .get("kid")
+        .and_then(Value::as_str)
+        .filter(|kid| !kid.is_empty())
+        .ok_or_else(|| "The token does not name its key.".to_string())?;
+    let keys: Vec<Jwk> = jwks
+        .keys
+        .iter()
+        .filter(|key| {
+            key.kty == "RSA"
+                && key.kid.as_deref() == Some(kid)
+                && key.n.is_some()
+                && key.e.is_some()
+                && key
+                    .key_use
+                    .as_deref()
+                    .is_none_or(|key_use| key_use == "sig")
+        })
+        .cloned()
+        .collect();
+    if keys.is_empty() {
+        return Err("The token is signed with an unknown key.".to_string());
+    }
+    Ok(JwkSet { keys })
 }
 
 /// A time claim as a JSON number, or `None` when absent; one that is there
@@ -656,7 +746,7 @@ fn numeric_claim(claims: &Map<String, Value>, name: &str) -> Result<Option<f64>,
     match value.as_f64() {
         Some(number) => Ok(Some(number)),
         None => Err(AuthError::BadData(format!(
-            "ID token {name} claim must be a JSON number."
+            "JWT {name} claim must be a JSON numeric value"
         ))),
     }
 }
@@ -856,7 +946,7 @@ pub async fn complete_oidc_code_exchange(
     let jwks: JwkSet = serde_json::from_slice(&jwks_resp.body)
         .map_err(|_| AuthError::BadData("Invalid OIDC JWKS JSON.".to_string()))?;
 
-    let claims = verify_asymmetric_id_token(
+    let (claims, alg) = verify_id_token_and_alg(
         &id_token,
         &jwks,
         &IdTokenValidation {
@@ -868,6 +958,16 @@ pub async fn complete_oidc_code_exchange(
             now,
         },
     )?;
+
+    // openid-client requires an ID token to say when it was issued, as a
+    // JSON number (validateJWT), and holds its at_hash, when it has one,
+    // to the access token the token endpoint answered (validateIdToken).
+    if numeric_claim(&claims, "iat")?.is_none() {
+        return Err(AuthError::BadData(
+            "missing required JWT property iat".to_string(),
+        ));
+    }
+    check_access_token_hash(&claims, &alg, access_token.as_deref())?;
 
     // As openid-client checks an ID token (OIDC.ts signs in through it): it
     // names its subject, and an authorized party, whenever there is one, is
@@ -922,6 +1022,15 @@ pub async fn complete_oidc_code_exchange(
             }
             let ui_claims: Map<String, Value> = serde_json::from_slice(&ui_resp.body)
                 .map_err(|_| AuthError::BadData("Invalid OIDC userinfo JSON.".to_string()))?;
+            // openid-client refuses a userinfo answer about anyone but the
+            // ID token's subject ("userinfo sub mismatch"), and OIDC.ts then
+            // reads nothing from it: the address the token lacks stays
+            // missing.
+            if ui_claims.get("sub") != claims.get("sub") {
+                return Err(AuthError::BadData(format!(
+                    "OIDC response did not include a usable '{email_claim_name}' claim"
+                )));
+            }
             let found = ui_claims
                 .get(email_claim_name)
                 .and_then(Value::as_str)
@@ -1963,7 +2072,12 @@ mod tests {
             "typ": "JWT",
             "kid": kid
         }))?);
-        let pay = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
+        // Every provider's ID token says when it was issued (OIDC Core 2).
+        let mut claims = claims.clone();
+        if let Some(claims) = claims.as_object_mut() {
+            claims.entry("iat").or_insert(json!(1_780_000_000));
+        }
+        let pay = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?);
         let input = format!("{hdr}.{pay}");
         let sig = kp.sign(&SystemRandom::new(), input.as_bytes())?;
         Ok(format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref())))
@@ -2677,7 +2791,7 @@ mod tests {
             OidcHttpResponse {
                 status: 200,
                 body: serde_json::to_vec(
-                    &json!({"email": "ui@example.com", "email_verified": true, "name": "UI User"}),
+                    &json!({"sub": "u1", "email": "ui@example.com", "email_verified": true, "name": "UI User"}),
                 )?,
             },
         );
@@ -3625,6 +3739,31 @@ mod tests {
         .await
         .is_err());
 
+        Ok(())
+    }
+
+    /// The hash an at_hash is of follows the token's algorithm, as
+    /// oidc-token-hash picks it (its values for the access token "at-1").
+    #[test]
+    fn an_at_hash_is_of_the_hash_its_tokens_algorithm_uses() -> Result<(), AuthError> {
+        let claims = |at_hash: &str| {
+            let mut claims = Map::new();
+            claims.insert("at_hash".to_string(), json!(at_hash));
+            claims
+        };
+        let sha384 = "xuH6cm_HAD6l8eK5sNkZDBF4xMryPnlN";
+        let sha512 = "4J8UayM9qUGnNqHaqK2rpChA_M6CMUIfl5gcZqvthBE";
+        for (alg, at_hash) in [
+            ("ES256", "R8PYaIQdcYEdkSc9TeGyiQ"),
+            ("RS384", sha384),
+            ("PS384", sha384),
+            ("ES384", sha384),
+            ("RS512", sha512),
+            ("EdDSA", sha512),
+        ] {
+            check_access_token_hash(&claims(at_hash), alg, Some("at-1"))?;
+        }
+        assert!(check_access_token_hash(&claims(sha512), "ES384", Some("at-1")).is_err());
         Ok(())
     }
 

@@ -45,6 +45,7 @@ fn oidc(id: &str, owner_id: Option<&str>) -> OidcProviderConfig {
         description: "OIDC".to_string(),
         is_enabled: true,
         discovery_url: "https://idp.example.com/.well-known/openid-configuration".to_string(),
+        issuer_url: "https://idp.example.com".to_string(),
         authorization_endpoint: "https://idp.example.com/authorize".to_string(),
         client_id: "client".to_string(),
         client_secret: "secret".to_string(),

@@ -879,6 +879,7 @@ fn project_oidc_provider(project: &str) -> OidcProviderConfig {
         description: String::new(),
         is_enabled: true,
         discovery_url: "https://idp.example/.well-known/openid-configuration".to_string(),
+        issuer_url: "https://idp.example".to_string(),
         authorization_endpoint: "https://idp.example/authorize".to_string(),
         client_id: "client".to_string(),
         client_secret: "client-secret".to_string(),

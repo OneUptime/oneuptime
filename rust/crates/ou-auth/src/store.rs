@@ -266,6 +266,9 @@ pub struct OidcProviderConfig {
     pub is_enabled: bool,
     /// OIDC discovery URL.
     pub discovery_url: String,
+    /// The issuer its ID tokens must name, as its administrator wrote it
+    /// (`issuerURL`): compared as written.
+    pub issuer_url: String,
     /// Authorization endpoint (cached / direct).
     pub authorization_endpoint: String,
     /// OAuth Client ID.

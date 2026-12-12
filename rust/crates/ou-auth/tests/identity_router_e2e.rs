@@ -8,7 +8,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::{
     EcdsaKeyPair, KeyPair, RsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING,
-    ECDSA_P256_SHA256_FIXED_SIGNING,
+    ECDSA_P256_SHA256_FIXED_SIGNING, RSA_PKCS1_SHA256,
 };
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -405,12 +405,59 @@ fn sign_es256_id_token(
     let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(
         &json!({"alg":"ES256","typ":"JWT","kid":kid}),
     )?);
-    let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
+    // Every provider's ID token says when it was issued (OIDC Core 2).
+    let mut claims = claims.clone();
+    if let Some(claims) = claims.as_object_mut() {
+        claims.entry("iat").or_insert(json!(Utc::now().timestamp()));
+    }
+    let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?);
     let inp = format!("{h}.{p}");
     let sig = kp
         .sign(&SystemRandom::new(), inp.as_bytes())
         .map_err(|_| "sign")?;
     Ok(format!("{inp}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref())))
+}
+
+/// An ID token signed as Google and Microsoft sign theirs: RS256, by `kp`
+/// as the key `kid`.
+fn sign_rs256_id_token(
+    kp: &RsaKeyPair,
+    kid: &str,
+    claims: &Value,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(
+        &json!({"alg":"RS256","typ":"JWT","kid":kid}),
+    )?);
+    let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
+    let inp = format!("{h}.{p}");
+    let mut sig = vec![0; kp.public_modulus_len()];
+    kp.sign(
+        &RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        inp.as_bytes(),
+        &mut sig,
+    )
+    .map_err(|_| "sign")?;
+    Ok(format!("{inp}.{}", URL_SAFE_NO_PAD.encode(&sig)))
+}
+
+/// `kp`'s public key, as the RSA signing key `kid` of a key set.
+fn rs256_jwks(kp: &RsaKeyPair, kid: &str) -> JwkSet {
+    let public = kp.public_key();
+    let encode = |bytes: &[u8]| Some(URL_SAFE_NO_PAD.encode(bytes));
+    JwkSet {
+        keys: vec![Jwk {
+            kty: "RSA".to_string(),
+            kid: Some(kid.to_string()),
+            key_use: Some("sig".to_string()),
+            alg: Some("RS256".to_string()),
+            n: encode(public.modulus().big_endian_without_leading_zero()),
+            e: encode(public.exponent().big_endian_without_leading_zero()),
+            crv: None,
+            x: None,
+            y: None,
+        }],
+    }
 }
 
 fn es256_jwks(kp: &EcdsaKeyPair, kid: &str) -> JwkSet {
@@ -1439,15 +1486,17 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
     );
     app.fetcher
         .set("https://oidc.example.com/jwks", 200, jwks_bytes.clone());
+    let social_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+    let social_jwks = serde_json::to_vec(&rs256_jwks(&social_kp, "rk1"))?;
     app.fetcher.set(
         "https://www.googleapis.com/oauth2/v3/certs",
         200,
-        jwks_bytes.clone(),
+        social_jwks.clone(),
     );
     app.fetcher.set(
         "https://login.microsoftonline.com/common/discovery/v2.0/keys",
         200,
-        jwks_bytes,
+        social_jwks,
     );
 
     let proj_id = Uuid::new_v4().to_string();
@@ -1492,6 +1541,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             description: "OIDC".to_string(),
             is_enabled: true,
             discovery_url: disc_url.to_string(),
+            issuer_url: "https://oidc.example.com".to_string(),
             authorization_endpoint: "https://oidc.example.com/authorize".to_string(),
             client_id: "oidc-cid".to_string(),
             client_secret: "oidc-sec".to_string(),
@@ -1712,7 +1762,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             .find(|(k, _)| k == "nonce")
             .map(|(_, v)| v.into_owned())
             .ok_or("nonce")?;
-        let tok = sign_es256_id_token(&oidc_kp, "k1", &claims_fn(nonce_p))?;
+        let tok = sign_rs256_id_token(&social_kp, "rk1", &claims_fn(nonce_p))?;
         app.fetcher
             .set(tok_url, 200, serde_json::to_vec(&json!({"id_token": tok}))?);
         let (st, cb_hdrs, _) = app
@@ -2257,6 +2307,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         description: "".to_string(),
         is_enabled: true,
         discovery_url: disc.to_string(),
+        issuer_url: "https://mob-oidc.example.com".to_string(),
         authorization_endpoint: "https://mob-oidc.example.com/auth".to_string(),
         client_id: "mcid".to_string(),
         client_secret: "msec".to_string(),
@@ -3019,12 +3070,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    let ec_pk8 =
-        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).map_err(|_| "ec")?;
-    let ec_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, ec_pk8.as_ref())
-        .map_err(|_| "kp")?;
-    let g_blocked_tok = sign_es256_id_token(
-        &ec_kp,
+    let g_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+    let g_blocked_tok = sign_rs256_id_token(
+        &g_kp,
         "gk",
         &json!({
             "iss": "https://accounts.google.com",
@@ -3057,7 +3105,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     app.fetcher.set(
         "https://www.googleapis.com/oauth2/v3/certs",
         200,
-        serde_json::to_vec(&es256_jwks(&ec_kp, "gk"))?,
+        serde_json::to_vec(&rs256_jwks(&g_kp, "gk"))?,
     );
     let (st, _, _) = app
         .get_req(
@@ -3068,8 +3116,8 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     assert_eq!(st, StatusCode::FORBIDDEN); // blocked existing user refused!
 
     // Existing normal user signs in cleanly via Google
-    let g_ok_tok = sign_es256_id_token(
-        &ec_kp,
+    let g_ok_tok = sign_rs256_id_token(
+        &g_kp,
         "gk",
         &json!({
             "iss": "https://accounts.google.com",
@@ -3452,6 +3500,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         description: "".into(),
         is_enabled: false,
         discovery_url: "https://oidc.edge/disc".into(),
+        issuer_url: "https://oidc.edge".into(),
         authorization_endpoint: "https://oidc.edge/auth".into(),
         client_id: "c".into(),
         client_secret: "s".into(),
@@ -3473,6 +3522,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         description: "".into(),
         is_enabled: true,
         discovery_url: "https://oidc.edge/disc".into(),
+        issuer_url: "https://oidc.edge".into(),
         authorization_endpoint: "https://oidc.edge/auth".into(),
         client_id: "c".into(),
         client_secret: "s".into(),

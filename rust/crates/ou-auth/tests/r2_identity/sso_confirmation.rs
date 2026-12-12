@@ -401,6 +401,7 @@ async fn an_oidc_providers_link_confirms_too() -> TestResult {
         description: String::new(),
         is_enabled: true,
         discovery_url: "https://oidc.example.com/.well-known/openid-configuration".to_string(),
+        issuer_url: "https://oidc.example.com".to_string(),
         authorization_endpoint: "https://oidc.example.com/authorize".to_string(),
         client_id: "client".to_string(),
         client_secret: "client-secret".to_string(),

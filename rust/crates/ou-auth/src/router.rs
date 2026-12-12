@@ -2351,15 +2351,13 @@ async fn handle_google_callback(
     let stored = read_and_verify_provider_state(&state, &headers, "google", &query)?;
     let claims = exchange_provider_code_for_claims(
         &state,
-        "https://oauth2.googleapis.com/token",
-        "https://www.googleapis.com/oauth2/v3/certs",
+        &GOOGLE,
         &cfg.client_id,
         &cfg.client_secret,
         &cfg.redirect_uri,
         query.get("code").map(String::as_str).unwrap_or(""),
         &stored.code_verifier,
         &stored.nonce,
-        crate::oidc::GOOGLE_ISSUERS,
     )
     .await?;
     let identity = GoogleSignIn::read_identity(&claims, &stored.nonce)?;
@@ -2398,15 +2396,13 @@ async fn handle_microsoft_callback(
     let stored = read_and_verify_provider_state(&state, &headers, "microsoft", &query)?;
     let claims = exchange_provider_code_for_claims(
         &state,
-        "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-        "https://login.microsoftonline.com/common/discovery/v2.0/keys",
+        &MICROSOFT,
         &cfg.client_id,
         &cfg.client_secret,
         &cfg.redirect_uri,
         query.get("code").map(String::as_str).unwrap_or(""),
         &stored.code_verifier,
         &stored.nonce,
-        &[],
     )
     .await?;
     let identity = MicrosoftSignIn::read_identity(&claims, &stored.nonce)?;
@@ -2466,19 +2462,51 @@ fn read_and_verify_provider_state(
     Ok(stored)
 }
 
+/// Where Continue with Google or Sign in with Microsoft trades its code,
+/// and whose ID tokens it takes.
+struct SocialProvider {
+    /// The provider's name, as its refusals give it.
+    name: &'static str,
+    token_url: &'static str,
+    jwks_url: &'static str,
+    /// The issuers its ID tokens name; none for Microsoft, whose every
+    /// tenant is its own (`MicrosoftSignIn::read_identity` checks it).
+    issuers: &'static [&'static str],
+}
+
+const GOOGLE: SocialProvider = SocialProvider {
+    name: "Google",
+    token_url: "https://oauth2.googleapis.com/token",
+    jwks_url: "https://www.googleapis.com/oauth2/v3/certs",
+    issuers: crate::oidc::GOOGLE_ISSUERS,
+};
+
+const MICROSOFT: SocialProvider = SocialProvider {
+    name: "Microsoft",
+    token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+    jwks_url: "https://login.microsoftonline.com/common/discovery/v2.0/keys",
+    issuers: &[],
+};
+
+/// The verified claims of the ID token `provider` trades `code` for. The
+/// token is read as Node's `RemoteJwtVerifier` reads it: signed with RS256,
+/// by the key it names ([`crate::oidc::provider_signing_keys`]).
 #[allow(clippy::too_many_arguments)]
 async fn exchange_provider_code_for_claims(
     state: &IdentityAppState,
-    token_url: &str,
-    jwks_url: &str,
+    provider: &SocialProvider,
     client_id: &str,
     client_secret: &str,
     redirect_uri: &str,
     code: &str,
     code_verifier: &str,
     expected_nonce: &str,
-    expected_issuers: &[&str],
 ) -> Result<serde_json::Map<String, Value>, AuthError> {
+    let SocialProvider {
+        token_url,
+        jwks_url,
+        ..
+    } = provider;
     if code.is_empty() {
         return Err(AuthError::BadData(
             "Missing authorization code.".to_string(),
@@ -2517,16 +2545,16 @@ async fn exchange_provider_code_for_claims(
         .await?;
     let jwks: crate::oidc::JwkSet = serde_json::from_slice(&jwks_resp.body)
         .map_err(|_| AuthError::BadData("Invalid JWKS response.".to_string()))?;
-    let all_algs: Vec<String> = crate::oidc::ALLOWED_ASYMMETRIC_ID_TOKEN_ALGORITHMS
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
+    let name = provider.name;
+    let keys = crate::oidc::provider_signing_keys(id_token, &jwks).map_err(|refusal| {
+        AuthError::BadData(format!("The {name} ID token is not valid: {refusal}"))
+    })?;
     crate::oidc::verify_asymmetric_id_token(
         id_token,
-        &jwks,
+        &keys,
         &crate::oidc::IdTokenValidation {
-            allowed_algs: &all_algs,
-            expected_issuers,
+            allowed_algs: &["RS256".to_string()],
+            expected_issuers: provider.issuers,
             expected_audience: client_id,
             expected_nonce: Some(expected_nonce),
             clock_tolerance_seconds: crate::oidc::ID_TOKEN_CLOCK_TOLERANCE_SECONDS,
@@ -3597,6 +3625,17 @@ async fn finish_oidc_callback_common(
         .get("code")
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AuthError::BadData("Missing OIDC authorization code.".to_string()))?;
+    if [
+        &provider.discovery_url,
+        &provider.issuer_url,
+        &provider.client_id,
+        &provider.client_secret,
+    ]
+    .iter()
+    .any(|part| part.is_empty())
+    {
+        return Err(AuthError::BadData("OIDC Config is incomplete".to_string()));
+    }
 
     let outcome = complete_oidc_code_exchange(
         state.oidc_fetcher.as_ref(),
@@ -3611,6 +3650,15 @@ async fn finish_oidc_callback_common(
         None,
     )
     .await?;
+    // The token names its discovery document's issuer; OIDC.ts holds it to
+    // the one the provider's administrator configured too, as written.
+    if outcome.issuer != provider.issuer_url {
+        let expected = &provider.issuer_url;
+        let got = &outcome.issuer;
+        return Err(AuthError::BadData(format!(
+            "OIDC issuer mismatch. Expected {expected} but got {got}"
+        )));
+    }
 
     if scope.enforces_email_verification_gate() {
         if let Some(refusal) = OidcEmailVerificationGate::check(outcome.email_verification) {
