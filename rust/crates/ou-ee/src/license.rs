@@ -23,7 +23,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
-use uuid::Uuid;
 
 /// Hard upper bound on a compact Ed25519 license token (bytes).
 pub const LICENSE_TOKEN_MAX_LENGTH: usize = 4096;
@@ -2087,13 +2086,13 @@ async fn issue_offline_token_handler(
     if !is_master_admin(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if Uuid::parse_str(&body.instance_id).is_err() {
+    let Some(instance_id) = parse_instance_id(&body.instance_id) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "instanceId must be a valid UUID"})),
         )
             .into_response();
-    }
+    };
     let mut guard = state.licenses.write();
     let Some(rec) = guard.get_mut(&id) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -2120,7 +2119,7 @@ async fn issue_offline_token_handler(
         features: rec.features.clone(),
         exp: rec.expires_at.timestamp(),
         iat: Some(now.timestamp()),
-        instance_id: Some(body.instance_id.clone()),
+        instance_id: Some(instance_id.clone()),
         environment: body.environment,
         can_be_white_labelled: if rec.can_be_white_labelled {
             Some(true)
@@ -2131,7 +2130,7 @@ async fn issue_offline_token_handler(
     let (_kid, token) = sign_license_token(kp, claims);
     // Record OfflineTokenIssued activity without logging the raw token!
     rec.activity_log
-        .push(format!("OfflineTokenIssued:instance={}", body.instance_id));
+        .push(format!("OfflineTokenIssued:instance={instance_id}"));
 
     (
         StatusCode::OK,
@@ -2312,18 +2311,18 @@ async fn license_page_offline_token(
     {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
-    let Some(ref inst_id) = body.instance_id else {
+    let Some(ref raw_instance_id) = body.instance_id else {
         return no_store_json(
             StatusCode::BAD_REQUEST,
             serde_json::json!({"error": "instanceId is required"}),
         );
     };
-    if Uuid::parse_str(inst_id).is_err() {
+    let Some(inst_id) = parse_instance_id(raw_instance_id) else {
         return no_store_json(
             StatusCode::BAD_REQUEST,
             serde_json::json!({"error": "instanceId must be a valid UUID"}),
         );
-    }
+    };
     let token_hash = LicenseServerRateLimiter::hash_key(&body.token);
     let guard = state.licenses.read();
     let Some(rec) = guard
@@ -2341,12 +2340,7 @@ async fn license_page_offline_token(
             serde_json::json!({ "error": OFFLINE_TOKEN_EXPIRED_ERROR }),
         );
     }
-    let tok = sign_record_token(
-        state.signing_key.as_deref(),
-        rec,
-        Some(inst_id.clone()),
-        now,
-    );
+    let tok = sign_record_token(state.signing_key.as_deref(), rec, Some(inst_id), now);
     no_store_json(StatusCode::OK, serde_json::json!({ "licenseToken": tok }))
 }
 
@@ -2386,6 +2380,19 @@ async fn license_page_request_link(
             "message": "If an enterprise license is associated with this email, a fresh access link has been sent."
         }),
     )
+}
+
+/// An installation's instance id as `parseInstanceId` reads it: trimmed and
+/// lower-cased, and only in the hyphenated form `GlobalConfig.instanceId`
+/// takes, so a token is bound to exactly the id the installation compares.
+fn parse_instance_id(raw: &str) -> Option<String> {
+    let id = raw.trim_matches(is_js_whitespace).to_ascii_lowercase();
+    let well_formed = id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    well_formed.then_some(id)
 }
 
 /// Whether a license may still be handed a token: at least one whole second

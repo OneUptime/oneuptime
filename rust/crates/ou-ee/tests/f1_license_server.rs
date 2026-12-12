@@ -746,3 +746,67 @@ async fn a_license_with_under_a_second_left_is_handed_no_token() -> TestResult {
     assert_eq!(body["error"], expired_offline);
     Ok(())
 }
+
+#[tokio::test]
+async fn offline_tokens_bind_the_instance_id_as_the_installation_stores_it() -> TestResult {
+    let (key, ring) = signing_key()?;
+    let mut license = record("K", 0);
+    license.portal_tokens = HashMap::from([(LicenseServerRateLimiter::hash_key("live"), false)]);
+    let (_, router) = server_with(vec![license], true, Some(key));
+    let operator = |instance_id: &str| {
+        let body = json!({"instanceId": instance_id});
+        let router = router.clone();
+        async move {
+            send(
+                &router,
+                Method::POST,
+                "/enterprise-license/id-K/offline-token",
+                &[ADMIN],
+                Some(body),
+            )
+            .await
+        }
+    };
+    let page = |instance_id: &str| {
+        let body = json!({"token": "live", "instanceId": instance_id});
+        let router = router.clone();
+        async move {
+            post(
+                &router,
+                "/enterprise-license-page/offline-token",
+                &["198.51.100.80"],
+                body,
+            )
+            .await
+        }
+    };
+
+    // Padded or upper-cased, it is the installation's lower-case id.
+    let written = format!(" {}\t", INSTANCE.to_uppercase());
+    for (status, body) in [operator(&written).await?, page(&written).await?] {
+        assert_eq!(status, StatusCode::OK);
+        let token = body["licenseToken"].as_str().ok_or("no token")?;
+        let (_, claims) = verify_license_token(token, &ring, Some(INSTANCE))?;
+        assert_eq!(claims.instance_id.as_deref(), Some(INSTANCE));
+    }
+
+    // Other spellings of a UUID are no installation's id.
+    for spelling in [
+        "6f1c2b9e0c554e0e9a3d3f6f8a1b2c4d",
+        "{6f1c2b9e-0c55-4e0e-9a3d-3f6f8a1b2c4d}",
+        "urn:uuid:6f1c2b9e-0c55-4e0e-9a3d-3f6f8a1b2c4d",
+        "6f1c2b9e-0c55-4e0e-9a3d-3f6f8a1b2c4g",
+    ] {
+        assert_eq!(
+            operator(spelling).await?.0,
+            StatusCode::BAD_REQUEST,
+            "{spelling}"
+        );
+        assert_eq!(
+            page(spelling).await?.0,
+            StatusCode::BAD_REQUEST,
+            "{spelling}"
+        );
+    }
+    Ok(())
+}
