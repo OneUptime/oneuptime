@@ -2639,6 +2639,12 @@ impl WorkspaceToolRuntime {
         }
     }
 
+    /// How long each command the model runs may take: 30 seconds unless set here.
+    pub fn with_command_timeout(mut self, timeout: Duration) -> Self {
+        self.command_timeout = timeout;
+        self
+    }
+
     /// Returns any question posed via `ask_question`.
     pub fn asked_question(&self) -> Option<&str> {
         self.asked_question.as_deref()
@@ -2945,14 +2951,40 @@ impl WorkspaceToolRuntime {
         });
         repro.record_command(command, res.exit_code, res.timed_out, snapshots);
 
-        let code = res.exit_code.unwrap_or(-1);
-        let text = format!("exitCode={code}\n{}", res.output);
-        if res.timed_out || code != 0 {
-            Err(CodeAgentError::WorkspaceRefused(text))
+        // As Node answers: a command's exit code, or its running out of time, is a result
+        // the model reads with the output, not a failure of the tool.
+        let header = if res.timed_out {
+            // Node lets the model ask for longer (`timeout_seconds`, up to the project's
+            // Time Limit per Command) and says how; here every command gets the one
+            // limit, so the model is told what Node tells a command that had the longest
+            // it may have, and nothing of settings this Runner does not read.
+            format!(
+                "Command timed out after {}, the longest a command may run here. Run a smaller part of it, such as one test file or one package.",
+                describe_command_timeout(self.command_timeout)
+            )
         } else {
-            Ok(text)
-        }
+            let code = res
+                .exit_code
+                .map_or_else(|| "unknown".to_string(), |code| code.to_string());
+            format!("Exit code: {code}")
+        };
+        Ok(format!("{header}\n{}", res.output.trim())
+            .trim()
+            .to_string())
     }
+}
+
+/// A command's time limit as the model reads it, as Node's `describeAgentCommandTimeout`
+/// writes it: "2 minutes", "90 seconds", "1 second".
+pub fn describe_command_timeout(timeout: Duration) -> String {
+    let seconds = timeout.as_secs_f64().round() as u64;
+    let (count, unit) = if seconds >= 60 && seconds.is_multiple_of(60) {
+        (seconds / 60, "minute")
+    } else {
+        (seconds, "second")
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, CodeAgentError> {
