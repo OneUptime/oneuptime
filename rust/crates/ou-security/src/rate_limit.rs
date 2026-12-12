@@ -5,7 +5,7 @@
 use crate::client_ip::{
     get_ipv6_network_rate_limit, is_private_network_address, ClientIpResolver, RateLimitClient,
 };
-use crate::node_text::is_hyphenated_uuid;
+use crate::node_text::{is_hyphenated_uuid, js_trim};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Request, Response, StatusCode};
@@ -809,20 +809,23 @@ pub fn seconds_until_window_end(now_ms: u64, window_seconds: u64) -> u64 {
     remaining_ms.div_ceil(1000).max(1)
 }
 
-/// Sanitizes a caller-influenced Redis key segment to `<= 64` chars with safe ASCII charset.
+/// Sanitizes a caller-influenced Redis key segment as each Node limiter's
+/// `sanitizeKeySegment` does: the first 64 UTF-16 code units, each one outside
+/// `[a-zA-Z0-9._:%\-[\]]` (and `@` where allowed) written as `_`. A character past
+/// the Basic Multilingual Plane is two code units in JavaScript, so it is two `_`.
 pub fn sanitize_key_segment(value: &str, allow_at_sign: bool) -> String {
     value
-        .chars()
+        .encode_utf16()
         .take(MAX_KEY_SEGMENT_LENGTH)
-        .map(|c| {
-            let ok = c.is_ascii_alphanumeric()
-                || matches!(c, '.' | '_' | ':' | '%' | '-' | '[' | ']')
-                || (allow_at_sign && c == '@');
-            if ok {
+        .map(|unit| match u8::try_from(unit).map(char::from) {
+            Ok(c)
+                if c.is_ascii_alphanumeric()
+                    || matches!(c, '.' | '_' | ':' | '%' | '-' | '[' | ']')
+                    || (allow_at_sign && c == '@') =>
+            {
                 c
-            } else {
-                '_'
             }
+            _ => '_',
         })
         .collect()
 }
@@ -1254,8 +1257,8 @@ impl IdentityRateLimit {
             _ => None,
         };
 
-        match raw.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(email) => sanitize_key_segment(&email.to_ascii_lowercase(), true),
+        match raw.map(js_trim).filter(|s| !s.is_empty()) {
+            Some(email) => sanitize_key_segment(&email.to_lowercase(), true),
             None => "none".to_string(),
         }
     }
@@ -1494,7 +1497,7 @@ impl FormRateLimit {
 
     /// Normalizes a form share key or form ID into `k:<uuid>`, `"none"`, or `"invalid"`.
     pub fn resolve_form_key(raw: Option<&str>) -> String {
-        let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(trimmed) = raw.map(js_trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
         if is_hyphenated_uuid(trimmed) {
@@ -1506,13 +1509,10 @@ impl FormRateLimit {
 
     /// Normalizes a custom-domain host into `d:<host>` or `"invalid"`.
     pub fn resolve_custom_domain_key(hostname: Option<&str>) -> String {
-        let Some(trimmed) = hostname.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(trimmed) = hostname.map(js_trim).filter(|s| !s.is_empty()) else {
             return "invalid".to_string();
         };
-        format!(
-            "d:{}",
-            sanitize_key_segment(&trimmed.to_ascii_lowercase(), false)
-        )
+        format!("d:{}", sanitize_key_segment(&trimmed.to_lowercase(), false))
     }
 
     /// Consumes one request against per-form+IP and per-IP counters.
@@ -1964,7 +1964,7 @@ impl OnCallCalendarFeedRateLimit {
     /// Validates token shape `^[A-Za-z0-9_-]{43}$` and returns `t:<sha256_hex[..16]>`,
     /// `"none"` when missing/blank, or `"invalid"` for malformed tokens.
     pub fn resolve_token_key(raw_token: Option<&str>) -> String {
-        let Some(trimmed) = raw_token.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(trimmed) = raw_token.map(js_trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
         if Self::is_valid_feed_token(trimmed) {
@@ -2217,7 +2217,7 @@ impl PublicDashboardRateLimit {
 
     /// Normalizes a dashboard id or domain into `id:<uuid>`, `dom:<domain>`, `"none"`, or `"invalid"`.
     pub fn resolve_dashboard_key(raw: Option<&str>) -> String {
-        let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(trimmed) = raw.map(js_trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
         if is_hyphenated_uuid(trimmed) {
@@ -2231,7 +2231,7 @@ impl PublicDashboardRateLimit {
 
     /// Normalizes a status page id into `id:<uuid>`, `"none"`, or `"invalid"`.
     pub fn resolve_status_page_key(raw: Option<&str>) -> String {
-        let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(trimmed) = raw.map(js_trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
         if is_hyphenated_uuid(trimmed) {
@@ -2714,7 +2714,7 @@ impl VerificationCodeRateLimit {
 
     /// Normalizes a channel row `itemId` (`<uuid>` lowercase, `"none"`, or `"invalid"`).
     pub fn resolve_item_key(item_id: Option<&str>) -> String {
-        let Some(trimmed) = item_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(trimmed) = item_id.map(js_trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
         if is_hyphenated_uuid(trimmed) {
@@ -2726,12 +2726,9 @@ impl VerificationCodeRateLimit {
 
     /// Formats the channel+project key for `Add` (`add{channel}:{project_or_none}`).
     pub fn resolve_channel_key(channel: &str, project_id: Option<&str>) -> String {
-        let chan = sanitize_key_segment(
-            &format!("add{}", channel.trim().to_ascii_lowercase()),
-            false,
-        );
-        let proj = match project_id.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(id) => sanitize_key_segment(&id.to_ascii_lowercase(), false),
+        let chan = sanitize_key_segment(&format!("add{}", js_trim(channel).to_lowercase()), false);
+        let proj = match project_id.map(js_trim).filter(|s| !s.is_empty()) {
+            Some(id) => sanitize_key_segment(&id.to_lowercase(), false),
             None => "none".to_string(),
         };
         format!("{chan}:{proj}")

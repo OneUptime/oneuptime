@@ -507,3 +507,73 @@ fn a_resource_is_counted_under_its_hyphenated_id_alone() {
         );
     }
 }
+
+/// Node trims with JavaScript's `trim()`, lowercases with `toLowerCase()` and cuts
+/// a key segment at 64 UTF-16 code units. These are the keys Node gives (checked
+/// against Node itself); the counters are shared, so Rust must give the same ones.
+#[test]
+fn rate_limit_keys_are_spelled_as_node_spells_them() {
+    let account = |email: &str| {
+        IdentityRateLimit::resolve_account_key(&serde_json::json!({ "email": email }))
+    };
+    // The Kelvin sign lowercases to "k".
+    assert_eq!(account("\u{212A}ATE@Example.com"), "kate@example.com");
+    // trim() takes off the byte-order mark but not U+0085.
+    assert_eq!(
+        account("\u{FEFF} kate@example.com \u{85}"),
+        "kate@example.com__"
+    );
+    // "İ" lowercases to "i" and a combining dot.
+    assert_eq!(account("\u{130}@x.io"), "i_@x.io");
+    // An emoji is two code units: two "_", and the cut falls after 32 of them.
+    assert_eq!(
+        sanitize_key_segment(&"\u{1F600}".repeat(40), true),
+        "_".repeat(64)
+    );
+    assert_eq!(
+        FormRateLimit::resolve_custom_domain_key(Some("\u{212A}.Example.com")),
+        "d:k.example.com"
+    );
+    assert_eq!(
+        VerificationCodeRateLimit::resolve_channel_key(" /User-\u{212A}ey ", Some(" ABC ")),
+        "add_user-key:abc"
+    );
+
+    let id = "11111111-2222-3333-4444-555555555555";
+    let with_bom = format!("\u{FEFF}{id}");
+    let with_nel = format!("{id}\u{85}");
+    assert_eq!(
+        FormRateLimit::resolve_form_key(Some(&with_bom)),
+        format!("k:{id}")
+    );
+    assert_eq!(FormRateLimit::resolve_form_key(Some(&with_nel)), "invalid");
+    assert_eq!(
+        PublicDashboardRateLimit::resolve_dashboard_key(Some(&with_bom)),
+        format!("id:{id}")
+    );
+    assert_eq!(
+        PublicDashboardRateLimit::resolve_status_page_key(Some(&with_bom)),
+        format!("id:{id}")
+    );
+    assert_eq!(
+        PublicDashboardRateLimit::resolve_status_page_key(Some(&with_nel)),
+        "invalid"
+    );
+    assert_eq!(
+        VerificationCodeRateLimit::resolve_item_key(Some(&with_bom)),
+        id
+    );
+    assert_eq!(
+        VerificationCodeRateLimit::resolve_item_key(Some(&with_nel)),
+        "invalid"
+    );
+    let token = "A".repeat(43);
+    assert_eq!(
+        OnCallCalendarFeedRateLimit::resolve_token_key(Some(&format!("\u{FEFF}{token}"))),
+        OnCallCalendarFeedRateLimit::resolve_token_key(Some(&token))
+    );
+    assert_eq!(
+        OnCallCalendarFeedRateLimit::resolve_token_key(Some(&format!("{token}\u{85}"))),
+        "invalid"
+    );
+}

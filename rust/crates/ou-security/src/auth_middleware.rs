@@ -7,7 +7,7 @@
 //! - `TelemetryIngestionDisabled` (`200` short-circuit when ingestion is disabled)
 
 use crate::client_ip::ClientIpResolver;
-use crate::node_text::is_hyphenated_uuid;
+use crate::node_text::{is_hyphenated_uuid, is_javascript_space};
 use crate::rate_limit::{
     build_rate_limit_response, Clock, RateLimitStore, SystemClock, WrongClusterKeyLimit,
 };
@@ -105,11 +105,6 @@ fn first_bracket_group(name: &str) -> Option<&str> {
         }
     }
     None
-}
-
-/// JavaScript's `\s`: Unicode's spaces and line breaks and the byte-order mark.
-fn is_javascript_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
 }
 
 /// Infallible RFC 2104 HMAC-SHA256 helper (accepts keys of any length).
