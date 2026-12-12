@@ -1176,6 +1176,58 @@ fn a_weekly_restriction_keeps_the_layer_to_its_windows() -> TestResult {
             (A, "2026-06-06T10:00:00.000Z", "2026-06-07T10:00:00.000Z"),
         ])
     );
+
+    // From Wednesday 17:00 round the week to Wednesday 09:00.
+    let mut all_but_wednesday = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    all_but_wednesday.config.restriction_times = weekly(&[(
+        DayOfWeek::Wednesday,
+        (17, 0, 0),
+        DayOfWeek::Wednesday,
+        (9, 0, 0),
+    )]);
+    assert_eq!(
+        resolve(
+            std::slice::from_ref(&all_but_wednesday),
+            "2026-06-01T00:00:00Z",
+            "2026-06-08T00:00:00Z"
+        )?,
+        rows(&[
+            (A, "2026-06-01T00:00:00.000Z", "2026-06-03T09:00:00.000Z"),
+            (A, "2026-06-03T17:00:00.000Z", "2026-06-08T00:00:00.000Z"),
+        ])
+    );
+
+    // A window that ends as it starts holds no time, weekly or daily.
+    all_but_wednesday.config.restriction_times = weekly(&[(
+        DayOfWeek::Wednesday,
+        (9, 0, 0),
+        DayOfWeek::Wednesday,
+        (9, 0, 0),
+    )]);
+    assert_eq!(
+        resolve(
+            std::slice::from_ref(&all_but_wednesday),
+            "2026-06-01T00:00:00Z",
+            "2026-06-08T00:00:00Z"
+        )?,
+        rows(&[])
+    );
+    all_but_wednesday.config.restriction_times = daily((9, 0, 0), (9, 0, 0));
+    assert_eq!(
+        resolve(
+            &[all_but_wednesday],
+            "2026-06-01T00:00:00Z",
+            "2026-06-08T00:00:00Z"
+        )?,
+        rows(&[])
+    );
     Ok(())
 }
 
