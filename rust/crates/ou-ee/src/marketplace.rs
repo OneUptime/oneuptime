@@ -1850,9 +1850,15 @@ struct VercelSsoQuery {
     resource_id: Option<String>,
 }
 
+/// Sign-in from Vercel (`VercelSignIn.ts`). Who is signing in is what Vercel's ID
+/// token says - the person, their verified email address, their role - once the
+/// one-time code is exchanged for it and its signature checked
+/// (`VercelMarketplaceAPI.exchangeSsoCode`, `VercelMarketplaceAuth.verifyToken`).
+/// Neither is ported, so no code is taken: every sign-in is answered as Node
+/// answers one whose token it could not check, and nothing the request says of
+/// itself (an email "verified", a second factor) is read.
 async fn vercel_sso_handler(
     State(state): State<Arc<CloudMarketplaceState>>,
-    headers: HeaderMap,
     Query(q): Query<VercelSsoQuery>,
 ) -> Response {
     if !state.is_billing_enabled || !state.vercel_configured {
@@ -1864,36 +1870,17 @@ async fn vercel_sso_handler(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let email_verified = headers
-        .get("x-vercel-email-verified")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true");
-    if !email_verified {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({"error": "Verified email is required for Vercel SSO"})),
-        )
-            .into_response();
-    }
-    let user_2fa = headers
-        .get("x-user-2fa-enabled")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true");
-    let user_is_master = headers
-        .get("x-user-is-master-admin")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true");
-    let two_factor_required = is_two_factor_required_for_sign_in(
-        user_2fa,
-        user_is_master,
-        state.require_two_factor_for_master_admins,
-    );
     (
         StatusCode::OK,
-        Json(serde_json::json!({
-            "authenticated": !two_factor_required,
-            "twoFactorRequired": two_factor_required,
-        })),
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        format!(
+            "<html><body><h1>{VERCEL_SIGN_IN_EXPIRED}</h1><p>{VERCEL_SIGN_IN_UNCHECKED}</p></body></html>"
+        ),
     )
         .into_response()
 }
+
+/// `VercelSignIn.ts`'s page for a sign-in whose Vercel token could not be checked.
+const VERCEL_SIGN_IN_EXPIRED: &str = "Your sign-in from Vercel expired.";
+const VERCEL_SIGN_IN_UNCHECKED: &str =
+    "Vercel's sign-in could not be checked. Open OneUptime from your Vercel dashboard again.";

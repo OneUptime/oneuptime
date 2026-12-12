@@ -646,33 +646,25 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
         StatusCode::OK
     );
 
-    // Vercel SSO refuses unverified email AND requires 2FA for MasterAdmin even when user_2fa=false!
-    assert_eq!(
-        ident
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/vercel/sso?mode=sso&code=abc&state=st")
-                    .header("x-vercel-email-verified", "false")
-                    .body(Body::empty())?
-            )
-            .await?
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    let sso_resp = ident
-        .oneshot(
-            Request::builder()
-                .uri("/vercel/sso?mode=sso&code=abc&state=st")
-                .header("x-vercel-email-verified", "true")
-                .header("x-user-2fa-enabled", "false")
-                .header("x-user-is-master-admin", "true")
-                .body(Body::empty())?,
-        )
-        .await?;
-    let sso_json: serde_json::Value =
-        serde_json::from_slice(&sso_resp.into_body().collect().await?.to_bytes())?;
-    assert_eq!(sso_json["twoFactorRequired"], true);
+    // Vercel SSO signs nobody in on what the request says of itself: Vercel's ID
+    // token is not checked yet, so every sign-in is refused alike.
+    for forged in [
+        &[("x-vercel-email-verified", "false")][..],
+        &[
+            ("x-vercel-email-verified", "true"),
+            ("x-user-2fa-enabled", "false"),
+            ("x-user-is-master-admin", "true"),
+        ],
+    ] {
+        let mut req = Request::builder().uri("/vercel/sso?mode=sso&code=abc&state=st");
+        for (name, value) in forged {
+            req = req.header(*name, *value);
+        }
+        let sso_resp = ident.clone().oneshot(req.body(Body::empty())?).await?;
+        assert_eq!(sso_resp.status(), StatusCode::OK);
+        let page = sso_resp.into_body().collect().await?.to_bytes();
+        assert!(String::from_utf8_lossy(&page).contains("Your sign-in from Vercel expired."));
+    }
 
     Ok(())
 }

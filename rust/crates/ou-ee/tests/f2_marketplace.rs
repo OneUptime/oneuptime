@@ -2027,8 +2027,11 @@ async fn a_vercel_webhook_needs_vercels_signature() -> TestResult {
     Ok(())
 }
 
+/// Who signs in from Vercel is what Vercel's ID token says (`VercelSignIn.ts`), and
+/// that check is not ported: every sign-in is refused as Node refuses one whose
+/// token it could not check, whatever the request says of itself.
 #[tokio::test]
-async fn vercel_sso_asks_for_a_second_factor_where_policy_does() -> TestResult {
+async fn vercel_sso_signs_nobody_in_on_what_the_request_says() -> TestResult {
     let sso = "/vercel/sso?mode=sso&code=c1&state=s1";
     let off = build_cloud_marketplace_identity_router(marketplace_state(false, true));
     let (status, _) = send(&off, request(Method::GET, sso, &[], "")?).await?;
@@ -2041,42 +2044,36 @@ async fn vercel_sso_asks_for_a_second_factor_where_policy_does() -> TestResult {
         "/vercel/sso?mode=sso&code=c1",
         "/vercel/sso?mode=sso&code=c1&state=%20",
     ] {
-        let (status, _) = send(
-            &app,
-            request(Method::GET, uri, &[("x-vercel-email-verified", "true")], "")?,
-        )
-        .await?;
+        let (status, _) = send(&app, request(Method::GET, uri, &[], "")?).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
     }
-    let (status, body) = send(
-        &app,
-        request(
-            Method::GET,
-            sso,
-            &[("x-vercel-email-verified", "false")],
-            "",
-        )?,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(
-        body,
-        json!({"error": "Verified email is required for Vercel SSO"})
-    );
-    for (headers, two_factor) in [
-        (vec![], false),
-        (vec![("x-user-2fa-enabled", "true")], true),
-        (vec![("x-user-is-master-admin", "true")], true),
+    for headers in [
+        vec![],
+        vec![("x-vercel-email-verified", "true")],
+        vec![
+            ("x-vercel-email-verified", "true"),
+            ("x-user-2fa-enabled", "true"),
+            ("x-user-is-master-admin", "true"),
+        ],
     ] {
-        let mut all = vec![("x-vercel-email-verified", "true")];
-        all.extend(headers);
-        let (status, body) = send(&app, request(Method::GET, sso, &all, "")?).await?;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            body,
-            json!({"authenticated": !two_factor, "twoFactorRequired": two_factor})
+        let resp = app
+            .clone()
+            .oneshot(request(Method::GET, sso, &headers, "")?)
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(header::SET_COOKIE).is_none());
+        let page = resp.into_body().collect().await?.to_bytes();
+        let page = String::from_utf8_lossy(&page);
+        assert!(
+            page.contains("Your sign-in from Vercel expired."),
+            "{headers:?}"
         );
+        assert!(page.contains("Vercel's sign-in could not be checked. Open OneUptime from your Vercel dashboard again."));
     }
+    // The second-factor policy a ported sign-in will ask (`MasterAdminTwoFactorRequirement`).
+    assert!(is_two_factor_required_for_sign_in(true, false, false));
+    assert!(is_two_factor_required_for_sign_in(false, true, true));
+    assert!(!is_two_factor_required_for_sign_in(false, true, false));
     assert!(!is_two_factor_required_for_sign_in(false, false, true));
     Ok(())
 }
