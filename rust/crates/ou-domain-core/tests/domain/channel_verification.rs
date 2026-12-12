@@ -326,7 +326,7 @@ async fn issuing_a_code_refuses_verified_rows_and_rows_of_former_members() -> Te
     verified.is_verified = true;
     let refused = issue_channel_verification_code(&fx.state, verified).await;
     assert!(
-        matches!(&refused, Err(e) if e.to_string() == CHANNEL_ALREADY_VERIFIED_MESSAGE),
+        matches!(&refused, Err(e) if e.to_string() == "This phone number is already verified. You can close this dialog."),
         "{refused:?}"
     );
 
@@ -582,5 +582,43 @@ async fn a_resend_for_a_former_member_says_nothing_about_the_row() -> TestResult
     .send()
     .await?
     .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
+    Ok(())
+}
+
+/// A resend for a row that is already verified is refused in the words of
+/// the channel's own Node service.
+#[tokio::test]
+async fn a_resend_for_a_verified_row_says_so_in_the_channels_words() -> TestResult {
+    let fx = Fixture::new()?;
+    let cases = [
+        (
+            VerificationChannelKind::Email,
+            "This email address is already verified. You can close this dialog.",
+        ),
+        (
+            VerificationChannelKind::Sms,
+            "This phone number is already verified. You can close this dialog.",
+        ),
+        (
+            VerificationChannelKind::Call,
+            "This phone number is already verified. You can close this dialog.",
+        ),
+        (
+            VerificationChannelKind::WhatsApp,
+            "WhatsApp number already verified",
+        ),
+        (
+            VerificationChannelKind::IncomingCallNumber,
+            "Phone Number already verified",
+        ),
+    ];
+    for (kind, message) in cases {
+        let mut verified = channel(kind, ROW, OWNER);
+        verified.is_verified = true;
+        fx.store.insert_notification_channel(verified);
+        resend(&fx, kind, ROW)
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, message);
+    }
     Ok(())
 }

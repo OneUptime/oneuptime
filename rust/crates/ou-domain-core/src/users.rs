@@ -281,7 +281,7 @@ pub async fn issue_channel_verification_code(
     }
     if channel.is_verified {
         return Err(DomainError::BadData(
-            CHANNEL_ALREADY_VERIFIED_MESSAGE.to_string(),
+            already_verified_on_resend(channel.kind).to_string(),
         ));
     }
 
@@ -318,6 +318,22 @@ pub async fn issue_channel_verification_code(
         .upsert_notification_channel(channel.clone())
         .await?;
     Ok((channel, code))
+}
+
+/// What a resend for an already verified row says: each Node channel
+/// service's own words (`resendVerificationCode`), where verify answers every
+/// channel with `CHANNEL_ALREADY_VERIFIED_MESSAGE`.
+pub const fn already_verified_on_resend(kind: VerificationChannelKind) -> &'static str {
+    match kind {
+        VerificationChannelKind::Email => {
+            "This email address is already verified. You can close this dialog."
+        }
+        VerificationChannelKind::Sms | VerificationChannelKind::Call => {
+            "This phone number is already verified. You can close this dialog."
+        }
+        VerificationChannelKind::WhatsApp => "WhatsApp number already verified",
+        VerificationChannelKind::IncomingCallNumber => "Phone Number already verified",
+    }
 }
 
 /// Seconds before another code may be sent to a row last sent to at
