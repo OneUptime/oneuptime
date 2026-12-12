@@ -456,18 +456,14 @@ fn is_base64url_segment(segment: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Decodes a segment `is_base64url_segment` accepted, verifying strict
-/// byte-for-byte re-encoding equality to reject non-canonical trailing bits.
+/// Decodes a segment `is_base64url_segment` accepted. Only the canonical
+/// encoding decodes: the `URL_SAFE_NO_PAD` engine refuses padding and a last
+/// character carrying stray trailing bits, so no other spelling of the same
+/// bytes gets through.
 fn decode_canonical_base64url(segment: &str, label: &str) -> Result<Vec<u8>, LicenseError> {
-    let decoded = BASE64_URL
+    BASE64_URL
         .decode(segment.as_bytes())
-        .map_err(|e| LicenseError::MalformedToken(format!("base64url decode {label}: {e}")))?;
-    if BASE64_URL.encode(&decoded) != segment {
-        return Err(LicenseError::MalformedToken(format!(
-            "non-canonical base64url encoding in {label}"
-        )));
-    }
-    Ok(decoded)
+        .map_err(|e| LicenseError::MalformedToken(format!("base64url decode {label}: {e}")))
 }
 
 /// Decodes a canonical segment holding a JSON object (`LicenseToken.decodeJsonSegment`).

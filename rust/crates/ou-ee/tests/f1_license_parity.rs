@@ -653,3 +653,35 @@ fn a_marketplace_license_overtakes_a_token_as_node_ranks_them() -> TestResult {
 fn invalid_snapshot_of(s: &Signer, now: DateTime<Utc>) -> LicenseSnapshot {
     classify_license(&stored("not-a-token".to_string(), false, now), &s.ring, now)
 }
+
+#[test]
+fn a_segment_with_stray_trailing_bits_is_malformed() -> TestResult {
+    let s = signer()?;
+    let header = segment(&json!({"alg": "EdDSA", "kid": s.kid}));
+    let token = signed(
+        &s.key_pair,
+        &json!({"alg": "EdDSA", "kid": s.kid}),
+        &claims(1, None),
+    );
+    // The last character of an unpadded segment carries bits no byte uses;
+    // only the encoding with those bits clear is the segment.
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let last = header.chars().last().ok_or("empty header")?;
+    let index = alphabet.find(last).ok_or("not base64url")?;
+    let stray = alphabet.chars().nth(index ^ 1).ok_or("alphabet")?;
+    let tampered = format!(
+        "{}{stray}{}",
+        &header[..header.len() - 1],
+        &token[header.len()..]
+    );
+    assert!(
+        !header.len().is_multiple_of(4),
+        "the header must end mid-byte"
+    );
+    let outcome = verify_license_token(&tampered, &s.ring, None);
+    assert!(
+        matches!(&outcome, Err(LicenseError::MalformedToken(m)) if m.starts_with("base64url decode header")),
+        "{outcome:?}"
+    );
+    Ok(())
+}
