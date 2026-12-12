@@ -1071,3 +1071,29 @@ async fn numbers_are_taken_one_after_another_from_where_the_project_starts() -> 
     );
     Ok(())
 }
+#[test]
+fn a_prefix_is_measured_and_trimmed_as_javascript_does() -> TestResult {
+    // `prefix.length` counts UTF-16 units: a letter outside the Basic
+    // Multilingual Plane counts two, so eleven of them are 22, too long.
+    let astral = "\u{1D400}".repeat(11);
+    assert_eq!(
+        NumberPrefixUtil::get_problem(Some(&astral)),
+        Some(NumberPrefixProblem::TooLong)
+    );
+    assert_eq!(
+        NumberPrefixUtil::get_problem(Some(&"\u{1D400}".repeat(10))),
+        None
+    );
+    // String.prototype.trim takes off a byte order mark ...
+    assert_eq!(NumberPrefixUtil::get_problem(Some("\u{FEFF}INC-")), None);
+    assert_eq!(
+        NumberPrefixUtil::normalize(Some("\u{FEFF}INC-\u{FEFF}"), "Incident Number Prefix")?,
+        Some("INC-".to_string())
+    );
+    // ... but not a next-line control, which is no character a prefix may hold.
+    assert_eq!(
+        NumberPrefixUtil::get_problem(Some("INC-\u{85}")),
+        Some(NumberPrefixProblem::NotAllowedCharacter)
+    );
+    Ok(())
+}

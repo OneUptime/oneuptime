@@ -315,13 +315,14 @@ impl NumberPrefixUtil {
         }
     }
 
-    /// Returns the validation problem for `prefix`, or `None` when valid.
+    /// Returns the validation problem for `prefix`, or `None` when valid. The prefix is
+    /// trimmed and measured as JavaScript does (`trim()`, UTF-16 `length`).
     pub fn get_problem(prefix: Option<&str>) -> Option<NumberPrefixProblem> {
-        let trimmed = prefix?.trim();
+        let trimmed = js_trim(prefix?);
         if trimmed.is_empty() {
             return None;
         }
-        if trimmed.chars().count() > Self::MAX_LENGTH {
+        if trimmed.encode_utf16().count() > Self::MAX_LENGTH {
             return Some(NumberPrefixProblem::TooLong);
         }
         if !trimmed.chars().all(Self::is_allowed_char) {
@@ -360,7 +361,7 @@ impl NumberPrefixUtil {
                 Self::problem_message(problem)
             )));
         }
-        let trimmed = raw.trim();
+        let trimmed = js_trim(raw);
         if trimmed.is_empty() {
             Ok(None)
         } else {
@@ -368,9 +369,22 @@ impl NumberPrefixUtil {
         }
     }
 
+    /// Node allows `[\p{L}\p{M}\p{Nd}_.:#/-]` and refuses a prefix ending in `\p{Nd}`.
+    /// Rust's standard library has no Unicode general-category lookup, and this crate takes no
+    /// dependency for one, so letters, marks and digits are read as `char::is_alphabetic` and
+    /// `char::is_numeric`: the same for every ASCII and most other prefixes, but a number that
+    /// is not a decimal digit (`²`, `Ⅻ`) is allowed here (and read as a digit at the end) where
+    /// Node refuses it as a character, and a combining mark that is not alphabetic (U+0301) is
+    /// refused here and allowed by Node.
     fn is_allowed_char(ch: char) -> bool {
         ch.is_alphabetic() || ch.is_numeric() || matches!(ch, '_' | '.' | ':' | '#' | '/' | '-')
     }
+}
+
+/// `String.prototype.trim`: JavaScript's white space and line terminators, which are Rust's
+/// `char::is_whitespace` less U+0085 (NEXT LINE) and plus U+FEFF (the byte order mark).
+fn js_trim(value: &str) -> &str {
+    value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
 
 /// Result of atomically allocating a record number on a project.
