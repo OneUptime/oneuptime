@@ -2979,3 +2979,36 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
 
     Ok(())
 }
+
+#[test]
+fn syslog_priorities_are_read_as_node_reads_them() {
+    // Node's PRIORITY is /^<(\d{1,3})>/: one to three digits, so values up
+    // to 999, and no sign; without it the whole line is the message.
+    let header = "1 2003-10-11T22:14:15.003Z host app 12 ID47 - text";
+    for (pri, read) in [
+        ("<999>", Some((999, 124, 7))),
+        ("<191>", Some((191, 23, 7))),
+        ("<01>", Some((1, 0, 1))),
+        ("<0>", Some((0, 0, 0))),
+        ("<+1>", None),
+        ("<1234>", None),
+        ("<abc>", None),
+        ("<>", None),
+        ("<12", None),
+        ("", None),
+    ] {
+        let line = format!("{pri}{header}");
+        let parsed = parse_syslog_message(&line);
+        let fields = parsed
+            .as_ref()
+            .map(|p| (p.priority, p.facility, p.severity, p.message.as_str()));
+        let expected = match read {
+            Some((p, f, s)) => (Some(p), Some(f), Some(s), "text"),
+            // No priority: the version token does not read, nor does an
+            // RFC 3164 header, so the line is the message.
+            None if pri.is_empty() => (None, None, None, "text"),
+            None => (None, None, None, line.as_str()),
+        };
+        assert_eq!(fields, Some(expected), "{line}");
+    }
+}

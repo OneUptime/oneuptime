@@ -289,11 +289,11 @@ pub struct ParsedSyslogMessage {
     /// Message text (after header / structured data / BOM stripped).
     pub message: String,
     /// Raw PRI value (`0..=191`).
-    pub priority: Option<u8>,
+    pub priority: Option<u16>,
     /// Syslog facility (`priority / 8`).
-    pub facility: Option<u8>,
+    pub facility: Option<u16>,
     /// Syslog severity (`priority % 8`, 0 = emerg .. 7 = debug).
-    pub severity: Option<u8>,
+    pub severity: Option<u16>,
     /// RFC 5424 version (present for RFC 5424 messages).
     pub version: Option<u16>,
     /// Parsed RFC 5424 or RFC 3164 timestamp.
@@ -347,30 +347,34 @@ fn strip_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
 }
 
-fn parse_syslog_pri(s: &str) -> (Option<u8>, Option<u8>, Option<u8>, &str) {
-    if let Some(after_lt) = s.strip_prefix('<') {
-        if let Some(gt_idx) = after_lt.find('>') {
-            if (1..=3).contains(&gt_idx) {
-                if let Ok(pri) = after_lt[..gt_idx].parse::<u8>() {
-                    return (
-                        Some(pri),
-                        Some(pri / 8),
-                        Some(pri % 8),
-                        &after_lt[gt_idx + 1..],
-                    );
-                }
-            }
+/// The priority as Node's PRIORITY (`/^<(\d{1,3})>/`) reads it: one to three
+/// digits and nothing else, so any value up to 999, with the facility
+/// `priority / 8` and the severity `priority % 8`.
+fn parse_syslog_pri(s: &str) -> (Option<u16>, Option<u16>, Option<u16>, &str) {
+    let digits = s.strip_prefix('<').map_or(0, |after| {
+        after.bytes().take_while(u8::is_ascii_digit).count()
+    });
+    let closed = s.as_bytes().get(digits + 1) == Some(&b'>');
+    match s
+        .get(1..=digits)
+        .filter(|_| (1..=3).contains(&digits) && closed)
+    {
+        Some(text) => {
+            let pri = text
+                .bytes()
+                .fold(0_u16, |pri, digit| pri * 10 + u16::from(digit - b'0'));
+            (Some(pri), Some(pri / 8), Some(pri % 8), &s[digits + 2..])
         }
+        None => (None, None, None, s),
     }
-    (None, None, None, s)
 }
 
 fn parse_rfc5424(
     raw: &str,
     rest: &str,
-    priority: Option<u8>,
-    facility: Option<u8>,
-    severity: Option<u8>,
+    priority: Option<u16>,
+    facility: Option<u16>,
+    severity: Option<u16>,
 ) -> Option<ParsedSyslogMessage> {
     let mut parts = Vec::with_capacity(7);
     let mut cursor = rest.trim_start();
@@ -510,9 +514,9 @@ fn parse_rfc5424_sd_and_msg(input: &str) -> (HashMap<String, HashMap<String, Str
 fn parse_rfc3164(
     raw: &str,
     rest: &str,
-    priority: Option<u8>,
-    facility: Option<u8>,
-    severity: Option<u8>,
+    priority: Option<u16>,
+    facility: Option<u16>,
+    severity: Option<u16>,
 ) -> Option<ParsedSyslogMessage> {
     let trimmed = rest.trim_start();
     // Expect "Mon DD HH:MM:SS ..." (min 15 chars)
@@ -712,7 +716,7 @@ pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
     })
 }
 
-fn syslog_severity_to_otel(sev: Option<u8>) -> (&'static str, u8) {
+fn syslog_severity_to_otel(sev: Option<u16>) -> (&'static str, u8) {
     match sev {
         Some(0 | 1) => ("FATAL", 21),
         Some(2 | 3) => ("ERROR", 17),
