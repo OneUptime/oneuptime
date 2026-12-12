@@ -11,7 +11,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
-use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
+use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_ee::billing::{
     build_billing_router, sign_stripe_webhook_payload, verify_stripe_webhook_signature,
     BillingApiState, BillingError, BillingProvider, StripeBillingProvider, SubscriptionItemSpec,
@@ -56,6 +56,16 @@ impl CacheBackend for FailingCacheBackend {
         Err(CacheError::Backend("valkey down".to_string()))
     }
     async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        Err(CacheError::Backend("valkey down".to_string()))
+    }
+}
+
+#[async_trait]
+impl DistributedLock for FailingCacheBackend {
+    async fn acquire(&self, _key: &str, _ttl: Duration) -> Result<Option<LockLease>, CacheError> {
+        Err(CacheError::Backend("valkey down".to_string()))
+    }
+    async fn release(&self, _lease: &LockLease) -> Result<bool, CacheError> {
         Err(CacheError::Backend("valkey down".to_string()))
     }
 }

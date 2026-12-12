@@ -12,7 +12,8 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, DistributedLock};
+use ou_security::{CacheRateLimitStore, RateLimitStore};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,7 +22,6 @@ use std::fmt;
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 use thiserror::Error;
 
 /// Hard upper bound on a compact Ed25519 license token (bytes).
@@ -1518,9 +1518,11 @@ pub fn evaluate_seat_limit(
 
 /// Fixed-window rate limiter matching `LicenseServerRateLimit.ts`.
 /// Keys: `license-server:rl:<bucket>:{k:<sha256_32hex>|i}:<clientIp_or_ipv6_64>:<windowIdx>`,
-/// TTL = `2 * window`, failing **open** if cache backend fails.
+/// TTL = `2 * window`, failing **open** if cache backend fails. Each count is one
+/// atomic increment of the store (Node's `INCR`), so requests arriving together
+/// can't all read the same count and all pass.
 pub struct LicenseServerRateLimiter {
-    cache: Arc<dyn CacheBackend>,
+    store: Arc<dyn RateLimitStore>,
     window_secs: u64,
 }
 
@@ -1533,10 +1535,19 @@ impl fmt::Debug for LicenseServerRateLimiter {
 }
 
 impl LicenseServerRateLimiter {
-    /// Creates a new fixed-window rate limiter (default 15-minute window = `900s`).
-    pub fn new(cache: Arc<dyn CacheBackend>, window_secs: u64) -> Self {
+    /// Creates a new fixed-window rate limiter (default 15-minute window = `900s`)
+    /// counting in `backend`, whose lock makes each increment atomic across replicas.
+    pub fn new<B>(backend: Arc<B>, window_secs: u64) -> Self
+    where
+        B: CacheBackend + DistributedLock + 'static,
+    {
+        Self::from_store(Arc::new(CacheRateLimitStore::new(backend)), window_secs)
+    }
+
+    /// Creates a new fixed-window rate limiter counting in `store`.
+    pub fn from_store(store: Arc<dyn RateLimitStore>, window_secs: u64) -> Self {
         Self {
-            cache,
+            store,
             window_secs: window_secs.max(1),
         }
     }
@@ -1571,7 +1582,7 @@ impl LicenseServerRateLimiter {
         now_secs: u64,
     ) -> bool {
         let window_idx = now_secs / self.window_secs;
-        let ttl = Duration::from_secs(self.window_secs.saturating_mul(2));
+        let ttl = self.window_secs.saturating_mul(2);
         let norm_ip = Self::normalize_client_ip(client_ip);
 
         let ip_key = format!("license-server:rl:{bucket}:i:{norm_ip}:{window_idx}");
@@ -1587,18 +1598,11 @@ impl LicenseServerRateLimiter {
             .await
     }
 
-    async fn increment_within_limit(&self, key: &str, limit: u64, ttl: Duration) -> bool {
-        let current = match self.cache.get(key).await {
-            Ok(Some(raw)) => raw.parse::<u64>().unwrap_or(0),
-            Ok(None) => 0,
-            Err(_) => return true, // Fail open when Valkey is down
-        };
-        if current >= limit {
-            return false;
+    async fn increment_within_limit(&self, key: &str, limit: u64, ttl_seconds: u64) -> bool {
+        match self.store.increment_by(key, 1, ttl_seconds).await {
+            Ok(count) => count <= limit,
+            Err(_) => true, // Fail open when Valkey is down
         }
-        let next = current.saturating_add(1).to_string();
-        let _ = self.cache.set(key, next, ttl).await;
-        true
     }
 }
 

@@ -21,6 +21,7 @@ http-body-util.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-http-kit.workspace = true
+ou-security.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true
 serde.workspace = true

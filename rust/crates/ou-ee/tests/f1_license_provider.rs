@@ -4,7 +4,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
+use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_ee::license::{
     evaluate_seat_limit, EnterpriseFeature, InMemoryLicenseInputsLoader, LicenseApiState,
     LicenseInputs, LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter, LicenseSnapshot,
@@ -223,6 +223,16 @@ impl CacheBackend for DownCache {
         Err(CacheError::Backend("down".to_string()))
     }
     async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        Err(CacheError::Backend("down".to_string()))
+    }
+}
+
+#[async_trait]
+impl DistributedLock for DownCache {
+    async fn acquire(&self, _key: &str, _ttl: Duration) -> Result<Option<LockLease>, CacheError> {
+        Err(CacheError::Backend("down".to_string()))
+    }
+    async fn release(&self, _lease: &LockLease) -> Result<bool, CacheError> {
         Err(CacheError::Backend("down".to_string()))
     }
 }
