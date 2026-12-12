@@ -549,6 +549,10 @@ fn parse_csv_header(headers: &HeaderMap, name: &str) -> Option<Vec<String>> {
 // ============================================================================
 
 /// Resolved resource-level read/write scope (`TelemetryReadScope.ts`).
+///
+/// A blank id names no resource, so it is dropped wherever ids are read or
+/// blocked. Node keeps one, but every id Node reads comes from the database
+/// and is never blank, while ids here also come from headers and callers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelemetryReadScope {
     /// `None` = every resource in the project; `Some(vec)` = exact allowed IDs
@@ -842,7 +846,12 @@ impl TelemetryServiceFilter {
     }
 }
 
-fn extract_requested_ids(val: &Value) -> Option<Vec<String>> {
+/// The resources a filter names outright: one id, a non-empty list of ids, or
+/// a non-empty `Includes` of ids; `None` for any other filter
+/// (`TelemetryReadScopeUtil.getRequestedIds`). Node also reads numbers in an
+/// `Includes`; a number is no resource id, so such a filter names none here and
+/// is kept beside the scope, which reads the same rows.
+pub fn extract_requested_ids(val: &Value) -> Option<Vec<String>> {
     if let Some(s) = val.as_str() {
         return Some(vec![s.to_string()]);
     }
@@ -904,18 +913,17 @@ pub fn required_table_permissions(table: &ChTableDescriptor, op: OperationKind) 
         format!("{prefix}{}", table.class_name),
         format!("{prefix}Project{}", table.class_name),
     ];
-    if op == OperationKind::Read {
-        perms.push("ProjectMember".to_string());
-        if table.is_operational_resource {
-            perms.push("ReadAllOperationalResources".to_string());
+    match op {
+        OperationKind::Read => {
+            perms.push("ProjectMember".to_string());
+            if table.is_operational_resource {
+                perms.push("ReadAllOperationalResources".to_string());
+            }
+            perms.push("ReadAllProjectResources".to_string());
         }
-        perms.push("ReadAllProjectResources".to_string());
-    } else if op == OperationKind::Create {
-        perms.push("CreateAllProjectResources".to_string());
-    } else if op == OperationKind::Update {
-        perms.push("EditAllProjectResources".to_string());
-    } else if op == OperationKind::Delete {
-        perms.push("DeleteAllProjectResources".to_string());
+        OperationKind::Create => perms.push("CreateAllProjectResources".to_string()),
+        OperationKind::Update => perms.push("EditAllProjectResources".to_string()),
+        OperationKind::Delete => perms.push("DeleteAllProjectResources".to_string()),
     }
     perms
 }
@@ -943,11 +951,11 @@ pub fn authorize_and_scope_query(
         )));
     }
 
+    // Every analytics table is tenant-scoped on `projectId`
+    // (`addTenantScopeToQuery` reads the model's tenant column).
     if caller.is_root || caller.is_master_admin {
         if let Some(ref tenant) = caller.tenant_id {
-            if table.find_column("projectId").is_some() {
-                query.insert("projectId".to_string(), Value::String(tenant.clone()));
-            }
+            query.insert("projectId".to_string(), Value::String(tenant.clone()));
         }
         return Ok(TelemetryReadScope::unrestricted());
     }
@@ -978,9 +986,7 @@ pub fn authorize_and_scope_query(
                     .to_string(),
             ));
         };
-        if table.find_column("projectId").is_some() {
-            query.insert("projectId".to_string(), Value::String(tenant.clone()));
-        }
+        query.insert("projectId".to_string(), Value::String(tenant.clone()));
     }
 
     // Table-level RBAC check
@@ -1251,7 +1257,7 @@ impl SnappedWindowCache {
         bucket: SnappedWindowBucket,
     ) -> String {
         let canonical = Self::canonicalize_value(payload, bucket);
-        let serialized = serde_json::to_string(&canonical).unwrap_or_default();
+        let serialized = canonical.to_string();
         let hash = hex::encode(Sha256::digest(serialized.as_bytes()));
         format!("{namespace}:{tenant_id}:{hash}")
     }
@@ -1264,11 +1270,9 @@ impl SnappedWindowCache {
 
     /// Stores a JSON object with `bucket.effective_ttl()`, gracefully ignoring backend errors.
     pub async fn set_json(&self, key: &str, value: &Value, bucket: SnappedWindowBucket) {
-        if let Ok(serialized) = serde_json::to_string(value) {
-            let _ = self
-                .backend
-                .set(key, serialized, bucket.effective_ttl())
-                .await;
-        }
+        let _ = self
+            .backend
+            .set(key, value.to_string(), bucket.effective_ttl())
+            .await;
     }
 }

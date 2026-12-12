@@ -1,14 +1,15 @@
 use axum::http::{HeaderMap, HeaderValue};
 use base64::Engine;
-use chrono::{Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use ou_analytics_api::scope::{
     authorize_and_scope_query, check_create_row_scope, extract_api_key_from_headers,
-    owned_through_for_table, parse_caller_headers, required_table_permissions, CallerContext,
-    OperationKind, ScopeError, SnappedWindowBucket, SnappedWindowCache, TelemetryReadScope,
-    MIN_AGGREGATE_CACHE_TTL_SECS, NO_RESOURCE_ID, OWNED_THROUGH_REGISTRY,
+    extract_requested_ids, owned_through_for_table, parse_caller_headers,
+    required_table_permissions, CallerContext, OperationKind, ScopeError, SnappedWindowBucket,
+    SnappedWindowCache, TelemetryReadScope, TelemetryServiceFilter, MIN_AGGREGATE_CACHE_TTL_SECS,
+    NO_RESOURCE_ID, OWNED_THROUGH_REGISTRY,
 };
 use ou_db_ch::Statement;
-use ou_schema_ir::find_ch_table;
+use ou_schema_ir::{ch_tables, find_ch_table};
 use ou_wire::ExceptionCode;
 use serde_json::{json, Map};
 use std::collections::BTreeSet;
@@ -829,5 +830,188 @@ fn lib_error_conversions_and_scope_edge_cases() -> Result<(), Box<dyn std::error
         authorize_and_scope_query(&admin, span_table, OperationKind::Read, &mut span_q, &[])?;
     assert!(!s_llm.is_readable("svc-llm"));
 
+    Ok(())
+}
+
+#[test]
+fn every_analytics_table_is_scoped_to_the_callers_project_root_included(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // The tenant column of every ClickHouse model is projectId.
+    for table in ch_tables() {
+        let tenant: Vec<&str> = table
+            .columns()
+            .iter()
+            .filter(|c| c.is_tenant_id)
+            .map(|c| c.key)
+            .collect();
+        assert_eq!(tenant, ["projectId"], "{}", table.table_name);
+    }
+    let log_table = find_ch_table("LogItemV3").ok_or("LogItemV3")?;
+
+    // Root reads every resource, of the project it names.
+    let mut query = Map::new();
+    let scope = authorize_and_scope_query(
+        &CallerContext::root("t-1"),
+        log_table,
+        OperationKind::Read,
+        &mut query,
+        &[],
+    )?;
+    assert_eq!(scope, TelemetryReadScope::unrestricted());
+    assert_eq!(json!(query), json!({"projectId": "t-1"}));
+
+    // A master admin naming no project reads across projects.
+    let master_admin = CallerContext {
+        is_master_admin: true,
+        ..CallerContext::default()
+    };
+    let mut query = Map::new();
+    authorize_and_scope_query(
+        &master_admin,
+        log_table,
+        OperationKind::Read,
+        &mut query,
+        &[],
+    )?;
+    assert!(query.is_empty());
+
+    // Root creates rows of any resource, whatever scope it carries.
+    let root = CallerContext {
+        readable_resource_ids: Some(vec![]),
+        writable_resource_ids: Some(vec![]),
+        ..CallerContext::root("t-1")
+    };
+    let mut row = Map::new();
+    row.insert("primaryEntityId".into(), json!("svc-anything"));
+    check_create_row_scope(&root, log_table, &row)?;
+
+    // Each operation's grants, read's alone including the operational ones.
+    let expected = |op: OperationKind, extra: &[&str]| {
+        let mut perms = vec![
+            "ProjectOwner".to_string(),
+            "ProjectAdmin".to_string(),
+            format!("{}Log", op_prefix(op)),
+            format!("{}ProjectLog", op_prefix(op)),
+        ];
+        perms.extend(extra.iter().map(|p| p.to_string()));
+        perms
+    };
+    assert_eq!(
+        required_table_permissions(log_table, OperationKind::Read),
+        expected(
+            OperationKind::Read,
+            &[
+                "ProjectMember",
+                "ReadAllOperationalResources",
+                "ReadAllProjectResources"
+            ]
+        )
+    );
+    assert_eq!(
+        required_table_permissions(log_table, OperationKind::Create),
+        expected(OperationKind::Create, &["CreateAllProjectResources"])
+    );
+    assert_eq!(
+        required_table_permissions(log_table, OperationKind::Update),
+        expected(OperationKind::Update, &["EditAllProjectResources"])
+    );
+    assert_eq!(
+        required_table_permissions(log_table, OperationKind::Delete),
+        expected(OperationKind::Delete, &["DeleteAllProjectResources"])
+    );
+    Ok(())
+}
+
+fn op_prefix(op: OperationKind) -> &'static str {
+    match op {
+        OperationKind::Read => "Read",
+        OperationKind::Create => "Create",
+        OperationKind::Update => "Edit",
+        OperationKind::Delete => "Delete",
+    }
+}
+
+#[test]
+fn blank_ids_name_no_resource_and_empty_lists_filter_nothing(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // A blank restricted service blocks nothing.
+    let blocked = TelemetryReadScope::unrestricted()
+        .with_blocked_services(&["".to_string(), " SVC-A ".to_string()]);
+    assert_eq!(blocked.blocked_ids, ["svc-a"]);
+
+    // A blank id the caller leaves out leaves nothing out (toServiceFilter).
+    let filter = blocked.to_service_filter(None, Some(&["  ".to_string(), "SVC-B".to_string()]));
+    assert_eq!(
+        filter,
+        TelemetryServiceFilter {
+            service_ids: None,
+            excluded_service_ids: Some(vec!["svc-a".into(), "svc-b".into()]),
+        }
+    );
+
+    // An empty list adds nothing to the SQL (appendServiceFilter).
+    let empty = TelemetryServiceFilter {
+        service_ids: Some(vec![]),
+        excluded_service_ids: Some(vec![]),
+    };
+    let mut stmt = Statement::from_sql("WHERE TRUE");
+    empty.append_to_statement(&mut stmt, "primaryEntityId")?;
+    assert_eq!(stmt.sql, "WHERE TRUE");
+
+    // The resources a filter names outright (getRequestedIds).
+    let oid = |id: &str| json!({"_type": "ObjectID", "value": id});
+    assert_eq!(
+        extract_requested_ids(&json!("svc-1")),
+        Some(vec!["svc-1".into()])
+    );
+    assert_eq!(
+        extract_requested_ids(&oid("svc-1")),
+        Some(vec!["svc-1".into()])
+    );
+    assert_eq!(
+        extract_requested_ids(&json!({"_type": "Includes", "value": ["svc-1", oid("svc-2")]})),
+        Some(vec!["svc-1".into(), "svc-2".into()])
+    );
+    assert_eq!(
+        extract_requested_ids(&json!(["svc-1", "svc-2"])),
+        Some(vec!["svc-1".into(), "svc-2".into()])
+    );
+    for names_none in [
+        json!({"_type": "Includes", "value": []}),
+        json!({"_type": "Includes", "value": [5]}),
+        json!({"_type": "Includes"}),
+        json!({"_type": "ObjectID"}),
+        json!({"_type": "IncludesNone", "value": ["svc-1"]}),
+        json!([]),
+        json!(["svc-1", 5]),
+        json!(5),
+    ] {
+        assert_eq!(extract_requested_ids(&names_none), None, "{names_none}");
+    }
+    Ok(())
+}
+
+#[test]
+fn snapping_keeps_what_it_cannot_snap() -> Result<(), Box<dyn std::error::Error>> {
+    // No bucket: the time is kept (snapTimestampMs).
+    let no_bucket = SnappedWindowBucket {
+        bucket_ms: 0,
+        ttl_secs: 15,
+    };
+    assert_eq!(no_bucket.snap_ms(17_001), 17_001);
+    assert_eq!(no_bucket.snap_ms(-5), -5);
+
+    // A time that would snap to before the earliest time there is stays as it is.
+    let earliest = DateTime::<Utc>::MIN_UTC;
+    let wide = SnappedWindowBucket {
+        bucket_ms: earliest.timestamp_millis().abs() + 1,
+        ttl_secs: 60,
+    };
+    assert_eq!(wide.snap_datetime_iso(earliest), earliest.to_rfc3339());
+
+    assert_eq!(
+        format!("{:?}", SnappedWindowCache::default()),
+        "SnappedWindowCache"
+    );
     Ok(())
 }
