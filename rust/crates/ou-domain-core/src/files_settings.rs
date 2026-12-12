@@ -954,6 +954,91 @@ async fn global_config_test_server_alerts(
     })))
 }
 
+/// What stands for the part of an address a destination's row leaves out
+/// (Node's `WebhookAddressMask.MASK`).
+const ADDRESS_MASK: &str = "•••";
+
+/// A destination's address as Node's `WebhookAddressMask.mask` keeps it: its
+/// scheme, host and port, and "/•••" when anything else was left out - a
+/// user and password, a path, a query or a fragment, where a webhook's
+/// address carries its secret. An address that is not an http(s) address
+/// with a host read here (letters, digits and `-._~!$&'()*+,;=`; Node also
+/// reads an IPv6 literal or a name in another script) is the mask alone;
+/// nothing is nothing.
+fn mask_address(address: &str) -> String {
+    let text = address.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    let Some((scheme, rest)) = text.split_once(':') else {
+        return ADDRESS_MASK.to_string();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port: u16 = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return ADDRESS_MASK.to_string(),
+    };
+    // The authority follows any slashes, and ends where the path, the query
+    // or the fragment starts.
+    let rest = rest.trim_start_matches(['/', '\\']);
+    let (authority, tail) = rest.split_at(rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len()));
+    let (user_info, host_and_port) = authority.rsplit_once('@').unwrap_or(("", authority));
+    let (host, port) = host_and_port.split_once(':').unwrap_or((host_and_port, ""));
+    let port = if port.is_empty() {
+        Some(default_port)
+    } else if port.bytes().all(|b| b.is_ascii_digit()) {
+        port.parse::<u16>().ok()
+    } else {
+        None
+    };
+    let is_readable_host = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=".contains(&b));
+    let (true, Some(port)) = (is_readable_host, port) else {
+        return ADDRESS_MASK.to_string();
+    };
+    let host = host.to_ascii_lowercase();
+    let origin = if port == default_port {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    };
+    let (path, after_path) = tail.split_at(tail.find(['?', '#']).unwrap_or(tail.len()));
+    let (before_fragment, fragment) = after_path.split_once('#').unwrap_or((after_path, ""));
+    let query = before_fragment.strip_prefix('?').unwrap_or(before_fragment);
+    let has_more = !user_info.is_empty()
+        || !matches!(path, "" | "/" | "\\")
+        || !query.is_empty()
+        || !fragment.is_empty();
+    if has_more {
+        format!("{origin}/{ADDRESS_MASK}")
+    } else {
+        origin
+    }
+}
+
+/// A destination as the Admin Dashboard is shown it (Node's
+/// `ServerAlertDestinationsUtil.toRow` and `getTarget`): never a secret, a
+/// key or more of an address than a log keeps. PagerDuty and Opsgenie show
+/// the events address they are sent to (the crate keeps no region, which
+/// Node then reads as the US one), a project on this server its id, and
+/// anything else its masked address.
+fn destination_row(destination: &ServerAlertDestination) -> Value {
+    let target = match destination.kind.as_str() {
+        "pagerDuty" => mask_address("https://events.pagerduty.com/v2/enqueue"),
+        "opsgenie" => mask_address("https://api.opsgenie.com/v2/alerts"),
+        "projectOnThisServer" => destination.target.clone(),
+        _ => mask_address(&destination.target),
+    };
+    json!({
+        "id": destination.id,
+        "kind": destination.kind,
+        "target": target,
+    })
+}
+
 async fn global_config_list_alert_destinations(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -962,9 +1047,12 @@ async fn global_config_list_alert_destinations(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let cfg = state.store.get_global_config().await?;
-    Ok(Json(json!({
-        "destinations": cfg.server_alert_destinations,
-    })))
+    let rows: Vec<Value> = cfg
+        .server_alert_destinations
+        .iter()
+        .map(destination_row)
+        .collect();
+    Ok(Json(json!({ "destinations": rows })))
 }
 
 async fn global_config_add_alert_destination(
@@ -993,7 +1081,7 @@ async fn global_config_add_alert_destination(
     let mut cfg = state.store.get_global_config().await?;
     cfg.server_alert_destinations.push(dest.clone());
     state.store.set_global_config(cfg).await?;
-    Ok(Json(json!({ "destination": dest })))
+    Ok(Json(json!({ "destination": destination_row(&dest) })))
 }
 
 async fn global_config_remove_alert_destination(

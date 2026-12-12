@@ -5,7 +5,8 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_domain_core::{
-    CoreDomainConfig, CoreStore, CustomFieldRecordEntry, GlobalConfigState, StoredFileRecord,
+    CoreDomainConfig, CoreStore, CustomFieldRecordEntry, GlobalConfigState, ServerAlertDestination,
+    StoredFileRecord,
 };
 use serde_json::{json, Value};
 
@@ -496,5 +497,172 @@ async fn a_private_image_opens_for_its_uploader_and_the_readers_of_a_record_show
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    Ok(())
+}
+
+const DESTINATIONS: &str = "/api/global-config/server-alerts/destinations";
+const SLACK_HOOK: &str = "https://hooks.slack.com/services/T0/B0/XXXX";
+
+fn destination(id: &str, kind: &str, target: &str) -> ServerAlertDestination {
+    ServerAlertDestination {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        target: target.to_string(),
+    }
+}
+
+async fn destinations(fx: &Fixture) -> Res<Vec<ServerAlertDestination>> {
+    Ok(fx
+        .store
+        .get_global_config()
+        .await?
+        .server_alert_destinations)
+}
+
+/// A destination's address is its credential - a Slack, Teams or Discord
+/// webhook carries its secret in its path, others a token in the query or a
+/// user and password - so Node never sends one back: a row shows its
+/// scheme, host and port, and "/•••" where the rest was left out
+/// (`ServerAlertDestinationsUtil.toRow`, `WebhookAddressMask.mask`). The
+/// address is kept whole, to send to.
+#[tokio::test]
+async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult {
+    let fx = Fixture::new()?;
+    let reply = fx
+        .post(DESTINATIONS)
+        .as_master()
+        .json(json!({ "kind": "slack", "target": SLACK_HOOK }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    let id = reply.json["destination"]["id"]
+        .as_str()
+        .ok_or("no destination id")?
+        .to_string();
+    let row = json!({ "id": id, "kind": "slack", "target": "https://hooks.slack.com/•••" });
+    assert_eq!(reply.json, json!({ "destination": row }));
+    assert_eq!(
+        destinations(&fx).await?,
+        vec![destination(&id, "slack", SLACK_HOOK)]
+    );
+
+    let reply = fx.get(DESTINATIONS).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "destinations": [row] }));
+    Ok(())
+}
+
+/// What a row keeps of each address, as Node's `WebhookAddressMask` tests
+/// have it: an address with nothing past its port is kept whole, a default
+/// port and the case of the scheme and host as a browser reads them; one
+/// that is not a web address with a readable host is the mask alone; and
+/// nothing is nothing. PagerDuty and Opsgenie show the events address they
+/// are sent to, a project on this server its id
+/// (`ServerAlertDestinationsUtil.getTarget`).
+#[tokio::test]
+async fn a_destination_row_keeps_only_the_scheme_host_and_port_of_its_address() -> TestResult {
+    let fx = Fixture::new()?;
+    let cases = [
+        ("webhook", SLACK_HOOK, "https://hooks.slack.com/•••"),
+        (
+            "microsoftTeams",
+            "https://example.webhook.office.com/webhookb2/abc@def/IncomingWebhook/123/456",
+            "https://example.webhook.office.com/•••",
+        ),
+        (
+            "webhook",
+            "https://alerts.example.com/in?token=s3cr3t",
+            "https://alerts.example.com/•••",
+        ),
+        (
+            "webhook",
+            "https://alerts.example.com?token=s3cr3t",
+            "https://alerts.example.com/•••",
+        ),
+        (
+            "webhook",
+            "https://alerts.example.com/#s3cr3t",
+            "https://alerts.example.com/•••",
+        ),
+        (
+            "webhook",
+            "https://user:pass@alerts.example.com:8443/in",
+            "https://alerts.example.com:8443/•••",
+        ),
+        (
+            "webhook",
+            "https://user:pass@alerts.example.com",
+            "https://alerts.example.com/•••",
+        ),
+        (
+            "webhook",
+            "http://10.0.0.5:8080/hook",
+            "http://10.0.0.5:8080/•••",
+        ),
+        (
+            "webhook",
+            " https://alerts.example.com ",
+            "https://alerts.example.com",
+        ),
+        (
+            "webhook",
+            "https://alerts.example.com/?#",
+            "https://alerts.example.com",
+        ),
+        (
+            "webhook",
+            "HTTPS://Alerts.Example.COM:443/",
+            "https://alerts.example.com",
+        ),
+        (
+            "webhook",
+            "http://alerts.example.com:80",
+            "http://alerts.example.com",
+        ),
+        (
+            "webhook",
+            "https://alerts.example.com:",
+            "https://alerts.example.com",
+        ),
+        (
+            "webhook",
+            "https://hooks.slack.com/•••",
+            "https://hooks.slack.com/•••",
+        ),
+        ("webhook", "not an address s3cr3t", "•••"),
+        ("webhook", "javascript:alert(1)", "•••"),
+        ("email", "mailto:someone@example.com", "•••"),
+        ("webhook", "https://", "•••"),
+        ("webhook", "https://bad host/s3cr3t", "•••"),
+        ("webhook", "https://alerts.example.com:99999/s3cr3t", "•••"),
+        ("webhook", "https://alerts.example.com:+443/s3cr3t", "•••"),
+        ("webhook", "•••", "•••"),
+        ("webhook", "   ", ""),
+        (
+            "pagerDuty",
+            "R0UTINGKEY",
+            "https://events.pagerduty.com/•••",
+        ),
+        ("opsgenie", "0p5-k3y", "https://api.opsgenie.com/•••"),
+        ("projectOnThisServer", PROJECT, PROJECT),
+    ];
+    let seeded: Vec<ServerAlertDestination> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (kind, target, _))| destination(&format!("d{i}"), kind, target))
+        .collect();
+    configure(&fx, |cfg| cfg.server_alert_destinations = seeded.clone()).await?;
+
+    let reply = fx.get(DESTINATIONS).as_master().send().await?;
+    reply.assert_ok();
+    let rows: Vec<Value> = cases
+        .iter()
+        .enumerate()
+        .map(
+            |(i, (kind, _, shown))| json!({ "id": format!("d{i}"), "kind": kind, "target": shown }),
+        )
+        .collect();
+    assert_eq!(reply.json, json!({ "destinations": rows }));
+    assert_eq!(destinations(&fx).await?, seeded);
     Ok(())
 }
