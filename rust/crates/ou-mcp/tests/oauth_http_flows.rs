@@ -311,3 +311,225 @@ async fn a_server_built_without_a_session_verifier_refuses_every_consent() -> Te
     assert_eq!(body["error"], json!("access_denied"));
     Ok(())
 }
+
+fn register_body() -> Option<String> {
+    Some(
+        json!({
+            "client_name": "Rate Limited",
+            "redirect_uris": [REDIRECT_URI],
+            "token_endpoint_auth_method": "none"
+        })
+        .to_string(),
+    )
+}
+
+#[tokio::test]
+async fn rate_limits_count_the_address_our_proxy_appended_not_one_the_caller_wrote() -> TestResult {
+    let h = harness();
+    h.state
+        .oauth
+        .rate_limiter
+        .set_limit_override(McpRateLimitBucket::Register, 2);
+
+    // The caller writes whatever it likes on the left; our proxy appends the real address on
+    // the right (ClientIp.ts). A fresh spoofed value per request is not a fresh allowance.
+    let mut statuses = Vec::new();
+    for spoofed in ["10.9.9.1", "10.9.9.2", "10.9.9.3"] {
+        let (status, _, _) = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/register",
+            &[
+                ("content-type", "application/json".to_string()),
+                ("x-forwarded-for", format!("{spoofed}, 198.51.100.7")),
+            ],
+            register_body(),
+        )
+        .await?;
+        statuses.push(status);
+    }
+    assert_eq!(
+        statuses,
+        vec![
+            StatusCode::CREATED,
+            StatusCode::CREATED,
+            StatusCode::TOO_MANY_REQUESTS
+        ]
+    );
+
+    // Another real client has an allowance of its own, however it is spelled.
+    for spelled in ["\"203.0.113.9:51234\"", "[::ffff:203.0.113.9]:443"] {
+        let (status, _, _) = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/register",
+            &[
+                ("content-type", "application/json".to_string()),
+                ("x-forwarded-for", format!("198.51.100.7, {spelled}")),
+            ],
+            register_body(),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CREATED, "{spelled}");
+    }
+    Ok(())
+}
+
+fn forwarded(values: &[&str]) -> Result<HeaderMap, Box<dyn std::error::Error>> {
+    let mut headers = HeaderMap::new();
+    for value in values {
+        headers.append("x-forwarded-for", value.parse()?);
+    }
+    Ok(headers)
+}
+
+#[test]
+fn the_client_address_is_read_from_the_right_hand_end_of_x_forwarded_for() -> TestResult {
+    use std::net::IpAddr;
+    let peer: Option<IpAddr> = Some("::ffff:192.0.2.1".parse()?);
+    let ip = |s: &str| s.parse::<IpAddr>().ok();
+
+    // One trusted proxy (the default): the last entry, whatever the caller put before it.
+    assert_eq!(DEFAULT_TRUSTED_PROXY_HOPS, 1);
+    let spoofed = forwarded(&["6.6.6.6, 198.51.100.7"])?;
+    assert_eq!(resolve_client_ip(&spoofed, peer, 1), ip("198.51.100.7"));
+    // Two: one further left.
+    assert_eq!(resolve_client_ip(&spoofed, peer, 2), ip("6.6.6.6"));
+    // Repeated headers join in wire order.
+    let repeated = forwarded(&["6.6.6.6", "203.0.113.4"])?;
+    assert_eq!(resolve_client_ip(&repeated, peer, 1), ip("203.0.113.4"));
+    // Fewer entries than proxies, no header, or a blank one: only the peer, unwrapped from its
+    // IPv4-mapped form. Zero hops ignores the header altogether.
+    assert_eq!(resolve_client_ip(&spoofed, peer, 3), ip("192.0.2.1"));
+    assert_eq!(
+        resolve_client_ip(&HeaderMap::new(), peer, 1),
+        ip("192.0.2.1")
+    );
+    assert_eq!(
+        resolve_client_ip(&forwarded(&[" "])?, peer, 1),
+        ip("192.0.2.1")
+    );
+    assert_eq!(resolve_client_ip(&spoofed, peer, 0), ip("192.0.2.1"));
+    assert_eq!(resolve_client_ip(&spoofed, None, 0), None);
+    // The entry at the trusted position is never skipped for one further left.
+    for unplaceable in [
+        "1.2.3.4, unknown",
+        "1.2.3.4,",
+        "1.2.3.4, _hidden",
+        "1.2.3.4, []",
+    ] {
+        assert_eq!(
+            resolve_client_ip(&forwarded(&[unplaceable])?, peer, 1),
+            None
+        );
+    }
+    let too_long = format!("1.2.3.4, {}", "1".repeat(65));
+    assert_eq!(resolve_client_ip(&forwarded(&[&too_long])?, peer, 1), None);
+    // The spellings proxies use for one address.
+    for (spelled, expected) in [
+        (" \"203.0.113.7\" ", "203.0.113.7"),
+        ("203.0.113.7:51234", "203.0.113.7"),
+        ("[2001:db8::1]:443", "2001:db8::1"),
+        ("[2001:DB8::1]", "2001:db8::1"),
+        ("::ffff:203.0.113.7", "203.0.113.7"),
+        ("2001:db8::1", "2001:db8::1"),
+    ] {
+        assert_eq!(
+            resolve_client_ip(&forwarded(&[spelled])?, None, 1),
+            ip(expected),
+            "{spelled}"
+        );
+    }
+    // Not an address: a bracketed value with junk after it, or an unbracketed IPv6 "port".
+    for junk in [
+        "[2001:db8::1]x",
+        "[2001:db8::1]:",
+        "[2001:db8::1]:44a",
+        "2001:db8::1:443:9:9:9:9",
+    ] {
+        assert_eq!(
+            resolve_client_ip(&forwarded(&[junk])?, None, 1),
+            None,
+            "{junk}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_a_trusted_proxy_the_connection_peer_is_the_client() -> TestResult {
+    let h = harness();
+    let state = Arc::new(
+        McpState::with_components(
+            Arc::clone(&h.state.catalog),
+            Arc::clone(&h.state.oauth),
+            WritePolicy::default(),
+            Arc::new(InMemoryMcpBackend::new()),
+            Arc::new(InMemoryApiKeyVerifier::new()),
+        )
+        .with_trusted_proxy_hops(0),
+    );
+    let app = build_router(state);
+    h.state
+        .oauth
+        .rate_limiter
+        .set_limit_override(McpRateLimitBucket::Register, 1);
+    let mut statuses = Vec::new();
+    for (peer, spoofed) in [
+        ("192.0.2.10:4000", "1.1.1.1"),
+        ("192.0.2.10:4001", "2.2.2.2"),
+        ("192.0.2.11:4000", "1.1.1.1"),
+    ] {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/mcp/oauth/register")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", spoofed)
+            .body(Body::from(register_body().unwrap_or_default()))?;
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            peer.parse::<std::net::SocketAddr>()?,
+        ));
+        statuses.push(app.clone().oneshot(req).await?.status());
+    }
+    assert_eq!(
+        statuses,
+        vec![
+            StatusCode::CREATED,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::CREATED
+        ]
+    );
+
+    // A request nobody can place shares one "unknown" allowance with every other such request.
+    let app = build_router(Arc::new(McpState::with_components(
+        Arc::clone(&h.state.catalog),
+        Arc::clone(&h.state.oauth),
+        WritePolicy::default(),
+        Arc::new(InMemoryMcpBackend::new()),
+        Arc::new(InMemoryApiKeyVerifier::new()),
+    )));
+    let (first, _, _) = send(
+        &app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &[
+            ("content-type", "application/json".to_string()),
+            ("x-forwarded-for", "unknown".to_string()),
+        ],
+        register_body(),
+    )
+    .await?;
+    let (second, _, _) = send(
+        &app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &[("content-type", "application/json".to_string())],
+        register_body(),
+    )
+    .await?;
+    assert_eq!(
+        (first, second),
+        (StatusCode::CREATED, StatusCode::TOO_MANY_REQUESTS)
+    );
+    Ok(())
+}

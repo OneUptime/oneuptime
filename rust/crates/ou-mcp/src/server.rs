@@ -15,8 +15,8 @@ use crate::oauth::{
 };
 use async_trait::async_trait;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -33,7 +33,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -439,6 +439,8 @@ pub struct McpState {
     /// `ConsentEndpoint.ts`). `None` refuses every consent call: a grant can only ever come from
     /// a signed-in member, so a server without a way to check sessions grants nothing.
     consent_auth: Option<Arc<dyn AuthResolver>>,
+    /// Reverse proxies we control in front of this server (`TRUSTED_PROXY_HOPS`).
+    trusted_proxy_hops: usize,
 }
 
 impl std::fmt::Debug for McpState {
@@ -491,7 +493,15 @@ impl McpState {
             events: RwLock::new((0, VecDeque::new())),
             webhooks: RwLock::new(HashMap::new()),
             consent_auth: None,
+            trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
         }
+    }
+
+    /// Sets how many reverse proxies we control append to `X-Forwarded-For` (`0` reads only
+    /// the transport peer).
+    pub fn with_trusted_proxy_hops(mut self, trusted_proxy_hops: usize) -> Self {
+        self.trusted_proxy_hops = trusted_proxy_hops;
+        self
     }
 
     /// Verifies consent-screen sessions with `resolver` (the `user-token` cookie, or an
@@ -793,14 +803,91 @@ fn consent_sign_in_required() -> Response {
     ))
 }
 
-fn extract_client_ip(headers: &HeaderMap) -> IpAddr {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .and_then(|s| s.parse::<IpAddr>().ok())
-        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+/// How many reverse proxies we control sit in front of the server and append to
+/// `X-Forwarded-For` (`TRUSTED_PROXY_HOPS`, default `1`: the bundled ingress).
+pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
+
+/// No address is longer than this (`MAX_IP_CANDIDATE_LENGTH` in `ClientIp.ts`).
+const MAX_IP_CANDIDATE_LENGTH: usize = 64;
+
+/// The client address a request is attributed to for rate limiting, as `resolveClientIp` in
+/// `packages/Common/Server/Utils/ClientIp.ts` reads it.
+///
+/// Only the RIGHT-hand end of `X-Forwarded-For` is trustworthy: every proxy appends the peer it
+/// accepted the connection from, so the leftmost entries are whatever the caller sent. The entry
+/// `trusted_proxy_hops` in from the right is the one our own proxy wrote. Entries are never
+/// dropped, so a caller cannot slide its own value into that position, and an unparseable entry
+/// there is no address at all rather than a reason to read further left. With fewer entries than
+/// trusted hops (or `0` hops) only the transport peer is used.
+pub fn resolve_client_ip(
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+    trusted_proxy_hops: usize,
+) -> Option<IpAddr> {
+    let peer = peer.map(|ip| ip.to_canonical());
+    if trusted_proxy_hops == 0 {
+        return peer;
+    }
+    let joined = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+        .collect::<Vec<_>>()
+        .join(",");
+    if joined.trim().is_empty() {
+        return peer;
+    }
+    let entries: Vec<&str> = joined.split(',').collect();
+    match entries.len().checked_sub(trusted_proxy_hops) {
+        Some(index) => normalize_ip_candidate(entries[index]),
+        None => peer,
+    }
+}
+
+/// One `X-Forwarded-For` entry as a bare address (`normalizeIpCandidate` in `ClientIp.ts`):
+/// surrounding whitespace and quotes, `[v6]:port`, `v4:port` and the IPv4-mapped IPv6 spelling
+/// are all accepted; anything else (`unknown`, `_hidden`) is no address. An IPv4 host written as
+/// IPv4-mapped IPv6 is that IPv4 host, as `getRateLimitClient` counts it.
+fn normalize_ip_candidate(candidate: &str) -> Option<IpAddr> {
+    if candidate.is_empty() || candidate.len() > MAX_IP_CANDIDATE_LENGTH {
+        return None;
+    }
+    let mut value = candidate.trim();
+    value = value.strip_prefix('"').unwrap_or(value);
+    value = value.strip_suffix('"').unwrap_or(value).trim();
+    if let Some(inner) = value
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .filter(|(_, port)| port.is_empty() || is_port_suffix(port))
+        .map(|(inner, _)| inner)
+    {
+        value = inner;
+    }
+    if let Some((address, _)) = value
+        .split_once(':')
+        .filter(|(address, port)| address.contains('.') && !port.contains(':'))
+    {
+        value = address;
+    }
+    value.parse::<IpAddr>().ok().map(|ip| ip.to_canonical())
+}
+
+fn is_port_suffix(value: &str) -> bool {
+    value
+        .strip_prefix(':')
+        .is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The rate-limit subject for this request: the resolved client address, or `unknown` (one
+/// shared bucket, the conservative direction) when none can be established.
+fn client_rate_limit_key(state: &McpState, headers: &HeaderMap, extensions: &Extensions) -> String {
+    let peer = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip());
+    match resolve_client_ip(headers, peer, state.trusted_proxy_hops) {
+        Some(ip) => ip_rate_limit_key(ip),
+        None => "unknown".to_string(),
+    }
 }
 
 // ============================================================================
@@ -816,6 +903,7 @@ async fn mcp_post_handler(
     State(state): State<Arc<McpState>>,
     Query(query): Query<ToolsetsQuery>,
     headers: HeaderMap,
+    extensions: Extensions,
     raw_body: Bytes,
 ) -> Response {
     // 1. Accept header negotiation
@@ -855,16 +943,12 @@ async fn mcp_post_handler(
     };
 
     // 4. Rate limit by IP (3000/15m)
-    let client_ip = extract_client_ip(&headers);
+    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
     let now = Utc::now();
     if let Err(err) = state
         .oauth
         .rate_limiter
-        .check(
-            McpRateLimitBucket::McpRequestIp,
-            &ip_rate_limit_key(client_ip),
-            now,
-        )
+        .check(McpRateLimitBucket::McpRequestIp, &ip_key, now)
         .await
     {
         return oauth_err_to_response(err);
@@ -1560,6 +1644,7 @@ async fn well_known_authorization_server(State(state): State<Arc<McpState>>) -> 
 async fn oauth_register_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
+    extensions: Extensions,
     raw: Bytes,
 ) -> Response {
     if raw.len() > OAUTH_MAX_BODY_BYTES {
@@ -1569,7 +1654,7 @@ async fn oauth_register_post(
             "Request body exceeds 64 KiB limit",
         ));
     }
-    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
     if let Err(err) = state
         .oauth
         .rate_limiter
@@ -1602,14 +1687,16 @@ async fn oauth_register_post(
 async fn oauth_authorize_get(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
+    extensions: Extensions,
     Query(params): Query<AuthorizeParams>,
 ) -> Response {
-    oauth_authorize_common(state, headers, params).await
+    oauth_authorize_common(state, headers, extensions, params).await
 }
 
 async fn oauth_authorize_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
+    extensions: Extensions,
     raw: Bytes,
 ) -> Response {
     if raw.len() > OAUTH_MAX_BODY_BYTES {
@@ -1623,15 +1710,16 @@ async fn oauth_authorize_post(
         Ok(p) => p,
         Err(err) => return oauth_err_to_response(err),
     };
-    oauth_authorize_common(state, headers, params).await
+    oauth_authorize_common(state, headers, extensions, params).await
 }
 
 async fn oauth_authorize_common(
     state: Arc<McpState>,
     headers: HeaderMap,
+    extensions: Extensions,
     params: AuthorizeParams,
 ) -> Response {
-    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
     let now = Utc::now();
     if let Err(err) = state
         .oauth
@@ -1665,9 +1753,10 @@ struct ConsentDetailsBody {
 async fn oauth_consent_details_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
+    extensions: Extensions,
     Json(body): Json<ConsentDetailsBody>,
 ) -> Response {
-    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
     let now = Utc::now();
     if let Err(err) = state
         .oauth
@@ -1703,9 +1792,10 @@ struct ConsentApproveBody {
 async fn oauth_consent_approve_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
+    extensions: Extensions,
     Json(body): Json<ConsentApproveBody>,
 ) -> Response {
-    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
     let now = Utc::now();
     if let Err(err) = state
         .oauth
@@ -1744,9 +1834,10 @@ async fn oauth_consent_approve_post(
 async fn oauth_consent_deny_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
+    extensions: Extensions,
     Json(body): Json<ConsentDetailsBody>,
 ) -> Response {
-    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
     let now = Utc::now();
     if let Err(err) = state
         .oauth
@@ -1773,6 +1864,7 @@ async fn oauth_consent_deny_post(
 async fn oauth_token_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
+    extensions: Extensions,
     raw: Bytes,
 ) -> Response {
     if raw.len() > OAUTH_MAX_BODY_BYTES {
@@ -1782,7 +1874,7 @@ async fn oauth_token_post(
             "Request body exceeds 64 KiB limit",
         ));
     }
-    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
     let now = Utc::now();
     if let Err(err) = state
         .oauth
@@ -1818,6 +1910,7 @@ struct RevokeBody {
 async fn oauth_revoke_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
+    extensions: Extensions,
     raw: Bytes,
 ) -> Response {
     if raw.len() > OAUTH_MAX_BODY_BYTES {
@@ -1827,7 +1920,7 @@ async fn oauth_revoke_post(
             "Request body exceeds 64 KiB limit",
         ));
     }
-    let ip_key = ip_rate_limit_key(extract_client_ip(&headers));
+    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
     if let Err(err) = state
         .oauth
         .rate_limiter
