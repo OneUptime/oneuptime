@@ -51,6 +51,9 @@ pub struct PostgresSettings {
     pub database: String,
     /// TLS, when `DATABASE_SSL_ENABLED`, a CA, or a certificate and key ask for it.
     pub tls: Option<PostgresTls>,
+    /// `DATABASE_CONNECTION_TIMEOUT_MS`: how long to wait for a connection,
+    /// in milliseconds (default `5000`).
+    pub connect_timeout_ms: u64,
 }
 
 impl fmt::Debug for PostgresSettings {
@@ -62,6 +65,7 @@ impl fmt::Debug for PostgresSettings {
             .field("password", &"<redacted>")
             .field("database", &self.database)
             .field("tls", &self.tls)
+            .field("connect_timeout_ms", &self.connect_timeout_ms)
             .finish()
     }
 }
@@ -156,6 +160,15 @@ impl DatastoreConfig {
             password: password("DATABASE_PASSWORD"),
             database: text("DATABASE_NAME", "oneuptimedb"),
             tls,
+            connect_timeout_ms: env
+                .parse_int(
+                    "DATABASE_CONNECTION_TIMEOUT_MS",
+                    5000,
+                    Some(1),
+                    None,
+                    &mut warnings,
+                )
+                .unsigned_abs(),
         };
 
         let https = env.parse_bool("CLICKHOUSE_IS_HOST_HTTPS", false, false, &mut warnings)
@@ -206,6 +219,7 @@ mod tests {
         assert_eq!(config.postgres.password, "password");
         assert_eq!(config.postgres.database, "oneuptimedb");
         assert_eq!(config.postgres.tls, None);
+        assert_eq!(config.postgres.connect_timeout_ms, 5000);
         assert_eq!(config.clickhouse.url, "http://clickhouse:8123");
         assert_eq!(config.clickhouse.username, "default");
         assert_eq!(config.clickhouse.password, "password");
@@ -223,6 +237,7 @@ mod tests {
             ("DATABASE_USERNAME", "oneuptime"),
             ("DATABASE_PASSWORD", "s3cret"),
             ("DATABASE_NAME", "records"),
+            ("DATABASE_CONNECTION_TIMEOUT_MS", "250"),
             ("CLICKHOUSE_HOST", "ch.internal"),
             ("CLICKHOUSE_PORT", "8443"),
             ("CLICKHOUSE_IS_HOST_HTTPS", "true"),
@@ -237,6 +252,7 @@ mod tests {
         assert_eq!(config.postgres.username, "oneuptime");
         assert_eq!(config.postgres.password, "s3cret");
         assert_eq!(config.postgres.database, "records");
+        assert_eq!(config.postgres.connect_timeout_ms, 250);
         assert_eq!(config.clickhouse.url, "https://ch.internal:8443");
         assert_eq!(config.clickhouse.username, "writer");
         assert_eq!(config.clickhouse.password, "t0ken");
@@ -252,12 +268,14 @@ mod tests {
             ("CLICKHOUSE_PASSWORD", ""),
             ("CLICKHOUSE_DATABASE", ""),
             ("DATABASE_PORT", "tcp://10.0.0.1:5432"),
+            ("DATABASE_CONNECTION_TIMEOUT_MS", "0"),
         ]));
         assert_eq!(config.postgres.password, "password");
         assert_eq!(config.clickhouse.password, "password");
         assert_eq!(config.clickhouse.database, "oneuptime");
         assert_eq!(config.postgres.port, 5432);
-        assert_eq!(config.warnings.len(), 1);
+        assert_eq!(config.postgres.connect_timeout_ms, 5000);
+        assert_eq!(config.warnings.len(), 2);
     }
 
     #[test]
