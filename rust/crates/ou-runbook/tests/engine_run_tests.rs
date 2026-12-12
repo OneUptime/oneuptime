@@ -488,3 +488,61 @@ async fn an_ai_step_without_a_prompt_says_what_to_do() -> TestResult {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_step_nobody_picked_up_says_who_did_not_and_what_to_do() -> TestResult {
+    // RunnerJobService.describeRunnerJobTimeout, kind "unclaimed", for a
+    // runbook step: worded for the project's own agent, for the global
+    // Runners, or for an MCP proxy request.
+    let h = harness();
+    let mut global = step("check", "Check the API", RunbookStepType::JavaScript);
+    global.runner_id = None;
+    let mut mcp = h.runner_step("ask", "Ask the MCP server");
+    mcp.step_type = RunbookStepType::McpProxy;
+    mcp.claim_timeout_ms = Some(12_400);
+    for (step, claim_window_ms, expected) in [
+        (
+            h.runner_step("restart", "Restart the API"),
+            5_000,
+            "No runbook agent picked up this step before the wait window expired. The agent may be offline — check that it is running and reachable, then try again."
+                .to_string(),
+        ),
+        (
+            global,
+            5_000,
+            "No global Runner picked up this step before the wait window expired. The global Runners may be busy with other steps or offline. Run the runbook again, raise the step's claim timeout, or pick one of your own Runners for the step."
+                .to_string(),
+        ),
+        (
+            mcp,
+            12_400,
+            "The project's Runner did not pick up this MCP proxy request within 12s — it may be offline, restarting or busy with other work."
+                .to_string(),
+        ),
+    ] {
+        let name = step.name.clone();
+        let execution = h.start(vec![step]).await?;
+        let parked = h.run(&execution).await?;
+        let job_id = parked.step_executions[0]
+            .runner_job_id
+            .ok_or("no job sent")?;
+        let later = h.now + ChronoDuration::milliseconds(claim_window_ms);
+        let failed = h.engine.run_execution(execution.id, later).await?;
+        assert_eq!(failed.status, RunbookExecutionStatus::Failed);
+        assert_eq!(
+            failed.step_executions[0].error_message.as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(
+            failed.status_message,
+            Some(format!("Step \"{name}\" failed: {expected}"))
+        );
+        let job = h.engine.get_job(job_id).ok_or("job gone")?;
+        assert_eq!(job.status, ou_runbook::RunnerJobStatus::TimedOut);
+        assert_eq!(
+            job.result.and_then(|r| r.error_message).as_deref(),
+            Some(expected.as_str())
+        );
+    }
+    Ok(())
+}

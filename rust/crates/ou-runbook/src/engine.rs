@@ -1242,6 +1242,7 @@ impl RunbookExecutionEngine {
                         match self.look_at_step_job(
                             exec.step_executions[idx].runner_job_id,
                             exec.next_look_at,
+                            claim_timeout_ms,
                             now,
                         ) {
                             StepJobLook::Finished(result) => result,
@@ -1314,6 +1315,7 @@ impl RunbookExecutionEngine {
         &self,
         job_id: Option<Uuid>,
         claim_deadline: Option<DateTime<Utc>>,
+        claim_timeout_ms: u64,
         now: DateTime<Utc>,
     ) -> StepJobLook {
         let mut jobs = self.jobs.write();
@@ -1329,7 +1331,7 @@ impl RunbookExecutionEngine {
         if !claim_deadline.is_some_and(|deadline| now >= deadline) {
             return StepJobLook::Unclaimed;
         }
-        let msg = "Runner did not claim this step before the claim timeout expired.".to_string();
+        let msg = unclaimed_step_message(job, claim_timeout_ms);
         job.status = RunnerJobStatus::TimedOut;
         job.result = Some(failed_step_result(msg.clone()));
         StepJobLook::Finished(failed_step_result(msg))
@@ -1348,9 +1350,7 @@ impl RunbookExecutionEngine {
         // A job no Runner of the project's own is named for goes to the
         // global Runners, which run a step for five minutes at most (Node's
         // clampGlobalRunnerExecutionTimeoutInMs).
-        let runs_on_global_runner =
-            step.runner_id.is_none() && step.step_type.is_global_runner_allowed();
-        let step_timeout_ms = if runs_on_global_runner {
+        let step_timeout_ms = if runs_on_global_runner(step.runner_id, step.step_type) {
             resolve_step_timeout_ms(step.timeout_in_ms).min(GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS)
         } else {
             resolve_step_timeout_ms(step.timeout_in_ms)
@@ -2023,6 +2023,30 @@ enum StepJobLook {
     Unclaimed,
     /// A Runner holds it.
     Held,
+}
+
+/// Whether a step's job waits for the global Runners: no Runner of the
+/// project's own is named for it, and its type is one they run.
+fn runs_on_global_runner(runner_id: Option<Uuid>, step_type: RunbookStepType) -> bool {
+    runner_id.is_none() && step_type.is_global_runner_allowed()
+}
+
+/// Why a runbook step's job timed out with no one to claim it, in the
+/// words of Node's `describeRunnerJobTimeout` (RunnerJobService.ts, kind
+/// "unclaimed"): for the global Runners, for an MCP proxy request (its
+/// claim window in whole seconds, at least one), or for the project's own
+/// runbook agent.
+fn unclaimed_step_message(job: &RunnerJob, claim_timeout_ms: u64) -> String {
+    if runs_on_global_runner(job.runner_id, job.step_type) {
+        "No global Runner picked up this step before the wait window expired. The global Runners may be busy with other steps or offline. Run the runbook again, raise the step's claim timeout, or pick one of your own Runners for the step.".to_string()
+    } else if job.step_type == RunbookStepType::McpProxy {
+        format!(
+            "The project's Runner did not pick up this MCP proxy request within {}s — it may be offline, restarting or busy with other work.",
+            (claim_timeout_ms.saturating_add(500) / 1000).max(1)
+        )
+    } else {
+        "No runbook agent picked up this step before the wait window expired. The agent may be offline — check that it is running and reachable, then try again.".to_string()
+    }
 }
 
 /// Records what a step came back with, as Node's runExecution does.
