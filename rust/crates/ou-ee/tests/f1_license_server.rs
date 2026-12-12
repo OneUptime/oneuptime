@@ -681,3 +681,68 @@ async fn the_license_client_is_self_hosted_and_for_master_admins() -> TestResult
     assert_eq!(state.client_stored_token.read().as_deref(), Some("a.b.c"));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_license_with_under_a_second_left_is_handed_no_token() -> TestResult {
+    let (key, _) = signing_key()?;
+    let mut lapsing = record("LAPSING", 0);
+    // Node counts the whole seconds left, so under one is already expired.
+    lapsing.expires_at = Utc::now() + ChronoDuration::milliseconds(900);
+    lapsing.portal_tokens = HashMap::from([(LicenseServerRateLimiter::hash_key("live"), false)]);
+    let (state, router) = server_with(vec![lapsing], true, Some(key));
+    let expired_offline =
+        "This license has expired or has no expiry date. Renew it before issuing an offline license token.";
+
+    // Validation refuses it before registering anything.
+    let (status, body) = post(
+        &router,
+        "/enterprise-license/validate",
+        &["198.51.100.70"],
+        json!({"licenseKey": "LAPSING", "instanceId": INSTANCE}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "License key has expired");
+    let registered = |state: &LicenseApiState| {
+        state
+            .licenses
+            .read()
+            .get("id-LAPSING")
+            .map(|license| license.instances.len())
+    };
+    assert_eq!(registered(&state), Some(0));
+
+    // A usage report is still taken, and answered without a token.
+    let (status, body) = post(
+        &router,
+        "/enterprise-license/report-user-count",
+        &["198.51.100.70"],
+        json!({"licenseKey": "LAPSING", "instanceId": INSTANCE, "userCount": 4}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["licenseToken"], Value::Null);
+    assert_eq!(registered(&state), Some(1));
+
+    // Neither the operator nor the license page can issue an offline token.
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        "/enterprise-license/id-LAPSING/offline-token",
+        &[ADMIN],
+        Some(json!({"instanceId": INSTANCE})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], expired_offline);
+    let (status, body) = post(
+        &router,
+        "/enterprise-license-page/offline-token",
+        &["198.51.100.70"],
+        json!({"token": "live", "instanceId": INSTANCE}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], expired_offline);
+    Ok(())
+}

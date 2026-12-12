@@ -1912,6 +1912,14 @@ async fn validate_license_key(
         )
             .into_response();
     };
+    // An expired license registers no instance and is handed no token.
+    if !is_license_live(rec.expires_at, now) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "License key has expired"})),
+        )
+            .into_response();
+    }
     if !rec.instances.contains_key(&body.instance_id)
         && rec.instances.len() >= MAX_INSTANCES_PER_LICENSE
     {
@@ -2039,17 +2047,13 @@ async fn report_license_user_count(
         dedup.len() as u64
     };
 
-    // Return `null` token if license is already expired!
-    let token = if now <= rec.expires_at {
-        sign_record_token(
-            state.signing_key.as_deref(),
-            rec,
-            Some(body.instance_id),
-            now,
-        )
-    } else {
-        None
-    };
+    // Unlike validation, an expired license still reports, but gets a null token.
+    let token = sign_record_token(
+        state.signing_key.as_deref(),
+        rec,
+        Some(body.instance_id),
+        now,
+    );
 
     (
         StatusCode::OK,
@@ -2098,6 +2102,13 @@ async fn issue_offline_token_handler(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let now = Utc::now();
+    if !is_license_live(rec.expires_at, now) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": OFFLINE_TOKEN_EXPIRED_ERROR })),
+        )
+            .into_response();
+    }
     let claims = LicenseTokenClaims {
         iss: LICENSE_TOKEN_ISSUER.to_string(),
         aud: LICENSE_TOKEN_AUDIENCE.to_string(),
@@ -2324,6 +2335,12 @@ async fn license_page_offline_token(
             serde_json::json!({"error": "Not found"}),
         );
     };
+    if !is_license_live(rec.expires_at, now) {
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": OFFLINE_TOKEN_EXPIRED_ERROR }),
+        );
+    }
     let tok = sign_record_token(
         state.signing_key.as_deref(),
         rec,
@@ -2371,13 +2388,24 @@ async fn license_page_request_link(
     )
 }
 
+/// Whether a license may still be handed a token: at least one whole second
+/// of it is left (`LicenseSigner.getLiveExpiry`).
+fn is_license_live(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    expires_at.signed_duration_since(now) >= ChronoDuration::seconds(1)
+}
+
+/// What `LicenseSigner.signOfflineToken` refuses a license that is not live with.
+const OFFLINE_TOKEN_EXPIRED_ERROR: &str =
+    "This license has expired or has no expiry date. Renew it before issuing an offline license token.";
+
+/// A token for `rec`, or none without a signing key or once the license is not live.
 fn sign_record_token(
     signing_key: Option<&Ed25519KeyPair>,
     rec: &ManagedLicenseRecord,
     instance_id: Option<String>,
     now: DateTime<Utc>,
 ) -> Option<String> {
-    let kp = signing_key?;
+    let kp = signing_key.filter(|_| is_license_live(rec.expires_at, now))?;
     let claims = LicenseTokenClaims {
         iss: LICENSE_TOKEN_ISSUER.to_string(),
         aud: LICENSE_TOKEN_AUDIENCE.to_string(),
