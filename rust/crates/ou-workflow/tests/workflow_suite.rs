@@ -4,7 +4,7 @@
 
 use async_trait::async_trait;
 use axum::{routing::get, Json, Router};
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_workflow::{
@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
 /// The person a Request Approval step asks for.
@@ -56,13 +56,15 @@ impl OAuth2TokenRefresher for CountingOAuthRefresher {
     async fn refresh_token(
         &self,
         _variable: &WorkflowVariable,
+        _accept_token_refreshed_at_or_after: DateTime<Utc>,
         _timeout: Duration,
     ) -> Result<OAuth2TokenUpdate, WorkflowError> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(OAuth2TokenUpdate {
             access_token: format!("{}-{n}", self.next_token),
-            refresh_token: Some(format!("rt-rotated-{n}")),
-            expires_at: Utc::now() + ChronoDuration::hours(1),
+            expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
+            refreshed_at: Some(Utc::now()),
+            did_refresh: true,
         })
     }
 }
@@ -293,13 +295,13 @@ async fn template_prevents_second_order_injection_and_handles_json_slots_and_eac
     };
     // With withhold_global_variables = true, only local OAuth variable is refreshed!
     let new_secrets = refresh_referenced_oauth_variables(
-        &step_args,
+        step_args.as_object().ok_or("arguments")?,
         &mut vars,
         &mut sm,
         true,
         &refresher,
         Utc::now(),
-        Duration::from_secs(5),
+        Instant::now() + Duration::from_secs(5),
     )
     .await?;
     assert_eq!(refresher.calls.load(Ordering::SeqCst), 1);
@@ -307,10 +309,9 @@ async fn template_prevents_second_order_injection_and_handles_json_slots_and_eac
         sm.local_variables.get("myOAuth"),
         Some(&json!("fresh-token-1"))
     );
-    assert!(new_secrets.contains(&"fresh-token-1".to_string()));
-    assert!(new_secrets.contains(&"rt-rotated-1".to_string()));
+    assert_eq!(new_secrets, ["fresh-token-1"]);
     assert!(NoopOAuth2Refresher
-        .refresh_token(&vars[0], Duration::from_secs(1))
+        .refresh_token(&vars[0], Utc::now(), Duration::from_secs(1))
         .await
         .is_err());
 

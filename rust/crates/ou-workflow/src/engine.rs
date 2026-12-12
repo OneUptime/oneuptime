@@ -28,7 +28,7 @@ use crate::redaction::{
 };
 use crate::template::{
     refresh_referenced_oauth_variables, EmptyValueOptions, OAuth2TokenRefresher, StorageMap,
-    TemplateEngine, OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS,
+    TemplateEngine,
 };
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, UnhandledStepFailure, WorkflowDefinition, WorkflowError,
@@ -475,6 +475,7 @@ impl OAuth2TokenRefresher for NoopOAuth2Refresher {
     async fn refresh_token(
         &self,
         variable: &WorkflowVariable,
+        _accept_token_refreshed_at_or_after: DateTime<Utc>,
         _timeout: Duration,
     ) -> Result<crate::template::OAuth2TokenUpdate, WorkflowError> {
         Err(WorkflowError::BadData(format!(
@@ -851,24 +852,16 @@ impl WorkflowEngine {
 
             let configured_args = &node.arguments;
 
-            // JIT OAuth 2.0 variable refresh before step interpolation.
-            let oauth_timeout = Duration::from_millis(
-                OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS
-                    .min(
-                        deadline
-                            .saturating_duration_since(Instant::now())
-                            .as_millis() as u64,
-                    )
-                    .max(1),
-            );
+            // JIT OAuth 2.0 variable refresh before step interpolation: the
+            // variables the step's own arguments name, not a trigger's payload.
             let new_oauth_secrets = match refresh_referenced_oauth_variables(
-                &Value::Object(configured_args.clone()),
+                &node.arguments,
                 &mut variables,
                 &mut storage,
                 withhold_global,
                 self.oauth_refresher.as_ref(),
-                Utc::now(),
-                oauth_timeout,
+                now,
+                deadline,
             )
             .await
             {

@@ -225,9 +225,19 @@ impl WorkflowVariable {
         }
     }
 
-    /// Returns `true` if this is an OAuth 2.0 variable whose access token is missing,
-    /// expired, or expiring within `leeway_secs` seconds.
-    pub fn needs_oauth_refresh(&self, now: DateTime<Utc>, leeway_secs: i64) -> bool {
+    /// Whether this OAuth 2.0 variable's access token will not do and a new
+    /// one must be fetched (`!isOAuth2AccessTokenUsable`): there is none; it
+    /// expires within `leeway_secs` of `now`; or the identity provider gave
+    /// no expiry and it was not fetched (`last_refreshed_at`) at or after
+    /// `accept_refreshed_at_or_after`, the start of the run. A variable of
+    /// any other type has no token to fetch.
+    pub fn needs_oauth_refresh(
+        &self,
+        now: DateTime<Utc>,
+        leeway_secs: i64,
+        last_refreshed_at: Option<DateTime<Utc>>,
+        accept_refreshed_at_or_after: DateTime<Utc>,
+    ) -> bool {
         if self.variable_type != WorkflowVariableType::OAuth2 {
             return false;
         }
@@ -239,8 +249,8 @@ impl WorkflowVariable {
             return true;
         }
         match self.oauth_token_expires_at {
-            Some(exp) => exp <= now + chrono::Duration::seconds(leeway_secs),
-            None => false,
+            Some(exp) => exp - now <= chrono::Duration::seconds(leeway_secs),
+            None => last_refreshed_at.is_none_or(|at| at < accept_refreshed_at_or_after),
         }
     }
 }
@@ -506,4 +516,102 @@ pub struct ExecuteWorkflowRequest {
     pub caller_run_as: Option<WorkflowRunAs>,
     /// Optional custom wall-clock timeout override in milliseconds.
     pub timeout_ms: Option<u64>,
+}
+
+#[cfg(test)]
+mod oauth_tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn oauth(token: Option<&str>, expires_at: Option<DateTime<Utc>>) -> WorkflowVariable {
+        WorkflowVariable {
+            id: "v1".to_string(),
+            project_id: "p1".to_string(),
+            workflow_id: Some("w1".to_string()),
+            name: "tok".to_string(),
+            content: "content".to_string(),
+            is_secret: true,
+            variable_type: WorkflowVariableType::OAuth2,
+            oauth_access_token: token.map(str::to_string),
+            oauth_client_secret: None,
+            oauth_refresh_token: None,
+            oauth_token_expires_at: expires_at,
+        }
+    }
+
+    #[test]
+    fn a_token_will_do_as_is_oauth2_access_token_usable_decides() {
+        let now = Utc::now();
+        let run_started_at = now - Duration::minutes(5);
+        let needs = |variable: &WorkflowVariable, last_refreshed_at: Option<DateTime<Utc>>| {
+            variable.needs_oauth_refresh(now, 60, last_refreshed_at, run_started_at)
+        };
+        let text = WorkflowVariable {
+            variable_type: WorkflowVariableType::Text,
+            ..oauth(None, None)
+        };
+        let in_an_hour = Some(now + Duration::hours(1));
+        let cases = [
+            ("not OAuth 2.0", needs(&text, None), false),
+            ("no token", needs(&oauth(None, in_an_hour), None), true),
+            (
+                "an empty token",
+                needs(&oauth(Some(""), in_an_hour), None),
+                true,
+            ),
+            (
+                "an hour left",
+                needs(&oauth(Some("t"), in_an_hour), None),
+                false,
+            ),
+            (
+                "61 s left",
+                needs(&oauth(Some("t"), Some(now + Duration::seconds(61))), None),
+                false,
+            ),
+            (
+                "60 s left",
+                needs(&oauth(Some("t"), Some(now + Duration::seconds(60))), None),
+                true,
+            ),
+            (
+                "expired",
+                needs(&oauth(Some("t"), Some(now - Duration::seconds(1))), None),
+                true,
+            ),
+            // No expiry: it will do once fetched at or after the run started.
+            (
+                "no expiry, fetched at no known time",
+                needs(&oauth(Some("t"), None), None),
+                true,
+            ),
+            (
+                "no expiry, fetched before the run",
+                needs(
+                    &oauth(Some("t"), None),
+                    Some(run_started_at - Duration::milliseconds(1)),
+                ),
+                true,
+            ),
+            (
+                "no expiry, fetched as the run started",
+                needs(&oauth(Some("t"), None), Some(run_started_at)),
+                false,
+            ),
+            (
+                "no expiry, fetched during the run",
+                needs(&oauth(Some("t"), None), Some(now)),
+                false,
+            ),
+        ];
+        let decided: Vec<(&str, bool)> = cases
+            .iter()
+            .map(|(case, needs, _)| (*case, *needs))
+            .collect();
+        let expected: Vec<(&str, bool)> = cases
+            .iter()
+            .map(|(case, _, expected)| (*case, *expected))
+            .collect();
+        assert_eq!(decided, expected);
+    }
 }

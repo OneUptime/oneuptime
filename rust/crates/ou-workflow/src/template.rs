@@ -15,14 +15,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Maximum `{{#each}}` blocks expanded per template rendering pass (`VMAPI.ts`).
 pub const MAX_EACH_BLOCKS_PER_EXPANSION: usize = 100;
 
-/// Default timeout for JIT OAuth 2.0 token refresh HTTP calls (`15,000 ms`).
-pub const OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS: u64 = 15_000;
+/// The longest a JIT OAuth 2.0 token request may take
+/// (`OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS` of `OAuth2TokenClient.ts`, 20 s).
+pub const OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS: u64 = 20_000;
+
+/// The least a token request is given, however little of the run is left
+/// (1 s).
+pub const OAUTH2_TOKEN_REQUEST_MIN_TIMEOUT_IN_MS: u64 = 1_000;
 
 /// Default leeway before OAuth 2.0 token expiry that triggers a JIT refresh (`60 s`).
 pub const OAUTH2_REFRESH_LEEWAY_SECS: i64 = 60;
@@ -37,6 +42,12 @@ pub struct StorageMap {
     pub components: BTreeMap<String, Value>,
     /// Project-wide global variables (`global.variables.<name>`).
     pub global_variables: BTreeMap<String, Value>,
+    /// When each OAuth 2.0 variable's access token was fetched, by variable
+    /// id, as far as this run knows (`oauthLastRefreshedAt`): a token the
+    /// identity provider gave no expiry for will do for the rest of the run
+    /// once it was fetched at or after the run started. The store does not
+    /// load the column, so a run starts knowing of none.
+    pub oauth_token_refreshed_at: BTreeMap<String, DateTime<Utc>>,
 }
 
 impl StorageMap {
@@ -1147,81 +1158,145 @@ fn variable_reference(inner: &str) -> Option<WorkflowVariableReference> {
     })
 }
 
-/// Fresh OAuth 2.0 access token returned by an [`OAuth2TokenRefresher`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What `WorkflowVariableOAuthToken.getAccessToken` gives back
+/// (`WorkflowVariableAccessToken`): the variable's access token, fresh from
+/// the identity provider or the one another run fetched moments ago.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OAuth2TokenUpdate {
-    /// Fresh bearer access token.
+    /// The access token.
     pub access_token: String,
-    /// Optional rotated refresh token.
-    pub refresh_token: Option<String>,
-    /// Expiration timestamp of the fresh access token.
-    pub expires_at: DateTime<Utc>,
+    /// When it expires, where the identity provider said.
+    pub expires_at: Option<DateTime<Utc>>,
+    /// When it was fetched.
+    pub refreshed_at: Option<DateTime<Utc>>,
+    /// Whether this call fetched it, rather than finding one another run
+    /// fetched.
+    pub did_refresh: bool,
 }
 
-/// Trait implementing JIT OAuth 2.0 token refresh before executing a step.
+/// Gets an OAuth 2.0 variable's access token
+/// (`WorkflowVariableOAuthToken.getAccessToken`). The client that asks the
+/// identity provider (`OAuth2TokenClient`, which also keeps a rotated
+/// refresh token) is not ported; the engine's default,
+/// `NoopOAuth2Refresher`, fails every request.
 #[async_trait]
 pub trait OAuth2TokenRefresher: Send + Sync + Debug {
-    /// Refreshes the OAuth 2.0 token for `variable` within `timeout`.
+    /// An access token for `variable` within `timeout`: the one the
+    /// variable holds where it will still do - another run may have fetched
+    /// it at or after `accept_token_refreshed_at_or_after` - or a new one
+    /// from the identity provider.
     async fn refresh_token(
         &self,
         variable: &WorkflowVariable,
+        accept_token_refreshed_at_or_after: DateTime<Utc>,
         timeout: Duration,
     ) -> Result<OAuth2TokenUpdate, WorkflowError>;
 }
 
-/// Refreshes any referenced expired/near-expiry OAuth 2.0 variables just-in-time before
-/// step execution, updating both `variables` and `storage` and returning any newly
-/// minted secret strings so the caller adds them to the redaction set immediately.
+/// `refreshOAuthVariablesUsedByComponent`: before a step runs, each OAuth
+/// 2.0 variable its `arguments` refer to whose access token will not do
+/// gets one from `refresher`, in the order the references first appear.
+/// `variables` and `storage` take the token, and the tokens are given back
+/// to be kept out of logs.
+///
+/// A reference is to the last OAuth 2.0 variable of its name and scope,
+/// the one whose value the storage map holds; a global one is left alone
+/// when the run withholds global variables. A token will do while more
+/// than a minute of it is left or, where the identity provider gave no
+/// expiry, once it was fetched at or after `run_started_at`. Each request
+/// has up to 20 s, no more than is left before `deadline` but at least 1 s.
+///
+/// Node reads the arguments in the order the component declares them;
+/// here they come in the order of their ids.
 pub async fn refresh_referenced_oauth_variables(
-    args: &Value,
+    arguments: &Map<String, Value>,
     variables: &mut [WorkflowVariable],
     storage: &mut StorageMap,
     withhold_global_variables: bool,
     refresher: &dyn OAuth2TokenRefresher,
-    now: DateTime<Utc>,
-    timeout: Duration,
+    run_started_at: DateTime<Utc>,
+    deadline: Instant,
 ) -> Result<Vec<String>, WorkflowError> {
-    let refs = extract_referenced_variables(args);
     let mut new_secrets = Vec::new();
-
-    for var in variables.iter_mut() {
-        if var.variable_type != WorkflowVariableType::OAuth2 {
+    for reference in component_variable_references(arguments) {
+        if reference.scope == VariableScopeRef::Global && withhold_global_variables {
             continue;
         }
-        let scope = if var.workflow_id.is_some() {
-            VariableScopeRef::Local
-        } else {
-            VariableScopeRef::Global
+        let Some(variable) = variables
+            .iter_mut()
+            .rev()
+            .find(|variable| refers_to(&reference, variable))
+        else {
+            continue;
         };
-        if scope == VariableScopeRef::Global && withhold_global_variables {
-            continue;
-        }
-        let needed = refs.contains(&WorkflowVariableReference {
-            scope,
-            name: var.name.clone(),
-        });
-        if !needed || !var.needs_oauth_refresh(now, OAUTH2_REFRESH_LEEWAY_SECS) {
+        let last_refreshed_at = storage.oauth_token_refreshed_at.get(&variable.id).copied();
+        if !variable.needs_oauth_refresh(
+            Utc::now(),
+            OAUTH2_REFRESH_LEEWAY_SECS,
+            last_refreshed_at,
+            run_started_at,
+        ) {
             continue;
         }
 
-        let updated = refresher.refresh_token(var, timeout).await?;
-        new_secrets.push(updated.access_token.clone());
-        if let Some(ref rt) = updated.refresh_token {
-            new_secrets.push(rt.clone());
-            var.oauth_refresh_token = Some(rt.clone());
-        }
-        var.oauth_access_token = Some(updated.access_token.clone());
-        var.oauth_token_expires_at = Some(updated.expires_at);
+        let timeout = token_request_timeout(deadline);
+        let token = refresher
+            .refresh_token(variable, run_started_at, timeout)
+            .await?;
 
-        let target_map = match scope {
+        variable.oauth_access_token = Some(token.access_token.clone());
+        variable.oauth_token_expires_at = token.expires_at;
+        match token.refreshed_at {
+            Some(at) => storage
+                .oauth_token_refreshed_at
+                .insert(variable.id.clone(), at),
+            None => storage.oauth_token_refreshed_at.remove(&variable.id),
+        };
+        let values = match reference.scope {
             VariableScopeRef::Local => &mut storage.local_variables,
             VariableScopeRef::Global => &mut storage.global_variables,
         };
-        target_map.insert(var.name.clone(), Value::String(updated.access_token));
+        values.insert(reference.name, Value::String(token.access_token.clone()));
+        new_secrets.push(token.access_token);
     }
-
     Ok(new_secrets)
+}
+
+/// `getVariableReferencesOfComponent`: the references of every argument,
+/// each once.
+fn component_variable_references(arguments: &Map<String, Value>) -> Vec<WorkflowVariableReference> {
+    let mut references: Vec<WorkflowVariableReference> = Vec::new();
+    for reference in arguments.values().flat_map(extract_referenced_variables) {
+        if !references.contains(&reference) {
+            references.push(reference);
+        }
+    }
+    references
+}
+
+/// `findVariableForReference` among the OAuth 2.0 variables that have an
+/// id: the same name, and a workflow for a local reference, none for a
+/// global one.
+fn refers_to(reference: &WorkflowVariableReference, variable: &WorkflowVariable) -> bool {
+    let is_local = variable
+        .workflow_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty());
+    variable.variable_type == WorkflowVariableType::OAuth2
+        && !variable.id.is_empty()
+        && variable.name == reference.name
+        && is_local == (reference.scope == VariableScopeRef::Local)
+}
+
+/// `max(1 s, min(20 s, what is left of the run))`.
+fn token_request_timeout(deadline: Instant) -> Duration {
+    deadline
+        .saturating_duration_since(Instant::now())
+        .min(Duration::from_millis(OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS))
+        .max(Duration::from_millis(
+            OAUTH2_TOKEN_REQUEST_MIN_TIMEOUT_IN_MS,
+        ))
 }
 
 #[cfg(test)]
@@ -1544,6 +1619,256 @@ mod tests {
             })
             .collect();
         assert_eq!(found, cases);
+    }
+
+    /// An identity provider that gives the answers in turn, and notes each
+    /// request: the variable's id, the run's start and the timeout.
+    #[derive(Debug)]
+    struct Provider {
+        answers: parking_lot::Mutex<
+            std::collections::VecDeque<Result<OAuth2TokenUpdate, WorkflowError>>,
+        >,
+        requests: parking_lot::Mutex<Vec<(String, DateTime<Utc>, Duration)>>,
+    }
+
+    impl Provider {
+        fn answering(answers: Vec<Result<OAuth2TokenUpdate, WorkflowError>>) -> Self {
+            Self {
+                answers: parking_lot::Mutex::new(answers.into()),
+                requests: parking_lot::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn requested(&self) -> Vec<String> {
+            self.requests
+                .lock()
+                .iter()
+                .map(|(id, _, _)| id.clone())
+                .collect()
+        }
+    }
+
+    #[async_trait]
+    impl OAuth2TokenRefresher for Provider {
+        async fn refresh_token(
+            &self,
+            variable: &WorkflowVariable,
+            accept_token_refreshed_at_or_after: DateTime<Utc>,
+            timeout: Duration,
+        ) -> Result<OAuth2TokenUpdate, WorkflowError> {
+            let request = (
+                variable.id.clone(),
+                accept_token_refreshed_at_or_after,
+                timeout,
+            );
+            self.requests.lock().push(request);
+            let none_left = Err(WorkflowError::Internal("no answer left".to_string()));
+            self.answers.lock().pop_front().unwrap_or(none_left)
+        }
+    }
+
+    fn oauth_variable(
+        id: &str,
+        workflow_id: Option<&str>,
+        name: &str,
+        expires_at: Option<DateTime<Utc>>,
+    ) -> WorkflowVariable {
+        WorkflowVariable {
+            id: id.to_string(),
+            project_id: "p".to_string(),
+            workflow_id: workflow_id.map(str::to_string),
+            name: name.to_string(),
+            content: String::new(),
+            is_secret: true,
+            variable_type: WorkflowVariableType::OAuth2,
+            oauth_access_token: Some(format!("cached-{name}")),
+            oauth_client_secret: None,
+            oauth_refresh_token: None,
+            oauth_token_expires_at: expires_at,
+        }
+    }
+
+    fn answer(
+        access_token: &str,
+        expires_at: Option<DateTime<Utc>>,
+        refreshed_at: Option<DateTime<Utc>>,
+    ) -> Result<OAuth2TokenUpdate, WorkflowError> {
+        Ok(OAuth2TokenUpdate {
+            access_token: access_token.to_string(),
+            expires_at,
+            refreshed_at,
+            did_refresh: true,
+        })
+    }
+
+    fn arguments(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_token_given_no_expiry_is_fetched_once_a_run() -> Result<(), WorkflowError> {
+        let run_started_at = Utc::now() - chrono::Duration::minutes(10);
+        let args = arguments(json!({ "auth": "Bearer {{local.variables.tok}}" }));
+        let mut variables = vec![oauth_variable("v1", Some("w1"), "tok", None)];
+        let mut storage = StorageMap::default();
+        let provider = Provider::answering(vec![
+            answer("first", None, Some(run_started_at)),
+            answer("second", None, None),
+            answer("third", None, Some(Utc::now())),
+        ]);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut refresh = async |run_started_at| {
+            refresh_referenced_oauth_variables(
+                &args,
+                &mut variables,
+                &mut storage,
+                false,
+                &provider,
+                run_started_at,
+                deadline,
+            )
+            .await
+        };
+        // Two steps of one run: fetched for the first, at the run's start,
+        // and used for the second.
+        assert_eq!(refresh(run_started_at).await?, ["first"]);
+        assert_eq!(refresh(run_started_at).await?, Vec::<String>::new());
+        // The next run fetches it again; one fetched at no known time is
+        // fetched for every step.
+        let next_run = Utc::now();
+        assert_eq!(refresh(next_run).await?, ["second"]);
+        assert_eq!(refresh(next_run).await?, ["third"]);
+        assert_eq!(provider.requested(), ["v1", "v1", "v1"]);
+        assert_eq!(variables[0].oauth_access_token.as_deref(), Some("third"));
+        assert_eq!(storage.local_variables.get("tok"), Some(&json!("third")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn references_go_in_order_to_the_last_oauth_variable_of_their_scope(
+    ) -> Result<(), WorkflowError> {
+        let now = Utc::now();
+        let args = arguments(json!({
+            "a": "{{global.variables.tok}} {{local.variables.tok}} {{local.variables.fresh}}",
+            "b": "{{local.variables.tok}} {{global.variables.other}} {{local.variables.missing}}",
+        }));
+        let text = WorkflowVariable {
+            variable_type: WorkflowVariableType::Text,
+            ..oauth_variable("local-text", Some("w"), "tok", None)
+        };
+        let variables = vec![
+            oauth_variable("local-1", Some("w"), "tok", None),
+            oauth_variable("local-2", Some("w"), "tok", None),
+            // Without an id, or not OAuth 2.0: not looked at.
+            oauth_variable("", Some("w"), "tok", None),
+            text,
+            oauth_variable("global-1", None, "tok", None),
+            // An empty workflow id is none.
+            oauth_variable("global-2", Some(""), "other", None),
+            oauth_variable(
+                "fresh",
+                Some("w"),
+                "fresh",
+                Some(now + chrono::Duration::hours(1)),
+            ),
+        ];
+        let expires_at = Some(now + chrono::Duration::hours(1));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut requested = Vec::new();
+        for withhold_global_variables in [false, true] {
+            let mut variables = variables.clone();
+            let mut storage = StorageMap::default();
+            let provider = Provider::answering(vec![
+                answer("t1", expires_at, Some(now)),
+                answer("t2", expires_at, Some(now)),
+                answer("t3", expires_at, Some(now)),
+            ]);
+            let secrets = refresh_referenced_oauth_variables(
+                &args,
+                &mut variables,
+                &mut storage,
+                withhold_global_variables,
+                &provider,
+                now,
+                deadline,
+            )
+            .await?;
+            requested.push((
+                provider.requested(),
+                secrets,
+                storage.local_variables,
+                storage.global_variables,
+            ));
+        }
+        assert_eq!(
+            requested,
+            [
+                (
+                    vec![
+                        "global-1".to_string(),
+                        "local-2".to_string(),
+                        "global-2".to_string()
+                    ],
+                    vec!["t1".to_string(), "t2".to_string(), "t3".to_string()],
+                    BTreeMap::from([("tok".to_string(), json!("t2"))]),
+                    BTreeMap::from([
+                        ("tok".to_string(), json!("t1")),
+                        ("other".to_string(), json!("t3")),
+                    ]),
+                ),
+                // A run that withholds global variables refreshes none.
+                (
+                    vec!["local-2".to_string()],
+                    vec!["t1".to_string()],
+                    BTreeMap::from([("tok".to_string(), json!("t1"))]),
+                    BTreeMap::new(),
+                ),
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn token_requests_get_up_to_20_s_and_at_least_1_s() -> Result<(), WorkflowError> {
+        let args = arguments(json!({ "auth": "{{local.variables.tok}}" }));
+        let now = Instant::now();
+        let mut timeouts = Vec::new();
+        for deadline in [
+            now + Duration::from_secs(600),
+            now + Duration::from_secs(5),
+            now,
+        ] {
+            let mut variables = vec![oauth_variable("v1", Some("w1"), "tok", None)];
+            let provider = Provider::answering(vec![answer("t", None, None)]);
+            refresh_referenced_oauth_variables(
+                &args,
+                &mut variables,
+                &mut StorageMap::default(),
+                false,
+                &provider,
+                Utc::now(),
+                deadline,
+            )
+            .await?;
+            timeouts.extend(
+                provider
+                    .requests
+                    .lock()
+                    .iter()
+                    .map(|(_, _, timeout)| *timeout),
+            );
+        }
+        assert_eq!(timeouts.len(), 3);
+        assert_eq!(
+            timeouts[0],
+            Duration::from_millis(OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS)
+        );
+        assert!(timeouts[1] <= Duration::from_secs(5) && timeouts[1] > Duration::from_secs(4));
+        assert_eq!(
+            timeouts[2],
+            Duration::from_millis(OAUTH2_TOKEN_REQUEST_MIN_TIMEOUT_IN_MS)
+        );
+        Ok(())
     }
 
     #[test]
