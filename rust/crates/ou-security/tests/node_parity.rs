@@ -6,6 +6,7 @@ use axum::http::{Request, Response, StatusCode};
 use axum::middleware::from_fn;
 use axum::routing::post;
 use axum::Router;
+use ou_config::EnvSource;
 use ou_security::*;
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -100,5 +101,43 @@ async fn refusals_carry_their_text_under_message_as_send_error_response_does() -
         Some(IdentityRateLimitBucket::Login.refusal_messages().0)
     );
     assert!(body.get("error").is_none(), "{body}");
+    Ok(())
+}
+
+/// `TelemetryIngestionDisabled.ts` reads `DISABLE_TELEMETRY_INGESTION` with
+/// `parseBooleanEnvVar` (trimmed, any case, only "true" or "false") and answers a
+/// request with `Response.sendEmptySuccessResponse`: `200` and `{}`.
+#[tokio::test]
+async fn disabled_ingestion_reads_its_switch_as_node_does_and_answers_an_empty_object() -> TestResult
+{
+    for (raw, disabled) in [
+        ("true", true),
+        ("TRUE", true),
+        (" True ", true),
+        ("false", false),
+        ("1", false),
+        ("yes", false),
+        ("", false),
+    ] {
+        let gate = TelemetryIngestionDisabled::from_env(&EnvSource::from_pairs([(
+            "DISABLE_TELEMETRY_INGESTION",
+            raw,
+        )]));
+        assert_eq!(gate.disabled, disabled, "{raw:?}");
+    }
+    assert!(
+        !TelemetryIngestionDisabled::from_env(&EnvSource::from_pairs(Vec::<(&str, &str)>::new()))
+            .disabled
+    );
+
+    let gate = TelemetryIngestionDisabled::new(true);
+    let app = Router::new()
+        .route("/otlp/v1/logs", post(|| async { StatusCode::ACCEPTED }))
+        .layer(from_fn(move |req, next| gate.handle(req, next)));
+    let response = app
+        .oneshot(Request::post("/otlp/v1/logs").body(Body::from("{}"))?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await?, serde_json::json!({}));
     Ok(())
 }

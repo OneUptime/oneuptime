@@ -892,7 +892,7 @@ impl WhatsAppAuthorization {
 // 5. TelemetryIngestionDisabled
 // ============================================================================
 
-/// Short-circuit middleware returning `200 OK` empty body when telemetry ingestion is
+/// Short-circuit middleware returning `200 OK` and `{}` when telemetry ingestion is
 /// disabled (`DISABLE_TELEMETRY_INGESTION=true`), preventing client retries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TelemetryIngestionDisabled {
@@ -906,18 +906,22 @@ impl TelemetryIngestionDisabled {
         Self { disabled }
     }
 
-    /// Parses `DISABLE_TELEMETRY_INGESTION` from `env` (exact `"true"`).
+    /// Parses `DISABLE_TELEMETRY_INGESTION` from `env` as `parseBooleanEnvVar` does:
+    /// trimmed and in any case, `"true"` disables ingestion; anything else, `"false"`
+    /// or a value it refuses (such as `"1"`), leaves the default, enabled.
     pub fn from_env(env: &EnvSource) -> Self {
-        let mut warnings = Vec::new();
         Self {
-            disabled: env.parse_bool("DISABLE_TELEMETRY_INGESTION", false, true, &mut warnings),
+            disabled: env
+                .get("DISABLE_TELEMETRY_INGESTION")
+                .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("true")),
         }
     }
 
-    /// Axum middleware that short-circuits with `200 OK` empty response when disabled.
+    /// Axum middleware that short-circuits with `200 OK` and `{}` when disabled, as
+    /// `Response.sendEmptySuccessResponse` does.
     pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
         if self.disabled {
-            return (StatusCode::OK, Body::empty()).into_response();
+            return (StatusCode::OK, Json(serde_json::json!({}))).into_response();
         }
         next.run(req).await
     }
