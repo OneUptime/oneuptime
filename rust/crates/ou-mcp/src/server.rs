@@ -41,8 +41,16 @@ use std::time::Duration;
 use uuid::Uuid;
 
 /// Supported MCP protocol revisions (oldest-first for highest-common-version negotiation).
-pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
-    &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+///
+/// The MCP SDK's own list, which Node's server speaks (`SUPPORTED_PROTOCOL_VERSIONS` in
+/// `@modelcontextprotocol/sdk`), oldest first.
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
+    "2024-10-07",
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+];
 /// Latest protocol revision spoken by this server.
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
 /// Maximum JSON-RPC request body size (both raw and decompressed gzip) (`1 MiB`).
