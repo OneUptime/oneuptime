@@ -11,12 +11,14 @@
 //! - System info (`1.3.6.1.2.1.1.*`), IF-MIB interface parser, generic SNMP table walker,
 //!   and async UDP poll client.
 
+use crate::monitors::network::wildcard_bind_addr;
 use crate::wire::{
     SnmpDataType, SnmpInterface, SnmpMonitorResponse, SnmpOidResponse, SnmpSecurityLevel,
     SnmpSystemInfo, SnmpTableResult, SnmpTableResultRow,
 };
 use hmac::{Hmac, Mac};
 use md5::{Digest as Md5Digest, Md5};
+use rand::Rng;
 use serde_json::Value;
 use sha1::Sha1;
 use sha2::Sha256;
@@ -327,9 +329,8 @@ fn ber_read_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8]), SnmpError> {
         (l, 2 + count)
     };
 
-    let end = offset
-        .checked_add(val_len)
-        .ok_or_else(|| SnmpError::MalformedBer("BER length overflow".to_string()))?;
+    // Saturates only on 32-bit targets, where it still fails the bounds check below.
+    let end = offset.saturating_add(val_len);
     if input.len() < end {
         return Err(SnmpError::MalformedBer(
             "BER value extends past packet".to_string(),
@@ -381,21 +382,17 @@ fn ber_decode_i64(bytes: &[u8]) -> Result<i64, SnmpError> {
 }
 
 fn ber_decode_u64(bytes: &[u8]) -> Result<u64, SnmpError> {
-    if bytes.is_empty() || bytes.len() > 9 {
-        return Err(SnmpError::MalformedBer(
-            "invalid unsigned integer length".to_string(),
-        ));
-    }
-    let slice = if bytes.len() == 9 && bytes[0] == 0 {
-        &bytes[1..]
-    } else {
-        bytes
+    // Up to 8 value bytes, after a leading zero byte when the top bit is set.
+    let value = match bytes {
+        [0, rest @ ..] if rest.len() == 8 => rest,
+        _ if (1..=8).contains(&bytes.len()) => bytes,
+        _ => {
+            return Err(SnmpError::MalformedBer(
+                "invalid unsigned integer length".to_string(),
+            ));
+        }
     };
-    let mut acc = 0u64;
-    for &b in slice {
-        acc = (acc << 8) | u64::from(b);
-    }
-    Ok(acc)
+    Ok(value.iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b)))
 }
 
 /// Encodes a dotted OID string (e.g. `"1.3.6.1.2.1.1.1.0"`) into an ASN.1 BER OID TLV.
@@ -412,7 +409,9 @@ pub fn ber_encode_oid(oid: &str) -> Result<Vec<u8>, SnmpError> {
         return Err(SnmpError::InvalidOid(oid.to_string()));
     }
     let mut content = Vec::with_capacity(arcs.len() * 2);
-    let first = arcs[0] * 40 + arcs[1];
+    let first = (arcs[0] * 40)
+        .checked_add(arcs[1])
+        .ok_or_else(|| SnmpError::InvalidOid(oid.to_string()))?;
     encode_oid_arc(first, &mut content);
     for &arc in &arcs[2..] {
         encode_oid_arc(arc, &mut content);
@@ -467,12 +466,12 @@ fn read_oid_arc(bytes: &[u8], pos: &mut usize) -> Result<u64, SnmpError> {
         if *pos >= bytes.len() {
             return Err(SnmpError::MalformedBer("truncated OID arc".to_string()));
         }
+        if acc > u64::MAX >> 7 {
+            return Err(SnmpError::MalformedBer("OID arc overflow".to_string()));
+        }
         let b = bytes[*pos];
         *pos += 1;
-        acc = acc
-            .checked_shl(7)
-            .ok_or_else(|| SnmpError::MalformedBer("OID arc overflow".to_string()))?
-            | u64::from(b & 0x7f);
+        acc = (acc << 7) | u64::from(b & 0x7f);
         if (b & 0x80) == 0 {
             return Ok(acc);
         }
@@ -680,26 +679,32 @@ pub fn compute_snmp_v3_hmac(
     message_with_zeroed_auth: &[u8],
     alg: SnmpV3AuthProtocol,
 ) -> Result<Vec<u8>, SnmpError> {
-    match alg {
+    // HMAC accepts keys of any length, so creating the MAC cannot fail.
+    let invalid_key = SnmpError::MalformedBer("invalid HMAC key".to_string());
+    let digest = match alg {
         SnmpV3AuthProtocol::Md5 => {
             let mut mac = Hmac::<Md5>::new_from_slice(localized_key)
-                .map_err(|e| SnmpError::MalformedBer(e.to_string()))?;
+                .ok()
+                .ok_or(invalid_key)?;
             mac.update(message_with_zeroed_auth);
-            Ok(mac.finalize().into_bytes()[..12].to_vec())
+            mac.finalize().into_bytes()[..12].to_vec()
         }
         SnmpV3AuthProtocol::Sha1 => {
             let mut mac = Hmac::<Sha1>::new_from_slice(localized_key)
-                .map_err(|e| SnmpError::MalformedBer(e.to_string()))?;
+                .ok()
+                .ok_or(invalid_key)?;
             mac.update(message_with_zeroed_auth);
-            Ok(mac.finalize().into_bytes()[..12].to_vec())
+            mac.finalize().into_bytes()[..12].to_vec()
         }
         SnmpV3AuthProtocol::Sha256 => {
             let mut mac = Hmac::<Sha256>::new_from_slice(localized_key)
-                .map_err(|e| SnmpError::MalformedBer(e.to_string()))?;
+                .ok()
+                .ok_or(invalid_key)?;
             mac.update(message_with_zeroed_auth);
-            Ok(mac.finalize().into_bytes()[..24].to_vec())
+            mac.finalize().into_bytes()[..24].to_vec()
         }
-    }
+    };
+    Ok(digest)
 }
 
 /// Encodes an SNMPv3 message (`noAuthNoPriv` or `authNoPriv` with HMAC authentication).
@@ -735,7 +740,8 @@ pub fn encode_snmp_v3_message(
     usm_inner.extend_from_slice(&ber_encode_int(engine_time));
     usm_inner.extend_from_slice(&ber_tlv(0x04, user_name.as_bytes()));
     usm_inner.extend_from_slice(&ber_tlv(0x04, &placeholder_auth));
-    usm_inner.extend_from_slice(&ber_tlv(0x04, &[])); // privParameters
+    let priv_params = ber_tlv(0x04, &[]);
+    usm_inner.extend_from_slice(&priv_params);
     let usm_seq = ber_tlv(0x30, &usm_inner);
     let sec_params = ber_tlv(0x04, &usm_seq);
 
@@ -758,15 +764,10 @@ pub fn encode_snmp_v3_message(
 
     if let Some((alg, localized_key)) = auth {
         let digest = compute_snmp_v3_hmac(localized_key, &full, alg)?;
-        // Locate placeholder_auth inside full packet and overwrite with real digest
-        let marker = ber_tlv(0x04, &placeholder_auth);
-        if let Some(pos) = full
-            .windows(marker.len())
-            .position(|w| w == marker.as_slice())
-        {
-            let val_offset = pos + (marker.len() - auth_len);
-            full[val_offset..val_offset + auth_len].copy_from_slice(&digest);
-        }
+        // Definite-length BER has no trailers: only privParameters and the ScopedPDU follow
+        // the authentication parameters.
+        let auth_end = full.len() - scoped_seq.len() - priv_params.len();
+        full[auth_end - auth_len..auth_end].copy_from_slice(&digest);
     }
 
     Ok(full)
@@ -1083,90 +1084,111 @@ pub async fn poll_snmp_get(
         })
         .collect();
 
-    let packet =
-        match encode_snmp_v1_v2c_message(version, community, PDU_GET_REQUEST, 1, 0, 0, &varbinds) {
-            Ok(p) => p,
-            Err(e) => {
-                return SnmpMonitorResponse {
-                    is_online: false,
-                    response_time_in_ms: 0.0,
-                    failure_cause: e.to_string(),
-                    oid_responses: Vec::new(),
-                    is_timeout: Some(false),
-                    probe_attempts: None,
-                    total_attempts: Some(1),
-                    interfaces: None,
-                    interface_walk_failure: None,
-                    system_info: None,
-                    table_results: None,
-                };
-            }
-        };
-
-    let bind = if target.is_ipv6() {
-        "[::]:0"
-    } else {
-        "0.0.0.0:0"
-    };
-    let sock = match UdpSocket::bind(bind).await {
-        Ok(s) => s,
+    // SNMP request-ids are Integer32; a random one makes forged replies harder to land.
+    let request_id = rand::thread_rng().gen_range(1..=i64::from(i32::MAX));
+    let packet = match encode_snmp_v1_v2c_message(
+        version,
+        community,
+        PDU_GET_REQUEST,
+        request_id,
+        0,
+        0,
+        &varbinds,
+    ) {
+        Ok(p) => p,
         Err(e) => {
-            return snmp_err_resp(start, format!("UDP bind failed: {e}"), false);
+            return SnmpMonitorResponse {
+                is_online: false,
+                response_time_in_ms: 0.0,
+                failure_cause: e.to_string(),
+                oid_responses: Vec::new(),
+                is_timeout: Some(false),
+                probe_attempts: None,
+                total_attempts: Some(1),
+                interfaces: None,
+                interface_walk_failure: None,
+                system_info: None,
+                table_results: None,
+            };
         }
     };
-    if let Err(e) = sock.send_to(&packet, target).await {
-        return snmp_err_resp(start, format!("UDP send failed: {e}"), false);
-    }
 
-    let mut buf = [0u8; 65535];
-    let recv = tokio::time::timeout(timeout, sock.recv_from(&mut buf)).await;
-    match recv {
-        Ok(Ok((len, _))) => match decode_snmp_message(&buf[..len]) {
-            Ok(msg) => {
-                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-                if msg.error_status != 0 {
-                    return snmp_err_resp(
-                        start,
-                        format!(
-                            "SNMP agent returned error-status {} at index {}",
-                            msg.error_status, msg.error_index
-                        ),
-                        false,
-                    );
-                }
-                let oid_responses: Vec<SnmpOidResponse> = msg
-                    .varbinds
-                    .iter()
-                    .map(|vb| SnmpOidResponse {
-                        oid: vb.oid.clone(),
-                        name: None,
-                        value: vb.value.to_json_scalar(),
-                        data_type: vb.value.data_type(),
-                    })
-                    .collect();
-                let sys = parse_system_info(&msg.varbinds);
-                let has_sys = sys.sys_descr.is_some()
-                    || sys.sys_name.is_some()
-                    || sys.sys_object_id.is_some();
-                SnmpMonitorResponse {
-                    is_online: true,
-                    response_time_in_ms: elapsed,
-                    failure_cause: String::new(),
-                    oid_responses,
-                    is_timeout: Some(false),
-                    probe_attempts: None,
-                    total_attempts: Some(1),
-                    interfaces: None,
-                    interface_walk_failure: None,
-                    system_info: if has_sys { Some(sys) } else { None },
-                    table_results: None,
-                }
-            }
-            Err(e) => snmp_err_resp(start, e.to_string(), false),
-        },
-        Ok(Err(e)) => snmp_err_resp(start, format!("UDP recv failed: {e}"), false),
-        Err(_) => snmp_err_resp(start, format!("SNMP poll to {target} timed out"), true),
+    let msg = match exchange_snmp_request(target, &packet, request_id, timeout).await {
+        Ok(msg) => msg,
+        Err((cause, is_timeout)) => return snmp_err_resp(start, cause, is_timeout),
+    };
+    let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+    if msg.error_status != 0 {
+        return snmp_err_resp(
+            start,
+            format!(
+                "SNMP agent returned error-status {} at index {}",
+                msg.error_status, msg.error_index
+            ),
+            false,
+        );
     }
+    let oid_responses: Vec<SnmpOidResponse> = msg
+        .varbinds
+        .iter()
+        .map(|vb| SnmpOidResponse {
+            oid: vb.oid.clone(),
+            name: None,
+            value: vb.value.to_json_scalar(),
+            data_type: vb.value.data_type(),
+        })
+        .collect();
+    let sys = parse_system_info(&msg.varbinds);
+    let has_sys = sys.sys_descr.is_some() || sys.sys_name.is_some() || sys.sys_object_id.is_some();
+    SnmpMonitorResponse {
+        is_online: true,
+        response_time_in_ms: elapsed,
+        failure_cause: String::new(),
+        oid_responses,
+        is_timeout: Some(false),
+        probe_attempts: None,
+        total_attempts: Some(1),
+        interfaces: None,
+        interface_walk_failure: None,
+        system_info: if has_sys { Some(sys) } else { None },
+        table_results: None,
+    }
+}
+
+/// Sends `packet` to `target` and waits up to `timeout` for the reply to `request_id`.
+/// Replies to other requests are ignored. As in net-snmp, the reply may come from any
+/// address: an agent polled on a virtual or multi-homed address can answer from another.
+/// `Err` carries the failure cause and whether it was a timeout.
+async fn exchange_snmp_request(
+    target: SocketAddr,
+    packet: &[u8],
+    request_id: i64,
+    timeout: Duration,
+) -> Result<SnmpMessage, (String, bool)> {
+    let sock = UdpSocket::bind(wildcard_bind_addr(target))
+        .await
+        .map_err(udp_failure("bind"))?;
+    sock.send_to(packet, target)
+        .await
+        .map_err(udp_failure("send"))?;
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut buf = vec![0u8; 65535];
+    loop {
+        let len = tokio::time::timeout_at(deadline, sock.recv(&mut buf))
+            .await
+            .map_err(|_| (format!("SNMP poll to {target} timed out"), true))?
+            .map_err(udp_failure("recv"))?;
+        let msg = decode_snmp_message(&buf[..len]).map_err(|e| (e.to_string(), false))?;
+        if msg.request_id == request_id {
+            return Ok(msg);
+        }
+    }
+}
+
+/// Maps a UDP socket error during `step` (`bind`, `send`, `recv`) to a poll failure.
+fn udp_failure(step: &'static str) -> impl FnOnce(std::io::Error) -> (String, bool) {
+    move |e| (format!("UDP {step} failed: {e}"), false)
 }
 
 fn snmp_err_resp(start: Instant, cause: String, is_timeout: bool) -> SnmpMonitorResponse {
@@ -1188,450 +1210,588 @@ fn snmp_err_resp(start: Instant, cause: String, is_timeout: bool) -> SnmpMonitor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::joined;
     use serde_json::json;
+    use tokio::task::JoinHandle;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    const SYS_DESCR: &str = "1.3.6.1.2.1.1.1.0";
+
+    fn vb(oid: &str, value: SnmpValue) -> SnmpVarbind {
+        SnmpVarbind {
+            oid: oid.to_string(),
+            value,
+        }
+    }
+
+    // -- BER primitives ----------------------------------------------------------------------
 
     #[test]
-    fn ber_roundtrips_all_snmp_types_v1_v2c_v3_and_parsers(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let all_vbs = vec![
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.1.1.0".into(),
-                value: SnmpValue::OctetString(b"RouterOS".to_vec()),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.1.2.0".into(),
-                value: SnmpValue::ObjectIdentifier("1.3.6.1.4.1.9".into()),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.1.3.0".into(),
-                value: SnmpValue::TimeTicks(360_000),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.1.4.0".into(),
-                value: SnmpValue::OctetString(b"noc@example.com".to_vec()),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.1.5.0".into(),
-                value: SnmpValue::OctetString(b"core-sw-1".to_vec()),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.1.6.0".into(),
-                value: SnmpValue::OctetString(b"DC1".to_vec()),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.6.3.10.2.1.1.0".into(),
-                value: SnmpValue::OctetString(vec![0x80, 0x00, 0x1f, 0x88]),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.4.1.1.1".into(),
-                value: SnmpValue::Integer(-42),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.4.1.1.2".into(),
-                value: SnmpValue::IpAddress(Ipv4Addr::new(10, 0, 0, 1)),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.4.1.1.3".into(),
-                value: SnmpValue::Counter32(100_000),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.4.1.1.4".into(),
-                value: SnmpValue::Gauge32(75),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.4.1.1.5".into(),
-                value: SnmpValue::Counter64(9_000_000_000),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.4.1.1.6".into(),
-                value: SnmpValue::Opaque(vec![0xde, 0xad]),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.4.1.1.7".into(),
-                value: SnmpValue::Boolean(true),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.4.1.1.8".into(),
-                value: SnmpValue::NoSuchObject,
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.4.1.1.9".into(),
-                value: SnmpValue::NoSuchInstance,
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.4.1.1.10".into(),
-                value: SnmpValue::EndOfMibView,
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.4.1.1.11".into(),
-                value: SnmpValue::Null,
-            },
-        ];
-
-        let encoded = encode_snmp_v1_v2c_message(
-            SnmpVersion::V2c,
-            "public",
-            PDU_GET_RESPONSE,
-            99,
-            0,
-            0,
-            &all_vbs,
-        )?;
-        let decoded = decode_snmp_message(&encoded)?;
-        assert_eq!(decoded.version, SnmpVersion::V2c);
-        assert_eq!(decoded.community.as_deref(), Some("public"));
-        assert_eq!(decoded.varbinds, all_vbs);
-        assert_eq!(
-            decoded.varbinds[0].value.data_type(),
-            SnmpDataType::OctetString
-        );
-        assert_eq!(
-            decoded.varbinds[11].value.data_type(),
-            SnmpDataType::Counter64
-        );
-        assert_eq!(
-            decoded.varbinds[11].value.to_json_scalar(),
-            json!(9_000_000_000u64)
-        );
-
-        // System info parser
-        let sys = parse_system_info(&decoded.varbinds);
-        assert_eq!(sys.sys_descr.as_deref(), Some("RouterOS"));
-        assert_eq!(sys.sys_name.as_deref(), Some("core-sw-1"));
-        assert_eq!(sys.sys_up_time_seconds, Some(3600));
-        assert_eq!(sys.snmp_engine_id.as_deref(), Some("80001F88"));
-
-        // IF-MIB interface parser
-        let if_vbs = vec![
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.31.1.1.1.1.1".into(),
-                value: SnmpValue::OctetString(b"eth0".to_vec()),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.31.1.1.1.18.1".into(),
-                value: SnmpValue::OctetString(b"Uplink".to_vec()),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.3.1".into(),
-                value: SnmpValue::Integer(6),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.6.1".into(),
-                value: SnmpValue::OctetString(vec![0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.7.1".into(),
-                value: SnmpValue::Integer(1),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.8.1".into(),
-                value: SnmpValue::Integer(1),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.31.1.1.1.15.1".into(),
-                value: SnmpValue::Gauge32(1000),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.31.1.1.1.6.1".into(),
-                value: SnmpValue::Counter64(50000),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.31.1.1.1.10.1".into(),
-                value: SnmpValue::Counter64(60000),
-            },
-        ];
-        let ifaces = parse_if_mib_interfaces(&if_vbs);
-        assert_eq!(ifaces.len(), 1);
-        assert_eq!(ifaces[0].name, "eth0");
-        assert_eq!(ifaces[0].mac_address.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
-        assert!(ifaces[0].is_operationally_up);
-        assert_eq!(ifaces[0].speed_in_bits_per_second, Some(1_000_000_000));
-
-        // Table assembler with max_rows truncation
-        let table = assemble_snmp_table(
-            "tunnels",
-            &["1.3.6.1.4.1.99.1".to_string()],
-            &[
-                SnmpVarbind {
-                    oid: "1.3.6.1.4.1.99.1.1".into(),
-                    value: SnmpValue::OctetString(b"tun0".to_vec()),
-                },
-                SnmpVarbind {
-                    oid: "1.3.6.1.4.1.99.1.2".into(),
-                    value: SnmpValue::OctetString(b"tun1".to_vec()),
-                },
-            ],
-            1,
-        );
-        assert_eq!(table.rows.len(), 1);
-        assert_eq!(table.is_truncated, Some(true));
-
-        // SNMPv3 with SHA256 HMAC localization + contextName
-        let eng = [0x80, 0x00, 0x00, 0x09, 0x03];
-        let key_sha256 =
-            localize_snmp_v3_key("my-auth-passphrase", &eng, SnmpV3AuthProtocol::Sha256);
-        let key_sha1 = localize_snmp_v3_key("my-auth-passphrase", &eng, SnmpV3AuthProtocol::Sha1);
-        let key_md5 = localize_snmp_v3_key("my-auth-passphrase", &eng, SnmpV3AuthProtocol::Md5);
-        assert_eq!(key_sha256.len(), 32);
-        assert_eq!(key_sha1.len(), 20);
-        assert_eq!(key_md5.len(), 16);
-
-        let v3_pkt = encode_snmp_v3_message(
-            7,
-            &eng,
-            1,
-            120,
-            "snmpadmin",
-            "VF:128",
-            Some((SnmpV3AuthProtocol::Sha256, &key_sha256)),
-            PDU_GET_REQUEST,
-            42,
-            &[SnmpVarbind {
-                oid: "1.3.6.1.2.1.1.1.0".into(),
-                value: SnmpValue::Null,
-            }],
-        )?;
-        let v3_dec = decode_snmp_message(&v3_pkt)?;
-        assert_eq!(v3_dec.version, SnmpVersion::V3);
-        let hdr = v3_dec.v3.ok_or("missing v3 header")?;
-        assert_eq!(hdr.user_name, "snmpadmin");
-        assert_eq!(hdr.context_name, "VF:128");
-        assert_eq!(hdr.security_level, SnmpSecurityLevel::AuthNoPriv);
-        assert_eq!(hdr.auth_params.len(), 24);
-
-        // SNMPv1 Trap roundtrip
-        let v1_trap_bytes = encode_snmp_v1_trap(
-            "trapcomm",
-            &SnmpV1TrapPdu {
-                enterprise: "1.3.6.1.4.1.9".to_string(),
-                agent_addr: Ipv4Addr::new(192, 168, 1, 10),
-                generic_trap: 2,
-                specific_trap: 0,
-                timestamp: 12345,
-                varbinds: vec![SnmpVarbind {
-                    oid: "1.3.6.1.2.1.2.2.1.1.1".into(),
-                    value: SnmpValue::Integer(1),
-                }],
-            },
-        )?;
-        let v1_dec = decode_snmp_message(&v1_trap_bytes)?;
-        assert_eq!(v1_dec.pdu_tag, PDU_TRAP_V1);
-        assert_eq!(v1_dec.v1_trap.as_ref().map(|t| t.generic_trap), Some(2));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn live_udp_snmp_get_poll() -> Result<(), Box<dyn std::error::Error>> {
-        let agent = UdpSocket::bind("127.0.0.1:0").await?;
-        let addr = agent.local_addr()?;
-        tokio::spawn(async move {
-            let mut buf = [0u8; 2048];
-            if let Ok((len, peer)) = agent.recv_from(&mut buf).await {
-                if let Ok(req) = decode_snmp_message(&buf[..len]) {
-                    let resp_vbs = vec![SnmpVarbind {
-                        oid: "1.3.6.1.2.1.1.1.0".to_string(),
-                        value: SnmpValue::OctetString(b"OneUptime Mock Agent".to_vec()),
-                    }];
-                    if let Ok(reply) = encode_snmp_v1_v2c_message(
-                        SnmpVersion::V2c,
-                        req.community.as_deref().unwrap_or("public"),
-                        PDU_GET_RESPONSE,
-                        req.request_id,
-                        0,
-                        0,
-                        &resp_vbs,
-                    ) {
-                        let _ = agent.send_to(&reply, peer).await;
-                    }
-                }
-            }
-        });
-
-        let res = poll_snmp_get(
-            addr,
-            SnmpVersion::V2c,
-            "public",
-            &["1.3.6.1.2.1.1.1.0".to_string()],
-            Duration::from_secs(2),
-        )
-        .await;
-        assert!(res.is_online);
-        assert_eq!(res.oid_responses.len(), 1);
-        assert_eq!(
-            res.system_info
-                .as_ref()
-                .and_then(|s| s.sys_descr.as_deref()),
-            Some("OneUptime Mock Agent")
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn snmp_value_methods_ber_errors_v3_variants_if_mib_and_poll_errors(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // Cover every SnmpValue variant for to_display_string, to_json_scalar, as_u64, data_type
-        let vals = vec![
-            SnmpValue::Integer(-5),
-            SnmpValue::Integer(42),
-            SnmpValue::OctetString(Vec::new()),
-            SnmpValue::OctetString(b"hello".to_vec()),
-            SnmpValue::OctetString(vec![0x00, 0xff, 0x10]), // binary hex branch
-            SnmpValue::Null,
-            SnmpValue::ObjectIdentifier("1.3.6.1.4.1.200000".to_string()),
-            SnmpValue::IpAddress(Ipv4Addr::new(1, 2, 3, 4)),
-            SnmpValue::Counter32(10),
-            SnmpValue::Gauge32(20),
-            SnmpValue::TimeTicks(30),
-            SnmpValue::Opaque(vec![0xca, 0xfe]),
-            SnmpValue::Counter64(40),
-            SnmpValue::Boolean(false),
-            SnmpValue::NoSuchObject,
-            SnmpValue::NoSuchInstance,
-            SnmpValue::EndOfMibView,
-            SnmpValue::Unknown(0x77, vec![0xaa, 0xbb]),
-        ];
-        for v in &vals {
-            let _ = v.to_display_string();
-            let _ = v.to_json_scalar();
-            let _ = v.as_u64();
-            let _ = v.data_type();
+    fn ber_lengths_use_the_short_and_long_forms() -> TestResult {
+        for (len, header) in [
+            (0usize, &[0x04, 0x00][..]),
+            (127, &[0x04, 0x7f]),
+            (128, &[0x04, 0x81, 0x80]),
+            (255, &[0x04, 0x81, 0xff]),
+            (256, &[0x04, 0x82, 0x01, 0x00]),
+            (65_535, &[0x04, 0x82, 0xff, 0xff]),
+            (65_536, &[0x04, 0x84, 0x00, 0x01, 0x00, 0x00]),
+        ] {
+            let encoded = ber_tlv(0x04, &vec![0x5a; len]);
+            assert_eq!(&encoded[..header.len()], header, "length {len}");
+            let (tag, value, rest) = ber_read_tlv(&encoded)?;
+            assert_eq!((tag, value.len(), rest.len()), (0x04, len, 0));
         }
-        assert_eq!(SnmpValue::Integer(-5).as_u64(), None);
-        assert_eq!(SnmpValue::Integer(42).as_u64(), Some(42));
-        assert_eq!(
-            SnmpValue::OctetString(vec![0x00, 0xff]).to_display_string(),
-            "00:ff"
-        );
-        assert_eq!(
-            SnmpValue::Unknown(0x77, vec![0xaa]).data_type(),
-            SnmpDataType::Unknown
-        );
+        Ok(())
+    }
 
-        // Long BER lengths (>=128, >=256) and multi-byte OID arc (>16383)
-        let big_str = vec![b'A'; 300];
-        let encoded_big = encode_snmp_v1_v2c_message(
-            SnmpVersion::V1,
-            "public",
-            PDU_GET_REQUEST,
-            1,
-            0,
-            0,
-            &[SnmpVarbind {
-                oid: "1.3.6.1.4.1.200000.128".to_string(),
-                value: SnmpValue::OctetString(big_str.clone()),
-            }],
-        )?;
-        let decoded_big = decode_snmp_message(&encoded_big)?;
-        assert_eq!(decoded_big.version, SnmpVersion::V1);
-        assert_eq!(decoded_big.varbinds[0].oid, "1.3.6.1.4.1.200000.128");
-        assert_eq!(
-            decoded_big.varbinds[0].value,
-            SnmpValue::OctetString(big_str)
-        );
-
-        // BER decode/encode errors
-        assert!(ber_encode_oid("1").is_err());
-        assert!(ber_encode_oid("bad.oid").is_err());
-        assert!(ber_encode_oid("3.1").is_err());
-        assert!(ber_encode_oid("1.40").is_err());
-        assert!(ber_decode_oid(&[]).is_err());
-        assert!(ber_decode_oid(&[0x2b, 0x81]).is_err()); // truncated multi-byte arc
+    #[test]
+    fn malformed_ber_elements_are_rejected() {
+        for malformed in [
+            &[][..],
+            &[0x30],                         // no length
+            &[0x30, 0x80],                   // indefinite length
+            &[0x30, 0x85, 0, 0, 0, 0, 1, 0], // more than 4 length octets
+            &[0x30, 0x82, 0x01],             // truncated length
+            &[0x30, 0x05, 0x01],             // value past the packet
+        ] {
+            assert!(ber_read_tlv(malformed).is_err(), "{malformed:02x?}");
+        }
         assert!(ber_decode_i64(&[]).is_err());
-        assert!(ber_decode_i64(&[0u8; 9]).is_err());
+        assert!(ber_decode_i64(&[0; 9]).is_err());
         assert!(ber_decode_u64(&[]).is_err());
-        assert!(ber_decode_u64(&[0u8; 10]).is_err());
-        assert!(ber_read_tlv(&[]).is_err());
-        assert!(ber_read_tlv(&[0x30]).is_err());
-        assert!(ber_read_tlv(&[0x30, 0x80]).is_err()); // indefinite length
-        assert!(ber_read_tlv(&[0x30, 0x85, 0, 0, 0, 0, 0]).is_err()); // >4 len octets
-        assert!(ber_read_tlv(&[0x30, 0x05, 0x01]).is_err()); // truncated value
+        assert!(ber_decode_u64(&[0; 10]).is_err());
+    }
 
-        // decode_snmp_message error paths
-        assert!(decode_snmp_message(&ber_tlv(0x04, b"x")).is_err()); // bad outer tag
-        assert!(decode_snmp_message(&ber_tlv(0x30, &ber_tlv(0x04, b"x"))).is_err()); // bad ver tag
-        assert!(decode_snmp_message(&ber_tlv(0x30, &ber_encode_int(2))).is_err()); // unsupported ver 2
-        assert!(decode_snmp_message(&ber_tlv(
-            0x30,
-            &[ber_encode_int(1), ber_encode_int(0)].concat()
-        ))
-        .is_err()); // bad community tag
+    #[test]
+    fn integers_use_minimal_twos_complement() -> TestResult {
+        for (value, encoded) in [
+            (0i64, vec![0x02, 0x01, 0x00]),
+            (127, vec![0x02, 0x01, 0x7f]),
+            (128, vec![0x02, 0x02, 0x00, 0x80]),
+            (-1, vec![0x02, 0x01, 0xff]),
+            (-129, vec![0x02, 0x02, 0xff, 0x7f]),
+            (i64::MIN, [vec![0x02, 0x08, 0x80], vec![0; 7]].concat()),
+        ] {
+            assert_eq!(ber_encode_int(value), encoded, "{value}");
+            assert_eq!(ber_decode_i64(&encoded[2..])?, value);
+        }
+        Ok(())
+    }
 
-        // SNMPv3: noAuthNoPriv, MD5, SHA1, empty passphrase, and malformed v3 packets
-        let eng = [0x80, 0x00, 0x00, 0x01];
-        assert!(localize_snmp_v3_key("", &eng, SnmpV3AuthProtocol::Md5).is_empty());
-        let no_auth =
-            encode_snmp_v3_message(1, &eng, 0, 0, "guest", "", None, PDU_GET_REQUEST, 1, &[])?;
+    #[test]
+    fn unsigned_values_get_a_leading_zero_when_the_top_bit_is_set() -> TestResult {
+        assert_eq!(ber_encode_uint(0x41, 0x7f), [0x41, 0x01, 0x7f]);
         assert_eq!(
-            decode_snmp_message(&no_auth)?
-                .v3
-                .as_ref()
-                .map(|h| h.security_level),
-            Some(SnmpSecurityLevel::NoAuthNoPriv)
+            ber_encode_uint(0x41, u64::from(u32::MAX)),
+            [0x41, 0x05, 0x00, 0xff, 0xff, 0xff, 0xff]
         );
-        let k_md5 = localize_snmp_v3_key("pass", &eng, SnmpV3AuthProtocol::Md5);
-        let v3_md5 = encode_snmp_v3_message(
-            2,
-            &eng,
-            1,
-            1,
-            "u",
-            "",
-            Some((SnmpV3AuthProtocol::Md5, &k_md5)),
-            PDU_GET_REQUEST,
-            2,
-            &[],
-        )?;
-        assert_eq!(decode_snmp_message(&v3_md5)?.version, SnmpVersion::V3);
-        let k_sha1 = localize_snmp_v3_key("pass", &eng, SnmpV3AuthProtocol::Sha1);
-        let v3_sha1 = encode_snmp_v3_message(
-            3,
-            &eng,
-            1,
-            1,
-            "u",
-            "",
-            Some((SnmpV3AuthProtocol::Sha1, &k_sha1)),
-            PDU_GET_REQUEST,
-            3,
-            &[],
-        )?;
-        assert_eq!(decode_snmp_message(&v3_sha1)?.version, SnmpVersion::V3);
+        let max = ber_encode_uint(0x46, u64::MAX);
+        assert_eq!(max, [vec![0x46, 0x09, 0x00], vec![0xff; 8]].concat());
+        assert_eq!(ber_decode_u64(&max[2..])?, u64::MAX);
+        // Regression: a 9-byte value above 2^64 - 1 used to decode as its low 64 bits.
+        assert!(ber_decode_u64(&[0x01, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
+        Ok(())
+    }
 
-        // Malformed v3: bad globalData, bad secParams, bad USM, encrypted ScopedPDU (0x04)
-        assert!(decode_snmp_message(&ber_tlv(
+    // -- OIDs --------------------------------------------------------------------------------
+
+    #[test]
+    fn oids_roundtrip_under_every_root_arc() -> TestResult {
+        let max_arc = format!("1.3.{}", u64::MAX);
+        for oid in [
+            "0.0.17",
+            "1.39.5",
+            "1.3.6.1.4.1.200000.128",
+            "2.5.4.3",
+            "2.999.1",
+            &max_arc,
+        ] {
+            let encoded = ber_encode_oid(oid)?;
+            let (tag, value, _) = ber_read_tlv(&encoded)?;
+            assert_eq!(tag, 0x06);
+            assert_eq!(ber_decode_oid(value)?, oid);
+        }
+        // A leading dot and surrounding whitespace are tolerated.
+        assert_eq!(ber_encode_oid(" .1.3.6.1 ")?, ber_encode_oid("1.3.6.1")?);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_oid_strings_are_rejected() {
+        for oid in [
+            "1",
+            "bad.oid",
+            "1..3",
+            "3.1",
+            "1.40",
+            "1.3.18446744073709551616",
+            // Regression: the first two arcs overflowed (panicking in debug builds).
+            "2.18446744073709551615",
+        ] {
+            assert_eq!(
+                ber_encode_oid(oid),
+                Err(SnmpError::InvalidOid(oid.to_string())),
+                "{oid}"
+            );
+        }
+    }
+
+    #[test]
+    fn oid_arcs_beyond_64_bits_are_rejected() {
+        // Regression: 1.3.(2^64 + 3) used to wrap around to 1.3.3.
+        assert_eq!(
+            ber_decode_oid(&[0x2b, 0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x03]),
+            Err(SnmpError::MalformedBer("OID arc overflow".to_string()))
+        );
+        assert!(ber_decode_oid(&[]).is_err());
+        assert!(ber_decode_oid(&[0x2b, 0x81]).is_err()); // truncated arc
+    }
+
+    // -- Values and v1/v2c messages ----------------------------------------------------------
+
+    #[test]
+    fn values_render_as_json_text_numbers_and_types() {
+        use SnmpDataType as T;
+        let null = Value::Null;
+        for (value, as_json, text, number, data_type) in [
+            (
+                SnmpValue::Boolean(true),
+                json!(true),
+                "true",
+                None,
+                T::Boolean,
+            ),
+            (SnmpValue::Integer(-5), json!(-5), "-5", None, T::Integer),
+            (
+                SnmpValue::Integer(42),
+                json!(42),
+                "42",
+                Some(42),
+                T::Integer,
+            ),
+            (
+                SnmpValue::OctetString(Vec::new()),
+                json!(""),
+                "",
+                None,
+                T::OctetString,
+            ),
+            (
+                SnmpValue::OctetString(b"a\tb\r\n".to_vec()),
+                json!("a\tb\r\n"),
+                "a\tb\r\n",
+                None,
+                T::OctetString,
+            ),
+            (
+                SnmpValue::OctetString(vec![0x00, 0xff, 0x10]),
+                json!("00:ff:10"),
+                "00:ff:10",
+                None,
+                T::OctetString,
+            ),
+            (
+                SnmpValue::ObjectIdentifier("1.3.6.1".into()),
+                json!("1.3.6.1"),
+                "1.3.6.1",
+                None,
+                T::ObjectIdentifier,
+            ),
+            (
+                SnmpValue::IpAddress(Ipv4Addr::new(10, 0, 0, 1)),
+                json!("10.0.0.1"),
+                "10.0.0.1",
+                None,
+                T::IpAddress,
+            ),
+            (
+                SnmpValue::Counter32(10),
+                json!(10),
+                "10",
+                Some(10),
+                T::Counter32,
+            ),
+            (
+                SnmpValue::Gauge32(20),
+                json!(20),
+                "20",
+                Some(20),
+                T::Gauge32,
+            ),
+            (
+                SnmpValue::TimeTicks(30),
+                json!(30),
+                "30",
+                Some(30),
+                T::TimeTicks,
+            ),
+            (
+                SnmpValue::Opaque(vec![0xca, 0xfe]),
+                json!("cafe"),
+                "cafe",
+                None,
+                T::Opaque,
+            ),
+            (
+                SnmpValue::Counter64(u64::MAX),
+                json!(u64::MAX),
+                "18446744073709551615",
+                Some(u64::MAX),
+                T::Counter64,
+            ),
+            (
+                SnmpValue::NoSuchObject,
+                null.clone(),
+                "noSuchObject",
+                None,
+                T::NoSuchObject,
+            ),
+            (
+                SnmpValue::NoSuchInstance,
+                null.clone(),
+                "noSuchInstance",
+                None,
+                T::NoSuchInstance,
+            ),
+            (
+                SnmpValue::EndOfMibView,
+                null.clone(),
+                "endOfMibView",
+                None,
+                T::EndOfMibView,
+            ),
+            (SnmpValue::Null, null, "", None, T::Null),
+            (
+                SnmpValue::Unknown(0x47, vec![0xaa, 0xbb]),
+                json!("aabb"),
+                "aabb",
+                None,
+                T::Unknown,
+            ),
+        ] {
+            assert_eq!(value.to_json_scalar(), as_json, "{value:?}");
+            assert_eq!(value.to_display_string(), text, "{value:?}");
+            assert_eq!(value.as_u64(), number, "{value:?}");
+            assert_eq!(value.data_type(), data_type, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn v1_and_v2c_messages_roundtrip_every_value_type() -> TestResult {
+        let varbinds = vec![
+            vb("1.3.6.1.4.1.1.1", SnmpValue::Boolean(true)),
+            vb("1.3.6.1.4.1.1.2", SnmpValue::Integer(-42)),
+            vb("1.3.6.1.4.1.1.3", SnmpValue::OctetString(vec![b'A'; 300])),
+            vb("1.3.6.1.4.1.1.4", SnmpValue::Null),
+            vb(
+                "1.3.6.1.4.1.1.5",
+                SnmpValue::ObjectIdentifier("1.3.6.1.4.1.9".into()),
+            ),
+            vb(
+                "1.3.6.1.4.1.1.6",
+                SnmpValue::IpAddress(Ipv4Addr::new(10, 0, 0, 1)),
+            ),
+            vb("1.3.6.1.4.1.1.7", SnmpValue::Counter32(u32::MAX)),
+            vb("1.3.6.1.4.1.1.8", SnmpValue::Gauge32(75)),
+            vb("1.3.6.1.4.1.1.9", SnmpValue::TimeTicks(360_000)),
+            vb("1.3.6.1.4.1.1.10", SnmpValue::Opaque(vec![0xde, 0xad])),
+            vb("1.3.6.1.4.1.1.11", SnmpValue::Counter64(u64::MAX)),
+            vb("1.3.6.1.4.1.1.12", SnmpValue::NoSuchObject),
+            vb("1.3.6.1.4.1.1.13", SnmpValue::NoSuchInstance),
+            vb("1.3.6.1.4.1.1.14", SnmpValue::EndOfMibView),
+            vb(
+                "1.3.6.1.4.1.1.15",
+                SnmpValue::Unknown(0x47, vec![0x01, 0x02]),
+            ),
+        ];
+        for version in [SnmpVersion::V1, SnmpVersion::V2c] {
+            let encoded = encode_snmp_v1_v2c_message(
+                version,
+                "public",
+                PDU_GET_RESPONSE,
+                99,
+                0,
+                0,
+                &varbinds,
+            )?;
+            let decoded = decode_snmp_message(&encoded)?;
+            assert_eq!(decoded.version, version);
+            assert_eq!(decoded.community.as_deref(), Some("public"));
+            assert_eq!(
+                (decoded.pdu_tag, decoded.request_id, decoded.error_status),
+                (PDU_GET_RESPONSE, 99, 0)
+            );
+            assert_eq!(decoded.varbinds, varbinds);
+            assert!(decoded.v3.is_none() && decoded.v1_trap.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_messages_are_rejected() -> TestResult {
+        let oid = ber_encode_oid(SYS_DESCR)?;
+        let message = |varbind_list: Vec<u8>| {
+            let pdu = [
+                ber_encode_int(1),
+                ber_encode_int(0),
+                ber_encode_int(0),
+                varbind_list,
+            ]
+            .concat();
+            ber_tlv(
+                0x30,
+                &[
+                    ber_encode_int(1),
+                    ber_tlv(0x04, b"public"),
+                    ber_tlv(PDU_GET_RESPONSE, &pdu),
+                ]
+                .concat(),
+            )
+        };
+        let one_varbind = |content: Vec<u8>| ber_tlv(0x30, &ber_tlv(0x30, &content));
+        for (packet, error) in [
+            (ber_tlv(0x04, b"x"), "expected outer SNMP SEQUENCE"),
+            (
+                ber_tlv(0x30, &ber_tlv(0x04, b"x")),
+                "expected version INTEGER",
+            ),
+            (
+                ber_tlv(0x30, &ber_encode_int(2)),
+                "unsupported SNMP version 2",
+            ),
+            (
+                ber_tlv(0x30, &[ber_encode_int(1), ber_encode_int(0)].concat()),
+                "expected community OCTET STRING",
+            ),
+            (
+                message(ber_tlv(0x31, &[])),
+                "expected varbind list SEQUENCE",
+            ),
+            (
+                message(ber_tlv(0x30, &ber_tlv(0x31, &[]))),
+                "expected varbind SEQUENCE",
+            ),
+            (
+                message(one_varbind(
+                    [ber_tlv(0x04, b"x"), ber_tlv(0x05, &[])].concat(),
+                )),
+                "expected varbind OID",
+            ),
+            (
+                message(one_varbind([oid, ber_tlv(0x40, &[10, 0, 0])].concat())),
+                "IpAddress != 4 bytes",
+            ),
+        ] {
+            assert_eq!(
+                decode_snmp_message(&packet),
+                Err(SnmpError::MalformedBer(error.to_string()))
+            );
+        }
+        Ok(())
+    }
+
+    // -- v1 traps ----------------------------------------------------------------------------
+
+    #[test]
+    fn v1_traps_roundtrip() -> TestResult {
+        let trap = SnmpV1TrapPdu {
+            enterprise: "1.3.6.1.4.1.9".to_string(),
+            agent_addr: Ipv4Addr::new(192, 168, 1, 10),
+            generic_trap: 2,
+            specific_trap: 0,
+            timestamp: 12345,
+            varbinds: vec![vb("1.3.6.1.2.1.2.2.1.1.1", SnmpValue::Integer(1))],
+        };
+        let decoded = decode_snmp_message(&encode_snmp_v1_trap("trapcomm", &trap)?)?;
+        assert_eq!(decoded.version, SnmpVersion::V1);
+        assert_eq!(decoded.community.as_deref(), Some("trapcomm"));
+        assert_eq!(decoded.pdu_tag, PDU_TRAP_V1);
+        assert_eq!(decoded.varbinds, trap.varbinds);
+        assert_eq!(decoded.v1_trap, Some(trap));
+        Ok(())
+    }
+
+    #[test]
+    fn v1_traps_with_a_malformed_agent_address_decode_as_unspecified() -> TestResult {
+        let pdu = [
+            ber_encode_oid("1.3.6.1.4.1.9")?,
+            ber_tlv(0x40, &[10, 0]),
+            ber_encode_int(6),
+            ber_encode_int(1),
+            ber_encode_uint(0x43, 5),
+            ber_tlv(0x30, &[]),
+        ]
+        .concat();
+        let packet = ber_tlv(
             0x30,
-            &[ber_encode_int(3), ber_tlv(0x04, b"bad")].concat()
-        ))
-        .is_err());
-        let valid_gd = ber_tlv(
+            &[
+                ber_encode_int(0),
+                ber_tlv(0x04, b"public"),
+                ber_tlv(PDU_TRAP_V1, &pdu),
+            ]
+            .concat(),
+        );
+        let trap = decode_snmp_message(&packet)?
+            .v1_trap
+            .ok_or("missing trap")?;
+        assert_eq!(trap.agent_addr, Ipv4Addr::UNSPECIFIED);
+        assert_eq!(
+            (trap.generic_trap, trap.specific_trap, trap.timestamp),
+            (6, 1, 5)
+        );
+        Ok(())
+    }
+
+    // -- SNMPv3 ------------------------------------------------------------------------------
+
+    #[test]
+    fn localized_keys_match_the_rfc_3414_test_vectors() {
+        // RFC 3414 A.3.1 / A.3.2; SHA-256 follows the same procedure (RFC 7860).
+        let engine_id = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+        for (alg, expected) in [
+            (SnmpV3AuthProtocol::Md5, "526f5eed9fcce26f8964c2930787d82b"),
+            (
+                SnmpV3AuthProtocol::Sha1,
+                "6695febc9288e36282235fc7151f128497b38f3f",
+            ),
+            (
+                SnmpV3AuthProtocol::Sha256,
+                "8982e0e549e866db361a6b625d84cccc11162d453ee8ce3a6445c2d6776f0f8b",
+            ),
+        ] {
+            let key = localize_snmp_v3_key("maplesyrup", &engine_id, alg);
+            assert_eq!(hex::encode(key), expected, "{alg:?}");
+        }
+        assert!(localize_snmp_v3_key("", &engine_id, SnmpV3AuthProtocol::Md5).is_empty());
+    }
+
+    /// Whether the auth parameters of `packet` are its USM digest under `key`.
+    fn usm_digest_is_valid(packet: &[u8], alg: SnmpV3AuthProtocol, key: &[u8]) -> TestResult<bool> {
+        let auth = decode_snmp_message(packet)?
+            .v3
+            .ok_or("missing v3 header")?
+            .auth_params;
+        let at = packet
+            .windows(auth.len())
+            .position(|w| w == auth.as_slice())
+            .ok_or("auth parameters not found")?;
+        let mut zeroed = packet.to_vec();
+        zeroed[at..at + auth.len()].fill(0);
+        Ok(compute_snmp_v3_hmac(key, &zeroed, alg)? == auth)
+    }
+
+    #[test]
+    fn v3_messages_carry_usm_headers_and_valid_digests() -> TestResult {
+        let engine_id = [0x80, 0x00, 0x00, 0x09, 0x03, 0x00, 0x11, 0x22];
+        let varbinds = [vb(SYS_DESCR, SnmpValue::Null)];
+        for (alg, digest_len) in [
+            (SnmpV3AuthProtocol::Md5, 12),
+            (SnmpV3AuthProtocol::Sha1, 12),
+            (SnmpV3AuthProtocol::Sha256, 24),
+        ] {
+            let key = localize_snmp_v3_key("my-auth-passphrase", &engine_id, alg);
+            let packet = encode_snmp_v3_message(
+                7,
+                &engine_id,
+                3,
+                120,
+                "snmpadmin",
+                "VF:128",
+                Some((alg, &key)),
+                PDU_GET_REQUEST,
+                42,
+                &varbinds,
+            )?;
+
+            let decoded = decode_snmp_message(&packet)?;
+
+            assert_eq!(decoded.version, SnmpVersion::V3);
+            assert_eq!((decoded.pdu_tag, decoded.request_id), (PDU_GET_REQUEST, 42));
+            assert_eq!(decoded.varbinds, varbinds);
+            let header = decoded.v3.ok_or("missing v3 header")?;
+            assert_eq!(header.msg_id, 7);
+            assert_eq!(header.security_level, SnmpSecurityLevel::AuthNoPriv);
+            assert_eq!((header.engine_boots, header.engine_time), (3, 120));
+            assert_eq!(header.engine_id, engine_id);
+            assert_eq!(header.context_engine_id, engine_id);
+            assert_eq!(header.user_name, "snmpadmin");
+            assert_eq!(header.context_name, "VF:128");
+            assert_eq!(header.auth_params.len(), digest_len);
+            assert!(usm_digest_is_valid(&packet, alg, &key)?, "{alg:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn v3_messages_without_authentication_are_no_auth_no_priv() -> TestResult {
+        let packet = encode_snmp_v3_message(
+            1,
+            &[0x80, 0, 0, 1],
+            0,
+            0,
+            "guest",
+            "",
+            None,
+            PDU_GET_REQUEST,
+            1,
+            &[],
+        )?;
+        let header = decode_snmp_message(&packet)?
+            .v3
+            .ok_or("missing v3 header")?;
+        assert_eq!(header.security_level, SnmpSecurityLevel::NoAuthNoPriv);
+        assert!(header.auth_params.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn v3_digests_land_in_the_auth_parameters() -> TestResult {
+        // An RFC 3411 "octets" engine ID that contains the zeroed auth placeholder TLV.
+        let engine_id = [vec![0x80, 0x00, 0x00, 0x00, 0x05, 0x04, 0x0c], vec![0; 12]].concat();
+        let alg = SnmpV3AuthProtocol::Md5;
+        let key = localize_snmp_v3_key("pass", &engine_id, alg);
+        let packet = encode_snmp_v3_message(
+            2,
+            &engine_id,
+            1,
+            1,
+            "u",
+            "",
+            Some((alg, &key)),
+            PDU_GET_REQUEST,
+            2,
+            &[],
+        )?;
+
+        let header = decode_snmp_message(&packet)?
+            .v3
+            .ok_or("missing v3 header")?;
+
+        // Regression: the digest used to overwrite the first look-alike inside the engine ID.
+        assert_eq!(header.engine_id, engine_id);
+        assert_ne!(header.auth_params, [0; 12]);
+        assert!(usm_digest_is_valid(&packet, alg, &key)?);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_v3_messages_are_rejected() {
+        let global_data = ber_tlv(
             0x30,
             &[
                 ber_encode_int(1),
                 ber_encode_int(65507),
-                ber_tlv(0x04, &[0x03]),
+                ber_tlv(0x04, &[0x03]), // authPriv
                 ber_encode_int(3),
             ]
             .concat(),
         );
-        assert!(decode_snmp_message(&ber_tlv(
-            0x30,
-            &[ber_encode_int(3), valid_gd.clone(), ber_encode_int(0)].concat()
-        ))
-        .is_err());
-        assert!(decode_snmp_message(&ber_tlv(
-            0x30,
-            &[
-                ber_encode_int(3),
-                valid_gd.clone(),
-                ber_tlv(0x04, &ber_encode_int(0))
-            ]
-            .concat()
-        ))
-        .is_err());
         let usm = ber_tlv(
             0x30,
             &[
-                ber_tlv(0x04, &eng),
+                ber_tlv(0x04, &[0x80, 0, 0, 1]),
                 ber_encode_int(0),
                 ber_encode_int(0),
                 ber_tlv(0x04, b"u"),
@@ -1640,137 +1800,470 @@ mod tests {
             ]
             .concat(),
         );
-        assert!(decode_snmp_message(&ber_tlv(
-            0x30,
-            &[
-                ber_encode_int(3),
-                valid_gd,
-                ber_tlv(0x04, &usm),
-                ber_tlv(0x04, b"encrypted-scoped-pdu"),
-            ]
-            .concat()
-        ))
-        .is_err());
+        let v3 = |rest: Vec<u8>| ber_tlv(0x30, &[ber_encode_int(3), rest].concat());
+        for (packet, error) in [
+            (
+                v3(ber_tlv(0x04, b"bad")),
+                "expected SNMPv3 msgGlobalData SEQUENCE",
+            ),
+            (
+                v3([global_data.clone(), ber_encode_int(0)].concat()),
+                "expected msgSecurityParameters OCTET STRING",
+            ),
+            (
+                v3([global_data.clone(), ber_tlv(0x04, &ber_encode_int(0))].concat()),
+                "expected USM SEQUENCE",
+            ),
+            (
+                v3([
+                    global_data,
+                    ber_tlv(0x04, &usm),
+                    ber_tlv(0x04, b"ciphertext"),
+                ]
+                .concat()),
+                "encrypted SNMPv3 ScopedPDU requires privacy key decryption",
+            ),
+        ] {
+            assert_eq!(
+                decode_snmp_message(&packet),
+                Err(SnmpError::MalformedBer(error.to_string()))
+            );
+        }
+    }
 
-        // IF-MIB extra OIDs: ifDescr, 32-bit ifSpeed, inDiscards, inErrors, outDiscards, outErrors, invalid OIDs
-        let extra_if = parse_if_mib_interfaces(&[
-            SnmpVarbind {
-                oid: "nodot".into(),
-                value: SnmpValue::Null,
-            },
-            SnmpVarbind {
-                oid: "1.3.6.bad".into(),
-                value: SnmpValue::Null,
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.2.2".into(),
-                value: SnmpValue::OctetString(b"eth1".to_vec()),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.5.2".into(),
-                value: SnmpValue::Gauge32(100_000_000),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.10.2".into(),
-                value: SnmpValue::Counter32(1000),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.16.2".into(),
-                value: SnmpValue::Counter32(2000),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.13.2".into(),
-                value: SnmpValue::Counter32(1),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.14.2".into(),
-                value: SnmpValue::Counter32(2),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.19.2".into(),
-                value: SnmpValue::Counter32(3),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.20.2".into(),
-                value: SnmpValue::Counter32(4),
-            },
-            SnmpVarbind {
-                oid: "1.3.6.1.2.1.2.2.1.99.2".into(),
-                value: SnmpValue::Null,
-            },
+    // -- MIB parsers -------------------------------------------------------------------------
+
+    #[test]
+    fn system_info_reads_the_system_group() {
+        let info = parse_system_info(&[
+            vb(SYS_DESCR, SnmpValue::OctetString(b"RouterOS".to_vec())),
+            vb(
+                "1.3.6.1.2.1.1.2.0",
+                SnmpValue::ObjectIdentifier("1.3.6.1.4.1.14988".into()),
+            ),
+            vb("1.3.6.1.2.1.1.3.0", SnmpValue::TimeTicks(360_099)),
+            vb(
+                "1.3.6.1.2.1.1.4.0",
+                SnmpValue::OctetString(b"noc@example.com".to_vec()),
+            ),
+            vb(
+                "1.3.6.1.2.1.1.5.0",
+                SnmpValue::OctetString(b"core-sw-1".to_vec()),
+            ),
+            vb("1.3.6.1.2.1.1.6.0", SnmpValue::OctetString(b"DC1".to_vec())),
+            vb(
+                "1.3.6.1.6.3.10.2.1.1.0",
+                SnmpValue::OctetString(vec![0x80, 0x00, 0x1f, 0x88]),
+            ),
+            vb("1.3.6.1.2.1.1.7.0", SnmpValue::Integer(72)), // sysServices: not reported
         ]);
-        assert_eq!(extra_if.len(), 1);
-        assert_eq!(extra_if[0].in_errors, Some(2));
-        assert_eq!(extra_if[0].out_errors, Some(4));
-        assert_eq!(extra_if[0].in_discards, Some(1));
-        assert_eq!(extra_if[0].out_discards, Some(3));
+        assert_eq!(
+            info,
+            SnmpSystemInfo {
+                sys_descr: Some("RouterOS".to_string()),
+                sys_object_id: Some("1.3.6.1.4.1.14988".to_string()),
+                sys_up_time_seconds: Some(3600),
+                sys_contact: Some("noc@example.com".to_string()),
+                sys_name: Some("core-sw-1".to_string()),
+                sys_location: Some("DC1".to_string()),
+                snmp_engine_id: Some("80001F88".to_string()),
+            }
+        );
+    }
 
-        // poll_snmp_get error branches: invalid OID, agent errorStatus!=0, malformed BER reply, timeout
-        let bad_oid_res = poll_snmp_get(
-            SocketAddr::from(([127, 0, 0, 1], 161)),
+    #[test]
+    fn system_info_ignores_exception_values() {
+        let info = parse_system_info(&[
+            vb("1.3.6.1.2.1.1.3.0", SnmpValue::NoSuchObject),
+            vb("1.3.6.1.6.3.10.2.1.1.0", SnmpValue::NoSuchInstance),
+        ]);
+        assert_eq!(info, SnmpSystemInfo::default());
+    }
+
+    #[test]
+    fn interfaces_merge_if_table_and_if_x_table_columns() {
+        let interfaces = parse_if_mib_interfaces(&[
+            vb(
+                "1.3.6.1.2.1.2.2.1.2.1",
+                SnmpValue::OctetString(b"Ethernet0".to_vec()),
+            ),
+            vb(
+                "1.3.6.1.2.1.31.1.1.1.1.1",
+                SnmpValue::OctetString(b"eth0".to_vec()),
+            ),
+            vb(
+                "1.3.6.1.2.1.31.1.1.1.18.1",
+                SnmpValue::OctetString(b"Uplink".to_vec()),
+            ),
+            vb("1.3.6.1.2.1.2.2.1.3.1", SnmpValue::Integer(6)),
+            vb("1.3.6.1.2.1.2.2.1.5.1", SnmpValue::Gauge32(100_000_000)),
+            vb("1.3.6.1.2.1.31.1.1.1.15.1", SnmpValue::Gauge32(1000)),
+            vb(
+                "1.3.6.1.2.1.2.2.1.6.1",
+                SnmpValue::OctetString(vec![0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]),
+            ),
+            vb("1.3.6.1.2.1.2.2.1.7.1", SnmpValue::Integer(1)),
+            vb("1.3.6.1.2.1.2.2.1.8.1", SnmpValue::Integer(2)),
+            vb("1.3.6.1.2.1.2.2.1.10.1", SnmpValue::Counter32(1000)),
+            vb("1.3.6.1.2.1.31.1.1.1.6.1", SnmpValue::Counter64(50_000)),
+            vb("1.3.6.1.2.1.2.2.1.16.1", SnmpValue::Counter32(2000)),
+            vb("1.3.6.1.2.1.31.1.1.1.10.1", SnmpValue::Counter64(60_000)),
+            vb("1.3.6.1.2.1.2.2.1.13.1", SnmpValue::Counter32(1)),
+            vb("1.3.6.1.2.1.2.2.1.14.1", SnmpValue::Counter32(2)),
+            vb("1.3.6.1.2.1.2.2.1.19.1", SnmpValue::Counter32(3)),
+            vb("1.3.6.1.2.1.2.2.1.20.1", SnmpValue::Counter32(4)),
+            vb("1.3.6.1.2.1.2.2.1.99.1", SnmpValue::Integer(9)), // unknown column
+            vb("nodot", SnmpValue::Null),
+            vb("1.3.6.bad", SnmpValue::Null),
+        ]);
+        assert_eq!(
+            interfaces,
+            [SnmpInterface {
+                interface_index: 1,
+                name: "eth0".to_string(),
+                alias: Some("Uplink".to_string()),
+                is_operationally_up: false,
+                is_administratively_up: true,
+                mac_address: Some("aa:bb:cc:dd:ee:ff".to_string()),
+                interface_type: Some(6),
+                speed_in_bits_per_second: Some(1_000_000_000),
+                in_octets: Some(50_000),
+                out_octets: Some(60_000),
+                in_errors: Some(2),
+                out_errors: Some(4),
+                in_discards: Some(1),
+                out_discards: Some(3),
+            }]
+        );
+    }
+
+    #[test]
+    fn interfaces_without_a_hardware_address_have_no_mac() {
+        let interfaces = parse_if_mib_interfaces(&[
+            vb("1.3.6.1.2.1.2.2.1.6.1", SnmpValue::OctetString(Vec::new())), // loopback
+            vb("1.3.6.1.2.1.2.2.1.6.2", SnmpValue::NoSuchInstance),
+        ]);
+        let summary: Vec<_> = interfaces
+            .iter()
+            .map(|i| (i.interface_index, i.name.as_str(), i.mac_address.as_deref()))
+            .collect();
+        assert_eq!(summary, [(1, "if-1", None), (2, "if-2", None)]);
+    }
+
+    #[test]
+    fn tables_group_columns_by_row_index_and_cap_the_rows() {
+        let columns = [
+            "1.3.6.1.4.1.99.1.1".to_string(),
+            "1.3.6.1.4.1.99.1.2".to_string(),
+        ];
+        let varbinds = [
+            vb(
+                "1.3.6.1.4.1.99.1.1.1",
+                SnmpValue::OctetString(b"tun0".to_vec()),
+            ),
+            vb(
+                "1.3.6.1.4.1.99.1.1.2",
+                SnmpValue::OctetString(b"tun1".to_vec()),
+            ),
+            vb(
+                "1.3.6.1.4.1.99.1.1.3",
+                SnmpValue::OctetString(b"tun2".to_vec()),
+            ),
+            vb("1.3.6.1.4.1.99.1.2.1", SnmpValue::Integer(1)),
+            vb("1.3.6.1.4.1.99.1.2.2", SnmpValue::Integer(2)),
+            vb("1.3.6.1.4.1.99.1.2.3", SnmpValue::Integer(2)),
+            vb("1.3.6.1.4.1.99.2.1", SnmpValue::Integer(9)), // not a requested column
+        ];
+
+        let capped = assemble_snmp_table("tunnels", &columns, &varbinds, 2);
+
+        assert_eq!(capped.key, "tunnels");
+        assert_eq!(capped.is_truncated, Some(true));
+        assert_eq!(capped.failure_cause, None);
+        let rows: Vec<_> = capped
+            .rows
+            .iter()
+            .map(|row| (row.index.as_str(), row.values.clone()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "1",
+                    BTreeMap::from([
+                        (columns[0].clone(), json!("tun0")),
+                        (columns[1].clone(), json!(1))
+                    ])
+                ),
+                (
+                    "2",
+                    BTreeMap::from([
+                        (columns[0].clone(), json!("tun1")),
+                        (columns[1].clone(), json!(2))
+                    ])
+                ),
+            ]
+        );
+        let complete = assemble_snmp_table("tunnels", &columns, &varbinds, 3);
+        assert_eq!(complete.rows.len(), 3);
+        assert_eq!(complete.is_truncated, None);
+    }
+
+    // -- Live polls ----------------------------------------------------------------------------
+
+    type Reply = fn(&SnmpMessage) -> Result<Vec<u8>, SnmpError>;
+
+    fn get_response(
+        request_id: i64,
+        error_status: i64,
+        error_index: i64,
+        varbinds: &[SnmpVarbind],
+    ) -> Result<Vec<u8>, SnmpError> {
+        encode_snmp_v1_v2c_message(
             SnmpVersion::V2c,
             "public",
-            &["not-an-oid".to_string()],
+            PDU_GET_RESPONSE,
+            request_id,
+            error_status,
+            error_index,
+            varbinds,
+        )
+    }
+
+    fn sys_descr_response(request_id: i64, text: &[u8]) -> Result<Vec<u8>, SnmpError> {
+        let descr = SnmpValue::OctetString(text.to_vec());
+        get_response(request_id, 0, 0, &[vb(SYS_DESCR, descr)])
+    }
+
+    fn sys_descr_reply(request: &SnmpMessage) -> Result<Vec<u8>, SnmpError> {
+        sys_descr_response(request.request_id, b"OneUptime Mock Agent")
+    }
+
+    fn if_number_reply(request: &SnmpMessage) -> Result<Vec<u8>, SnmpError> {
+        get_response(
+            request.request_id,
+            0,
+            0,
+            &[vb("1.3.6.1.2.1.2.1.0", SnmpValue::Integer(4))],
+        )
+    }
+
+    fn no_such_name_reply(request: &SnmpMessage) -> Result<Vec<u8>, SnmpError> {
+        get_response(request.request_id, 2, 1, &[])
+    }
+
+    fn garbage_reply(_request: &SnmpMessage) -> Result<Vec<u8>, SnmpError> {
+        Ok(vec![0xff, 0xff])
+    }
+
+    /// Answers one request with `reply` and returns the decoded request.
+    async fn serve_snmp_get(agent: UdpSocket, reply: Reply) -> TestResult<SnmpMessage> {
+        let mut buf = [0u8; 2048];
+        let (len, peer) = agent.recv_from(&mut buf).await?;
+        let request = decode_snmp_message(&buf[..len])?;
+        agent.send_to(&reply(&request)?, peer).await?;
+        Ok(request)
+    }
+
+    async fn start_snmp_agent(
+        reply: Reply,
+    ) -> std::io::Result<(SocketAddr, JoinHandle<TestResult<SnmpMessage>>)> {
+        let agent = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = agent.local_addr()?;
+        Ok((addr, tokio::spawn(serve_snmp_get(agent, reply))))
+    }
+
+    async fn poll(target: SocketAddr, version: SnmpVersion, oid: &str) -> SnmpMonitorResponse {
+        poll_snmp_get(
+            target,
+            version,
+            "public",
+            &[oid.to_string()],
+            Duration::from_secs(5),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn poll_reads_values_and_system_info_from_the_agent() -> TestResult {
+        let (addr, agent) = start_snmp_agent(sys_descr_reply).await?;
+
+        let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
+
+        let request = joined(agent).await??;
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.total_attempts, Some(1));
+        assert_eq!(res.oid_responses.len(), 1);
+        assert_eq!(res.oid_responses[0].oid, SYS_DESCR);
+        assert_eq!(res.oid_responses[0].value, json!("OneUptime Mock Agent"));
+        assert_eq!(res.oid_responses[0].data_type, SnmpDataType::OctetString);
+        assert_eq!(
+            res.system_info.and_then(|s| s.sys_descr).as_deref(),
+            Some("OneUptime Mock Agent")
+        );
+        // A v2c GET for the OID with a NULL value under a positive Integer32 request-id.
+        assert_eq!(request.version, SnmpVersion::V2c);
+        assert_eq!(request.community.as_deref(), Some("public"));
+        assert_eq!(request.pdu_tag, PDU_GET_REQUEST);
+        assert!((1..=i64::from(i32::MAX)).contains(&request.request_id));
+        assert_eq!(request.varbinds, [vb(SYS_DESCR, SnmpValue::Null)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn poll_without_system_oids_reports_no_system_info() -> TestResult {
+        let (addr, agent) = start_snmp_agent(if_number_reply).await?;
+
+        let res = poll(addr, SnmpVersion::V1, "1.3.6.1.2.1.2.1.0").await;
+
+        assert_eq!(joined(agent).await??.version, SnmpVersion::V1);
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.oid_responses[0].value, json!(4));
+        assert_eq!(res.system_info, None);
+        Ok(())
+    }
+
+    /// Answers one request with a reply to another request, then with the real reply.
+    async fn serve_snmp_after_a_stale_reply(agent: UdpSocket) -> TestResult {
+        let mut buf = [0u8; 2048];
+        let (len, peer) = agent.recv_from(&mut buf).await?;
+        let id = decode_snmp_message(&buf[..len])?.request_id;
+        agent
+            .send_to(&sys_descr_response(id + 1, b"stale")?, peer)
+            .await?;
+        agent
+            .send_to(&sys_descr_response(id, b"real")?, peer)
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn poll_ignores_replies_to_other_requests() -> TestResult {
+        let agent = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = agent.local_addr()?;
+        let server = tokio::spawn(serve_snmp_after_a_stale_reply(agent));
+
+        let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
+
+        joined(server).await??;
+        // Regression: the first datagram used to be taken as the answer.
+        assert_eq!(
+            res.system_info.and_then(|s| s.sys_descr).as_deref(),
+            Some("real")
+        );
+        Ok(())
+    }
+
+    /// Receives one request and answers it from another address, as a firewall cluster
+    /// polled on its virtual IP or a multi-homed agent does.
+    async fn serve_snmp_from_another_address(agent: UdpSocket) -> TestResult {
+        let mut buf = [0u8; 2048];
+        let (len, peer) = agent.recv_from(&mut buf).await?;
+        let id = decode_snmp_message(&buf[..len])?.request_id;
+        let other_interface = UdpSocket::bind("127.0.0.2:0").await?;
+        other_interface
+            .send_to(&sys_descr_response(id, b"real")?, peer)
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn poll_accepts_the_reply_from_another_address() -> TestResult {
+        let agent = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = agent.local_addr()?;
+        let server = tokio::spawn(serve_snmp_from_another_address(agent));
+
+        let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
+
+        joined(server).await??;
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(
+            res.system_info.and_then(|s| s.sys_descr).as_deref(),
+            Some("real")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn poll_reports_agent_error_status() -> TestResult {
+        let (addr, agent) = start_snmp_agent(no_such_name_reply).await?;
+
+        let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
+
+        joined(agent).await??;
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(
+            res.failure_cause,
+            "SNMP agent returned error-status 2 at index 1"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn poll_reports_malformed_replies() -> TestResult {
+        let (addr, agent) = start_snmp_agent(garbage_reply).await?;
+
+        let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
+
+        joined(agent).await??;
+        assert!(!res.is_online);
+        assert_eq!(
+            res.failure_cause,
+            "malformed SNMP BER packet: invalid BER length"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn poll_times_out_on_silent_agents() -> TestResult {
+        let silent = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = silent.local_addr()?;
+
+        let res = poll_snmp_get(
+            addr,
+            SnmpVersion::V2c,
+            "public",
+            &[SYS_DESCR.to_string()],
             Duration::from_millis(50),
         )
         .await;
-        assert!(!bad_oid_res.is_online);
 
-        let err_agent = UdpSocket::bind("127.0.0.1:0").await?;
-        let err_addr = err_agent.local_addr()?;
-        tokio::spawn(async move {
-            let mut buf = [0u8; 512];
-            if let Ok((n, peer)) = err_agent.recv_from(&mut buf).await {
-                if let Ok(req) = decode_snmp_message(&buf[..n]) {
-                    if let Ok(r) = encode_snmp_v1_v2c_message(
-                        SnmpVersion::V2c,
-                        "public",
-                        PDU_GET_RESPONSE,
-                        req.request_id,
-                        2, // noSuchName errorStatus
-                        1,
-                        &[],
-                    ) {
-                        let _ = err_agent.send_to(&r, peer).await;
-                    }
-                }
-            }
-            if let Ok((_n, peer)) = err_agent.recv_from(&mut buf).await {
-                let _ = err_agent.send_to(&[0xff, 0xff], peer).await; // malformed BER
-            }
-        });
-        let err_stat_res = poll_snmp_get(
-            err_addr,
-            SnmpVersion::V2c,
-            "public",
-            &["1.3.6.1.2.1.1.1.0".to_string()],
-            Duration::from_secs(1),
-        )
-        .await;
-        assert!(!err_stat_res.is_online);
-        assert!(err_stat_res.failure_cause.contains("2"));
-
-        let bad_ber_res = poll_snmp_get(
-            err_addr,
-            SnmpVersion::V2c,
-            "public",
-            &["1.3.6.1.2.1.1.1.0".to_string()],
-            Duration::from_secs(1),
-        )
-        .await;
-        assert!(!bad_ber_res.is_online);
-
-        let silent_agent = UdpSocket::bind("127.0.0.1:0").await?;
-        let to_res = poll_snmp_get(
-            silent_agent.local_addr()?,
-            SnmpVersion::V2c,
-            "public",
-            &["1.3.6.1.2.1.1.1.0".to_string()],
-            Duration::from_millis(40),
-        )
-        .await;
-        assert!(!to_res.is_online);
-        assert_eq!(to_res.is_timeout, Some(true));
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(true));
+        assert_eq!(res.failure_cause, format!("SNMP poll to {addr} timed out"));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn poll_reports_send_failures() {
+        // Sending to the limited broadcast address without SO_BROADCAST is refused locally.
+        let res = poll(
+            SocketAddr::from(([255, 255, 255, 255], 161)),
+            SnmpVersion::V2c,
+            SYS_DESCR,
+        )
+        .await;
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(false));
+        assert!(
+            res.failure_cause.starts_with("UDP send failed: "),
+            "{}",
+            res.failure_cause
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_rejects_invalid_oids_before_sending() {
+        let res = poll(
+            SocketAddr::from(([127, 0, 0, 1], 161)),
+            SnmpVersion::V2c,
+            "not-an-oid",
+        )
+        .await;
+        assert!(!res.is_online);
+        assert_eq!(res.failure_cause, "invalid OID 'not-an-oid'");
+        assert_eq!(res.response_time_in_ms, 0.0);
     }
 }

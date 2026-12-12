@@ -21,3 +21,146 @@ fn oneuptime_home_binary_runs() -> Result<(), Box<dyn std::error::Error>> {
         .success());
     Ok(())
 }
+
+#[test]
+fn check_config_reads_the_env_file() -> Result<(), Box<dyn std::error::Error>> {
+    let env_file =
+        std::env::temp_dir().join(format!("oneuptime-home-{}-config.env", std::process::id()));
+    std::fs::write(&env_file, "# local overrides\nHOME_PORT=1555\n")?;
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime-home"))
+        .arg("--env-file")
+        .arg(&env_file)
+        .arg("--check-config")
+        .env_remove("PORT")
+        .env_remove("HOME_PORT")
+        .output();
+    std::fs::remove_file(&env_file)?;
+    let out = out?;
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8(out.stdout)?.contains("\"port\":1555"));
+    Ok(())
+}
+
+/// Kills the server if a test gives up on it, so a failure never leaves it running.
+#[cfg(unix)]
+struct Server(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Serves on a free loopback port, with `extra_env` set, until listening, sends `signal`, and
+/// returns the exit status and everything the server printed.
+#[cfg(unix)]
+fn serve_until_signalled(
+    signal: &str,
+    extra_env: &[(&str, &str)],
+) -> Result<(std::process::ExitStatus, String), Box<dyn std::error::Error>> {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_oneuptime-home"))
+            .args(["--port", &port.to_string(), "--disable-background-jobs"])
+            .env("BIND_HOST", "127.0.0.1")
+            .env("RUST_LOG", "info")
+            .env("NO_COLOR", "1")
+            .env_remove("TRUSTED_PROXY_HOPS")
+            .envs(extra_env.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let stdout = server.0.stdout.take().ok_or("no stdout")?;
+    let (lines_tx, lines) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = lines_tx.send(line);
+        }
+    });
+
+    let mut printed = String::new();
+    while !printed.contains("oneuptime-home listening") {
+        printed.push_str(&lines.recv_timeout(Duration::from_secs(60))?);
+        printed.push('\n');
+    }
+    let pid = server.0.id().to_string();
+    assert!(Command::new("kill")
+        .args([format!("-{signal}").as_str(), pid.as_str()])
+        .status()?
+        .success());
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = server.0.try_wait()? {
+            break status;
+        }
+        if Instant::now() > deadline {
+            return Err(format!("still running 60s after {signal}").into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    reader.join().map_err(|_| "stdout reader panicked")?;
+    for line in lines.try_iter() {
+        printed.push_str(&line);
+        printed.push('\n');
+    }
+    Ok((status, printed))
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_drains_the_server_and_exits_cleanly() -> Result<(), Box<dyn std::error::Error>> {
+    let (status, printed) = serve_until_signalled("TERM", &[])?;
+    assert!(status.success(), "{status}: {printed}");
+    assert!(
+        printed.contains("received SIGTERM; draining oneuptime-home"),
+        "{printed}"
+    );
+    assert!(printed.contains("stopped 127.0.0.1:"), "{printed}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn sigint_drains_the_server_and_exits_cleanly() -> Result<(), Box<dyn std::error::Error>> {
+    let (status, printed) = serve_until_signalled("INT", &[])?;
+    assert!(status.success(), "{status}: {printed}");
+    assert!(
+        printed.contains("received SIGINT; draining oneuptime-home"),
+        "{printed}"
+    );
+    assert!(printed.contains("stopped 127.0.0.1:"), "{printed}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn boot_says_each_setting_that_fell_back_to_its_default() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (status, printed) = serve_until_signalled(
+        "TERM",
+        &[
+            ("TRUSTED_PROXY_HOPS", "two"),
+            ("IS_DEVELOPMENT", "maybe"),
+            ("LOG_FORMAT", "yaml"),
+        ],
+    )?;
+    assert!(status.success(), "{status}: {printed}");
+    for said in [
+        "TRUSTED_PROXY_HOPS: invalid proxy hop count 'two'",
+        "IS_DEVELOPMENT: invalid boolean 'maybe', falling back to false",
+        "LOG_FORMAT: ",
+    ] {
+        assert!(printed.contains(said), "{said:?} missing from {printed}");
+    }
+    Ok(())
+}

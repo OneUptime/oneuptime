@@ -732,10 +732,21 @@ pub async fn check_external_status_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{loopback_ssrf_policy, serve};
     use axum::{routing::get, Json, Router};
-    use ou_http_kit::AllowlistEntry;
     use serde_json::json;
-    use tokio::net::TcpListener;
+
+    fn parse(
+        body: &str,
+        hint: ExternalStatusPageProviderType,
+        group: Option<&str>,
+        names: &[&str],
+    ) -> Result<ExternalStatusPageMonitorResponse, String> {
+        let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+        parse_status_page_payload(body, hint, group, &names, 1.0, Utc::now())
+    }
+
+    const AUTO: ExternalStatusPageProviderType = ExternalStatusPageProviderType::Auto;
 
     #[test]
     fn auto_detects_all_five_status_page_formats_and_component_scoping(
@@ -893,11 +904,7 @@ mod tests {
                 }))
             }),
         );
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let addr = serve(app).await?;
 
         let cfg = ExternalStatusPageConfig {
             url: format!("http://{addr}/api/v2/summary.json"),
@@ -905,11 +912,7 @@ mod tests {
             component_group_name: None,
             component_names: vec!["Web".to_string()],
             timeout: Duration::from_secs(2),
-            ssrf_policy: SsrfPolicy {
-                allow_private_networks: true,
-                allowlist: AllowlistEntry::parse("127.0.0.1/32").into_iter().collect(),
-                ..SsrfPolicy::default()
-            },
+            ssrf_policy: loopback_ssrf_policy(),
         };
         let res = check_external_status_page(&cfg).await;
         assert!(res.is_online);
@@ -917,11 +920,7 @@ mod tests {
 
         // Error branches: offline target & unparseable response payload
         let bad_app = Router::new().route("/bad", get(|| async { "not valid json or xml" }));
-        let bad_l = TcpListener::bind("127.0.0.1:0").await?;
-        let bad_addr = bad_l.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(bad_l, bad_app).await;
-        });
+        let bad_addr = serve(bad_app).await?;
 
         let mut bad_cfg = cfg.clone();
         bad_cfg.url = format!("http://{bad_addr}/bad");
@@ -1027,6 +1026,148 @@ mod tests {
             now
         )
         .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_json_is_reported_and_feed_hints_on_json_fall_back_to_atlassian(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let err = parse("{not json", AUTO, None, &[])
+            .err()
+            .ok_or("expected error")?;
+        assert!(err.starts_with("invalid status page JSON"), "{err}");
+
+        let body = json!({ "status": { "indicator": "major" } }).to_string();
+        let res = parse(&body, ExternalStatusPageProviderType::Rss, None, &[])?;
+        assert_eq!(res.provider.as_deref(), Some("Atlassian Statuspage"));
+        assert_eq!(res.overall_status, "major_outage");
+        Ok(())
+    }
+
+    #[test]
+    fn atlassian_payloads_missing_sections_or_ids_still_parse(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bare = parse(
+            &json!({ "status": { "indicator": "none" } }).to_string(),
+            AUTO,
+            None,
+            &[],
+        )?;
+        assert_eq!(bare.overall_status, "operational");
+        assert!(bare.component_statuses.is_empty());
+        assert_eq!(bare.active_incident_count, 0);
+
+        let no_ids = json!({
+            "components": [
+                { "name": "Core", "group": true },
+                { "name": "API", "group_id": "g1", "status": "major_outage" }
+            ]
+        })
+        .to_string();
+        let res = parse(&no_ids, AUTO, None, &[])?;
+        assert_eq!(res.component_statuses.len(), 1);
+        assert_eq!(res.component_statuses[0].name, "API");
+        // The group had no id, so the component cannot be linked to it.
+        assert_eq!(res.component_statuses[0].group_name, None);
+        Ok(())
+    }
+
+    #[test]
+    fn incident_io_without_components_derives_status_from_incidents(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ongoing = json!({ "ongoing_incidents": [{ "name": "Checkout down" }] }).to_string();
+        let res = parse(&ongoing, AUTO, None, &[])?;
+        assert_eq!(res.provider.as_deref(), Some("incident.io"));
+        assert_eq!(res.overall_status, "degraded");
+        assert_eq!(
+            res.active_incident_names,
+            Some(vec!["Checkout down".to_string()])
+        );
+
+        let quiet = parse(
+            &json!({ "ongoing_incidents": [] }).to_string(),
+            AUTO,
+            None,
+            &[],
+        )?;
+        assert_eq!(quiet.overall_status, "operational");
+        Ok(())
+    }
+
+    #[test]
+    fn oneuptime_payload_with_only_an_overall_status() -> Result<(), Box<dyn std::error::Error>> {
+        let body = json!({ "overallStatus": { "name": "Degraded" } }).to_string();
+        let res = parse(&body, AUTO, None, &[])?;
+        assert_eq!(res.provider.as_deref(), Some("OneUptime Status Page"));
+        assert_eq!(res.overall_status, "degraded");
+        assert!(res.component_statuses.is_empty());
+        assert_eq!(res.active_incident_count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn feeds_with_too_many_elements_are_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let items = "<i></i>".repeat(MAX_STATUS_FEED_XML_ELEMENTS);
+        let err = parse(&format!("<rss>{items}</rss>"), AUTO, None, &[])
+            .err()
+            .ok_or("expected error")?;
+        assert_eq!(err, "status feed XML exceeded maximum element limit");
+        Ok(())
+    }
+
+    #[test]
+    fn feed_items_with_unparseable_dates_count_as_active() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let feed = "<rss><channel><item><title>Outage</title><description>details</description>\
+                    <pubDate>yesterday-ish</pubDate><pubDate>2001-01-01T00:00:00Z</pubDate>\
+                    </item></channel></rss>";
+        let res = parse(feed, AUTO, None, &[])?;
+        assert_eq!(res.active_incident_names, Some(vec!["Outage".to_string()]));
+        assert_eq!(res.overall_status, "degraded");
+        Ok(())
+    }
+
+    #[test]
+    fn a_group_scope_alone_filters_components_and_reports_unknown_when_empty(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let body = json!({
+            "components": [
+                { "id": "g1", "name": "Core", "group": true },
+                { "id": "c1", "name": "API", "group_id": "g1", "status": "partial_outage" }
+            ],
+            "incidents": [{ "name": "Elsewhere", "status": "investigating", "components": [{ "name": "Billing" }] }]
+        })
+        .to_string();
+        let in_group = parse(&body, AUTO, Some("core"), &[])?;
+        assert_eq!(in_group.overall_status, "partial_outage");
+        assert_eq!(in_group.incidents_outside_scope_count, Some(1));
+        let empty_group = parse(&body, AUTO, Some("Payments"), &[])?;
+        assert_eq!(empty_group.overall_status, "unknown");
+        assert!(empty_group.component_statuses.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_check_reports_empty_bodies_and_keeps_names_when_offline(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let addr = serve(Router::new().route("/empty", get(|| async { "" }))).await?;
+        let mut cfg = ExternalStatusPageConfig {
+            url: format!("http://{addr}/empty"),
+            provider: AUTO,
+            component_group_name: None,
+            component_names: vec!["Web".to_string()],
+            timeout: Duration::from_secs(2),
+            ssrf_policy: loopback_ssrf_policy(),
+        };
+        let empty = check_external_status_page(&cfg).await;
+        assert!(!empty.is_online);
+        assert_eq!(empty.failure_cause, "status page returned empty body");
+
+        cfg.url = "http://127.0.0.1:1/down".to_string();
+        let offline = check_external_status_page(&cfg).await;
+        assert!(!offline.is_online);
+        assert_eq!(offline.component_names, Some(vec!["Web".to_string()]));
+        assert_eq!(offline.component_name.as_deref(), Some("Web"));
         Ok(())
     }
 }

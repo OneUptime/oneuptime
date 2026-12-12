@@ -19,7 +19,7 @@
         #tag-filter-container::-webkit-scrollbar{display:none;}
       </style>
       <a href="/blog" data-tag="all" class="tag-chip {{ (("tag-chip-active") if ((not (tagName))) else ("")) }}" aria-label="Show all posts">All</a>
-      {% for i in range(0, (allTags | length)) %}{% set t = allTags[i] %}{% set tagPath = blog_tag_path(t) %}{% if (not (tagPath)) %}{% endif %}{% set active = (((tagName) and (((tagName | lower) == (t | lower))))) %}
+      {% for i in range(0, (allTags | length)) %}{% set t = allTags[i] %}{% set tagPath = blog_tag_path(t) %}{% if (not (tagPath)) %}{% continue %}{% endif %}{% set active = (((tagName) and (((tagName | lower) == (t | lower))))) %}
         <a href="{{ tagPath }}" data-tag="{{ tagPath }}" class="tag-chip {{ (("tag-chip-active") if (active) else ("")) }}" aria-label="Filter by {{ t }}">{{ t }}</a>
       {% endfor %}
       <div id="no-tag-results" class="hidden px-3 py-1.5 text-xs text-gray-500">No tags match.</div>

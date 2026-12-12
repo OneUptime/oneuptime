@@ -17,3 +17,18 @@ pub use server::{
     build_home_router, HomeServerConfig, HomeState, DEFAULT_HSTS_MAX_AGE_SECONDS,
     DEFAULT_TRUSTED_PROXY_HOPS,
 };
+
+/// Helpers shared by the test suites.
+#[cfg(test)]
+pub(crate) mod test_support {
+    /// How long a test waits for a task it spawned to end.
+    const TASK_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Waits for `task` (a fake server, a background job) to end, failing the test after
+    /// [`TASK_LIMIT`] instead of hanging it when the task never does.
+    pub(crate) async fn joined<T>(
+        task: tokio::task::JoinHandle<T>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
+        Ok(tokio::time::timeout(TASK_LIMIT, task).await??)
+    }
+}

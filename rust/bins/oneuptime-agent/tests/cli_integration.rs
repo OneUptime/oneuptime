@@ -1,33 +1,38 @@
 //! Integration tests for `oneuptime-agent`.
 
-use std::process::Command;
-use std::time::Duration;
+use std::io::{BufRead, BufReader, Lines};
+use std::path::Path;
+use std::process::{Child, ChildStdout, Command, Stdio};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const BIN: &str = env!("CARGO_BIN_EXE_oneuptime-agent");
 
 #[test]
-fn oneuptime_agent_binary_runs() -> Result<(), Box<dyn std::error::Error>> {
-    let bin = env!("CARGO_BIN_EXE_oneuptime-agent");
-    assert!(Command::new(bin)
+fn check_config_succeeds_and_bad_input_fails() -> TestResult {
+    assert!(Command::new(BIN)
         .arg("--check-config")
         .output()?
         .status
         .success());
-    assert!(!Command::new(bin)
+    assert!(!Command::new(BIN)
         .args(["--collector", "bad"])
         .output()?
         .status
         .success());
-    assert!(!Command::new(bin)
+    assert!(!Command::new(BIN)
         .env("ENCRYPTION_SECRET_FILE", "/nonexistent/secret")
         .arg("--check-config")
         .output()?
         .status
         .success());
+    Ok(())
+}
 
-    // Configure + status + uninstall subcommands via binary
-    let dir = tempfile::tempdir()?;
-    let cfg_path = dir.path().join("config.json");
-    assert!(Command::new(bin)
-        .env("ONEUPTIME_AGENT_CONFIG_PATH", &cfg_path)
+/// Writes a host `config.json` at `path` through the `configure` subcommand.
+fn configure(path: &Path) -> TestResult {
+    let out = Command::new(BIN)
+        .env("ONEUPTIME_AGENT_CONFIG_PATH", path)
         .args([
             "configure",
             "--secret-key",
@@ -35,14 +40,21 @@ fn oneuptime_agent_binary_runs() -> Result<(), Box<dyn std::error::Error>> {
             "--oneuptime-url",
             "http://127.0.0.1:1",
         ])
-        .output()?
-        .status
-        .success());
-    assert!(cfg_path.exists());
+        .output()?;
+    assert!(out.status.success(), "{out:?}");
+    assert!(path.exists());
+    Ok(())
+}
 
-    // Spawn daemon and shut down cleanly via SIGTERM
-    let mut child = Command::new(bin)
-        .env("ONEUPTIME_AGENT_CONFIG_PATH", &cfg_path)
+/// A running daemon and the rest of its log.
+type Daemon = (Child, Lines<BufReader<ChildStdout>>);
+
+/// Starts the host daemon and returns once its health server is up. The signal
+/// handlers are installed before that, so the daemon can be signalled right away.
+fn start_daemon(config: &Path) -> Result<Daemon, Box<dyn std::error::Error>> {
+    let mut child = Command::new(BIN)
+        .env("ONEUPTIME_AGENT_CONFIG_PATH", config)
+        .env("RUST_LOG", "info")
         .args([
             "--collector",
             "host",
@@ -51,12 +63,40 @@ fn oneuptime_agent_binary_runs() -> Result<(), Box<dyn std::error::Error>> {
             "--health-port",
             "0",
         ])
+        .stdout(Stdio::piped())
         .spawn()?;
-    std::thread::sleep(Duration::from_millis(150));
-    let _ = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status();
+    let mut lines = BufReader::new(child.stdout.take().ok_or("stdout is piped")?).lines();
+    let ready = lines
+        .by_ref()
+        .map_while(Result::ok)
+        .any(|line| line.contains("started oneuptime-agent health HTTP server"));
+    assert!(ready, "the daemon exited before its health server started");
+    Ok((child, lines))
+}
+
+/// Sends `signal` to a daemon and asserts it exits successfully.
+fn stop_daemon_with(signal: &str) -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("config.json");
+    configure(&config)?;
+    let (mut child, lines) = start_daemon(&config)?;
+    assert!(Command::new("kill")
+        .args([signal, &child.id().to_string()])
+        .status()?
+        .success());
+    // Drain the log until the daemon closes stdout on exit.
+    lines.for_each(drop);
     let status = child.wait()?;
-    assert!(status.success());
+    assert!(status.success(), "{signal}: {status}");
     Ok(())
+}
+
+#[test]
+fn daemon_exits_cleanly_on_sigterm() -> TestResult {
+    stop_daemon_with("-TERM")
+}
+
+#[test]
+fn daemon_exits_cleanly_on_sigint() -> TestResult {
+    stop_daemon_with("-INT")
 }

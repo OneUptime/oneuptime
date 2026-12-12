@@ -163,14 +163,8 @@ impl GitHubStatsStore {
         // 1. Contributors walk (bounded to 10 pages of 100)
         let mut collected = Vec::new();
         let mut complete = false;
-        let mut next_url = Some(format!(
-            "{base}/repos/oneuptime/oneuptime/contributors?per_page=100&page=1"
-        ));
+        let mut url = format!("{base}/repos/oneuptime/oneuptime/contributors?per_page=100&page=1");
         for _ in 0..10 {
-            let url = match next_url.take() {
-                Some(u) => u,
-                None => break,
-            };
             let Ok(resp) = client.get(&url).send().await else {
                 break;
             };
@@ -191,10 +185,12 @@ impl GitHubStatsStore {
                 complete = true;
                 break;
             }
-            next_url = link_header_rel_url(link_hdr.as_deref(), "next");
-            if next_url.is_none() {
-                complete = true;
-                break;
+            match link_header_rel_url(link_hdr.as_deref(), "next") {
+                Some(next) => url = next,
+                None => {
+                    complete = true;
+                    break;
+                }
             }
         }
         self.keep_contributors(GitHubContributorsWalk {
@@ -305,6 +301,7 @@ pub fn commit_count_from_link_header(link: Option<&str>) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::joined;
     use axum::{http::HeaderValue, routing::get, Json, Router};
     use tokio::net::TcpListener;
 
@@ -424,13 +421,14 @@ mod tests {
         assert_eq!(store.contributors_count(), 1);
         assert_eq!(store.contributors()[0].login, "alice");
         let _ = tx1.send(());
-        let _ = server.await;
+        joined(server).await?;
 
         // Multi-page contributors pagination (page 1 -> page 2), commits without Link, missing stargazers_count
         let l2 = TcpListener::bind("127.0.0.1:0").await?;
         let a2 = l2.local_addr()?;
-        let page2_link =
-            format!("<http://{a2}/repos/oneuptime/oneuptime/contributors?page=2>; rel=\"next\"");
+        let page2_link = HeaderValue::from_str(&format!(
+            "<http://{a2}/repos/oneuptime/oneuptime/contributors?page=2>; rel=\"next\""
+        ))?;
         let err_app = Router::new()
             .route(
                 "/repos/oneuptime/oneuptime",
@@ -451,9 +449,7 @@ mod tests {
                                 )
                             } else {
                                 let mut h = axum::http::HeaderMap::new();
-                                if let Ok(v) = HeaderValue::from_str(&next_hdr) {
-                                    h.insert("link", v);
-                                }
+                                h.insert("link", next_hdr);
                                 (
                                     h,
                                     Json(vec![GitHubContributor {
@@ -484,7 +480,7 @@ mod tests {
         store.refresh_stats(&format!("http://{a2}")).await?;
         assert!(store.refresh_stars("http://127.0.0.1:1").await.is_err());
         let _ = tx2.send(());
-        let _ = s2.await;
+        joined(s2).await?;
 
         // Exercise zero-count guards, HTTP 500 stars, invalid JSON stars, malformed Link headers, and contributor errors
         store.set_stars(0);
@@ -526,7 +522,7 @@ mod tests {
         assert!(store.refresh_stars(&format!("http://{a3}")).await.is_err());
         store.refresh_stats(&format!("http://{a3}")).await?;
         let _ = tx3.send(());
-        let _ = s3.await;
+        joined(s3).await?;
 
         let star_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let star_calls_c = std::sync::Arc::clone(&star_calls);
@@ -572,7 +568,7 @@ mod tests {
         // Unreachable base exercises network error path in refresh_stats
         store.refresh_stats("http://127.0.0.1:1").await?;
         let _ = tx4.send(());
-        let _ = s4.await;
+        joined(s4).await?;
 
         Ok(())
     }

@@ -2,10 +2,10 @@
 //! bucketing), same-origin & JSON checks, honeypot trap, and email dispatch
 //! (`packages/Home/Utils/ResellerInquiry.ts`, `FixedWindowRateLimiter.ts`, `API/ResellerInquiryAPI.ts`, `#13773`).
 
+use crate::templates::encode_uri_component;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use parking_lot::Mutex;
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -32,6 +32,9 @@ pub const FOREIGN_PAGE_MESSAGE: &str =
 pub const NOT_JSON_MESSAGE: &str = "Please send the form as JSON.";
 pub const TOO_MANY_FROM_SENDER_MESSAGE: &str =
     "You have sent several messages in a short time. Please try again later.";
+/// Logged when the overall limit refuses its first inquiry of a window.
+const OVERALL_LIMIT_WARNING: &str =
+    "Reseller inquiry: exceeded overall hourly limit; refusing until window ends.";
 pub const TOO_MANY_OVERALL_MESSAGE: &str =
     "We are getting more messages than usual. Please try again later.";
 pub const NOT_SENT_MESSAGE: &str =
@@ -145,17 +148,18 @@ impl FixedWindowRateLimiter {
         };
 
         if needs_reset {
-            inner.windows.remove(key);
-            while inner.windows.len() >= self.max_keys {
-                let Some((oldest_key, oldest_gen)) = inner.order.pop_front() else {
-                    break;
-                };
-                if inner
-                    .windows
+            let LimiterInner { windows, order, .. } = &mut *inner;
+            windows.remove(key);
+            // Evict oldest keys until there is room. Every tracked key has its own entry in
+            // `order`; entries whose key was since reset or evicted are skipped.
+            while let Some((oldest_key, oldest_gen)) =
+                order.pop_front_if(|_| windows.len() >= self.max_keys)
+            {
+                if windows
                     .get(&oldest_key)
                     .is_some_and(|w| w.generation == oldest_gen)
                 {
-                    inner.windows.remove(&oldest_key);
+                    windows.remove(&oldest_key);
                 }
             }
             inner.next_gen = inner.next_gen.wrapping_add(1);
@@ -422,10 +426,8 @@ pub fn is_acceptable_website(value: &str) -> bool {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return false;
     }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let labels: Vec<&str> = host.split('.').collect();
+    // http(s) URLs always parse with a host.
+    let labels: Vec<&str> = parsed.host_str().unwrap_or_default().split('.').collect();
     labels.len() >= 2 && labels.iter().all(|l| !l.is_empty())
 }
 
@@ -565,9 +567,9 @@ pub fn truncate_text(text: &str, limit: usize) -> String {
 /// Builds the email payload sent to `POST /api/notification/email/send`.
 pub fn build_reseller_inquiry_email_payload(inquiry: &ResellerInquiry, inbox: &str) -> Value {
     let at = inquiry.email.rfind('@').unwrap_or(0);
-    let local_enc = utf8_percent_encode(&inquiry.email[..at], NON_ALPHANUMERIC).to_string();
-    let dom_enc = utf8_percent_encode(&inquiry.email[at + 1..], NON_ALPHANUMERIC).to_string();
-    let subj_enc = utf8_percent_encode(REPLY_SUBJECT, NON_ALPHANUMERIC).to_string();
+    let local_enc = encode_uri_component(&inquiry.email[..at]);
+    let dom_enc = encode_uri_component(&inquiry.email[at + 1..]);
+    let subj_enc = encode_uri_component(REPLY_SUBJECT);
     let reply_url = format!("mailto:{local_enc}@{dom_enc}?subject={subj_enc}");
 
     json!({
@@ -802,10 +804,9 @@ impl ResellerInquiryService {
 
         let overall_decision = self.overall.consume("all");
         if !overall_decision.allowed {
+            // Once per window: a flood of refusals is not a flood of log lines.
             if overall_decision.is_first_refusal_in_window {
-                tracing::warn!(
-                    "Reseller inquiry: exceeded overall hourly limit; refusing until window ends."
-                );
+                tracing::warn!("{OVERALL_LIMIT_WARNING}");
             }
             return json_answer(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -849,20 +850,18 @@ fn json_answer(
     body: ResellerInquiryAnswer,
     retry_after_seconds: Option<u64>,
 ) -> Response {
-    let serialized = serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_string());
     let mut resp = (
         status,
         [
             (header::CONTENT_TYPE, "application/json; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        serialized,
+        axum::Json(body),
     )
         .into_response();
     if let Some(sec) = retry_after_seconds {
-        if let Ok(v) = HeaderValue::from_str(&sec.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, v);
-        }
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(sec));
     }
     resp
 }
@@ -870,8 +869,68 @@ fn json_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::joined;
     use http_body_util::BodyExt;
+    use std::cell::RefCell;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+
+    thread_local! {
+        /// The messages logged on this thread while a capture runs.
+        static CAPTURED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    /// Hands every event to the capture running on the thread that logged it, if any.
+    struct CaptureLayer;
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            let mut message = String::new();
+            event.record(
+                &mut |_: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    message.push_str(&format!("{value:?}"));
+                },
+            );
+            CAPTURED.with_borrow_mut(|captured| captured.as_mut().map(|lines| lines.push(message)));
+        }
+    }
+
+    /// Runs `work` and returns what it logged on this thread.
+    ///
+    /// The capturing subscriber is the global one, set once, so every callsite is always of
+    /// interest to it. A per-test `set_default` subscriber can lose events instead: a callsite
+    /// another test thread registers while no subscriber wants it is cached as never enabled.
+    async fn capture_logs<F: std::future::Future>(work: F) -> (F::Output, Vec<String>) {
+        static INSTALLED: OnceLock<()> = OnceLock::new();
+        INSTALLED.get_or_init(|| {
+            let subscriber = tracing_subscriber::registry().with(CaptureLayer);
+            let _ = tracing::subscriber::set_global_default(subscriber);
+        });
+        // A callsite cached as never enabled before the subscriber was set is asked again.
+        tracing::callsite::rebuild_interest_cache();
+        CAPTURED.set(Some(Vec::new()));
+        let output = work.await;
+        (output, CAPTURED.take().unwrap_or_default())
+    }
+
+    #[test]
+    fn the_reply_link_encodes_each_part_as_encode_uri_component_does() {
+        let inquiry = ResellerInquiry {
+            name: "Jane O'Neil".into(),
+            email: "jane.o'neil+test@acme.co.kr".into(),
+            company: "Acme Korea".into(),
+            website: "acme.kr".into(),
+            regions: "South Korea".into(),
+            message: "Hello".into(),
+        };
+        let mail = build_reseller_inquiry_email_payload(&inquiry, "sales@oneuptime.com");
+        // Utils/ResellerInquiry.ts getReplyMailtoUrl, as Node writes it for this address.
+        assert_eq!(
+            mail["vars"]["replyUrl"],
+            "mailto:jane.o'neil%2Btest@acme.co.kr?subject=Your%20reseller%20inquiry"
+        );
+    }
 
     #[test]
     fn rate_limiter_evicts_oldest_and_resets_window_and_buckets_ipv6(
@@ -882,12 +941,8 @@ mod tests {
 
         let now = Arc::new(AtomicU64::new(10_000));
         let now_clone = now.clone();
-        let limiter = FixedWindowRateLimiter::new(
-            2,
-            5_000,
-            2,
-            Some(Arc::new(move || now_clone.load(Ordering::Relaxed))),
-        )?;
+        let clock: ClockFn = Arc::new(move || now_clone.load(Ordering::Relaxed));
+        let limiter = FixedWindowRateLimiter::new(2, 5_000, 2, Some(clock))?;
 
         assert!(limiter.consume("a").allowed);
         assert!(limiter.consume("a").allowed);
@@ -1052,9 +1107,15 @@ mod tests {
             "regions": "South Korea, Japan",
             "message": "Hello\nWorld"
         }));
-        let ResellerInquiryParseResult::Valid(inq) = parsed else {
-            return;
+        let inq = ResellerInquiry {
+            name: "Jane Kim".into(),
+            email: "jane@acme.com".into(),
+            company: "Acme Korea".into(),
+            website: "acme.kr".into(),
+            regions: "South Korea, Japan".into(),
+            message: "Hello\nWorld".into(),
         };
+        assert_eq!(parsed, ResellerInquiryParseResult::Valid(inq.clone()));
         let mail = build_reseller_inquiry_email_payload(&inq, "sales@oneuptime.com");
         assert_eq!(mail["toEmail"], "sales@oneuptime.com");
         assert_eq!(mail["subject"], "Reseller inquiry: Acme Korea");
@@ -1234,8 +1295,13 @@ mod tests {
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, mail_app).await;
+            axum::serve(listener, mail_app)
+                .with_graceful_shutdown(async move {
+                    let _ = stop_rx.await;
+                })
+                .await
         });
         let http_ok = ResellerInquiryService::new(
             Some("partners@oneuptime.com"),
@@ -1259,7 +1325,54 @@ mod tests {
                 .status(),
             StatusCode::BAD_GATEWAY
         );
-        srv.abort();
+        let _ = stop_tx.send(());
+        joined(srv).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_the_first_overall_refusal_in_a_window_is_logged(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ok_sender: ResellerMailSender = Arc::new(|_payload| Box::pin(async { Ok(()) }));
+        let svc = ResellerInquiryService::with_sender(
+            "sales@oneuptime.com".into(),
+            None,
+            5,
+            1,
+            60_000,
+            None,
+            ok_sender,
+        )?;
+        let mut json_hdrs = HeaderMap::new();
+        json_hdrs.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        let body = serde_json::to_vec(&json!({
+            "name": "Jane",
+            "email": "jane@acme.com",
+            "company": "Acme",
+            "regions": "EU"
+        }))?;
+
+        let (statuses, logged) = capture_logs(async {
+            let mut statuses = Vec::new();
+            for ip in ["10.0.0.1", "10.0.0.2", "10.0.0.3"] {
+                statuses.push(svc.handle_post(&json_hdrs, Some(ip), &body).await.status());
+            }
+            statuses
+        })
+        .await;
+
+        assert_eq!(
+            statuses,
+            [
+                StatusCode::OK,
+                StatusCode::TOO_MANY_REQUESTS,
+                StatusCode::TOO_MANY_REQUESTS
+            ]
+        );
+        assert_eq!(logged, [OVERALL_LIMIT_WARNING]);
         Ok(())
     }
 }

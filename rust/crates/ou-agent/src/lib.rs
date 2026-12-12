@@ -60,6 +60,148 @@ pub fn build_default_registry() -> CollectorRegistry {
     registry
 }
 
+/// Helpers shared by the collector test suites.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Router;
+    use flate2::read::GzDecoder;
+    use parking_lot::Mutex;
+    use serde_json::Value;
+    use std::collections::VecDeque;
+    use std::fs::{self, File};
+    use std::future::IntoFuture;
+    use std::io::{self, Read};
+    use std::path::Path;
+    use std::sync::{Arc, Once};
+    use std::thread::{self, ThreadId};
+    use tempfile::NamedTempFile;
+    use tokio::net::TcpListener;
+    use tracing_subscriber::fmt::writer::OptionalWriter;
+
+    /// The file each capturing test thread's events go to.
+    static CAPTURES: Mutex<Vec<(ThreadId, File)>> = Mutex::new(Vec::new());
+    static INSTALL: Once = Once::new();
+
+    /// Captures this thread's `tracing` output (DEBUG and above) until dropped, so
+    /// tests can assert on what a code path logged.
+    ///
+    /// One process-wide subscriber writes every event to the file of the thread that
+    /// emitted it. A per-thread default subscriber lost events whenever tests ran in
+    /// parallel: while a single dispatcher is registered, `tracing` decides whether a
+    /// callsite is wanted from the registering thread's default alone, so a callsite
+    /// first reached on a thread that captured nothing was cached as never wanted, and
+    /// the capturing test's own event there was dropped.
+    pub(crate) struct LogCapture {
+        file: NamedTempFile,
+    }
+
+    impl LogCapture {
+        pub(crate) fn start() -> io::Result<Self> {
+            INSTALL.call_once(|| {
+                let subscriber = tracing_subscriber::fmt()
+                    .with_max_level(tracing::Level::DEBUG)
+                    .with_ansi(false)
+                    .with_writer(capture_writer)
+                    .finish();
+                // Fails only if a global subscriber is already set; none else is here.
+                let _ = tracing::subscriber::set_global_default(subscriber);
+            });
+            // A callsite reached while the subscriber was being installed may have cached
+            // "never wanted"; ask every callsite again.
+            tracing::callsite::rebuild_interest_cache();
+            let file = NamedTempFile::new()?;
+            CAPTURES
+                .lock()
+                .push((thread::current().id(), file.reopen()?));
+            Ok(Self { file })
+        }
+
+        /// Everything this thread logged since `start`.
+        pub(crate) fn text(&self) -> io::Result<String> {
+            fs::read_to_string(self.file.path())
+        }
+    }
+
+    impl Drop for LogCapture {
+        fn drop(&mut self) {
+            let me = thread::current().id();
+            CAPTURES.lock().retain(|(id, _)| *id != me);
+        }
+    }
+
+    /// The emitting thread's capture file, or nowhere when that thread captures nothing.
+    fn capture_writer() -> OptionalWriter<File> {
+        let me = thread::current().id();
+        CAPTURES
+            .lock()
+            .iter()
+            .find(|(id, _)| *id == me)
+            .and_then(|(_, file)| file.try_clone().ok())
+            .map_or_else(OptionalWriter::none, OptionalWriter::some)
+    }
+
+    /// A fake OTLP logs endpoint answering each request with the next status of `answers`
+    /// (200 once they run out), and keeping the JSON body of every request it accepted.
+    pub(crate) async fn scripted_otlp(
+        answers: &[u16],
+    ) -> io::Result<(String, Arc<Mutex<Vec<Value>>>)> {
+        let answers = Arc::new(Mutex::new(answers.iter().copied().collect::<VecDeque<_>>()));
+        let accepted = Arc::new(Mutex::new(Vec::new()));
+        let sink = accepted.clone();
+        let app = Router::new().route(
+            "/otlp/v1/logs",
+            post(move |body: Bytes| {
+                let (answers, sink) = (answers.clone(), sink.clone());
+                async move {
+                    let status = answers.lock().pop_front().unwrap_or(200);
+                    if status == 200 {
+                        let mut text = String::new();
+                        let _ = GzDecoder::new(&body[..]).read_to_string(&mut text);
+                        sink.lock()
+                            .push(serde_json::from_str(&text).unwrap_or_default());
+                    }
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::OK)
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok((format!("http://{addr}"), accepted))
+    }
+
+    /// How long a test waits for a task it spawned to end.
+    const TASK_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Waits for `task` (a collector run, a fake server) to end, failing the test after
+    /// [`TASK_LIMIT`] instead of hanging it when the task never does.
+    pub(crate) async fn joined<T>(
+        task: tokio::task::JoinHandle<T>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
+        Ok(tokio::time::timeout(TASK_LIMIT, task).await??)
+    }
+
+    /// Writes an executable `/bin/sh` script at `path`.
+    ///
+    /// A child process writes it, so this process never holds it open for writing:
+    /// exec'ing a file fails with ETXTBSY ("Text file busy") while any process has it
+    /// open for writing, and a child another test thread is forking right then holds a
+    /// copy of every descriptor open here until it execs.
+    pub(crate) fn write_script(path: &Path, body: &str) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$0""#])
+            .arg(path)
+            .arg(body)
+            .status()?;
+        assert!(written.success(), "could not write {}", path.display());
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

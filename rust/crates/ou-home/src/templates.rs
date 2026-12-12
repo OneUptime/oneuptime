@@ -2,9 +2,15 @@
 //! plus JS/EJS parity helpers (`#13771`).
 
 use chrono::{Datelike, Utc};
+use minijinja::value::ValueKind;
 use minijinja::{AutoEscape, Environment, Error as JinjaError, ErrorKind, Output, State, Value};
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use regex_automata::meta::Regex;
+use regex_automata::util::captures::Captures;
+use regex_automata::util::syntax;
+use regex_automata::Span;
 use serde_json::Value as JsonValue;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -98,10 +104,11 @@ impl TemplateEngine {
                 AutoEscape::None
             }
         });
-        // Match EJS `escapeXML` (escapes `& < > " '` without rewriting `/` to `&#x2f;`).
+        // Match EJS `escapeXML` (escapes `& < > " '` without rewriting `/` to `&#x2f;`), and
+        // write each value as EJS does: `String(value)`, with null and undefined as nothing.
         env.set_formatter(|out, state, value| {
             if !value.is_safe() && matches!(state.auto_escape(), AutoEscape::Html) {
-                write_ejs_escaped_html(out, &value.to_string())
+                write_ejs_escaped_html(out, &value_to_js_string(value))
             } else {
                 minijinja::escape_formatter(out, state, value)
             }
@@ -165,12 +172,12 @@ fn register_helpers(
         "include_partial",
         |state: &State<'_, '_>, path: String, locals: Option<Value>| -> Result<Value, JinjaError> {
             let tmpl = state.env().get_template(&path)?;
-            let mut merged: BTreeMap<String, Value> = BTreeMap::new();
-            for key in state.exports() {
-                if let Some(val) = state.lookup(key) {
-                    merged.insert(key.to_string(), val);
-                }
-            }
+            // Every exported name resolves in the current frame.
+            let mut merged: BTreeMap<String, Value> = state
+                .exports()
+                .into_iter()
+                .filter_map(|key| state.lookup(key).map(|val| (key.to_string(), val)))
+                .collect();
             // Also propagate known site-wide and page-level variables from the parent context.
             for key in [
                 "homeUrl",
@@ -243,13 +250,11 @@ fn register_helpers(
                 }
             }
             if let Some(extra) = locals {
-                if let Ok(iter) = extra.try_iter() {
-                    for k in iter {
-                        if let Some(k_str) = k.as_str() {
-                            if let Ok(v) = extra.get_item(&k) {
-                                merged.insert(k_str.to_string(), v);
-                            }
-                        }
+                // Only string keys of an iterable `locals` are merged. `get_item` fails only
+                // on an undefined value, which iterates as empty.
+                for k in extra.try_iter().into_iter().flatten() {
+                    if let Some(k_str) = k.as_str() {
+                        merged.insert(k_str.to_string(), extra.get_item(&k).unwrap_or_default());
                     }
                 }
             }
@@ -343,21 +348,8 @@ fn register_helpers(
 
     env.add_function(
         "js_replace",
-        |s: Value, pattern: String, replacement: String| -> String {
-            let text = value_to_js_string(&s);
-            if pattern.starts_with('/') && pattern.len() > 2 {
-                if let Some(last_slash) = pattern.rfind('/') {
-                    if last_slash > 0 {
-                        let body = &pattern[1..last_slash];
-                        let flags = &pattern[last_slash + 1..];
-                        if flags.contains('g') {
-                            return text.replace(body, &replacement);
-                        }
-                        return text.replacen(body, &replacement, 1);
-                    }
-                }
-            }
-            text.replacen(&pattern, &replacement, 1)
+        |s: Value, pattern: String, replacement: String| -> Result<String, JinjaError> {
+            js_replace(&value_to_js_string(&s), &pattern, &replacement)
         },
     );
 
@@ -388,9 +380,11 @@ fn register_helpers(
 
     env.add_function("js_concat", |a: Value, b: Value| -> Value {
         let mut items: Vec<Value> = a.try_iter().map(Iterator::collect).unwrap_or_default();
-        if let Ok(iter) = b.try_iter() {
-            items.extend(iter);
-        } else if !b.is_undefined() && !b.is_none() {
+        // `Array.prototype.concat` spreads an array and appends anything else whole: a string,
+        // a number, an object, `null` and `undefined` alike.
+        if matches!(b.kind(), ValueKind::Seq | ValueKind::Iterable) {
+            items.extend(b.try_iter().into_iter().flatten());
+        } else {
             items.push(b);
         }
         Value::from(items)
@@ -408,13 +402,10 @@ fn register_helpers(
         "js_set_key",
         |obj: Value, key: Value, val: Value| -> Value {
             let mut map: BTreeMap<String, Value> = BTreeMap::new();
-            if let Ok(iter) = obj.try_iter() {
-                for k in iter {
-                    if let Some(ks) = k.as_str() {
-                        if let Ok(existing) = obj.get_item(&k) {
-                            map.insert(ks.to_string(), existing);
-                        }
-                    }
+            // `get_item` fails only on an undefined value, which iterates as empty.
+            for k in obj.try_iter().into_iter().flatten() {
+                if let Some(ks) = k.as_str() {
+                    map.insert(ks.to_string(), obj.get_item(&k).unwrap_or_default());
                 }
             }
             map.insert(value_to_js_string(&key), val);
@@ -437,26 +428,13 @@ fn register_helpers(
         Value::from_object(map)
     });
 
-    env.add_function("js_regex_test", |pattern: String, target: Value| -> bool {
-        let text = value_to_js_string(&target);
-        if pattern.contains("<h2") {
-            let lower = text.to_ascii_lowercase();
-            return lower.contains("<h2>")
-                || lower.contains("<h2 ")
-                || lower.contains("<h2\t")
-                || lower.contains("<h2\n");
-        }
-        let body = pattern
-            .strip_prefix('/')
-            .and_then(|s| s.rsplit_once('/').map(|(b, _)| b))
-            .unwrap_or(&pattern);
-        if pattern.ends_with("/i") {
-            text.to_ascii_lowercase()
-                .contains(&body.to_ascii_lowercase())
-        } else {
-            text.contains(body)
-        }
-    });
+    env.add_function(
+        "js_regex_test",
+        |pattern: String, target: Value| -> Result<bool, JinjaError> {
+            let text = value_to_js_string(&target);
+            Ok(JsPattern::parse(&pattern)?.regex.is_match(text.as_str()))
+        },
+    );
 
     env.add_function("js_max", |a: Value, b: Value| -> Value {
         let ai = a.as_i64().unwrap_or(0);
@@ -499,15 +477,17 @@ fn register_helpers(
     });
 
     env.add_function("current_year", || -> i32 { Utc::now().year() });
-    env.add_function("current_date", || -> String { Utc::now().to_rfc3339() });
+    // `new Date().toLocaleString('en-US', { month: 'long', year: 'numeric' })`.
+    env.add_function("current_month_year", || -> String {
+        Utc::now().format("%B %Y").to_string()
+    });
 
     env.add_function("format_locale_number", |v: Value| -> String {
         format_en_us_number(v.as_i64().unwrap_or(0))
     });
 
     env.add_function("encode_uri_component", |s: Value| -> String {
-        let raw = value_to_js_string(&s);
-        utf8_percent_encode(&raw, NON_ALPHANUMERIC).to_string()
+        encode_uri_component(&value_to_js_string(&s))
     });
 
     // --- Pure Home template helpers ---
@@ -581,11 +561,13 @@ fn register_helpers(
         }
     });
 
+    // `name.split(' ').map((part) => part.charAt(0)).slice(0, 2).join('')`: an empty part
+    // (two spaces) still takes one of the two places.
     env.add_function("initials_of", |name: Value| -> String {
         value_to_js_string(&name)
             .split(' ')
-            .filter_map(|part| part.chars().next())
             .take(2)
+            .filter_map(|part| part.chars().next())
             .collect()
     });
 
@@ -649,13 +631,175 @@ fn register_helpers(
     });
 }
 
+/// A pattern argument as the EJS converter writes it: a JavaScript regex literal becomes the
+/// string `/body/flags`; any other string is matched as written.
+///
+/// The body runs on the `regex` dialect, which reads every pattern the templates use as
+/// JavaScript does. It differs on `\<` and `\>` (word boundaries here, plain `<` and `>` in
+/// JavaScript) and on `\d`, `\w` and `\b`, which here also count non-ASCII digits and letters.
+struct JsPattern {
+    regex: Regex,
+    /// The `g` flag: every match is replaced, not only the first.
+    global: bool,
+}
+
+impl JsPattern {
+    fn parse(pattern: &str) -> Result<Self, JinjaError> {
+        let (body, flags) = match regex_literal(pattern) {
+            Some((body, flags)) => (Cow::Borrowed(body), flags),
+            None => (Cow::Owned(escape_regex(pattern)), ""),
+        };
+        if flags.contains('y') {
+            let message = format!("{pattern}: the sticky flag is not supported");
+            return Err(JinjaError::new(ErrorKind::InvalidOperation, message));
+        }
+        // As in JavaScript, `.` matches neither `\r` nor `\n`, and `m` makes `^` and `$` match at both.
+        let syntax = syntax::Config::new()
+            .case_insensitive(flags.contains('i'))
+            .multi_line(flags.contains('m'))
+            .dot_matches_new_line(flags.contains('s'))
+            .crlf(true);
+        let regex = Regex::builder()
+            .syntax(syntax)
+            .build(&body)
+            .map_err(|err| {
+                JinjaError::new(ErrorKind::InvalidOperation, format!("{pattern}: {err}"))
+            })?;
+        Ok(Self {
+            regex,
+            global: flags.contains('g'),
+        })
+    }
+}
+
+/// Splits `/body/flags` into its body and flags; `None` for a string that is not a regex literal.
+fn regex_literal(pattern: &str) -> Option<(&str, &str)> {
+    let (body, flags) = pattern.strip_prefix('/')?.rsplit_once('/')?;
+    let flags_only = flags.chars().all(|flag| "dgimsuvy".contains(flag));
+    (!body.is_empty() && flags_only).then_some((body, flags))
+}
+
+/// Escapes the characters a regex reads as syntax, so the pattern matches the text as written.
+fn escape_regex(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(ch) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+/// `String.prototype.replace`: the first match, or every match under the `g` flag, replaced by
+/// `template` with its `$` patterns expanded.
+fn js_replace(text: &str, pattern: &str, template: &str) -> Result<String, JinjaError> {
+    let pattern = JsPattern::parse(pattern)?;
+    let limit = if pattern.global { usize::MAX } else { 1 };
+    let matches = pattern
+        .regex
+        .captures_iter(text)
+        .filter_map(|caps| Some((caps.get_group(0)?, caps)));
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (found, caps) in matches.take(limit) {
+        out.push_str(&text[copied..found.start]);
+        push_substitution(&mut out, template, text, found, &caps);
+        copied = found.end;
+    }
+    out.push_str(&text[copied..]);
+    Ok(out)
+}
+
+/// Appends `template` with JavaScript's replacement patterns expanded (`GetSubstitution`):
+/// `$$`, `$&`, `` $` ``, `$'`, `$1` to `$99` and, when the regex names a group, `$<name>`.
+fn push_substitution(out: &mut String, template: &str, text: &str, found: Span, caps: &Captures) {
+    let groups = caps.group_len().saturating_sub(1);
+    let named = caps
+        .group_info()
+        .all_names()
+        .any(|(_, _, name)| name.is_some());
+    let group = |index: usize| caps.get_group(index).map_or("", |span| &text[span]);
+    let mut rest = template;
+    while let Some(dollar) = rest.find('$') {
+        out.push_str(&rest[..dollar]);
+        let after = &rest[dollar + 1..];
+        let (expanded, used) = match after.as_bytes().first() {
+            Some(b'$') => ("$", 1),
+            Some(b'&') => (&text[found], 1),
+            Some(b'`') => (&text[..found.start], 1),
+            Some(b'\'') => (&text[found.end..], 1),
+            Some(b'0'..=b'9') => {
+                // Two digits name a group when there are that many; otherwise the first digit alone.
+                let in_range =
+                    |digits: &str| digits.parse().ok().filter(|n| (1..=groups).contains(n));
+                match (after.get(..2).and_then(in_range), in_range(&after[..1])) {
+                    (Some(index), _) => (group(index), 2),
+                    (None, Some(index)) => (group(index), 1),
+                    (None, None) => ("$", 0),
+                }
+            }
+            Some(b'<') if named => match after.find('>') {
+                Some(close) => {
+                    let name = &after[1..close];
+                    (
+                        caps.get_group_by_name(name).map_or("", |span| &text[span]),
+                        close + 1,
+                    )
+                }
+                None => ("$", 0),
+            },
+            _ => ("$", 0),
+        };
+        out.push_str(expanded);
+        rest = &after[used..];
+    }
+    out.push_str(rest);
+}
+
+/// What JavaScript's `encodeURIComponent` writes as it is: letters, digits and `-_.!~*'()`.
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+/// JavaScript's `encodeURIComponent`: every other character as `%XX` escapes of its UTF-8.
+pub fn encode_uri_component(text: &str) -> String {
+    utf8_percent_encode(text, URI_COMPONENT).to_string()
+}
+
+/// A value as JavaScript's `String(value)` writes it, with null and undefined as nothing
+/// (as EJS writes them). minijinja itself writes `True`, `None` and `4.0`.
 fn value_to_js_string(v: &Value) -> String {
-    if v.is_undefined() || v.is_none() {
-        String::new()
-    } else if let Some(s) = v.as_str() {
-        s.to_string()
+    match v.kind() {
+        ValueKind::Undefined | ValueKind::None => String::new(),
+        ValueKind::Bool => String::from(if v.is_true() { "true" } else { "false" }),
+        ValueKind::Number if !v.is_integer() => {
+            js_number_string(f64::try_from(v.clone()).unwrap_or(f64::NAN))
+        }
+        _ => v
+            .as_str()
+            .map_or_else(|| v.to_string(), ToString::to_string),
+    }
+}
+
+/// A non-integer number as JavaScript writes it: whole values without a decimal point, `-0`
+/// as `0`, and the infinities by name. Like JavaScript it writes the shortest digits that
+/// read back as the same number; unlike it, it never switches to exponent notation (which
+/// JavaScript does below 1e-6 and from 1e21 up, sizes no page shows).
+fn js_number_string(n: f64) -> String {
+    if n.is_infinite() {
+        String::from(if n > 0.0 { "Infinity" } else { "-Infinity" })
+    } else if n == 0.0 {
+        String::from("0")
     } else {
-        v.to_string()
+        n.to_string()
     }
 }
 
@@ -737,17 +881,353 @@ pub fn custom_template_error(template: &str, message: impl Into<String>) -> Temp
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn test_engine() -> Result<TemplateEngine, TemplateError> {
-        TemplateEngine::new(
+    /// Resolvers shared by every test engine: assets get a fixed `?v=` and tags a `/blog/tag/` path.
+    pub(crate) fn test_resolvers() -> (StaticUrlResolver, BlogTagPathResolver) {
+        (
             Arc::new(|p| format!("{p}?v=test12345678")),
             Arc::new(|tag| {
                 let trimmed = tag.trim().to_lowercase().replace(' ', "-");
                 (!trimmed.is_empty()).then(|| format!("/blog/tag/{trimmed}"))
             }),
         )
+    }
+
+    pub(crate) fn test_engine() -> Result<TemplateEngine, TemplateError> {
+        let (static_url, tag_path) = test_resolvers();
+        TemplateEngine::new(static_url, tag_path)
+    }
+
+    /// Renders `source` (registered as `_test.txt`) on a fresh test engine.
+    fn render_source(
+        source: &'static str,
+        context: &JsonValue,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let mut engine = test_engine()?;
+        engine.env.add_template(
+            "_child.txt",
+            "seo={{ seo }}|top={{ top }}|extra={{ extra }}",
+        )?;
+        engine.env.add_template("_test.txt", source)?;
+        Ok(engine.render("_test.txt", context)?)
+    }
+
+    #[test]
+    fn asset_and_tag_resolvers_reach_templates() -> Result<(), Box<dyn std::error::Error>> {
+        let out = render_source(
+            "{{ home_script_url('/js/nav.js') }}|{{ blog_tag_path('Open Telemetry') }}|{{ blog_tag_path(' ') is none }}",
+            &serde_json::json!({}),
+        )?;
+        assert_eq!(
+            out,
+            "/js/nav.js?v=test12345678|/blog/tag/open-telemetry|True"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn include_partial_passes_exports_and_defined_page_variables(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // A top-level `set` is exported to the partial; a page variable set to undefined is not.
+        let out = render_source(
+            "{% set top = 'T' %}{% set seo = missing %}{{ include_partial('_child.txt', none) }}",
+            &serde_json::json!({ "seo": "page-seo" }),
+        )?;
+        assert_eq!(out, "seo=|top=T|extra=");
+        let kept = render_source(
+            "{{ include_partial('_child.txt', none) }}",
+            &serde_json::json!({ "seo": "page-seo" }),
+        )?;
+        assert_eq!(kept, "seo=page-seo|top=|extra=");
+        Ok(())
+    }
+
+    #[test]
+    fn include_partial_merges_only_string_keyed_locals() -> Result<(), Box<dyn std::error::Error>> {
+        let out = render_source(
+            "{{ include_partial('_child.txt', {'extra': 'E', 1: 'one'}) }}#{{ include_partial('_child.txt', 42) }}#{{ include_partial('_child.txt', [7]) }}",
+            &serde_json::json!({}),
+        )?;
+        assert_eq!(out, "seo=|top=|extra=E#seo=|top=|extra=#seo=|top=|extra=");
+        Ok(())
+    }
+
+    /// Runs `js_replace` over `(text, pattern, replacement, what Node prints)` rows.
+    fn assert_replacements(rows: &[(&str, &str, &str, &str)]) -> Result<(), JinjaError> {
+        for (text, pattern, replacement, node) in rows {
+            let replaced = js_replace(text, pattern, replacement)?;
+            assert_eq!(
+                &replaced, node,
+                "{text:?}.replace({pattern}, {replacement:?})"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn js_replace_runs_regex_literals_as_javascript_does() -> Result<(), JinjaError> {
+        // Expected values are what Node prints for the same `.replace` calls.
+        assert_replacements(&[
+            ("a.a", "/./g", "-", "---"),
+            ("https://example.com/", r"/\/$/", "", "https://example.com"),
+            (
+                "https://example.com//",
+                r"/\/$/",
+                "",
+                "https://example.com/",
+            ),
+            ("data & analytics", "/[^a-z0-9]+/g", "-", "data-analytics"),
+            ("caf\u{e9} \u{1f600} ok", "/[^a-z0-9]+/g", "-", "caf-ok"),
+            ("How we \"fixed\" it", r#"/\"/g"#, "", "How we fixed it"),
+            (
+                r#"{"a":"</script><b>"}"#,
+                "/</g",
+                r"\u003c",
+                r#"{"a":"\u003c/script>\u003cb>"}"#,
+            ),
+            ("a-b-a", "/a/", "x", "x-b-a"),
+            ("A-b-a", "/a/gi", "x", "x-b-x"),
+            ("abc", "/x*/g", "-", "-a-b-c-"),
+            ("line1\nline2", "/^l/gm", "L", "Line1\nLine2"),
+            ("a\rb", "/^b/m", "B", "a\rB"),
+            ("a\r\nb", "/^b/m", "B", "a\r\nB"),
+            ("a\nb", "/a.b/s", "X", "X"),
+            ("a\rb", "/a.b/", "X", "a\rb"),
+        ])
+    }
+
+    #[test]
+    fn js_replace_expands_javascript_replacement_patterns() -> Result<(), JinjaError> {
+        assert_replacements(&[
+            ("John Smith", r"/(\w+)\s(\w+)/", "$2, $1", "Smith, John"),
+            ("abc", "/b/", "[$&|$`|$'|$$]", "a[b|a|c|$]c"),
+            ("abc", "/(?<x>b)/", "<$<x>>", "a<b>c"),
+            ("Ab", "/(?<first>a)(b)/i", "$2$<first>", "bA"),
+            // `$2` names no group, `$10` is group 1 then `0`, `$01` is group 1; `$0` is text.
+            ("abc", "/(b)/", "$2|$10|$01|$0|$", "a$2|b0|b|$0|$c"),
+            ("abc", "/(?<x>b)/", "$<y>|$<x", "a|$<xc"),
+            ("abc", "/(b)/", "$<x>", "a$<x>c"),
+            ("abc", "/(x)?b/", "[$1]", "a[]c"),
+            // A string pattern has no groups: only `$$`, `$&`, `` $` `` and `$'` expand.
+            ("abc", "b", "$1$&$<x>", "a$1b$<x>c"),
+        ])
+    }
+
+    #[test]
+    fn js_replace_matches_any_other_pattern_once_as_written() -> Result<(), JinjaError> {
+        assert_replacements(&[
+            // `b` is not a regex flag, `/bb` has no closing slash and `//` has no body.
+            ("x/a/by", "/a/b", "Q", "xQy"),
+            ("a/bb-a/bb", "/bb", "X", "aX-a/bb"),
+            ("xx", "//", "y", "xx"),
+            ("a.b.c", ".", "!", "a!b.c"),
+            (
+                "1+1 (ok) [x] {y} ^$ #&-~ \\ z",
+                r"(ok) [x] {y} ^$ #&-~ \",
+                "Q",
+                "1+1 Q z",
+            ),
+            ("abc", "", "-", "-abc"),
+        ])
+    }
+
+    #[test]
+    fn js_replace_refuses_regexes_it_cannot_run_as_javascript_would() {
+        let unterminated = js_replace("abc", "/(/g", "-").map_err(|err| err.to_string());
+        assert!(matches!(&unterminated, Err(message) if message.contains("/(/g: ")));
+        let sticky = js_replace("abc", "/a/y", "-").map_err(|err| err.to_string());
+        assert!(
+            matches!(&sticky, Err(message) if message.contains("/a/y: the sticky flag is not supported"))
+        );
+    }
+
+    #[test]
+    fn templates_strip_quotes_trailing_slashes_and_build_slugs_as_node_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // The template call sites, each with the string the converter wrote for the regex.
+        let out = render_source(
+            r#"{{ js_replace(title, "/\\\"/g", "") }}|{{ js_replace(homeUrl, "/\\/$/", "") }}|{{ js_replace((category | lower), "/[^a-z0-9]+/g", "-") }}"#,
+            &serde_json::json!({
+                "title": "Why \"five nines\" is a lie",
+                "homeUrl": "https://example.com/",
+                "category": "Data & Analytics",
+            }),
+        )?;
+        assert_eq!(
+            out,
+            "Why five nines is a lie|https://example.com|data-analytics"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn initials_count_an_empty_part_as_javascript_does() -> Result<(), Box<dyn std::error::Error>> {
+        // "Ada  Lovelace".split(' ').map(p => p.charAt(0)).slice(0, 2).join('') is "A".
+        assert_eq!(
+            render_source(
+                "{{ initials_of('Ada  Lovelace') }}|{{ initials_of('Marcus Thompson') }}|{{ initials_of('Cher') }}",
+                &serde_json::json!({})
+            )?,
+            "A|MT|C"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn encode_uri_component_leaves_what_javascript_leaves() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // Node: encodeURIComponent("a b.c-d_e!f~g*h'i(j)k/l?m&n=o#é").
+        assert_eq!(
+            encode_uri_component("a b.c-d_e!f~g*h'i(j)k/l?m&n=o#é"),
+            "a%20b.c-d_e!f~g*h'i(j)k%2Fl%3Fm%26n%3Do%23%C3%A9"
+        );
+        assert_eq!(
+            render_source(
+                "{{ encode_uri_component('https://oneuptime.com/blog/post/2026-10-01-otel-rust/view') }}",
+                &serde_json::json!({})
+            )?,
+            "https%3A%2F%2Foneuptime.com%2Fblog%2Fpost%2F2026-10-01-otel-rust%2Fview"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn templates_write_values_as_ejs_does() -> Result<(), Box<dyn std::error::Error>> {
+        let (static_url, tag_path) = test_resolvers();
+        let engine = TemplateEngine::compile_from_pairs(
+            &[(
+                "values.html.j2",
+                "{{ gap / 16 }}|{{ 10 / 4 }}|{{ -0.0 }}|{{ missing }}|{{ none }}|{{ on }}|{{ not on }}|{{ 7 }}|{{ js_add(1.5, 2.5) }}|{{ js_string(0.5 + 0.5) }}",
+            )],
+            static_url,
+            tag_path,
+        )?;
+        // What `<%= %>` writes for the same values (String(value), null and undefined as nothing).
+        assert_eq!(
+            engine.render(
+                "values.html.j2",
+                &serde_json::json!({ "gap": 64, "on": true })
+            )?,
+            "4|2.5|0|||true|false|7|4|1"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn numbers_that_are_not_finite_are_written_by_name() {
+        assert_eq!(js_number_string(f64::INFINITY), "Infinity");
+        assert_eq!(js_number_string(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(js_number_string(f64::NAN), "NaN");
+        assert_eq!(js_number_string(0.1 + 0.2), "0.30000000000000004");
+    }
+
+    #[test]
+    fn the_monitor_mock_draws_ninety_days_of_history() -> Result<(), Box<dyn std::error::Error>> {
+        // mock-detect.ejs: ninety days, green but for days 13 and 71 (down) and 31, 32, 58
+        // and 84 (degraded).
+        let engine = test_engine()?;
+        let html = engine.render(
+            "Partials/home-mocks/mock-detect.html.j2",
+            &serde_json::json!({}),
+        )?;
+        let days: Vec<&str> = html
+            .match_indices(r#"<span class="flex-1 rounded-[1px] "#)
+            .filter_map(|(at, prefix)| html[at + prefix.len()..].split('"').next())
+            .collect();
+        let expected: Vec<&str> = (0..90)
+            .map(|day| match day {
+                13 | 71 => "bg-red-500",
+                31 | 32 | 58 | 84 => "bg-amber-400",
+                _ => "bg-emerald-500",
+            })
+            .collect();
+        assert_eq!(days, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn the_tag_filter_skips_tags_that_have_no_page() -> Result<(), Box<dyn std::error::Error>> {
+        // AllTagsFilter.ejs: `if (!tagPath) { continue; }`.
+        let engine = test_engine()?;
+        let html = engine.render(
+            "Blog/Partials/AllTagsFilter.html.j2",
+            &serde_json::json!({ "allTags": ["Rust", " ", "Open Telemetry"] }),
+        )?;
+        let chips: Vec<&str> = html
+            .match_indices(r#"data-tag=""#)
+            .filter_map(|(at, prefix)| html[at + prefix.len()..].split('"').next())
+            .collect();
+        assert_eq!(chips, ["all", "/blog/tag/rust", "/blog/tag/open-telemetry"]);
+        Ok(())
+    }
+
+    #[test]
+    fn js_regex_test_runs_regex_literals_as_javascript_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let out = render_source(
+            r#"{{ js_regex_test("/<h2[\\s>]/i", a) }}|{{ js_regex_test("/<h2[\\s>]/i", b) }}|{{ js_regex_test("/<h2[\\s>]/i", c) }}|{{ js_regex_test("/<h2[\\s>]/i", d) }}|{{ js_regex_test("a.c", "abc") }}|{{ js_regex_test("a.c", "xa.cx") }}"#,
+            &serde_json::json!({
+                "a": "<H2\r\nclass=\"x\">",
+                "b": "<h2x>",
+                "c": "<h2\u{c}>",
+                "d": "<h2\u{a0}>",
+            }),
+        )?;
+        assert_eq!(out, "True|False|True|True|False|True");
+        let broken = render_source("{{ js_regex_test('/[/', 'x') }}", &serde_json::json!({}));
+        assert!(broken.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn js_concat_spreads_arrays_but_appends_anything_else_whole(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Node: [1].concat('ab') has 2 items, [1].concat([2, 3]) 3, [1].concat(4) 2,
+        // [1].concat(undefined) 2, [1].concat({a: 1}) 2 and [1].concat() 1.
+        let out = render_source(
+            "{{ js_concat([1], 'ab') | length }}|{{ js_concat([1], 'ab')[1] }}|{{ js_concat([1], [2, 3]) | length }}|{{ js_concat([1], 4)[1] }}|{{ js_concat([1], none) | length }}|{{ js_concat([1], {'a': 1}) | length }}|{{ js_concat([1], {'a': 1})[1].a }}|{{ js_concat([1], []) | length }}|{{ js_concat([1], range(2)) | length }}",
+            &serde_json::json!({}),
+        )?;
+        assert_eq!(out, "2|ab|3|4|2|2|1|1|3");
+        Ok(())
+    }
+
+    #[test]
+    fn js_set_key_copies_only_string_keys() -> Result<(), Box<dyn std::error::Error>> {
+        let out = render_source(
+            "{{ js_set_key({'a': 1, 2: 'two'}, 'b', 3) | tojson }}",
+            &serde_json::json!({}),
+        )?;
+        assert_eq!(out, r#"{"a":1,"b":3}"#);
+        Ok(())
+    }
+
+    #[test]
+    fn helpers_skip_undefined_entries() -> Result<(), Box<dyn std::error::Error>> {
+        let out = render_source(
+            "{{ js_index_by([missing, {'k': 'x'}], 'k') | length }}|{{ sum_contributions([missing, {'contributions': 2}]) }}|[{{ display_name(missing) }}]",
+            &serde_json::json!({}),
+        )?;
+        assert_eq!(out, "1|2|[]");
+        Ok(())
+    }
+
+    #[test]
+    fn section_of_is_none_without_iterable_guide_sections() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let undefined_guide = render_source(
+            "{% set guide = missing %}{{ section_of('s1') is none }}",
+            &serde_json::json!({}),
+        )?;
+        assert_eq!(undefined_guide, "True");
+        let scalar_sections = render_source(
+            "{{ section_of('s1') is none }}",
+            &serde_json::json!({ "guide": { "sections": 42 } }),
+        )?;
+        assert_eq!(scalar_sections, "True");
+        Ok(())
     }
 
     #[test]
@@ -817,7 +1297,7 @@ mod tests {
                 "mm={{ js_max(3, 7) }}|{{ js_min(3, 7) }};",
                 "ty={{ js_typeof(undef) }}|{{ js_typeof(none) }}|{{ js_typeof('s') }}|{{ js_typeof(5) }}|{{ js_typeof(true) }}|{{ js_typeof([1]) }};",
                 "sum={{ sum_contributions([{'contributions': 4}, {'contributions': 6}, {}]) }}|{{ sum_contributions(42) }};",
-                "yr={{ current_year() }}|dt={{ current_date() | length }};",
+                "yr={{ current_year() }};",
                 "num={{ format_locale_number(12345) }}|enc={{ encode_uri_component('a b') }};",
                 "ht={{ hash_tag('Rust') }}|dn={{ display_name({'name':'Bob'}) }}|{{ display_name({'username':'','name':'EmptyUser'}) }}|{{ display_name({'username':'alice','name':'Alice'}) }};",
                 "sb={{ status_bars({'0':'bg-red-500'}) | length }};",
@@ -866,14 +1346,15 @@ mod tests {
             .render("_test_render_err.txt", &serde_json::json!({}))
             .is_err());
         // Exercise TemplateError::Compile formatting as well
+        let (static_url, tag_path) = test_resolvers();
         let bad_compile = TemplateEngine::compile_from_pairs(
             &[("broken.html.j2", "{% if unclosed")],
-            Arc::new(|p| p.to_string()),
-            Arc::new(|_| None),
+            static_url,
+            tag_path,
         );
         assert!(bad_compile.is_err());
         assert!(out.contains("add=4.0|a1|5|x;"));
-        assert!(out.contains("rep=x-b-x|x-b-a|a-b-a|z-b-a"));
+        assert!(out.contains("rep=x-b-x|x-b-a|x-b-a|z-b-a"));
         assert!(out.contains("ty=undefined|object|string|number|boolean|object"));
         assert!(out.contains("sum=10"));
         assert!(out.contains("ln=A|A, B and C"));
@@ -884,10 +1365,11 @@ mod tests {
         assert!(err.to_string().contains("boom"));
 
         // EJS-compatible HTML auto-escaping preserves `/` while escaping `& < > " '`
+        let (static_url, tag_path) = test_resolvers();
         let esc_engine = TemplateEngine::compile_from_pairs(
             &[("escape.html.j2", "<a href=\"{{ url }}\">{{ text }}</a>")],
-            Arc::new(|p| p.to_string()),
-            Arc::new(|_| None),
+            static_url,
+            tag_path,
         )?;
         let escaped = esc_engine.render(
             "escape.html.j2",

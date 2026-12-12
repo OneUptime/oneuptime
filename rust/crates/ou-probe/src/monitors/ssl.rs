@@ -5,6 +5,9 @@
 //! - Live `tokio-rustls` TLS handshake capturing peer certificate chain even on
 //!   verification failure, alongside strict WebPKI chain & hostname verification.
 
+use crate::monitors::network::{
+    connect_host, describe_attempts, HostConnectError, HostResolver, SystemResolver,
+};
 use crate::wire::SslMonitorResponse;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use parking_lot::Mutex;
@@ -17,11 +20,10 @@ use rustls::{
 };
 use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::Sha256;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
-use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 /// Errors returned by ASN.1 DER / X.509 parsing.
@@ -149,28 +151,39 @@ fn read_tlv(input: &[u8]) -> Result<DerTlv<'_>, X509Error> {
     })
 }
 
+/// Iterates over the consecutive DER elements of `input`, stopping at the first malformed one.
+fn tlv_iter(mut input: &[u8]) -> impl Iterator<Item = DerTlv<'_>> {
+    std::iter::from_fn(move || {
+        let tlv = read_tlv(input).ok()?;
+        input = tlv.rest;
+        Some(tlv)
+    })
+}
+
 fn decode_oid(bytes: &[u8]) -> Result<String, X509Error> {
-    if bytes.is_empty() {
+    let Some(&last) = bytes.last() else {
         return Err(X509Error::MalformedDer("empty OID".to_string()));
-    }
-    let first = bytes[0];
-    let mut arcs = vec![u64::from(first / 40), u64::from(first % 40)];
-    let mut acc = 0u64;
-    let mut in_arc = false;
-    for &b in &bytes[1..] {
-        acc = acc
-            .checked_shl(7)
-            .ok_or_else(|| X509Error::MalformedDer("OID arc overflow".to_string()))?
-            | u64::from(b & 0x7f);
-        in_arc = true;
-        if (b & 0x80) == 0 {
-            arcs.push(acc);
-            acc = 0;
-            in_arc = false;
-        }
-    }
-    if in_arc {
+    };
+    if last & 0x80 != 0 {
         return Err(X509Error::MalformedDer("truncated OID arc".to_string()));
+    }
+    let mut arcs = Vec::new();
+    // Each subidentifier is base-128, high bit set on all but its last byte (X.690 §8.19.2).
+    for subidentifier in bytes.split_inclusive(|b| b & 0x80 == 0) {
+        let mut value = 0u64;
+        for &b in subidentifier {
+            if value > u64::MAX >> 7 {
+                return Err(X509Error::MalformedDer("OID arc overflow".to_string()));
+            }
+            value = (value << 7) | u64::from(b & 0x7f);
+        }
+        if arcs.is_empty() {
+            // The first subidentifier packs the first two arcs as 40 * X + Y (X.690 §8.19.4).
+            let x = (value / 40).min(2);
+            arcs.extend([x, value - 40 * x]);
+        } else {
+            arcs.push(value);
+        }
     }
     Ok(arcs
         .iter()
@@ -191,100 +204,70 @@ struct NameFields {
 
 fn parse_name_fields(name_value: &[u8]) -> NameFields {
     let mut fields = NameFields::default();
-    let mut cur = name_value;
-    while !cur.is_empty() {
-        let Ok(rdn_set) = read_tlv(cur) else {
-            break;
+    // Name ::= SEQUENCE OF RelativeDistinguishedName ::= SET OF AttributeTypeAndValue
+    for atv in tlv_iter(name_value).flat_map(|rdn| tlv_iter(rdn.value)) {
+        let Some((oid, text)) = parse_attribute(atv.value) else {
+            continue;
         };
-        cur = rdn_set.rest;
-        let mut set_cur = rdn_set.value;
-        while !set_cur.is_empty() {
-            let Ok(atv_seq) = read_tlv(set_cur) else {
-                break;
-            };
-            set_cur = atv_seq.rest;
-            let Ok(oid_tlv) = read_tlv(atv_seq.value) else {
-                continue;
-            };
-            if oid_tlv.tag != 0x06 {
-                continue;
-            }
-            let Ok(val_tlv) = read_tlv(oid_tlv.rest) else {
-                continue;
-            };
-            let Ok(oid) = decode_oid(oid_tlv.value) else {
-                continue;
-            };
-            let text = String::from_utf8_lossy(val_tlv.value).trim().to_string();
-            if text.is_empty() {
-                continue;
-            }
-            match oid.as_str() {
-                "2.5.4.3" => fields.cn = Some(text),
-                "2.5.4.10" => fields.o = Some(text),
-                "2.5.4.11" => fields.ou = Some(text),
-                "2.5.4.7" => fields.l = Some(text),
-                "2.5.4.8" => fields.st = Some(text),
-                "2.5.4.6" => fields.c = Some(text),
-                _ => {}
-            }
-        }
+        let field = match oid.as_str() {
+            "2.5.4.3" => &mut fields.cn,
+            "2.5.4.10" => &mut fields.o,
+            "2.5.4.11" => &mut fields.ou,
+            "2.5.4.7" => &mut fields.l,
+            "2.5.4.8" => &mut fields.st,
+            "2.5.4.6" => &mut fields.c,
+            _ => continue,
+        };
+        *field = Some(text);
     }
     fields
 }
 
+/// The OID and trimmed, non-empty text of an `AttributeTypeAndValue` SEQUENCE body.
+fn parse_attribute(atv: &[u8]) -> Option<(String, String)> {
+    let oid_tlv = read_tlv(atv).ok().filter(|t| t.tag == 0x06)?;
+    let value = read_tlv(oid_tlv.rest).ok()?;
+    let oid = decode_oid(oid_tlv.value).ok()?;
+    let text = String::from_utf8_lossy(value.value).trim().to_string();
+    (!text.is_empty()).then_some((oid, text))
+}
+
+/// Splits `width` leading ASCII digits off `digits`, returning their value and the rest.
+fn take_digits(digits: &[u8], width: usize) -> Option<(u32, &[u8])> {
+    let (field, rest) = digits.split_at_checked(width)?;
+    let value = field.iter().try_fold(0u32, |acc, &d| {
+        d.is_ascii_digit().then(|| acc * 10 + u32::from(d - b'0'))
+    })?;
+    Some((value, rest))
+}
+
+/// Parses a UTCTime (`YYMMDDHHMMSSZ`) or GeneralizedTime (`YYYYMMDDHHMMSSZ`) validity time.
 fn parse_x509_time(tlv: &DerTlv<'_>) -> Result<DateTime<Utc>, X509Error> {
-    let s = std::str::from_utf8(tlv.value)
-        .map_err(|_| X509Error::InvalidTime("non-UTF8 time".to_string()))?
-        .trim_end_matches('Z');
+    let invalid = || X509Error::InvalidTime(String::from_utf8_lossy(tlv.value).into_owned());
     let (year, rest) = match tlv.tag {
         0x17 => {
-            // UTCTime: YYMMDDHHMMSS
-            if s.len() < 12 {
-                return Err(X509Error::InvalidTime(s.to_string()));
-            }
-            let yy: i32 = s[0..2]
-                .parse()
-                .map_err(|_| X509Error::InvalidTime(s.to_string()))?;
-            let full_year = if yy >= 50 { 1900 + yy } else { 2000 + yy };
-            (full_year, &s[2..])
+            let (yy, rest) = take_digits(tlv.value, 2).ok_or_else(invalid)?;
+            // RFC 5280 §4.1.2.5.1: YY >= 50 is 19YY, otherwise 20YY.
+            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, rest)
         }
-        0x18 => {
-            // GeneralizedTime: YYYYMMDDHHMMSS
-            if s.len() < 14 {
-                return Err(X509Error::InvalidTime(s.to_string()));
-            }
-            let yyyy: i32 = s[0..4]
-                .parse()
-                .map_err(|_| X509Error::InvalidTime(s.to_string()))?;
-            (yyyy, &s[4..])
-        }
+        0x18 => take_digits(tlv.value, 4).ok_or_else(invalid)?,
         other => {
             return Err(X509Error::InvalidTime(format!(
                 "unexpected tag 0x{other:02x}"
             )));
         }
     };
-    let month: u32 = rest[0..2]
-        .parse()
-        .map_err(|_| X509Error::InvalidTime(s.to_string()))?;
-    let day: u32 = rest[2..4]
-        .parse()
-        .map_err(|_| X509Error::InvalidTime(s.to_string()))?;
-    let hour: u32 = rest[4..6]
-        .parse()
-        .map_err(|_| X509Error::InvalidTime(s.to_string()))?;
-    let min: u32 = rest[6..8]
-        .parse()
-        .map_err(|_| X509Error::InvalidTime(s.to_string()))?;
-    let sec: u32 = rest[8..10]
-        .parse()
-        .map_err(|_| X509Error::InvalidTime(s.to_string()))?;
+    let (month, rest) = take_digits(rest, 2).ok_or_else(invalid)?;
+    let (day, rest) = take_digits(rest, 2).ok_or_else(invalid)?;
+    let (hour, rest) = take_digits(rest, 2).ok_or_else(invalid)?;
+    let (min, rest) = take_digits(rest, 2).ok_or_else(invalid)?;
+    let (sec, _) = take_digits(rest, 2).ok_or_else(invalid)?;
 
-    let date = NaiveDate::from_ymd_opt(year, month, day)
-        .ok_or_else(|| X509Error::InvalidTime(s.to_string()))?;
-    let time = NaiveTime::from_hms_opt(hour, min, sec)
-        .ok_or_else(|| X509Error::InvalidTime(s.to_string()))?;
+    let date = i32::try_from(year)
+        .ok()
+        .and_then(|year| NaiveDate::from_ymd_opt(year, month, day))
+        .ok_or_else(invalid)?;
+    let time = NaiveTime::from_hms_opt(hour, min, sec).ok_or_else(invalid)?;
     Ok(DateTime::<Utc>::from_naive_utc_and_offset(
         NaiveDateTime::new(date, time),
         Utc,
@@ -315,40 +298,38 @@ fn parse_spki_algorithm(spki_value: &[u8]) -> Option<String> {
 }
 
 fn parse_san_extension(extn_val_bytes: &[u8]) -> Vec<String> {
-    let mut sans = Vec::new();
     let Ok(seq) = read_tlv(extn_val_bytes) else {
-        return sans;
+        return Vec::new();
     };
-    let mut cur = seq.value;
-    while !cur.is_empty() {
-        let Ok(item) = read_tlv(cur) else {
-            break;
-        };
-        cur = item.rest;
-        match item.tag {
-            0x82 => {
-                // dNSName [2] IMPLICIT IA5String
-                let dns = String::from_utf8_lossy(item.value).trim().to_string();
-                if !dns.is_empty() {
-                    sans.push(dns);
-                }
-            }
-            0x87 => {
-                // iPAddress [7] IMPLICIT OCTET STRING
-                if item.value.len() == 4 {
-                    let ip =
-                        Ipv4Addr::new(item.value[0], item.value[1], item.value[2], item.value[3]);
-                    sans.push(ip.to_string());
-                } else if item.value.len() == 16 {
-                    let mut octs = [0u8; 16];
-                    octs.copy_from_slice(item.value);
-                    sans.push(Ipv6Addr::from(octs).to_string());
-                }
-            }
-            _ => {}
-        }
-    }
-    sans
+    tlv_iter(seq.value)
+        .filter_map(|name| match name.tag {
+            // dNSName [2] IMPLICIT IA5String
+            0x82 => Some(String::from_utf8_lossy(name.value).trim().to_string())
+                .filter(|dns| !dns.is_empty()),
+            // iPAddress [7] IMPLICIT OCTET STRING (4 or 16 octets)
+            0x87 => <[u8; 4]>::try_from(name.value)
+                .map(IpAddr::from)
+                .or_else(|_| <[u8; 16]>::try_from(name.value).map(IpAddr::from))
+                .ok()
+                .map(|ip| ip.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `extnValue` contents of an `Extension` SEQUENCE body, if it is a subjectAltName.
+fn subject_alt_name_value(extension: &[u8]) -> Option<&[u8]> {
+    let oid = read_tlv(extension).ok()?;
+    decode_oid(oid.value)
+        .ok()
+        .filter(|oid| oid == "2.5.29.17")?;
+    let next = read_tlv(oid.rest).ok()?;
+    // Skip the optional `critical` BOOLEAN.
+    let octets = match next.tag {
+        0x01 => read_tlv(next.rest).ok()?,
+        _ => next,
+    };
+    (octets.tag == 0x04).then_some(octets.value)
 }
 
 fn format_colon_hex(bytes: &[u8]) -> String {
@@ -408,49 +389,16 @@ pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Certificate, X509Error> {
     let spki_tlv = read_tlv(subject_tlv.rest)?;
     let public_key_algorithm = parse_spki_algorithm(spki_tlv.value);
 
-    // Optional extensions [3]
-    let mut subject_alt_names = Vec::new();
-    let mut ext_cur = spki_tlv.rest;
-    while !ext_cur.is_empty() {
-        let Ok(opt_tlv) = read_tlv(ext_cur) else {
-            break;
-        };
-        ext_cur = opt_tlv.rest;
-        if opt_tlv.tag == 0xa3 {
-            if let Ok(exts_seq) = read_tlv(opt_tlv.value) {
-                let mut e_cur = exts_seq.value;
-                while !e_cur.is_empty() {
-                    let Ok(ext_seq) = read_tlv(e_cur) else {
-                        break;
-                    };
-                    e_cur = ext_seq.rest;
-                    let Ok(oid_tlv) = read_tlv(ext_seq.value) else {
-                        continue;
-                    };
-                    let Ok(oid) = decode_oid(oid_tlv.value) else {
-                        continue;
-                    };
-                    if oid != "2.5.29.17" {
-                        continue;
-                    }
-                    // Skip optional critical BOOLEAN (0x01)
-                    let Ok(next_tlv) = read_tlv(oid_tlv.rest) else {
-                        continue;
-                    };
-                    let octets = if next_tlv.tag == 0x01 {
-                        read_tlv(next_tlv.rest).ok()
-                    } else {
-                        Some(next_tlv)
-                    };
-                    if let Some(oct) = octets {
-                        if oct.tag == 0x04 {
-                            subject_alt_names = parse_san_extension(oct.value);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // Optional issuerUniqueID [1], subjectUniqueID [2] and extensions [3]; the last
+    // subjectAltName extension wins.
+    let subject_alt_names = tlv_iter(spki_tlv.rest)
+        .filter(|field| field.tag == 0xa3)
+        .filter_map(|extensions| read_tlv(extensions.value).ok())
+        .flat_map(|extensions| tlv_iter(extensions.value))
+        .filter_map(|extension| subject_alt_name_value(extension.value))
+        .last()
+        .map(parse_san_extension)
+        .unwrap_or_default();
 
     let sha1_hash = Sha1::digest(der);
     let sha256_hash = Sha256::digest(der);
@@ -484,16 +432,11 @@ struct CapturedTlsState {
     validation_error: Option<(String, String)>,
 }
 
+#[derive(Debug)]
 struct InspectingCertVerifier {
     strict: Arc<WebPkiServerVerifier>,
     captured: Arc<Mutex<CapturedTlsState>>,
     provider: Arc<rustls::crypto::CryptoProvider>,
-}
-
-impl std::fmt::Debug for InspectingCertVerifier {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InspectingCertVerifier").finish()
-    }
 }
 
 impl ServerCertVerifier for InspectingCertVerifier {
@@ -557,26 +500,60 @@ impl ServerCertVerifier for InspectingCertVerifier {
     }
 }
 
+/// Maps a rustls verification error to the Node.js TLS error code the platform keys off.
 fn map_rustls_error_code(err: &RustlsError, leaf_der: &[u8]) -> String {
-    let msg = err.to_string();
-    if msg.contains("Expired") {
-        return "CERT_HAS_EXPIRED".to_string();
-    }
-    if msg.contains("NotValidYet") {
-        return "CERT_NOT_YET_VALID".to_string();
-    }
-    if msg.contains("NotValidForName") {
-        return "ERR_TLS_CERT_ALTNAME_INVALID".to_string();
-    }
-    if parse_x509_der(leaf_der).is_ok_and(|c| c.is_self_signed) {
-        return "DEPTH_ZERO_SELF_SIGNED_CERT".to_string();
-    }
-    "UNABLE_TO_VERIFY_LEAF_SIGNATURE".to_string()
+    use rustls::CertificateError as Cert;
+    // WebPKI failures arrive as the `*Context` variants, whose messages differ from the
+    // variant names.
+    let code = match err {
+        RustlsError::InvalidCertificate(Cert::Expired | Cert::ExpiredContext { .. }) => {
+            "CERT_HAS_EXPIRED"
+        }
+        RustlsError::InvalidCertificate(Cert::NotValidYet | Cert::NotValidYetContext { .. }) => {
+            "CERT_NOT_YET_VALID"
+        }
+        RustlsError::InvalidCertificate(
+            Cert::NotValidForName | Cert::NotValidForNameContext { .. },
+        ) => "ERR_TLS_CERT_ALTNAME_INVALID",
+        _ if parse_x509_der(leaf_der).is_ok_and(|c| c.is_self_signed) => {
+            "DEPTH_ZERO_SELF_SIGNED_CERT"
+        }
+        _ => "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    };
+    code.to_string()
 }
 
 /// Connects to `host:port` over TLS, parses the leaf X.509 certificate, validates
 /// chain + hostname against WebPKI roots (plus optional `extra_roots`), and returns `SslMonitorResponse`.
 pub async fn check_ssl(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    extra_roots: &[CertificateDer<'static>],
+) -> Result<SslMonitorResponse, String> {
+    check_ssl_with(&SystemResolver, host, port, timeout, extra_roots).await
+}
+
+/// The failure cause for connecting to `host:port` failing with `error`.
+fn connect_failure(host: &str, port: u16, error: HostConnectError) -> String {
+    let why = match error {
+        HostConnectError::LookupTimedOut | HostConnectError::TimedOut { .. } => {
+            return format!("TCP connect to {host}:{port} timed out");
+        }
+        HostConnectError::Lookup(e) => e.to_string(),
+        HostConnectError::NoAddresses => "could not resolve to any address".to_string(),
+        HostConnectError::Refused(errors) => match errors.as_slice() {
+            [only] => only.error.to_string(),
+            _ => describe_attempts(&errors),
+        },
+    };
+    format!("TCP connect to {host}:{port} failed: {why}")
+}
+
+/// [`check_ssl`] resolving `host` through `resolver`. The connect tries the host's addresses as
+/// Node's `net.connect` does, as the TS probe's `https.request` did.
+async fn check_ssl_with(
+    resolver: &dyn HostResolver,
     host: &str,
     port: u16,
     timeout: Duration,
@@ -588,10 +565,12 @@ pub async fn check_ssl(
     for root in extra_roots {
         let _ = root_store.add(root.clone());
     }
+    // Cannot fail: the store always holds the WebPKI roots and no CRLs are configured.
     let strict =
         WebPkiServerVerifier::builder_with_provider(Arc::new(root_store), Arc::clone(&provider))
             .build()
-            .map_err(|e| format!("failed to build WebPKI verifier: {e}"))?;
+            .ok()
+            .ok_or("failed to build WebPKI verifier")?;
 
     let captured = Arc::new(Mutex::new(CapturedTlsState::default()));
     let verifier = Arc::new(InspectingCertVerifier {
@@ -600,9 +579,11 @@ pub async fn check_ssl(
         provider: Arc::clone(&provider),
     });
 
+    // Cannot fail: the default aws-lc-rs provider supports the safe default versions.
     let tls_config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS config error: {e}"))?
+        .ok()
+        .ok_or("TLS config error")?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
@@ -614,10 +595,11 @@ pub async fn check_ssl(
             .map_err(|e| format!("invalid TLS server name '{host}': {e}"))?
     };
 
-    let tcp = tokio::time::timeout(timeout, TcpStream::connect((host, port)))
+    let deadline = tokio::time::Instant::now() + timeout;
+    let tcp = connect_host(resolver, host, port, deadline)
         .await
-        .map_err(|_| format!("TCP connect to {host}:{port} timed out"))?
-        .map_err(|e| format!("TCP connect to {host}:{port} failed: {e}"))?;
+        .map_err(|error| connect_failure(host, port, error))?
+        .stream;
 
     let connector = TlsConnector::from(Arc::new(tls_config));
     let tls_stream = tokio::time::timeout(timeout, connector.connect(server_name, tcp))
@@ -627,20 +609,23 @@ pub async fn check_ssl(
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let (_, conn) = tls_stream.get_ref();
-    let tls_protocol = conn.protocol_version().map(|v| match v {
-        rustls::ProtocolVersion::TLSv1_3 => "TLSv1.3".to_string(),
-        rustls::ProtocolVersion::TLSv1_2 => "TLSv1.2".to_string(),
-        other => format!("{other:?}"),
+    let suite = conn.negotiated_cipher_suite();
+    let tls_protocol = suite.map(|cs| {
+        match cs {
+            rustls::SupportedCipherSuite::Tls12(_) => "TLSv1.2",
+            rustls::SupportedCipherSuite::Tls13(_) => "TLSv1.3",
+        }
+        .to_string()
     });
-    let tls_cipher = conn
-        .negotiated_cipher_suite()
-        .map(|cs| format!("{:?}", cs.suite()));
+    let tls_cipher = suite.map(|cs| format!("{:?}", cs.suite()));
 
     let state = captured.lock();
+    // Always captured: each check uses a fresh config, so every handshake is a full one that
+    // runs the verifier.
     let leaf_der = state
         .leaf_der
         .as_deref()
-        .ok_or_else(|| "TLS peer presented no certificate".to_string())?;
+        .ok_or("TLS peer presented no certificate")?;
     let parsed = parse_x509_der(leaf_der).map_err(|e| e.to_string())?;
     let (is_valid, err_code, err_msg) = match &state.validation_error {
         None => (true, None, None),
@@ -679,102 +664,358 @@ pub async fn check_ssl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{joined, FakeResolver};
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use rustls::ServerConfig;
-    use tokio::net::TcpListener;
+    use std::error::Error;
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::{TcpListener, TcpSocket, TcpStream};
+    use tokio::task::JoinHandle;
+    use tokio_rustls::server::TlsStream;
     use tokio_rustls::TlsAcceptor;
 
+    type BoxError = Box<dyn Error + Send + Sync>;
+    type TestResult<T = ()> = Result<T, BoxError>;
+
+    const CN_OID: &[u8] = &[0x55, 0x04, 0x03];
+    const ORG_OID: &[u8] = &[0x55, 0x04, 0x0a];
+    const SAN_OID: &[u8] = &[0x55, 0x1d, 0x11];
+    const ED25519_OID: &[u8] = &[0x2b, 0x65, 0x70];
+
+    /// DER-encodes `content` under `tag`, using the long length form from 128 bytes on.
     fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
         let mut out = vec![tag];
-        let len = content.len();
-        if len < 128 {
-            out.push(len as u8);
-        } else if len < 256 {
-            out.push(0x81);
-            out.push(len as u8);
-        } else {
-            out.push(0x82);
-            out.push((len >> 8) as u8);
-            out.push((len & 0xff) as u8);
+        match u8::try_from(content.len()) {
+            Ok(short) if short < 0x80 => out.push(short),
+            _ => {
+                let len = content.len().to_be_bytes();
+                let significant = &len[len.iter().take_while(|&&b| b == 0).count()..];
+                out.push(0x80 | significant.len() as u8);
+                out.extend_from_slice(significant);
+            }
         }
         out.extend_from_slice(content);
         out
     }
 
-    fn build_synthetic_x509_der(cn: &str, san_dns: &str, san_ip: [u8; 4]) -> Vec<u8> {
-        let mut name_items = Vec::new();
-        for (oid_bytes, val) in [
-            (&[0x55u8, 0x04, 0x03][..], cn),
-            (&[0x55, 0x04, 0x0a][..], "OneUptime Org"),
-            (&[0x55, 0x04, 0x0b][..], "Platform"),
-            (&[0x55, 0x04, 0x07][..], "San Francisco"),
-            (&[0x55, 0x04, 0x08][..], "CA"),
-            (&[0x55, 0x04, 0x06][..], "US"),
-        ] {
-            let atv = der_tlv(
-                0x30,
-                &[der_tlv(0x06, oid_bytes), der_tlv(0x0c, val.as_bytes())].concat(),
-            );
-            name_items.extend_from_slice(&der_tlv(0x31, &atv));
-        }
-        let name = der_tlv(0x30, &name_items);
-        let version = der_tlv(0xa0, &der_tlv(0x02, &[2]));
-        let serial = der_tlv(0x02, &[0x01, 0x23, 0x45]);
-        let sig_alg = der_tlv(0x30, &der_tlv(0x06, &[0x2b, 0x65, 0x70])); // Ed25519
-        let validity = der_tlv(
-            0x30,
-            &[
-                der_tlv(0x17, b"250101000000Z"),
-                der_tlv(0x18, b"20300101000000Z"),
-            ]
-            .concat(),
-        );
-        let spki = der_tlv(
-            0x30,
-            &[
-                der_tlv(0x30, &der_tlv(0x06, &[0x2b, 0x65, 0x70])),
-                der_tlv(0x03, &[0x00, 0xaa, 0xbb]),
-            ]
-            .concat(),
-        );
-        // SAN extension (OID 2.5.29.17 -> 55 1d 11)
-        let san_seq = der_tlv(
-            0x30,
-            &[der_tlv(0x82, san_dns.as_bytes()), der_tlv(0x87, &san_ip)].concat(),
-        );
-        let san_ext = der_tlv(
-            0x30,
-            &[
-                der_tlv(0x06, &[0x55, 0x1d, 0x11]),
-                der_tlv(0x01, &[0x00]),
-                der_tlv(0x04, &san_seq),
-            ]
-            .concat(),
-        );
-        let exts = der_tlv(0xa3, &der_tlv(0x30, &san_ext));
+    /// A `Name` with one single-attribute RDN per `(oid, value)`.
+    fn der_name(attributes: &[(&[u8], &str)]) -> Vec<u8> {
+        let rdns: Vec<u8> = attributes
+            .iter()
+            .flat_map(|(oid, value)| {
+                let atv = [der_tlv(0x06, oid), der_tlv(0x0c, value.as_bytes())].concat();
+                der_tlv(0x31, &der_tlv(0x30, &atv))
+            })
+            .collect();
+        der_tlv(0x30, &rdns)
+    }
 
-        let tbs = der_tlv(
+    /// A self-signed, Ed25519-keyed certificate whose TBS ends with `after_spki`.
+    fn synthetic_certificate(subject: &[u8], after_spki: &[u8]) -> Vec<u8> {
+        let sig_alg = der_tlv(0x30, &der_tlv(0x06, ED25519_OID));
+        let validity = [
+            der_tlv(0x17, b"250101000000Z"),
+            der_tlv(0x18, b"20300101000000Z"),
+        ]
+        .concat();
+        let spki = [sig_alg.clone(), der_tlv(0x03, &[0x00, 0xaa, 0xbb])].concat();
+        let tbs = [
+            der_tlv(0xa0, &der_tlv(0x02, &[2])),
+            der_tlv(0x02, &[0x01, 0x23, 0x45]),
+            sig_alg.clone(),
+            subject.to_vec(),
+            der_tlv(0x30, &validity),
+            subject.to_vec(),
+            der_tlv(0x30, &spki),
+            after_spki.to_vec(),
+        ]
+        .concat();
+        der_tlv(
             0x30,
-            &[
-                version,
-                serial,
-                sig_alg.clone(),
-                name.clone(),
-                validity,
-                name,
-                spki,
-                exts,
-            ]
-            .concat(),
-        );
-        der_tlv(0x30, &[tbs, sig_alg, der_tlv(0x03, &[0x00, 0x01])].concat())
+            &[der_tlv(0x30, &tbs), sig_alg, der_tlv(0x03, &[0x00, 0x01])].concat(),
+        )
+    }
+
+    /// An `Extension` SEQUENCE for `oid` with `rest` (critical flag and/or extnValue).
+    fn extension(oid: &[u8], rest: &[u8]) -> Vec<u8> {
+        der_tlv(0x30, &[der_tlv(0x06, oid), rest.to_vec()].concat())
+    }
+
+    /// The `[3]` extensions field holding `extensions`.
+    fn extensions_field(extensions: &[Vec<u8>]) -> Vec<u8> {
+        der_tlv(0xa3, &der_tlv(0x30, &extensions.concat()))
+    }
+
+    fn time(tag: u8, value: &[u8]) -> DerTlv<'_> {
+        DerTlv {
+            tag,
+            raw: &[],
+            value,
+            rest: &[],
+        }
+    }
+
+    fn certificate_with_sans(common_name: Option<&str>, sans: &[&str]) -> ParsedX509Certificate {
+        ParsedX509Certificate {
+            common_name: common_name.map(str::to_string),
+            organization: None,
+            organizational_unit: None,
+            locality: None,
+            state: None,
+            country: None,
+            issuer: None,
+            serial_number: None,
+            fingerprint: String::new(),
+            fingerprint256: String::new(),
+            subject_alt_names: sans.iter().map(|san| san.to_string()).collect(),
+            created_at: None,
+            expires_at: None,
+            public_key_algorithm: None,
+            is_self_signed: false,
+        }
+    }
+
+    // -- Hostname matching -------------------------------------------------------------------
+
+    #[test]
+    fn hostname_patterns_match_exact_names_and_single_label_wildcards() {
+        assert!(hostname_matches_pattern(
+            "status.example.com",
+            "Status.Example.COM."
+        ));
+        assert!(hostname_matches_pattern("api.example.com", "*.example.com"));
+        assert!(!hostname_matches_pattern(
+            "a.b.example.com",
+            "*.example.com"
+        ));
+        assert!(!hostname_matches_pattern(".example.com", "*.example.com"));
+        assert!(!hostname_matches_pattern("example.com", "*.example.com"));
+        // The wildcard must stand for a whole label, not a name suffix.
+        assert!(!hostname_matches_pattern("badexample.com", "*.example.com"));
+        assert!(!hostname_matches_pattern("evil.org", "*.example.com"));
     }
 
     #[test]
-    fn parses_x509_der_fields_sans_fingerprints_and_host_matching(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let der = build_synthetic_x509_der("status.example.com", "*.example.com", [127, 0, 0, 1]);
+    fn certificates_match_hosts_by_san_before_common_name() {
+        let with_sans =
+            certificate_with_sans(Some("cn.example.com"), &["*.example.com", "10.0.0.1"]);
+        assert!(with_sans.matches_host("API.example.com."));
+        assert!(with_sans.matches_host("10.0.0.1"));
+        // The common name is ignored once SANs are present.
+        assert!(!with_sans.matches_host("cn.example.org"));
+
+        let cn_only = certificate_with_sans(Some("only-cn.example.com"), &[]);
+        assert!(cn_only.matches_host("only-cn.example.com"));
+        assert!(!cn_only.matches_host("other.example.com"));
+        assert!(!certificate_with_sans(None, &[]).matches_host("any.example.com"));
+    }
+
+    // -- DER primitives ----------------------------------------------------------------------
+
+    #[test]
+    fn der_reader_handles_long_form_lengths_and_rejects_truncation() -> TestResult {
+        let long = der_tlv(0x04, &[7u8; 300]);
+        assert_eq!(long[..4], [0x04, 0x82, 0x01, 0x2c]);
+        let input = [long, vec![0x05, 0x00]].concat();
+        let tlv = read_tlv(&input)?;
+        assert_eq!((tlv.tag, tlv.value.len(), tlv.raw.len()), (0x04, 300, 304));
+        assert_eq!(tlv.rest, [0x05, 0x00]);
+        let four_octets = read_tlv(&[0x04, 0x84, 0, 0, 0, 1, 0xff])?;
+        assert_eq!(four_octets.value, [0xff]);
+
+        for malformed in [
+            &[][..],
+            &[0x30],                         // no length
+            &[0x30, 0x80],                   // indefinite length
+            &[0x30, 0x85, 0, 0, 0, 0, 1, 0], // more than 4 length octets
+            &[0x30, 0x82, 0x01],             // truncated length
+            &[0x30, 0x05, 0x01],             // value past the buffer
+        ] {
+            assert!(read_tlv(malformed).is_err(), "{malformed:02x?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn oids_decode_into_dotted_arcs() -> TestResult {
+        assert_eq!(decode_oid(&[0x55, 0x04, 0x03])?, "2.5.4.3");
+        assert_eq!(
+            decode_oid(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01])?,
+            "1.2.840.113549.1.1.1"
+        );
+        assert_eq!(decode_oid(&[0x06])?, "0.6");
+        // Regression: a first subidentifier >= 80 always belongs to arc 2, even when it
+        // needs several bytes (2.999.1 is 88 37 01).
+        assert_eq!(decode_oid(&[0x88, 0x37, 0x01])?, "2.999.1");
+        assert_eq!(decode_oid(&[0x78])?, "2.40");
+        assert!(decode_oid(&[]).is_err());
+        assert!(decode_oid(&[0x2b, 0x81]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn oid_arcs_beyond_64_bits_are_rejected() {
+        // Regression: 2.5.4.(2^64 + 3) used to wrap around to 2.5.4.3 (commonName).
+        assert_eq!(
+            decode_oid(&[0x55, 0x04, 0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x03]),
+            Err(X509Error::MalformedDer("OID arc overflow".to_string()))
+        );
+        // u64::MAX itself still fits.
+        assert_eq!(
+            decode_oid(&[0x55, 0x81, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]),
+            Ok(format!("2.5.{}", u64::MAX))
+        );
+    }
+
+    // -- Validity times ----------------------------------------------------------------------
+
+    #[test]
+    fn validity_times_parse_utc_and_generalized_time() -> TestResult {
+        let rfc3339 = |tlv: DerTlv<'_>| parse_x509_time(&tlv).map(|t| t.to_rfc3339());
+        assert_eq!(
+            rfc3339(time(0x17, b"991231235959Z"))?,
+            "1999-12-31T23:59:59+00:00"
+        );
+        assert_eq!(
+            rfc3339(time(0x17, b"490101000000Z"))?,
+            "2049-01-01T00:00:00+00:00"
+        );
+        assert_eq!(
+            rfc3339(time(0x18, b"20300615123456Z"))?,
+            "2030-06-15T12:34:56+00:00"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_validity_times_are_rejected() {
+        for (tag, value) in [
+            (0x17, &b"25010100000"[..]), // too short
+            (0x18, b"203001010000"),     // too short
+            (0x17, b"2501010000+0Z"),    // non-digit
+            (0x17, b"251399000000Z"),    // month 13
+            (0x17, b"250101259999Z"),    // hour 25
+            (0x17, &[0xff; 13]),         // not text
+            // Regression: multi-byte UTF-8 used to panic when sliced mid-character.
+            (0x17, "2\u{e9}0101000000Z".as_bytes()),
+        ] {
+            assert!(parse_x509_time(&time(tag, value)).is_err(), "{value:02x?}");
+        }
+        assert_eq!(
+            parse_x509_time(&time(0x04, b"250101000000Z")),
+            Err(X509Error::InvalidTime("unexpected tag 0x04".to_string()))
+        );
+    }
+
+    // -- Certificate fields ------------------------------------------------------------------
+
+    #[test]
+    fn spki_algorithms_are_named_by_key_type_and_curve() {
+        let ec_public_key = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]);
+        let spki = |algorithm: &[u8]| parse_spki_algorithm(&der_tlv(0x30, algorithm));
+        let rsa = der_tlv(
+            0x06,
+            &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01],
+        );
+        assert_eq!(spki(&rsa).as_deref(), Some("RSA"));
+        for (curve, name) in [
+            (
+                &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07][..],
+                "ECDSA (P-256)",
+            ),
+            (&[0x2b, 0x81, 0x04, 0x00, 0x22], "ECDSA (P-384)"),
+            (&[0x2b, 0x81, 0x04, 0x00, 0x23], "ECDSA (P-521)"),
+            (&[0x2b, 0x81, 0x04, 0x00, 0x0a], "ECDSA"),
+        ] {
+            let algorithm = [ec_public_key.clone(), der_tlv(0x06, curve)].concat();
+            assert_eq!(spki(&algorithm).as_deref(), Some(name));
+        }
+        assert_eq!(spki(&ec_public_key).as_deref(), Some("ECDSA"));
+        assert_eq!(
+            spki(&der_tlv(0x06, ED25519_OID)).as_deref(),
+            Some("Ed25519")
+        );
+        assert_eq!(
+            spki(&der_tlv(0x06, &[0x2b, 0x65, 0x71])).as_deref(),
+            Some("Ed448")
+        );
+        assert_eq!(spki(&der_tlv(0x06, CN_OID)).as_deref(), Some("2.5.4.3"));
+        assert_eq!(parse_spki_algorithm(&[]), None);
+    }
+
+    #[test]
+    fn subject_alt_names_keep_dns_names_and_ip_addresses() {
+        let mut v6 = [0u8; 16];
+        v6[15] = 1;
+        let names = [
+            der_tlv(0x82, b" www.example.com "),
+            der_tlv(0x82, b"  "),                        // blank dNSName
+            der_tlv(0x87, &[192, 0, 2, 1]),              // IPv4
+            der_tlv(0x87, &v6),                          // IPv6
+            der_tlv(0x87, &[10, 0, 0, 0, 255, 0, 0, 0]), // address + mask: not a host
+            der_tlv(0x81, b"admin@example.com"),         // rfc822Name: ignored
+            vec![0x82, 0x7f, b'x'],                      // truncated: ends the list
+            der_tlv(0x82, b"after.truncation.example"),
+        ]
+        .concat();
+        assert_eq!(
+            parse_san_extension(&der_tlv(0x30, &names)),
+            ["www.example.com", "192.0.2.1", "::1"]
+        );
+        assert!(parse_san_extension(&[]).is_empty());
+    }
+
+    #[test]
+    fn names_skip_malformed_and_unknown_attributes() {
+        let rdn = |atv: Vec<u8>| der_tlv(0x31, &der_tlv(0x30, &atv));
+        let name = [
+            rdn(der_tlv(0x04, b"not-an-oid")),
+            rdn(Vec::new()),            // empty attribute
+            rdn(der_tlv(0x06, CN_OID)), // no value
+            rdn([der_tlv(0x06, &[0x55, 0x04, 0x83]), der_tlv(0x0c, b"x")].concat()), // bad OID
+            rdn([der_tlv(0x06, CN_OID), der_tlv(0x0c, b"   ")].concat()), // blank value
+            rdn([der_tlv(0x06, &[0x55, 0x04, 0x05]), der_tlv(0x13, b"SN-1")].concat()), // serialNumber
+            rdn([der_tlv(0x06, ORG_OID), der_tlv(0x0c, b" Acme ")].concat()),
+            der_tlv(0x31, &[0x30, 0x09]), // truncated attribute
+            rdn([der_tlv(0x06, &[0x55, 0x04, 0x06]), der_tlv(0x13, b"US")].concat()),
+            vec![0x31, 0x7f], // truncated RDN: stops
+            rdn([der_tlv(0x06, &[0x55, 0x04, 0x07]), der_tlv(0x0c, b"Lost")].concat()),
+        ]
+        .concat();
+        let fields = parse_name_fields(&name);
+        assert_eq!(fields.cn, None);
+        assert_eq!(fields.o.as_deref(), Some("Acme"));
+        assert_eq!(fields.c.as_deref(), Some("US"));
+        assert_eq!(fields.l, None);
+    }
+
+    #[test]
+    fn parses_certificate_fields_fingerprints_and_sans() -> TestResult {
+        let subject = der_name(&[
+            (CN_OID, "status.example.com"),
+            (ORG_OID, "OneUptime Org"),
+            (&[0x55, 0x04, 0x0b], "Platform"),
+            (&[0x55, 0x04, 0x07], "San Francisco"),
+            (&[0x55, 0x04, 0x08], "CA"),
+            (&[0x55, 0x04, 0x06], "US"),
+        ]);
+        let sans = der_tlv(
+            0x30,
+            &[
+                der_tlv(0x82, b"*.example.com"),
+                der_tlv(0x87, &[127, 0, 0, 1]),
+            ]
+            .concat(),
+        );
+        let critical_san = extension(
+            SAN_OID,
+            &[der_tlv(0x01, &[0xff]), der_tlv(0x04, &sans)].concat(),
+        );
+        let der = synthetic_certificate(&subject, &extensions_field(&[critical_san]));
+
         let parsed = parse_x509_der(&der)?;
+
         assert_eq!(parsed.common_name.as_deref(), Some("status.example.com"));
         assert_eq!(parsed.organization.as_deref(), Some("OneUptime Org"));
         assert_eq!(parsed.organizational_unit.as_deref(), Some("Platform"));
@@ -785,468 +1026,721 @@ mod tests {
         assert_eq!(parsed.serial_number.as_deref(), Some("012345"));
         assert_eq!(parsed.public_key_algorithm.as_deref(), Some("Ed25519"));
         assert!(parsed.is_self_signed);
-        assert!(parsed.created_at.is_some());
-        assert!(parsed.expires_at.is_some());
+        assert_eq!(
+            parsed.created_at.map(|t| t.to_rfc3339()).as_deref(),
+            Some("2025-01-01T00:00:00+00:00")
+        );
+        assert_eq!(
+            parsed.expires_at.map(|t| t.to_rfc3339()).as_deref(),
+            Some("2030-01-01T00:00:00+00:00")
+        );
+        assert_eq!(parsed.fingerprint, format_colon_hex(&Sha1::digest(&der)));
         assert_eq!(parsed.fingerprint.len(), 20 * 3 - 1);
-        assert_eq!(parsed.fingerprint256.len(), 32 * 3 - 1);
         assert_eq!(
-            parsed.subject_alt_names,
-            vec!["*.example.com".to_string(), "127.0.0.1".to_string()]
+            parsed.fingerprint256,
+            format_colon_hex(&Sha256::digest(&der))
         );
-
+        assert_eq!(parsed.subject_alt_names, ["*.example.com", "127.0.0.1"]);
         assert!(parsed.matches_host("api.example.com"));
-        assert!(parsed.matches_host("127.0.0.1"));
-        assert!(!parsed.matches_host("a.b.example.com"));
-        assert!(!parsed.matches_host("evil.org"));
-
-        // Malformed DER rejected cleanly
-        assert!(parse_x509_der(&[]).is_err());
-        assert!(parse_x509_der(&[0x04, 0x01, 0x00]).is_err());
         Ok(())
     }
 
-    #[tokio::test]
-    async fn live_tls_handshake_captures_cert_and_validation_state(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // Generate an ephemeral CA + signed leaf cert for real WebPKI validation tests
-        let tmp = tempfile::tempdir()?;
-        let ca_key_path = tmp.path().join("ca.key");
-        let ca_cert_path = tmp.path().join("ca.der");
-        let ca_pem_path = tmp.path().join("ca.pem");
-        let leaf_key_path = tmp.path().join("leaf.key");
-        let leaf_csr_path = tmp.path().join("leaf.csr");
-        let leaf_cert_path = tmp.path().join("leaf.der");
-        let ext_path = tmp.path().join("ext.cnf");
-        std::fs::write(
-            &ext_path,
-            "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n",
-        )?;
+    #[test]
+    fn subject_alt_names_are_found_among_malformed_extensions() -> TestResult {
+        let subject = der_name(&[(CN_OID, "ext.example")]);
+        let good_sans = der_tlv(0x30, &der_tlv(0x82, b"good.example"));
+        let extensions = extensions_field(&[
+            der_tlv(0x30, &[]),                                            // empty extension
+            der_tlv(0x30, &der_tlv(0x06, &[0x81])),                        // malformed OID
+            extension(&[0x55, 0x1d, 0x13], &der_tlv(0x04, &[0x30, 0x00])), // basicConstraints
+            extension(SAN_OID, &[]),                                       // SAN without a value
+            extension(SAN_OID, &der_tlv(0x01, &[0xff])),                   // critical, then nothing
+            extension(SAN_OID, &der_tlv(0x0c, b"not-octets")), // value not an OCTET STRING
+            extension(SAN_OID, &der_tlv(0x04, &good_sans)),    // non-critical SAN
+            vec![0x30, 0x7f],                                  // truncated: ends the list
+        ]);
+        let after_spki = [
+            der_tlv(0x81, &[0x00, 0x01]), // issuerUniqueID: skipped
+            der_tlv(0xa3, &[]),           // empty [3]: skipped
+            extensions,
+        ]
+        .concat();
 
-        let run_ssl = |args: &[&str]| -> Result<(), Box<dyn std::error::Error>> {
-            let out = std::process::Command::new("openssl").args(args).output()?;
-            if !out.status.success() {
-                return Err(
-                    format!("openssl failed: {}", String::from_utf8_lossy(&out.stderr)).into(),
-                );
-            }
-            Ok(())
-        };
-        let ca_key_s = ca_key_path.to_str().ok_or("path")?;
-        let ca_pem_s = ca_pem_path.to_str().ok_or("path")?;
-        let ca_der_s = ca_cert_path.to_str().ok_or("path")?;
-        let leaf_key_s = leaf_key_path.to_str().ok_or("path")?;
-        let leaf_csr_s = leaf_csr_path.to_str().ok_or("path")?;
-        let leaf_der_s = leaf_cert_path.to_str().ok_or("path")?;
-        let ext_s = ext_path.to_str().ok_or("path")?;
+        let parsed = parse_x509_der(&synthetic_certificate(&subject, &after_spki))?;
 
-        run_ssl(&[
-            "req",
-            "-x509",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:prime256v1",
-            "-keyout",
-            ca_key_s,
-            "-out",
-            ca_pem_s,
-            "-days",
-            "30",
-            "-nodes",
-            "-subj",
-            "/CN=OneUptime Test CA/O=OneUptime Test",
-            "-addext",
-            "basicConstraints=critical,CA:TRUE",
-            "-addext",
-            "keyUsage=critical,keyCertSign,cRLSign",
-        ])?;
-        run_ssl(&["x509", "-in", ca_pem_s, "-outform", "DER", "-out", ca_der_s])?;
-        run_ssl(&[
-            "req",
-            "-new",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:prime256v1",
-            "-keyout",
-            leaf_key_s,
-            "-out",
-            leaf_csr_s,
-            "-nodes",
-            "-subj",
-            "/CN=localhost/O=OneUptime Test/OU=Probe/L=SF/ST=CA/C=US",
-        ])?;
-        run_ssl(&[
-            "x509",
-            "-req",
-            "-in",
-            leaf_csr_s,
-            "-CA",
-            ca_pem_s,
-            "-CAkey",
-            ca_key_s,
-            "-CAcreateserial",
-            "-outform",
-            "DER",
-            "-out",
-            leaf_der_s,
-            "-days",
-            "30",
-            "-extfile",
-            ext_s,
-        ])?;
-
-        let ca_cert_der = CertificateDer::from(std::fs::read(&ca_cert_path)?);
-        let cert_der = CertificateDer::from(std::fs::read(&leaf_cert_path)?);
-        let key_pem = std::fs::read_to_string(&leaf_key_path)?;
-        let key_b64: String = key_pem
-            .lines()
-            .filter(|l| !l.starts_with("-----"))
-            .collect();
-        let key_bytes =
-            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, key_b64)?;
-        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_bytes));
-
-        let provider = Arc::new(aws_lc_rs::default_provider());
-        let srv_cfg = ServerConfig::builder_with_provider(Arc::clone(&provider))
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_single_cert(vec![cert_der.clone()], key_der.clone_key())?;
-        let acceptor = TlsAcceptor::from(Arc::new(srv_cfg));
-
-        // Second TLS 1.2-only server to exercise verify_tls12_signature & TLSv1.2 reporting
-        let srv12_cfg = ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS12])?
-            .with_no_client_auth()
-            .with_single_cert(vec![cert_der], key_der)?;
-        let acceptor12 = TlsAcceptor::from(Arc::new(srv12_cfg));
-        let listener12 = TcpListener::bind("127.0.0.1:0").await?;
-        let port12 = listener12.local_addr()?.port();
-        tokio::spawn(async move {
-            if let Ok((stream, _)) = listener12.accept().await {
-                let _ = acceptor12.accept(stream).await;
-            }
-        });
-
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        tokio::spawn(async move {
-            for _ in 0..2 {
-                if let Ok((stream, _)) = listener.accept().await {
-                    let acc = acceptor.clone();
-                    tokio::spawn(async move {
-                        let _ = acc.accept(stream).await;
-                    });
-                }
-            }
-        });
-
-        // 1. Without trusting test CA: is_valid_certificate = false
-        let untrusted = check_ssl("127.0.0.1", port, Duration::from_secs(3), &[]).await?;
-        assert_eq!(untrusted.is_valid_certificate, Some(false));
-        assert_eq!(untrusted.is_self_signed, Some(false));
-        assert_eq!(
-            untrusted.certificate_validation_error_code.as_deref(),
-            Some("UNABLE_TO_VERIFY_LEAF_SIGNATURE")
-        );
-        assert_eq!(untrusted.common_name.as_deref(), Some("localhost"));
-        assert_eq!(untrusted.organization.as_deref(), Some("OneUptime Test"));
-        assert_eq!(
-            untrusted.public_key_algorithm.as_deref(),
-            Some("ECDSA (P-256)")
-        );
-        assert!(untrusted.tls_protocol.is_some());
-        assert!(untrusted.tls_cipher.is_some());
-
-        // 2. Trusting the test CA: is_valid_certificate = true
-        let trusted = check_ssl(
-            "127.0.0.1",
-            port,
-            Duration::from_secs(3),
-            std::slice::from_ref(&ca_cert_der),
-        )
-        .await?;
-        assert_eq!(trusted.is_valid_certificate, Some(true));
-        assert!(trusted.certificate_validation_error.is_none());
-
-        // 3. TLS 1.2 server using hostname "localhost"
-        let tls12_res =
-            check_ssl("localhost", port12, Duration::from_secs(3), &[ca_cert_der]).await?;
-        assert_eq!(tls12_res.tls_protocol.as_deref(), Some("TLSv1.2"));
-        assert_eq!(tls12_res.is_valid_certificate, Some(true));
+        assert_eq!(parsed.common_name.as_deref(), Some("ext.example"));
+        assert_eq!(parsed.subject_alt_names, ["good.example"]);
         Ok(())
     }
 
-    #[tokio::test]
-    async fn ssl_x509_algorithms_times_errors_and_hostname_edge_cases(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // DER reader & OID decoder edge cases
-        assert!(read_tlv(&[0x30]).is_err());
-        assert!(read_tlv(&[0x30, 0x80]).is_err());
-        assert!(read_tlv(&[0x30, 0x05, 0x01]).is_err());
-        assert!(decode_oid(&[]).is_err());
-        assert!(decode_oid(&[0x2b, 0x81]).is_err());
-        assert_eq!(
-            decode_oid(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01])?,
-            "1.2.840.113549.1.1.1"
-        );
-
-        // parse_x509_time edge cases (1999 UTCTime yy>=50, bad lengths, bad tag, bad digits, bad date/time)
-        let t99 = DerTlv {
-            tag: 0x17,
-            raw: &[],
-            value: b"991231235959Z",
-            rest: &[],
-        };
-        assert_eq!(parse_x509_time(&t99)?.format("%Y").to_string(), "1999");
-        assert!(parse_x509_time(&DerTlv {
-            tag: 0x17,
-            raw: &[],
-            value: b"short",
-            rest: &[]
-        })
-        .is_err());
-        assert!(parse_x509_time(&DerTlv {
-            tag: 0x18,
-            raw: &[],
-            value: b"short",
-            rest: &[]
-        })
-        .is_err());
-        assert!(parse_x509_time(&DerTlv {
-            tag: 0x04,
-            raw: &[],
-            value: b"250101000000Z",
-            rest: &[]
-        })
-        .is_err());
-        assert!(parse_x509_time(&DerTlv {
-            tag: 0x17,
-            raw: &[],
-            value: b"251399000000Z",
-            rest: &[]
-        })
-        .is_err());
-        assert!(parse_x509_time(&DerTlv {
-            tag: 0x17,
-            raw: &[],
-            value: b"250101259999Z",
-            rest: &[]
-        })
-        .is_err());
-
-        // parse_spki_algorithm for RSA, ECDSA P-384, P-521, unknown curve, Ed448, unknown alg
-        let rsa_spki = der_tlv(
-            0x30,
-            &der_tlv(
-                0x06,
-                &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01],
-            ),
-        );
-        assert_eq!(parse_spki_algorithm(&rsa_spki).as_deref(), Some("RSA"));
-        let p384 = der_tlv(
-            0x30,
-            &[
-                der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),
-                der_tlv(0x06, &[0x2b, 0x81, 0x04, 0x00, 0x22]),
-            ]
-            .concat(),
-        );
-        assert_eq!(
-            parse_spki_algorithm(&p384).as_deref(),
-            Some("ECDSA (P-384)")
-        );
-        let p521 = der_tlv(
-            0x30,
-            &[
-                der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),
-                der_tlv(0x06, &[0x2b, 0x81, 0x04, 0x00, 0x23]),
-            ]
-            .concat(),
-        );
-        assert_eq!(
-            parse_spki_algorithm(&p521).as_deref(),
-            Some("ECDSA (P-521)")
-        );
-        let ec_unk = der_tlv(
-            0x30,
-            &der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),
-        );
-        assert_eq!(parse_spki_algorithm(&ec_unk).as_deref(), Some("ECDSA"));
-        let ed448 = der_tlv(0x30, &der_tlv(0x06, &[0x2b, 0x65, 0x71]));
-        assert_eq!(parse_spki_algorithm(&ed448).as_deref(), Some("Ed448"));
-        let other_alg = der_tlv(0x30, &der_tlv(0x06, &[0x55, 0x04, 0x03]));
-        assert_eq!(parse_spki_algorithm(&other_alg).as_deref(), Some("2.5.4.3"));
-
-        // SAN with IPv6 (16 bytes), unknown GeneralName tag (0x81), and truncated SAN seq
-        let mut v6 = [0u8; 16];
-        v6[15] = 1;
-        let san_seq_v6 = der_tlv(
-            0x30,
-            &[der_tlv(0x87, &v6), der_tlv(0x81, b"a@b.c")].concat(),
-        );
-        let parsed_sans = parse_san_extension(&san_seq_v6);
-        assert_eq!(parsed_sans, vec!["::1".to_string()]);
-        assert!(parse_san_extension(&[]).is_empty());
-        assert!(!hostname_matches_pattern(".example.com", "*.example.com"));
-
-        // parse_name_fields malformed/unknown OID/empty value resilience
-        let weird_name = [
-            der_tlv(0x31, &der_tlv(0x30, &der_tlv(0x04, b"not-oid"))), // non-OID tag
+    #[test]
+    fn version_1_certificates_parse_without_version_or_extensions() -> TestResult {
+        let sig_alg = der_tlv(0x30, &der_tlv(0x06, ED25519_OID));
+        let issuer = der_name(&[(CN_OID, "v1 issuer")]);
+        let subject = der_name(&[(CN_OID, "v1.test")]);
+        let validity = [
+            der_tlv(0x17, b"250101000000Z"),
+            der_tlv(0x17, b"260101000000Z"),
+        ]
+        .concat();
+        let tbs = [
+            der_tlv(0x02, &[0x07]),
+            sig_alg.clone(),
+            issuer,
+            der_tlv(0x30, &validity),
+            subject,
             der_tlv(
-                0x31,
-                &der_tlv(
-                    0x30,
-                    &[
-                        der_tlv(0x06, &[0x55, 0x04, 0x99]),
-                        der_tlv(0x0c, b"ignored"),
-                    ]
-                    .concat(),
-                ),
-            ),
-            der_tlv(
-                0x31,
-                &der_tlv(
-                    0x30,
-                    &[der_tlv(0x06, &[0x55, 0x04, 0x03]), der_tlv(0x0c, b"   ")].concat(),
-                ),
+                0x30,
+                &[sig_alg.clone(), der_tlv(0x03, &[0x00, 0x01])].concat(),
             ),
         ]
         .concat();
-        let nf = parse_name_fields(&weird_name);
-        assert!(nf.cn.is_none());
-
-        // v1 X.509 cert (no [0] version tag, non-SAN extension, bad TBS outer tag)
-        assert!(parse_x509_der(&der_tlv(0x30, &der_tlv(0x04, b"not-tbs"))).is_err());
-        let name_v1 = der_tlv(
+        let der = der_tlv(
             0x30,
-            &der_tlv(
-                0x31,
-                &der_tlv(
-                    0x30,
-                    &[
-                        der_tlv(0x06, &[0x55, 0x04, 0x03]),
-                        der_tlv(0x0c, b"v1.test"),
-                    ]
-                    .concat(),
+            &[der_tlv(0x30, &tbs), sig_alg, der_tlv(0x03, &[0x00, 0x01])].concat(),
+        );
+
+        let parsed = parse_x509_der(&der)?;
+
+        assert_eq!(parsed.serial_number.as_deref(), Some("07"));
+        assert_eq!(parsed.common_name.as_deref(), Some("v1.test"));
+        assert_eq!(parsed.issuer.as_deref(), Some("v1 issuer"));
+        assert!(!parsed.is_self_signed);
+        assert!(parsed.subject_alt_names.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn structurally_invalid_certificates_are_rejected() {
+        assert!(parse_x509_der(&[]).is_err());
+        assert_eq!(
+            parse_x509_der(&der_tlv(0x04, &[0x00])),
+            Err(X509Error::MalformedDer(
+                "expected outer Certificate SEQUENCE".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_x509_der(&der_tlv(0x30, &der_tlv(0x04, b"not-tbs"))),
+            Err(X509Error::MalformedDer(
+                "expected TBSCertificate SEQUENCE".to_string()
+            ))
+        );
+        // A TBS that ends after the serial number.
+        let truncated = der_tlv(0x30, &der_tlv(0x30, &der_tlv(0x02, &[0x01])));
+        assert!(parse_x509_der(&truncated).is_err());
+    }
+
+    #[test]
+    fn rustls_errors_map_to_node_style_codes() -> TestResult {
+        use rustls::CertificateError as Cert;
+        let self_signed = synthetic_certificate(&der_name(&[(CN_OID, "ss.example")]), &[]);
+        let at = |secs| UnixTime::since_unix_epoch(Duration::from_secs(secs));
+        // Regression: rustls reports WebPKI failures with the `*Context` variants, which
+        // used to fall through to the generic code.
+        for (err, expected) in [
+            (Cert::Expired, "CERT_HAS_EXPIRED"),
+            (
+                Cert::ExpiredContext {
+                    time: at(2),
+                    not_after: at(1),
+                },
+                "CERT_HAS_EXPIRED",
+            ),
+            (Cert::NotValidYet, "CERT_NOT_YET_VALID"),
+            (
+                Cert::NotValidYetContext {
+                    time: at(1),
+                    not_before: at(2),
+                },
+                "CERT_NOT_YET_VALID",
+            ),
+            (Cert::NotValidForName, "ERR_TLS_CERT_ALTNAME_INVALID"),
+            (
+                Cert::NotValidForNameContext {
+                    expected: ServerName::try_from("a.example")?.to_owned(),
+                    presented: vec!["DnsName(\"b.example\")".to_string()],
+                },
+                "ERR_TLS_CERT_ALTNAME_INVALID",
+            ),
+            (Cert::UnknownIssuer, "DEPTH_ZERO_SELF_SIGNED_CERT"),
+        ] {
+            let error = RustlsError::InvalidCertificate(err);
+            assert_eq!(
+                map_rustls_error_code(&error, &self_signed),
+                expected,
+                "{error}"
+            );
+        }
+        let unknown_issuer = RustlsError::InvalidCertificate(Cert::UnknownIssuer);
+        assert_eq!(
+            map_rustls_error_code(&unknown_issuer, &[]),
+            "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
+        );
+        Ok(())
+    }
+
+    // -- Live TLS handshakes ------------------------------------------------------------------
+
+    /// Runs the `openssl` CLI with `args`.
+    fn openssl(args: &[&str]) -> TestResult {
+        let out = std::process::Command::new("openssl").args(args).output()?;
+        let failure = format!(
+            "openssl {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.status.success().then_some(()).ok_or(failure)?;
+        Ok(())
+    }
+
+    /// An ephemeral P-256 certificate authority made with the `openssl` CLI.
+    struct TestCa {
+        dir: tempfile::TempDir,
+        cert: CertificateDer<'static>,
+    }
+
+    impl TestCa {
+        fn new() -> TestResult<Self> {
+            let dir = tempfile::tempdir()?;
+            let file = |name: &str| dir.path().join(name).display().to_string();
+            openssl(&[
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-keyout",
+                &file("ca.key"),
+                "-out",
+                &file("ca.pem"),
+                "-days",
+                "30",
+                "-nodes",
+                "-subj",
+                "/CN=OneUptime Test CA/O=OneUptime Test",
+                "-addext",
+                "basicConstraints=critical,CA:TRUE",
+                "-addext",
+                "keyUsage=critical,keyCertSign,cRLSign",
+            ])?;
+            openssl(&[
+                "x509",
+                "-in",
+                &file("ca.pem"),
+                "-outform",
+                "DER",
+                "-out",
+                &file("ca.der"),
+            ])?;
+            let cert = CertificateDer::from(std::fs::read(file("ca.der"))?);
+            Ok(Self { dir, cert })
+        }
+
+        /// Issues a P-256 leaf for `subject` carrying the openssl extfile `extensions`.
+        fn issue(
+            &self,
+            name: &str,
+            subject: &str,
+            extensions: &str,
+        ) -> TestResult<(Vec<u8>, PrivateKeyDer<'static>)> {
+            let file = |suffix: &str| {
+                self.dir
+                    .path()
+                    .join(format!("{name}.{suffix}"))
+                    .display()
+                    .to_string()
+            };
+            std::fs::write(file("ext"), extensions)?;
+            openssl(&[
+                "req",
+                "-new",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-keyout",
+                &file("key"),
+                "-out",
+                &file("csr"),
+                "-nodes",
+                "-subj",
+                subject,
+            ])?;
+            openssl(&[
+                "x509",
+                "-req",
+                "-in",
+                &file("csr"),
+                "-CA",
+                &self.dir.path().join("ca.pem").display().to_string(),
+                "-CAkey",
+                &self.dir.path().join("ca.key").display().to_string(),
+                "-CAcreateserial",
+                "-outform",
+                "DER",
+                "-out",
+                &file("der"),
+                "-days",
+                "30",
+                "-extfile",
+                &file("ext"),
+            ])?;
+            let key_base64: String = std::fs::read_to_string(file("key"))?
+                .lines()
+                .filter(|line| !line.starts_with("-----"))
+                .collect();
+            let key =
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, key_base64)?;
+            Ok((
+                std::fs::read(file("der"))?,
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
+            ))
+        }
+    }
+
+    const SERVER_EXTENSIONS: &str = "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\n\
+        extendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n";
+    static TLS12_ONLY: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS12];
+    const LEAF_SUBJECT: &str = "/CN=localhost/O=OneUptime Test/OU=Probe/L=SF/ST=CA/C=US";
+
+    /// Issues the standard `localhost` / `127.0.0.1` server certificate of `ca`.
+    fn localhost_leaf(ca: &TestCa) -> TestResult<(Vec<u8>, PrivateKeyDer<'static>)> {
+        ca.issue("leaf", LEAF_SUBJECT, SERVER_EXTENSIONS)
+    }
+
+    /// Byte offset of the notBefore UTCTime element (`17 0d YYMMDDHHMMSSZ`) in `cert`.
+    fn not_before_offset(cert: &[u8]) -> TestResult<usize> {
+        Ok(cert
+            .windows(15)
+            .position(|w| {
+                w[..2] == [0x17, 0x0d] && w[2..14].iter().all(u8::is_ascii_digit) && w[14] == b'Z'
+            })
+            .ok_or("certificate has no UTCTime notBefore")?)
+    }
+
+    /// Rewrites the two-digit years of the UTCTime notBefore and notAfter of `cert` in place.
+    /// The issuer signature breaks, but WebPKI checks validity before looking for an issuer.
+    fn with_validity_years(
+        mut cert: Vec<u8>,
+        not_before: &[u8; 2],
+        not_after: &[u8; 2],
+    ) -> TestResult<Vec<u8>> {
+        let at = not_before_offset(&cert)?;
+        (cert.get(at + 15..at + 17) == Some(&[0x17, 0x0d][..]))
+            .then_some(())
+            .ok_or("notAfter is not a UTCTime")?;
+        cert[at + 2..at + 4].copy_from_slice(not_before);
+        cert[at + 17..at + 19].copy_from_slice(not_after);
+        Ok(cert)
+    }
+
+    /// Completes one TLS handshake as a server presenting `cert`, limited to `versions`, and
+    /// hands back the open connection.
+    async fn serve_tls_handshake(
+        listener: TcpListener,
+        versions: &'static [&'static rustls::SupportedProtocolVersion],
+        cert: Vec<u8>,
+        key: PrivateKeyDer<'static>,
+    ) -> TestResult<TlsStream<TcpStream>> {
+        let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_protocol_versions(versions)?
+            .with_no_client_auth()
+            .with_single_cert(vec![CertificateDer::from(cert)], key)?;
+        let (stream, _) = listener.accept().await?;
+        Ok(TlsAcceptor::from(Arc::new(config)).accept(stream).await?)
+    }
+
+    type TlsServer = JoinHandle<TestResult<TlsStream<TcpStream>>>;
+
+    /// Starts a one-handshake TLS server on 127.0.0.1, returning its port.
+    async fn start_tls_server(
+        versions: &'static [&'static rustls::SupportedProtocolVersion],
+        leaf: (Vec<u8>, PrivateKeyDer<'static>),
+    ) -> std::io::Result<(u16, TlsServer)> {
+        start_tls_server_on(SocketAddr::from(([127, 0, 0, 1], 0)), versions, leaf).await
+    }
+
+    /// Starts a one-handshake TLS server on `addr`, returning its port.
+    async fn start_tls_server_on(
+        addr: SocketAddr,
+        versions: &'static [&'static rustls::SupportedProtocolVersion],
+        (cert, key): (Vec<u8>, PrivateKeyDer<'static>),
+    ) -> std::io::Result<(u16, TlsServer)> {
+        let listener = TcpListener::bind(addr).await?;
+        let port = listener.local_addr()?.port();
+        Ok((
+            port,
+            tokio::spawn(serve_tls_handshake(listener, versions, cert, key)),
+        ))
+    }
+
+    #[tokio::test]
+    async fn untrusted_certificates_are_inspected_and_reported_invalid() -> TestResult {
+        let ca = TestCa::new()?;
+        let (port, server) =
+            start_tls_server(rustls::DEFAULT_VERSIONS, localhost_leaf(&ca)?).await?;
+
+        let res = check_ssl("127.0.0.1", port, Duration::from_secs(5), &[]).await?;
+
+        joined(server).await??;
+        assert_eq!(res.is_valid_certificate, Some(false));
+        assert_eq!(
+            res.certificate_validation_error_code.as_deref(),
+            Some("UNABLE_TO_VERIFY_LEAF_SIGNATURE")
+        );
+        assert!(res.certificate_validation_error.is_some());
+        assert_eq!(res.is_self_signed, Some(false));
+        assert_eq!(res.common_name.as_deref(), Some("localhost"));
+        assert_eq!(res.organization.as_deref(), Some("OneUptime Test"));
+        assert_eq!(res.organizational_unit.as_deref(), Some("Probe"));
+        assert_eq!(res.issuer.as_deref(), Some("OneUptime Test"));
+        assert_eq!(res.public_key_algorithm.as_deref(), Some("ECDSA (P-256)"));
+        assert_eq!(
+            res.subject_alt_names,
+            Some(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+        );
+        assert_eq!(res.tls_protocol.as_deref(), Some("TLSv1.3"));
+        assert!(res.tls_cipher.is_some_and(|c| c.starts_with("TLS13_")));
+        assert!(res.created_at.is_some() && res.expires_at.is_some());
+        assert!(res.response_time_in_ms.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn certificates_from_trusted_roots_validate() -> TestResult {
+        let ca = TestCa::new()?;
+        let (port, server) =
+            start_tls_server(rustls::DEFAULT_VERSIONS, localhost_leaf(&ca)?).await?;
+
+        let res = check_ssl(
+            "127.0.0.1",
+            port,
+            Duration::from_secs(5),
+            std::slice::from_ref(&ca.cert),
+        )
+        .await?;
+
+        joined(server).await??;
+        assert_eq!(res.is_valid_certificate, Some(true));
+        assert_eq!(res.certificate_validation_error, None);
+        assert_eq!(res.certificate_validation_error_code, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tls12_servers_report_their_protocol_version() -> TestResult {
+        let ca = TestCa::new()?;
+        let (port, server) = start_tls_server(TLS12_ONLY, localhost_leaf(&ca)?).await?;
+
+        let res = check_ssl_with(
+            &FakeResolver::answering(&[IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            "localhost",
+            port,
+            Duration::from_secs(5),
+            std::slice::from_ref(&ca.cert),
+        )
+        .await?;
+
+        joined(server).await??;
+        assert_eq!(res.tls_protocol.as_deref(), Some("TLSv1.2"));
+        assert!(res
+            .tls_cipher
+            .is_some_and(|c| c.starts_with("TLS_ECDHE_ECDSA_")));
+        assert_eq!(res.is_valid_certificate, Some(true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn certificates_without_a_matching_san_fail_hostname_validation() -> TestResult {
+        let ca = TestCa::new()?;
+        let leaf = ca.issue("nosan", "/CN=127.0.0.1", "basicConstraints=CA:FALSE\n")?;
+        let (port, server) = start_tls_server(rustls::DEFAULT_VERSIONS, leaf).await?;
+
+        let res = check_ssl(
+            "127.0.0.1",
+            port,
+            Duration::from_secs(5),
+            std::slice::from_ref(&ca.cert),
+        )
+        .await?;
+
+        joined(server).await??;
+        assert_eq!(res.is_valid_certificate, Some(false));
+        assert_eq!(
+            res.certificate_validation_error_code.as_deref(),
+            Some("ERR_TLS_CERT_ALTNAME_INVALID")
+        );
+        assert_eq!(res.common_name.as_deref(), Some("127.0.0.1"));
+        assert_eq!(res.subject_alt_names, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expired_certificates_are_reported_as_expired() -> TestResult {
+        let ca = TestCa::new()?;
+        let (cert, key) = localhost_leaf(&ca)?;
+        let cert = with_validity_years(cert, b"00", b"01")?;
+        let (port, server) = start_tls_server(rustls::DEFAULT_VERSIONS, (cert, key)).await?;
+
+        let res = check_ssl(
+            "127.0.0.1",
+            port,
+            Duration::from_secs(5),
+            std::slice::from_ref(&ca.cert),
+        )
+        .await?;
+
+        joined(server).await??;
+        assert_eq!(res.is_valid_certificate, Some(false));
+        // Regression: real expiry errors used to be reported as UNABLE_TO_VERIFY_LEAF_SIGNATURE.
+        assert_eq!(
+            res.certificate_validation_error_code.as_deref(),
+            Some("CERT_HAS_EXPIRED")
+        );
+        assert!(res
+            .expires_at
+            .is_some_and(|t| t.to_rfc3339().starts_with("2001-")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn certificates_that_are_not_yet_valid_are_reported() -> TestResult {
+        let ca = TestCa::new()?;
+        let (cert, key) = localhost_leaf(&ca)?;
+        let cert = with_validity_years(cert, b"48", b"49")?;
+        let (port, server) = start_tls_server(rustls::DEFAULT_VERSIONS, (cert, key)).await?;
+
+        let res = check_ssl(
+            "127.0.0.1",
+            port,
+            Duration::from_secs(5),
+            std::slice::from_ref(&ca.cert),
+        )
+        .await?;
+
+        joined(server).await??;
+        assert_eq!(res.is_valid_certificate, Some(false));
+        assert_eq!(
+            res.certificate_validation_error_code.as_deref(),
+            Some("CERT_NOT_YET_VALID")
+        );
+        assert!(res
+            .created_at
+            .is_some_and(|t| t.to_rfc3339().starts_with("2048-")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn certificates_with_garbled_validity_times_do_not_crash_the_check() -> TestResult {
+        let ca = TestCa::new()?;
+        let (mut cert, key) = localhost_leaf(&ca)?;
+        // "YYMMDD..." becomes "Yé..." with the same length: valid UTF-8, invalid time.
+        let at = not_before_offset(&cert)?;
+        cert[at + 3..at + 5].copy_from_slice("\u{e9}".as_bytes());
+        let (port, server) = start_tls_server(rustls::DEFAULT_VERSIONS, (cert, key)).await?;
+
+        // Regression: parsing this certificate panicked (aborting release builds).
+        let res = check_ssl("127.0.0.1", port, Duration::from_secs(5), &[]).await?;
+
+        joined(server).await??;
+        assert_eq!(res.created_at, None);
+        assert!(res.expires_at.is_some());
+        assert_eq!(res.common_name.as_deref(), Some("localhost"));
+        assert_eq!(res.is_valid_certificate, Some(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unparsable_certificates_are_reported_as_errors() -> TestResult {
+        let ca = TestCa::new()?;
+        let (mut cert, key) = localhost_leaf(&ca)?;
+        // Make notBefore claim more bytes than its validity SEQUENCE holds.
+        let at = not_before_offset(&cert)?;
+        cert[at + 1] = 0x7f;
+        let (port, server) = start_tls_server(rustls::DEFAULT_VERSIONS, (cert, key)).await?;
+
+        let res = check_ssl("127.0.0.1", port, Duration::from_secs(5), &[]).await;
+
+        joined(server).await??;
+        assert_eq!(
+            res.err().as_deref(),
+            Some("malformed ASN.1 DER structure: DER element extends past buffer")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_server_names_are_rejected_before_connecting() {
+        let res = check_ssl("bad host name!", 443, Duration::from_secs(5), &[]).await;
+        assert!(
+            res.as_ref()
+                .is_err_and(|e| e.starts_with("invalid TLS server name 'bad host name!'")),
+            "{res:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dual_stack_host_whose_ipv6_refuses_is_checked_over_ipv4() -> TestResult {
+        let ca = TestCa::new()?;
+        let (port, server) =
+            start_tls_server(rustls::DEFAULT_VERSIONS, localhost_leaf(&ca)?).await?;
+
+        let res = check_ssl_with(
+            &FakeResolver::answering(&[
+                IpAddr::V6(Ipv6Addr::LOCALHOST),
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ]),
+            "localhost",
+            port,
+            Duration::from_secs(5),
+            std::slice::from_ref(&ca.cert),
+        )
+        .await?;
+
+        joined(server).await??;
+        assert_eq!(res.is_valid_certificate, Some(true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_address_that_does_not_answer_is_left_for_the_next() -> TestResult {
+        // With a backlog of 0 and one connection already queued, Linux drops further SYNs.
+        let socket = TcpSocket::new_v4()?;
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let silent = socket.listen(0)?;
+        let port = silent.local_addr()?.port();
+        let _queued = TcpStream::connect(silent.local_addr()?).await?;
+        let ca = TestCa::new()?;
+        let (_, server) = start_tls_server_on(
+            SocketAddr::from(([127, 0, 0, 2], port)),
+            rustls::DEFAULT_VERSIONS,
+            localhost_leaf(&ca)?,
+        )
+        .await?;
+
+        let res = check_ssl_with(
+            &FakeResolver::answering(&[IpAddr::V4(Ipv4Addr::LOCALHOST), "127.0.0.2".parse()?]),
+            "localhost",
+            port,
+            Duration::from_secs(5),
+            std::slice::from_ref(&ca.cert),
+        )
+        .await?;
+
+        joined(server).await??;
+        assert_eq!(res.is_valid_certificate, Some(true));
+        // Half a second on the silent address, then the handshake with the next one.
+        assert!(res
+            .response_time_in_ms
+            .is_some_and(|ms| (500.0..5000.0).contains(&ms)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn connect_failures_name_the_host_and_say_why() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        drop(listener);
+        let both_closed =
+            FakeResolver::answering(&[IpAddr::V4(Ipv4Addr::LOCALHOST), "127.0.0.2".parse()?]);
+        for (resolver, timeout, cause) in [
+            (
+                FakeResolver::failing("Name or service not known"),
+                Duration::from_secs(5),
+                format!("TCP connect to tls.example:{port} failed: Name or service not known"),
+            ),
+            (
+                FakeResolver::answering(&[]),
+                Duration::from_secs(5),
+                format!(
+                    "TCP connect to tls.example:{port} failed: could not resolve to any address"
                 ),
             ),
-        );
-        let sig_alg = der_tlv(0x30, &der_tlv(0x06, &[0x2b, 0x65, 0x70]));
-        let val_v1 = der_tlv(
-            0x30,
-            &[
-                der_tlv(0x17, b"250101000000Z"),
-                der_tlv(0x17, b"260101000000Z"),
-            ]
-            .concat(),
-        );
-        let spki_v1 = der_tlv(
-            0x30,
-            &[sig_alg.clone(), der_tlv(0x03, &[0x00, 0x01])].concat(),
-        );
-        let non_san_ext = der_tlv(
-            0x30,
-            &[
-                der_tlv(0x06, &[0x55, 0x1d, 0x13]),
-                der_tlv(0x04, &[0x30, 0x00]),
-            ]
-            .concat(),
-        );
-        let tbs_v1 = der_tlv(
-            0x30,
-            &[
-                der_tlv(0x02, &[0x07]),
-                sig_alg.clone(),
-                name_v1.clone(),
-                val_v1,
-                name_v1,
-                spki_v1,
-                der_tlv(0xa3, &der_tlv(0x30, &non_san_ext)),
-            ]
-            .concat(),
-        );
-        let v1_der = der_tlv(
-            0x30,
-            &[tbs_v1, sig_alg, der_tlv(0x03, &[0x00, 0x01])].concat(),
-        );
-        let v1_parsed = parse_x509_der(&v1_der)?;
-        assert_eq!(v1_parsed.common_name.as_deref(), Some("v1.test"));
-        assert!(v1_parsed.subject_alt_names.is_empty());
+            (
+                FakeResolver::hanging(),
+                Duration::from_millis(50),
+                format!("TCP connect to tls.example:{port} timed out"),
+            ),
+            (
+                both_closed,
+                Duration::from_secs(5),
+                format!(
+                    "TCP connect to tls.example:{port} failed: \
+                     127.0.0.1:{port}: Connection refused (os error 111); \
+                     127.0.0.2:{port}: Connection refused (os error 111)"
+                ),
+            ),
+        ] {
+            let res = check_ssl_with(&resolver, "tls.example", port, timeout, &[]).await;
+            assert_eq!(res.err(), Some(cause));
+        }
+        Ok(())
+    }
 
-        // Certificate without SANs falls back to commonName in matches_host
-        let no_san_cert = ParsedX509Certificate {
-            common_name: Some("only-cn.example.com".to_string()),
-            organization: None,
-            organizational_unit: None,
-            locality: None,
-            state: None,
-            country: None,
-            issuer: None,
-            serial_number: None,
-            fingerprint: String::new(),
-            fingerprint256: String::new(),
-            subject_alt_names: Vec::new(),
-            created_at: None,
-            expires_at: None,
-            is_self_signed: true,
-            public_key_algorithm: None,
-        };
-        assert!(no_san_cert.matches_host("only-cn.example.com"));
-        assert!(!no_san_cert.matches_host("other.example.com"));
-
-        // map_rustls_error_code variants
-        let self_signed_der = build_synthetic_x509_der("ss.example", "ss.example", [127, 0, 0, 1]);
-        assert_eq!(
-            map_rustls_error_code(
-                &RustlsError::InvalidCertificate(rustls::CertificateError::Expired),
-                &self_signed_der
-            ),
-            "CERT_HAS_EXPIRED"
-        );
-        assert_eq!(
-            map_rustls_error_code(
-                &RustlsError::InvalidCertificate(rustls::CertificateError::NotValidYet),
-                &self_signed_der
-            ),
-            "CERT_NOT_YET_VALID"
-        );
-        assert_eq!(
-            map_rustls_error_code(
-                &RustlsError::InvalidCertificate(rustls::CertificateError::NotValidForName),
-                &self_signed_der
-            ),
-            "ERR_TLS_CERT_ALTNAME_INVALID"
-        );
-        assert_eq!(
-            map_rustls_error_code(
-                &RustlsError::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
-                &self_signed_der
-            ),
-            "DEPTH_ZERO_SELF_SIGNED_CERT"
-        );
-
-        // check_ssl error branches: invalid server name, closed port, non-TLS plain TCP peer
+    #[tokio::test]
+    async fn refused_connections_are_reported() {
+        let res = check_ssl("127.0.0.1", 1, Duration::from_secs(5), &[]).await;
         assert!(
-            check_ssl("bad host name!", 443, Duration::from_millis(100), &[])
-                .await
-                .is_err()
+            res.as_ref()
+                .is_err_and(|e| e.starts_with("TCP connect to 127.0.0.1:1 failed: ")),
+            "{res:?}"
         );
-        assert!(check_ssl("127.0.0.1", 1, Duration::from_millis(200), &[])
-            .await
-            .is_err());
-        let plain_tcp = TcpListener::bind("127.0.0.1:0").await?;
-        let plain_port = plain_tcp.local_addr()?.port();
-        tokio::spawn(async move {
-            if let Ok((mut s, _)) = plain_tcp.accept().await {
-                use tokio::io::AsyncWriteExt;
-                let _ = s.write_all(b"NOT TLS\r\n").await;
-            }
-        });
+    }
+
+    #[tokio::test]
+    async fn unresponsive_tcp_servers_time_out() -> TestResult {
+        // With a backlog of 0 and one connection already queued, Linux drops further SYNs.
+        let socket = TcpSocket::new_v4()?;
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let listener = socket.listen(0)?;
+        let port = listener.local_addr()?.port();
+        let _queued = TcpStream::connect(listener.local_addr()?).await?;
+
+        let res = check_ssl("127.0.0.1", port, Duration::from_millis(100), &[]).await;
+
+        assert_eq!(
+            res.err(),
+            Some(format!("TCP connect to 127.0.0.1:{port} timed out"))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn silent_servers_time_out_during_the_handshake() -> TestResult {
+        // The kernel completes the TCP handshake, but nobody ever answers the ClientHello.
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+
+        let res = check_ssl("127.0.0.1", port, Duration::from_millis(200), &[]).await;
+
+        assert_eq!(
+            res.err(),
+            Some(format!("TLS handshake with 127.0.0.1:{port} timed out"))
+        );
+        Ok(())
+    }
+
+    /// Answers one connection with plain text and hands back the open socket.
+    async fn serve_plain_text(listener: TcpListener) -> std::io::Result<TcpStream> {
+        let (mut stream, _) = listener.accept().await?;
+        stream.write_all(b"NOT TLS\r\n").await?;
+        Ok(stream)
+    }
+
+    #[tokio::test]
+    async fn non_tls_servers_fail_the_handshake() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let server = tokio::spawn(serve_plain_text(listener));
+
+        let res = check_ssl("127.0.0.1", port, Duration::from_secs(5), &[]).await;
+
+        joined(server).await??;
+        let prefix = format!("TLS handshake with 127.0.0.1:{port} failed: ");
         assert!(
-            check_ssl("127.0.0.1", plain_port, Duration::from_secs(1), &[])
-                .await
-                .is_err()
+            res.as_ref().is_err_and(|e| e.starts_with(&prefix)),
+            "{res:?}"
         );
         Ok(())
     }

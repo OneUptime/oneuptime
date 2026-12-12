@@ -36,6 +36,11 @@ pub const PROBE_CLOCK_SKEW_WARN_MS: i64 = 30_000;
 /// Maximum `x-oneuptime-monitors-due-in-ms` cap (24 hours, matching `MAX_PROBE_PENDING_WORK_DUE_IN_MS`).
 pub const MAX_MONITORS_DUE_IN_MS: u64 = 24 * 60 * 60 * 1000;
 
+const GZIP_REFUSED_WARNING: &str =
+    "control plane refused gzip-compressed probe upload; downgrading to uncompressed for 5 minutes";
+const CLOCK_SKEW_WARNING: &str =
+    "probe clock differs from OneUptime server Date header by more than 30s; enable NTP";
+
 /// Errors returned by `ProbeApiClient`.
 #[derive(Debug, Error)]
 pub enum ProbeClientError {
@@ -167,9 +172,10 @@ pub fn parse_monitors_due_hint(headers: &HeaderMap) -> MonitorsDueHint {
         return MonitorsDueHint::NoneDue;
     }
     if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        if let Ok(ms) = trimmed.parse::<u64>() {
-            return MonitorsDueHint::DueInMs(ms.min(MAX_MONITORS_DUE_IN_MS));
-        }
+        // A digit string only fails to parse by overflowing; like
+        // `ProbeMonitorsDue.readDueInMs`, any whole number is capped.
+        let ms = trimmed.parse::<u64>().unwrap_or(u64::MAX);
+        return MonitorsDueHint::DueInMs(ms.min(MAX_MONITORS_DUE_IN_MS));
     }
     MonitorsDueHint::Unknown
 }
@@ -199,21 +205,23 @@ impl ProbeApiClient {
 
         let redirect_policy = redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
-                return attempt.error("too many redirects");
+                attempt.error("too many redirects")
+            } else if attempt
+                .previous()
+                .last()
+                .is_none_or(|prev| is_same_server(prev, attempt.url()))
+            {
+                attempt.follow()
+            } else {
+                attempt.error("cross-origin redirect refused for probe credentials")
             }
-            if let Some(prev) = attempt.previous().last() {
-                if !is_same_server(prev, attempt.url()) {
-                    return attempt.error("cross-origin redirect refused for probe credentials");
-                }
-            }
-            attempt.follow()
         });
 
         let http = Client::builder()
             .redirect(redirect_policy)
             .timeout(Duration::from_millis(config.api_request_timeout_ms))
             .build()
-            .map_err(|e| ProbeClientError::Transport(e.to_string()))?;
+            .map_err(transport_error)?;
 
         Ok(Self {
             ingest_base_url: config.probe_ingest_url.trim_end_matches('/').to_string(),
@@ -303,11 +311,8 @@ impl ProbeApiClient {
             self.set_probe_id(id.clone());
             Ok(id)
         } else {
-            let probe_id = self.probe_id().ok_or_else(|| {
-                ProbeClientError::Config(
-                    "PROBE_ID is required when REGISTER_PROBE_KEY is unset".to_string(),
-                )
-            })?;
+            // `new` refuses a config with neither REGISTER_PROBE_KEY nor PROBE_ID.
+            let probe_id = self.auth_body()?.probe_id;
             let _ = self.send_alive(json!({})).await?;
             Ok(probe_id)
         }
@@ -374,15 +379,7 @@ impl ProbeApiClient {
             auth: self.auth_body()?,
             payload: Value::Object(extra),
         };
-        let resp = self.post_raw("/monitor/list", &payload, false).await?;
-        let list = ListData::from_json_value(resp.json)
-            .map_err(|e| ProbeClientError::Json(e.to_string()))?;
-        Ok(MonitorListResponse {
-            list,
-            synthetic_limit_applied: parse_synthetic_limit_applied(&resp.headers),
-            monitors_due_hint: parse_monitors_due_hint(&resp.headers),
-            retry_after: extract_retry_after(&resp.headers),
-        })
+        into_monitor_list(self.post_raw("/monitor/list", &payload, false).await?)
     }
 
     /// Claims interactive monitor tests (`POST /monitor-test/list`).
@@ -394,15 +391,7 @@ impl ProbeApiClient {
             auth: self.auth_body()?,
             payload: json!({ "limit": limit }),
         };
-        let resp = self.post_raw("/monitor-test/list", &payload, false).await?;
-        let list = ListData::from_json_value(resp.json)
-            .map_err(|e| ProbeClientError::Json(e.to_string()))?;
-        Ok(MonitorListResponse {
-            list,
-            synthetic_limit_applied: parse_synthetic_limit_applied(&resp.headers),
-            monitors_due_hint: parse_monitors_due_hint(&resp.headers),
-            retry_after: extract_retry_after(&resp.headers),
-        })
+        into_monitor_list(self.post_raw("/monitor-test/list", &payload, false).await?)
     }
 
     /// Uploads a batch of monitor results (`POST /probe/response/ingest-batch`), gzip-compressed
@@ -584,16 +573,27 @@ impl ProbeApiClient {
         body: &T,
         allow_gzip: bool,
     ) -> Result<ControlPlaneResponse, ProbeClientError> {
-        let json_bytes =
-            serde_json::to_vec(body).map_err(|e| ProbeClientError::Json(e.to_string()))?;
+        let json_bytes = serde_json::to_vec(body).map_err(json_error)?;
+        self.post_json(route, json_bytes, allow_gzip).await
+    }
+
+    /// The non-generic body of [`Self::post_raw`], once the payload is JSON bytes.
+    async fn post_json(
+        &self,
+        route: &str,
+        json_bytes: Vec<u8>,
+        allow_gzip: bool,
+    ) -> Result<ControlPlaneResponse, ProbeClientError> {
         let url = format!("{}{}", self.ingest_base_url, route);
 
-        let should_gzip = allow_gzip
+        // Compressing into memory cannot fail; if it ever did, the upload goes uncompressed.
+        let compressed = (allow_gzip
             && json_bytes.len() >= PROBE_UPLOAD_GZIP_MIN_BYTES
-            && !self.is_gzip_refused();
+            && !self.is_gzip_refused())
+        .then(|| gzip_compress(&json_bytes).ok())
+        .flatten();
 
-        if should_gzip {
-            let compressed = gzip_compress(&json_bytes)?;
+        if let Some(compressed) = compressed {
             match self.send_bytes(&url, compressed, true).await {
                 Ok(resp) => return Ok(resp),
                 Err(ProbeClientError::HttpStatus { status, .. })
@@ -604,11 +604,7 @@ impl ProbeApiClient {
                         let mut guard = self.state.lock();
                         guard.gzip_refused_until = Some(Instant::now() + self.gzip_refused_for);
                     }
-                    tracing::warn!(
-                        %status,
-                        route,
-                        "control plane refused gzip-compressed probe upload; downgrading to uncompressed for 5 minutes"
-                    );
+                    tracing::warn!(%status, route, "{GZIP_REFUSED_WARNING}");
                     return self.send_bytes(&url, json_bytes, false).await;
                 }
                 Err(err) => return Err(err),
@@ -633,14 +629,17 @@ impl ProbeApiClient {
             headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
         }
         if let Some(pid) = self.probe_id() {
-            for (name, val) in build_probe_key_headers(&pid, &self.probe_key) {
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(name.as_bytes()),
-                    HeaderValue::from_str(&val),
-                ) {
-                    headers.insert(hn, hv);
-                }
-            }
+            // Static header names and URI-encoded (visible ASCII) values are always valid.
+            headers.extend(
+                build_probe_key_headers(&pid, &self.probe_key)
+                    .into_iter()
+                    .filter_map(|(name, value)| {
+                        Some((
+                            HeaderName::from_static(name),
+                            HeaderValue::from_str(&value).ok()?,
+                        ))
+                    }),
+            );
         }
 
         let resp = self
@@ -656,10 +655,7 @@ impl ProbeApiClient {
 
         let status = resp.status();
         let resp_headers = resp.headers().clone();
-        let body_bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| ProbeClientError::Transport(e.to_string()))?;
+        let body_bytes = resp.bytes().await.map_err(transport_error)?;
 
         if !status.is_success() {
             let msg = extract_error_message(&body_bytes, &self.probe_key);
@@ -704,22 +700,33 @@ impl ProbeApiClient {
         }
         if !guard.clock_skew_warned {
             guard.clock_skew_warned = true;
-            tracing::warn!(
-                skew_ms,
-                "probe clock differs from OneUptime server Date header by more than 30s; enable NTP"
-            );
+            tracing::warn!(skew_ms, "{CLOCK_SKEW_WARNING}");
         }
     }
 }
 
-fn gzip_compress(input: &[u8]) -> Result<Vec<u8>, ProbeClientError> {
+/// Parses a `ListData` envelope and the scheduling headers of a monitor list claim.
+fn into_monitor_list(resp: ControlPlaneResponse) -> Result<MonitorListResponse, ProbeClientError> {
+    Ok(MonitorListResponse {
+        list: ListData::from_json_value(resp.json).map_err(json_error)?,
+        synthetic_limit_applied: parse_synthetic_limit_applied(&resp.headers),
+        monitors_due_hint: parse_monitors_due_hint(&resp.headers),
+        retry_after: extract_retry_after(&resp.headers),
+    })
+}
+
+fn json_error(err: serde_json::Error) -> ProbeClientError {
+    ProbeClientError::Json(err.to_string())
+}
+
+fn transport_error(err: reqwest::Error) -> ProbeClientError {
+    ProbeClientError::Transport(err.to_string())
+}
+
+fn gzip_compress(input: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::new(PROBE_UPLOAD_GZIP_LEVEL));
-    encoder
-        .write_all(input)
-        .map_err(|e| ProbeClientError::Transport(format!("gzip write failed: {e}")))?;
-    encoder
-        .finish()
-        .map_err(|e| ProbeClientError::Transport(format!("gzip finish failed: {e}")))
+    encoder.write_all(input)?;
+    encoder.finish()
 }
 
 fn extract_retry_after(headers: &HeaderMap) -> Option<Duration> {
@@ -756,6 +763,7 @@ fn scrub_secret(text: &str, secret: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{capture_logs, probe_client, serve, serve_raw_http};
     use crate::wire::{NetworkFlowFormat, SnmpTrapVarbind};
     use axum::{
         body::Bytes,
@@ -769,7 +777,8 @@ mod tests {
     use ou_config::EnvSource;
     use std::io::Read;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[derive(Clone, Default)]
     struct MockServerState {
@@ -924,13 +933,7 @@ mod tests {
                 }),
             )
             .with_state(state);
-
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        Ok(format!("http://{addr}"))
+        Ok(format!("http://{}", serve(app).await?))
     }
 
     #[tokio::test]
@@ -1201,11 +1204,7 @@ mod tests {
                 "/probe-ingest/gzip-500",
                 post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
             );
-        let l = TcpListener::bind("127.0.0.1:0").await?;
-        let base = format!("http://{}", l.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(l, app).await;
-        });
+        let base = format!("http://{}", serve(app).await?);
 
         // Placeholder secret rejected by ProbeApiClient::new
         let bad_env = EnvSource::from_pairs([
@@ -1249,6 +1248,243 @@ mod tests {
                 ..
             })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn monitors_due_hints_too_large_to_parse_are_capped() {
+        // Regression: a whole number beyond u64 was read as "no hint" instead of the cap.
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static(PROBE_MONITORS_DUE_IN_HEADER),
+            HeaderValue::from_static("99999999999999999999999"),
+        );
+        assert_eq!(
+            parse_monitors_due_hint(&headers),
+            MonitorsDueHint::DueInMs(MAX_MONITORS_DUE_IN_MS)
+        );
+    }
+
+    #[tokio::test]
+    async fn same_server_redirects_are_followed_and_redirect_loops_are_cut_off() -> TestResult {
+        let loops = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/probe-ingest/moved",
+                post(|| async {
+                    (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [(header::LOCATION, "/probe-ingest/landing")],
+                    )
+                }),
+            )
+            .route(
+                "/probe-ingest/landing",
+                post(|body: Bytes| async move { body }),
+            )
+            .route(
+                "/probe-ingest/loop",
+                post(|State(loops): State<Arc<AtomicUsize>>| async move {
+                    loops.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [(header::LOCATION, "/probe-ingest/loop")],
+                    )
+                }),
+            )
+            .with_state(Arc::clone(&loops));
+        let client = probe_client(&format!("http://{}", serve(app).await?))?;
+
+        let moved = client
+            .post_raw("/moved", &json!({ "kept": true }), false)
+            .await?;
+        assert_eq!(moved.json, json!({ "kept": true }));
+
+        let looped = client.post_raw("/loop", &json!({}), false).await;
+        assert!(
+            matches!(looped, Err(ProbeClientError::Transport(_))),
+            "{looped:?}"
+        );
+        assert_eq!(loops.load(Ordering::SeqCst), 5);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_response_body_cut_short_is_a_transport_error() -> TestResult {
+        let (addr, server) =
+            serve_raw_http(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"partial\"").await?;
+        let client = probe_client(&format!("http://{addr}"))?;
+        let res = client.fetch_pending_work().await;
+        assert!(
+            matches!(res, Err(ProbeClientError::Transport(_))),
+            "{res:?}"
+        );
+        drop(client);
+        assert!(server
+            .await??
+            .starts_with(b"POST /probe-ingest/probe/pending-work HTTP/1.1\r\n"));
+        Ok(())
+    }
+
+    struct Unserializable;
+
+    impl Serialize for Unserializable {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("refused to serialize"))
+        }
+    }
+
+    #[tokio::test]
+    async fn bodies_that_fail_to_serialize_are_json_errors_and_never_sent() -> TestResult {
+        // Port 1 is closed: reaching the network would be a transport error instead.
+        let client = probe_client("http://127.0.0.1:1")?;
+        let res = client.post_raw("/alive", &Unserializable, false).await;
+        assert!(
+            matches!(&res, Err(ProbeClientError::Json(msg)) if msg == "refused to serialize"),
+            "{res:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn monitor_lists_send_no_synthetic_limit_unless_asked_and_need_a_list() -> TestResult {
+        let seen = Arc::new(Mutex::new(Value::Null));
+        let app = Router::new()
+            .route(
+                "/probe-ingest/monitor/list",
+                post(
+                    |State(seen): State<Arc<Mutex<Value>>>, body: Bytes| async move {
+                        *seen.lock() = serde_json::from_slice(&body).unwrap_or_default();
+                        Json(json!({ "unexpected": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/monitor-test/list",
+                post(|| async { Json(json!("not a list")) }),
+            )
+            .with_state(Arc::clone(&seen));
+        let client = probe_client(&format!("http://{}", serve(app).await?))?;
+
+        let list = client.fetch_monitor_list(25, None).await;
+        assert!(matches!(list, Err(ProbeClientError::Json(_))), "{list:?}");
+        let sent = seen.lock().clone();
+        assert_eq!(sent["limit"], json!(25));
+        assert!(sent.get("syntheticLimit").is_none());
+
+        let tests = client.fetch_monitor_test_list(5).await;
+        assert!(matches!(tests, Err(ProbeClientError::Json(_))), "{tests:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pending_count_reads_numbers_and_defaults_to_zero() -> TestResult {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/probe-ingest/monitor/pending-count",
+                post(|State(calls): State<Arc<AtomicUsize>>| async move {
+                    match calls.fetch_add(1, Ordering::SeqCst) {
+                        0 => Json(json!({ "count": 7 })),
+                        _ => Json(json!({ "total": 7 })),
+                    }
+                }),
+            )
+            .with_state(calls);
+        let client = probe_client(&format!("http://{}", serve(app).await?))?;
+        assert_eq!(client.fetch_pending_count().await?, 7);
+        assert_eq!(client.fetch_pending_count().await?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clock_skew_is_warned_once_until_the_clock_agrees_again() -> TestResult {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/probe-ingest/alive",
+                post(|State(calls): State<Arc<AtomicUsize>>| async move {
+                    let mut resp = Json(json!({ "ok": true })).into_response();
+                    // Every answer but the third carries a Date years in the past.
+                    if calls.fetch_add(1, Ordering::SeqCst) != 2 {
+                        resp.headers_mut().insert(
+                            header::DATE,
+                            HeaderValue::from_static("Fri, 11 Dec 2020 00:00:00 GMT"),
+                        );
+                    }
+                    resp
+                }),
+            )
+            .with_state(calls);
+        let client = probe_client(&format!("http://{}", serve(app).await?))?;
+        let (logs, _guard) = capture_logs();
+
+        client.send_alive(json!({})).await?;
+        client.send_alive(json!({})).await?;
+        assert_eq!(logs.count(CLOCK_SKEW_WARNING), 1);
+        client.send_alive(json!({})).await?;
+        client.send_alive(json!({})).await?;
+        assert_eq!(logs.count(CLOCK_SKEW_WARNING), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn responses_without_a_readable_date_are_not_checked_for_skew() -> TestResult {
+        let (logs, _guard) = capture_logs();
+        for response in [
+            &b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"[..],
+            &b"HTTP/1.1 200 OK\r\ndate: yesterday\r\ncontent-length: 2\r\n\r\n{}"[..],
+        ] {
+            let (addr, server) = serve_raw_http(response).await?;
+            let client = probe_client(&format!("http://{addr}"))?;
+            let alive = client.send_alive(json!({})).await?;
+            assert_eq!(alive.json, json!({}));
+            drop(client);
+            assert!(server
+                .await??
+                .starts_with(b"POST /probe-ingest/alive HTTP/1.1\r\n"));
+        }
+        assert_eq!(logs.count(CLOCK_SKEW_WARNING), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_refused_gzip_upload_is_logged_and_resent_uncompressed() -> TestResult {
+        let encodings = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/syslog",
+                post(
+                    |State(encodings): State<Arc<Mutex<Vec<String>>>>, headers: AxumHeaders| async move {
+                        let encoding = headers
+                            .get(header::CONTENT_ENCODING)
+                            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+                            .unwrap_or_default();
+                        let refused = encoding == "gzip";
+                        encodings.lock().push(encoding);
+                        if refused { StatusCode::BAD_REQUEST } else { StatusCode::OK }
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&encodings));
+        let client = probe_client(&format!("http://{}", serve(app).await?))?;
+        let (logs, _guard) = capture_logs();
+        let message = SyslogMessage {
+            source_ip_address: "10.0.0.2".to_string(),
+            facility: 1,
+            severity: 5,
+            timestamp: Utc::now(),
+            hostname: None,
+            app_name: None,
+            message: "x".repeat(PROBE_UPLOAD_GZIP_MIN_BYTES),
+            received_at: Utc::now(),
+            raw: None,
+        };
+        client.send_syslog_batch(&[message]).await?;
+        assert_eq!(*encodings.lock(), vec!["gzip".to_string(), String::new()]);
+        assert!(client.is_gzip_refused());
+        assert_eq!(logs.count("route=\"/probe/syslog\""), 1);
+        assert_eq!(logs.count(GZIP_REFUSED_WARNING), 1);
         Ok(())
     }
 }

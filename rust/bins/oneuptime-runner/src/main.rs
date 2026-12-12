@@ -6,6 +6,7 @@ use ou_config::EnvSource;
 use ou_runbook::{RunnerConfig, RunnerRuntime, RunnerSandboxDriver, SandboxRuntimeMode};
 use serde_json::json;
 use std::ffi::OsString;
+use std::future::Future;
 use std::process::ExitCode;
 use tokio::sync::watch;
 
@@ -91,15 +92,34 @@ where
     T: Into<OsString> + Clone,
 {
     let cli = RunnerCli::try_parse_from(args).map_err(|e| e.to_string())?;
+    run_runner_cli(cli, env, shutdown_rx).await
+}
+
+async fn run_runner_cli(
+    cli: RunnerCli,
+    env: &EnvSource,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> Result<String, String> {
     let cfg = build_config_from_cli(&cli, env)?;
 
     if cli.check_config {
         return Ok(format_config_summary(&cli, &cfg));
     }
 
+    // The sandbox posture is verified fail-closed before connecting to OneUptime. A signal
+    // while that runs stops the runner there: it has not connected, so there is nothing to
+    // sign off from.
+    let driver = RunnerSandboxDriver::new(cfg.sandbox_config());
+    let Some(verified) = unless_signalled(&mut shutdown_rx, driver.verify()).await else {
+        return if cli.verify_sandbox {
+            Err("stopped by a signal before the sandbox check finished".to_string())
+        } else {
+            Ok(json!({ "binary": "oneuptime-runner", "status": "stopped" }).to_string())
+        };
+    };
+    let info = verified.map_err(|e| e.to_string())?;
+
     if cli.verify_sandbox {
-        let driver = RunnerSandboxDriver::new(cfg.sandbox_config());
-        let info = driver.verify().await.map_err(|e| e.to_string())?;
         return Ok(json!({
             "binary": "oneuptime-runner",
             "sandboxVerified": true,
@@ -108,10 +128,6 @@ where
         })
         .to_string());
     }
-
-    // Verify sandbox posture fail-closed on startup before connecting to OneUptime.
-    let driver = RunnerSandboxDriver::new(cfg.sandbox_config());
-    driver.verify().await.map_err(|e| e.to_string())?;
 
     let runtime = RunnerRuntime::from_config(cfg).map_err(|e| e.to_string())?;
     runtime
@@ -125,25 +141,80 @@ where
     .to_string())
 }
 
+/// Runs `work` to completion unless a signal asks the runner to stop first. A signal that
+/// has already arrived wins without `work` being started.
+async fn unless_signalled<T>(
+    shutdown_rx: &mut watch::Receiver<bool>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = shutdown_rx.wait_for(|stop| *stop) => None,
+        done = work => Some(done),
+    }
+}
+
+/// Asks the runner to sign off on `SIGINT` (Ctrl-C) or `SIGTERM` (`docker stop`, a Kubernetes
+/// rolling restart), as `packages/Runner/Index.ts` does. A second signal while it signs off
+/// exits at once with status 1, as `GracefulShutdown` does. Both handlers are registered
+/// before this returns.
+#[cfg(unix)]
+fn shutdown_on_signals() -> Result<watch::Receiver<bool>, String> {
+    use tokio::signal::unix::{signal, Signal, SignalKind};
+    const CANNOT_LISTEN: &str = "cannot listen for SIGINT/SIGTERM";
+    async fn next(interrupt: &mut Signal, terminate: &mut Signal) -> &'static str {
+        tokio::select! {
+            _ = interrupt.recv() => "SIGINT",
+            _ = terminate.recv() => "SIGTERM",
+        }
+    }
+    let mut interrupt = signal(SignalKind::interrupt()).ok().ok_or(CANNOT_LISTEN)?;
+    let mut terminate = signal(SignalKind::terminate()).ok().ok_or(CANNOT_LISTEN)?;
+    let (tx, rx) = watch::channel(false);
+    tokio::spawn(async move {
+        let first = next(&mut interrupt, &mut terminate).await;
+        tracing::info!("received {first}; signing the runner off");
+        let _ = tx.send(true);
+        let second = next(&mut interrupt, &mut terminate).await;
+        tracing::warn!("received {second} while already shutting down; forcing exit");
+        std::process::exit(1);
+    });
+    Ok(rx)
+}
+
+/// Asks the runner to sign off on Ctrl-C; a second Ctrl-C exits at once with status 1.
+#[cfg(not(unix))]
+fn shutdown_on_signals() -> Result<watch::Receiver<bool>, String> {
+    let (tx, rx) = watch::channel(false);
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = tx.send(true);
+        let _ = tokio::signal::ctrl_c().await;
+        std::process::exit(1);
+    });
+    Ok(rx)
+}
+
+/// Reads the process environment (expanding `*_FILE` secrets) and starts listening for the
+/// signals that end the runner.
+fn start() -> Result<(EnvSource, watch::Receiver<bool>), String> {
+    let env = EnvSource::from_process_env().map_err(|e| e.to_string())?;
+    Ok((env, shutdown_on_signals()?))
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .try_init();
 
-    let env = match EnvSource::from_process_env() {
-        Ok(env) => env,
+    let (env, rx) = match start() {
+        Ok(started) => started,
         Err(err) => {
             eprintln!("{err}");
             return ExitCode::FAILURE;
         }
     };
-
-    let (tx, rx) = watch::channel(false);
-    tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
-        let _ = tx.send(true);
-    });
 
     match run_runner_cli_async(std::env::args_os(), &env, rx).await {
         Ok(out) => {
@@ -230,29 +301,158 @@ mod tests {
         Ok(())
     }
 
+    /// A OneUptime that answers the sign-off and refuses everything else, and the paths it was
+    /// called on, in order.
+    async fn fake_oneuptime(
+    ) -> Result<(String, tokio::sync::mpsc::UnboundedReceiver<String>), Box<dyn std::error::Error>>
+    {
+        use axum::http::{StatusCode, Uri};
+        use std::future::IntoFuture;
+        let (calls_tx, calls) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let app = axum::Router::new().fallback(move |uri: Uri| {
+            let calls_tx = calls_tx.clone();
+            async move {
+                let signing_off = uri.path() == "/runner-ingest/disconnect";
+                let _ = calls_tx.send(uri.path().to_string());
+                if signing_off {
+                    StatusCode::OK
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok((url, calls))
+    }
+
+    fn runner_env(oneuptime_url: &str, port: &str) -> EnvSource {
+        EnvSource::from_pairs([
+            ("ONEUPTIME_URL", oneuptime_url),
+            (
+                "ONEUPTIME_RUNNER_ID",
+                "11111111-1111-1111-1111-111111111111",
+            ),
+            ("ONEUPTIME_RUNNER_KEY", "test-key-12345678"),
+            ("PORT", port),
+        ])
+    }
+
     #[tokio::test]
-    async fn runner_cli_starts_and_disconnects_cleanly() -> Result<(), Box<dyn std::error::Error>> {
-        let mut env = EnvSource::new();
-        env.set("ONEUPTIME_URL", "http://127.0.0.1:9");
-        env.set(
-            "ONEUPTIME_RUNNER_ID",
-            "11111111-1111-1111-1111-111111111111",
-        );
-        env.set("ONEUPTIME_RUNNER_KEY", "test-key-12345678");
-        env.set("PORT", "0");
-
+    async fn a_running_runner_signs_off_when_asked_to_stop(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (url, mut calls) = fake_oneuptime().await?;
+        let env = runner_env(&url, "0");
         let (tx, rx) = watch::channel(false);
-        let _ = tx.send(true);
-        let out = run_runner_cli_async(["oneuptime-runner"], &env, rx.clone()).await?;
-        assert!(out.contains("disconnected"));
+        // Stop once the runner is talking to OneUptime.
+        let stop_once_connected = async {
+            let first = calls.recv().await;
+            let _ = tx.send(true);
+            first
+        };
+        let (out, first) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::join!(
+                run_runner_cli_async(["oneuptime-runner"], &env, rx),
+                stop_once_connected
+            )
+        })
+        .await?;
+        assert!(first
+            .ok_or("no call reached OneUptime")?
+            .starts_with("/runner-ingest/"));
+        assert_eq!(
+            out?,
+            r#"{"binary":"oneuptime-runner","status":"disconnected"}"#
+        );
+        let mut later = Vec::new();
+        while let Ok(call) = calls.try_recv() {
+            later.push(call);
+        }
+        assert!(
+            later.iter().any(|call| call == "/runner-ingest/disconnect"),
+            "{later:?}"
+        );
+        Ok(())
+    }
 
-        // Occupied port surfaces metrics bind error cleanly.
+    #[tokio::test]
+    async fn a_metrics_port_in_use_stops_the_runner() -> Result<(), Box<dyn std::error::Error>> {
         let occupied = tokio::net::TcpListener::bind("0.0.0.0:0").await?;
-        let port = occupied.local_addr()?.port();
-        env.set("PORT", port.to_string());
-        let bind_err = run_runner_cli_async(["oneuptime-runner"], &env, rx).await;
-        assert!(bind_err.is_err());
-        drop(occupied);
+        let port = occupied.local_addr()?.port().to_string();
+        let (_tx, rx) = watch::channel(false);
+        let env = runner_env("http://127.0.0.1:9", &port);
+        let err = run_runner_cli_async(["oneuptime-runner"], &env, rx)
+            .await
+            .err()
+            .ok_or("the runner started on a port in use")?;
+        assert!(err.contains(&format!("0.0.0.0:{port}")), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_signal_before_the_sandbox_is_verified_stops_the_runner_unconnected(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (url, mut calls) = fake_oneuptime().await?;
+        let (_tx, rx) = watch::channel(true);
+        let out = run_runner_cli_async(["oneuptime-runner"], &runner_env(&url, "0"), rx).await?;
+        assert_eq!(out, r#"{"binary":"oneuptime-runner","status":"stopped"}"#);
+        assert!(
+            calls.try_recv().is_err(),
+            "the stopped runner called OneUptime"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_signal_before_the_sandbox_is_verified_gives_no_verdict(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_tx, rx) = watch::channel(true);
+        let err = run_runner_cli_async(
+            ["oneuptime-runner", "--verify-sandbox"],
+            &EnvSource::new(),
+            rx,
+        )
+        .await
+        .err()
+        .ok_or("the sandbox check ran after a signal")?;
+        assert_eq!(err, "stopped by a signal before the sandbox check finished");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unparseable_oneuptime_url_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let (_tx, rx) = watch::channel(false);
+        let env = EnvSource::from_pairs([("ONEUPTIME_URL", "not a url")]);
+        let err = run_runner_cli_async(["oneuptime-runner", "--check-config"], &env, rx)
+            .await
+            .err()
+            .ok_or("expected a configuration error")?;
+        assert!(err.contains("invalid ONEUPTIME_URL `not a url`"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_global_runner_refuses_to_start_on_the_host_sandbox(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_tx, rx) = watch::channel(false);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_RUNNER_IS_GLOBAL", "true"),
+            (
+                "ONEUPTIME_RUNNER_ID",
+                "11111111-1111-1111-1111-111111111111",
+            ),
+            ("ONEUPTIME_RUNNER_KEY", "test-key-12345678"),
+            ("ONEUPTIME_URL", "http://127.0.0.1:9"),
+        ]);
+        let err = run_runner_cli_async(["oneuptime-runner"], &env, rx)
+            .await
+            .err()
+            .ok_or("a global runner started on the host sandbox")?;
+        assert!(
+            err.contains("un-sandboxed host command execution is not permitted on a Global Runner"),
+            "{err}"
+        );
         Ok(())
     }
 }

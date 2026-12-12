@@ -1854,11 +1854,14 @@ dependencies = [
 name = "oneuptime-runner"
 version = "18.7.0"
 dependencies = [
+ "axum",
  "clap",
  "ou-config",
  "ou-runbook",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tracing",
  "tracing-subscriber",
 ]
 
@@ -1889,14 +1892,18 @@ dependencies = [
  "rand 0.8.8",
  "regex-automata",
  "reqwest",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]
@@ -2384,6 +2391,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "pulldown-cmark",
+ "regex-automata",
  "reqwest",
  "serde",
  "serde_json",
@@ -2393,6 +2401,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "unicode-normalization",
  "url",
 ]
@@ -2594,6 +2603,7 @@ dependencies = [
  "tokio-rustls",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
  "webpki-roots 0.26.11",

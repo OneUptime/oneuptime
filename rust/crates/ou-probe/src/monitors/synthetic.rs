@@ -6,7 +6,7 @@
 use crate::monitors::totp::{TotpCodeIssuer, TotpSecretSpec};
 use crate::wire::{BrowserType, CapturedMetric, ScreenSizeType, SyntheticMonitorResponse};
 use bytes::Bytes;
-use http::{header, Method, Request};
+use http::{header, HeaderValue, Method, Request, Uri};
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
@@ -308,33 +308,29 @@ impl BrowserRunnerClient {
         job: &BrowserRunnerJobRequest,
         timeout: Duration,
     ) -> Result<BrowserRunnerJobResponse, String> {
-        let payload =
-            serde_json::to_vec(job).map_err(|e| format!("failed to serialize job: {e}"))?;
+        // A plain struct of strings, numbers and enums always serializes.
+        let payload = serde_json::to_vec(job).unwrap_or_default();
+        let mut req = Request::new(Full::new(Bytes::from(payload)));
+        *req.method_mut() = Method::POST;
+        *req.uri_mut() = Uri::from_static("/run");
+        req.headers_mut()
+            .insert(header::HOST, HeaderValue::from_static("localhost"));
+        req.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
 
         let fut = async move {
             let stream = UnixStream::connect(socket_path)
                 .await
                 .map_err(|e| format!("browser runner unix socket connect failed: {e}"))?;
-            let io = TokioIo::new(stream);
-            let (mut sender, conn) = http1::handshake(io)
-                .await
-                .map_err(|e| format!("browser runner unix HTTP handshake failed: {e}"))?;
-            tokio::spawn(async move {
-                let _ = conn.await;
-            });
-
-            let req = Request::builder()
-                .method(Method::POST)
-                .uri("/run")
-                .header(header::HOST, "localhost")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Full::new(Bytes::from(payload)))
-                .map_err(|e| format!("failed to build unix HTTP request: {e}"))?;
-
-            let resp = sender
-                .send_request(req)
-                .await
-                .map_err(|e| format!("browser runner unix request failed: {e}"))?;
+            let resp = async {
+                let (mut sender, conn) = http1::handshake(TokioIo::new(stream)).await?;
+                tokio::spawn(conn);
+                sender.send_request(req).await
+            }
+            .await
+            .map_err(|e| format!("browser runner unix request failed: {e}"))?;
             let status = resp.status();
             let bytes = resp
                 .into_body()
@@ -382,10 +378,49 @@ fn error_synthetic_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{joined, serve, serve_raw_http};
     use axum::{http::StatusCode, routing::post, Json, Router};
     use serde_json::json;
+    use std::path::Path;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, UnixListener};
+    use tokio::net::UnixListener;
+
+    /// Answers one connection on a Unix socket at `path` with the raw bytes in
+    /// `response`, then closes it.
+    fn serve_raw_unix(path: &Path, response: &'static [u8]) -> std::io::Result<()> {
+        tokio::spawn(answer_raw_unix_once(UnixListener::bind(path)?, response));
+        Ok(())
+    }
+
+    async fn answer_raw_unix_once(
+        listener: UnixListener,
+        response: &'static [u8],
+    ) -> std::io::Result<()> {
+        let (mut stream, _) = listener.accept().await?;
+        let mut request = [0u8; 8192];
+        let _ = stream.read(&mut request).await?;
+        stream.write_all(response).await?;
+        Ok(())
+    }
+
+    fn job() -> BrowserRunnerJobRequest {
+        BrowserRunnerJobRequest {
+            script: "return 1;".to_string(),
+            browser_type: BrowserType::Chromium,
+            screen_size_type: ScreenSizeType::Desktop,
+            viewport_width: 1440,
+            viewport_height: 900,
+            timeout_ms: 1_000,
+            allow_private_networks: false,
+        }
+    }
+
+    async fn run_once(client: &BrowserRunnerClient, script: &str) -> SyntheticMonitorResponse {
+        let mut results = client
+            .run_synthetic_monitor(script, &[], &[], Duration::from_secs(2), &BTreeMap::new())
+            .await;
+        results.remove(0)
+    }
 
     #[tokio::test]
     async fn synthetic_client_dispatches_over_http_unix_and_isolates_faults(
@@ -437,11 +472,7 @@ mod tests {
                 (StatusCode::OK, body.to_string())
             }),
         );
-        let tcp = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = tcp.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(tcp, app).await;
-        });
+        let addr = serve(app).await?;
 
         let http_client = BrowserRunnerClient::new(
             Some(BrowserRunnerEndpoint::Http(format!("http://{addr}"))),
@@ -486,20 +517,12 @@ mod tests {
         // 3. Unix domain socket sidecar dispatch
         let dir = tempfile::tempdir()?;
         let sock_path = dir.path().join("browser-runner.sock");
-        let ulistener = UnixListener::bind(&sock_path)?;
-        tokio::spawn(async move {
-            if let Ok((mut s, _)) = ulistener.accept().await {
-                let mut req_buf = [0u8; 4096];
-                let _ = s.read(&mut req_buf).await;
-                let payload = r#"{"result":{"unix":true},"logMessages":["unix ok"],"capturedMetrics":[],"executionTimeInMS":22.0}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    payload.len(),
-                    payload
-                );
-                let _ = s.write_all(resp.as_bytes()).await;
-            }
-        });
+        serve_raw_unix(
+            &sock_path,
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 96\r\n\
+              Connection: close\r\n\r\n{\"result\":{\"unix\":true},\"logMessages\":[\"unix ok\"],\
+              \"capturedMetrics\":[],\"executionTimeInMS\":22.0}",
+        )?;
         let unix_client =
             BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(sock_path)), 2, false);
         let ures = unix_client
@@ -568,11 +591,7 @@ mod tests {
                 (StatusCode::OK, "not-json".to_string())
             }),
         );
-        let bj_l = TcpListener::bind("127.0.0.1:0").await?;
-        let bj_addr = bj_l.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(bj_l, bad_json_app).await;
-        });
+        let bj_addr = serve(bad_json_app).await?;
         let bj_client = BrowserRunnerClient::new(
             Some(BrowserRunnerEndpoint::Http(format!("http://{bj_addr}"))),
             1,
@@ -634,21 +653,10 @@ mod tests {
         assert!(mu_res[0].script_error.is_some());
 
         let err_sock = dir.path().join("err.sock");
-        let err_ul = UnixListener::bind(&err_sock)?;
-        tokio::spawn(async move {
-            for i in 0..2 {
-                if let Ok((mut s, _)) = err_ul.accept().await {
-                    let mut req_buf = [0u8; 4096];
-                    let _ = s.read(&mut req_buf).await;
-                    let resp = if i == 0 {
-                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail"
-                    } else {
-                        "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad"
-                    };
-                    let _ = s.write_all(resp.as_bytes()).await;
-                }
-            }
-        });
+        serve_raw_unix(
+            &err_sock,
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail",
+        )?;
         let err_uc =
             BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(err_sock)), 1, false);
         let u500 = err_uc
@@ -664,7 +672,14 @@ mod tests {
             .script_error
             .as_deref()
             .is_some_and(|e| e.contains("500")));
-        let ubad = err_uc
+        let bad_sock = dir.path().join("bad.sock");
+        serve_raw_unix(
+            &bad_sock,
+            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad",
+        )?;
+        let bad_uc =
+            BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(bad_sock)), 1, false);
+        let ubad = bad_uc
             .run_synthetic_monitor(
                 "return 1;",
                 &[],
@@ -677,6 +692,108 @@ mod tests {
             .script_error
             .as_deref()
             .is_some_and(|e| e.contains("invalid JSON")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runner_script_errors_are_redacted_and_screenshots_are_capped(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let big = "A".repeat(MAX_SYNTHETIC_SCREENSHOT_BYTES / 2 + 1);
+        let app = Router::new().route(
+            "/run",
+            post(move || {
+                let body = json!({
+                    "scriptError": "assertion failed",
+                    "screenshots": { "a-first": big.clone(), "b-second": big.clone(), "c-small": "x" },
+                    "executionTimeInMS": 5.0
+                });
+                async move { body.to_string() }
+            }),
+        );
+        let addr = serve(app).await?;
+        let client = BrowserRunnerClient::new(
+            Some(BrowserRunnerEndpoint::Http(format!("http://{addr}"))),
+            1,
+            false,
+        );
+        let res = run_once(&client, "return 1;").await;
+        assert_eq!(res.script_error.as_deref(), Some("assertion failed"));
+        let kept: Vec<String> = res.screenshots.unwrap_or_default().into_keys().collect();
+        // The second large screenshot would exceed the cap; the small one still fits.
+        assert_eq!(kept, vec!["a-first".to_string(), "c-small".to_string()]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_truncated_http_response_from_the_runner_is_an_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (addr, server) =
+            serve_raw_http(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"result\"").await?;
+        let client = BrowserRunnerClient::new(
+            Some(BrowserRunnerEndpoint::Http(format!("http://{addr}"))),
+            1,
+            false,
+        );
+        let res = run_once(&client, "return 1;").await;
+        let err = res.script_error.unwrap_or_default();
+        assert!(err.starts_with("browser runner read failed"), "{err}");
+        drop(client);
+        assert!(joined(server)
+            .await??
+            .starts_with(b"POST /run HTTP/1.1\r\n"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unix_runner_that_hangs_up_or_truncates_is_an_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let hang_up = dir.path().join("hang-up.sock");
+        serve_raw_unix(&hang_up, b"")?;
+        let client =
+            BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(hang_up)), 1, false);
+        let err = run_once(&client, "return 1;")
+            .await
+            .script_error
+            .unwrap_or_default();
+        assert!(
+            err.starts_with("browser runner unix request failed"),
+            "{err}"
+        );
+
+        let truncated = dir.path().join("truncated.sock");
+        serve_raw_unix(
+            &truncated,
+            b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"res",
+        )?;
+        let client =
+            BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(truncated)), 1, false);
+        let err = run_once(&client, "return 1;")
+            .await
+            .script_error
+            .unwrap_or_default();
+        assert!(
+            err.starts_with("browser runner unix body read failed"),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unix_runner_that_never_answers_times_out() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("silent.sock");
+        // Bound but never accepted: the connection queues in the backlog unanswered.
+        let _silent = UnixListener::bind(&path)?;
+        let client = BrowserRunnerClient::new(None, 1, false);
+        let err = client
+            .dispatch_unix_socket(&path, &job(), Duration::from_millis(50))
+            .await
+            .err();
+        assert_eq!(
+            err.as_deref(),
+            Some("browser runner unix socket request timed out")
+        );
         Ok(())
     }
 }

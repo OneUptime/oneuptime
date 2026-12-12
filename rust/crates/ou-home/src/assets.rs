@@ -2,7 +2,7 @@
 //! content-versioned static assets, `.well-known/*` documents (Nostr NIP-05,
 //! Microsoft Entra publisher association), IndexNow batch notifier, and `robots.txt`.
 
-use crate::templates::TemplateEngine;
+use crate::templates::{encode_uri_component, TemplateEngine};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 /// Length of the content hash embedded in versioned asset filenames and `?v=` params.
@@ -333,12 +334,12 @@ impl StaticAssets {
 
     /// Returns `<asset_path>?v=<12-hex>` when the file exists under `root`, else `<asset_path>`.
     pub fn versioned_path(&self, asset_path: &str) -> String {
-        if let Some(file_path) = self.resolve_under_root(asset_path) {
-            if let Some(ver) = self.version_of_file(&file_path) {
-                return format!("{asset_path}?v={ver}");
-            }
-        }
-        asset_path.to_string()
+        self.resolve_under_root(asset_path)
+            .and_then(|file_path| self.version_of_file(&file_path))
+            .map_or_else(
+                || asset_path.to_string(),
+                |ver| format!("{asset_path}?v={ver}"),
+            )
     }
 
     /// Returns the appropriate `Cache-Control` header for a static file request.
@@ -531,66 +532,46 @@ impl VendorAssets {
         }
     }
 
-    /// Serves a request under `/oneuptime-assets/{rest}`, always terminating with 404 on miss.
+    /// Serves a request under `/oneuptime-assets/{rest}`, always terminating with 404 on miss
+    /// (an unconfigured directory, an unsafe or missing path, or an unreadable file).
     pub fn serve(&self, rest: &str, headers: &HeaderMap) -> Response {
         let rel = rest.trim_start_matches('/');
-        if let Some(brand_rel) = rel.strip_prefix("brand/") {
-            if let Some(ref root) = self.brand_dir {
-                if let Some(file_path) = resolve_safe_file(root, brand_rel) {
-                    if let Some(resp) = serve_precompressed_file(
-                        &file_path,
-                        content_type_for_path(&file_path),
-                        REVALIDATE_ASSET_CACHE_CONTROL,
-                        headers,
-                    ) {
-                        return resp;
-                    }
-                }
-            }
-            return vendor_not_found();
-        }
-
-        if let Some(mermaid_rel) = rel.strip_prefix("mermaid/") {
-            if is_mermaid_browser_file(mermaid_rel) {
-                if let Some(ref root) = self.mermaid_dir {
-                    if let Some(file_path) = resolve_safe_file(root, mermaid_rel) {
-                        let cache = if mermaid_rel.starts_with("chunks/") {
-                            VENDOR_ASSET_CACHE_CONTROL
-                        } else {
-                            REVALIDATE_ASSET_CACHE_CONTROL
-                        };
-                        if let Some(resp) = serve_precompressed_file(
-                            &file_path,
-                            content_type_for_path(&file_path),
-                            cache,
-                            headers,
-                        ) {
-                            return resp;
-                        }
-                    }
-                }
-            }
-            return vendor_not_found();
-        }
-
-        if let Some(ref root) = self.vendor_dir {
-            if let Some(file_path) = resolve_safe_file(root, rel) {
-                let cache = if is_immutable_vendor_font(rel) {
-                    IMMUTABLE_VENDOR_CACHE_CONTROL
-                } else {
-                    VENDOR_ASSET_CACHE_CONTROL
-                };
-                if let Some(resp) = serve_precompressed_file(
+        let (root, file_rel, cache) = if let Some(brand_rel) = rel.strip_prefix("brand/") {
+            (
+                self.brand_dir.as_deref(),
+                brand_rel,
+                REVALIDATE_ASSET_CACHE_CONTROL,
+            )
+        } else if let Some(mermaid_rel) = rel.strip_prefix("mermaid/") {
+            let cache = if mermaid_rel.starts_with("chunks/") {
+                VENDOR_ASSET_CACHE_CONTROL
+            } else {
+                REVALIDATE_ASSET_CACHE_CONTROL
+            };
+            let root = self
+                .mermaid_dir
+                .as_deref()
+                .filter(|_| is_mermaid_browser_file(mermaid_rel));
+            (root, mermaid_rel, cache)
+        } else if is_immutable_vendor_font(rel) {
+            (
+                self.vendor_dir.as_deref(),
+                rel,
+                IMMUTABLE_VENDOR_CACHE_CONTROL,
+            )
+        } else {
+            (self.vendor_dir.as_deref(), rel, VENDOR_ASSET_CACHE_CONTROL)
+        };
+        root.and_then(|root| resolve_safe_file(root, file_rel))
+            .and_then(|file_path| {
+                serve_precompressed_file(
                     &file_path,
                     content_type_for_path(&file_path),
                     cache,
                     headers,
-                ) {
-                    return resp;
-                }
-            }
-        }
-        vendor_not_found()
+                )
+            })
+            .unwrap_or_else(vendor_not_found)
     }
 }
 
@@ -712,20 +693,21 @@ pub fn npub_to_public_key_hex(npub: &str) -> Result<String, String> {
     Ok(hex::encode(bytes))
 }
 
+/// [`NOSTR_ROOT_NPUB`] decoded once (`NostrRootPublicKeyHex`): the npub stays the single
+/// source of truth, and the tests pin that it decodes.
+static NOSTR_ROOT_PUBLIC_KEY_HEX: LazyLock<Option<String>> =
+    LazyLock::new(|| npub_to_public_key_hex(NOSTR_ROOT_NPUB).ok());
+
 /// Builds the `/.well-known/nostr.json` NIP-05 document.
 pub fn generate_nostr_well_known(host: &str, requested_name: Option<&str>) -> Value {
     if host != NOSTR_CANONICAL_HOST {
         return json!({ "names": {} });
     }
-    let Ok(pubkey_hex) = npub_to_public_key_hex(NOSTR_ROOT_NPUB) else {
-        return json!({ "names": {} });
-    };
-    match requested_name {
-        None | Some("") => json!({ "names": { NOSTR_ROOT_NAME: pubkey_hex } }),
-        Some(name) if name == NOSTR_ROOT_NAME => {
+    match (requested_name, NOSTR_ROOT_PUBLIC_KEY_HEX.as_deref()) {
+        (None | Some("" | NOSTR_ROOT_NAME), Some(pubkey_hex)) => {
             json!({ "names": { NOSTR_ROOT_NAME: pubkey_hex } })
         }
-        Some(_) => json!({ "names": {} }),
+        _ => json!({ "names": {} }),
     }
 }
 
@@ -801,16 +783,10 @@ pub fn get_post_page_urls(host: &str, posts: &[String]) -> Vec<String> {
     posts
         .iter()
         .map(|post| {
-            let encoded =
-                percent_encoding::utf8_percent_encode(post, percent_encoding::NON_ALPHANUMERIC);
-            // Keep unreserved URL characters (`-`, `_`, `.`, `~`) clean like JS encodeURIComponent.
-            let encoded_str = encoded
-                .to_string()
-                .replace("%2D", "-")
-                .replace("%5F", "_")
-                .replace("%2E", ".")
-                .replace("%7E", "~");
-            format!("https://{host}/blog/post/{encoded_str}/view")
+            format!(
+                "https://{host}/blog/post/{}/view",
+                encode_uri_component(post)
+            )
         })
         .collect()
 }
@@ -953,8 +929,9 @@ pub fn generate_robots_txt(host: &str, home_url: &str) -> String {
 
 /// Sets standard `Cache-Control` + open CORS headers used by AI & `.well-known` endpoints.
 pub fn apply_public_cors_headers(headers: &mut HeaderMap, max_age_secs: u64) {
+    // A formatted integer is always a valid header value; the fallback only satisfies the type.
     let cache_val = HeaderValue::from_str(&format!("public, max-age={max_age_secs}"))
-        .unwrap_or_else(|_| HeaderValue::from_static("public, max-age=600"));
+        .unwrap_or(HeaderValue::from_static("public, max-age=600"));
     headers.insert(header::CACHE_CONTROL, cache_val);
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -965,8 +942,20 @@ pub fn apply_public_cors_headers(headers: &mut HeaderMap, max_age_secs: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use crate::test_support::joined;
     use tempfile::tempdir;
+
+    #[test]
+    fn post_page_urls_encode_post_names_as_encode_uri_component_does() {
+        // Utils/IndexNow.ts: `/blog/post/${encodeURIComponent(post)}/view`.
+        assert_eq!(
+            get_post_page_urls(
+                "oneuptime.com",
+                &["2026-01-03-what's-new-(beta)!".to_string()]
+            ),
+            ["https://oneuptime.com/blog/post/2026-01-03-what's-new-(beta)!/view"]
+        );
+    }
 
     #[test]
     fn icon_sprite_compiles_all_embedded_icons_and_strips_comments(
@@ -982,7 +971,7 @@ mod tests {
             "<path d=\"M0 0\"/><circle/>"
         );
 
-        let engine = TemplateEngine::new(Arc::new(|p| p.to_string()), Arc::new(|_| None))?;
+        let engine = crate::templates::tests::test_engine()?;
         let sprite = build_product_icon_sprite(&engine)?;
         assert!(is_product_icon_sprite_path(&sprite.href));
         assert!(!is_product_icon_sprite_path("/img/other.svg"));
@@ -1206,7 +1195,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn indexnow_batches_and_notifies_only_canonical_host() {
+    async fn indexnow_batches_and_notifies_only_canonical_host(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let files = vec![
             "README.md".to_string(),
             "posts/2026-01-01-first/README.md".to_string(),
@@ -1266,36 +1256,29 @@ mod tests {
             "/indexnow",
             axum::routing::post(|| async { StatusCode::ACCEPTED }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = rx.await;
+                })
+                .await;
+        });
+        let ep = format!("http://{addr}/indexnow");
+        let req = get_indexnow_requests("oneuptime.com", &urls).remove(0);
+        let status = send_indexnow_http(&ep, &req).await;
+        assert_eq!(status.ok(), Some(202));
+        assert_eq!(
+            notify_indexnow_to_endpoint(&ep, "oneuptime.com", &files, None).await,
+            2
+        );
+        assert!(send_indexnow_http("http://127.0.0.1:1/indexnow", &req)
             .await
-            .map_err(|e| e.to_string());
-        assert!(listener.is_ok());
-        if let Ok(l) = listener {
-            let addr = l.local_addr().ok();
-            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-            let srv = tokio::spawn(async move {
-                let _ = axum::serve(l, app)
-                    .with_graceful_shutdown(async move {
-                        let _ = rx.await;
-                    })
-                    .await;
-            });
-            if let Some(a) = addr {
-                let ep = format!("http://{a}/indexnow");
-                let req = get_indexnow_requests("oneuptime.com", &urls).remove(0);
-                let status = send_indexnow_http(&ep, &req).await;
-                assert_eq!(status.ok(), Some(202));
-                assert_eq!(
-                    notify_indexnow_to_endpoint(&ep, "oneuptime.com", &files, None).await,
-                    2
-                );
-                assert!(send_indexnow_http("http://127.0.0.1:1/indexnow", &req)
-                    .await
-                    .is_err());
-            }
-            let _ = tx.send(());
-            let _ = srv.await;
-        }
+            .is_err());
+        let _ = tx.send(());
+        joined(srv).await?;
 
         // Additional edge branches: short npub (wrong byte length), duplicate post in changed files,
         // asset version cache invalidation on file edit, missing static asset, missing .br/.gz fallback
@@ -1333,28 +1316,28 @@ mod tests {
         };
         assert!(npub_to_public_key_hex(&short_npub).is_err());
 
-        let tmp = tempfile::tempdir().ok();
-        if let Some(t) = tmp {
-            let f = t.path().join("app.js");
-            let _ = std::fs::write(&f, b"console.log(1);");
-            let store = StaticAssets::new(Some(t.path().to_path_buf()));
-            let v1 = store.version_of_file(&f);
-            let _ = std::fs::write(&f, b"console.log(123456);");
-            let v2 = store.version_of_file(&f);
-            assert_ne!(v1, v2);
-            assert_eq!(store.versioned_path("/missing.js"), "/missing.js");
-            let mut hdrs = HeaderMap::new();
-            hdrs.insert(
-                header::ACCEPT_ENCODING,
-                HeaderValue::from_static("br, gzip"),
-            );
-            let resp = serve_precompressed_file(&f, "application/javascript", "public", &hdrs);
-            assert!(resp.is_some());
-        }
+        let t = tempfile::tempdir()?;
+        let f = t.path().join("app.js");
+        std::fs::write(&f, b"console.log(1);")?;
+        let store = StaticAssets::new(Some(t.path().to_path_buf()));
+        let v1 = store.version_of_file(&f);
+        std::fs::write(&f, b"console.log(123456);")?;
+        let v2 = store.version_of_file(&f);
+        assert_ne!(v1, v2);
+        assert_eq!(store.versioned_path("/missing.js"), "/missing.js");
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("br, gzip"),
+        );
+        let resp = serve_precompressed_file(&f, "application/javascript", "public", &hdrs);
+        assert!(resp.is_some());
+        Ok(())
     }
 
     #[test]
-    fn vendor_brand_and_mermaid_assets_match_vendor_assets_ts_rules() {
+    fn vendor_brand_and_mermaid_assets_match_vendor_assets_ts_rules(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         assert!(is_mermaid_browser_file("mermaid.mjs"));
         assert!(is_mermaid_browser_file("chunks/flowDiagram-ABC12345.mjs"));
         assert!(!is_mermaid_browser_file("mermaid.js"));
@@ -1381,106 +1364,135 @@ mod tests {
         ));
         assert!(!is_immutable_vendor_font("noext.woff2"));
 
-        let tmp = tempfile::tempdir().ok();
-        assert!(tmp.is_some());
-        if let Some(root) = tmp {
-            let vendor = root.path().join("Vendor");
-            let brand = root.path().join("Brand");
-            let mermaid = root.path().join("mermaid-browser");
-            let _ = std::fs::create_dir_all(vendor.join("fonts/inter"));
-            let _ = std::fs::create_dir_all(&brand);
-            let _ = std::fs::create_dir_all(mermaid.join("chunks"));
-            let _ = std::fs::write(vendor.join("app.css"), b"body{}");
-            let _ = std::fs::write(vendor.join("app.css.br"), b"BR");
-            let _ = std::fs::write(
-                vendor.join("fonts/inter/inter-latin.0123456789.woff2"),
-                b"WOFF2",
-            );
-            let _ = std::fs::write(brand.join("oneuptime-logo.svg"), b"<svg/>");
-            let _ = std::fs::write(mermaid.join("mermaid.mjs"), b"export default 1;");
-            let _ = std::fs::write(
-                mermaid.join("chunks/flow-ABCD1234.mjs"),
-                b"export const x = 2;",
-            );
+        let root = tempfile::tempdir()?;
+        let vendor = root.path().join("Vendor");
+        let brand = root.path().join("Brand");
+        let mermaid = root.path().join("mermaid-browser");
+        std::fs::create_dir_all(vendor.join("fonts/inter"))?;
+        std::fs::create_dir_all(&brand)?;
+        std::fs::create_dir_all(mermaid.join("chunks"))?;
+        std::fs::write(vendor.join("app.css"), b"body{}")?;
+        std::fs::write(vendor.join("app.css.br"), b"BR")?;
+        std::fs::write(
+            vendor.join("fonts/inter/inter-latin.0123456789.woff2"),
+            b"WOFF2",
+        )?;
+        std::fs::write(brand.join("oneuptime-logo.svg"), b"<svg/>")?;
+        std::fs::write(mermaid.join("mermaid.mjs"), b"export default 1;")?;
+        std::fs::write(
+            mermaid.join("chunks/flow-ABCD1234.mjs"),
+            b"export const x = 2;",
+        )?;
 
-            let assets = VendorAssets::new(Some(vendor), Some(brand), Some(mermaid));
-            let mut br_hdrs = HeaderMap::new();
-            br_hdrs.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+        let assets = VendorAssets::new(Some(vendor), Some(brand), Some(mermaid));
+        let mut br_hdrs = HeaderMap::new();
+        br_hdrs.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
 
-            let css_resp = assets.serve("app.css", &br_hdrs);
-            assert_eq!(css_resp.status(), StatusCode::OK);
+        let css_resp = assets.serve("app.css", &br_hdrs);
+        assert_eq!(css_resp.status(), StatusCode::OK);
+        assert_eq!(
+            css_resp
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok()),
+            Some("br")
+        );
+        assert_eq!(
+            css_resp
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some(VENDOR_ASSET_CACHE_CONTROL)
+        );
+
+        let font_resp = assets.serve(
+            "fonts/inter/inter-latin.0123456789.woff2",
+            &HeaderMap::new(),
+        );
+        assert_eq!(font_resp.status(), StatusCode::OK);
+        assert_eq!(
+            font_resp
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some(IMMUTABLE_VENDOR_CACHE_CONTROL)
+        );
+
+        let brand_resp = assets.serve("brand/oneuptime-logo.svg", &HeaderMap::new());
+        assert_eq!(brand_resp.status(), StatusCode::OK);
+        assert_eq!(
+            brand_resp
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some(REVALIDATE_ASSET_CACHE_CONTROL)
+        );
+
+        let mermaid_entry = assets.serve("mermaid/mermaid.mjs", &HeaderMap::new());
+        assert_eq!(mermaid_entry.status(), StatusCode::OK);
+        assert_eq!(
+            mermaid_entry
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some(REVALIDATE_ASSET_CACHE_CONTROL)
+        );
+
+        let mermaid_chunk = assets.serve("mermaid/chunks/flow-ABCD1234.mjs", &HeaderMap::new());
+        assert_eq!(mermaid_chunk.status(), StatusCode::OK);
+        assert_eq!(
+            mermaid_chunk
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some(VENDOR_ASSET_CACHE_CONTROL)
+        );
+
+        // Misses and invalid paths always terminate with 404
+        for bad in [
+            "",
+            "missing.js",
+            "../secret",
+            "brand/missing.svg",
+            "mermaid/not-allowed.js",
+            "mermaid/missing.mjs",
+        ] {
             assert_eq!(
-                css_resp
-                    .headers()
-                    .get(header::CONTENT_ENCODING)
-                    .and_then(|v| v.to_str().ok()),
-                Some("br")
+                assets.serve(bad, &HeaderMap::new()).status(),
+                StatusCode::NOT_FOUND
             );
-            assert_eq!(
-                css_resp
-                    .headers()
-                    .get(header::CACHE_CONTROL)
-                    .and_then(|v| v.to_str().ok()),
-                Some(VENDOR_ASSET_CACHE_CONTROL)
-            );
-
-            let font_resp = assets.serve(
-                "fonts/inter/inter-latin.0123456789.woff2",
-                &HeaderMap::new(),
-            );
-            assert_eq!(font_resp.status(), StatusCode::OK);
-            assert_eq!(
-                font_resp
-                    .headers()
-                    .get(header::CACHE_CONTROL)
-                    .and_then(|v| v.to_str().ok()),
-                Some(IMMUTABLE_VENDOR_CACHE_CONTROL)
-            );
-
-            let brand_resp = assets.serve("brand/oneuptime-logo.svg", &HeaderMap::new());
-            assert_eq!(brand_resp.status(), StatusCode::OK);
-            assert_eq!(
-                brand_resp
-                    .headers()
-                    .get(header::CACHE_CONTROL)
-                    .and_then(|v| v.to_str().ok()),
-                Some(REVALIDATE_ASSET_CACHE_CONTROL)
-            );
-
-            let mermaid_entry = assets.serve("mermaid/mermaid.mjs", &HeaderMap::new());
-            assert_eq!(mermaid_entry.status(), StatusCode::OK);
-            assert_eq!(
-                mermaid_entry
-                    .headers()
-                    .get(header::CACHE_CONTROL)
-                    .and_then(|v| v.to_str().ok()),
-                Some(REVALIDATE_ASSET_CACHE_CONTROL)
-            );
-
-            let mermaid_chunk = assets.serve("mermaid/chunks/flow-ABCD1234.mjs", &HeaderMap::new());
-            assert_eq!(mermaid_chunk.status(), StatusCode::OK);
-            assert_eq!(
-                mermaid_chunk
-                    .headers()
-                    .get(header::CACHE_CONTROL)
-                    .and_then(|v| v.to_str().ok()),
-                Some(VENDOR_ASSET_CACHE_CONTROL)
-            );
-
-            // Misses and invalid paths always terminate with 404
-            for bad in [
-                "",
-                "missing.js",
-                "../secret",
-                "brand/missing.svg",
-                "mermaid/not-allowed.js",
-                "mermaid/missing.mjs",
-            ] {
-                assert_eq!(
-                    assets.serve(bad, &HeaderMap::new()).status(),
-                    StatusCode::NOT_FOUND
-                );
-            }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn vendor_assets_without_configured_directories_answer_404() {
+        let assets = VendorAssets::new(None, None, None);
+        for path in [
+            "brand/oneuptime-logo.svg",
+            "mermaid/mermaid.mjs",
+            "app.css",
+            "fonts/inter/inter-latin.0123456789.woff2",
+        ] {
+            let resp = assets.serve(path, &HeaderMap::new());
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+
+    #[test]
+    fn icon_sprite_build_fails_when_the_engine_lacks_icon_templates(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (static_url, tag_path) = crate::templates::tests::test_resolvers();
+        let bare = TemplateEngine::compile_from_pairs(&[], static_url, tag_path)?;
+        let err = build_product_icon_sprite(&bare)
+            .err()
+            .ok_or("sprite built without icon templates")?;
+        assert!(err.contains("Partials/icons/"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn changed_files_directly_under_posts_name_no_post() {
+        assert!(get_posts_in_changed_files(&["posts/README.md".into()]).is_empty());
     }
 }

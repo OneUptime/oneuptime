@@ -71,13 +71,15 @@ pub async fn run_blog_sync_once(
     Ok(accepted)
 }
 
-/// Executes one `FetchGitHubStars` + `FetchGitHubStats` refresh cycle.
+/// Executes one `FetchGitHubStars` + `FetchGitHubStats` refresh cycle; a failed refresh is
+/// logged and never stops the other.
 pub async fn run_github_stats_once(state: &HomeState, api_base: &str) {
-    if let Err(err) = state.github_stats.refresh_stars(api_base).await {
-        tracing::debug!("FetchGitHubStars: {err}");
-    }
-    if let Err(err) = state.github_stats.refresh_stats(api_base).await {
-        tracing::debug!("FetchGitHubStats: {err}");
+    let stars = state.github_stats.refresh_stars(api_base).await.map(drop);
+    let stats = state.github_stats.refresh_stats(api_base).await;
+    for (job, result) in [("FetchGitHubStars", stars), ("FetchGitHubStats", stats)] {
+        if let Err(err) = result {
+            tracing::debug!("{job}: {err}");
+        }
     }
 }
 
@@ -142,11 +144,92 @@ pub fn spawn_home_background_jobs(
 mod tests {
     use super::*;
     use crate::server::HomeServerConfig;
+    use crate::test_support::joined;
     use axum::{http::HeaderValue, routing::get, Json, Router};
     use ou_runtime::{ShutdownController, StartupGate};
     use serde_json::json;
     use std::process::Command;
     use tokio::net::TcpListener;
+
+    /// Runs `git args` in `cwd` as a fixed author and returns its trimmed stdout.
+    fn git(cwd: &std::path::Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Ada")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .output()?;
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    #[tokio::test]
+    async fn blog_job_keeps_running_when_a_pull_cannot_fast_forward(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // A checkout with a commit of its own while the remote moved on: `pull --ff-only`
+        // fetches the remote commit, then refuses to merge.
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        git(root, &["init", "-q", "--bare", "-b", "main", "remote.git"])?;
+        git(root, &["clone", "-q", "remote.git", "seed"])?;
+        let seed = root.join("seed");
+        std::fs::write(seed.join("Blogs.json"), "[]")?;
+        git(&seed, &["add", "-A"])?;
+        git(&seed, &["commit", "-q", "--no-verify", "-m", "init"])?;
+        git(&seed, &["push", "-q", "origin", "HEAD:main"])?;
+        git(root, &["clone", "-q", "remote.git", "blog"])?;
+        let work = root.join("blog");
+        std::fs::write(work.join("Tags.md"), "- Local\n")?;
+        git(&work, &["add", "-A"])?;
+        git(&work, &["commit", "-q", "--no-verify", "-m", "local"])?;
+        let local_head = git(&work, &["rev-parse", "HEAD"])?;
+        std::fs::write(seed.join("Authors.json"), "{}")?;
+        git(&seed, &["add", "-A"])?;
+        git(&seed, &["commit", "-q", "--no-verify", "-m", "remote"])?;
+        git(&seed, &["push", "-q", "origin", "HEAD:main"])?;
+        let remote_head = git(&seed, &["rev-parse", "HEAD"])?;
+
+        let state = HomeState::new(HomeServerConfig {
+            host: "localhost".to_string(),
+            home_url: "http://localhost:1444".to_string(),
+            blog_root: work.clone(),
+            ..HomeServerConfig::default()
+        })?;
+        let ctrl = ShutdownController::new();
+        let handles = spawn_home_background_jobs(
+            state.clone(),
+            HomeJobsConfig {
+                enabled: true,
+                blog_sync_interval: Duration::from_secs(3600),
+                github_refresh_interval: Duration::from_secs(3600),
+                github_api_base: "http://127.0.0.1:1".to_string(),
+            },
+            ctrl.subscribe(),
+            ctrl.subscribe(),
+        );
+        // The job's first pull runs at once; its fetch is what moves `origin/main`.
+        for _ in 0..200 {
+            if git(&work, &["rev-parse", "origin/main"])? == remote_head {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(git(&work, &["rev-parse", "origin/main"])?, remote_head);
+
+        ctrl.trigger(&StartupGate::new("OneUptime", "home"));
+        for handle in handles {
+            joined(handle).await?;
+        }
+        assert_eq!(git(&work, &["rev-parse", "HEAD"])?, local_head);
+        let err = run_blog_sync_once(&state, None)
+            .await
+            .err()
+            .ok_or("a diverged pull succeeded")?;
+        assert!(err.starts_with("git pull exited"), "{err}");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn home_jobs_config_and_background_loops_run_and_shut_down_cleanly(
@@ -195,11 +278,12 @@ mod tests {
                 "/repos/oneuptime/oneuptime/commits",
                 get(|| async {
                     let mut resp = axum::response::Response::new(axum::body::Body::from("[]"));
-                    if let Ok(v) = HeaderValue::from_str(
-                        "<https://api.github.com/repos/oneuptime/oneuptime/commits?page=61234>; rel=\"last\"",
-                    ) {
-                        resp.headers_mut().insert("link", v);
-                    }
+                    resp.headers_mut().insert(
+                        "link",
+                        HeaderValue::from_static(
+                            "<https://api.github.com/repos/oneuptime/oneuptime/commits?page=61234>; rel=\"last\"",
+                        ),
+                    );
                     resp
                 }),
             );
@@ -217,33 +301,17 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let remote = tmp.path().join("remote.git");
         let work = tmp.path().join("blog");
-        let run_git = |cwd: &std::path::Path, args: &[&str]| -> Result<(), String> {
-            let out = Command::new("git")
-                .current_dir(cwd)
-                .args(args)
-                .env("GIT_AUTHOR_NAME", "Ada")
-                .env("GIT_AUTHOR_EMAIL", "ada@example.com")
-                .env("GIT_COMMITTER_NAME", "Ada")
-                .env("GIT_COMMITTER_EMAIL", "ada@example.com")
-                .output()
-                .map_err(|e| e.to_string())?;
-            if out.status.success() {
-                Ok(())
-            } else {
-                Err(String::from_utf8_lossy(&out.stderr).to_string())
-            }
-        };
         std::fs::create_dir_all(&remote)?;
-        run_git(&remote, &["init", "--bare", "-q"])?;
-        run_git(
+        git(&remote, &["init", "--bare", "-q"])?;
+        git(
             tmp.path(),
             &["clone", "-q", &remote.to_string_lossy(), "blog"],
         )?;
         std::fs::write(work.join("Blogs.json"), "[]")?;
         std::fs::write(work.join("Authors.json"), "{}")?;
-        run_git(&work, &["add", "-A"])?;
-        run_git(&work, &["commit", "-q", "--no-verify", "-m", "init"])?;
-        run_git(&work, &["push", "-q", "origin", "HEAD"])?;
+        git(&work, &["add", "-A"])?;
+        git(&work, &["commit", "-q", "--no-verify", "-m", "init"])?;
+        git(&work, &["push", "-q", "origin", "HEAD"])?;
 
         let cfg = HomeServerConfig {
             host: "localhost".to_string(),
@@ -281,10 +349,10 @@ mod tests {
         // Shutdown stops both loops promptly
         ctrl.trigger(&gate);
         for handle in handles {
-            let _ = handle.await;
+            joined(handle).await?;
         }
         let _ = tx.send(());
-        let _ = mock_srv.await;
+        joined(mock_srv).await?;
 
         // Exercise error logging paths on unreachable GitHub endpoint
         run_github_stats_once(&state, "http://127.0.0.1:1").await;

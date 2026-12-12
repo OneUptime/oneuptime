@@ -604,13 +604,12 @@ fn normalize_hostname(authority: &str) -> Option<String> {
         }
         &rest[..end]
     } else if let Some((h, port)) = value.rsplit_once(':') {
-        if !h.contains(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
-            h
-        } else if value.contains(':') {
+        // `host:port`; any other colon (an unbracketed IPv6 address, an empty or
+        // non-numeric port) is not a host.
+        if h.contains(':') || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
             return None;
-        } else {
-            value
         }
+        h
     } else {
         value
     };
@@ -658,34 +657,24 @@ async fn security_headers_middleware(
     req: AxumRequest,
     next: Next,
 ) -> Response {
-    let hsts = strict_transport_security_for_request(&st.config, req.headers());
+    let hsts = strict_transport_security_for_request(&st.config, req.headers())
+        .and_then(|value| HeaderValue::from_str(&value).ok());
     let mut resp = next.run(req).await;
+    // A header the handler already set is kept.
     let headers = resp.headers_mut();
-    if !headers.contains_key(header::X_CONTENT_TYPE_OPTIONS) {
-        headers.insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        );
-    }
-    if !headers.contains_key(header::X_FRAME_OPTIONS) {
-        headers.insert(
-            header::X_FRAME_OPTIONS,
-            HeaderValue::from_static("SAMEORIGIN"),
-        );
-    }
-    if !headers.contains_key(header::REFERRER_POLICY) {
-        headers.insert(
-            header::REFERRER_POLICY,
-            HeaderValue::from_static("strict-origin-when-cross-origin"),
-        );
-    }
-    if let Some(hsts_val) = hsts {
-        let hsts_name = HeaderName::from_static("strict-transport-security");
-        if !headers.contains_key(&hsts_name) {
-            if let Ok(val) = HeaderValue::from_str(&hsts_val) {
-                headers.insert(hsts_name, val);
-            }
-        }
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert(HeaderValue::from_static("SAMEORIGIN"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+    if let Some(hsts) = hsts {
+        headers
+            .entry(HeaderName::from_static("strict-transport-security"))
+            .or_insert(hsts);
     }
     resp
 }
@@ -726,9 +715,11 @@ async fn handle_support(State(st): State<Arc<HomeState>>) -> Response {
 
 async fn handle_books(State(st): State<Arc<HomeState>>) -> Response {
     let mut extra = Map::new();
-    if let Some(book) = st.catalog.primary_book() {
-        extra.insert("book".into(), serialize_for_template(book));
-    }
+    // The embedded catalog always has a primary book; the page cannot render without one.
+    extra.insert(
+        "book".into(),
+        serialize_for_template(&st.catalog.primary_book()),
+    );
     extra.insert(
         "bookAssets".into(),
         serialize_for_template(&st.static_assets.book_page_assets()),
@@ -875,18 +866,20 @@ pub fn extract_client_ip(
         return peer;
     }
 
-    let mut entries: Vec<&str> = Vec::new();
-    for val in headers.get_all("x-forwarded-for") {
-        let Ok(raw) = val.to_str() else {
-            // Preserve positional alignment on non-ASCII/unparseable header values.
-            entries.push("");
-            continue;
-        };
-        if raw.trim().is_empty() {
-            continue;
-        }
-        entries.extend(raw.split(','));
-    }
+    // Repeated lines join with ", " in wire order, as Node joins them for `ClientIp.ts`, blank
+    // ones included; a line that is not visible ASCII keeps its place as an entry that is
+    // never an address.
+    let raw = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|line| line.to_str().unwrap_or("unreadable"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let entries: Vec<&str> = if raw.trim().is_empty() {
+        Vec::new()
+    } else {
+        raw.split(',').collect()
+    };
 
     if entries.len() >= trusted_proxy_hops {
         let trusted_entry = entries[entries.len() - trusted_proxy_hops];
@@ -1092,7 +1085,6 @@ async fn handle_compare_product(
     let Some(raw_locals) = st.catalog.compare_page_locals.get(&slug) else {
         return st.render_not_found();
     };
-    let locals = parse_raw_json(raw_locals);
     let mut extra = Map::new();
     extra.insert("support".into(), Value::Bool(false));
     extra.insert("footerCards".into(), Value::Bool(true));
@@ -1100,11 +1092,8 @@ async fn handle_compare_product(
     extra.insert("blackLogo".into(), Value::Bool(false));
     extra.insert("requestDemoCta".into(), Value::Bool(false));
     extra.insert("onlyShowCompareTable".into(), Value::Bool(false));
-    if let Some(obj) = locals.as_object() {
-        for (k, v) in obj {
-            extra.insert(k.clone(), v.clone());
-        }
-    }
+    // The page's own locals (an object in the catalog) override the defaults above.
+    extra.extend(serde_json::from_str::<Map<String, Value>>(raw_locals.get()).unwrap_or_default());
     st.render_page(
         "product-compare.html.j2",
         &format!("/compare/{slug}"),
@@ -1328,12 +1317,7 @@ async fn handle_robots_txt(State(st): State<Arc<HomeState>>) -> Response {
 // ============================================================================
 
 async fn handle_blog_post_redirect(AxumPath(file): AxumPath<String>, uri: Uri) -> Response {
-    let encoded = percent_encoding::utf8_percent_encode(&file, percent_encoding::NON_ALPHANUMERIC)
-        .to_string()
-        .replace("%2D", "-")
-        .replace("%5F", "_")
-        .replace("%2E", ".")
-        .replace("%7E", "~");
+    let encoded = crate::templates::encode_uri_component(&file);
     redirect_preserving_query(
         &uri,
         &format!("/blog/post/{encoded}/view"),
@@ -1394,24 +1378,21 @@ fn blog_post_markdown_response(
     vary_accept: bool,
 ) -> Response {
     let md = render_blog_post_markdown(post);
-    let mut resp = (
+    // A post address that cannot be a header value (a control character) gets no Link.
+    let canonical_link =
+        HeaderValue::from_str(&format!("<{}>; rel=\"canonical\"", post.blog_url)).ok();
+    (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
             (header::CACHE_CONTROL, cache_control),
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
+        canonical_link.map(|link| [(header::LINK, link)]),
+        vary_accept.then_some([(header::VARY, "Accept")]),
         md,
     )
-        .into_response();
-    if let Ok(link) = HeaderValue::from_str(&format!("<{}>; rel=\"canonical\"", post.blog_url)) {
-        resp.headers_mut().insert(header::LINK, link);
-    }
-    if vary_accept {
-        resp.headers_mut()
-            .insert(header::VARY, HeaderValue::from_static("Accept"));
-    }
-    resp
+        .into_response()
 }
 
 async fn handle_blog_validation_summary(
@@ -1429,22 +1410,18 @@ async fn handle_blog_post_asset(
     AxumPath((post_name, file_name)): AxumPath<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if let Some(path) = st.blog.resolve_post_asset(&post_name, &file_name) {
-        let mime = content_type_for_path(&path);
-        if let Some(resp) = serve_precompressed_file(&path, mime, "public, max-age=86400", &headers)
-        {
-            return resp;
-        }
-    }
-    st.render_not_found()
+    st.blog
+        .resolve_post_asset(&post_name, &file_name)
+        .and_then(|path| {
+            let mime = content_type_for_path(&path);
+            serve_precompressed_file(&path, mime, "public, max-age=86400", &headers)
+        })
+        .unwrap_or_else(|| st.render_not_found())
 }
 
+/// A 301 to `dest`, a path built from a slug and the request's own query.
 fn moved_permanently(dest: &str) -> Response {
-    let mut resp = StatusCode::MOVED_PERMANENTLY.into_response();
-    if let Ok(val) = HeaderValue::from_str(dest) {
-        resp.headers_mut().insert(header::LOCATION, val);
-    }
-    resp
+    (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, dest)]).into_response()
 }
 
 async fn handle_blog_list(State(st): State<Arc<HomeState>>, uri: Uri) -> Response {
@@ -1763,16 +1740,14 @@ mod tests {
         std::fs::write(&quickstart, "services: {}\n")?;
         std::fs::write(&seccomp, "{}\n")?;
 
-        std::fs::write(
-            blog_dir.join("Blogs.json"),
-            serde_json::to_string(&json!([{
-                "post": "2026-10-01-otel-rust",
-                "title": "Rust OpenTelemetry Guide",
-                "description": "Fast tracing",
-                "tags": ["Rust", "CI/CD"],
-                "authorGitHubUsername": "alice"
-            }]))?,
-        )?;
+        let blogs_json = serde_json::to_string(&json!([{
+            "post": "2026-10-01-otel-rust",
+            "title": "Rust OpenTelemetry Guide",
+            "description": "Fast tracing",
+            "tags": ["Rust", "CI/CD"],
+            "authorGitHubUsername": "alice"
+        }]))?;
+        std::fs::write(blog_dir.join("Blogs.json"), blogs_json)?;
         std::fs::write(
             blog_dir.join("posts/2026-10-01-otel-rust/README.md"),
             "# Rust OpenTelemetry Guide\n\nTracing works great.\n",
@@ -1980,6 +1955,11 @@ mod tests {
                 "/blog/post/2026-10-01-otel-rust/view",
             ),
             (
+                "/blog/post/what's-new-(beta)!",
+                StatusCode::MOVED_PERMANENTLY,
+                "/blog/post/what's-new-(beta)!/view",
+            ),
+            (
                 "/blog/tag/ci/cd",
                 StatusCode::MOVED_PERMANENTLY,
                 "/blog/tag/ci-cd",
@@ -2164,34 +2144,30 @@ mod tests {
             let (status, _, html) = get_text(&app, route).await?;
             assert_eq!(status, StatusCode::OK, "parity route {route}");
 
-            if let Some(expected_title) = snap["title"].as_str() {
-                let actual_title = extract_between(&html, "<title", "</title>");
-                assert_eq!(
-                    actual_title.as_deref(),
-                    Some(expected_title),
-                    "title mismatch on {route}"
-                );
-            }
-            if let Some(expected_canonical) = snap["canonical"].as_str() {
-                assert!(
-                    html.contains(expected_canonical),
-                    "missing canonical {expected_canonical} on {route}"
-                );
-            }
-            if let Some(expected_h1) = snap["h1"].as_str() {
-                let actual_h1 = extract_between(&html, "<h1", "</h1>");
-                assert_eq!(
-                    actual_h1.as_deref(),
-                    Some(expected_h1),
-                    "h1 mismatch on {route}"
-                );
-            }
-            if snap["hasJsonLd"].as_bool() == Some(true) {
-                assert!(
-                    html.contains("application/ld+json"),
-                    "missing JSON-LD on {route}"
-                );
-            }
+            let expected_title = snap["title"].as_str().ok_or("missing title")?;
+            let actual_title = extract_between(&html, "<title", "</title>");
+            assert_eq!(
+                actual_title.as_deref(),
+                Some(expected_title),
+                "title mismatch on {route}"
+            );
+            let expected_canonical = snap["canonical"].as_str().ok_or("missing canonical")?;
+            assert!(
+                html.contains(expected_canonical),
+                "missing canonical {expected_canonical} on {route}"
+            );
+            let expected_h1 = snap["h1"].as_str().ok_or("missing h1")?;
+            let actual_h1 = extract_between(&html, "<h1", "</h1>");
+            assert_eq!(
+                actual_h1.as_deref(),
+                Some(expected_h1),
+                "h1 mismatch on {route}"
+            );
+            let expects_json_ld = snap["hasJsonLd"].as_bool().ok_or("missing hasJsonLd")?;
+            assert!(
+                !expects_json_ld || html.contains("application/ld+json"),
+                "missing JSON-LD on {route}"
+            );
             let min_bytes = snap["minBytes"].as_u64().unwrap_or(0) as usize;
             assert!(
                 html.len() >= min_bytes,
@@ -2424,6 +2400,709 @@ mod tests {
             .await?;
         assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
+        Ok(())
+    }
+
+    fn open_app(state: Arc<HomeState>) -> Router {
+        let runtime = RuntimeState::new("home", "OneUptime", "18.7.0", "test");
+        runtime.gate().open();
+        build_home_router(state, runtime)
+    }
+
+    /// The text between `prefix` and the next `"` at each place `prefix` occurs in `html`.
+    fn attribute_values<'a>(html: &'a str, prefix: &str) -> Vec<&'a str> {
+        html.match_indices(prefix)
+            .filter_map(|(at, _)| {
+                let rest = &html[at + prefix.len()..];
+                rest.find('"').map(|end| &rest[..end])
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn oss_friends_lists_each_project_under_its_own_category_only(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let (status, _, html) = get_text(&open_app(state.clone()), "/oss-friends").await?;
+        assert_eq!(status, StatusCode::OK);
+        // oss-friends.ejs: `ossFriends.filter(friend => friend.category === category)`.
+        let friends = &state.catalog.oss_friends.friends;
+        let expected: Vec<String> = state
+            .catalog
+            .oss_friends
+            .categories
+            .iter()
+            .map(|category| {
+                let own = friends
+                    .iter()
+                    .filter(|friend| friend["category"].as_str() == Some(category))
+                    .count();
+                format!("{own} projects")
+            })
+            .collect();
+        let shown: Vec<String> = html
+            .match_indices(" projects</p>")
+            .map(|(at, _)| {
+                let count_starts = html[..at].rfind('>').map_or(0, |gt| gt + 1);
+                format!("{} projects", &html[count_starts..at])
+            })
+            .collect();
+        assert_eq!(shown, expected);
+        assert_eq!(
+            html.matches("hover:shadow-lg hover:ring-gray-300 transition-all duration-200")
+                .count(),
+            friends.len(),
+            "every project once"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn air_gapped_lists_each_connection_once_under_its_default(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let (status, _, html) =
+            get_text(&open_app(state.clone()), "/enterprise/air-gapped").await?;
+        assert_eq!(status, StatusCode::OK);
+        // air-gapped.ejs: the connections on by default, then the others, each list
+        // `connections.filter(connection => connection.onByDefault === group.onByDefault)`.
+        let connections = state.catalog.air_gapped.hub["connections"]
+            .as_array()
+            .ok_or("the hub has no connections")?;
+        let expected: Vec<&str> = [true, false]
+            .into_iter()
+            .flat_map(|on| {
+                connections
+                    .iter()
+                    .filter(move |c| c["onByDefault"].as_bool() == Some(on))
+                    .filter_map(|c| c["key"].as_str())
+            })
+            .collect();
+        let shown = attribute_values(
+            &html,
+            r#"data-testid="air-gapped-connection" id="connection-"#,
+        );
+        assert_eq!(shown, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn about_lists_the_top_contributors_as_node_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::github_stats::{GitHubContributor, GitHubContributorsWalk};
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let contributor = |login: String, contributions: u64| GitHubContributor {
+            login,
+            avatar_url: String::new(),
+            html_url: String::new(),
+            contributions,
+        };
+        let mut contributors = vec![contributor("dependabot[bot]".into(), 900)];
+        contributors.extend((0..40).map(|i| contributor(format!("user{i:02}"), 500 - i)));
+        contributors.push(contributor("RenovateBot".into(), 1));
+        contributors.push(contributor("Zed".into(), 0));
+        state
+            .github_stats
+            .keep_contributors(GitHubContributorsWalk {
+                contributors,
+                complete: true,
+            });
+
+        let (status, _, html) = get_text(&open_app(state.clone()), "/about").await?;
+        assert_eq!(status, StatusCode::OK);
+        // What about.ejs shows for the same list: bots skipped, ten cards ranked 1 to 10, then
+        // twenty avatars counted from index 10 (so user09 shows twice), then the rest as +13.
+        let top: Vec<String> = (0..10).map(|i| format!("user{i:02}")).collect();
+        let profiles: Vec<&str> = attribute_values(&html, r#"<a href="https://github.com/"#)
+            .into_iter()
+            .filter(|path| !path.contains('/'))
+            .collect();
+        assert_eq!(profiles, top);
+        assert!(html.contains("491 commits"));
+        let ranks: Vec<String> = (1..=10)
+            .map(|rank| format!("\n                                {rank}\n"))
+            .collect();
+        assert!(
+            ranks.iter().all(|rank| html.contains(rank.as_str())),
+            "ranked 1 to 10"
+        );
+        let extras: Vec<String> = (9..29).map(|i| format!("user{i:02}")).collect();
+        assert_eq!(attribute_values(&html, r#"<div title=""#), extras);
+        assert!(html.contains("+13\n"));
+        Ok(())
+    }
+
+    /// Every JSON-LD block on a page, parsed.
+    fn json_ld_blocks(html: &str) -> Result<Vec<Value>, serde_json::Error> {
+        html.split(r#"<script type="application/ld+json">"#)
+            .skip(1)
+            .filter_map(|rest| rest.split("</script>").next())
+            .map(serde_json::from_str)
+            .collect()
+    }
+
+    /// The `mainEntity` of the FAQPage block on `route`.
+    async fn faq_questions(app: &Router, route: &str) -> Result<Value, Box<dyn std::error::Error>> {
+        let (_, _, html) = get_text(app, route).await?;
+        let blocks = json_ld_blocks(&html)?;
+        let faq = blocks
+            .into_iter()
+            .find(|block| block["@type"] == "FAQPage")
+            .ok_or("no FAQPage block")?;
+        Ok(faq["mainEntity"].clone())
+    }
+
+    /// FAQs as the views write them for search engines, optionally taking backticks out
+    /// (`faq.answer.split('`').join('')`).
+    fn as_questions(faqs: &Value, without_backticks: bool) -> Value {
+        let empty = Vec::new();
+        let questions = faqs.as_array().unwrap_or(&empty).iter().map(|faq| {
+            let answer = faq["answer"].as_str().unwrap_or("");
+            let text = if without_backticks {
+                answer.replace('`', "")
+            } else {
+                answer.to_string()
+            };
+            json!({
+                "@type": "Question",
+                "name": faq["question"],
+                "acceptedAnswer": { "@type": "Answer", "text": text }
+            })
+        });
+        Value::Array(questions.collect())
+    }
+
+    #[tokio::test]
+    async fn breadcrumbs_are_written_as_schema_org_list_items(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = open_app(HomeState::new(HomeServerConfig::default())?);
+        let (_, _, html) = get_text(&app, "/enterprise/air-gapped").await?;
+        let blocks = json_ld_blocks(&html)?;
+        let crumbs = blocks
+            .iter()
+            .find(|block| block["@type"] == "BreadcrumbList")
+            .ok_or("no BreadcrumbList block")?;
+        // head-social.ejs: each crumb as a ListItem with its position and full address.
+        assert_eq!(
+            crumbs["itemListElement"],
+            json!([
+                {"@type": "ListItem", "position": 1, "name": "Home", "item": "https://oneuptime.com/"},
+                {"@type": "ListItem", "position": 2, "name": "Enterprise", "item": "https://oneuptime.com/enterprise/overview"},
+                {"@type": "ListItem", "position": 3, "name": "Self-Hosted", "item": "https://oneuptime.com/enterprise/self-hosted"},
+                {"@type": "ListItem", "position": 4, "name": "Air-Gapped", "item": "https://oneuptime.com/enterprise/air-gapped"}
+            ])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn faqs_are_written_as_schema_org_questions() -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let app = open_app(state.clone());
+        let air_gapped = &state.catalog.air_gapped;
+        assert_eq!(
+            faq_questions(&app, "/enterprise/air-gapped").await?,
+            as_questions(&air_gapped.hub["faqs"], true)
+        );
+        for (slug, raw) in &air_gapped.topics {
+            let topic: Value = serde_json::from_str(raw.get())?;
+            assert_eq!(
+                faq_questions(&app, &format!("/enterprise/air-gapped/{slug}")).await?,
+                as_questions(&topic["faqs"], true),
+                "{slug}"
+            );
+        }
+        // product-compare.ejs keeps the answers as they are.
+        for (slug, raw) in &state.catalog.compare_page_locals {
+            let locals: Value = serde_json::from_str(raw.get())?;
+            assert_eq!(
+                faq_questions(&app, &format!("/compare/{slug}")).await?,
+                as_questions(&locals["productConfig"]["faq"], false),
+                "{slug}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reviews_show_each_reviewers_initials() -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let app = open_app(state.clone());
+        // review.ejs: `review.name.split(' ').map(n => n[0]).slice(0, 2).join('')`, for the
+        // three columns of reviews in turn.
+        let reviews = &state.catalog.reviews;
+        let expected: Vec<String> = [&reviews.list1, &reviews.list2, &reviews.list3]
+            .into_iter()
+            .flat_map(|list| list.as_array().into_iter().flatten())
+            .filter_map(|review| review["name"].as_str())
+            .map(|name| {
+                name.split(' ')
+                    .map(|part| part.chars().next())
+                    .take(2)
+                    .flatten()
+                    .collect()
+            })
+            .collect();
+        assert_eq!(expected.len(), 30);
+        for route in ["/enterprise/demo", "/enterprise/overview"] {
+            let (_, _, html) = get_text(&app, route).await?;
+            let shown: Vec<&str> = html
+                .split(r#"<div class="flex h-9 w-9 items-center justify-center rounded-full "#)
+                .skip(1)
+                .filter_map(|rest| rest.split_once("\">")?.1.split("</div>").next())
+                .map(str::trim)
+                .collect();
+            assert_eq!(shown, expected, "{route}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_code_of_conduct_is_dated_this_month() -> Result<(), Box<dyn std::error::Error>> {
+        let app = open_app(HomeState::new(HomeServerConfig::default())?);
+        let month = || chrono::Utc::now().format("%B %Y").to_string();
+        let before = month();
+        let (status, _, html) = get_text(&app, "/legal/code-of-conduct").await?;
+        let after = month();
+        assert_eq!(status, StatusCode::OK);
+        // code-of-conduct.ejs: `new Date().toLocaleString('en-US', { month: 'long', year: 'numeric' })`.
+        let dated =
+            |month: &str| html.contains(&format!("Effective date: <strong>{month}</strong>"));
+        assert!(dated(&before) || dated(&after));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_home_page_names_who_air_gapped_installs_are_built_for(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let (_, _, html) = get_text(&open_app(state.clone()), "/").await?;
+        // home-air-gapped.ejs: the audiences' titles in lower case, as a list in a sentence.
+        let names: Vec<String> = state.catalog.air_gapped.hub["audiences"]
+            .as_array()
+            .ok_or("no audiences")?
+            .iter()
+            .filter_map(|audience| audience["title"].as_str())
+            .map(str::to_lowercase)
+            .collect();
+        let (last, rest) = names.split_last().ok_or("no audiences")?;
+        let sentence = format!("Built for {} and {last}.", rest.join(", "));
+        assert_eq!(
+            sentence,
+            "Built for government and defense, critical infrastructure and regulated industries."
+        );
+        assert!(html.contains(&sentence));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_logo_roll_spaces_logos_in_whole_rems() -> Result<(), Box<dyn std::error::Error>> {
+        let (_, _, html) = get_text(
+            &open_app(HomeState::new(HomeServerConfig::default())?),
+            "/pricing",
+        )
+        .await?;
+        // logo-roll.ejs: `gap: <%= customerLogoGap / 16 %>rem`, with a 64 px gap.
+        assert!(html.contains("gap: 4rem;\n      padding-right: 4rem;"));
+        assert!(!html.contains("4.0rem"));
+        Ok(())
+    }
+
+    /// The counts product-compare.ejs works out from a comparison page's locals, as the page
+    /// shows them.
+    fn node_compare_snippets(locals: &Value) -> Vec<String> {
+        let config = &locals["productConfig"];
+        let experience = &locals["compareExperience"];
+        let empty = Vec::new();
+        let scorecard = config["scorecard"].as_array().unwrap_or(&empty);
+        let with_status = |statuses: &[&str]| {
+            scorecard
+                .iter()
+                .filter(|row| statuses.contains(&row["competitorStatus"].as_str().unwrap_or("")))
+                .count()
+        };
+        let rows: Vec<&Value> = config["items"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .flat_map(|cat| cat["data"].as_array().unwrap_or(&empty).iter())
+            .collect();
+        let total = rows.len();
+        let ticks = |column: &str| rows.iter().filter(|row| row[column] == "tick").count();
+        let oneuptime_full = rows
+            .iter()
+            .filter(|row| {
+                row["oneuptimeColumn"]
+                    .as_str()
+                    .is_some_and(|c| !c.trim().is_empty())
+            })
+            .count();
+        let competitor_full = ticks("productColumn");
+        let diff = rows
+            .iter()
+            .filter(|row| !(row["productColumn"] == "tick" && row["oneuptimeColumn"] == "tick"))
+            .count();
+        // EJS gives 0 for a page with no rows; dividing 0 ticks by 1 row gives it too.
+        let comp_pct = (competitor_full as f64 / total.max(1) as f64 * 100.0).round();
+        let tour = experience["tour"].as_array().unwrap_or(&empty);
+        let initial = tour
+            .iter()
+            .rposition(|step| step["id"] == experience["initialTourStep"])
+            .unwrap_or(0);
+        let mut snippets = vec![
+            format!(">{}/6 core</strong>", with_status(&["core"])),
+            format!(
+                ">{} gaps to bridge<",
+                with_status(&["missing", "partial", "addon"])
+            ),
+            format!("See all {total} compared capabilities"),
+            format!("Differences only ({diff})"),
+            format!(">{competitor_full}/{total}<"),
+            format!(">{oneuptime_full}/{total}<"),
+            format!("style=\"width: {comp_pct}%\""),
+            format!(">{:02} / {:02}<", initial + 1, tour.len()),
+        ];
+        let importer = &experience["switchPlan"]["importer"];
+        if importer.is_object() {
+            let records: u64 = importer["preview"]
+                .as_array()
+                .unwrap_or(&empty)
+                .iter()
+                .filter_map(|row| row["count"].as_u64())
+                .sum();
+            snippets.push(format!("data-import-total>{records}<"));
+        }
+        snippets
+    }
+
+    #[tokio::test]
+    async fn comparison_pages_show_the_counts_node_works_out(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let app = open_app(state.clone());
+        for (slug, raw_locals) in &state.catalog.compare_page_locals {
+            let locals: Value = serde_json::from_str(raw_locals.get())?;
+            let (status, _, html) = get_text(&app, &format!("/compare/{slug}")).await?;
+            assert_eq!(status, StatusCode::OK, "{slug}");
+            for snippet in node_compare_snippets(&locals) {
+                assert!(html.contains(&snippet), "/compare/{slug} lacks {snippet:?}");
+            }
+            // The other routes over leave out the importer when the page shows it on its own.
+            let plan = &locals["compareExperience"]["switchPlan"];
+            let has_importer = plan["importer"].is_object();
+            let expected_routes: Vec<&str> = plan["routes"]
+                .as_array()
+                .ok_or("no routes")?
+                .iter()
+                .filter_map(|route| route["kind"].as_str())
+                .filter(|kind| !(has_importer && *kind == "importer"))
+                .collect();
+            assert_eq!(
+                attribute_values(&html, r#"data-switch-route=""#),
+                expected_routes,
+                "/compare/{slug}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn host_names_lose_ports_and_trailing_dots_and_non_hosts_are_refused() {
+        for (authority, expected) in [
+            ("Example.COM.", Some("example.com")),
+            ("example.com:8443", Some("example.com")),
+            ("[2001:DB8::1]", Some("2001:db8::1")),
+            ("[2001:db8::1]:443", Some("2001:db8::1")),
+            ("", None),
+            ("exa mple.com", None),
+            ("example.com/path", None),
+            ("user@example.com", None),
+            ("example.com:", None),
+            ("example.com:8a", None),
+            ("2001:db8::1", None),
+            ("[2001:db8::1", None),
+            ("[2001:db8::1]x", None),
+            ("[2001:db8::1]:", None),
+            ("[2001:db8::1]:ab", None),
+            (".", None),
+        ] {
+            assert_eq!(
+                normalize_hostname(authority).as_deref(),
+                expected,
+                "{authority:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hsts_is_only_sent_for_an_https_installation() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("oneuptime.com"));
+        let https = HomeServerConfig::default();
+        let http = HomeServerConfig {
+            home_url: "http://oneuptime.com".into(),
+            ..HomeServerConfig::default()
+        };
+        assert_eq!(
+            strict_transport_security_for_request(&https, &headers),
+            Some(format!("max-age={DEFAULT_HSTS_MAX_AGE_SECONDS}"))
+        );
+        assert_eq!(strict_transport_security_for_request(&http, &headers), None);
+    }
+
+    #[tokio::test]
+    async fn security_headers_never_replace_ones_the_handler_set(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let app = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    (
+                        [
+                            (header::X_CONTENT_TYPE_OPTIONS, "custom"),
+                            (header::X_FRAME_OPTIONS, "DENY"),
+                            (header::REFERRER_POLICY, "no-referrer"),
+                            (header::STRICT_TRANSPORT_SECURITY, "max-age=60"),
+                        ],
+                        "ok",
+                    )
+                }),
+            )
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                security_headers_middleware,
+            ))
+            .with_state(state);
+        let request = Request::builder()
+            .uri("/")
+            .header(header::HOST, "oneuptime.com")
+            .body(Body::empty())?;
+
+        let resp = app.oneshot(request).await?;
+
+        for (name, value) in [
+            (header::X_CONTENT_TYPE_OPTIONS, "custom"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::STRICT_TRANSPORT_SECURITY, "max-age=60"),
+        ] {
+            assert_eq!(
+                resp.headers().get(&name).and_then(|v| v.to_str().ok()),
+                Some(value),
+                "{name}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_transport_peer_keys_the_reseller_limit_when_no_proxy_is_trusted(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ok_mail: ResellerMailSender = Arc::new(|_| Box::pin(async { Ok(()) }));
+        let reseller = ResellerInquiryService::with_sender(
+            "sales@oneuptime.com".into(),
+            None,
+            1,
+            20,
+            60_000,
+            None,
+            ok_mail,
+        )?;
+        let config = HomeServerConfig {
+            trusted_proxy_hops: 0,
+            ..HomeServerConfig::default()
+        };
+        let state = HomeState::with_overrides(config, BookStore::new_http(), reseller)?;
+        let app = open_app(state);
+        let body = serde_json::to_vec(&json!({
+            "name": "Jane",
+            "email": "jane@acme.com",
+            "company": "Acme",
+            "regions": "EU"
+        }))?;
+
+        let mut statuses = Vec::new();
+        for peer in ["192.0.2.10:5000", "192.0.2.10:5001", "192.0.2.11:5000"] {
+            let peer: SocketAddr = peer.parse()?;
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(RESELLER_INQUIRY_PATH)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", "203.0.113.1")
+                .extension(ConnectInfo(peer))
+                .body(Body::from(body.clone()))?;
+            statuses.push(app.clone().oneshot(request).await?.status());
+        }
+
+        // Same peer address (any port) is one sender; the forwarded header is ignored.
+        assert_eq!(
+            statuses,
+            [
+                StatusCode::OK,
+                StatusCode::TOO_MANY_REQUESTS,
+                StatusCode::OK
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ip_candidates_drop_ports_brackets_and_mapping_and_refuse_anything_else() {
+        let too_long = "1".repeat(MAX_IP_CANDIDATE_LENGTH + 1);
+        for (candidate, expected) in [
+            ("203.0.113.7:51234", Some("203.0.113.7")),
+            ("[2001:db8::1]", Some("2001:db8::1")),
+            ("2001:DB8::1", Some("2001:db8::1")),
+            ("::ffff:cb00:7107", Some("203.0.113.7")),
+            ("", None),
+            (too_long.as_str(), None),
+            ("203.0.113.7:", None),
+            ("203.0.113.7:80a", None),
+            ("[2001:db8::1", None),
+            ("[2001:db8::1]x", None),
+            ("[2001:db8::1]:", None),
+            ("[2001:db8::1]:ab", None),
+        ] {
+            assert_eq!(
+                normalize_ip_candidate(candidate).as_deref(),
+                expected,
+                "{candidate:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn too_few_forwarded_entries_fall_back_to_the_transport_peer(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut one_entry = HeaderMap::new();
+        one_entry.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        let peer: IpAddr = "192.0.2.55".parse()?;
+        assert_eq!(
+            extract_client_ip(&one_entry, Some(peer), 2).as_deref(),
+            Some("192.0.2.55")
+        );
+        assert_eq!(extract_client_ip(&HeaderMap::new(), None, 1), None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_configured_file_that_is_missing_is_a_404() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempdir()?;
+        let state = HomeState::new(HomeServerConfig {
+            install_script_path: Some(dir.path().join("Install.sh")),
+            ..HomeServerConfig::default()
+        })?;
+        let (status, _, _) = get_text(&open_app(state), "/install.sh").await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        Ok(())
+    }
+
+    #[test]
+    fn a_post_address_that_cannot_be_a_header_gets_no_canonical_link() {
+        let post = BlogPost {
+            title: "T".into(),
+            description: "D".into(),
+            formatted_post_date: "Oct 1, 2026".into(),
+            file_name: "odd".into(),
+            tags: vec![],
+            post_date: "2026-10-01".into(),
+            blog_url: "https://oneuptime.com/blog/post/odd\u{1}/view".into(),
+            contributors: vec![],
+            html_body: String::new(),
+            markdown_body: "Body".into(),
+            social_media_image_url: String::new(),
+            author: None,
+            validation_status: None,
+            validation_date: None,
+            updated_date: None,
+            formatted_updated_date: None,
+        };
+        let resp = blog_post_markdown_response(&post, "no-store", true);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(header::LINK).is_none());
+        assert_eq!(
+            resp.headers()
+                .get(header::VARY)
+                .and_then(|v| v.to_str().ok()),
+            Some("Accept")
+        );
+    }
+
+    #[tokio::test]
+    async fn stylesheet_and_sprite_routes_404_once_their_content_is_gone(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let css = "body{margin:0}";
+        let sheet = dir
+            .path()
+            .join(crate::assets::tailwind_stylesheet_file_name(css));
+        std::fs::write(&sheet, css)?;
+        let mut state = HomeState::new(HomeServerConfig {
+            tailwind_dir: Some(dir.path().to_path_buf()),
+            ..HomeServerConfig::default()
+        })?;
+        let sprite_href = state.icon_sprite.as_ref().ok_or("no sprite")?.href.clone();
+        Arc::get_mut(&mut state)
+            .ok_or("state is shared")?
+            .icon_sprite = None;
+        let app = open_app(state);
+        let older_build = "/css/tailwind.0123456789ab.css";
+
+        // Another build's address gets this build's sheet, uncached, while it exists.
+        let (status, headers, body) = get_text(&app, older_build).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, css);
+        assert_eq!(
+            headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        std::fs::remove_file(&sheet)?;
+
+        for path in [older_build, sprite_href.as_str()] {
+            assert_eq!(
+                get_text(&app, path).await?.0,
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn forwarded_lines_join_in_order_and_a_blank_trusted_entry_fails_closed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let peer: IpAddr = "192.0.2.55".parse()?;
+        let forwarded = |lines: &[&[u8]]| -> Result<HeaderMap, Box<dyn std::error::Error>> {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append("x-forwarded-for", HeaderValue::from_bytes(line)?);
+            }
+            Ok(headers)
+        };
+
+        // Node joins repeated lines with ", ": the trusted (last) entry here is blank.
+        let blank_last = forwarded(&[b"198.51.100.7", b""])?;
+        assert_eq!(extract_client_ip(&blank_last, Some(peer), 1), None);
+        // A line that is not text keeps its place and is never an address.
+        let unreadable_last = forwarded(&[b"198.51.100.7", b"caf\xc3\xa9"])?;
+        assert_eq!(extract_client_ip(&unreadable_last, Some(peer), 1), None);
+        let unreadable_first = forwarded(&[b"caf\xc3\xa9", b"198.51.100.7"])?;
+        assert_eq!(
+            extract_client_ip(&unreadable_first, Some(peer), 1).as_deref(),
+            Some("198.51.100.7")
+        );
+        // One blank line is no forwarded entry at all, so the peer answers; two join to ", ".
+        let one_blank = forwarded(&[b""])?;
+        assert_eq!(
+            extract_client_ip(&one_blank, Some(peer), 1).as_deref(),
+            Some("192.0.2.55")
+        );
+        let two_blank = forwarded(&[b"", b""])?;
+        assert_eq!(extract_client_ip(&two_blank, Some(peer), 1), None);
         Ok(())
     }
 }

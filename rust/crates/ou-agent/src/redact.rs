@@ -199,10 +199,14 @@ fn mask_preserving_quotes(raw_value: &str) -> String {
     }
 }
 
-fn replace_all_with<F>(input: &str, re: Option<&Regex>, mut replacer: F) -> (String, usize)
-where
-    F: FnMut(&regex_automata::util::captures::Captures, &str) -> Option<String>,
-{
+type Replacer<'a> =
+    dyn FnMut(&regex_automata::util::captures::Captures, &str) -> Option<String> + 'a;
+
+fn replace_all_with(
+    input: &str,
+    re: Option<&Regex>,
+    replacer: &mut Replacer<'_>,
+) -> (String, usize) {
     let Some(re) = re else {
         return (input.to_string(), 0);
     };
@@ -251,7 +255,7 @@ pub fn redact_command_output(input: &str, program: Option<&str>) -> RedactionRes
     let mut total = 0usize;
 
     // 1. PEM private keys.
-    let (next, c) = replace_all_with(&text, PEM_PRIVATE_KEY_RE.as_ref(), |_, _| {
+    let (next, c) = replace_all_with(&text, PEM_PRIVATE_KEY_RE.as_ref(), &mut |_, _| {
         Some(GENERIC_REDACTED_MARKER.to_string())
     });
     text = next;
@@ -259,7 +263,7 @@ pub fn redact_command_output(input: &str, program: Option<&str>) -> RedactionRes
 
     // 2. Program-specific Docker Env array redaction (`"KEY=VALUE"` inside docker inspect).
     if matches!(program, Some("docker" | "podman")) && text.contains("\"Env\"") {
-        let (next, c) = replace_all_with(&text, DOCKER_ENV_ENTRY_RE.as_ref(), |caps, src| {
+        let (next, c) = replace_all_with(&text, DOCKER_ENV_ENTRY_RE.as_ref(), &mut |caps, src| {
             let k = cap_str(caps, 1, src);
             let v = cap_str(caps, 2, src);
             if is_exempt_value(v) {
@@ -272,7 +276,7 @@ pub fn redact_command_output(input: &str, program: Option<&str>) -> RedactionRes
     }
 
     // 3. URL credentials: scheme://user:pass@host -> scheme://user:[redacted]@host
-    let (next, c) = replace_all_with(&text, URL_CRED_RE.as_ref(), |caps, src| {
+    let (next, c) = replace_all_with(&text, URL_CRED_RE.as_ref(), &mut |caps, src| {
         let scheme = cap_str(caps, 1, src);
         let user = cap_str(caps, 2, src);
         let pass = cap_str(caps, 3, src);
@@ -285,7 +289,7 @@ pub fn redact_command_output(input: &str, program: Option<&str>) -> RedactionRes
     total += c;
 
     // 4. JWTs.
-    let (next, c) = replace_all_with(&text, JWT_RE.as_ref(), |_, _| {
+    let (next, c) = replace_all_with(&text, JWT_RE.as_ref(), &mut |_, _| {
         Some("[redacted-jwt]".to_string())
     });
     text = next;
@@ -293,7 +297,7 @@ pub fn redact_command_output(input: &str, program: Option<&str>) -> RedactionRes
 
     // 5. Bearer & Basic auth headers (skip prose lowercase words).
     for re in [BEARER_RE.as_ref(), BASIC_RE.as_ref()] {
-        let (next, c) = replace_all_with(&text, re, |caps, src| {
+        let (next, c) = replace_all_with(&text, re, &mut |caps, src| {
             let scheme = cap_str(caps, 1, src);
             let tok = cap_str(caps, 2, src);
             if tok.chars().all(|ch| ch.is_ascii_lowercase()) || is_exempt_value(tok) {
@@ -306,7 +310,7 @@ pub fn redact_command_output(input: &str, program: Option<&str>) -> RedactionRes
     }
 
     // 6. Inline key=value / key: value credential pairs.
-    let (next, c) = replace_all_with(&text, INLINE_PAIR_RE.as_ref(), |caps, src| {
+    let (next, c) = replace_all_with(&text, INLINE_PAIR_RE.as_ref(), &mut |caps, src| {
         let lead = cap_str(caps, 1, src);
         let key = cap_str(caps, 2, src);
         let sep = cap_str(caps, 3, src);
@@ -324,7 +328,7 @@ pub fn redact_command_output(input: &str, program: Option<&str>) -> RedactionRes
     total += c;
 
     // 7. Inline CLI credential flags (`--password secret`, `--api-token xyz`).
-    let (next, c) = replace_all_with(&text, INLINE_FLAG_RE.as_ref(), |caps, src| {
+    let (next, c) = replace_all_with(&text, INLINE_FLAG_RE.as_ref(), &mut |caps, src| {
         let lead = cap_str(caps, 1, src);
         let flag = cap_str(caps, 2, src);
         let space = cap_str(caps, 3, src);
@@ -376,6 +380,71 @@ mod tests {
             "https://prom.internal:9090/api/v1"
         );
         assert_eq!(redact_url("not a url"), "not a url");
+    }
+
+    #[test]
+    fn redact_url_keeps_a_url_without_userinfo_or_query_unchanged() {
+        assert_eq!(
+            redact_url(" https://prom.internal:9090/api/v1/ "),
+            "https://prom.internal:9090/api/v1"
+        );
+    }
+
+    #[test]
+    fn every_redaction_pattern_compiles() {
+        // A pattern that failed to compile would silently disable its redaction pass.
+        for (name, re) in [
+            ("PEM", &PEM_PRIVATE_KEY_RE),
+            ("JWT", &JWT_RE),
+            ("Bearer", &BEARER_RE),
+            ("Basic", &BASIC_RE),
+            ("URL credentials", &URL_CRED_RE),
+            ("credential key", &CREDENTIAL_KEY_RE),
+            ("inline pair", &INLINE_PAIR_RE),
+            ("inline flag", &INLINE_FLAG_RE),
+            ("docker env", &DOCKER_ENV_ENTRY_RE),
+        ] {
+            assert!(re.is_some(), "{name} pattern failed to compile");
+        }
+    }
+
+    #[test]
+    fn replace_all_with_counts_replacements_and_skips_a_missing_regex(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let re = Regex::new("b")?;
+        let mut calls = 0;
+        let mut mask = |_: &regex_automata::util::captures::Captures, _: &str| {
+            calls += 1;
+            Some("*".to_string())
+        };
+        assert_eq!(
+            replace_all_with("abcb", Some(&re), &mut mask),
+            ("a*c*".to_string(), 2)
+        );
+        assert_eq!(
+            replace_all_with("abcb", None, &mut mask),
+            ("abcb".to_string(), 0)
+        );
+        assert_eq!(calls, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn already_redacted_url_password_is_left_as_is() {
+        let input = "dsn postgres://admin:[redacted]@db.local:5432/app";
+        let result = redact_command_output(input, None);
+        assert_eq!(result.text, input);
+        assert_eq!(result.redaction_count, 0);
+    }
+
+    #[test]
+    fn image_reference_with_a_credential_like_path_is_not_redacted() {
+        // `ghcr.io/org/auth:1.2.3` looks like an `auth: value` pair, but a key with a
+        // `/` followed by `:` is a container image tag.
+        let input = "docker pull ghcr.io/org/auth:1.2.3";
+        let result = redact_command_output(input, Some("docker"));
+        assert_eq!(result.text, input);
+        assert_eq!(result.redaction_count, 0);
     }
 
     #[test]

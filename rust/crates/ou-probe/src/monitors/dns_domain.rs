@@ -6,6 +6,7 @@
 //! - `DomainMonitor`: domain normalization, RDAP JSON parser (RFC 9083), WHOIS text parser
 //!   + live TCP WHOIS / HTTP RDAP client.
 
+use crate::monitors::network::wildcard_bind_addr;
 use crate::wire::{
     DnsMonitorResponse, DnsRecordResponse, DnsRecordType, DnssecDsRecord, DnssecKeyRecord,
     DnssecMonitorResponse, DnssecNameserverCheck, DnssecResolverCheck, DnssecRrsigRecord,
@@ -16,7 +17,8 @@ use rand::Rng;
 use reqwest::Client;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -152,9 +154,7 @@ pub fn decode_dns_response(packet: &[u8]) -> Result<DecodedDnsMessage, DnsWireEr
     let mut offset = 12usize;
     for _ in 0..qdcount {
         let (_, next) = read_dns_name(packet, offset)?;
-        offset = next
-            .checked_add(4)
-            .ok_or_else(|| DnsWireError::MalformedPacket("question overflow".to_string()))?;
+        offset = next + 4;
         if offset > packet.len() {
             return Err(DnsWireError::MalformedPacket(
                 "truncated question".to_string(),
@@ -455,7 +455,15 @@ pub fn parse_rrsig_rdata(rdata: &[u8]) -> Option<DnssecRrsigRecord> {
     })
 }
 
+/// Wraps a socket error as a [`DnsWireError::Transport`].
+fn transport_error(err: std::io::Error) -> DnsWireError {
+    DnsWireError::Transport(err.to_string())
+}
+
 /// Sends a DNS wire query over UDP, falling back to TCP if the `TC` (truncated) bit is set.
+///
+/// Datagrams that do not come from `server` or do not carry this query's transaction ID
+/// are discarded (RFC 5452 section 9.1) while waiting for the answer.
 pub async fn query_dns_wire(
     server: SocketAddr,
     domain: &str,
@@ -467,29 +475,31 @@ pub async fn query_dns_wire(
     let id: u16 = rand::thread_rng().gen();
     let query = encode_dns_query(id, domain, qtype, dnssec_ok, checking_disabled)?;
 
-    let bind = if server.is_ipv6() {
-        "[::]:0"
-    } else {
-        "0.0.0.0:0"
-    };
-    let sock = UdpSocket::bind(bind)
+    let sock = UdpSocket::bind(wildcard_bind_addr(server))
         .await
-        .map_err(|e| DnsWireError::Transport(e.to_string()))?;
+        .map_err(transport_error)?;
     sock.send_to(&query, server)
         .await
-        .map_err(|e| DnsWireError::Transport(e.to_string()))?;
+        .map_err(transport_error)?;
 
     let mut buf = [0u8; 4096];
-    let (n, _) = tokio::time::timeout(timeout, sock.recv_from(&mut buf))
-        .await
-        .map_err(|_| DnsWireError::Transport("DNS UDP query timed out".to_string()))?
-        .map_err(|e| DnsWireError::Transport(e.to_string()))?;
-
-    let decoded = decode_dns_response(&buf[..n])?;
-    if decoded.truncated {
-        return query_dns_tcp(server, &query, timeout).await;
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let (n, from) = tokio::time::timeout_at(deadline, sock.recv_from(&mut buf))
+            .await
+            .map_err(|_| DnsWireError::Transport("DNS UDP query timed out".to_string()))?
+            .map_err(transport_error)?;
+        let is_answer = from.ip() == server.ip()
+            && from.port() == server.port()
+            && buf[..n].starts_with(&id.to_be_bytes());
+        if is_answer {
+            let decoded = decode_dns_response(&buf[..n])?;
+            if decoded.truncated {
+                return query_dns_tcp(server, &query, timeout).await;
+            }
+            return Ok(decoded);
+        }
     }
-    Ok(decoded)
 }
 
 /// Sends a DNS wire query over TCP (RFC 1035 2-byte length-prefixed framing).
@@ -501,7 +511,7 @@ pub async fn query_dns_tcp(
     let mut stream = tokio::time::timeout(timeout, TcpStream::connect(server))
         .await
         .map_err(|_| DnsWireError::Transport("DNS TCP connect timed out".to_string()))?
-        .map_err(|e| DnsWireError::Transport(e.to_string()))?;
+        .map_err(transport_error)?;
 
     let len_prefix = u16::try_from(query.len())
         .map_err(|_| DnsWireError::MalformedPacket("DNS query too large".to_string()))?
@@ -509,23 +519,20 @@ pub async fn query_dns_tcp(
     stream
         .write_all(&len_prefix)
         .await
-        .map_err(|e| DnsWireError::Transport(e.to_string()))?;
-    stream
-        .write_all(query)
-        .await
-        .map_err(|e| DnsWireError::Transport(e.to_string()))?;
+        .map_err(transport_error)?;
+    stream.write_all(query).await.map_err(transport_error)?;
 
     let mut resp_len_buf = [0u8; 2];
     tokio::time::timeout(timeout, stream.read_exact(&mut resp_len_buf))
         .await
         .map_err(|_| DnsWireError::Transport("DNS TCP read timed out".to_string()))?
-        .map_err(|e| DnsWireError::Transport(e.to_string()))?;
+        .map_err(transport_error)?;
     let resp_len = usize::from(u16::from_be_bytes(resp_len_buf));
     let mut resp = vec![0u8; resp_len];
     tokio::time::timeout(timeout, stream.read_exact(&mut resp))
         .await
         .map_err(|_| DnsWireError::Transport("DNS TCP body timed out".to_string()))?
-        .map_err(|e| DnsWireError::Transport(e.to_string()))?;
+        .map_err(transport_error)?;
     decode_dns_response(&resp)
 }
 
@@ -597,6 +604,81 @@ pub async fn check_dns(
             }
         }
     }
+}
+
+/// The port DNS servers listen on.
+pub(crate) const DNS_PORT: u16 = 53;
+
+/// Where Linux lists network interfaces (each directory holds the interface's `ifindex`).
+const SYSFS_NET_DIR: &str = "/sys/class/net";
+
+/// The DNS server Node's `dns.Resolver` asks when the TypeScript probe sets none: the
+/// first nameserver `resolv_conf` lists, or 127.0.0.1 (c-ares's fallback) when it lists
+/// none or cannot be read. c-ares moves on to the next nameserver when one times out;
+/// like a configured server, the probe asks only one.
+pub(crate) async fn system_dns_server(resolv_conf: &Path) -> SocketAddr {
+    let contents = tokio::fs::read_to_string(resolv_conf)
+        .await
+        .unwrap_or_default();
+    resolv_conf_nameservers(&contents)
+        .into_iter()
+        .next()
+        .unwrap_or(SocketAddr::from((Ipv4Addr::LOCALHOST, DNS_PORT)))
+}
+
+/// The nameservers of a resolv.conf, read the way c-ares (Node's resolver) reads them:
+/// `nameserver` lines hold space- or comma-separated `IP`, `IP:port` or `[IPv6]:port`
+/// entries, each optionally followed by `%interface`; `#` and `;` start comments, and
+/// entries that do not parse are skipped.
+fn resolv_conf_nameservers(contents: &str) -> Vec<SocketAddr> {
+    contents
+        .lines()
+        .filter_map(|line| {
+            let mut words = line
+                .split(['#', ';'])
+                .next()
+                .unwrap_or_default()
+                .split_whitespace();
+            (words.next() == Some("nameserver")).then_some(words)
+        })
+        .flatten()
+        .flat_map(|word| word.split(','))
+        .filter_map(parse_nameserver)
+        .collect()
+}
+
+/// Parses one resolv.conf nameserver entry. Port 0 means the DNS port. A link-local IPv6
+/// address needs the `%interface` it is reached through; other addresses ignore it.
+fn parse_nameserver(entry: &str) -> Option<SocketAddr> {
+    let (address, interface) = match entry.split_once('%') {
+        Some((address, interface)) => (address, Some(interface)),
+        None => (entry, None),
+    };
+    let mut server = match address.parse::<IpAddr>() {
+        Ok(ip) => SocketAddr::new(ip, DNS_PORT),
+        Err(_) => address.parse().ok()?,
+    };
+    if server.port() == 0 {
+        server.set_port(DNS_PORT);
+    }
+    if let SocketAddr::V6(v6) = &mut server {
+        if v6.ip().is_unicast_link_local() {
+            v6.set_scope_id(interface_index(interface?)?);
+        }
+    }
+    Some(server)
+}
+
+/// The index of the existing network interface `interface` names, by name or by index.
+fn interface_index(interface: &str) -> Option<u32> {
+    std::fs::read_dir(SYSFS_NET_DIR)
+        .ok()?
+        .flatten()
+        .find_map(|entry| {
+            let ifindex = std::fs::read_to_string(entry.path().join("ifindex")).ok()?;
+            let index: u32 = ifindex.trim().parse().ok()?;
+            (entry.file_name() == interface || index.to_string() == interface).then_some(index)
+        })
 }
 
 /// Evaluates DNSSEC chain validity, earliest RRSIG expiry, resolver AD consensus,
@@ -1060,17 +1142,7 @@ pub async fn query_rdap_url(
     timeout: Duration,
 ) -> Result<DomainMonitorResponse, String> {
     let start = Instant::now();
-    let client = Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
-        .get(rdap_url)
-        .header(
-            http::header::ACCEPT,
-            "application/rdap+json, application/json",
-        )
-        .send()
+    let resp = send_rdap_request(rdap_url, timeout)
         .await
         .map_err(|e| format!("RDAP request failed: {e}"))?;
     if !resp.status().is_success() {
@@ -1087,6 +1159,31 @@ pub async fn query_rdap_url(
     ))
 }
 
+/// Issues the RDAP `GET` (a client that cannot be built fails like the request itself).
+async fn send_rdap_request(
+    rdap_url: &str,
+    timeout: Duration,
+) -> reqwest::Result<reqwest::Response> {
+    Client::builder()
+        .timeout(timeout)
+        .build()?
+        .get(rdap_url)
+        .header(
+            http::header::ACCEPT,
+            "application/rdap+json, application/json",
+        )
+        .send()
+        .await
+}
+
+/// Largest WHOIS response read; anything after it is ignored.
+const WHOIS_MAX_RESPONSE_BYTES: usize = 256 * 1024;
+
+/// Maps an I/O error of WHOIS exchange `step` (`connect`, `write`, `read`) to a failure cause.
+fn whois_io_error(step: &'static str) -> impl FnOnce(std::io::Error) -> String {
+    move |e| format!("WHOIS {step} failed: {e}")
+}
+
 /// Queries a WHOIS TCP server (`host:port`, normally port 43) for `domain_name`.
 pub async fn query_whois_server(
     domain_name: &str,
@@ -1097,31 +1194,27 @@ pub async fn query_whois_server(
     let mut stream = tokio::time::timeout(timeout, TcpStream::connect(server))
         .await
         .map_err(|_| format!("WHOIS connect to {server} timed out"))?
-        .map_err(|e| format!("WHOIS connect failed: {e}"))?;
+        .map_err(whois_io_error("connect"))?;
 
     let query = format!("{}\r\n", normalize_domain(domain_name));
     stream
         .write_all(query.as_bytes())
         .await
-        .map_err(|e| format!("WHOIS write failed: {e}"))?;
+        .map_err(whois_io_error("write"))?;
 
     let mut raw = Vec::new();
     let mut chunk = [0u8; 4096];
-    let deadline = Instant::now() + timeout;
+    let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
-            break;
-        }
-        match tokio::time::timeout(rem, stream.read(&mut chunk)).await {
+        match tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await {
             Ok(Ok(0)) => break,
             Ok(Ok(n)) => {
                 raw.extend_from_slice(&chunk[..n]);
-                if raw.len() >= 256 * 1024 {
+                if raw.len() >= WHOIS_MAX_RESPONSE_BYTES {
                     break;
                 }
             }
-            Ok(Err(e)) => return Err(format!("WHOIS read failed: {e}")),
+            Ok(Err(e)) => return Err(whois_io_error("read")(e)),
             Err(_) => return Err("WHOIS read timed out".to_string()),
         }
     }
@@ -1137,17 +1230,21 @@ pub async fn query_whois_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::joined;
     use axum::{routing::get, Json, Router};
     use chrono::TimeZone;
     use serde_json::json;
-    use tokio::net::TcpListener;
+    use std::future::IntoFuture;
+    use tokio::net::{TcpListener, TcpSocket};
+    use tokio::task::JoinHandle;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     fn build_mock_dns_response(
         id: u16,
         qname: &str,
         qtype: u16,
         ad: bool,
-        truncated: bool,
         rdata: &[u8],
     ) -> Vec<u8> {
         let mut p = Vec::new();
@@ -1155,9 +1252,6 @@ mod tests {
         let mut flags: u16 = 0x8180; // QR=1, RD=1, RA=1
         if ad {
             flags |= 0x0020;
-        }
-        if truncated {
-            flags |= 0x0200;
         }
         p.extend_from_slice(&flags.to_be_bytes());
         p.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
@@ -1177,12 +1271,10 @@ mod tests {
         p
     }
 
-    #[tokio::test]
-    async fn dns_codec_all_record_types_and_udp_tcp_fallback(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // Test decoding all 10 DNS record types
+    #[test]
+    fn dns_codec_decodes_all_record_types() -> TestResult {
         // A
-        let a_pkt = build_mock_dns_response(1, "example.com", 1, true, false, &[93, 184, 216, 34]);
+        let a_pkt = build_mock_dns_response(1, "example.com", 1, true, &[93, 184, 216, 34]);
         let a_dec = decode_dns_response(&a_pkt)?;
         assert!(a_dec.ad_flag);
         assert_eq!(a_dec.answers[0].display_value, "93.184.216.34");
@@ -1192,14 +1284,7 @@ mod tests {
         v6[0] = 0x20;
         v6[1] = 0x01;
         v6[15] = 0x01;
-        let aaaa = decode_dns_response(&build_mock_dns_response(
-            2,
-            "example.com",
-            28,
-            false,
-            false,
-            &v6,
-        ))?;
+        let aaaa = decode_dns_response(&build_mock_dns_response(2, "example.com", 28, false, &v6))?;
         assert_eq!(aaaa.answers[0].display_value, "2001::1");
 
         // CNAME / NS / PTR
@@ -1210,7 +1295,6 @@ mod tests {
                 3,
                 "example.com",
                 code,
-                false,
                 false,
                 &target_name,
             ))?;
@@ -1225,7 +1309,6 @@ mod tests {
             "example.com",
             15,
             false,
-            false,
             &mx_data,
         ))?;
         assert_eq!(mx.answers[0].display_value, "10 cdn.example.net");
@@ -1239,7 +1322,6 @@ mod tests {
             5,
             "example.com",
             16,
-            false,
             false,
             &txt_data,
         ))?;
@@ -1256,7 +1338,6 @@ mod tests {
             "example.com",
             6,
             false,
-            false,
             &soa_data,
         ))?;
         assert!(soa.answers[0].display_value.contains("2026121101"));
@@ -1272,7 +1353,6 @@ mod tests {
             "_https._tcp.example.com",
             33,
             false,
-            false,
             &srv_data,
         ))?;
         assert_eq!(srv.answers[0].display_value, "10 20 443 cdn.example.net");
@@ -1286,88 +1366,58 @@ mod tests {
             "example.com",
             257,
             false,
-            false,
             &caa_data,
         ))?;
         assert_eq!(caa.answers[0].display_value, "0 issue \"letsencrypt.org\"");
 
-        // Live UDP DNS server + TCP fallback on TC bit (retry ephemeral pair to avoid port collisions)
-        let (udp_srv, tcp_srv, srv_addr) = {
-            let mut found = None;
-            for _ in 0..16 {
-                let tcp = TcpListener::bind("127.0.0.1:0").await?;
-                let addr = tcp.local_addr()?;
-                if let Ok(udp) = UdpSocket::bind(addr).await {
-                    found = Some((udp, tcp, addr));
-                    break;
-                }
-            }
-            found.ok_or("could not bind matching UDP+TCP test port")?
-        };
-        let udp_task = tokio::spawn(async move {
-            let mut buf = [0u8; 512];
-            for i in 0..2 {
-                if let Ok((n, peer)) = udp_srv.recv_from(&mut buf).await {
-                    if n >= 12 {
-                        let id = u16::from_be_bytes([buf[0], buf[1]]);
-                        let resp = build_mock_dns_response(
-                            id,
-                            "example.com",
-                            1,
-                            true,
-                            i == 1, // second query sets TC=1 to trigger TCP fallback
-                            &[1, 2, 3, 4],
-                        );
-                        let _ = udp_srv.send_to(&resp, peer).await;
-                    }
-                }
-            }
-        });
-        let tcp_task = tokio::spawn(async move {
-            if let Ok((mut stream, _)) = tcp_srv.accept().await {
-                let mut len_buf = [0u8; 2];
-                if stream.read_exact(&mut len_buf).await.is_ok() {
-                    let qlen = usize::from(u16::from_be_bytes(len_buf));
-                    let mut q = vec![0u8; qlen];
-                    if stream.read_exact(&mut q).await.is_ok() {
-                        let id = u16::from_be_bytes([q[0], q[1]]);
-                        let resp = build_mock_dns_response(
-                            id,
-                            "example.com",
-                            1,
-                            true,
-                            false,
-                            &[5, 6, 7, 8],
-                        );
-                        let _ = stream.write_all(&(resp.len() as u16).to_be_bytes()).await;
-                        let _ = stream.write_all(&resp).await;
-                    }
-                }
-            }
-        });
+        // Unknown RRTYPE: RDATA rendered as hex
+        let unk = decode_dns_response(&build_mock_dns_response(
+            1,
+            "e.com",
+            99,
+            false,
+            &[0xde, 0xad],
+        ))?;
+        assert_eq!(unk.answers[0].display_value, "DEAD");
+        Ok(())
+    }
 
-        let res1 = check_dns(
-            srv_addr,
-            "example.com",
-            DnsRecordType::A,
-            Duration::from_secs(2),
-        )
-        .await;
-        assert!(res1.is_online);
-        assert_eq!(res1.is_dnssec_valid, Some(true));
-        assert_eq!(res1.records[0].value, "1.2.3.4");
+    #[test]
+    fn dns_codec_rejects_malformed_packets() -> TestResult {
+        // encode_dns_query root ".", CD bit, invalid labels
+        let root_q = encode_dns_query(7, ".", 1, false, true)?;
+        assert_eq!(root_q[3] & 0x10, 0x10);
+        assert!(encode_dns_query(1, "a..b.com", 1, false, false).is_err());
+        assert!(encode_dns_query(1, &format!("{}.com", "a".repeat(64)), 1, false, false).is_err());
 
-        let res2 = check_dns(
-            srv_addr,
-            "example.com",
-            DnsRecordType::A,
-            Duration::from_secs(2),
-        )
-        .await;
-        assert!(res2.is_online);
-        assert_eq!(res2.records[0].value, "5.6.7.8");
-
-        let _ = tokio::join!(udp_task, tcp_task);
+        // decode_dns_response error paths
+        assert!(decode_dns_response(&[0u8; 4]).is_err());
+        // Truncated question
+        let mut trunc_q = vec![0u8; 14];
+        trunc_q[5] = 1;
+        trunc_q[12] = 0; // root name, missing 4 bytes qtype/qclass
+        assert!(decode_dns_response(&trunc_q).is_err());
+        // Truncated answer header & truncated answer RDATA
+        let mut trunc_ans = encode_dns_query(1, "a.com", 1, false, false)?;
+        trunc_ans[7] = 1; // ANCOUNT = 1
+        trunc_ans.push(0); // name, missing 10 bytes
+        assert!(decode_dns_response(&trunc_ans).is_err());
+        let mut trunc_rdata = encode_dns_query(1, "a.com", 1, false, false)?;
+        trunc_rdata[7] = 1;
+        trunc_rdata.extend_from_slice(&[0, 0, 1, 0, 1, 0, 0, 0, 10, 0, 20]); // rdlen=20, 0 bytes
+        assert!(decode_dns_response(&trunc_rdata).is_err());
+        // Name extends past packet / truncated compression pointer / label past packet
+        let mut bad_ptr = vec![0u8; 13];
+        bad_ptr[5] = 1;
+        bad_ptr[12] = 0xc0; // missing second pointer byte
+        assert!(decode_dns_response(&bad_ptr).is_err());
+        let mut bad_lbl = vec![0u8; 14];
+        bad_lbl[5] = 1;
+        bad_lbl[12] = 10; // label len 10 > remaining
+        assert!(decode_dns_response(&bad_lbl).is_err());
+        let mut eof_name = vec![0u8; 12];
+        eof_name[5] = 1;
+        assert!(decode_dns_response(&eof_name).is_err());
 
         // Pointer loop protection
         let mut loop_pkt = vec![0u8; 16];
@@ -1378,11 +1428,29 @@ mod tests {
             decode_dns_response(&loop_pkt),
             Err(DnsWireError::PointerLoop)
         ));
+
+        // Bad RDATA lengths for A, AAAA, MX, TXT, SOA, SRV and CAA
+        for (rtype, rdata, reason) in [
+            (1u16, &[1u8, 2][..], "A record != 4 bytes"),
+            (28, &[1, 2], "AAAA != 16 bytes"),
+            (15, &[0], "short MX"),
+            (16, &[10, b'a'], "truncated TXT"),
+            (6, &[0, 0], "short SOA"),
+            (33, &[0, 1], "short SRV"),
+            (257, &[0], "short CAA"),
+            (257, &[0, 10, b'i'], "truncated CAA tag"),
+        ] {
+            assert_eq!(
+                decode_dns_response(&build_mock_dns_response(1, "e.com", rtype, false, rdata)),
+                Err(DnsWireError::MalformedPacket(reason.to_string())),
+                "RRTYPE {rtype}"
+            );
+        }
         Ok(())
     }
 
     #[test]
-    fn dnssec_rr_parsing_and_chain_evaluation() -> Result<(), Box<dyn std::error::Error>> {
+    fn dnssec_rr_parsing_and_chain_evaluation() -> TestResult {
         // DNSKEY RDATA: flags=257 (KSK), proto=3, alg=13 (ECDSAP256SHA256), pubkey bytes
         let mut dnskey_rdata = vec![0x01, 0x01, 0x03, 13];
         dnskey_rdata.extend_from_slice(&[0xaa; 32]);
@@ -1422,6 +1490,11 @@ mod tests {
         let sig = parse_rrsig_rdata(&rrsig_rdata).ok_or("rrsig")?;
         assert_eq!(sig.type_covered, "A");
         assert_eq!(sig.signer_name, "example.com");
+
+        // Too-short RDATA is rejected
+        assert!(parse_dnskey_rdata(&[0, 1]).is_none());
+        assert!(parse_ds_rdata(&[0, 1, 2]).is_none());
+        assert!(parse_rrsig_rdata(&[0; 10]).is_none());
 
         let now = Utc
             .with_ymd_and_hms(2026, 12, 11, 0, 0, 0)
@@ -1464,384 +1537,76 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn domain_rdap_and_whois_parsers_and_live_clients(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        assert!(is_valid_domain("example.com"));
-        assert!(!is_valid_domain("localhost"));
-        assert!(!is_valid_domain("-bad.com"));
-        assert_eq!(normalize_domain("  Example.COM. "), "example.com");
-
-        // Mock RDAP HTTP server
-        let rdap_app = Router::new().route(
-            "/domain/example.com",
-            get(|| async {
-                Json(json!({
-                    "ldhName": "EXAMPLE.COM",
-                    "status": ["client transfer prohibited"],
-                    "nameservers": [{"ldhName": "NS1.EXAMPLE.COM"}],
-                    "secureDNS": {"delegationSigned": true},
-                    "events": [
-                        {"eventAction": "registration", "eventDate": "1995-08-14T04:00:00Z"},
-                        {"eventAction": "last changed", "eventDate": "2025-08-14T07:01:44Z"},
-                        {"eventAction": "expiration", "eventDate": "2028-08-13T04:00:00Z"}
-                    ],
-                    "entities": [{
-                        "roles": ["registrar"],
-                        "vcardArray": ["vcard", [["fn", {}, "text", "Example Registrar Inc."]]],
-                        "links": [{"href": "https://registrar.example"}]
-                    }]
-                }))
-            }),
-        );
-        let rdap_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let rdap_addr = rdap_listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(rdap_listener, rdap_app).await;
-        });
-
-        let rdap_res = query_rdap_url(
-            "example.com",
-            &format!("http://{rdap_addr}/domain/example.com"),
-            Duration::from_secs(2),
-        )
-        .await?;
-        assert!(rdap_res.is_online);
-        assert_eq!(
-            rdap_res.registrar.as_deref(),
-            Some("Example Registrar Inc.")
-        );
-        assert_eq!(
-            rdap_res.registrar_url.as_deref(),
-            Some("https://registrar.example")
-        );
-        assert_eq!(rdap_res.dnssec.as_deref(), Some("signedDelegation"));
-        assert_eq!(
-            rdap_res.expires_date.as_deref(),
-            Some("2028-08-13T04:00:00Z")
-        );
-        assert_eq!(rdap_res.lookup_method, Some(DomainLookupMethod::Rdap));
-
-        // Mock WHOIS TCP server
-        let whois_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let whois_addr = whois_listener.local_addr()?;
-        tokio::spawn(async move {
-            if let Ok((mut s, _)) = whois_listener.accept().await {
-                let mut buf = [0u8; 128];
-                let _ = s.read(&mut buf).await;
-                let reply = "Domain Name: EXAMPLE.COM\r\n\
-                             Registrar: Test Registrar LLC\r\n\
-                             Registrar URL: https://whois.registrar.test\r\n\
-                             Creation Date: 2020-01-01T00:00:00Z\r\n\
-                             Updated Date: 2025-01-01T00:00:00Z\r\n\
-                             Registry Expiry Date: 2029-01-01T00:00:00Z\r\n\
-                             Name Server: NS1.TEST.COM\r\n\
-                             Name Server: NS2.TEST.COM\r\n\
-                             DNSSEC: unsigned\r\n\
-                             Domain Status: clientDeleteProhibited https://icann.org/epp\r\n";
-                let _ = s.write_all(reply.as_bytes()).await;
-            }
-        });
-        let whois_res =
-            query_whois_server("example.com", whois_addr, Duration::from_secs(2)).await?;
-        assert!(whois_res.is_online);
-        assert_eq!(whois_res.registrar.as_deref(), Some("Test Registrar LLC"));
-        assert_eq!(
-            whois_res.name_servers,
-            Some(vec!["ns1.test.com".to_string(), "ns2.test.com".to_string()])
-        );
-        assert_eq!(whois_res.dnssec.as_deref(), Some("unsigned"));
-        assert_eq!(whois_res.lookup_method, Some(DomainLookupMethod::Whois));
+    #[test]
+    fn rrsig_type_covered_uses_mnemonics_for_known_types() -> TestResult {
+        for (code, name) in [
+            (1u16, "A"),
+            (2, "NS"),
+            (5, "CNAME"),
+            (6, "SOA"),
+            (15, "MX"),
+            (16, "TXT"),
+            (28, "AAAA"),
+            (43, "DS"),
+            (48, "DNSKEY"),
+            (999, "TYPE999"),
+        ] {
+            // 18 fixed bytes followed by the root signer name.
+            let mut rdata = vec![0u8; 19];
+            rdata[..2].copy_from_slice(&code.to_be_bytes());
+            let sig = parse_rrsig_rdata(&rdata).ok_or("RRSIG should parse")?;
+            assert_eq!(sig.type_covered, name);
+            assert_eq!(sig.signer_name, "");
+        }
         Ok(())
     }
 
-    #[tokio::test]
-    async fn dns_dnssec_and_domain_edge_cases_and_live_dnssec_validation(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // encode_dns_query root ".", CD bit, invalid labels
-        let root_q = encode_dns_query(7, ".", 1, false, true)?;
-        assert_eq!(root_q[3] & 0x10, 0x10);
-        assert!(encode_dns_query(1, "a..b.com", 1, false, false).is_err());
-        assert!(encode_dns_query(1, &format!("{}.com", "a".repeat(64)), 1, false, false).is_err());
-
-        // decode_dns_response error paths
-        assert!(decode_dns_response(&[0u8; 4]).is_err());
-        // Truncated question
-        let mut trunc_q = vec![0u8; 14];
-        trunc_q[5] = 1;
-        trunc_q[12] = 0; // root name, missing 4 bytes qtype/qclass
-        assert!(decode_dns_response(&trunc_q).is_err());
-        // Truncated answer header & truncated answer RDATA
-        let mut trunc_ans = encode_dns_query(1, "a.com", 1, false, false)?;
-        trunc_ans[7] = 1; // ANCOUNT = 1
-        trunc_ans.push(0); // name, missing 10 bytes
-        assert!(decode_dns_response(&trunc_ans).is_err());
-        let mut trunc_rdata = encode_dns_query(1, "a.com", 1, false, false)?;
-        trunc_rdata[7] = 1;
-        trunc_rdata.extend_from_slice(&[0, 0, 1, 0, 1, 0, 0, 0, 10, 0, 20]); // rdlen=20, 0 bytes
-        assert!(decode_dns_response(&trunc_rdata).is_err());
-        // Name extends past packet / truncated compression pointer / label past packet
-        let mut bad_ptr = vec![0u8; 13];
-        bad_ptr[5] = 1;
-        bad_ptr[12] = 0xc0; // missing second pointer byte
-        assert!(decode_dns_response(&bad_ptr).is_err());
-        let mut bad_lbl = vec![0u8; 14];
-        bad_lbl[5] = 1;
-        bad_lbl[12] = 10; // label len 10 > remaining
-        assert!(decode_dns_response(&bad_lbl).is_err());
-        let mut eof_name = vec![0u8; 12];
-        eof_name[5] = 1;
-        assert!(decode_dns_response(&eof_name).is_err());
-
-        // Bad RDATA lengths for A, AAAA, MX, TXT, SOA, SRV, CAA, plus unknown rtype (99)
-        assert!(decode_dns_response(&build_mock_dns_response(
-            1,
-            "e.com",
-            1,
-            false,
-            false,
-            &[1, 2]
-        ))
-        .is_err());
-        assert!(decode_dns_response(&build_mock_dns_response(
-            1,
-            "e.com",
-            28,
-            false,
-            false,
-            &[1, 2]
-        ))
-        .is_err());
-        assert!(
-            decode_dns_response(&build_mock_dns_response(1, "e.com", 15, false, false, &[0]))
-                .is_err()
-        );
-        assert!(decode_dns_response(&build_mock_dns_response(
-            1,
-            "e.com",
-            16,
-            false,
-            false,
-            &[10, b'a']
-        ))
-        .is_err());
-        assert!(decode_dns_response(&build_mock_dns_response(
-            1,
-            "e.com",
-            6,
-            false,
-            false,
-            &[0, 0]
-        ))
-        .is_err());
-        assert!(decode_dns_response(&build_mock_dns_response(
-            1,
-            "e.com",
-            33,
-            false,
-            false,
-            &[0, 1]
-        ))
-        .is_err());
-        assert!(decode_dns_response(&build_mock_dns_response(
-            1,
-            "e.com",
-            257,
-            false,
-            false,
-            &[0, 10, b'i']
-        ))
-        .is_err());
-        let unk = decode_dns_response(&build_mock_dns_response(
-            1,
-            "e.com",
-            99,
-            false,
-            false,
-            &[0xde, 0xad],
-        ))?;
-        assert_eq!(unk.answers[0].display_value, "DEAD");
-
-        // Short DNSSEC RDATA helpers & rtype_to_name variants
-        assert!(parse_dnskey_rdata(&[0, 1]).is_none());
-        assert!(parse_ds_rdata(&[0, 1, 2]).is_none());
-        assert!(parse_rrsig_rdata(&[0; 10]).is_none());
-        for tc in [1u16, 28, 2, 15, 16, 6, 48, 43, 999] {
-            let mut rr = vec![0u8; 20];
-            rr[0..2].copy_from_slice(&tc.to_be_bytes());
-            rr[2] = 13;
-            rr[18] = 0; // root signer
-            let parsed = parse_rrsig_rdata(&rr).ok_or("expected rrsig")?;
-            assert!(!parsed.type_covered.is_empty());
+    fn rrsig_expiring(expiration: Option<&str>) -> DnssecRrsigRecord {
+        DnssecRrsigRecord {
+            type_covered: "A".to_string(),
+            algorithm: 13,
+            signer_name: "example.com".to_string(),
+            key_tag: 1,
+            inception: None,
+            expiration: expiration.map(ToString::to_string),
         }
+    }
 
-        // Empty resolvers branch of check_dnssec
-        let no_res = check_dnssec("example.com", &[], Duration::from_millis(50)).await;
-        assert!(!no_res.is_online);
-
-        // Live UDP DNS error RCODE + timeout + live check_dnssec against local mock server
-        let silent = UdpSocket::bind("127.0.0.1:0").await?;
-        let silent_addr = silent.local_addr()?;
-        let dns_to = check_dns(
-            silent_addr,
+    #[test]
+    fn evaluate_dnssec_reports_the_earliest_parsable_signature_expiration() -> TestResult {
+        let now = Utc
+            .with_ymd_and_hms(2026, 12, 11, 0, 0, 0)
+            .single()
+            .ok_or("now")?;
+        let eval = evaluate_dnssec(
             "example.com",
-            DnsRecordType::A,
-            Duration::from_millis(40),
-        )
-        .await;
-        assert!(!dns_to.is_online);
-        assert_eq!(dns_to.is_timeout, Some(true));
-
-        let mock_dns = UdpSocket::bind("127.0.0.1:0").await?;
-        let mock_addr = mock_dns.local_addr()?;
-        let mock_task = tokio::spawn(async move {
-            let mut buf = [0u8; 512];
-            for _ in 0..10 {
-                if let Ok((n, peer)) = mock_dns.recv_from(&mut buf).await {
-                    if n < 12 {
-                        continue;
-                    }
-                    let id = u16::from_be_bytes([buf[0], buf[1]]);
-                    let flags = u16::from_be_bytes([buf[2], buf[3]]);
-                    let cd_set = (flags & 0x0010) != 0;
-                    // Find qtype after question name
-                    let mut p = 12;
-                    while p < n && buf[p] != 0 {
-                        p += 1 + usize::from(buf[p]);
-                    }
-                    let qtype = if p + 3 <= n {
-                        u16::from_be_bytes([buf[p + 1], buf[p + 2]])
-                    } else {
-                        1
-                    };
-                    let resp = match qtype {
-                        // DNSKEY (48)
-                        48 => {
-                            let mut dk = vec![0x01, 0x01, 3, 13];
-                            dk.extend_from_slice(&[0xaa; 32]);
-                            build_mock_dns_response(id, "example.com", 48, true, false, &dk)
-                        }
-                        // DS (43)
-                        43 => {
-                            let mut ds = vec![0x12, 0x34, 13, 2];
-                            ds.extend_from_slice(&[0xbb; 32]);
-                            build_mock_dns_response(id, "example.com", 43, true, false, &ds)
-                        }
-                        // RRSIG (46)
-                        46 => {
-                            let now = Utc::now().timestamp() as u32;
-                            let mut rr = Vec::new();
-                            rr.extend_from_slice(&1u16.to_be_bytes());
-                            rr.push(13);
-                            rr.push(2);
-                            rr.extend_from_slice(&300u32.to_be_bytes());
-                            rr.extend_from_slice(&(now + 86400 * 10).to_be_bytes());
-                            rr.extend_from_slice(&(now - 3600).to_be_bytes());
-                            rr.extend_from_slice(&0x1234u16.to_be_bytes());
-                            let _ = encode_dns_name("example.com", &mut rr);
-                            rr.extend_from_slice(&[0xcc; 16]);
-                            build_mock_dns_response(id, "example.com", 46, true, false, &rr)
-                        }
-                        // A query: NXDOMAIN for "nx.example.com", SERVFAIL when CD=0 on "bogus.example.com"
-                        _ => {
-                            let mut r = build_mock_dns_response(
-                                id,
-                                "example.com",
-                                1,
-                                !cd_set,
-                                false,
-                                &[1, 2, 3, 4],
-                            );
-                            if buf[12..n].windows(2).any(|w| w == b"nx") {
-                                r[3] = (r[3] & 0xf0) | 3; // NXDOMAIN
-                            } else if buf[12..n].windows(5).any(|w| w == b"bogus") && !cd_set {
-                                r[3] = (r[3] & 0xf0) | 2; // SERVFAIL
-                            }
-                            r
-                        }
-                    };
-                    let _ = mock_dns.send_to(&resp, peer).await;
-                }
-            }
-        });
-
-        let nx = check_dns(
-            mock_addr,
-            "nx.example.com",
-            DnsRecordType::A,
-            Duration::from_secs(2),
-        )
-        .await;
-        assert!(!nx.is_online);
-        assert!(!nx.failure_cause.is_empty());
-
-        let sec_ok = check_dnssec("example.com", &[mock_addr], Duration::from_secs(2)).await;
-        assert!(sec_ok.is_online);
-        assert!(!sec_ok.dnskeys.is_empty());
-        assert!(!sec_ok.parent_ds_records.is_empty());
-
-        let sec_bogus =
-            check_dnssec("bogus.example.com", &[mock_addr], Duration::from_secs(2)).await;
-        assert!(!sec_bogus.is_chain_valid);
-        mock_task.abort();
-
-        // check_dnssec against silent resolver covers DNSKEY/DS/A timeout branches
-        let sec_to = check_dnssec("example.com", &[silent_addr], Duration::from_millis(30)).await;
-        assert!(!sec_to.is_chain_valid);
-
-        // query_dns_tcp error branches: closed port, silent header timeout, truncated body EOF
-        let sample_q = encode_dns_query(1, "example.com", 1, false, false)?;
-        assert!(query_dns_tcp(
-            SocketAddr::from(([127, 0, 0, 1], 1)),
-            &sample_q,
-            Duration::from_millis(200)
-        )
-        .await
-        .is_err());
-
-        let half_tcp = TcpListener::bind("127.0.0.1:0").await?;
-        let half_addr = half_tcp.local_addr()?;
-        tokio::spawn(async move {
-            if let Ok((mut s, _)) = half_tcp.accept().await {
-                let mut b = [0u8; 64];
-                let _ = s.read(&mut b).await;
-                let _ = s.write_all(&50u16.to_be_bytes()).await; // promises 50 bytes then closes
-            }
-        });
-        assert!(query_dns_tcp(half_addr, &sample_q, Duration::from_secs(1))
-            .await
-            .is_err());
-
-        let hang_tcp = TcpListener::bind("127.0.0.1:0").await?;
-        let hang_addr = hang_tcp.local_addr()?;
-        let _hang = tokio::spawn(async move {
-            if let Ok((s, _)) = hang_tcp.accept().await {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                drop(s);
-            }
-        });
-        assert!(
-            query_dns_tcp(hang_addr, &sample_q, Duration::from_millis(40))
-                .await
-                .is_err()
+            Vec::new(),
+            Vec::new(),
+            vec![
+                rrsig_expiring(Some("2027-01-01T00:00:00Z")),
+                rrsig_expiring(Some("2026-12-21T00:00:00Z")),
+                rrsig_expiring(Some("2027-06-01T00:00:00Z")),
+                rrsig_expiring(Some("not-a-date")),
+                rrsig_expiring(None),
+            ],
+            Vec::new(),
+            Vec::new(),
+            1.0,
+            now,
         );
+        assert_eq!(
+            eval.earliest_signature_expiration.as_deref(),
+            Some("2026-12-21T00:00:00Z")
+        );
+        assert_eq!(eval.days_until_signature_expiry, Some(10.0));
+        // Signatures without keys, DS or answering resolvers never form a valid chain.
+        assert!(!eval.is_zone_signed);
+        assert!(!eval.is_chain_valid);
+        Ok(())
+    }
 
-        // IPv6 query_dns_wire bind path
-        if let Ok(v6_udp) = UdpSocket::bind("[::1]:0").await {
-            let v6_addr = v6_udp.local_addr()?;
-            assert!(query_dns_wire(
-                v6_addr,
-                "example.com",
-                1,
-                false,
-                false,
-                Duration::from_millis(25)
-            )
-            .await
-            .is_err());
-        }
-
-        // evaluate_dnssec inconsistent nameservers branch
+    #[test]
+    fn evaluate_dnssec_flags_inconsistent_nameserver_serials() {
         let ns_inconsistent = evaluate_dnssec(
             "example.com",
             Vec::new(),
@@ -1866,9 +1631,693 @@ mod tests {
             Utc::now(),
         );
         assert!(!ns_inconsistent.is_nameserver_consistent);
+    }
 
-        // RDAP & WHOIS edge cases
+    // -- Local DNS servers -------------------------------------------------------------
+
+    const RESPONSE_FLAGS: u16 = 0x8180; // QR, RD, RA, NOERROR
+    const FLAG_AD: u16 = 0x0020;
+    const FLAG_TC: u16 = 0x0200;
+    const FLAG_CD: u8 = 0x10; // in the second flags byte
+
+    /// Offset just past the single question of `query` (name, QTYPE, QCLASS).
+    fn question_end(query: &[u8]) -> usize {
+        let mut pos = 12;
+        while query[pos] != 0 {
+            pos += 1 + usize::from(query[pos]);
+        }
+        pos + 5
+    }
+
+    fn query_type(query: &[u8]) -> u16 {
+        let end = question_end(query);
+        u16::from_be_bytes([query[end - 4], query[end - 3]])
+    }
+
+    /// The response to `query` (ID and question echoed) with `flags` and `answers`
+    /// (RRTYPE, RDATA), each owned by the question name through a compression pointer.
+    fn answer_query(query: &[u8], flags: u16, answers: &[(u16, Vec<u8>)]) -> Vec<u8> {
+        let mut p = query[..2].to_vec();
+        p.extend_from_slice(&flags.to_be_bytes());
+        p.extend_from_slice(&1u16.to_be_bytes());
+        p.extend_from_slice(&(answers.len() as u16).to_be_bytes());
+        p.extend_from_slice(&[0, 0, 0, 0]);
+        p.extend_from_slice(&query[12..question_end(query)]);
+        for (rtype, rdata) in answers {
+            p.extend_from_slice(&[0xc0, 0x0c]);
+            p.extend_from_slice(&rtype.to_be_bytes());
+            p.extend_from_slice(&1u16.to_be_bytes());
+            p.extend_from_slice(&300u32.to_be_bytes());
+            p.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+            p.extend_from_slice(rdata);
+        }
+        p
+    }
+
+    fn respond_a_with_ad(query: &[u8]) -> Vec<u8> {
+        answer_query(query, RESPONSE_FLAGS | FLAG_AD, &[(1, vec![1, 2, 3, 4])])
+    }
+
+    fn respond_truncated(query: &[u8]) -> Vec<u8> {
+        answer_query(query, RESPONSE_FLAGS | FLAG_TC, &[])
+    }
+
+    fn respond_nxdomain(query: &[u8]) -> Vec<u8> {
+        answer_query(query, RESPONSE_FLAGS | 3, &[])
+    }
+
+    /// DNSKEY RDATA: KSK flags 257, protocol 3, ECDSAP256SHA256.
+    fn test_dnskey_rdata() -> Vec<u8> {
+        let mut rdata = vec![0x01, 0x01, 0x03, 13];
+        rdata.extend_from_slice(&[0xaa; 32]);
+        rdata
+    }
+
+    /// DS RDATA delegating to [`test_dnskey_rdata`] (same key tag and algorithm).
+    fn test_ds_rdata() -> Vec<u8> {
+        let mut rdata = compute_dnskey_key_tag(&test_dnskey_rdata())
+            .to_be_bytes()
+            .to_vec();
+        rdata.extend_from_slice(&[13, 2]);
+        rdata.extend_from_slice(&[0xbb; 32]);
+        rdata
+    }
+
+    /// RRSIG RDATA over the A RRset by [`test_dnskey_rdata`], valid from `inception`
+    /// to `expiration` (UNIX seconds).
+    fn test_rrsig_rdata(inception: u32, expiration: u32) -> Vec<u8> {
+        let mut rdata = 1u16.to_be_bytes().to_vec(); // type covered: A
+        rdata.extend_from_slice(&[13, 2]); // algorithm, labels
+        rdata.extend_from_slice(&300u32.to_be_bytes()); // original TTL
+        rdata.extend_from_slice(&expiration.to_be_bytes());
+        rdata.extend_from_slice(&inception.to_be_bytes());
+        rdata.extend_from_slice(&compute_dnskey_key_tag(&test_dnskey_rdata()).to_be_bytes());
+        rdata.extend_from_slice(b"\x07example\x03com\x00");
+        rdata.extend_from_slice(&[0xcc; 16]);
+        rdata
+    }
+
+    /// Validating resolver for a correctly signed zone: every answer has AD set and the
+    /// A answer carries its RRSIG.
+    fn respond_signed_zone(query: &[u8]) -> Vec<u8> {
+        let now = Utc::now().timestamp() as u32;
+        let answers = match query_type(query) {
+            RRTYPE_DNSKEY => vec![(RRTYPE_DNSKEY, test_dnskey_rdata())],
+            RRTYPE_DS => vec![(RRTYPE_DS, test_ds_rdata())],
+            _ => vec![
+                (1, vec![1, 2, 3, 4]),
+                (
+                    RRTYPE_RRSIG,
+                    test_rrsig_rdata(now - 3600, now + 10 * 86_400),
+                ),
+            ],
+        };
+        answer_query(query, RESPONSE_FLAGS | FLAG_AD, &answers)
+    }
+
+    /// Validating resolver for a zone whose signatures do not verify: SERVFAIL unless the
+    /// query sets CD (checking disabled).
+    fn respond_bogus_zone(query: &[u8]) -> Vec<u8> {
+        if query[3] & FLAG_CD != 0 {
+            answer_query(query, RESPONSE_FLAGS, &[(1, vec![1, 2, 3, 4])])
+        } else {
+            answer_query(query, RESPONSE_FLAGS | 2, &[])
+        }
+    }
+
+    /// Answers exactly `queries` UDP queries with `respond`; returns the queries received.
+    async fn serve_udp_dns(
+        socket: UdpSocket,
+        queries: usize,
+        respond: fn(&[u8]) -> Vec<u8>,
+    ) -> std::io::Result<Vec<Vec<u8>>> {
+        let mut received = Vec::with_capacity(queries);
+        let mut buf = [0u8; 4096];
+        for _ in 0..queries {
+            let (n, peer) = socket.recv_from(&mut buf).await?;
+            socket.send_to(&respond(&buf[..n]), peer).await?;
+            received.push(buf[..n].to_vec());
+        }
+        Ok(received)
+    }
+
+    type UdpDnsServer = JoinHandle<std::io::Result<Vec<Vec<u8>>>>;
+
+    async fn start_udp_dns(
+        queries: usize,
+        respond: fn(&[u8]) -> Vec<u8>,
+    ) -> std::io::Result<(SocketAddr, UdpDnsServer)> {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = socket.local_addr()?;
+        Ok((addr, tokio::spawn(serve_udp_dns(socket, queries, respond))))
+    }
+
+    /// Prefixes a DNS message with its 2-byte length (DNS over TCP framing).
+    fn tcp_frame(message: Vec<u8>) -> Vec<u8> {
+        let mut out = (message.len() as u16).to_be_bytes().to_vec();
+        out.extend(message);
+        out
+    }
+
+    fn respond_tcp_a_with_ad(query: &[u8]) -> Vec<u8> {
+        tcp_frame(respond_a_with_ad(query))
+    }
+
+    fn no_reply(_query: &[u8]) -> Vec<u8> {
+        Vec::new()
+    }
+
+    /// Announces a 50-byte answer but never sends it.
+    fn length_prefix_only(_query: &[u8]) -> Vec<u8> {
+        50u16.to_be_bytes().to_vec()
+    }
+
+    /// Accepts one DNS-over-TCP client, reads its framed query, writes `respond(query)` and,
+    /// if `hold_open`, keeps the connection until the client closes it. Returns the query.
+    async fn serve_dns_tcp(
+        listener: TcpListener,
+        respond: fn(&[u8]) -> Vec<u8>,
+        hold_open: bool,
+    ) -> std::io::Result<Vec<u8>> {
+        let (mut stream, _) = listener.accept().await?;
+        let len = stream.read_u16().await?;
+        let mut query = vec![0u8; usize::from(len)];
+        stream.read_exact(&mut query).await?;
+        stream.write_all(&respond(&query)).await?;
+        if hold_open {
+            stream.read_to_end(&mut Vec::new()).await?;
+        }
+        Ok(query)
+    }
+
+    async fn start_dns_tcp(
+        respond: fn(&[u8]) -> Vec<u8>,
+        hold_open: bool,
+    ) -> std::io::Result<(SocketAddr, JoinHandle<std::io::Result<Vec<u8>>>)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        Ok((
+            addr,
+            tokio::spawn(serve_dns_tcp(listener, respond, hold_open)),
+        ))
+    }
+
+    /// Binds a UDP socket and a TCP listener to the same loopback port, like a DNS server.
+    fn bind_udp_and_tcp_pair() -> std::io::Result<(UdpSocket, TcpListener)> {
+        let (udp, tcp) = (0..64)
+            .find_map(|_| {
+                let tcp = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+                let udp = std::net::UdpSocket::bind(tcp.local_addr().ok()?).ok()?;
+                Some((udp, tcp))
+            })
+            .ok_or(std::io::Error::other(
+                "no loopback port free for UDP and TCP",
+            ))?;
+        udp.set_nonblocking(true)?;
+        tcp.set_nonblocking(true)?;
+        Ok((UdpSocket::from_std(udp)?, TcpListener::from_std(tcp)?))
+    }
+
+    /// A listener whose accept queue (backlog 0) is already full: Linux drops further SYNs,
+    /// so a new connection attempt hangs until the caller gives up. Keep both values alive.
+    async fn saturated_listener() -> std::io::Result<(TcpListener, TcpStream)> {
+        let socket = TcpSocket::new_v4()?;
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let listener = socket.listen(0)?;
+        let queued = TcpStream::connect(listener.local_addr()?).await?;
+        Ok((listener, queued))
+    }
+
+    // -- DnsMonitor ---------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn check_dns_returns_records_and_the_resolver_ad_flag() -> TestResult {
+        let (addr, server) = start_udp_dns(1, respond_a_with_ad).await?;
+        let res = check_dns(
+            addr,
+            "example.com",
+            DnsRecordType::A,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.is_dnssec_valid, Some(true));
+        assert_eq!(
+            res.records,
+            vec![DnsRecordResponse {
+                record_type: DnsRecordType::A,
+                value: "1.2.3.4".to_string(),
+                ttl: Some(300),
+            }]
+        );
+        let queries = joined(server).await??;
+        // The EDNS0 OPT pseudo-RR with the DO bit asks the resolver for DNSSEC data.
+        assert!(queries[0].ends_with(&[0, 0, 41, 16, 0, 0, 0, 0x80, 0, 0, 0]));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_dns_retries_truncated_udp_answers_over_tcp() -> TestResult {
+        let (udp, tcp) = bind_udp_and_tcp_pair()?;
+        let addr = udp.local_addr()?;
+        let udp_server = tokio::spawn(serve_udp_dns(udp, 1, respond_truncated));
+        let tcp_server = tokio::spawn(serve_dns_tcp(tcp, respond_tcp_a_with_ad, false));
+
+        let res = check_dns(
+            addr,
+            "example.com",
+            DnsRecordType::A,
+            Duration::from_secs(5),
+        )
+        .await;
+
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.records.len(), 1);
+        assert_eq!(res.records[0].value, "1.2.3.4");
+        let udp_queries = joined(udp_server).await??;
+        // The same query is replayed over TCP.
+        assert_eq!(joined(tcp_server).await??, udp_queries[0]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_dns_reports_error_rcodes() -> TestResult {
+        let (addr, server) = start_udp_dns(1, respond_nxdomain).await?;
+        let res = check_dns(
+            addr,
+            "nx.example.com",
+            DnsRecordType::A,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(!res.is_online);
+        assert_eq!(res.failure_cause, "DNS query returned RCODE 3");
+        assert_eq!(res.is_timeout, Some(false));
+        assert!(res.records.is_empty());
+        joined(server).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_dns_times_out_when_the_resolver_is_silent() -> TestResult {
+        let silent = UdpSocket::bind("127.0.0.1:0").await?;
+        let res = check_dns(
+            silent.local_addr()?,
+            "example.com",
+            DnsRecordType::A,
+            Duration::from_millis(40),
+        )
+        .await;
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(true));
+        assert_eq!(
+            res.failure_cause,
+            "DNS transport error: DNS UDP query timed out"
+        );
+        Ok(())
+    }
+
+    /// The link-local IPv6 server `ip`, reached through the loopback interface (index 1).
+    fn on_loopback(ip: &str, port: u16) -> Result<SocketAddr, Box<dyn std::error::Error>> {
+        Ok(SocketAddr::V6(std::net::SocketAddrV6::new(
+            ip.parse()?,
+            port,
+            0,
+            1,
+        )))
+    }
+
+    #[test]
+    fn resolv_conf_nameservers_are_read_like_c_ares_reads_them() -> TestResult {
+        // Node v26's `dns.getServers()` lists these servers, in this order, for this file.
+        let resolv_conf = [
+            "# a comment line",
+            "; another",
+            "nameserver 127.0.0.1:5353",
+            "nameserver 10.0.0.1 10.0.0.2,10.0.0.3",
+            "  nameserver\t4.4.4.4 # 9.9.9.9\r",
+            "nameserver 7.7.7.7 ; 6.6.6.6",
+            "NAMESERVER 1.2.3.4",
+            "nameserver1.2.3.5",
+            "nameserver bogus",
+            "nameserver 1.2.3.4:0",
+            "nameserver 1.2.3.4:99999",
+            "nameserver [::1]:5353",
+            "nameserver 2001:db8::1%nosuchif",
+            "nameserver fe80::1%lo",
+            "nameserver fe80::2%1",
+            "nameserver fe80::3%nosuchif",
+            "nameserver fe80::4",
+            "nameserver [fe80::5]:5353%lo",
+            "nameserver 5.5.5.5%lo",
+            "search example.com",
+            "options edns0",
+        ]
+        .join("\n");
+        let expected = vec![
+            "127.0.0.1:5353".parse::<SocketAddr>()?,
+            "10.0.0.1:53".parse()?,
+            "10.0.0.2:53".parse()?,
+            "10.0.0.3:53".parse()?,
+            "4.4.4.4:53".parse()?,
+            "7.7.7.7:53".parse()?,
+            "1.2.3.4:53".parse()?,
+            "[::1]:5353".parse()?,
+            "[2001:db8::1]:53".parse()?,
+            on_loopback("fe80::1", 53)?,
+            on_loopback("fe80::2", 53)?,
+            on_loopback("fe80::5", 5353)?,
+            "5.5.5.5:53".parse()?,
+        ];
+        assert_eq!(resolv_conf_nameservers(&resolv_conf), expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_system_dns_server_is_the_first_nameserver_or_localhost() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let resolv_conf = dir.path().join("resolv.conf");
+        std::fs::write(
+            &resolv_conf,
+            "options edns0\nnameserver 192.0.2.53\nnameserver 192.0.2.54\n",
+        )?;
+        assert_eq!(
+            system_dns_server(&resolv_conf).await,
+            "192.0.2.53:53".parse::<SocketAddr>()?
+        );
+
+        let localhost = "127.0.0.1:53".parse::<SocketAddr>()?;
+        std::fs::write(
+            &resolv_conf,
+            "# nameserver 192.0.2.53\nsearch example.com\n",
+        )?;
+        assert_eq!(system_dns_server(&resolv_conf).await, localhost);
+        let missing = dir.path().join("missing.conf");
+        assert_eq!(system_dns_server(&missing).await, localhost);
+        Ok(())
+    }
+
+    /// Before answering, sends a reply with another transaction ID and a reply with the
+    /// right ID from a different socket (a spoofed source).
+    async fn serve_udp_dns_after_stray_answers(
+        socket: UdpSocket,
+        stray: UdpSocket,
+    ) -> std::io::Result<()> {
+        let mut buf = [0u8; 512];
+        let (n, peer) = socket.recv_from(&mut buf).await?;
+        let query = &buf[..n];
+        let mut wrong_id = answer_query(query, RESPONSE_FLAGS, &[(1, vec![6, 6, 6, 6])]);
+        wrong_id[0] ^= 0xff;
+        socket.send_to(&wrong_id, peer).await?;
+        let spoofed = answer_query(query, RESPONSE_FLAGS, &[(1, vec![7, 7, 7, 7])]);
+        stray.send_to(&spoofed, peer).await?;
+        socket.send_to(&respond_a_with_ad(query), peer).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_dns_wire_ignores_stray_and_spoofed_datagrams() -> TestResult {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let stray = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = socket.local_addr()?;
+        let server = tokio::spawn(serve_udp_dns_after_stray_answers(socket, stray));
+
+        let msg =
+            query_dns_wire(addr, "example.com", 1, false, false, Duration::from_secs(5)).await?;
+
+        let values: Vec<&str> = msg
+            .answers
+            .iter()
+            .map(|rr| rr.display_value.as_str())
+            .collect();
+        assert_eq!(values, vec!["1.2.3.4"]);
+        joined(server).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_dns_wire_reports_send_failures_as_transport_errors() {
+        // Sending to the limited broadcast address without SO_BROADCAST is refused locally.
+        let res = query_dns_wire(
+            SocketAddr::from(([255, 255, 255, 255], 53)),
+            "example.com",
+            1,
+            false,
+            false,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(
+            matches!(res, Err(DnsWireError::Transport(ref e)) if !e.contains("timed out")),
+            "{res:?}"
+        );
+    }
+
+    fn sample_query() -> Result<Vec<u8>, DnsWireError> {
+        encode_dns_query(1, "example.com", 1, false, false)
+    }
+
+    #[tokio::test]
+    async fn query_dns_tcp_reports_refused_connections() -> TestResult {
+        let res = query_dns_tcp(
+            SocketAddr::from(([127, 0, 0, 1], 1)),
+            &sample_query()?,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(
+            matches!(res, Err(DnsWireError::Transport(ref e)) if e.contains("refused")),
+            "{res:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_dns_tcp_times_out_connecting_to_an_unresponsive_server() -> TestResult {
+        let (listener, _queued) = saturated_listener().await?;
+        let res = query_dns_tcp(
+            listener.local_addr()?,
+            &sample_query()?,
+            Duration::from_millis(200),
+        )
+        .await;
+        assert_eq!(
+            res,
+            Err(DnsWireError::Transport(
+                "DNS TCP connect timed out".to_string()
+            ))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_dns_tcp_rejects_queries_longer_than_the_length_prefix() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let res = query_dns_tcp(
+            listener.local_addr()?,
+            &vec![0u8; 70_000],
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(
+            res,
+            Err(DnsWireError::MalformedPacket(
+                "DNS query too large".to_string()
+            ))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_dns_tcp_reports_a_connection_closed_before_the_answer() -> TestResult {
+        let (addr, server) = start_dns_tcp(no_reply, false).await?;
+        let query = sample_query()?;
+        let res = query_dns_tcp(addr, &query, Duration::from_secs(5)).await;
+        assert!(
+            matches!(res, Err(DnsWireError::Transport(ref e)) if !e.contains("timed out")),
+            "{res:?}"
+        );
+        assert_eq!(joined(server).await??, query);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_dns_tcp_times_out_waiting_for_the_answer_length() -> TestResult {
+        let (addr, server) = start_dns_tcp(no_reply, true).await?;
+        let res = query_dns_tcp(addr, &sample_query()?, Duration::from_millis(100)).await;
+        assert_eq!(
+            res,
+            Err(DnsWireError::Transport(
+                "DNS TCP read timed out".to_string()
+            ))
+        );
+        joined(server).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_dns_tcp_reports_an_answer_cut_short() -> TestResult {
+        let (addr, server) = start_dns_tcp(length_prefix_only, false).await?;
+        let res = query_dns_tcp(addr, &sample_query()?, Duration::from_secs(5)).await;
+        assert!(
+            matches!(res, Err(DnsWireError::Transport(ref e)) if !e.contains("timed out")),
+            "{res:?}"
+        );
+        joined(server).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_dns_tcp_times_out_waiting_for_the_answer_body() -> TestResult {
+        let (addr, server) = start_dns_tcp(length_prefix_only, true).await?;
+        let res = query_dns_tcp(addr, &sample_query()?, Duration::from_millis(100)).await;
+        assert_eq!(
+            res,
+            Err(DnsWireError::Transport(
+                "DNS TCP body timed out".to_string()
+            ))
+        );
+        joined(server).await??;
+        Ok(())
+    }
+
+    // -- DnssecMonitor ------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn check_dnssec_validates_a_correctly_signed_zone() -> TestResult {
+        // DNSKEY and DS from the primary resolver, then one A query per resolver.
+        let (addr, server) = start_udp_dns(4, respond_signed_zone).await?;
+        let res = check_dnssec("example.com", &[addr, addr], Duration::from_secs(5)).await;
+
+        assert!(res.is_zone_signed);
+        assert!(res.is_parent_ds_present);
+        assert!(res.resolver_consensus_ad);
+        assert!(res.is_chain_valid);
+        assert_eq!(res.dnskeys.len(), 1);
+        // Signatures are collected from the first resolver that returns them.
+        assert_eq!(res.rrsigs.len(), 1);
+        assert_eq!(res.resolver_checks.len(), 2);
+        assert!(res
+            .days_until_signature_expiry
+            .is_some_and(|d| d > 9.0 && d <= 10.0));
+        let queries = joined(server).await??;
+        let qtypes: Vec<u16> = queries.iter().map(Vec::as_slice).map(query_type).collect();
+        assert_eq!(qtypes, vec![RRTYPE_DNSKEY, RRTYPE_DS, 1, 1]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_dnssec_detects_servfail_only_when_validating() -> TestResult {
+        // DNSKEY, DS and A SERVFAIL; the A retry with CD (checking disabled) succeeds.
+        let (addr, server) = start_udp_dns(4, respond_bogus_zone).await?;
+        let res = check_dnssec("bogus.example.com", &[addr], Duration::from_secs(5)).await;
+
+        assert!(!res.is_chain_valid);
+        assert!(res.dnskeys.is_empty());
+        assert_eq!(
+            res.resolver_checks,
+            vec![DnssecResolverCheck {
+                resolver: "127.0.0.1".to_string(),
+                ad_flag: false,
+                servfail_when_validating: true,
+                error: None,
+            }]
+        );
+        let queries = joined(server).await??;
+        let cd_bits: Vec<bool> = queries.iter().map(|q| q[3] & FLAG_CD != 0).collect();
+        assert_eq!(cd_bits, vec![false, false, false, true]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_dnssec_records_unanswered_resolvers() -> TestResult {
+        let silent = UdpSocket::bind("127.0.0.1:0").await?;
+        let res = check_dnssec(
+            "example.com",
+            &[silent.local_addr()?],
+            Duration::from_millis(40),
+        )
+        .await;
+        assert!(!res.is_chain_valid);
+        assert!(!res.resolver_consensus_ad);
+        assert_eq!(res.resolver_checks.len(), 1);
+        assert_eq!(
+            res.resolver_checks[0].error.as_deref(),
+            Some("DNS transport error: DNS UDP query timed out")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_dnssec_requires_a_resolver() {
+        let res = check_dnssec("example.com", &[], Duration::from_millis(50)).await;
+        assert!(!res.is_online);
+        assert_eq!(res.failure_cause, "No DNSSEC resolvers configured");
+    }
+
+    // -- DomainMonitor ------------------------------------------------------------------
+
+    #[test]
+    fn domain_names_are_normalized_and_validated() {
+        assert!(is_valid_domain("example.com"));
+        assert!(!is_valid_domain("localhost"));
+        assert!(!is_valid_domain("-bad.com"));
         assert!(!is_valid_domain(""));
+        assert_eq!(normalize_domain(" Example.COM. "), "example.com");
+    }
+
+    #[test]
+    fn rdap_registrar_url_falls_back_to_links_and_other_vcard_properties_are_ignored() {
+        let res = parse_rdap_json(
+            "example.com",
+            &json!({
+                "entities": [{
+                    "roles": ["registrar"],
+                    "vcardArray": ["vcard", [
+                        ["version", {}, "text", "4.0"],
+                        "not-a-property",
+                        ["fn", {}, "text", "Example Registrar"]
+                    ]],
+                    "links": [{"href": "https://registrar.example/rdap"}]
+                }]
+            }),
+            1.0,
+        );
+        assert_eq!(res.registrar.as_deref(), Some("Example Registrar"));
+        assert_eq!(
+            res.registrar_url.as_deref(),
+            Some("https://registrar.example/rdap")
+        );
+        assert_eq!(res.created_date, None);
+        assert_eq!(res.expires_date, None);
+    }
+
+    #[test]
+    fn rdap_registrar_without_vcard_or_links_has_no_name_or_url() {
+        let res = parse_rdap_json(
+            "example.com",
+            &json!({"entities": [{"roles": ["registrar"]}]}),
+            1.0,
+        );
+        assert_eq!(res.registrar, None);
+        assert_eq!(res.registrar_url, None);
+    }
+
+    #[test]
+    fn rdap_without_entities_or_events_reports_only_the_domain() {
+        let res = parse_rdap_json("Example.COM.", &json!({}), 2.5);
+        assert!(res.is_online);
+        assert_eq!(res.domain_name, "example.com");
+        assert_eq!(res.response_time_in_ms, 2.5);
+        assert_eq!(res.registrar, None);
+        assert_eq!(res.updated_date, None);
+        assert_eq!(res.name_servers, None);
+        assert_eq!(res.dnssec, None);
+        assert_eq!(res.lookup_method, Some(DomainLookupMethod::Rdap));
+    }
+
+    #[test]
+    fn rdap_parser_reads_unsigned_delegations_and_rdap_update_events() {
         let rdap_min = parse_rdap_json(
             "min.example",
             &json!({
@@ -1889,67 +2338,343 @@ mod tests {
         );
         assert_eq!(rdap_min.dnssec.as_deref(), Some("unsigned"));
         assert_eq!(rdap_min.registrar_url.as_deref(), Some("https://reg.test"));
+        assert_eq!(
+            rdap_min.updated_date.as_deref(),
+            Some("2025-01-01T00:00:00Z")
+        );
         assert!(rdap_min.name_servers.is_none());
         assert!(rdap_min.domain_status.is_none());
+    }
 
-        let whois_min = parse_whois_text(
-            "min.example",
-            "% comment\n# hash\nno-colon-line\nEmpty:\nCreated On: 2020-01-01\nLast Updated: 2024-01-01\nExpires On: 2030-01-01\nOther: ignore\n",
+    #[test]
+    fn whois_parser_recognizes_every_date_alias() {
+        for (line, created, updated, expires) in [
+            ("Creation Date: 2020-01-01", Some("2020-01-01"), None, None),
+            ("Created: 2020-01-02", Some("2020-01-02"), None, None),
+            ("Created On: 2020-01-03", Some("2020-01-03"), None, None),
+            ("Updated Date: 2021-01-01", None, Some("2021-01-01"), None),
+            ("Last Updated: 2021-01-02", None, Some("2021-01-02"), None),
+            ("changed: 2021-01-03", None, Some("2021-01-03"), None),
+            (
+                "Registry Expiry Date: 2030-01-01",
+                None,
+                None,
+                Some("2030-01-01"),
+            ),
+            (
+                "Registrar Registration Expiration Date: 2030-01-02",
+                None,
+                None,
+                Some("2030-01-02"),
+            ),
+            (
+                "Expiration Date: 2030-01-03",
+                None,
+                None,
+                Some("2030-01-03"),
+            ),
+            ("Expires On: 2030-01-04", None, None, Some("2030-01-04")),
+            ("paid-till: 2030-01-05", None, None, Some("2030-01-05")),
+        ] {
+            let res = parse_whois_text("example.com", line, 1.0);
+            assert_eq!(
+                (
+                    res.created_date.as_deref(),
+                    res.updated_date.as_deref(),
+                    res.expires_date.as_deref()
+                ),
+                (created, updated, expires),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn whois_parser_keeps_first_values_and_deduplicates_lists() {
+        let res = parse_whois_text(
+            "example.com",
+            "% comment\n# hash\nno-colon-line\nEmpty:\n\
+             Registrar: First Registrar\nRegistrar: Second Registrar\n\
+             Updated Date: 2021-01-01\nchanged: 2022-01-01\n\
+             Name Server: NS1.EXAMPLE.COM\nnserver: ns1.example.com. 192.0.2.1\n\
+             Name Server: ns2.example.com\n\
+             Domain Status: ok https://icann.org/epp#ok\nstatus: ok\nstatus: clientHold\n\
+             Other: ignored\n",
             3.0,
         );
-        assert_eq!(whois_min.created_date.as_deref(), Some("2020-01-01"));
-        assert!(whois_min.name_servers.is_none());
-        assert!(whois_min.domain_status.is_none());
+        assert_eq!(res.registrar.as_deref(), Some("First Registrar"));
+        assert_eq!(res.updated_date.as_deref(), Some("2021-01-01"));
+        assert_eq!(
+            res.name_servers,
+            Some(vec![
+                "ns1.example.com".to_string(),
+                "ns2.example.com".to_string()
+            ])
+        );
+        assert_eq!(
+            res.domain_status,
+            Some(vec!["ok".to_string(), "clientHold".to_string()])
+        );
+        assert_eq!(res.lookup_method, Some(DomainLookupMethod::Whois));
 
-        // RDAP HTTP 404 & invalid JSON & WHOIS refused/timeout
+        let empty = parse_whois_text("min.example", "No match for domain\n", 1.0);
+        assert!(empty.name_servers.is_none());
+        assert!(empty.domain_status.is_none());
+    }
+
+    async fn start_http(app: Router) -> std::io::Result<SocketAddr> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok(addr)
+    }
+
+    #[tokio::test]
+    async fn query_rdap_url_parses_the_registry_answer() -> TestResult {
+        let rdap_app = Router::new().route(
+            "/domain/example.com",
+            get(|| async {
+                Json(json!({
+                    "ldhName": "EXAMPLE.COM",
+                    "status": ["client transfer prohibited"],
+                    "nameservers": [{"ldhName": "NS1.EXAMPLE.COM"}],
+                    "secureDNS": {"delegationSigned": true},
+                    "events": [
+                        {"eventAction": "registration", "eventDate": "1995-08-14T04:00:00Z"},
+                        {"eventAction": "last changed", "eventDate": "2025-08-14T07:01:44Z"},
+                        {"eventAction": "expiration", "eventDate": "2028-08-13T04:00:00Z"}
+                    ],
+                    "entities": [{
+                        "roles": ["registrar"],
+                        "vcardArray": ["vcard", [["fn", {}, "text", "Example Registrar Inc."]]],
+                        "links": [{"href": "https://registrar.example"}]
+                    }]
+                }))
+            }),
+        );
+        let rdap_addr = start_http(rdap_app).await?;
+
+        let rdap_res = query_rdap_url(
+            "example.com",
+            &format!("http://{rdap_addr}/domain/example.com"),
+            Duration::from_secs(5),
+        )
+        .await?;
+        assert!(rdap_res.is_online);
+        assert_eq!(
+            rdap_res.registrar.as_deref(),
+            Some("Example Registrar Inc.")
+        );
+        assert_eq!(
+            rdap_res.registrar_url.as_deref(),
+            Some("https://registrar.example")
+        );
+        assert_eq!(rdap_res.dnssec.as_deref(), Some("signedDelegation"));
+        assert_eq!(
+            rdap_res.created_date.as_deref(),
+            Some("1995-08-14T04:00:00Z")
+        );
+        assert_eq!(
+            rdap_res.updated_date.as_deref(),
+            Some("2025-08-14T07:01:44Z")
+        );
+        assert_eq!(
+            rdap_res.expires_date.as_deref(),
+            Some("2028-08-13T04:00:00Z")
+        );
+        assert_eq!(
+            rdap_res.name_servers,
+            Some(vec!["ns1.example.com".to_string()])
+        );
+        assert_eq!(
+            rdap_res.domain_status,
+            Some(vec!["client transfer prohibited".to_string()])
+        );
+        assert_eq!(rdap_res.lookup_method, Some(DomainLookupMethod::Rdap));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_rdap_url_reports_http_json_and_transport_failures() -> TestResult {
         let err_app = Router::new()
             .route("/404", get(|| async { http::StatusCode::NOT_FOUND }))
             .route("/badjson", get(|| async { "not json" }));
-        let err_l = TcpListener::bind("127.0.0.1:0").await?;
-        let err_addr = err_l.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(err_l, err_app).await;
-        });
-        assert!(query_rdap_url(
-            "e.com",
-            &format!("http://{err_addr}/404"),
-            Duration::from_secs(2)
-        )
-        .await
-        .is_err());
-        assert!(query_rdap_url(
+        let err_addr = start_http(err_app).await?;
+
+        assert_eq!(
+            query_rdap_url(
+                "e.com",
+                &format!("http://{err_addr}/404"),
+                Duration::from_secs(5)
+            )
+            .await,
+            Err("RDAP returned HTTP 404 Not Found".to_string())
+        );
+        let bad_json = query_rdap_url(
             "e.com",
             &format!("http://{err_addr}/badjson"),
-            Duration::from_secs(2)
+            Duration::from_secs(5),
         )
-        .await
-        .is_err());
+        .await;
         assert!(
-            query_rdap_url("e.com", "http://127.0.0.1:1/x", Duration::from_secs(1))
-                .await
-                .is_err()
+            bad_json
+                .as_ref()
+                .is_err_and(|e| e.starts_with("RDAP invalid JSON: ")),
+            "{bad_json:?}"
         );
-        assert!(query_whois_server(
+        let refused = query_rdap_url("e.com", "http://127.0.0.1:1/x", Duration::from_secs(5)).await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.starts_with("RDAP request failed: ")),
+            "{refused:?}"
+        );
+        Ok(())
+    }
+
+    /// Accepts one WHOIS client, reads its query, writes `reply` and then either keeps the
+    /// connection until the client leaves (`hold_open`) or closes it. Returns the query.
+    async fn serve_whois(
+        listener: TcpListener,
+        reply: Vec<u8>,
+        hold_open: bool,
+    ) -> std::io::Result<String> {
+        let (mut stream, _) = listener.accept().await?;
+        let mut query = [0u8; 256];
+        let n = stream.read(&mut query).await?;
+        stream.write_all(&reply).await?;
+        if hold_open {
+            stream.read_to_end(&mut Vec::new()).await?;
+        }
+        Ok(String::from_utf8_lossy(&query[..n]).into_owned())
+    }
+
+    /// Accepts one WHOIS client, reads its query and aborts the connection (RST).
+    async fn serve_whois_reset(listener: TcpListener) -> std::io::Result<String> {
+        let (mut stream, _) = listener.accept().await?;
+        let mut query = [0u8; 256];
+        let n = stream.read(&mut query).await?;
+        stream.set_zero_linger()?;
+        Ok(String::from_utf8_lossy(&query[..n]).into_owned())
+    }
+
+    async fn start_whois(
+        reply: &[u8],
+        hold_open: bool,
+    ) -> std::io::Result<(SocketAddr, JoinHandle<std::io::Result<String>>)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        Ok((
+            addr,
+            tokio::spawn(serve_whois(listener, reply.to_vec(), hold_open)),
+        ))
+    }
+
+    #[tokio::test]
+    async fn query_whois_server_parses_the_registry_answer() -> TestResult {
+        let reply = "Domain Name: EXAMPLE.COM\r\n\
+                     Registrar: Test Registrar LLC\r\n\
+                     Registrar URL: https://whois.registrar.test\r\n\
+                     Creation Date: 2020-01-01T00:00:00Z\r\n\
+                     Updated Date: 2025-01-01T00:00:00Z\r\n\
+                     Registry Expiry Date: 2029-01-01T00:00:00Z\r\n\
+                     Name Server: NS1.TEST.COM\r\n\
+                     Name Server: NS2.TEST.COM\r\n\
+                     DNSSEC: unsigned\r\n\
+                     Domain Status: clientDeleteProhibited https://icann.org/epp\r\n";
+        let (addr, server) = start_whois(reply.as_bytes(), false).await?;
+
+        let whois_res = query_whois_server("Example.COM.", addr, Duration::from_secs(5)).await?;
+
+        assert!(whois_res.is_online);
+        assert_eq!(whois_res.registrar.as_deref(), Some("Test Registrar LLC"));
+        assert_eq!(
+            whois_res.registrar_url.as_deref(),
+            Some("https://whois.registrar.test")
+        );
+        assert_eq!(
+            whois_res.created_date.as_deref(),
+            Some("2020-01-01T00:00:00Z")
+        );
+        assert_eq!(
+            whois_res.expires_date.as_deref(),
+            Some("2029-01-01T00:00:00Z")
+        );
+        assert_eq!(
+            whois_res.name_servers,
+            Some(vec!["ns1.test.com".to_string(), "ns2.test.com".to_string()])
+        );
+        assert_eq!(whois_res.dnssec.as_deref(), Some("unsigned"));
+        assert_eq!(
+            whois_res.domain_status,
+            Some(vec!["clientDeleteProhibited".to_string()])
+        );
+        assert_eq!(whois_res.lookup_method, Some(DomainLookupMethod::Whois));
+        // The query is the normalized domain terminated by CRLF.
+        assert_eq!(joined(server).await??, "example.com\r\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_whois_server_stops_reading_at_the_response_cap() -> TestResult {
+        // The server never closes: the cap alone must end the read.
+        let mut reply = b"Registrar: Capped Registrar\r\n".to_vec();
+        reply.resize(WHOIS_MAX_RESPONSE_BYTES, b'%');
+        let (addr, server) = start_whois(&reply, true).await?;
+
+        let res = query_whois_server("example.com", addr, Duration::from_secs(10)).await?;
+
+        assert_eq!(res.registrar.as_deref(), Some("Capped Registrar"));
+        joined(server).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_whois_server_times_out_when_the_server_stays_silent() -> TestResult {
+        let (addr, server) = start_whois(&[], true).await?;
+        let res = query_whois_server("example.com", addr, Duration::from_millis(100)).await;
+        assert_eq!(res, Err("WHOIS read timed out".to_string()));
+        joined(server).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_whois_server_reports_reset_connections() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(serve_whois_reset(listener));
+
+        let res = query_whois_server("example.com", addr, Duration::from_secs(5)).await;
+
+        assert!(
+            res.as_ref()
+                .is_err_and(|e| e.starts_with("WHOIS read failed: ")),
+            "{res:?}"
+        );
+        assert_eq!(joined(server).await??, "example.com\r\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_whois_server_reports_connection_failures() -> TestResult {
+        let refused = query_whois_server(
             "e.com",
             SocketAddr::from(([127, 0, 0, 1], 1)),
-            Duration::from_secs(1)
+            Duration::from_secs(5),
         )
-        .await
-        .is_err());
-
-        // WHOIS silent server timeout
-        let silent_tcp = TcpListener::bind("127.0.0.1:0").await?;
-        let silent_tcp_addr = silent_tcp.local_addr()?;
-        let _hold = tokio::spawn(async move {
-            if let Ok((s, _)) = silent_tcp.accept().await {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                drop(s);
-            }
-        });
+        .await;
         assert!(
-            query_whois_server("e.com", silent_tcp_addr, Duration::from_millis(60))
-                .await
-                .is_err()
+            refused
+                .as_ref()
+                .is_err_and(|e| e.starts_with("WHOIS connect failed: ")),
+            "{refused:?}"
+        );
+
+        let (listener, _queued) = saturated_listener().await?;
+        let addr = listener.local_addr()?;
+        assert_eq!(
+            query_whois_server("e.com", addr, Duration::from_millis(200)).await,
+            Err(format!("WHOIS connect to {addr} timed out"))
         );
         Ok(())
     }

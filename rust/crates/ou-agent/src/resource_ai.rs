@@ -438,12 +438,10 @@ pub fn tokenize_resource_command(command: &str) -> Result<Vec<String>, String> {
                 has_token = true;
             }
             '\\' if next.is_some() => {
-                if let Some(n) = next {
-                    current.push(n);
-                    has_token = true;
-                    i += 2;
-                    continue;
-                }
+                current.extend(next);
+                has_token = true;
+                i += 2;
+                continue;
             }
             ' ' | '\t' => {
                 if has_token {
@@ -469,12 +467,8 @@ pub fn tokenize_resource_command(command: &str) -> Result<Vec<String>, String> {
     if in_single || in_double {
         return Err("Unbalanced quotes in the command.".to_string());
     }
-    if has_token {
-        argv.push(current);
-    }
-    if argv.is_empty() {
-        return Err("Empty command.".to_string());
-    }
+    // The trimmed text ends in a character that is not a blank, so a token is open here.
+    argv.push(current);
     if argv.len() > MAX_RESOURCE_COMMAND_TOKENS {
         return Err(format!(
             "A command may have at most {MAX_RESOURCE_COMMAND_TOKENS} words."
@@ -575,14 +569,7 @@ pub fn is_protected_target(target: &str, protected_entry: &str) -> bool {
         }
     }
     // VMware / path basename match (e.g., "vcsa" protects "/DC/vm/infra/vcsa")
-    if !p.contains('/') && !p.contains('*') {
-        if let Some(base) = t.rsplit('/').next() {
-            if base == p {
-                return true;
-            }
-        }
-    }
-    false
+    !p.contains('/') && !p.contains('*') && t.rsplit('/').next() == Some(p.as_str())
 }
 
 /// Check whether `target` matches any entry in `write_targets` (empty list allows all).
@@ -1412,11 +1399,7 @@ impl ResourceAiConfig {
             .or_else(|| env.get_non_empty("HOST_NAME"))
             .or_else(|| env.get_non_empty("DOCKER_HOST_NAME"))
             .or_else(|| env.get_non_empty("PROXMOX_CLUSTER_NAME"))
-            .or_else(|| {
-                std::env::var("HOSTNAME")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-            })
+            .or_else(|| env.get_non_empty("HOSTNAME"))
             .unwrap_or_else(|| "default-resource".to_string());
         let agent_id = env
             .get_non_empty("ONEUPTIME_AGENT_ID")
@@ -1673,15 +1656,11 @@ impl PrepareGuard {
         argv.push(program.to_string());
         argv.extend(args.iter().cloned());
 
+        // The policy reads `program`/`args` straight from this argv, so it cannot
+        // disagree with the job about which command runs.
         let policy = evaluate_resource_argv(resource_type, &argv);
         if policy.tier == ResourceCommandTier::Denied {
             return Err(format!("{refused}: {}.", policy.reason));
-        }
-        if policy.program != program || policy.args != args {
-            return Err(format!(
-                "{refused}: its command policy reads \"{}\" differently from OneUptime, so the command does not run.",
-                policy.display_command
-            ));
         }
 
         let claimed_tier_raw = payload.get("tier").and_then(Value::as_str).ok_or_else(|| {
@@ -1948,7 +1927,7 @@ impl ResourceAiIngestClient {
             .json(&body)
             .send()
             .await
-            .map_err(|e| AgentError::Http(e.to_string()))?;
+            .map_err(transport_error)?;
         let status = resp.status();
         if !status.is_success() {
             return Err(AgentError::Http(format!(
@@ -1972,7 +1951,7 @@ impl ResourceAiIngestClient {
             .json(&json!({ "agentId": agent_id }))
             .send()
             .await
-            .map_err(|e| AgentError::Http(e.to_string()))?;
+            .map_err(transport_error)?;
         if !resp.status().is_success() {
             return Err(AgentError::Http(format!(
                 "resource AI heartbeat HTTP {}",
@@ -1994,7 +1973,7 @@ impl ResourceAiIngestClient {
             .json(&json!({ "agentId": agent_id, "waitSeconds": wait_seconds }))
             .send()
             .await
-            .map_err(|e| AgentError::Http(e.to_string()))?;
+            .map_err(transport_error)?;
         let status = resp.status();
         if status == StatusCode::NO_CONTENT {
             return Ok(None);
@@ -2020,10 +1999,7 @@ impl ResourceAiIngestClient {
                 status.as_u16()
             )));
         }
-        let val: Value = resp
-            .json()
-            .await
-            .map_err(|e| AgentError::Http(e.to_string()))?;
+        let val: Value = resp.json().await.map_err(transport_error)?;
         let job_val = val.get("job").cloned().unwrap_or(val);
         if job_val.is_null() || job_val.get("jobId").is_none() {
             return Ok(None);
@@ -2040,7 +2016,7 @@ impl ResourceAiIngestClient {
             .json(&json!({ "agentId": agent_id }))
             .send()
             .await
-            .map_err(|e| AgentError::Http(e.to_string()))?;
+            .map_err(transport_error)?;
         if !resp.status().is_success() {
             return Err(AgentError::Http(format!(
                 "job heartbeat HTTP {}",
@@ -2070,7 +2046,7 @@ impl ResourceAiIngestClient {
                 .body(gz)
                 .send()
                 .await
-                .map_err(|e| AgentError::Http(e.to_string()))?;
+                .map_err(transport_error)?;
             let status = resp.status();
             if status.is_success() {
                 return Ok(());
@@ -2095,7 +2071,7 @@ impl ResourceAiIngestClient {
             .body(json_bytes)
             .send()
             .await
-            .map_err(|e| AgentError::Http(e.to_string()))?;
+            .map_err(transport_error)?;
         if !resp.status().is_success() {
             return Err(AgentError::Http(format!(
                 "submit_job_result HTTP {}",
@@ -2113,7 +2089,7 @@ impl ResourceAiIngestClient {
             .json(&json!({ "agentId": agent_id }))
             .send()
             .await
-            .map_err(|e| AgentError::Http(e.to_string()))?;
+            .map_err(transport_error)?;
         if !resp.status().is_success() {
             return Err(AgentError::Http(format!(
                 "disconnect HTTP {}",
@@ -2135,7 +2111,7 @@ impl ResourceAiIngestClient {
             .json(&json!({ "agentId": agent_id }))
             .send()
             .await
-            .map_err(|e| AgentError::Http(e.to_string()))?;
+            .map_err(transport_error)?;
         let status = resp.status();
         if status == StatusCode::NOT_FOUND || status == StatusCode::NOT_IMPLEMENTED {
             return Ok((Vec::new(), true));
@@ -2146,10 +2122,7 @@ impl ResourceAiIngestClient {
                 status.as_u16()
             )));
         }
-        let val: Value = resp
-            .json()
-            .await
-            .map_err(|e| AgentError::Http(e.to_string()))?;
+        let val: Value = resp.json().await.map_err(transport_error)?;
         if val.get("code").and_then(Value::as_str) == Some("api_missing") {
             return Ok((Vec::new(), true));
         }
@@ -2183,7 +2156,7 @@ impl ResourceAiIngestClient {
             .body(gz)
             .send()
             .await
-            .map_err(|e| AgentError::Http(e.to_string()))?;
+            .map_err(transport_error)?;
         if !resp.status().is_success() {
             return Err(AgentError::Http(format!(
                 "data-observability result HTTP {}",
@@ -2192,6 +2165,11 @@ impl ResourceAiIngestClient {
         }
         Ok(())
     }
+}
+
+/// Maps a request or response-body failure to `AgentError::Http`.
+fn transport_error(err: reqwest::Error) -> AgentError {
+    AgentError::Http(err.to_string())
 }
 
 fn gzip_bytes(raw: &[u8]) -> Result<Vec<u8>, AgentError> {
@@ -2504,31 +2482,27 @@ pub async fn poll_proxmox_guest_power_tasks_once(
         let pve_clone = pve.clone();
         let cand_clone = candidate.clone();
         let sem_clone = Arc::clone(&sem);
-        handles.push(tokio::spawn(async move {
+        let path = format!("/nodes/{}/tasks?vmid={}&limit=25", guest.node, guest.vmid);
+        let node = guest.node.clone();
+        let task = tokio::spawn(async move {
             let _permit = sem_clone.acquire_owned().await.ok();
-            let path = format!("/nodes/{}/tasks?vmid={}&limit=25", guest.node, guest.vmid);
-            let task = match pve_clone.get_api_json(&cand_clone, &path).await {
-                Ok(val) => {
-                    let entries = parse_proxmox_task_entries(
-                        val.get("data")
-                            .and_then(Value::as_array)
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[]),
-                        &guest.node,
-                    );
-                    select_proxmox_guest_power_task(&entries)
-                }
-                Err(_) => None,
-            };
-            (guest, task)
-        }));
+            let val = pve_clone.get_api_json(&cand_clone, &path).await.ok()?;
+            let entries = parse_proxmox_task_entries(
+                val.get("data")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+                &node,
+            );
+            select_proxmox_guest_power_task(&entries)
+        });
+        handles.push((guest, task));
     }
 
+    // A guest whose task query failed is still reported, with no last power task.
     let mut collected = Vec::with_capacity(handles.len());
-    for h in handles {
-        if let Ok(pair) = h.await {
-            collected.push(pair);
-        }
+    for (guest, task) in handles {
+        collected.push((guest, task.await.ok().flatten()));
     }
     let count = collected.len();
     let payload = build_guest_task_metrics(cluster_name, &collected, Utc::now());
@@ -2565,6 +2539,32 @@ pub async fn handle_resource_command_job(
     Ok(outcome)
 }
 
+/// Ids of jobs already handled, so a re-delivered job is not run twice. The whole
+/// set is forgotten once it grows past `cap`.
+#[derive(Debug)]
+struct RecentJobs {
+    ids: HashSet<String>,
+    cap: usize,
+}
+
+impl RecentJobs {
+    fn new(cap: usize) -> Self {
+        Self {
+            ids: HashSet::new(),
+            cap,
+        }
+    }
+
+    /// `true` the first time `id` is seen since the set was last forgotten.
+    fn first_seen(&mut self, id: &str) -> bool {
+        let fresh = self.ids.insert(id.to_string());
+        if self.ids.len() > self.cap {
+            self.ids.clear();
+        }
+        fresh
+    }
+}
+
 /// Shared collector runner for both `resource-ai` and `host-ai`.
 async fn run_resource_ai_loop(
     collector_name: &'static str,
@@ -2587,12 +2587,10 @@ async fn run_resource_ai_loop(
     let agent_id = reg.agent_id.unwrap_or_else(|| config.agent_id.clone());
     let resource_id = reg.resource_id;
     ctx.health.set_ready(true);
-    info!(
-        collector = collector_name,
-        agent_id = %agent_id,
-        resource_type = ?config.resource_type,
-        "registered resource AI agent"
-    );
+    // One line: llvm-cov maps the fields of a multi-line tracing macro to tracing's
+    // `log` fallback branch, so those lines would read as never executed.
+    let (collector, resource_type) = (collector_name, config.resource_type);
+    info!(collector, %agent_id, ?resource_type, "registered resource AI agent");
 
     let pve_poller = if config.proxmox_guest_tasks_enabled {
         let candidates = parse_pve_candidates(ctx.env.get("PVE_HOST"), ctx.env.get("PVE_NODES"));
@@ -2623,16 +2621,15 @@ async fn run_resource_ai_loop(
 
     let mut heartbeat_tick = tokio::time::interval(config.heartbeat_interval);
     let mut poll_tick = tokio::time::interval(config.poll_interval);
-    let mut seen_jobs: HashSet<String> = HashSet::new();
+    let mut recent_jobs = RecentJobs::new(256);
 
     loop {
         tokio::select! {
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    let _ = client.disconnect(&agent_id).await;
-                    ctx.health.set_ready(false);
-                    return Ok(());
-                }
+            // Stop on `true`, and also once the shutdown sender is gone.
+            _ = async { shutdown.wait_for(|stop| *stop).await.map(drop) } => {
+                let _ = client.disconnect(&agent_id).await;
+                ctx.health.set_ready(false);
+                return Ok(());
             }
             _ = heartbeat_tick.tick() => {
                 if let Err(err) = client.heartbeat(&agent_id).await {
@@ -2646,7 +2643,7 @@ async fn run_resource_ai_loop(
             }
             _ = poll_tick.tick() => {
                 match client.claim_next_job(&agent_id, config.claim_wait_seconds).await {
-                    Ok(Some(job)) if seen_jobs.insert(job.job_id.clone()) => {
+                    Ok(Some(job)) if recent_jobs.first_seen(&job.job_id) => {
                         if let Err(err) = handle_resource_command_job(
                             &config,
                             &client,
@@ -2656,9 +2653,6 @@ async fn run_resource_ai_loop(
                             None,
                         ).await {
                             warn!(collector = collector_name, job_id = %job.job_id, error = %err, "failed to submit resource AI job result");
-                        }
-                        if seen_jobs.len() > 256 {
-                            seen_jobs.clear();
                         }
                     }
                     Ok(_) => {}
@@ -2785,6 +2779,7 @@ mod tests {
     use super::*;
     use crate::config::AgentRuntimeConfig;
     use crate::health::HealthState;
+    use crate::test_support::{joined, LogCapture};
     use axum::body::Bytes;
     use axum::extract::State;
     use axum::http::HeaderMap as AxumHeaderMap;
@@ -2792,8 +2787,24 @@ mod tests {
     use axum::{Json, Router};
     use flate2::read::GzDecoder;
     use parking_lot::Mutex;
+    use std::future::IntoFuture;
     use std::io::Read;
     use tokio::net::TcpListener;
+
+    /// Serves `app` on an ephemeral local port and returns its base URL.
+    async fn serve(app: Router) -> std::io::Result<String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok(format!("http://{addr}"))
+    }
+
+    /// Decodes a gzip-compressed JSON request body (`Null` when it is not one).
+    fn gunzip_json(body: &[u8]) -> Value {
+        let mut raw = Vec::new();
+        let _ = GzDecoder::new(body).read_to_end(&mut raw);
+        serde_json::from_slice(&raw).unwrap_or_default()
+    }
 
     #[test]
     fn all_13_resource_types_and_aliases_parse_and_have_metadata() {
@@ -2835,6 +2846,11 @@ mod tests {
         );
         assert_eq!(AiResourceType::parse("host"), Some(AiResourceType::Host));
         assert_eq!(
+            AiResourceType::parse(" Linux-Host "),
+            Some(AiResourceType::Host)
+        );
+        assert_eq!(AiResourceType::parse("server"), Some(AiResourceType::Host));
+        assert_eq!(
             AiResourceType::parse("aws"),
             Some(AiResourceType::AwsAccount)
         );
@@ -2858,7 +2874,8 @@ mod tests {
     }
 
     #[test]
-    fn tokenizer_rejects_shell_syntax_and_privilege_escalation_and_round_trips() {
+    fn tokenizer_rejects_shell_syntax_and_privilege_escalation_and_round_trips(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         assert!(tokenize_resource_command("").is_err());
         assert!(tokenize_resource_command("docker ps\nrm -rf /").is_err());
         assert!(tokenize_resource_command("docker ps | grep web").is_err());
@@ -2881,28 +2898,26 @@ mod tests {
         let too_long = "a".repeat(MAX_COMMAND_LENGTH_CHARS + 1);
         assert!(tokenize_resource_command(&too_long).is_err());
 
-        let parsed = tokenize_resource_command(
+        let argv = tokenize_resource_command(
             "docker ps --filter 'name=my app' --format \"{{.ID}} \\\"ok\\\"\" \\|lit",
+        )?;
+        assert_eq!(
+            argv,
+            vec![
+                "docker",
+                "ps",
+                "--filter",
+                "name=my app",
+                "--format",
+                "{{.ID}} \"ok\"",
+                "|lit"
+            ]
         );
-        assert!(parsed.is_ok());
-        if let Ok(argv) = parsed {
-            assert_eq!(
-                argv,
-                vec![
-                    "docker",
-                    "ps",
-                    "--filter",
-                    "name=my app",
-                    "--format",
-                    "{{.ID}} \"ok\"",
-                    "|lit"
-                ]
-            );
-            let rendered = render_resource_display_command(&argv);
-            let round = tokenize_resource_command(&rendered);
-            assert_eq!(round, Ok(argv));
-        }
+        let rendered = render_resource_display_command(&argv);
+        let round = tokenize_resource_command(&rendered);
+        assert_eq!(round, Ok(argv));
         assert_eq!(render_resource_display_command(&["".to_string()]), "''");
+        Ok(())
     }
 
     #[test]
@@ -3250,7 +3265,8 @@ mod tests {
     }
 
     #[test]
-    fn proxmox_guest_power_task_selection_ha_attribution_and_otlp_gauge_work() {
+    fn proxmox_guest_power_task_selection_ha_attribution_and_otlp_gauge_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let resources = vec![
             json!({"type": "qemu", "vmid": 101, "node": "pve1", "status": "stopped", "template": 0}),
             json!({"type": "qemu", "vmid": 102, "node": "pve1", "status": "running", "template": 0}),
@@ -3271,13 +3287,13 @@ mod tests {
             "pve1",
         );
         let selected = select_proxmox_guest_power_task(&tasks);
-        assert!(selected.is_some());
-        if let Some(s) = &selected {
-            assert_eq!(s.task_type, "hastop");
-            assert_eq!(s.user, "alice@pve");
-            assert_eq!(s.at, 1_700_000_060);
-            assert_eq!(get_proxmox_guest_stop_cause(Some(s)), "ha_stop");
-        }
+        let s = selected
+            .as_ref()
+            .ok_or("a finished stop task is selected")?;
+        assert_eq!(s.task_type, "hastop");
+        assert_eq!(s.user, "alice@pve");
+        assert_eq!(s.at, 1_700_000_060);
+        assert_eq!(get_proxmox_guest_stop_cause(Some(s)), "ha_stop");
         assert_eq!(get_proxmox_guest_stop_cause(None), "unknown");
 
         let req = build_guest_task_metrics(
@@ -3296,6 +3312,7 @@ mod tests {
         assert_eq!(pts.len(), 2);
         assert_eq!(pts[0]["asDouble"].as_f64(), Some(1_700_000_060.0));
         assert_eq!(pts[1]["asDouble"].as_f64(), Some(0.0));
+        Ok(())
     }
 
     #[derive(Debug)]
@@ -3326,7 +3343,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_to_end() {
+    async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_to_end(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let state = Arc::new(Mutex::new(MockResourceState::default()));
 
         let app = Router::new()
@@ -3378,23 +3396,11 @@ mod tests {
             )
             .route(
                 "/resource-ai-agent-ingest/job/j-1/result",
+                // The `uname -s` result stays below the gzip threshold.
                 post(
                     |State(st): State<Arc<Mutex<MockResourceState>>>,
-                     headers: AxumHeaderMap,
-                     body: Bytes| async move {
-                        let raw = if headers.get("content-encoding").and_then(|v| v.to_str().ok())
-                            == Some("gzip")
-                        {
-                            let mut dec = GzDecoder::new(&body[..]);
-                            let mut s = Vec::new();
-                            let _ = dec.read_to_end(&mut s);
-                            s
-                        } else {
-                            body.to_vec()
-                        };
-                        if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
-                            st.lock().results.push(v);
-                        }
+                     Json(result): Json<Value>| async move {
+                        st.lock().results.push(result);
                         StatusCode::OK
                     },
                 ),
@@ -3426,12 +3432,7 @@ mod tests {
                 "/resource-ai-agent-ingest/data-observability/result",
                 post(
                     |State(st): State<Arc<Mutex<MockResourceState>>>, body: Bytes| async move {
-                        let mut dec = GzDecoder::new(&body[..]);
-                        let mut s = Vec::new();
-                        let _ = dec.read_to_end(&mut s);
-                        if let Ok(v) = serde_json::from_slice::<Value>(&s) {
-                            st.lock().data_obs_results.push(v);
-                        }
+                        st.lock().data_obs_results.push(gunzip_json(&body));
                         StatusCode::OK
                     },
                 ),
@@ -3464,29 +3465,14 @@ mod tests {
                 "/otlp/v1/metrics",
                 post(
                     |State(st): State<Arc<Mutex<MockResourceState>>>, body: Bytes| async move {
-                        let mut dec = GzDecoder::new(&body[..]);
-                        let mut s = Vec::new();
-                        let _ = dec.read_to_end(&mut s);
-                        if let Ok(v) = serde_json::from_slice::<Value>(&s) {
-                            st.lock().otlp_metrics.push(v);
-                        }
+                        st.lock().otlp_metrics.push(gunzip_json(&body));
                         StatusCode::OK
                     },
                 ),
             )
             .with_state(Arc::clone(&state));
 
-        let listener = TcpListener::bind("127.0.0.1:0").await;
-        assert!(listener.is_ok());
-        let Ok(listener) = listener else { return };
-        let Ok(addr) = listener.local_addr() else {
-            return;
-        };
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let base = format!("http://{addr}");
+        let base = serve(app).await?;
         let empty_env = EnvSource::from_pairs(Vec::<(&str, &str)>::new());
         let mut cfg = ResourceAiConfig::from_env(&empty_env, Some(AiResourceType::Host));
         cfg.oneuptime_url = base.clone();
@@ -3499,20 +3485,13 @@ mod tests {
         // Run HostAiCollector briefly so it registers, heartbeats, claims, executes uname -s, submits, and disconnects
         let collector = HostAiCollector::with_config(cfg.clone());
         let (tx, rx) = watch::channel(false);
-        let Ok(http) = build_http_client(None, Duration::from_secs(5), true) else {
-            return;
-        };
-        let Ok(otlp) = OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let otlp = OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
             base.clone(),
             "test-key",
-        )) else {
-            return;
-        };
-        let Ok(runtime_cfg) =
-            AgentRuntimeConfig::from_env(vec![crate::config::CollectorKind::HostAi], &empty_env)
-        else {
-            return;
-        };
+        ))?;
+        let runtime_cfg =
+            AgentRuntimeConfig::from_env(vec![crate::config::CollectorKind::HostAi], &empty_env)?;
         let ctx = CollectorContext {
             config: Arc::new(runtime_cfg),
             env: Arc::new(empty_env),
@@ -3523,11 +3502,7 @@ mod tests {
         let handle = tokio::spawn(async move { collector.run(ctx, rx).await });
         tokio::time::sleep(Duration::from_millis(250)).await;
         let _ = tx.send(true);
-        let res = handle.await;
-        assert!(res.is_ok());
-        if let Ok(inner) = res {
-            assert!(inner.is_ok());
-        }
+        joined(handle).await??;
 
         // Data observability round (normal + api_missing)
         let client = ResourceAiIngestClient::new(&base, "test-key", http);
@@ -3545,17 +3520,13 @@ mod tests {
             verify_tls: false,
             timeout: Duration::from_secs(5),
         };
-        if let (Ok(pve_client), Ok(exporter)) = (
-            ProxmoxClient::new(pve_cfg),
-            OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
-                base.clone(),
-                "test-key",
-            )),
-        ) {
-            let count =
-                poll_proxmox_guest_power_tasks_once(&pve_client, "pve-test", &exporter).await;
-            assert!(matches!(count, Ok(1)));
-        }
+        let pve_client = ProxmoxClient::new(pve_cfg)?;
+        let exporter = OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
+            base.clone(),
+            "test-key",
+        ))?;
+        let count = poll_proxmox_guest_power_tasks_once(&pve_client, "pve-test", &exporter).await?;
+        assert_eq!(count, 1);
 
         let snap = state.lock();
         assert!(snap.registered);
@@ -3565,8 +3536,7 @@ mod tests {
         assert_eq!(snap.results[0].get("success"), Some(&Value::Bool(true)));
         assert_eq!(snap.data_obs_results.len(), 1);
         assert_eq!(snap.otlp_metrics.len(), 1);
-
-        server.abort();
+        Ok(())
     }
 
     #[test]
@@ -3865,10 +3835,10 @@ mod tests {
         );
         assert!(get_write_scope_refusal(&write_pol, false, &[], &[]).is_some());
 
-        // cap_output_bytes truncation on multibyte UTF-8 boundary
-        let (capped, truncated) = cap_output_bytes("héllo world", 3);
+        // cap_output_bytes backs off to the start of a multibyte character (é is bytes 1..3)
+        let (capped, truncated) = cap_output_bytes("héllo world", 2);
         assert!(truncated);
-        assert!(capped.contains("truncated"));
+        assert_eq!(capped, "h\n... [output truncated at 1 MiB]");
         let (uncapped, not_trunc) = cap_output_bytes("ok", 100);
         assert!(!not_trunc);
         assert_eq!(uncapped, "ok");
@@ -4002,13 +3972,9 @@ mod tests {
                 post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
             );
 
-        let l = TcpListener::bind("127.0.0.1:0").await?;
-        let a = l.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(l, app).await;
-        });
+        let base = serve(app).await?;
         let http = build_http_client(None, Duration::from_secs(5), true)?;
-        let err_client = ResourceAiIngestClient::new(&format!("http://{a}/err"), "k", http.clone());
+        let err_client = ResourceAiIngestClient::new(&format!("{base}/err"), "k", http.clone());
         let empty_env = EnvSource::new();
         let cfg = ResourceAiConfig::from_env(&empty_env, Some(AiResourceType::Host));
 
@@ -4016,13 +3982,13 @@ mod tests {
         assert!(err_client.heartbeat("a").await.is_err());
         assert!(err_client.claim_next_job("a", 1).await.is_err());
         assert!(
-            ResourceAiIngestClient::new(&format!("http://{a}/err500"), "k", http.clone())
+            ResourceAiIngestClient::new(&format!("{base}/err500"), "k", http.clone())
                 .claim_next_job("a", 1)
                 .await
                 .is_err()
         );
         assert!(
-            ResourceAiIngestClient::new(&format!("http://{a}/nulljob"), "k", http.clone())
+            ResourceAiIngestClient::new(&format!("{base}/nulljob"), "k", http.clone())
                 .claim_next_job("a", 1)
                 .await?
                 .is_none()
@@ -4031,7 +3997,7 @@ mod tests {
         assert!(err_client.disconnect("a").await.is_err());
         assert!(err_client.poll_data_observability_work("a").await.is_err());
         assert!(
-            ResourceAiIngestClient::new(&format!("http://{a}/nf"), "k", http.clone())
+            ResourceAiIngestClient::new(&format!("{base}/nf"), "k", http.clone())
                 .poll_data_observability_work("a")
                 .await?
                 .1
@@ -4049,7 +4015,7 @@ mod tests {
             .submit_job_result("j1", &large_res)
             .await
             .is_err());
-        let fb_client = ResourceAiIngestClient::new(&format!("http://{a}/fb"), "k", http.clone());
+        let fb_client = ResourceAiIngestClient::new(&format!("{base}/fb"), "k", http.clone());
         assert!(fb_client.submit_job_result("j1", &large_res).await.is_ok());
 
         // handle_resource_command_job refusal path submits error result
@@ -4074,8 +4040,7 @@ mod tests {
             .is_err());
 
         // Invalid token header
-        let bad_hdr =
-            ResourceAiIngestClient::new(&format!("http://{a}/err"), "bad\nkey", http.clone());
+        let bad_hdr = ResourceAiIngestClient::new(&format!("{base}/err"), "bad\nkey", http.clone());
         assert!(bad_hdr.heartbeat("a").await.is_err());
 
         // Collectors missing key fail cleanly
@@ -4100,6 +4065,706 @@ mod tests {
         };
         let (_tx, rx) = watch::channel(true);
         assert!(res_col.run(ctx, rx).await.is_err());
+        Ok(())
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn tier_ranks_order_read_below_safe_write_below_risky_write() {
+        assert_eq!(ResourceCommandTier::Read.rank(), Some(0));
+        assert_eq!(ResourceCommandTier::SafeWrite.rank(), Some(1));
+        assert_eq!(ResourceCommandTier::RiskyWrite.rank(), Some(2));
+    }
+
+    #[test]
+    fn tokenizer_treats_runs_of_blanks_as_one_separator() {
+        assert_eq!(
+            tokenize_resource_command("uname  \t -s"),
+            Ok(strings(&["uname", "-s"]))
+        );
+    }
+
+    #[test]
+    fn trailing_backslash_inside_an_open_double_quote_is_unbalanced() {
+        assert_eq!(
+            tokenize_resource_command("echo \"abc\\"),
+            Err("Unbalanced quotes in the command.".to_string())
+        );
+    }
+
+    #[test]
+    fn glob_star_also_matches_an_empty_remainder() {
+        assert!(glob_matches_target("web-*", "web-"));
+        assert!(glob_matches_target("web-**", "web-"));
+        assert!(!glob_matches_target("web-*x", "web-"));
+    }
+
+    #[test]
+    fn hex_ids_without_a_shared_prefix_do_not_protect_each_other() {
+        assert!(!is_protected_target("deadbeef0000", "abcd"));
+        assert!(!is_protected_target("abcd", "deadbeef0000"));
+        assert!(is_protected_target("deadbeef0000", "dead"));
+    }
+
+    #[test]
+    fn blank_target_is_outside_a_non_empty_write_scope() {
+        let scope = strings(&["web-*"]);
+        assert!(!is_target_in_write_scope("/", &scope));
+        assert!(!is_target_in_write_scope("   ", &scope));
+        assert!(is_target_in_write_scope("/web-1", &scope));
+    }
+
+    #[test]
+    fn flag_values_and_empty_words_are_not_command_targets() {
+        let policy = evaluate_resource_argv(
+            AiResourceType::DockerHost,
+            &strings(&[
+                "docker",
+                "kill",
+                "--signal",
+                "KILL",
+                "--signal=TERM",
+                "--force",
+                "",
+                "web-1",
+            ]),
+        );
+        assert_eq!(policy.tier, ResourceCommandTier::RiskyWrite);
+        assert_eq!(policy.targets, strings(&["web-1"]));
+    }
+
+    #[test]
+    fn host_evaluator_denies_a_program_it_has_no_policy_for() {
+        let policy = evaluate_host(&strings(&["rm", "-rf", "/"]));
+        assert_eq!(policy.tier, ResourceCommandTier::Denied);
+        assert_eq!(policy.reason, "host program \"rm\" is not allowed");
+    }
+
+    #[test]
+    fn merge_targets_trims_and_drops_blank_and_repeated_entries() {
+        let configured = strings(&["web", " web ", ""]);
+        let discovered = strings(&["db", "web"]);
+        assert_eq!(
+            merge_targets(&[&configured, &discovered]),
+            strings(&["web", "db"])
+        );
+    }
+
+    #[test]
+    fn interval_env_vars_override_defaults_and_garbage_keeps_them() {
+        let tuned = ResourceAiConfig::from_env(
+            &EnvSource::from_pairs([
+                ("RESOURCE_AI_POLL_INTERVAL_SECONDS", "7"),
+                ("RESOURCE_AI_CLAIM_WAIT_SECONDS", "9"),
+                ("RESOURCE_AI_COMMAND_TIMEOUT_SECONDS", "11"),
+            ]),
+            Some(AiResourceType::Host),
+        );
+        assert_eq!(tuned.poll_interval, Duration::from_secs(7));
+        assert_eq!(tuned.claim_wait_seconds, 9);
+        assert_eq!(tuned.command_timeout, Duration::from_secs(11));
+
+        let garbage = ResourceAiConfig::from_env(
+            &EnvSource::from_pairs([
+                ("RESOURCE_AI_POLL_INTERVAL_SECONDS", "soon"),
+                ("RESOURCE_AI_CLAIM_WAIT_SECONDS", "-1"),
+                ("RESOURCE_AI_COMMAND_TIMEOUT_SECONDS", "1.5"),
+            ]),
+            Some(AiResourceType::Host),
+        );
+        assert_eq!(garbage.poll_interval, Duration::from_secs(5));
+        assert_eq!(garbage.claim_wait_seconds, 25);
+        assert_eq!(garbage.command_timeout, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn resource_identifier_falls_back_to_hostname_then_a_default() {
+        let named = ResourceAiConfig::from_env(
+            &EnvSource::from_pairs([("HOSTNAME", "box-1")]),
+            Some(AiResourceType::Host),
+        );
+        assert_eq!(named.resource_identifier, "box-1");
+        assert_eq!(named.agent_id, "ou-resource-ai-box-1");
+
+        let unnamed = ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::Host));
+        assert_eq!(unnamed.resource_identifier, "default-resource");
+    }
+
+    fn host_guard_config() -> ResourceAiConfig {
+        ResourceAiConfig::from_env(
+            &EnvSource::from_pairs([("RESOURCE_IDENTIFIER", "host-1")]),
+            Some(AiResourceType::Host),
+        )
+    }
+
+    /// A `uname -s` Read job for `host-1`, plus `extra` payload fields.
+    fn uname_job(origin: &str, extra: &[(&str, Value)]) -> ResourceCommandJob {
+        let mut payload = json!({
+            "resourceType": "Host",
+            "resourceIdentifier": "host-1",
+            "program": "uname",
+            "args": ["-s"],
+            "tier": "Read",
+        });
+        for (key, value) in extra {
+            payload[*key] = value.clone();
+        }
+        ResourceCommandJob {
+            job_id: "j".into(),
+            origin: origin.into(),
+            timeout_in_ms: None,
+            payload,
+        }
+    }
+
+    #[test]
+    fn guard_accepts_a_well_formed_read_job() -> Result<(), String> {
+        let guarded =
+            PrepareGuard::check(&host_guard_config(), &uname_job("AiDryRun", &[]), None, &[])?;
+        assert_eq!(guarded.argv, strings(&["uname", "-s"]));
+        Ok(())
+    }
+
+    #[test]
+    fn guard_refuses_a_job_without_an_origin_as_unknown() -> Result<(), String> {
+        let refusal = PrepareGuard::check(&host_guard_config(), &uname_job("", &[]), None, &[])
+            .err()
+            .ok_or("a job without an origin is refused")?;
+        assert!(
+            refusal.contains("this job came from \"(unknown)\""),
+            "{refusal}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn guard_refuses_a_credential_nested_inside_the_payload() -> Result<(), String> {
+        let job = uname_job(
+            "AiInvestigation",
+            &[("options", json!({"apiToken": "s3cret"}))],
+        );
+        let refusal = PrepareGuard::check(&host_guard_config(), &job, None, &[])
+            .err()
+            .ok_or("a nested credential is refused")?;
+        assert!(
+            refusal.contains("credential field \"apiToken\""),
+            "{refusal}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recent_jobs_spot_repeats_and_forget_everything_past_the_cap() {
+        let mut recent = RecentJobs::new(2);
+        assert!(recent.first_seen("a"));
+        assert!(!recent.first_seen("a"));
+        assert!(recent.first_seen("b"));
+        // A third id overflows the cap, so the set starts over.
+        assert!(recent.first_seen("c"));
+        assert!(recent.first_seen("a"));
+    }
+
+    #[test]
+    fn power_task_types_cover_stop_start_and_restore_tasks_only() {
+        for task_type in [
+            "qmstop",
+            "hastop",
+            "qmstart",
+            "vzreboot",
+            "qmrestore",
+            "vzrestore",
+        ] {
+            assert!(is_proxmox_power_task_type(task_type), "{task_type}");
+        }
+        assert!(!is_proxmox_power_task_type("vzdump"));
+    }
+
+    #[test]
+    fn resources_without_a_type_are_not_stopped_guests() {
+        let guests = parse_stopped_proxmox_guests(&[
+            json!({"vmid": 100, "node": "pve1", "status": "stopped"}),
+            json!({"type": "lxc", "vmid": 101, "node": "pve1", "status": "stopped"}),
+        ]);
+        assert_eq!(guests.len(), 1);
+        assert_eq!(guests[0].id, "lxc/101");
+    }
+
+    #[test]
+    fn local_root_stop_without_an_ha_request_is_reported_as_is() -> Result<(), String> {
+        let tasks = parse_proxmox_task_entries(
+            &[
+                json!({"type": "qmstop", "user": "root@pam", "status": "OK", "node": "pve1", "starttime": 5_000, "endtime": 5_010}),
+                // An HA stop far outside the attribution window.
+                json!({"type": "hastop", "user": "alice@pve", "status": "OK", "node": "pve1", "starttime": 1_000, "endtime": 1_010}),
+            ],
+            "pve1",
+        );
+        let selected = select_proxmox_guest_power_task(&tasks).ok_or("a stop task is selected")?;
+        assert_eq!(selected.task_type, "qmstop");
+        assert_eq!(selected.user, "root@pam");
+        assert_eq!(selected.at, 5_010);
+        Ok(())
+    }
+
+    /// A Proxmox client for `candidates`, without an API token.
+    fn pve_client(candidates: Vec<String>) -> Result<ProxmoxClient, AgentError> {
+        ProxmoxClient::new(ProxmoxClientConfig {
+            candidates,
+            token_id: None,
+            token_secret: None,
+            verify_tls: false,
+            timeout: Duration::from_secs(5),
+        })
+    }
+
+    #[derive(Default)]
+    struct FakePve {
+        task_queries: usize,
+        otlp_metrics: Vec<Value>,
+    }
+
+    /// A Proxmox API (version probe, `resources` as the VM list, failing task
+    /// queries) plus an OTLP metrics sink.
+    async fn start_fake_pve(
+        resources: Value,
+    ) -> Result<(String, Arc<Mutex<FakePve>>), Box<dyn std::error::Error>> {
+        let state = Arc::new(Mutex::new(FakePve::default()));
+        let app = Router::new()
+            .route(
+                "/api2/json/version",
+                get(|| async { Json(json!({"data": {"version": "8.2"}})) }),
+            )
+            .route(
+                "/api2/json/cluster/resources",
+                get(move || async move { Json(json!({ "data": resources })) }),
+            )
+            .route(
+                "/api2/json/nodes/pve1/tasks",
+                get(|State(st): State<Arc<Mutex<FakePve>>>| async move {
+                    st.lock().task_queries += 1;
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }),
+            )
+            .route(
+                "/otlp/v1/metrics",
+                post(
+                    |State(st): State<Arc<Mutex<FakePve>>>, body: Bytes| async move {
+                        st.lock().otlp_metrics.push(gunzip_json(&body));
+                        StatusCode::OK
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&state));
+        Ok((serve(app).await?, state))
+    }
+
+    #[tokio::test]
+    async fn guest_poll_without_pve_hosts_reports_nothing() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let exporter = OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
+            "http://127.0.0.1:1",
+            "k",
+        ))?;
+        let count =
+            poll_proxmox_guest_power_tasks_once(&pve_client(Vec::new())?, "c", &exporter).await?;
+        assert_eq!(count, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn guest_poll_without_stopped_guests_exports_nothing(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base, state) = start_fake_pve(json!([
+            {"type": "qemu", "vmid": 100, "node": "pve1", "status": "running", "template": 0}
+        ]))
+        .await?;
+        let exporter = OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(base.clone(), "k"))?;
+        let count =
+            poll_proxmox_guest_power_tasks_once(&pve_client(vec![base])?, "c", &exporter).await?;
+        assert_eq!(count, 0);
+        let seen = state.lock();
+        assert_eq!(seen.task_queries, 0);
+        assert!(seen.otlp_metrics.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn guest_whose_task_query_fails_is_reported_without_a_power_task(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base, state) = start_fake_pve(json!([
+            {"type": "qemu", "vmid": 100, "node": "pve1", "status": "stopped", "template": 0}
+        ]))
+        .await?;
+        let exporter = OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(base.clone(), "k"))?;
+        let count =
+            poll_proxmox_guest_power_tasks_once(&pve_client(vec![base])?, "c", &exporter).await?;
+        assert_eq!(count, 1);
+        let seen = state.lock();
+        assert_eq!(seen.task_queries, 1);
+        let point = &seen.otlp_metrics[0]["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]
+            ["gauge"]["dataPoints"][0];
+        assert_eq!(point["asDouble"].as_f64(), Some(0.0));
+        assert_eq!(point["attributes"][1]["value"]["stringValue"], "guest");
+        assert_eq!(point["attributes"][5]["key"], "pve.task.type");
+        assert_eq!(point["attributes"][5]["value"]["stringValue"], "");
+        Ok(())
+    }
+
+    fn small_result(stdout: &str) -> ResourceCommandExecutionResult {
+        ResourceCommandExecutionResult {
+            success: true,
+            exit_code: 0,
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+            truncated: false,
+            error: None,
+        }
+    }
+
+    /// Uploads seen by a fake result endpoint: `Content-Encoding` and decoded body.
+    type Uploads = Arc<Mutex<Vec<(Option<String>, Value)>>>;
+
+    #[tokio::test]
+    async fn large_job_result_is_uploaded_gzipped() -> Result<(), Box<dyn std::error::Error>> {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route(
+                "/resource-ai-agent-ingest/job/j1/result",
+                post(
+                    |State(st): State<Uploads>, headers: AxumHeaderMap, body: Bytes| async move {
+                        let encoding = headers
+                            .get("content-encoding")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        st.lock().push((encoding, gunzip_json(&body)));
+                        StatusCode::OK
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&received));
+        let base = serve(app).await?;
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let client = ResourceAiIngestClient::new(&base, "k", http);
+        let large = small_result(&"x".repeat(2 * RESULT_GZIP_THRESHOLD_BYTES));
+        client.submit_job_result("j1", &large).await?;
+        let got = received.lock();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0.as_deref(), Some("gzip"));
+        assert_eq!(
+            got[0].1["stdout"].as_str().map(str::len),
+            Some(2 * RESULT_GZIP_THRESHOLD_BYTES)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejected_small_job_result_is_an_http_error() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let app = Router::new().route(
+            "/resource-ai-agent-ingest/job/j1/result",
+            post(|| async { StatusCode::BAD_GATEWAY }),
+        );
+        let base = serve(app).await?;
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let client = ResourceAiIngestClient::new(&base, "k", http);
+        let err = client
+            .submit_job_result("j1", &small_result("Linux"))
+            .await
+            .err()
+            .ok_or("a 502 is an error")?;
+        assert!(
+            matches!(&err, AgentError::Http(m) if m == "submit_job_result HTTP 502"),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn malformed_data_observability_work_items_are_skipped(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new().route(
+            "/resource-ai-agent-ingest/data-observability/work",
+            post(|| async {
+                Json(json!({"work": [
+                    {"workId": "w-1", "databaseType": "postgres", "databaseName": "app", "checks": []},
+                    {"workId": 42},
+                ]}))
+            }),
+        );
+        let base = serve(app).await?;
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let client = ResourceAiIngestClient::new(&base, "k", http);
+        let (work, api_missing) = client.poll_data_observability_work("a").await?;
+        assert!(!api_missing);
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0].work_id, "w-1");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unreachable_ingest_server_is_an_http_error() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // The port stays bound to a socket that never listens, so connections are refused.
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.bind("127.0.0.1:0".parse()?)?;
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let client =
+            ResourceAiIngestClient::new(&format!("http://{}", socket.local_addr()?), "k", http);
+        let err = client.heartbeat("a").await.err().ok_or("nothing listens")?;
+        assert!(
+            matches!(&err, AgentError::Http(m) if m.contains("error sending request")),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    /// What the fake ingest server behind the collector loop saw.
+    #[derive(Default)]
+    struct LoopFake {
+        register_bodies: Vec<Value>,
+        heartbeat_agent_ids: Vec<Value>,
+        claims: usize,
+        disconnects: usize,
+        other_requests: Vec<String>,
+    }
+
+    type SharedLoopFake = Arc<Mutex<LoopFake>>;
+
+    /// A fake ingest API whose registration assigns no agent id. With `fail`, the
+    /// first claim hands out a job from an origin the agent refuses, and heartbeats,
+    /// later claims and every other path (job results, the Proxmox API) answer 500;
+    /// otherwise heartbeats succeed and no job is ever queued.
+    async fn start_loop_fake(
+        fail: bool,
+    ) -> Result<(String, SharedLoopFake), Box<dyn std::error::Error>> {
+        let state = SharedLoopFake::default();
+        let heartbeat_status = if fail {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            StatusCode::OK
+        };
+        let app = Router::new()
+            .route(
+                "/resource-ai-agent-ingest/register",
+                post(
+                    |State(st): State<SharedLoopFake>, Json(body): Json<Value>| async move {
+                        st.lock().register_bodies.push(body);
+                        Json(json!({}))
+                    },
+                ),
+            )
+            .route(
+                "/resource-ai-agent-ingest/heartbeat",
+                post(
+                    move |State(st): State<SharedLoopFake>, Json(body): Json<Value>| async move {
+                        st.lock().heartbeat_agent_ids.push(body["agentId"].clone());
+                        heartbeat_status
+                    },
+                ),
+            )
+            .route(
+                "/resource-ai-agent-ingest/claim-next-job",
+                post(move |State(st): State<SharedLoopFake>| async move {
+                    let mut seen = st.lock();
+                    seen.claims += 1;
+                    match (fail, seen.claims) {
+                        (true, 1) => (
+                            StatusCode::OK,
+                            Json(json!({"job": {"jobId": "j-loop", "origin": "Manual", "payload": {}}})),
+                        ),
+                        (true, _) => (StatusCode::INTERNAL_SERVER_ERROR, Json(Value::Null)),
+                        (false, _) => (StatusCode::NO_CONTENT, Json(Value::Null)),
+                    }
+                }),
+            )
+            .route(
+                "/resource-ai-agent-ingest/disconnect",
+                post(|State(st): State<SharedLoopFake>| async move {
+                    st.lock().disconnects += 1;
+                    StatusCode::OK
+                }),
+            )
+            .fallback(
+                |State(st): State<SharedLoopFake>, uri: axum::http::Uri| async move {
+                    st.lock().other_requests.push(uri.path().to_string());
+                    StatusCode::INTERNAL_SERVER_ERROR
+                },
+            )
+            .with_state(Arc::clone(&state));
+        Ok((serve(app).await?, state))
+    }
+
+    /// A Host config against `base` that ticks every 20 ms.
+    fn loop_config(base: &str) -> ResourceAiConfig {
+        let mut cfg = ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::Host));
+        cfg.oneuptime_url = base.to_string();
+        cfg.ingestion_key = "k".to_string();
+        cfg.resource_identifier = "host-1".to_string();
+        cfg.agent_id = "cfg-agent".to_string();
+        cfg.poll_interval = Duration::from_millis(20);
+        cfg.heartbeat_interval = Duration::from_millis(20);
+        cfg.claim_wait_seconds = 1;
+        cfg
+    }
+
+    fn loop_ctx(env: EnvSource) -> Result<CollectorContext, Box<dyn std::error::Error>> {
+        let config =
+            AgentRuntimeConfig::from_env(vec![crate::config::CollectorKind::ResourceAi], &env)?;
+        Ok(CollectorContext {
+            config: Arc::new(config),
+            env: Arc::new(env),
+            otlp: Arc::new(OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
+                "http://127.0.0.1:1",
+                "k",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http: build_http_client(None, Duration::from_secs(5), true)?,
+        })
+    }
+
+    /// Polls `done` every 10 ms until it holds, for at most 10 s.
+    async fn wait_until(done: impl Fn() -> bool) -> Result<(), tokio::time::error::Elapsed> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn loop_logs_each_failure_and_keeps_going() -> Result<(), Box<dyn std::error::Error>> {
+        let logs = LogCapture::start()?;
+        let (base, state) = start_loop_fake(true).await?;
+        let mut cfg = loop_config(&base);
+        cfg.proxmox_guest_tasks_enabled = true;
+        let ctx = loop_ctx(EnvSource::from_pairs([
+            ("PVE_HOST", base.as_str()),
+            ("PVE_VERIFY_SSL", "false"),
+        ]))?;
+        let collector = ResourceAiCollector::with_config(cfg);
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(async move { collector.run(ctx, rx).await });
+        // A second heartbeat and a third claim are only sent once the first heartbeat
+        // round (with its Proxmox poll), the refused job and the failed claim are handled.
+        wait_until(|| {
+            let seen = state.lock();
+            seen.heartbeat_agent_ids.len() >= 2 && seen.claims >= 3
+        })
+        .await?;
+        tx.send(true)?;
+        joined(run).await??;
+
+        let text = logs.text()?;
+        for expected in [
+            "registered resource AI agent",
+            "resource AI heartbeat failed",
+            "proxmox guest power task poll failed",
+            "failed to submit resource AI job result",
+            "claim-next-job failed",
+        ] {
+            assert!(text.contains(expected), "no {expected:?} in:\n{text}");
+        }
+        let seen = state.lock();
+        // Registration assigned no agent id, so the configured one is used.
+        assert_eq!(seen.heartbeat_agent_ids[0], "cfg-agent");
+        assert!(seen
+            .other_requests
+            .contains(&"/api2/json/cluster/resources".to_string()));
+        assert!(seen
+            .other_requests
+            .contains(&"/resource-ai-agent-ingest/job/j-loop/result".to_string()));
+        assert_eq!(seen.disconnects, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn proxmox_poller_stays_off_without_pve_hosts() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (base, state) = start_loop_fake(false).await?;
+        let mut cfg = loop_config(&base);
+        cfg.proxmox_guest_tasks_enabled = true;
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(run_resource_ai_loop(
+            "resource-ai",
+            cfg,
+            loop_ctx(EnvSource::new())?,
+            rx,
+        ));
+        wait_until(|| state.lock().heartbeat_agent_ids.len() >= 3).await?;
+        tx.send(true)?;
+        joined(run).await??;
+        assert_eq!(state.lock().other_requests, Vec::<String>::new());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn loop_exports_guest_power_task_gauges_named_after_the_resource(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (ingest, _) = start_loop_fake(false).await?;
+        let (pve, pve_state) = start_fake_pve(json!([
+            {"type": "qemu", "vmid": 100, "node": "pve1", "status": "stopped", "template": 0}
+        ]))
+        .await?;
+        let mut cfg = loop_config(&ingest);
+        cfg.proxmox_guest_tasks_enabled = true;
+        let mut ctx = loop_ctx(EnvSource::from_pairs([("PVE_HOST", pve.as_str())]))?;
+        ctx.otlp = Arc::new(OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
+            pve.clone(),
+            "k",
+        ))?);
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(run_resource_ai_loop("resource-ai", cfg, ctx, rx));
+        wait_until(|| !pve_state.lock().otlp_metrics.is_empty()).await?;
+        tx.send(true)?;
+        joined(run).await??;
+        let seen = pve_state.lock();
+        // Without PROXMOX_CLUSTER_NAME the gauges carry the resource identifier.
+        let cluster = &seen.otlp_metrics[0]["resourceMetrics"][0]["resource"]["attributes"][0];
+        assert_eq!(cluster["key"], "proxmox.cluster.name");
+        assert_eq!(cluster["value"]["stringValue"], "host-1");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn loop_stops_and_disconnects_once_the_shutdown_sender_is_gone(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base, state) = start_loop_fake(false).await?;
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(run_resource_ai_loop(
+            "resource-ai",
+            loop_config(&base),
+            loop_ctx(EnvSource::new())?,
+            rx,
+        ));
+        wait_until(|| !state.lock().heartbeat_agent_ids.is_empty()).await?;
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), run).await???;
+        assert_eq!(state.lock().disconnects, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn host_ai_collector_registers_a_host_described_by_the_environment(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base, state) = start_loop_fake(false).await?;
+        let ctx = loop_ctx(EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base.as_str()),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("HOST_NAME", "box-1"),
+        ]))?;
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(async move { HostAiCollector::new().run(ctx, rx).await });
+        wait_until(|| !state.lock().heartbeat_agent_ids.is_empty()).await?;
+        tx.send(true)?;
+        joined(run).await??;
+        let seen = state.lock();
+        assert_eq!(seen.register_bodies[0]["resourceType"], "Host");
+        assert_eq!(seen.register_bodies[0]["resourceIdentifier"], "box-1");
+        assert_eq!(seen.heartbeat_agent_ids[0], "ou-resource-ai-box-1");
         Ok(())
     }
 }

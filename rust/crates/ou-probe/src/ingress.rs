@@ -37,6 +37,11 @@ const STRIPPED_FORWARD_HEADERS: &[&str] = &[
     "content-encoding",
 ];
 
+const FORWARD_REFUSED: &str =
+    "probe ingress forward permanently refused by OneUptime; not retrying";
+const FORWARD_RETRYABLE: &str = "probe ingress forward returned retryable HTTP error";
+const FORWARD_FAILED: &str = "probe ingress forward transport error";
+
 /// Live network-device poll concurrency metrics exposed at `GET /metrics/network-device-poll`.
 #[derive(Debug, Clone, Default)]
 pub struct NetworkDevicePollTracker {
@@ -167,7 +172,17 @@ pub struct IngressState {
 impl IngressState {
     /// Constructs an `IngressState` from `ProbeConfig` and `ProbeApiClient`.
     pub fn new(config: &ProbeConfig, client: ProbeApiClient) -> Result<Self, String> {
-        let forward_http = Client::builder()
+        Self::with_forward_client_builder(config, client, Client::builder())
+    }
+
+    /// [`Self::new`], starting the forward client from `builder` (which can carry
+    /// settings the client then fails to build with).
+    fn with_forward_client_builder(
+        config: &ProbeConfig,
+        client: ProbeApiClient,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self, String> {
+        let forward_http = builder
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_millis(config.ingress_forward_timeout_ms))
             .build()
@@ -288,29 +303,15 @@ async fn forward_with_retry(
         match req.send().await {
             Ok(resp) if resp.status().is_success() => return,
             Ok(resp) if is_permanent_ingress_refusal(resp.status()) => {
-                tracing::warn!(
-                    status = %resp.status(),
-                    url = forward_url,
-                    "probe ingress forward permanently refused by OneUptime; not retrying"
-                );
+                let status = resp.status();
+                tracing::warn!(%status, url = forward_url, "{FORWARD_REFUSED}");
                 return;
             }
             Ok(resp) => {
-                tracing::warn!(
-                    status = %resp.status(),
-                    attempt,
-                    url = forward_url,
-                    "probe ingress forward returned retryable HTTP error"
-                );
+                let status = resp.status();
+                tracing::warn!(%status, attempt, url = forward_url, "{FORWARD_RETRYABLE}");
             }
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    attempt,
-                    url = forward_url,
-                    "probe ingress forward transport error"
-                );
-            }
+            Err(error) => tracing::warn!(%error, attempt, url = forward_url, "{FORWARD_FAILED}"),
         }
         if attempt < state.forward_retry_limit {
             let factor = 1u32.checked_shl(attempt.min(4)).unwrap_or(16);
@@ -328,15 +329,60 @@ async fn forward_with_retry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{capture_logs, serve};
     use axum::body::Body;
     use axum::http::Request;
     use axum::routing::post;
     use http_body_util::BodyExt;
     use ou_config::EnvSource;
     use parking_lot::Mutex;
+    use std::collections::VecDeque;
     use std::sync::atomic::AtomicUsize;
-    use tokio::net::TcpListener;
     use tower::ServiceExt;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn ingress_config() -> Result<ProbeConfig, Box<dyn std::error::Error>> {
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("PROBE_ID", "probe-ingress"),
+            ("PROBE_KEY", "a-strong-random-ingress-key-456"),
+        ]);
+        Ok(ProbeConfig::from_env(&env, None)?)
+    }
+
+    fn ingress_state(
+        retry_limit: u32,
+        base_delay: Duration,
+    ) -> Result<IngressState, Box<dyn std::error::Error>> {
+        let cfg = ingress_config()?;
+        let mut state = IngressState::new(&cfg, ProbeApiClient::new(&cfg)?)?;
+        state.forward_retry_limit = retry_limit;
+        state.forward_retry_base_delay = base_delay;
+        Ok(state)
+    }
+
+    /// An upstream answering forwards with scripted statuses (then 200); returns
+    /// its forward URL and the number of forwards it received.
+    async fn scripted_upstream(
+        statuses: &[StatusCode],
+    ) -> Result<(String, Arc<AtomicUsize>), Box<dyn std::error::Error>> {
+        #[derive(Clone)]
+        struct Script(Arc<Mutex<VecDeque<StatusCode>>>, Arc<AtomicUsize>);
+        async fn answer(State(script): State<Script>) -> StatusCode {
+            script.1.fetch_add(1, Ordering::SeqCst);
+            script.0.lock().pop_front().unwrap_or(StatusCode::OK)
+        }
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let script = Script(
+            Arc::new(Mutex::new(statuses.iter().copied().collect())),
+            Arc::clone(&attempts),
+        );
+        let app = Router::new()
+            .route("/forward", get(answer))
+            .with_state(script);
+        Ok((format!("http://{}/forward", serve(app).await?), attempts))
+    }
 
     #[derive(Clone, Default)]
     struct UpstreamState {
@@ -390,12 +436,7 @@ mod tests {
             )
             .with_state(st);
 
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        Ok(format!("http://{addr}"))
+        Ok(format!("http://{}", serve(app).await?))
     }
 
     #[tokio::test]
@@ -637,6 +678,93 @@ mod tests {
             .await?;
         assert_eq!(err_fwd.status(), StatusCode::OK);
         tokio::time::sleep(Duration::from_millis(50)).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_permanent_refusal_is_logged_and_not_retried() -> TestResult {
+        let (url, attempts) = scripted_upstream(&[StatusCode::UNAUTHORIZED]).await?;
+        let state = ingress_state(3, Duration::ZERO)?;
+        let (logs, _guard) = capture_logs();
+        forward_with_retry(
+            &state,
+            &url,
+            reqwest::Method::GET,
+            HeaderMap::new(),
+            Bytes::new(),
+        )
+        .await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(logs.count(FORWARD_REFUSED), 1);
+        assert_eq!(logs.count("status=401 Unauthorized"), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retryable_answers_are_logged_and_retried_at_once_without_a_backoff() -> TestResult {
+        let (url, attempts) = scripted_upstream(&[StatusCode::SERVICE_UNAVAILABLE]).await?;
+        let state = ingress_state(2, Duration::ZERO)?;
+        let (logs, _guard) = capture_logs();
+        forward_with_retry(
+            &state,
+            &url,
+            reqwest::Method::GET,
+            HeaderMap::new(),
+            Bytes::new(),
+        )
+        .await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(logs.count(FORWARD_RETRYABLE), 1);
+        assert_eq!(logs.count("attempt=0"), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn transport_errors_are_logged_for_every_attempt() -> TestResult {
+        let state = ingress_state(1, Duration::from_millis(1))?;
+        let (logs, _guard) = capture_logs();
+        let url = "http://127.0.0.1:1/forward";
+        forward_with_retry(
+            &state,
+            url,
+            reqwest::Method::GET,
+            HeaderMap::new(),
+            Bytes::new(),
+        )
+        .await;
+        assert_eq!(logs.count(FORWARD_FAILED), 2);
+        assert_eq!(logs.count("url=\"http://127.0.0.1:1/forward\""), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn forward_headers_carry_only_a_usable_probe_id() {
+        for probe_id in [None, Some(""), Some("bad\nid")] {
+            let headers = build_forward_headers(&HeaderMap::new(), probe_id);
+            assert!(headers.get("oneuptime-probe-id").is_none(), "{probe_id:?}");
+        }
+        let headers = build_forward_headers(&HeaderMap::new(), Some("probe-1"));
+        assert_eq!(
+            headers.get("oneuptime-probe-id").map(HeaderValue::as_bytes),
+            Some(&b"probe-1"[..])
+        );
+    }
+
+    #[test]
+    fn a_forward_client_that_cannot_be_built_is_reported() -> TestResult {
+        let cfg = ingress_config()?;
+        // No TLS version is both at least 1.3 and at most 1.2.
+        let impossible = Client::builder()
+            .min_tls_version(reqwest::tls::Version::TLS_1_3)
+            .max_tls_version(reqwest::tls::Version::TLS_1_2);
+        let err =
+            IngressState::with_forward_client_builder(&cfg, ProbeApiClient::new(&cfg)?, impossible)
+                .err()
+                .unwrap_or_default();
+        assert!(
+            err.starts_with("failed to build ingress forward HTTP client: "),
+            "{err}"
+        );
         Ok(())
     }
 }

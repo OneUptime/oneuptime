@@ -1,13 +1,13 @@
 //! Standalone `oneuptime-home` binary serving `oneuptime.com` (Phase 1).
 
 use clap::Parser;
-use ou_config::{AppConfig, AppRole, EnvSource};
+use ou_config::{AppConfig, AppRole, ConfigWarning, EnvSource};
 use ou_home::{
     build_home_router, spawn_home_background_jobs, HomeJobsConfig, HomeServerConfig, HomeState,
     DEFAULT_HSTS_MAX_AGE_SECONDS, DEFAULT_TRUSTED_PROXY_HOPS,
 };
-use ou_runtime::{init_tracing, RuntimeState, ShutdownController, ShutdownSignal};
-use std::path::{Path, PathBuf};
+use ou_runtime::{init_tracing, RuntimeState, ShutdownController, ShutdownSignal, StartupGate};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -69,17 +69,22 @@ fn resolve_opt_file(env: &EnvSource, env_key: &str, defaults: &[&str]) -> Option
 }
 
 /// Builds `HomeServerConfig` from validated `AppConfig`, `EnvSource`, and CLI path overrides,
-/// auto-discovering standard container paths (`/usr/src/...`) when present on disk.
+/// auto-discovering standard container paths (`/usr/src/...`) when present on disk. A setting
+/// that falls back to its default is added to `warnings`.
 pub fn build_home_config(
     app_config: &AppConfig,
     env: &EnvSource,
     cli: &HomeCli,
+    warnings: &mut Vec<ConfigWarning>,
 ) -> HomeServerConfig {
     let host = app_config.host.clone();
     let home_url = format!("{}://{host}", app_config.http_protocol);
-    let mut warnings = Vec::new();
-    let enable_gtm = env.parse_bool("GOOGLE_TAG_MANAGER_ENABLED", false, false, &mut warnings);
-    let disable_mcp_oauth = env.parse_bool("DISABLE_MCP_OAUTH", false, false, &mut warnings);
+    // As `GoogleTagManagerEnabled` in EnvironmentConfig.ts: only where billing is on (exactly
+    // "true"), so a self-hosted install never loads googletagmanager.com; on there by default.
+    let billing_enabled = env.parse_bool("BILLING_ENABLED", false, true, warnings);
+    let enable_gtm =
+        billing_enabled && env.parse_bool("GOOGLE_TAG_MANAGER_ENABLED", true, false, warnings);
+    let disable_mcp_oauth = env.parse_bool("DISABLE_MCP_OAUTH", false, false, warnings);
     let api_host = env
         .get_non_empty("APP_API_HOSTNAME")
         .unwrap_or_else(|| "app:3002".to_string());
@@ -90,10 +95,19 @@ pub fn build_home_config(
         .or_else(|| env.get_non_empty("BLOG_ROOT_PATH").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("/usr/src/blog"));
 
-    let trusted_proxy_hops = env
-        .get_non_empty("TRUSTED_PROXY_HOPS")
-        .and_then(|raw| raw.trim().parse::<usize>().ok())
-        .unwrap_or(DEFAULT_TRUSTED_PROXY_HOPS);
+    // Said when it falls back, as `TrustedProxyHops` in EnvironmentConfig.ts is.
+    let trusted_proxy_hops = env.get_non_empty("TRUSTED_PROXY_HOPS").map_or(
+        DEFAULT_TRUSTED_PROXY_HOPS,
+        |raw| {
+            raw.parse::<usize>().unwrap_or_else(|_| {
+                warnings.push(ConfigWarning {
+                    key: "TRUSTED_PROXY_HOPS".to_string(),
+                    message: format!("invalid proxy hop count '{raw}' (expected a whole number, 0 or more), falling back to {DEFAULT_TRUSTED_PROXY_HOPS}"),
+                });
+                DEFAULT_TRUSTED_PROXY_HOPS
+            })
+        },
+    );
     let hsts_max_age_seconds = env
         .get_non_empty("HSTS_MAX_AGE_SECONDS")
         .and_then(|raw| {
@@ -174,12 +188,16 @@ pub fn build_home_config(
     }
 }
 
-/// Builds `HomeJobsConfig` from environment and CLI flags.
-pub fn build_jobs_config(env: &EnvSource, cli: &HomeCli) -> HomeJobsConfig {
-    let mut warnings = Vec::new();
-    let is_dev = env.parse_bool("IS_DEVELOPMENT", false, false, &mut warnings);
+/// Builds `HomeJobsConfig` from environment and CLI flags. A setting that falls back to its
+/// default is added to `warnings`.
+pub fn build_jobs_config(
+    env: &EnvSource,
+    cli: &HomeCli,
+    warnings: &mut Vec<ConfigWarning>,
+) -> HomeJobsConfig {
+    let is_dev = env.parse_bool("IS_DEVELOPMENT", false, false, warnings);
     let disabled = cli.disable_background_jobs
-        || env.parse_bool("HOME_DISABLE_BACKGROUND_JOBS", false, false, &mut warnings);
+        || env.parse_bool("HOME_DISABLE_BACKGROUND_JOBS", false, false, warnings);
     HomeJobsConfig::for_environment(is_dev, !disabled)
 }
 
@@ -223,49 +241,68 @@ pub async fn serve_home_with_shutdown(
     Ok(format!("stopped {local_addr}"))
 }
 
-/// Installs OS `SIGINT` / `SIGTERM` handlers forwarding into `shutdown` + `gate`.
-fn spawn_os_signal_handler(shutdown: Arc<ShutdownController>, gate: ou_runtime::StartupGate) {
+/// Installs OS `SIGINT` / `SIGTERM` handlers forwarding into `shutdown` + `gate`. Both are
+/// registered before this returns, so a signal sent once the server is listening drains it
+/// (instead of the default action killing the process).
+#[cfg(unix)]
+fn spawn_os_signal_handler(
+    shutdown: Arc<ShutdownController>,
+    gate: StartupGate,
+) -> Result<(), String> {
+    use tokio::signal::unix::{signal, SignalKind};
+    const CANNOT_LISTEN: &str = "cannot listen for SIGINT/SIGTERM";
+    let mut sigint = signal(SignalKind::interrupt()).ok().ok_or(CANNOT_LISTEN)?;
+    let mut sigterm = signal(SignalKind::terminate()).ok().ok_or(CANNOT_LISTEN)?;
     tokio::spawn(async move {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{signal, SignalKind};
-            let mut sigterm = signal(SignalKind::terminate()).ok();
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {
-                    tracing::info!("received SIGINT; draining oneuptime-home");
-                }
-                _ = async {
-                    if let Some(ref mut s) = sigterm {
-                        let _ = s.recv().await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => {
-                    tracing::info!("received SIGTERM; draining oneuptime-home");
-                }
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
-        }
+        let received = tokio::select! {
+            _ = sigint.recv() => "SIGINT",
+            _ = sigterm.recv() => "SIGTERM",
+        };
+        tracing::info!("received {received}; draining oneuptime-home");
         shutdown.trigger(&gate);
     });
+    Ok(())
 }
+
+/// Installs a Ctrl-C handler forwarding into `shutdown` + `gate`.
+#[cfg(not(unix))]
+fn spawn_os_signal_handler(
+    shutdown: Arc<ShutdownController>,
+    gate: StartupGate,
+) -> Result<(), String> {
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        tracing::info!("received Ctrl-C; draining oneuptime-home");
+        shutdown.trigger(&gate);
+    });
+    Ok(())
+}
+
+/// Wires shutdown signals into a server's `ShutdownController` and readiness gate before it
+/// starts listening: the OS handlers in production, none in tests.
+pub type SignalInstaller = fn(Arc<ShutdownController>, StartupGate) -> Result<(), String>;
 
 /// Runs `oneuptime-home` CLI with a caller-supplied `ShutdownController`.
 pub async fn run_home_cli_with_shutdown<I, T>(
     args: I,
     env: &mut EnvSource,
     shutdown: Arc<ShutdownController>,
-    install_signals: bool,
+    install_signals: SignalInstaller,
 ) -> Result<String, String>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
     let cli = HomeCli::try_parse_from(args).map_err(|e| e.to_string())?;
-    let _ = format!("{cli:?}");
+    run_home_cli(cli, env, shutdown, install_signals).await
+}
+
+async fn run_home_cli(
+    cli: HomeCli,
+    env: &mut EnvSource,
+    shutdown: Arc<ShutdownController>,
+    install_signals: SignalInstaller,
+) -> Result<String, String> {
     if let Some(ref env_file) = cli.env_file {
         env.load_dotenv_file(env_file).map_err(|e| e.to_string())?;
     }
@@ -278,8 +315,13 @@ where
         return Ok(serde_json::to_string(&config).unwrap_or_default());
     }
 
-    let home_cfg = build_home_config(&config, env, &cli);
-    let jobs_cfg = build_jobs_config(env, &cli);
+    let mut warnings = config.warnings.clone();
+    let home_cfg = build_home_config(&config, env, &cli, &mut warnings);
+    let jobs_cfg = build_jobs_config(env, &cli, &mut warnings);
+    // Each setting that fell back to its default is said once at boot, as StartServer.ts does.
+    for warning in &warnings {
+        tracing::warn!("{}: {}", warning.key, warning.message);
+    }
     let commit = env
         .get_non_empty("GIT_SHA")
         .unwrap_or_else(|| "dev".to_string());
@@ -289,10 +331,7 @@ where
         env!("CARGO_PKG_VERSION"),
         commit,
     );
-    if install_signals {
-        spawn_os_signal_handler(shutdown.clone(), runtime.gate().clone());
-    }
-    let _ = Path::new(&home_cfg.blog_root);
+    install_signals(shutdown.clone(), runtime.gate().clone())?;
     serve_home_with_shutdown(&config, home_cfg, jobs_cfg, runtime, shutdown).await
 }
 
@@ -306,7 +345,14 @@ async fn main() -> ExitCode {
         }
     };
     let shutdown = Arc::new(ShutdownController::new());
-    match run_home_cli_with_shutdown(std::env::args_os(), &mut env, shutdown, true).await {
+    match run_home_cli_with_shutdown(
+        std::env::args_os(),
+        &mut env,
+        shutdown,
+        spawn_os_signal_handler,
+    )
+    .await
+    {
         Ok(out) => {
             println!("{out}");
             ExitCode::SUCCESS
@@ -322,6 +368,11 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    /// Tests never install process-wide signal handlers.
+    fn no_signals(_: Arc<ShutdownController>, _: StartupGate) -> Result<(), String> {
+        Ok(())
+    }
+
     #[tokio::test]
     async fn home_cli_check_config_and_live_serve_shutdown(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -331,7 +382,7 @@ mod tests {
             ["oneuptime-home", "--check-config"],
             &mut env,
             shutdown.clone(),
-            false,
+            no_signals,
         )
         .await?;
         assert!(out.contains("\"role\":\"home\""));
@@ -341,7 +392,7 @@ mod tests {
             ["oneuptime-home", "--port", "0"],
             &mut env,
             shutdown.clone(),
-            false,
+            no_signals,
         )
         .await
         .is_err());
@@ -355,7 +406,7 @@ mod tests {
             ],
             &mut env,
             shutdown.clone(),
-            false,
+            no_signals,
         )
         .await
         .is_err());
@@ -378,16 +429,18 @@ mod tests {
         });
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         ctrl.trigger(&gate);
-        let stopped = handle.await??;
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(10), handle).await???;
         assert!(stopped.starts_with("stopped 127.0.0.1:"));
 
         // Jobs config parsing (dev vs disabled)
         let cli_disabled =
             HomeCli::try_parse_from(["oneuptime-home", "--disable-background-jobs"])?;
-        assert!(!build_jobs_config(&env, &cli_disabled).enabled);
+        let mut warnings = Vec::new();
+        assert!(!build_jobs_config(&env, &cli_disabled, &mut warnings).enabled);
         let dev_env = EnvSource::from_pairs([("IS_DEVELOPMENT", "true")]);
         let cli_default = HomeCli::try_parse_from(["oneuptime-home"])?;
-        assert!(build_jobs_config(&dev_env, &cli_default).enabled);
+        assert!(build_jobs_config(&dev_env, &cli_default, &mut warnings).enabled);
+        assert!(warnings.is_empty(), "{warnings:?}");
 
         // Missing *_FILE secret fails cleanly
         let mut bad_secret_env =
@@ -396,7 +449,7 @@ mod tests {
             ["oneuptime-home", "--check-config"],
             &mut bad_secret_env,
             shutdown.clone(),
-            false,
+            no_signals,
         )
         .await
         .is_err());
@@ -407,10 +460,192 @@ mod tests {
             ["oneuptime-home", "--port", "1444"],
             &mut bad_env,
             shutdown,
-            false,
+            no_signals,
         )
         .await
         .is_err());
+        Ok(())
+    }
+
+    fn home_config_with_warnings(
+        pairs: &[(&str, &str)],
+    ) -> Result<(HomeServerConfig, Vec<ConfigWarning>), Box<dyn std::error::Error>> {
+        let env = EnvSource::from_pairs(pairs.iter().copied());
+        let app_config = AppConfig::from_env(&env, Some(AppRole::Home), None)?;
+        let cli = HomeCli::try_parse_from(["oneuptime-home"])?;
+        let mut warnings = Vec::new();
+        let cfg = build_home_config(&app_config, &env, &cli, &mut warnings);
+        Ok((cfg, warnings))
+    }
+
+    fn home_config_from(
+        pairs: &[(&str, &str)],
+    ) -> Result<HomeServerConfig, Box<dyn std::error::Error>> {
+        Ok(home_config_with_warnings(pairs)?.0)
+    }
+
+    #[test]
+    fn settings_that_fall_back_to_their_defaults_are_reported(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (cfg, warnings) = home_config_with_warnings(&[
+            ("TRUSTED_PROXY_HOPS", "-1"),
+            ("DISABLE_MCP_OAUTH", "maybe"),
+        ])?;
+        assert_eq!(cfg.trusted_proxy_hops, DEFAULT_TRUSTED_PROXY_HOPS);
+        assert!(cfg.mcp_oauth_enabled);
+        let said: Vec<String> = warnings
+            .iter()
+            .map(|w| format!("{}: {}", w.key, w.message))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "DISABLE_MCP_OAUTH: invalid boolean 'maybe', falling back to false",
+                "TRUSTED_PROXY_HOPS: invalid proxy hop count '-1' (expected a whole number, 0 or more), falling back to 1",
+            ]
+        );
+        // A good value, or none, says nothing.
+        assert!(home_config_with_warnings(&[("TRUSTED_PROXY_HOPS", "2")])?
+            .1
+            .is_empty());
+        let cli = HomeCli::try_parse_from(["oneuptime-home"])?;
+        let mut jobs_warnings = Vec::new();
+        let dev = EnvSource::from_pairs([("IS_DEVELOPMENT", "sometimes")]);
+        // An unreadable IS_DEVELOPMENT is production, where the jobs run.
+        assert!(build_jobs_config(&dev, &cli, &mut jobs_warnings).enabled);
+        assert_eq!(jobs_warnings.len(), 1, "{jobs_warnings:?}");
+        assert_eq!(jobs_warnings[0].key, "IS_DEVELOPMENT");
+        Ok(())
+    }
+
+    #[test]
+    fn proxy_hops_and_hsts_max_age_come_from_the_environment(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let cfg = home_config_from(&[
+            ("TRUSTED_PROXY_HOPS", " 2 "),
+            ("HSTS_MAX_AGE_SECONDS", " 600 "),
+        ])?;
+        assert_eq!(cfg.trusted_proxy_hops, 2);
+        assert_eq!(cfg.hsts_max_age_seconds, 600);
+
+        // 0 is how an installation tells browsers to forget the HTTPS rule.
+        let cfg = home_config_from(&[("TRUSTED_PROXY_HOPS", "0"), ("HSTS_MAX_AGE_SECONDS", "0")])?;
+        assert_eq!(cfg.trusted_proxy_hops, 0);
+        assert_eq!(cfg.hsts_max_age_seconds, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn google_tag_manager_loads_only_where_billing_is_on() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let cases: [(&[(&str, &str)], bool); 6] = [
+            // Self-hosted: never, even when asked for.
+            (&[], false),
+            (&[("GOOGLE_TAG_MANAGER_ENABLED", "true")], false),
+            // Billing is on only for exactly "true".
+            (&[("BILLING_ENABLED", "TRUE")], false),
+            // The hosted product: on unless turned off.
+            (&[("BILLING_ENABLED", "true")], true),
+            (
+                &[
+                    ("BILLING_ENABLED", "true"),
+                    ("GOOGLE_TAG_MANAGER_ENABLED", "false"),
+                ],
+                false,
+            ),
+            (
+                &[
+                    ("BILLING_ENABLED", "true"),
+                    ("GOOGLE_TAG_MANAGER_ENABLED", " True "),
+                ],
+                true,
+            ),
+        ];
+        for (pairs, expected) in cases {
+            let cfg = home_config_from(pairs)?;
+            assert_eq!(cfg.enable_google_tag_manager, expected, "{pairs:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_proxy_hops_and_hsts_max_age_keep_the_defaults(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for hops in ["-1", "two", "1.5"] {
+            let cfg = home_config_from(&[("TRUSTED_PROXY_HOPS", hops)])?;
+            assert_eq!(
+                cfg.trusted_proxy_hops, DEFAULT_TRUSTED_PROXY_HOPS,
+                "{hops:?}"
+            );
+        }
+        // Plain digits only, as `parseHstsMaxAgeSeconds` reads it: a typo never turns HSTS off.
+        for max_age in ["+600", "1e3", "-1", "6 00", "99999999999999999999999"] {
+            let cfg = home_config_from(&[("HSTS_MAX_AGE_SECONDS", max_age)])?;
+            assert_eq!(
+                cfg.hsts_max_age_seconds, DEFAULT_HSTS_MAX_AGE_SECONDS,
+                "{max_age:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn background_jobs_run_while_serving_and_stop_with_the_server(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::future::IntoFuture;
+        use std::time::Duration;
+
+        // A GitHub API that records what it is asked and is always unavailable.
+        let (asked_tx, mut asked_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let github = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let asked_tx = asked_tx.clone();
+            async move {
+                let _ = asked_tx.send(uri.path().to_string());
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            }
+        });
+        let github_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let github_api_base = format!("http://{}", github_listener.local_addr()?);
+        let github_server = tokio::spawn(axum::serve(github_listener, github).into_future());
+
+        let mut app_config = AppConfig::from_env(
+            &EnvSource::from_pairs([("BIND_HOST", "127.0.0.1")]),
+            Some(AppRole::Home),
+            None,
+        )?;
+        app_config.port = 0;
+        let home_config = HomeServerConfig {
+            blog_root: std::env::temp_dir()
+                .join(format!("oneuptime-home-no-blog-{}", std::process::id())),
+            ..HomeServerConfig::default()
+        };
+        let jobs_config = HomeJobsConfig {
+            enabled: true,
+            blog_sync_interval: Duration::from_secs(3600),
+            github_refresh_interval: Duration::from_secs(3600),
+            github_api_base,
+        };
+        let runtime = RuntimeState::new("home", "OneUptime", "18.7.0", "dev");
+        let gate = runtime.gate().clone();
+        let shutdown = Arc::new(ShutdownController::new());
+        let server = tokio::spawn({
+            let shutdown = shutdown.clone();
+            async move {
+                serve_home_with_shutdown(&app_config, home_config, jobs_config, runtime, shutdown)
+                    .await
+            }
+        });
+
+        let asked = tokio::time::timeout(Duration::from_secs(10), asked_rx.recv())
+            .await?
+            .ok_or("the GitHub fake stopped")?;
+        assert!(asked.starts_with("/repos/oneuptime/oneuptime"), "{asked}");
+
+        // Serving returns only once both jobs have stopped too.
+        shutdown.trigger(&gate);
+        let stopped = tokio::time::timeout(Duration::from_secs(10), server).await???;
+        assert!(stopped.starts_with("stopped 127.0.0.1:"), "{stopped}");
+        github_server.abort();
         Ok(())
     }
 }

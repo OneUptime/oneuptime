@@ -112,7 +112,7 @@ pub fn format_value(value: &Value, opts: DisplayOptions) -> String {
 
 /// Pretty-prints JSON with 2-space indentation.
 pub fn format_json(value: &Value) -> String {
-    serde_json::to_string_pretty(value).unwrap_or_else(|_| "null".to_string())
+    format!("{value:#}")
 }
 
 /// Formats quiet (`-q`) output: extracts `_id`, `id`, or `name` per item, one per line.
@@ -134,19 +134,11 @@ fn extract_quiet_item(item: &Value) -> Option<String> {
         Value::String(s) if !s.is_empty() => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
         Value::Bool(b) => Some(b.to_string()),
-        Value::Object(map) => {
-            for key in ["_id", "id", "name"] {
-                if let Some(v) = map.get(key) {
-                    let unwrapped = unwrap_wire_value(v);
-                    if let Some(s) = scalar_to_string(unwrapped) {
-                        if !s.is_empty() {
-                            return Some(s);
-                        }
-                    }
-                }
-            }
-            None
-        }
+        Value::Object(map) => ["_id", "id", "name"]
+            .into_iter()
+            .filter_map(|key| map.get(key))
+            .filter_map(|v| scalar_to_string(unwrap_wire_value(v)))
+            .find(|s| !s.is_empty()),
         _ => None,
     }
 }
@@ -178,7 +170,7 @@ fn write_yaml(out: &mut String, value: &Value, indent: usize) {
                 match item {
                     Value::Object(map) if !map.is_empty() => {
                         out.push_str("- ");
-                        write_yaml_map_entries(out, map, indent + 2, true);
+                        write_yaml_map_entries(out, map, indent + 2);
                     }
                     Value::Array(sub) if !sub.is_empty() => {
                         out.push_str("-\n");
@@ -197,23 +189,18 @@ fn write_yaml(out: &mut String, value: &Value, indent: usize) {
                 out.push_str("{}");
                 return;
             }
-            write_yaml_map_entries(out, map, indent, false);
+            write_yaml_map_entries(out, map, indent);
         }
     }
 }
 
-fn write_yaml_map_entries(
-    out: &mut String,
-    map: &serde_json::Map<String, Value>,
-    indent: usize,
-    first_inline: bool,
-) {
+/// Writes `map` with its keys at column `indent`; the caller has already placed the
+/// cursor where the first key goes.
+fn write_yaml_map_entries(out: &mut String, map: &serde_json::Map<String, Value>, indent: usize) {
     let pad = " ".repeat(indent);
     for (idx, (k, v)) in map.iter().enumerate() {
         if idx > 0 {
             out.push('\n');
-            out.push_str(&pad);
-        } else if !first_inline && indent > 0 && !out.is_empty() && out.ends_with('\n') {
             out.push_str(&pad);
         }
         write_yaml_key(out, k);
@@ -221,7 +208,7 @@ fn write_yaml_map_entries(
             Value::Object(sub) if !sub.is_empty() => {
                 out.push_str(":\n");
                 out.push_str(&" ".repeat(indent + 2));
-                write_yaml_map_entries(out, sub, indent + 2, true);
+                write_yaml_map_entries(out, sub, indent + 2);
             }
             Value::Array(sub) if !sub.is_empty() => {
                 out.push_str(":\n");
@@ -230,17 +217,25 @@ fn write_yaml_map_entries(
             }
             _ => {
                 out.push_str(": ");
-                write_yaml(out, v, indent + 2);
+                // Block scalars indent from the key's column, as `serializeYamlNode` does.
+                write_yaml(out, v, indent);
             }
         }
     }
 }
 
+/// Writes a mapping key bare only when it is a plain identifier (`[A-Za-z_][A-Za-z0-9_.-]*`)
+/// that YAML would not read as a boolean or null, JSON-quoted otherwise (as `formatYamlKey`).
 fn write_yaml_key(out: &mut String, key: &str) {
-    if needs_yaml_quoting(key) {
-        out.push_str(&serde_json::to_string(key).unwrap_or_else(|_| format!("\"{key}\"")));
-    } else {
+    let mut chars = key.chars();
+    let identifier = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if identifier && !is_yaml_keyword(key) {
         out.push_str(key);
+    } else {
+        out.push_str(&Value::from(key).to_string());
     }
 }
 
@@ -260,19 +255,16 @@ fn write_yaml_string(out: &mut String, s: &str, indent: usize) {
         return;
     }
     if needs_yaml_quoting(s) {
-        out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\"")));
+        out.push_str(&Value::from(s).to_string());
     } else {
         out.push_str(s);
     }
 }
 
-fn needs_yaml_quoting(s: &str) -> bool {
-    if s.is_empty() || s.trim() != s {
-        return true;
-    }
-    let lower = s.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
+/// Words YAML reads as a boolean, null or special float rather than as a string.
+fn is_yaml_keyword(s: &str) -> bool {
+    matches!(
+        s.to_ascii_lowercase().as_str(),
         "true"
             | "false"
             | "yes"
@@ -285,9 +277,14 @@ fn needs_yaml_quoting(s: &str) -> bool {
             | "-.inf"
             | "+.inf"
             | ".nan"
-    ) {
+    )
+}
+
+fn needs_yaml_quoting(s: &str) -> bool {
+    if s.is_empty() || s.trim() != s || is_yaml_keyword(s) {
         return true;
     }
+    let lower = s.to_ascii_lowercase();
     if s.parse::<f64>().is_ok() || lower.starts_with("0x") || lower.starts_with("0o") {
         return true;
     }
@@ -345,33 +342,28 @@ pub fn format_table(value: &Value, wide: bool, use_color: bool) -> String {
             }
             let mut all_cols = Vec::new();
             let mut seen = BTreeSet::new();
-            for item in items {
-                if let Some(map) = item.as_object() {
-                    for k in map.keys() {
-                        if seen.insert(k.clone()) {
-                            all_cols.push(k.clone());
-                        }
+            for map in items.iter().filter_map(Value::as_object) {
+                for k in map.keys() {
+                    if seen.insert(k.clone()) {
+                        all_cols.push(k.clone());
                     }
                 }
             }
             let cols: Vec<String> = if wide || all_cols.len() <= 6 {
                 all_cols
             } else {
-                let mut picked = Vec::new();
-                for p in PRIORITY_COLUMNS {
-                    if seen.contains(*p) {
-                        picked.push((*p).to_string());
-                    }
-                }
-                for c in &all_cols {
-                    if picked.len() >= 6 {
-                        break;
-                    }
-                    if !picked.contains(c) {
-                        picked.push(c.clone());
-                    }
-                }
-                picked
+                // The priority columns present, then the others in order, six at most.
+                PRIORITY_COLUMNS
+                    .iter()
+                    .filter(|p| seen.contains(**p))
+                    .map(|p| (*p).to_string())
+                    .chain(
+                        all_cols
+                            .into_iter()
+                            .filter(|c| !PRIORITY_COLUMNS.contains(&c.as_str())),
+                    )
+                    .take(6)
+                    .collect()
             };
             let header_refs: Vec<&str> = cols.iter().map(String::as_str).collect();
             let rows: Vec<Vec<String>> = items
@@ -396,10 +388,8 @@ pub fn format_table(value: &Value, wide: bool, use_color: bool) -> String {
 pub fn render_grid(headers: &[&str], rows: &[Vec<String>], use_color: bool) -> String {
     let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
     for row in rows {
-        for (i, cell) in row.iter().enumerate() {
-            if let Some(w) = widths.get_mut(i) {
-                *w = (*w).max(cell.chars().count());
-            }
+        for (w, cell) in widths.iter_mut().zip(row) {
+            *w = (*w).max(cell.chars().count());
         }
     }
 
@@ -469,29 +459,20 @@ fn format_cell_raw(value: &Value) -> String {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(", "),
-        Value::Object(map) => {
-            for key in ["name", "title", "_id"] {
-                if let Some(val) = map.get(key) {
-                    let s = format_cell_raw(val);
-                    if !s.is_empty() {
-                        return s;
-                    }
-                }
-            }
-            serde_json::to_string(v).unwrap_or_default()
-        }
+        Value::Object(map) => ["name", "title", "_id"]
+            .into_iter()
+            .filter_map(|key| map.get(key))
+            .map(format_cell_raw)
+            .find(|s| !s.is_empty())
+            .unwrap_or_else(|| v.to_string()),
     }
 }
 
 fn unwrap_wire_value(v: &Value) -> &Value {
-    if let Some(map) = v.as_object() {
-        if map.contains_key("_type") {
-            if let Some(inner) = map.get("value") {
-                return inner;
-            }
-        }
-    }
-    v
+    v.as_object()
+        .filter(|map| map.contains_key("_type"))
+        .and_then(|map| map.get("value"))
+        .unwrap_or(v)
 }
 
 fn scalar_to_string(v: &Value) -> Option<String> {
@@ -561,10 +542,14 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn table_wide_quiet_json_and_yaml_formatting() {
-        let empty = EnvSource::new();
-        let row = json!({
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn display(format: &str) -> Result<DisplayOptions, String> {
+        DisplayOptions::resolve(Some(format), false, false, true, true, &EnvSource::new())
+    }
+
+    fn incident_row() -> Value {
+        json!({
             "_id": "id-1",
             "name": "API Down",
             "title": "Critical outage",
@@ -573,36 +558,45 @@ mod tests {
             "updatedAt": "2026-12-11T11:00:00Z",
             "extraCol": "this-is-a-very-long-description-exceeding-sixty-characters-total-length-xyz",
             "labels": [{"_id": "l1", "name": "prod"}, {"_id": "l2", "title": "p1"}]
-        });
-        let list = json!([row.clone()]);
+        })
+    }
 
-        // Table picks 6 prioritized columns and formats UTC + relations
-        let t_opts = DisplayOptions::resolve(Some("table"), false, false, true, true, &empty)
-            .unwrap_or_else(|_| unreachable!());
-        let tbl = format_value(&list, t_opts);
+    #[test]
+    fn table_picks_six_columns_and_unwraps_relations_and_timestamps() -> TestResult {
+        let tbl = format_value(&json!([incident_row()]), display("table")?);
         assert!(tbl.contains("Investigating"));
         assert!(tbl.contains("2026-12-11 10:20:30 UTC"));
         assert!(!tbl.contains("extraCol"));
+        Ok(())
+    }
 
-        // Wide includes all columns and truncates cells > 60 chars
-        let w_opts = DisplayOptions::resolve(Some("wide"), false, false, true, true, &empty)
-            .unwrap_or_else(|_| unreachable!());
-        let wide = format_value(&list, w_opts);
+    #[test]
+    fn wide_table_shows_every_column_and_truncates_long_cells() -> TestResult {
+        let wide = format_value(&json!([incident_row()]), display("wide")?);
         assert!(wide.contains("extraCol"));
-        assert!(wide.contains("..."));
+        assert!(wide.contains("this-is-a-very-long-description-exceeding-sixty-character..."));
         assert!(wide.contains("prod, p1"));
+        Ok(())
+    }
 
-        // Single object table does NOT truncate at 60 chars
-        let single_tbl = format_value(&row, t_opts);
-        assert!(single_tbl.contains(
+    #[test]
+    fn single_object_table_lists_fields_without_truncating() -> TestResult {
+        let single = format_value(&incident_row(), display("table")?);
+        assert!(single.starts_with("Field      Value"));
+        assert!(single.contains(
             "this-is-a-very-long-description-exceeding-sixty-characters-total-length-xyz"
         ));
+        Ok(())
+    }
 
-        // Color headers
-        let color_tbl = format_table(&list, false, true);
-        assert!(color_tbl.contains("\x1b[36m"));
+    #[test]
+    fn table_headers_are_cyan_with_color() {
+        let tbl = format_table(&json!([{"_id": "x"}]), false, true);
+        assert_eq!(tbl, "\x1b[36m_id\x1b[0m\n---\nx");
+    }
 
-        // Edge cases
+    #[test]
+    fn table_of_empty_or_scalar_values() {
         assert_eq!(
             format_table(&Value::Null, false, false),
             "No data returned."
@@ -613,28 +607,124 @@ mod tests {
         assert_eq!(format_table(&json!(42), false, false), "42");
         assert_eq!(format_table(&json!(true), false, false), "true");
         assert_eq!(format_table(&json!("hello"), false, false), "hello");
-        assert!(format_table(&json!([1, 2, 3]), false, false).contains("1,"));
-
-        // Quiet formatting
-        let q_opts = DisplayOptions::resolve(None, false, true, true, true, &empty)
-            .unwrap_or_else(|_| unreachable!());
-        assert_eq!(format_value(&list, q_opts), "id-1");
-        assert_eq!(format_value(&json!({"id": "abc"}), q_opts), "abc");
         assert_eq!(
-            format_value(&json!({"name": {"_type": "Name", "value": "svc"}}), q_opts),
+            format_table(&json!([1, {"a": 2}]), false, false),
+            "[\n  1,\n  {\n    \"a\": 2\n  }\n]"
+        );
+    }
+
+    #[test]
+    fn table_with_more_than_six_columns_puts_present_priority_columns_first() {
+        let rows = json!([
+            {"_id": "i1", "a": "a1", "b": "b1", "c": "c1", "d": "d1", "e": "e1", "name": "n1"},
+            {"_id": "i2", "a": "a2", "b": "b2", "c": "c2", "d": "d2", "e": "e2", "name": "n2"}
+        ]);
+        assert_eq!(
+            format_table(&rows, false, false),
+            [
+                "_id  name  a   b   c   d",
+                "---  ----  --  --  --  --",
+                "i1   n1    a1  b1  c1  d1",
+                "i2   n2    a2  b2  c2  d2",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn table_cells_show_null_blank_and_booleans_as_text() {
+        let rows = json!([{"_id": "x", "done": true, "note": null}]);
+        assert_eq!(
+            format_table(&rows, false, false),
+            "_id  done  note\n---  ----  ----\nx    true"
+        );
+    }
+
+    #[test]
+    fn relation_cell_falls_back_from_empty_name_to_title_then_id() {
+        assert_eq!(
+            format_cell(
+                &json!({"_id": "r1", "name": "", "title": "Fallback"}),
+                false
+            ),
+            "Fallback"
+        );
+        assert_eq!(format_cell(&json!({"_id": "r1", "name": ""}), false), "r1");
+    }
+
+    #[test]
+    fn cell_for_plain_objects_and_valueless_wrappers_stays_json() {
+        assert_eq!(format_cell(&json!({"k": 1}), false), "{\"k\":1}");
+        assert_eq!(
+            format_cell(&json!({"_type": "ObjectID"}), false),
+            "{\"_type\":\"ObjectID\"}"
+        );
+    }
+
+    #[test]
+    fn json_output_is_pretty_printed_with_two_spaces() -> TestResult {
+        let value = json!({"a": [1, {"b": null}]});
+        let expected = "{\n  \"a\": [\n    1,\n    {\n      \"b\": null\n    }\n  ]\n}";
+        assert_eq!(format_json(&value), expected);
+        assert_eq!(format_value(&value, display("json")?), expected);
+        Ok(())
+    }
+
+    #[test]
+    fn quiet_prints_one_identifier_per_item_like_output_formatter_ts() -> TestResult {
+        let quiet = DisplayOptions::resolve(None, false, true, true, true, &EnvSource::new())?;
+        let items = json!([
+            null,
+            "",
+            "plain-id",
+            7,
+            false,
+            [1, 2],
+            {"_id": {"_type": "ObjectID", "value": "wrapped-id"}},
+            {"_id": null, "id": "second-choice"},
+            {"_id": {"_type": "ObjectID", "value": ""}, "name": "empty-wrapped-id-falls-through"},
+            {"_id": [1], "name": "non-scalar-id-falls-through"},
+            {"_id": {"_type": "ObjectID"}, "name": "valueless-wrapper-falls-through"},
+            {"other": 1}
+        ]);
+        assert_eq!(
+            format_value(&items, quiet),
+            [
+                "plain-id",
+                "7",
+                "false",
+                "wrapped-id",
+                "second-choice",
+                "empty-wrapped-id-falls-through",
+                "non-scalar-id-falls-through",
+                "valueless-wrapper-falls-through",
+            ]
+            .join("\n")
+        );
+        assert_eq!(format_value(&json!([incident_row()]), quiet), "id-1");
+        assert_eq!(format_value(&json!({"id": "abc"}), quiet), "abc");
+        assert_eq!(
+            format_value(&json!({"name": {"_type": "Name", "value": "svc"}}), quiet),
             "svc"
         );
-        assert_eq!(format_value(&json!([]), q_opts), "");
-        assert_eq!(format_value(&Value::Null, q_opts), "");
-        assert_eq!(format_value(&json!(42), q_opts), "42");
-        assert_eq!(format_value(&json!(true), q_opts), "true");
-        assert_eq!(format_value(&json!({"other": 1}), q_opts), "");
-        assert_eq!(format_cell(&json!({"k": 1}), false), "{\"k\":1}");
+        assert_eq!(format_value(&json!([]), quiet), "");
+        assert_eq!(format_value(&Value::Null, quiet), "");
+        assert_eq!(format_value(&json!(42), quiet), "42");
+        assert_eq!(format_value(&json!({"other": 1}), quiet), "");
+        Ok(())
+    }
 
-        // YAML formatting (scalars, quoting, multiline block scalar, nested collections)
-        let y_opts = DisplayOptions::resolve(Some("yaml"), false, false, true, true, &empty)
-            .unwrap_or_else(|_| unreachable!());
-        let yaml_val = json!({
+    #[test]
+    fn quiet_prints_numeric_and_boolean_identifiers() {
+        assert_eq!(format_quiet(&json!({"_id": 42})), "42");
+        assert_eq!(format_quiet(&json!({"id": true})), "true");
+    }
+
+    // The YAML expectations below are what `formatYaml` in `OutputFormatter.ts` prints.
+
+    #[test]
+    fn yaml_matches_output_formatter_ts_for_nested_collections() -> TestResult {
+        let value = json!({
             "flag": true,
             "quotedBool": "yes",
             "quotedNum": "42",
@@ -649,17 +739,204 @@ mod tests {
             "items": [{"name": "one", "tags": ["a", "b"]}],
             "nil": null
         });
-        let yml = format_value(&yaml_val, y_opts);
-        assert!(yml.contains("flag: true"));
-        assert!(yml.contains("quotedBool: \"yes\""));
-        assert!(yml.contains("quotedNum: \"42\""));
-        assert!(yml.contains("colonStr: \"a: b\""));
-        assert!(yml.contains("\"special: key\": val"));
-        assert!(yml.contains("multiline: |-"));
-        assert!(yml.contains("multilineTrail: |"));
-        assert!(yml.contains("emptyArr: []"));
-        assert!(yml.contains("emptyObj: {}"));
-        assert!(yml.contains("- name: one"));
-        assert!(yml.contains("nil: null"));
+        assert_eq!(
+            format_value(&value, display("yaml")?),
+            [
+                "colonStr: \"a: b\"",
+                "emptyArr: []",
+                "emptyObj: {}",
+                "flag: true",
+                "items:",
+                "  - name: one",
+                "    tags:",
+                "      - a",
+                "      - b",
+                "multiline: |-",
+                "  line1",
+                "  line2",
+                "multilineTrail: |",
+                "  a",
+                "  b",
+                "nestedArr:",
+                "  -",
+                "    - 1",
+                "    - 2",
+                "  - plain",
+                "nestedObj:",
+                "  inner:",
+                "    x: 1",
+                "nil: null",
+                "quotedBool: \"yes\"",
+                "quotedNum: \"42\"",
+                "\"special: key\": val",
+            ]
+            .join("\n")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn yaml_lists_of_objects_lists_and_empty_collections() {
+        let value = json!([
+            {"name": "one", "nested": {"x": 1, "y": {"z": 2}}, "tags": ["a", "b"]},
+            {},
+            [],
+            [1, [2, 3]],
+            "s"
+        ]);
+        assert_eq!(
+            format_yaml(&value),
+            [
+                "- name: one",
+                "  nested:",
+                "    x: 1",
+                "    y:",
+                "      z: 2",
+                "  tags:",
+                "    - a",
+                "    - b",
+                "- {}",
+                "- []",
+                "-",
+                "  - 1",
+                "  -",
+                "    - 2",
+                "    - 3",
+                "- s",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            format_yaml(
+                &json!({"arrOfEmptyObj": [{}], "emptyNested": [[]], "matrix": [[1, 2], [3]]})
+            ),
+            [
+                "arrOfEmptyObj:",
+                "  - {}",
+                "emptyNested:",
+                "  - []",
+                "matrix:",
+                "  -",
+                "    - 1",
+                "    - 2",
+                "  -",
+                "    - 3",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn yaml_block_scalars_indent_two_past_their_key() {
+        let value = json!({
+            "items": [{"a": "x\ny"}],
+            "list": [{"a": {"b": "c\nd"}}],
+            "obj": {"k": "p\nq"},
+            "text": "a\n\nb"
+        });
+        assert_eq!(
+            format_yaml(&value),
+            [
+                "items:",
+                "  - a: |-",
+                "      x",
+                "      y",
+                "list:",
+                "  - a:",
+                "      b: |-",
+                "        c",
+                "        d",
+                "obj:",
+                "  k: |-",
+                "    p",
+                "    q",
+                "text: |-",
+                "  a",
+                "",
+                "  b",
+            ]
+            .join("\n")
+        );
+        assert_eq!(format_yaml(&json!("a\nb")), "|-\n  a\n  b");
+        assert_eq!(format_yaml(&json!(["x\ny\n"])), "- |\n    x\n    y");
+    }
+
+    #[test]
+    fn yaml_keys_are_bare_only_when_plain_identifiers() {
+        let value = json!({
+            "": 6, "$ref": 3, "Null": 8, "a/b": 2, "my key": 1, "ok_key": 7, "true": 5, "x.y-z": 9
+        });
+        assert_eq!(
+            format_yaml(&value),
+            [
+                "\"\": 6",
+                "\"$ref\": 3",
+                "\"Null\": 8",
+                "\"a/b\": 2",
+                "\"my key\": 1",
+                "ok_key: 7",
+                "\"true\": 5",
+                "x.y-z: 9",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn yaml_quotes_strings_yaml_would_read_differently() {
+        let value = json!([
+            "",
+            " pad",
+            "*ref",
+            "-x",
+            "a: b",
+            "x #y",
+            "tab\there",
+            "yes",
+            "1e5",
+            "0x1F",
+            "0o17",
+            ".inf",
+            "null",
+            "~",
+            "plain text",
+            "trailing ",
+            "-.5",
+            "+1"
+        ]);
+        assert_eq!(
+            format_yaml(&value),
+            [
+                "- \"\"",
+                "- \" pad\"",
+                "- \"*ref\"",
+                "- \"-x\"",
+                "- \"a: b\"",
+                "- \"x #y\"",
+                "- \"tab\\there\"",
+                "- \"yes\"",
+                "- \"1e5\"",
+                "- \"0x1F\"",
+                "- \"0o17\"",
+                "- \".inf\"",
+                "- \"null\"",
+                "- \"~\"",
+                "- plain text",
+                "- \"trailing \"",
+                "- \"-.5\"",
+                "- \"+1\"",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn yaml_quotes_a_trailing_colon_and_unicode_line_breaks() {
+        // `OutputFormatter.ts` leaves these bare, but `- end:` reads back as a mapping and
+        // U+0085 is a YAML line break, so both are quoted here.
+        assert_eq!(
+            format_yaml(&json!(["end:", "c1\u{85}", "inf"])),
+            "- \"end:\"\n- \"c1\u{85}\"\n- \"inf\""
+        );
     }
 }

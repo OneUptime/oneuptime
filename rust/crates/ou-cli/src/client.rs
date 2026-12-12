@@ -69,10 +69,12 @@ pub fn build_same_server_client(timeout: Duration) -> Result<reqwest::Client, Cl
         if attempt.previous().len() >= 10 {
             return attempt.error("Too many redirects");
         }
-        let Some(first) = attempt.previous().first() else {
-            return attempt.stop();
-        };
-        if is_same_server_redirect(first, attempt.url()) {
+        // reqwest lists the original request URL first, so every hop is checked against it.
+        let same_server = attempt
+            .previous()
+            .first()
+            .is_some_and(|first| is_same_server_redirect(first, attempt.url()));
+        if same_server {
             attempt.follow()
         } else {
             let host = attempt.url().host_str().unwrap_or("<unknown>").to_string();
@@ -84,7 +86,12 @@ pub fn build_same_server_client(timeout: Duration) -> Result<reqwest::Client, Cl
         .redirect(policy)
         .timeout(timeout)
         .build()
-        .map_err(|e| CliError::new(format!("Failed to initialize HTTP client: {e}")))
+        .map_err(transport_error("Failed to initialize HTTP client"))
+}
+
+/// Turns a `reqwest` failure into a [`CliError`] that says what the CLI was doing.
+fn transport_error(context: &'static str) -> impl Fn(reqwest::Error) -> CliError {
+    move |e| CliError::new(format!("{context}: {e}"))
 }
 
 /// Wire-compatible OneUptime CLI HTTP client.
@@ -111,14 +118,10 @@ impl ApiClient {
         &self.base_url
     }
 
-    fn api_headers(&self, accept: &str) -> Result<HeaderMap, CliError> {
+    fn api_headers(&self, accept: &'static str) -> Result<HeaderMap, CliError> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        headers.insert(
-            ACCEPT,
-            HeaderValue::from_str(accept)
-                .map_err(|e| CliError::new(format!("Invalid Accept header: {e}")))?,
-        );
+        headers.insert(ACCEPT, HeaderValue::from_static(accept));
         if !self.api_key.is_empty() {
             let val = HeaderValue::from_str(&self.api_key)
                 .map_err(|e| CliError::new(format!("Invalid APIKey header: {e}")))?;
@@ -143,7 +146,7 @@ impl ApiClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| CliError::new(format!("Request failed: {e}")))?;
+            .map_err(transport_error("Request failed"))?;
         let status = resp.status().as_u16();
         let fields_left_out = header_string(resp.headers(), "x-oneuptime-fields-left-out");
         let retry_after = header_string(resp.headers(), "retry-after");
@@ -151,11 +154,14 @@ impl ApiClient {
         let raw_text = resp
             .text()
             .await
-            .map_err(|e| CliError::new(format!("Failed reading response body: {e}")))?;
+            .map_err(transport_error("Failed reading response body"))?;
 
         if !(200..300).contains(&status) {
             let detail = extract_error_message(&raw_text);
-            return Err(CliError::api(status, detail));
+            return Err(CliError {
+                retry_after: retry_after.map(String::into_boxed_str),
+                ..CliError::api(status, detail)
+            });
         }
 
         let parsed = if expect_text {
@@ -390,12 +396,12 @@ impl ApiClient {
             .headers(self.api_headers("application/json")?)
             .send()
             .await
-            .map_err(|e| CliError::new(format!("Request failed: {e}")))?;
+            .map_err(transport_error("Request failed"))?;
         let status = resp.status().as_u16();
         let raw = resp
             .text()
             .await
-            .map_err(|e| CliError::new(format!("Failed reading doctor health body: {e}")))?;
+            .map_err(transport_error("Failed reading doctor health body"))?;
         if (200..300).contains(&status) {
             let parsed = serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null);
             return Ok(AdminDoctorHealthResponse::Ok(parsed));
@@ -453,23 +459,11 @@ impl ApiClient {
 
 /// Checks `^\d+\.\d+\.\d+$` for server version validation.
 pub fn is_semver_triplet(v: &str) -> bool {
-    let mut parts = v.split('.');
-    let Some(a) = parts.next() else {
-        return false;
-    };
-    let Some(b) = parts.next() else {
-        return false;
-    };
-    let Some(c) = parts.next() else {
-        return false;
-    };
-    parts.next().is_none()
-        && !a.is_empty()
-        && !b.is_empty()
-        && !c.is_empty()
-        && a.bytes().all(|x| x.is_ascii_digit())
-        && b.bytes().all(|x| x.is_ascii_digit())
-        && c.bytes().all(|x| x.is_ascii_digit())
+    let parts: Vec<&str> = v.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|x| x.is_ascii_digit()))
 }
 
 fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -502,14 +496,402 @@ fn extract_error_message(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::CliExitCode;
     use axum::{
         body::Bytes,
         extract::Path,
-        http::{HeaderMap as AxumHeaders, StatusCode},
+        http::{HeaderMap as AxumHeaders, Method, StatusCode, Uri},
         routing::{delete, get, post, put},
         Json, Router,
     };
+    use std::future::IntoFuture;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type Server = JoinHandle<std::io::Result<()>>;
+
+    /// Serves `app` on an ephemeral loopback port; returns its base URL and server task.
+    async fn serve(app: Router) -> Result<(String, Server), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        Ok((base, tokio::spawn(axum::serve(listener, app).into_future())))
+    }
+
+    /// Echoes the method, path, `APIKey` header and raw body of every request back as JSON.
+    async fn spawn_echo_server() -> Result<(String, Server), Box<dyn std::error::Error>> {
+        let echo = |method: Method, uri: Uri, headers: AxumHeaders, body: Bytes| async move {
+            Json(json!({
+                "method": method.as_str(),
+                "path": uri.path(),
+                "apiKey": headers.get("APIKey").and_then(|v| v.to_str().ok()),
+                "body": String::from_utf8_lossy(&body),
+            }))
+        };
+        serve(Router::new().fallback(echo)).await
+    }
+
+    /// Answers one GET with headers promising 100 body bytes, then hangs up after 11 of them.
+    async fn spawn_truncated_body_server() -> Result<(String, Server), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await?;
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            // A GET has no body: the request ends at the blank line after its headers.
+            while reader.read_line(&mut line).await? > 2 {
+                line.clear();
+            }
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"partial\":")
+                .await
+        });
+        Ok((base, server))
+    }
+
+    /// A loopback URL that refuses connections: its port stays bound to the returned socket,
+    /// which never listens, so no other test can start a server there while it is held.
+    fn refusing_url() -> Result<(String, tokio::net::TcpSocket), Box<dyn std::error::Error>> {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.bind("127.0.0.1:0".parse()?)?;
+        Ok((format!("http://{}", socket.local_addr()?), socket))
+    }
+
+    #[test]
+    fn redirect_from_an_origin_without_host_is_refused() -> TestResult {
+        assert!(!is_same_server_redirect(
+            &Url::parse("file:///tmp/oneuptime")?,
+            &Url::parse("http://oneuptime.local/api/version")?
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn semver_triplet_needs_exactly_three_numeric_parts() {
+        assert!(is_semver_triplet("0.0.0"));
+        assert!(!is_semver_triplet("18"));
+        assert!(!is_semver_triplet("18..0"));
+        assert!(!is_semver_triplet("18.7.x"));
+        assert!(!is_semver_triplet("1.2.3.4"));
+        assert!(!is_semver_triplet(""));
+    }
+
+    #[tokio::test]
+    async fn redirect_loops_are_cut_off_after_ten_requests() -> TestResult {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/api/loop",
+            get(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                async { (StatusCode::FOUND, [("location", "/api/loop")]) }
+            }),
+        );
+        let (base, server) = serve(app).await?;
+        let client = ApiClient::new(&base, "")?;
+        let err = client
+            .http
+            .get(format!("{base}/api/loop"))
+            .send()
+            .await
+            .err()
+            .ok_or("a redirect loop must fail")?;
+        assert!(err.is_redirect());
+        let cause = std::error::Error::source(&err).map(ToString::to_string);
+        assert_eq!(cause.as_deref(), Some("Too many redirects"));
+        assert_eq!(hits.load(Ordering::SeqCst), 10);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn redirect_to_another_server_names_the_refused_host() -> TestResult {
+        let app = Router::new().route(
+            "/api/away",
+            get(|| async { (StatusCode::FOUND, [("location", "https://evil.example/x")]) }),
+        );
+        let (base, server) = serve(app).await?;
+        let client = ApiClient::new(&base, "")?;
+        let err = client
+            .http
+            .get(format!("{base}/api/away"))
+            .send()
+            .await
+            .err()
+            .ok_or("a cross-server redirect must fail")?;
+        let cause = std::error::Error::source(&err).map(ToString::to_string);
+        assert_eq!(
+            cause.as_deref(),
+            Some("Refused redirect to different server: evil.example")
+        );
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unreachable_server_fails_with_request_failed() -> TestResult {
+        let (url, _bound) = refusing_url()?;
+        let client = ApiClient::new(url, "valid-key")?;
+        let err = client
+            .count("/incident", json!({}))
+            .await
+            .err()
+            .ok_or("nothing listens on the port")?;
+        assert!(
+            err.message.starts_with("Request failed: "),
+            "{}",
+            err.message
+        );
+        assert_eq!(err.status_code, None);
+        assert_eq!(err.exit_code(), CliExitCode::GeneralError);
+        assert!(err.hint().unwrap_or_default().contains("oneuptime doctor"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn admin_doctor_health_on_unreachable_server_fails_with_request_failed() -> TestResult {
+        let (url, _bound) = refusing_url()?;
+        let client = ApiClient::new(url, "valid-key")?;
+        let err = client
+            .get_admin_doctor_health()
+            .await
+            .err()
+            .ok_or("nothing listens on the port")?;
+        assert!(
+            err.message.starts_with("Request failed: "),
+            "{}",
+            err.message
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn response_body_cut_short_is_reported() -> TestResult {
+        let (base, server) = spawn_truncated_body_server().await?;
+        let err = ApiClient::new(&base, "")?
+            .get_server_version()
+            .await
+            .err()
+            .ok_or("a truncated body must fail")?;
+        assert!(
+            err.message.starts_with("Failed reading response body: "),
+            "{}",
+            err.message
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), server).await???;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn admin_doctor_health_body_cut_short_is_reported() -> TestResult {
+        let (base, server) = spawn_truncated_body_server().await?;
+        let err = ApiClient::new(&base, "valid-key")?
+            .get_admin_doctor_health()
+            .await
+            .err()
+            .ok_or("a truncated body must fail")?;
+        assert!(
+            err.message
+                .starts_with("Failed reading doctor health body: "),
+            "{}",
+            err.message
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), server).await???;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn api_key_that_cannot_be_a_header_is_refused_before_sending() -> TestResult {
+        // Nothing listens: a request that went out would fail with "Request failed" instead.
+        let (url, _bound) = refusing_url()?;
+        let client = ApiClient::new(url, "key-with\nnewline")?;
+        let err = client
+            .count("/incident", json!({}))
+            .await
+            .err()
+            .ok_or("a newline cannot travel in a header")?;
+        assert!(
+            err.message.starts_with("Invalid APIKey header: "),
+            "{}",
+            err.message
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ingestion_key_that_cannot_be_a_header_is_refused_before_sending() -> TestResult {
+        let (url, _bound) = refusing_url()?;
+        let err = ApiClient::post_ingest(
+            &url,
+            "ing\n123",
+            "/telemetry/change-events/v1/ingest",
+            json!({}),
+        )
+        .await
+        .err()
+        .ok_or("a newline cannot travel in a header")?;
+        assert!(
+            err.message.starts_with("Invalid ingestion key header: "),
+            "{}",
+            err.message
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_without_id_posts_to_the_collection_path() -> TestResult {
+        let (base, server) = spawn_echo_server().await?;
+        let resp = ApiClient::new(&base, "k")?
+            .read("/incident", "", json!({ "title": true }))
+            .await?;
+        assert_eq!(resp.body["method"], "POST");
+        assert_eq!(resp.body["path"], "/api/incident");
+        assert_eq!(resp.body["apiKey"], "k");
+        assert_eq!(resp.body["body"], r#"{"select":{"title":true}}"#);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn update_without_id_puts_to_the_collection_path() -> TestResult {
+        let (base, server) = spawn_echo_server().await?;
+        let resp = ApiClient::new(&base, "k")?
+            .update("/incident", "", json!({ "title": "New" }))
+            .await?;
+        assert_eq!(resp.body["method"], "PUT");
+        assert_eq!(resp.body["path"], "/api/incident");
+        assert_eq!(resp.body["body"], r#"{"data":{"title":"New"}}"#);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delete_without_id_and_with_empty_misc_props_sends_no_body() -> TestResult {
+        let (base, server) = spawn_echo_server().await?;
+        let resp = ApiClient::new(&base, "k")?
+            .delete("/incident", "", Some(json!({})))
+            .await?;
+        assert_eq!(resp.body["method"], "DELETE");
+        assert_eq!(resp.body["path"], "/api/incident");
+        assert_eq!(resp.body["body"], "");
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn create_leaves_out_empty_misc_data_props() -> TestResult {
+        let (base, server) = spawn_echo_server().await?;
+        let resp = ApiClient::new(&base, "k")?
+            .create("/incident", json!({ "title": "T" }), Some(json!({})))
+            .await?;
+        assert_eq!(resp.body["path"], "/api/incident");
+        assert_eq!(resp.body["body"], r#"{"data":{"title":"T"}}"#);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn empty_api_key_sends_no_api_key_header() -> TestResult {
+        let (base, server) = spawn_echo_server().await?;
+        let resp = ApiClient::new(&base, "")?
+            .count("/incident", json!({}))
+            .await?;
+        assert_eq!(resp.body["path"], "/api/incident/count");
+        assert_eq!(resp.body["apiKey"], Value::Null);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn successful_response_without_body_is_null() -> TestResult {
+        let (base, server) = serve(Router::new().fallback(|| async { StatusCode::OK })).await?;
+        let resp = ApiClient::new(&base, "k")?
+            .delete("/incident", "inc-1", None)
+            .await?;
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, Value::Null);
+        server.abort();
+        Ok(())
+    }
+
+    /// A refusal keeps the Retry-After it was sent, for a caller that sends the request again
+    /// (`dsym upload`); what the error prints is the same with or without one.
+    #[tokio::test]
+    async fn a_refusal_keeps_the_retry_after_it_was_sent() -> TestResult {
+        let app = Router::new()
+            .route(
+                "/asks-to-wait",
+                post(|| async {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "12")],
+                        Json(json!({ "error": "Too many uploads" })),
+                    )
+                }),
+            )
+            .route(
+                "/says-nothing",
+                post(|| async { (StatusCode::SERVICE_UNAVAILABLE, "") }),
+            );
+        let (base, server) = serve(app).await?;
+
+        let refused = ApiClient::post_ingest(&base, "key-1", "/asks-to-wait", json!({}))
+            .await
+            .err()
+            .ok_or("a 429 is an error")?;
+        assert_eq!(refused.retry_after.as_deref(), Some("12"));
+        assert_eq!(refused.message, "API error (429): Too many uploads");
+        let unprinted = CliError {
+            retry_after: None,
+            ..refused.clone()
+        };
+        for (json, color) in [(true, false), (false, false), (false, true)] {
+            assert_eq!(
+                refused.format_stderr(json, color),
+                unprinted.format_stderr(json, color)
+            );
+        }
+
+        let silent = ApiClient::post_ingest(&base, "key-1", "/says-nothing", json!({}))
+            .await
+            .err()
+            .ok_or("a 503 is an error")?;
+        assert_eq!(silent.status_code, Some(503));
+        assert_eq!(silent.retry_after, None);
+        server.abort();
+        Ok(())
+    }
+
+    #[test]
+    fn error_message_prefers_error_then_message_field() {
+        assert_eq!(
+            extract_error_message(r#"{"error":"Invalid API Key","message":"ignored"}"#),
+            "Invalid API Key"
+        );
+        assert_eq!(
+            extract_error_message(r#"{"message":"Rate limited"}"#),
+            "Rate limited"
+        );
+    }
+
+    #[test]
+    fn error_message_falls_back_to_the_trimmed_raw_body() {
+        assert_eq!(
+            extract_error_message(r#"{"error":"  "}"#),
+            r#"{"error":"  "}"#
+        );
+        assert_eq!(
+            extract_error_message(r#"{"detail":"no such field"}"#),
+            r#"{"detail":"no such field"}"#
+        );
+        assert_eq!(extract_error_message("  Bad Gateway \n"), "Bad Gateway");
+        assert_eq!(extract_error_message(" \n "), "Unknown error");
+    }
 
     #[test]
     fn redirect_policy_enforces_same_server() -> Result<(), Box<dyn std::error::Error>> {
@@ -682,13 +1064,7 @@ mod tests {
                 }),
             );
 
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let base = format!("http://{addr}");
+        let (base, server) = serve(app).await?;
         let client = ApiClient::new(&base, "valid-key")?;
         assert_eq!(client.base_url(), base);
         assert_eq!(
@@ -769,6 +1145,20 @@ mod tests {
         )
         .await?;
         assert_eq!(ing.body["ingested"], 1);
+
+        // A wrong ingestion key is an authentication failure (exit code 2)
+        let wrong_key = ApiClient::post_ingest(
+            &base,
+            "ing-wrong",
+            "/telemetry/change-events/v1/ingest",
+            json!({ "events": [] }),
+        )
+        .await
+        .err()
+        .ok_or("a wrong ingestion key must be refused")?;
+        assert_eq!(wrong_key.status_code, Some(401));
+        assert_eq!(wrong_key.message, "API error (401): bad token");
+        assert_eq!(wrong_key.exit_code(), CliExitCode::AuthError);
 
         let csv = client
             .post_api("/api/cloud-cost/export", json!({}), true)

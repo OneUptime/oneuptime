@@ -9,7 +9,7 @@
 use crate::client::ProbeApiClient;
 use crate::monitors::snmp::{
     compute_snmp_v3_hmac, decode_snmp_message, encode_snmp_v1_v2c_message, localize_snmp_v3_key,
-    SnmpMessage, SnmpV3AuthProtocol, SnmpVersion, PDU_GET_RESPONSE, PDU_INFORM_REQUEST,
+    SnmpV3AuthProtocol, SnmpV3Header, SnmpVersion, PDU_GET_RESPONSE, PDU_INFORM_REQUEST,
     PDU_TRAP_V1, PDU_TRAP_V2,
 };
 use crate::receivers::{normalize_source_ip, PerSourceRateLimiter};
@@ -79,8 +79,9 @@ pub fn parse_trap_datagram(
         ));
     }
 
-    if msg.version == SnmpVersion::V3 {
-        verify_v3_trap_auth(datagram, &msg, v3_users)?;
+    // The decoder attaches a USM header to every SNMPv3 message and to no other.
+    if let Some(ref usm) = msg.v3 {
+        verify_v3_trap_auth(datagram, usm, v3_users)?;
     }
 
     let is_inform = msg.pdu_tag == PDU_INFORM_REQUEST;
@@ -168,13 +169,9 @@ pub fn parse_trap_datagram(
 
 fn verify_v3_trap_auth(
     raw_datagram: &[u8],
-    msg: &SnmpMessage,
+    hdr: &SnmpV3Header,
     v3_users: &HashMap<String, SnmpV3TrapUser>,
 ) -> Result<(), String> {
-    let hdr = msg
-        .v3
-        .as_ref()
-        .ok_or_else(|| "missing SNMPv3 USM header".to_string())?;
     let user = v3_users
         .get(&hdr.user_name)
         .ok_or_else(|| format!("unknown SNMPv3 trap user '{}'", hdr.user_name))?;
@@ -193,22 +190,28 @@ fn verify_v3_trap_auth(
             return Err("SNMPv3 trap missing authentication digest".to_string());
         }
         let localized = localize_snmp_v3_key(passphrase, &hdr.engine_id, alg);
-        let mut zeroed = raw_datagram.to_vec();
-        if let Some(pos) = zeroed
-            .windows(hdr.auth_params.len())
-            .position(|w| w == hdr.auth_params.as_slice())
-        {
-            for b in &mut zeroed[pos..pos + hdr.auth_params.len()] {
-                *b = 0;
-            }
-        }
-        let expected = compute_snmp_v3_hmac(&localized, &zeroed, alg).map_err(|e| e.to_string())?;
+        let zeroed = zero_first_occurrence(raw_datagram, &hdr.auth_params);
+        // HMAC accepts keys of any length, so this cannot fail; an empty digest
+        // would be rejected by the length check below anyway.
+        let expected = compute_snmp_v3_hmac(&localized, &zeroed, alg).unwrap_or_default();
         if expected.len() != hdr.auth_params.len() || !bool::from(expected.ct_eq(&hdr.auth_params))
         {
             return Err("SNMPv3 trap HMAC verification failed".to_string());
         }
     }
     Ok(())
+}
+
+/// Copy of `data` with the first occurrence of `needle` overwritten by zeros: the
+/// RFC 3414 form of a message whose `msgAuthenticationParameters` are blanked
+/// before its HMAC is recomputed. `data` is returned unchanged if `needle` is absent.
+fn zero_first_occurrence(data: &[u8], needle: &[u8]) -> Vec<u8> {
+    let mut out = data.to_vec();
+    let found = data.windows(needle.len()).position(|w| w == needle);
+    if let Some(slot) = found.and_then(|pos| out.get_mut(pos..pos + needle.len())) {
+        slot.fill(0);
+    }
+    out
 }
 
 /// Stateful UDP SNMP Trap & Inform receiver with per-source rate limiting and batch forwarding.
@@ -317,16 +320,25 @@ impl SnmpTrapReceiver {
                         let _ = self.flush().await;
                     }
                 }
-                res = socket.recv_from(&mut buf) => {
-                    if let Ok((len, peer)) = res {
-                        if let Some(ack) = self.ingest_datagram(&buf[..len], peer) {
-                            let _ = socket.send_to(&ack, peer).await;
-                        }
-                        if self.buffered_count() >= self.flush_batch_size {
-                            let _ = self.flush().await;
-                        }
-                    }
-                }
+                res = socket.recv_from(&mut buf) => self.on_recv(&socket, res, &buf).await,
+            }
+        }
+    }
+
+    /// Handles one `recv_from` result: acknowledges informs, buffers the trap and
+    /// flushes early once a full batch is buffered. A failed receive is skipped.
+    async fn on_recv(
+        &self,
+        socket: &UdpSocket,
+        res: std::io::Result<(usize, SocketAddr)>,
+        buf: &[u8],
+    ) {
+        if let Ok((len, peer)) = res {
+            if let Some(ack) = self.ingest_datagram(&buf[..len], peer) {
+                let _ = socket.send_to(&ack, peer).await;
+            }
+            if self.buffered_count() >= self.flush_batch_size {
+                let _ = self.flush().await;
             }
         }
     }
@@ -335,16 +347,32 @@ impl SnmpTrapReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ProbeConfig;
     use crate::monitors::snmp::{
         encode_snmp_v1_trap, encode_snmp_v3_message, SnmpV1TrapPdu, SnmpValue, SnmpVarbind,
     };
-    use axum::{extract::State, routing::post, Json, Router};
-    use ou_config::EnvSource;
+    use crate::test_support::{joined, probe_client, spawn_ingest_collector};
+    use axum::http::StatusCode;
     use ou_runtime::ShutdownController;
-    use serde_json::{json, Value};
+    use serde_json::json;
     use std::net::Ipv4Addr;
-    use tokio::net::TcpListener;
+
+    const TRAP_BATCH_ROUTE: &str = "/probe-ingest/probe/snmp-trap/batch";
+    const ENGINE_ID: [u8; 5] = [0x80, 0x00, 0x1f, 0x88, 0x01];
+
+    fn v2c_trap(request_id: i64) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        Ok(encode_snmp_v1_v2c_message(
+            SnmpVersion::V2c,
+            "public",
+            PDU_TRAP_V2,
+            request_id,
+            0,
+            0,
+            &[SnmpVarbind {
+                oid: SNMP_TRAP_OID_VARBIND.to_string(),
+                value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.3".to_string()),
+            }],
+        )?)
+    }
 
     #[tokio::test]
     async fn snmp_trap_receiver_parses_v1_v2c_inform_v3_and_batches(
@@ -379,35 +407,9 @@ mod tests {
             "1.3.6.1.4.1.9.0.42"
         );
 
-        let received = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let rec_clone = Arc::clone(&received);
-        let app = Router::new()
-            .route(
-                "/probe-ingest/probe/snmp-trap/batch",
-                post(
-                    |State(st): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value>| async move {
-                        if let Some(arr) = body.get("snmpTraps").and_then(Value::as_array) {
-                            st.lock().extend(arr.iter().cloned());
-                        }
-                        Json(json!({ "ok": true }))
-                    },
-                ),
-            )
-            .with_state(rec_clone);
-        let tcp = TcpListener::bind("127.0.0.1:0").await?;
-        let base_url = format!("http://{}", tcp.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(tcp, app).await;
-        });
-
-        let env = EnvSource::from_pairs([
-            ("ONEUPTIME_URL", base_url.as_str()),
-            ("PROBE_ID", "probe-trap-1"),
-            ("PROBE_KEY", "a-strong-random-key-for-traps"),
-        ]);
-        let cfg = ProbeConfig::from_env(&env, None)?;
-        let client = ProbeApiClient::new(&cfg)?;
-        let receiver = SnmpTrapReceiver::new(client, 100);
+        let (base_url, received) =
+            spawn_ingest_collector(TRAP_BATCH_ROUTE, "snmpTraps", StatusCode::OK).await?;
+        let receiver = SnmpTrapReceiver::new(probe_client(&base_url)?, 100);
         receiver.set_v3_users(vec![SnmpV3TrapUser {
             user_name: "trapuser".to_string(),
             security_level: SnmpSecurityLevel::AuthNoPriv,
@@ -486,15 +488,14 @@ mod tests {
         sender.send_to(&v3_trap, udp_addr).await?;
 
         let mut bad_v3 = v3_trap.clone();
-        if let Some(last) = bad_v3.last_mut() {
-            *last ^= 0xff;
-        }
+        let last = bad_v3.len() - 1;
+        bad_v3[last] ^= 0xff;
         sender.send_to(&bad_v3, udp_addr).await?;
 
         tokio::time::sleep(Duration::from_millis(120)).await;
         let gate = ou_runtime::StartupGate::new("OneUptime", "done");
         shutdown.trigger(&gate);
-        let _ = task.await;
+        joined(task).await?;
 
         let got = received.lock().clone();
         assert_eq!(got.len(), 3, "expected v1 + v2c inform + valid v3 traps");
@@ -580,7 +581,7 @@ mod tests {
         assert!(parse_trap_datagram(&v3_empty_vb, "10.0.0.1", &users).is_err());
 
         // Rate-limited ingest_datagram & buffer eviction
-        let mut limited = SnmpTrapReceiver::new(ProbeApiClient::new(&cfg)?, 2); // per-source=1
+        let mut limited = SnmpTrapReceiver::new(probe_client(&base_url)?, 2); // per-source=1
         limited.max_buffer = 1;
         let _ = limited.ingest_datagram(&v1_pkt, "10.0.0.1:162".parse()?);
         assert_eq!(limited.buffered_count(), 1);
@@ -591,6 +592,105 @@ mod tests {
         // Different source allowed, triggers buffer eviction (max_buffer=1)
         let _ = limited.ingest_datagram(&v1_pkt, "10.0.0.2:162".parse()?);
         assert_eq!(limited.buffered_count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_v3_trap_claiming_authentication_without_a_digest_is_rejected(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut pkt = encode_snmp_v3_message(
+            9,
+            &ENGINE_ID,
+            1,
+            100,
+            "trapuser",
+            "",
+            None,
+            PDU_TRAP_V2,
+            99,
+            &[SnmpVarbind {
+                oid: SNMP_TRAP_OID_VARBIND.to_string(),
+                value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.1".to_string()),
+            }],
+        )?;
+        // Flip msgFlags from noAuthNoPriv|reportable (0x04) to authNoPriv (0x05)
+        // while leaving msgAuthenticationParameters empty.
+        let flags_at = pkt
+            .windows(3)
+            .position(|w| w == [0x04, 0x01, 0x04])
+            .ok_or("msgFlags not found")?;
+        pkt[flags_at + 2] = 0x05;
+        let users = HashMap::from([(
+            "trapuser".to_string(),
+            SnmpV3TrapUser {
+                user_name: "trapuser".to_string(),
+                security_level: SnmpSecurityLevel::AuthNoPriv,
+                auth: Some((SnmpV3AuthProtocol::Sha1, "trap-auth-secret".to_string())),
+            },
+        )]);
+        let err = parse_trap_datagram(&pkt, "10.0.0.1", &users).err();
+        assert_eq!(
+            err.as_deref(),
+            Some("SNMPv3 trap missing authentication digest")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn zeroing_the_auth_digest_touches_only_its_first_occurrence() {
+        assert_eq!(
+            zero_first_occurrence(&[1, 7, 7, 2, 7, 7], &[7, 7]),
+            vec![1, 0, 0, 2, 7, 7]
+        );
+        // A digest that is not in the message leaves it unchanged, so the
+        // recomputed HMAC simply fails to match.
+        assert_eq!(zero_first_occurrence(&[1, 2, 3], &[9, 9]), vec![1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn flush_reports_a_rejected_upload() -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, _) = spawn_ingest_collector(
+            TRAP_BATCH_ROUTE,
+            "snmpTraps",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await?;
+        let receiver = SnmpTrapReceiver::new(probe_client(&base_url)?, 100);
+        assert!(receiver
+            .ingest_datagram(&v2c_trap(1)?, "10.0.0.1:162".parse()?)
+            .is_none());
+        assert_eq!(receiver.buffered_count(), 1);
+        let err = receiver.flush().await.err().ok_or("flush should fail")?;
+        assert!(err.contains("500"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_full_batch_is_flushed_immediately_and_a_failed_receive_is_skipped(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, received) =
+            spawn_ingest_collector(TRAP_BATCH_ROUTE, "snmpTraps", StatusCode::OK).await?;
+        let mut receiver = SnmpTrapReceiver::new(probe_client(&base_url)?, 100);
+        receiver.flush_batch_size = 2;
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let peer: SocketAddr = "10.0.0.1:162".parse()?;
+
+        let first = v2c_trap(1)?;
+        receiver
+            .on_recv(&socket, Ok((first.len(), peer)), &first)
+            .await;
+        receiver
+            .on_recv(&socket, Err(std::io::Error::other("recv failed")), &[])
+            .await;
+        assert_eq!(receiver.buffered_count(), 1);
+        assert!(received.lock().is_empty());
+
+        let second = v2c_trap(2)?;
+        receiver
+            .on_recv(&socket, Ok((second.len(), peer)), &second)
+            .await;
+        assert_eq!(receiver.buffered_count(), 0);
+        assert_eq!(received.lock().len(), 2);
         Ok(())
     }
 }

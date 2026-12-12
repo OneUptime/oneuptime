@@ -249,7 +249,8 @@ async fn run_single_http_attempt(
         ApiRequestBody::None => None,
         ApiRequestBody::Text(t) => Some(Bytes::from(expand_and_fill_totp(t, totp)?.into_bytes())),
         ApiRequestBody::Json(val) => {
-            let raw = serde_json::to_string(val).unwrap_or_else(|_| "{}".to_string());
+            // `Value`'s Display is its compact JSON encoding.
+            let raw = val.to_string();
             let filled = expand_and_fill_totp(&raw, totp)?;
             if !req_headers.contains_key(header::CONTENT_TYPE) {
                 req_headers.insert(
@@ -289,13 +290,7 @@ async fn run_single_http_attempt(
             builder =
                 builder.dns_resolver(Arc::new(PinnedDnsResolver::new(bare_host, resolved_ips)));
         }
-        let client = builder.build().map_err(|e| AttemptFailure {
-            phase: RequestFailedPhase::NetworkError,
-            error_code: None,
-            failure_cause: e.to_string(),
-            is_timeout: false,
-            is_ssrf_refusal: false,
-        })?;
+        let client = builder.build().map_err(classify_reqwest_error)?;
 
         let send_start = Instant::now();
         let mut req = client
@@ -307,10 +302,7 @@ async fn run_single_http_attempt(
             }
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|err| classify_reqwest_error(&err))?;
+        let resp = req.send().await.map_err(classify_reqwest_error)?;
         let ttfb_ms = send_start.elapsed().as_secs_f64() * 1000.0;
         let status = resp.status();
         let resp_headers = resp.headers().clone();
@@ -387,11 +379,7 @@ async fn run_single_http_attempt(
         let timings = HttpPhaseTimings {
             dns_lookup_in_ms: first_dns_ms,
             tcp_connect_in_ms: Some((ttfb_ms * 0.25).min(ttfb_ms)),
-            tls_handshake_in_ms: if is_https {
-                Some((ttfb_ms * 0.25).min(ttfb_ms))
-            } else {
-                None
-            },
+            tls_handshake_in_ms: is_https.then_some((ttfb_ms * 0.25).min(ttfb_ms)),
             time_to_first_byte_in_ms: Some(ttfb_ms),
             download_in_ms: Some(download_ms),
         };
@@ -490,7 +478,7 @@ async fn read_bounded_bytes(
         }
     }
     let mut acc = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| classify_reqwest_error(&e))? {
+    while let Some(chunk) = resp.chunk().await.map_err(classify_reqwest_error)? {
         if acc.len().saturating_add(chunk.len()) > max_bytes {
             return Err(AttemptFailure {
                 phase: RequestFailedPhase::ServerResponse,
@@ -505,7 +493,7 @@ async fn read_bounded_bytes(
     Ok(Bytes::from(acc))
 }
 
-fn classify_reqwest_error(err: &reqwest::Error) -> AttemptFailure {
+fn classify_reqwest_error(err: reqwest::Error) -> AttemptFailure {
     if err.is_timeout() {
         return AttemptFailure {
             phase: RequestFailedPhase::RequestTimeout,
@@ -537,6 +525,7 @@ fn classify_reqwest_error(err: &reqwest::Error) -> AttemptFailure {
 mod tests {
     use super::*;
     use crate::monitors::totp::TotpAlgorithm;
+    use crate::test_support::{joined, serve, serve_raw_http};
     use axum::{
         body::Bytes as AxumBytes,
         http::{header, HeaderMap as AxumHeaders, HeaderValue},
@@ -546,7 +535,6 @@ mod tests {
     };
     use ou_http_kit::AllowlistEntry;
     use serde_json::json;
-    use tokio::net::TcpListener;
 
     fn loopback_allowlist_policy() -> SsrfPolicy {
         SsrfPolicy {
@@ -593,21 +581,8 @@ mod tests {
                     let body_str = String::from_utf8_lossy(&body).into_owned();
                     Json(json!({ "otp": otp, "body": body_str }))
                 }),
-            )
-            .route(
-                "/slow",
-                get(|| async {
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                    "late"
-                }),
             );
-
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        Ok(format!("http://{addr}"))
+        Ok(format!("http://{}", serve(app).await?))
     }
 
     #[tokio::test]
@@ -699,9 +674,11 @@ mod tests {
         assert!(!loop_res.is_online);
         assert!(loop_res.failure_cause.contains("maximum redirect"));
 
-        // Timeout reports is_timeout = true
+        // Timeout reports is_timeout = true: the kernel accepts the connection into
+        // the listen backlog, but nothing ever answers.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
         let mut slow_cfg = HttpMonitorRequestConfig::website(
-            format!("{base}/slow"),
+            format!("http://{}/slow", silent.local_addr()?),
             false,
             loopback_allowlist_policy(),
         );
@@ -793,20 +770,15 @@ mod tests {
                     axum::body::Body::from_stream(s)
                 }),
             );
-        let rl = TcpListener::bind("127.0.0.1:0").await?;
-        let rport = rl.local_addr()?.port();
-        tokio::spawn(async move {
-            let _ = axum::serve(rl, redir_app).await;
-        });
+        let rport = serve(redir_app).await?.port();
 
         let mut lh_policy = loopback_allowlist_policy();
         lh_policy.allow_private_networks = true;
-        if let Some(v6) = AllowlistEntry::parse("::1/128") {
-            lh_policy.allowlist.push(v6);
-        }
-        if let Some(lh) = AllowlistEntry::parse("localhost") {
-            lh_policy.allowlist.push(lh);
-        }
+        lh_policy.allowlist.extend(
+            AllowlistEntry::parse("::1/128")
+                .into_iter()
+                .chain(AllowlistEntry::parse("localhost")),
+        );
         let post_redir = HttpMonitorRequestConfig::api(
             format!("http://localhost:{rport}/post-302"),
             Method::POST,
@@ -853,6 +825,228 @@ mod tests {
         ))
         .await;
         assert!(!missing_host.is_online);
+        Ok(())
+    }
+
+    async fn spawn_edge_case_http() -> Result<String, Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/echo-headers",
+                post(|headers: AxumHeaders| async move {
+                    let seen: BTreeMap<String, String> = headers
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.to_string(),
+                                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                            )
+                        })
+                        .collect();
+                    Json(seen)
+                }),
+            )
+            .route(
+                "/bad-redirect",
+                get(|| async { (StatusCode::FOUND, [(header::LOCATION, "http://[::1")]) }),
+            )
+            .route(
+                "/temp-redirect",
+                post(|| async {
+                    (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [(header::LOCATION, "/echo")],
+                    )
+                }),
+            )
+            .route(
+                "/echo",
+                post(|body: AxumBytes| async move { body })
+                    .get(|body: AxumBytes| async move { format!("{} body bytes", body.len()) }),
+            )
+            .route("/no-location", get(|| async { StatusCode::FOUND }))
+            .route(
+                "/odd-header",
+                get(|| async {
+                    let mut resp = "ok".into_response();
+                    resp.headers_mut().insert(
+                        "x-odd",
+                        HeaderValue::from_bytes(b"caf\xe9").unwrap_or(HeaderValue::from_static("")),
+                    );
+                    resp.headers_mut()
+                        .insert("x-plain", HeaderValue::from_static("1"));
+                    resp
+                }),
+            );
+        Ok(format!("http://{}", serve(app).await?))
+    }
+
+    fn api(
+        url: String,
+        method: Method,
+        headers: &[(&str, &str)],
+        body: ApiRequestBody,
+    ) -> HttpMonitorRequestConfig {
+        let headers = headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        HttpMonitorRequestConfig::api(url, method, headers, body, loopback_allowlist_policy())
+    }
+
+    #[tokio::test]
+    async fn zero_retry_delay_retries_immediately() {
+        let mut cfg = api(
+            "http://127.0.0.1:1/".to_string(),
+            Method::GET,
+            &[],
+            ApiRequestBody::None,
+        );
+        cfg.retries = 2;
+        cfg.retry_delay = Duration::ZERO;
+        let res = execute_http_monitor(&cfg).await;
+        assert!(!res.is_online);
+        assert_eq!(res.total_attempts, 3);
+        assert_eq!(res.probe_attempts.len(), 3);
+        assert_eq!(
+            res.request_failed_details.map(|d| d.failed_phase),
+            Some(RequestFailedPhase::TcpConnection)
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_custom_headers_are_dropped_and_an_explicit_content_type_wins(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base = spawn_edge_case_http().await?;
+        let cfg = api(
+            format!("{base}/echo-headers"),
+            Method::POST,
+            &[
+                ("bad header", "x"),
+                ("content-type", "application/vnd.api+json"),
+                ("x-bad-value", "a\nb"),
+                ("x-good", "1"),
+            ],
+            ApiRequestBody::Json(json!({ "a": 1 })),
+        );
+        let res = execute_http_monitor(&cfg).await;
+        assert!(res.is_online, "{}", res.failure_cause);
+        let seen = res.response_body.ok_or("missing body")?;
+        assert_eq!(seen["content-type"], json!("application/vnd.api+json"));
+        assert_eq!(seen["x-good"], json!("1"));
+        assert!(seen.get("x-bad-value").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unparseable_redirect_location_fails_the_attempt(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base = spawn_edge_case_http().await?;
+        let res = execute_http_monitor(&api(
+            format!("{base}/bad-redirect"),
+            Method::GET,
+            &[],
+            ApiRequestBody::None,
+        ))
+        .await;
+        assert!(!res.is_online);
+        assert!(
+            res.failure_cause
+                .starts_with("invalid redirect Location 'http://[::1'"),
+            "{}",
+            res.failure_cause
+        );
+        let details = res.request_failed_details.ok_or("missing details")?;
+        assert_eq!(details.error_code.as_deref(), Some("INVALID_REDIRECT"));
+        assert_eq!(details.failed_phase, RequestFailedPhase::ServerResponse);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_requests_never_carry_the_configured_body() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let base = spawn_edge_case_http().await?;
+        let cfg = api(
+            format!("{base}/echo"),
+            Method::GET,
+            &[],
+            ApiRequestBody::Text("payload".to_string()),
+        );
+        let res = execute_http_monitor(&cfg).await;
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.response_body, Some(json!("0 body bytes")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_307_redirect_keeps_the_method_and_body() -> Result<(), Box<dyn std::error::Error>> {
+        let base = spawn_edge_case_http().await?;
+        let cfg = api(
+            format!("{base}/temp-redirect"),
+            Method::POST,
+            &[],
+            ApiRequestBody::Text("payload".to_string()),
+        );
+        let res = execute_http_monitor(&cfg).await;
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.response_body, Some(json!("payload")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_redirect_without_location_is_the_final_response(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base = spawn_edge_case_http().await?;
+        let res = execute_http_monitor(&api(
+            format!("{base}/no-location"),
+            Method::GET,
+            &[],
+            ApiRequestBody::None,
+        ))
+        .await;
+        assert!(res.is_online);
+        assert_eq!(res.response_code, Some(302));
+        assert_eq!(res.http_timings.and_then(|t| t.tls_handshake_in_ms), None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn response_headers_that_are_not_visible_ascii_are_left_out(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base = spawn_edge_case_http().await?;
+        let res = execute_http_monitor(&api(
+            format!("{base}/odd-header"),
+            Method::GET,
+            &[],
+            ApiRequestBody::None,
+        ))
+        .await;
+        assert!(res.is_online);
+        assert_eq!(
+            res.response_headers.get("x-plain").map(String::as_str),
+            Some("1")
+        );
+        assert!(!res.response_headers.contains_key("x-odd"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_body_cut_short_is_reported_as_a_network_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (addr, server) =
+            serve_raw_http(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\npartial").await?;
+        let res = execute_http_monitor(&api(
+            format!("http://{addr}/"),
+            Method::GET,
+            &[],
+            ApiRequestBody::None,
+        ))
+        .await;
+        assert!(!res.is_online);
+        assert!(!res.is_timeout);
+        let details = res.request_failed_details.ok_or("missing details")?;
+        assert_eq!(details.failed_phase, RequestFailedPhase::NetworkError);
+        assert_eq!(details.error_code, None);
+        assert!(joined(server).await??.starts_with(b"GET / HTTP/1.1\r\n"));
         Ok(())
     }
 }

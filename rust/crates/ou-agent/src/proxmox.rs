@@ -167,7 +167,8 @@ impl ProxmoxClient {
             .timeout(config.timeout)
             .danger_accept_invalid_certs(!config.verify_tls)
             .build()
-            .map_err(|e| AgentError::Http(format!("failed to build Proxmox HTTP client: {e}")))?;
+            // rustls + webpki roots: building only fails if the TLS backend itself is broken.
+            .map_err(std::io::Error::other)?;
         Ok(Self { config, http })
     }
 
@@ -486,6 +487,14 @@ fn push_gauge_if_nonempty(metrics: &mut Vec<Value>, name: &str, unit: &str, poin
     }
 }
 
+/// `PVE_VERIFY_SSL` truthiness: `true`, `1`, `yes` or `on` in any case.
+fn is_truthy_flag(raw: &str) -> bool {
+    matches!(
+        raw.to_ascii_lowercase().as_str(),
+        "true" | "1" | "yes" | "on"
+    )
+}
+
 /// Native Proxmox VE collector (`--collector=proxmox`).
 #[derive(Debug)]
 pub struct ProxmoxCollector {
@@ -537,9 +546,11 @@ impl Collector for ProxmoxCollector {
                 "PVE_HOST or PVE_NODES".to_string(),
             )));
         }
-        let verify_tls = ctx.env.get_non_empty("PVE_VERIFY_SSL").is_some_and(|v| {
-            matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on")
-        });
+        let verify_tls = ctx
+            .env
+            .get_non_empty("PVE_VERIFY_SSL")
+            .as_deref()
+            .is_some_and(is_truthy_flag);
         let client = ProxmoxClient::new(ProxmoxClientConfig {
             candidates,
             token_id: ctx.env.get_non_empty("PVE_API_TOKEN_ID"),
@@ -601,12 +612,162 @@ mod tests {
     use crate::framework::build_http_client;
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
+    use crate::test_support::joined;
     use axum::routing::{get, post};
     use axum::Router;
     use ou_config::EnvSource;
     use parking_lot::Mutex;
+    use std::future::IntoFuture;
+    use std::net::SocketAddr;
     use std::sync::Arc;
     use tokio::net::TcpListener;
+
+    /// Serves `app` on an ephemeral loopback port for the rest of the test.
+    async fn serve(app: Router) -> Result<SocketAddr, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok(addr)
+    }
+
+    /// Flattens an OTLP datapoint's `attributes` list into `key -> stringValue`.
+    fn attr_map(point: &Value) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for kv in point["attributes"].as_array().cloned().unwrap_or_default() {
+            let key = kv["key"].as_str().unwrap_or_default().to_string();
+            let val = kv["value"]["stringValue"].as_str().unwrap_or_default();
+            out.insert(key, val.to_string());
+        }
+        out
+    }
+
+    fn owned(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn pve_identity_leaves_unknown_prefixes_and_bare_ids_unscoped() {
+        assert_eq!(
+            derive_pve_identity("sdn/zone1"),
+            PveIdentityAttributes {
+                scope: None,
+                pve_type: None,
+                pve_id: Some("zone1".to_string()),
+            }
+        );
+        assert_eq!(
+            derive_pve_identity("orphan"),
+            PveIdentityAttributes {
+                scope: None,
+                pve_type: None,
+                pve_id: None,
+            }
+        );
+    }
+
+    #[test]
+    fn verify_ssl_flag_accepts_only_truthy_words() {
+        for raw in ["true", "TRUE", "1", "yes", "On"] {
+            assert!(is_truthy_flag(raw), "{raw} should enable TLS verification");
+        }
+        for raw in ["false", "0", "no", "off", "enabled"] {
+            assert!(
+                !is_truthy_flag(raw),
+                "{raw} should keep TLS verification off"
+            );
+        }
+    }
+
+    #[test]
+    fn auth_header_needs_both_a_token_id_and_a_secret() -> Result<(), Box<dyn std::error::Error>> {
+        let client = |id: Option<&str>, secret: Option<&str>| {
+            ProxmoxClient::new(ProxmoxClientConfig {
+                candidates: Vec::new(),
+                token_id: id.map(str::to_string),
+                token_secret: secret.map(str::to_string),
+                verify_tls: true,
+                timeout: Duration::from_secs(1),
+            })
+        };
+        assert_eq!(
+            client(Some(" monitor@pve!tok "), Some(" s3cret "))?
+                .auth_header()
+                .as_deref(),
+            Some("PVEAPIToken=monitor@pve!tok=s3cret")
+        );
+        assert_eq!(
+            client(Some("monitor@pve!tok"), Some("   "))?.auth_header(),
+            None
+        );
+        assert_eq!(client(Some("monitor@pve!tok"), None)?.auth_header(), None);
+        assert_eq!(client(Some("  "), Some("s3cret"))?.auth_header(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn otlp_metrics_skip_blank_ids_and_omit_attributes_a_resource_lacks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resources: Vec<ProxmoxResource> = serde_json::from_value(json!([
+            {"id": "", "type": "qemu", "status": "running"},
+            {"id": "qemu/100", "type": "qemu", "node": "pve1", "name": "web", "status": "stopped", "template": 1},
+            {"id": "storage/pve1/local", "type": "storage", "node": "pve1", "storage": "local", "status": "available"},
+            {"id": "sdn/zone1", "type": "sdn", "status": "ok"},
+            {"id": "cluster/main", "type": "cluster", "node": "pve1", "status": "ok"},
+            {"id": "orphan", "type": "pool", "status": "ok"}
+        ]))?;
+        let now = DateTime::from_timestamp(1_700_000_000, 0).ok_or("timestamp")?;
+        let payload = build_proxmox_otlp_metrics("lab", "1.2.3", &resources, now);
+
+        let metrics = payload
+            .pointer("/resourceMetrics/0/scopeMetrics/0/metrics")
+            .and_then(Value::as_array)
+            .ok_or("metrics array")?;
+        let names: Vec<&str> = metrics.iter().filter_map(|m| m["name"].as_str()).collect();
+        // Nobody reported cpu/mem/disk/uptime, so those gauges are left out entirely.
+        assert_eq!(names, vec!["pve_up", "pve_guest_info", "pve_storage_info"]);
+
+        let up = metrics[0]["gauge"]["dataPoints"]
+            .as_array()
+            .ok_or("pve_up points")?;
+        let values: Vec<f64> = up.iter().filter_map(|p| p["asDouble"].as_f64()).collect();
+        // The blank-id row is skipped; only running/online/available count as up.
+        assert_eq!(values, vec![0.0, 1.0, 0.0, 0.0, 0.0]);
+        assert!(up
+            .iter()
+            .all(|p| p["timeUnixNano"] == "1700000000000000000"));
+        assert_eq!(
+            attr_map(&up[2]),
+            owned(&[("id", "sdn/zone1"), ("pve.id", "zone1")])
+        );
+        assert_eq!(
+            attr_map(&up[3]),
+            owned(&[
+                ("id", "cluster/main"),
+                ("node", "pve1"),
+                ("pve.id", "main"),
+                ("pve.scope", "cluster"),
+            ])
+        );
+        assert_eq!(attr_map(&up[4]), owned(&[("id", "orphan")]));
+
+        let guest = attr_map(&metrics[1]["gauge"]["dataPoints"][0]);
+        assert_eq!(guest.get("template").map(String::as_str), Some("1"));
+        assert!(!guest.contains_key("hastate"));
+        let storage = attr_map(&metrics[2]["gauge"]["dataPoints"][0]);
+        assert_eq!(storage.get("storage").map(String::as_str), Some("local"));
+        assert!(!storage.contains_key("plugintype"));
+        assert_eq!(
+            payload["resourceMetrics"][0]["resource"]["attributes"],
+            json!([
+                {"key": "proxmox.cluster.name", "value": {"stringValue": "lab"}},
+                {"key": "oneuptime.agent.version", "value": {"stringValue": "1.2.3"}}
+            ])
+        );
+        Ok(())
+    }
 
     #[test]
     fn pve_identity_candidates_url_formatting_and_service_stripping_work() {
@@ -703,11 +864,7 @@ mod tests {
             "/api2/json/cluster/status",
             get(|| async { axum::Json(json!({"data":[{"type":"cluster","quorate":0}]})) }),
         );
-        let la = TcpListener::bind("127.0.0.1:0").await?;
-        let addr_a = la.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(la, app_a).await;
-        });
+        let addr_a = serve(app_a).await?;
 
         // Node B: quorate (quorate: 1) with resources
         let app_b = Router::new()
@@ -727,11 +884,7 @@ mod tests {
                     }))
                 }),
             );
-        let lb = TcpListener::bind("127.0.0.1:0").await?;
-        let addr_b = lb.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(lb, app_b).await;
-        });
+        let addr_b = serve(app_b).await?;
 
         let client = ProxmoxClient::new(ProxmoxClientConfig {
             candidates: vec![format!("http://{addr_a}"), format!("http://{addr_b}")],
@@ -748,7 +901,7 @@ mod tests {
         );
 
         // Run ProxmoxCollector end-to-end against mock OTLP
-        let exported = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let exported = Arc::new(Mutex::new(Vec::<String>::new()));
         let exp_clone = exported.clone();
         let otlp_app = Router::new().route(
             "/otlp/v1/metrics",
@@ -758,18 +911,12 @@ mod tests {
                     let mut dec = flate2::read::GzDecoder::new(&body[..]);
                     let mut text = String::new();
                     let _ = std::io::Read::read_to_string(&mut dec, &mut text);
-                    if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                        sink.lock().push(v);
-                    }
+                    sink.lock().push(text);
                     axum::http::StatusCode::OK
                 }
             }),
         );
-        let lt = TcpListener::bind("127.0.0.1:0").await?;
-        let otlp_addr = lt.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(lt, otlp_app).await;
-        });
+        let otlp_addr = serve(otlp_app).await?;
         let base_url = format!("http://{otlp_addr}");
 
         let mut env = EnvSource::new();
@@ -804,11 +951,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let _ = tx.send(true);
-        h.await??;
+        joined(h).await??;
 
-        let payloads = exported.lock();
-        assert!(!payloads.is_empty());
-        let serialized = payloads[0].to_string();
+        let first = exported.lock().first().cloned().ok_or("no OTLP export")?;
+        let serialized = serde_json::from_str::<Value>(&first)?.to_string();
         assert!(serialized.contains("proxmox.cluster.name"));
         assert!(serialized.contains("lab-pve"));
         assert!(serialized.contains("pve.scope"));
@@ -823,6 +969,8 @@ mod tests {
     async fn proxmox_no_token_probes_error_paths_and_missing_config(
     ) -> Result<(), Box<dyn std::error::Error>> {
         use axum::http::StatusCode;
+        // A status outside 100..=599 is not HTTP we understand: treat the node as unreachable.
+        let odd_status = StatusCode::from_u16(799)?;
 
         // Candidate dedup & blank skip + missing data quorate fallback
         assert_eq!(
@@ -859,12 +1007,12 @@ mod tests {
             .route(
                 "/badjson/api2/json/cluster/resources",
                 get(|| async { "not-json" }),
+            )
+            .route(
+                "/odd/api2/json/version",
+                get(move || async move { odd_status }),
             );
-        let l = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = l.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(l, app).await;
-        });
+        let addr = serve(app).await?;
 
         let no_tok = ProxmoxClient::new(ProxmoxClientConfig {
             candidates: vec![
@@ -891,6 +1039,10 @@ mod tests {
         );
         assert_eq!(
             no_tok.probe_candidate("http://127.0.0.1:1").await,
+            PveProbeLevel::Unreachable
+        );
+        assert_eq!(
+            no_tok.probe_candidate(&format!("http://{addr}/odd")).await,
             PveProbeLevel::Unreachable
         );
         // select_quorate_node picks /auth over unreachable & fallback

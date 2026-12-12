@@ -37,6 +37,11 @@ pub const DEFAULT_FALLBACK_CONCURRENCY: usize = 10;
 /// Default maximum concurrent batch flushes (`4`).
 pub const DEFAULT_MAX_CONCURRENT_FLUSHES: usize = 4;
 
+const BATCH_UNSUPPORTED_WARNING: &str =
+    "ingest-batch unsupported by control plane; falling back to /probe/response/ingest";
+const BATCH_SPLIT_WARNING: &str =
+    "batch rejected with 400/413; splitting and delivering items individually";
+
 /// Configuration knobs for `ProbeResponseBatcher`.
 #[derive(Debug, Clone)]
 pub struct BatcherConfig {
@@ -252,48 +257,43 @@ impl ProbeResponseBatcher {
     /// Forces every queued item to be flushed and waits until all in-flight batches finish.
     pub async fn flush(&self) {
         loop {
-            let (has_items, has_in_flight) = {
-                let guard = self.state.lock();
-                (!guard.items.is_empty(), guard.in_flight > 0)
-            };
-            if !has_items && !has_in_flight {
-                return;
-            }
-            if has_items {
-                self.spawn_drain();
-            }
+            // Created before the state is read, so a drain that finishes in between
+            // still wakes it (`notify_waiters` reaches every created `Notified`).
             let notified = self.drain_done.notified();
-            {
+            let has_items = {
                 let guard = self.state.lock();
                 if guard.items.is_empty() && guard.in_flight == 0 {
                     return;
                 }
+                !guard.items.is_empty()
+            };
+            if has_items {
+                self.spawn_drain();
             }
             notified.await;
         }
     }
 
+    /// Takes the next batch off the queue: at least one item, then more while the
+    /// batch stays within the item and byte caps.
     fn slice_next_batch(&self) -> Vec<QueuedItem> {
         let mut guard = self.state.lock();
-        if guard.items.is_empty() {
-            return Vec::new();
-        }
-        let mut batch = Vec::new();
+        // A zero batch size would never take anything and strand every caller.
+        let max_items = self.config.batch_size.max(1);
+        let mut batch: Vec<QueuedItem> = Vec::new();
         let mut batch_bytes = 0usize;
-        while let Some(front) = guard.items.front() {
-            if batch.len() >= self.config.batch_size {
+        while batch.len() < max_items {
+            let fits = |front: &mut QueuedItem| {
+                batch.is_empty()
+                    || batch_bytes.saturating_add(front.estimated_bytes)
+                        <= self.config.max_batch_bytes
+            };
+            let Some(item) = guard.items.pop_front_if(fits) else {
                 break;
-            }
-            if !batch.is_empty()
-                && batch_bytes.saturating_add(front.estimated_bytes) > self.config.max_batch_bytes
-            {
-                break;
-            }
-            if let Some(item) = guard.items.pop_front() {
-                batch_bytes = batch_bytes.saturating_add(item.estimated_bytes);
-                guard.queued_bytes = guard.queued_bytes.saturating_sub(item.estimated_bytes);
-                batch.push(item);
-            }
+            };
+            batch_bytes = batch_bytes.saturating_add(item.estimated_bytes);
+            guard.queued_bytes = guard.queued_bytes.saturating_sub(item.estimated_bytes);
+            batch.push(item);
         }
         if !batch.is_empty() {
             guard.in_flight = guard.in_flight.saturating_add(1);
@@ -358,10 +358,7 @@ impl ProbeResponseBatcher {
                         guard.batch_unsupported_until =
                             Some(Instant::now() + self.config.batch_fallback_ttl);
                     }
-                    tracing::warn!(
-                        %status,
-                        "ingest-batch unsupported by control plane; falling back to /probe/response/ingest"
-                    );
+                    tracing::warn!(%status, "{BATCH_UNSUPPORTED_WARNING}");
                     self.deliver_items_individually(batch).await;
                     self.fallback_deliveries.fetch_add(1, Ordering::Relaxed);
                     return;
@@ -371,11 +368,7 @@ impl ProbeResponseBatcher {
                         || status == StatusCode::PAYLOAD_TOO_LARGE)
                         && batch.len() > 1 =>
                 {
-                    tracing::warn!(
-                        %status,
-                        batch_len = batch.len(),
-                        "batch rejected with 400/413; splitting and delivering items individually"
-                    );
+                    tracing::warn!(%status, batch_len = batch.len(), "{BATCH_SPLIT_WARNING}");
                     self.deliver_items_individually(batch).await;
                     self.fallback_deliveries.fetch_add(1, Ordering::Relaxed);
                     return;
@@ -482,6 +475,8 @@ fn compute_retry_delay(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{capture_logs, joined, probe_client, serve};
+    use axum::http::HeaderMap;
     use axum::{
         extract::State,
         http::{header, HeaderValue},
@@ -492,7 +487,104 @@ mod tests {
     use ou_config::EnvSource;
     use serde_json::{json, Value};
     use std::sync::atomic::AtomicUsize;
-    use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A control plane whose ingest endpoints answer with scripted statuses (then 200).
+    #[derive(Clone)]
+    struct ScriptedIngest {
+        batch_statuses: Arc<Mutex<VecDeque<StatusCode>>>,
+        single_statuses: Arc<Mutex<VecDeque<StatusCode>>>,
+        /// Number of responses in each batch request received.
+        batch_sizes: Arc<Mutex<Vec<usize>>>,
+        single_calls: Arc<AtomicUsize>,
+        /// Every batch request waits for a permit here before it is answered.
+        gate: Arc<Semaphore>,
+    }
+
+    impl ScriptedIngest {
+        fn new(batch: &[StatusCode], single: &[StatusCode]) -> Self {
+            Self {
+                batch_statuses: Arc::new(Mutex::new(batch.iter().copied().collect())),
+                single_statuses: Arc::new(Mutex::new(single.iter().copied().collect())),
+                batch_sizes: Arc::default(),
+                single_calls: Arc::default(),
+                gate: Arc::new(Semaphore::new(Semaphore::MAX_PERMITS)),
+            }
+        }
+
+        fn closed_gate(self) -> Self {
+            Self {
+                gate: Arc::new(Semaphore::new(0)),
+                ..self
+            }
+        }
+
+        async fn start(&self) -> Result<ProbeApiClient, Box<dyn std::error::Error>> {
+            let app = Router::new()
+                .route(
+                    "/probe-ingest/probe/response/ingest-batch",
+                    post(scripted_batch),
+                )
+                .route("/probe-ingest/probe/response/ingest", post(scripted_single))
+                .with_state(self.clone());
+            probe_client(&format!("http://{}", serve(app).await?))
+        }
+    }
+
+    /// The status, with `Retry-After: 0` on a 429 so that retry is immediate.
+    fn scripted_reply(status: StatusCode) -> (StatusCode, HeaderMap) {
+        let mut headers = HeaderMap::new();
+        headers.extend(
+            (status == StatusCode::TOO_MANY_REQUESTS)
+                .then_some((header::RETRY_AFTER, HeaderValue::from_static("0"))),
+        );
+        (status, headers)
+    }
+
+    async fn scripted_batch(
+        State(st): State<ScriptedIngest>,
+        Json(body): Json<Value>,
+    ) -> (StatusCode, HeaderMap) {
+        let size = body["probeMonitorResponses"].as_array().map_or(0, Vec::len);
+        st.batch_sizes.lock().push(size);
+        let _permit = st.gate.acquire().await;
+        scripted_reply(
+            st.batch_statuses
+                .lock()
+                .pop_front()
+                .unwrap_or(StatusCode::OK),
+        )
+    }
+
+    async fn scripted_single(State(st): State<ScriptedIngest>) -> (StatusCode, HeaderMap) {
+        st.single_calls.fetch_add(1, Ordering::SeqCst);
+        scripted_reply(
+            st.single_statuses
+                .lock()
+                .pop_front()
+                .unwrap_or(StatusCode::OK),
+        )
+    }
+
+    fn quick_config() -> BatcherConfig {
+        BatcherConfig {
+            batch_size: 10,
+            flush_interval: Duration::ZERO,
+            max_queue_size: 100,
+            max_batch_bytes: DEFAULT_MAX_BATCH_BYTES,
+            max_retries: DEFAULT_MAX_RETRIES,
+            base_retry_delay: Duration::from_millis(1),
+            max_retry_delay: Duration::from_millis(50),
+            batch_fallback_ttl: DEFAULT_BATCH_FALLBACK_TTL,
+            fallback_concurrency: DEFAULT_FALLBACK_CONCURRENCY,
+            max_concurrent_flushes: DEFAULT_MAX_CONCURRENT_FLUSHES,
+        }
+    }
+
+    fn response(step_id: &str) -> ProbeMonitorResponse {
+        ProbeMonitorResponse::new("p1", "m1", step_id, "probe-test")
+    }
 
     #[derive(Clone, Default)]
     struct BatchServerState {
@@ -525,7 +617,6 @@ mod tests {
                     match *st.batch_mode.lock() {
                         "404" => StatusCode::NOT_FOUND.into_response(),
                         "413" => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-                        "400" => StatusCode::BAD_REQUEST.into_response(),
                         "500" => (
                             StatusCode::INTERNAL_SERVER_ERROR,
                             Json(json!({ "error": "boom" })),
@@ -557,12 +648,7 @@ mod tests {
             )
             .with_state(st);
 
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        Ok(format!("http://{addr}"))
+        Ok(format!("http://{}", serve(app).await?))
     }
 
     fn make_client(
@@ -703,6 +789,199 @@ mod tests {
         r1?;
         r2?;
         b_byte.flush().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn items_arriving_while_a_flush_timer_is_pending_share_its_batch() -> TestResult {
+        let ingest = ScriptedIngest::new(&[], &[]);
+        let config = BatcherConfig {
+            flush_interval: Duration::from_millis(20),
+            ..quick_config()
+        };
+        let batcher = ProbeResponseBatcher::new(ingest.start().await?, config);
+        let (first, second) = tokio::join!(
+            batcher.enqueue(response("s1"), "first"),
+            batcher.enqueue(response("s2"), "second")
+        );
+        first?;
+        second?;
+        assert_eq!(*ingest.batch_sizes.lock(), vec![2]);
+        assert_eq!(batcher.batches_delivered(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn batches_hold_at_most_batch_size_items() -> TestResult {
+        let ingest = ScriptedIngest::new(&[], &[]);
+        let config = BatcherConfig {
+            batch_size: 2,
+            flush_interval: Duration::from_secs(3600),
+            max_concurrent_flushes: 1,
+            ..quick_config()
+        };
+        let batcher = ProbeResponseBatcher::new(ingest.start().await?, config);
+        let flusher = batcher.clone();
+        let (a, b, c, ()) = tokio::join!(
+            batcher.enqueue(response("s1"), "a"),
+            batcher.enqueue(response("s2"), "b"),
+            batcher.enqueue(response("s3"), "c"),
+            async move { flusher.flush().await }
+        );
+        a?;
+        b?;
+        c?;
+        assert_eq!(*ingest.batch_sizes.lock(), vec![2, 1]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_zero_batch_size_still_delivers_one_item_at_a_time() -> TestResult {
+        // Regression: a batch size of 0 sliced empty batches forever and stranded callers.
+        let ingest = ScriptedIngest::new(&[], &[]);
+        let config = BatcherConfig {
+            batch_size: 0,
+            ..quick_config()
+        };
+        let batcher = ProbeResponseBatcher::new(ingest.start().await?, config);
+        let delivered = tokio::time::timeout(
+            Duration::from_secs(10),
+            batcher.enqueue(response("s1"), "check"),
+        )
+        .await?;
+        delivered?;
+        assert_eq!(*ingest.batch_sizes.lock(), vec![1]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn flush_waits_for_a_batch_already_in_flight() -> TestResult {
+        let ingest = ScriptedIngest::new(&[], &[]).closed_gate();
+        let batcher = ProbeResponseBatcher::new(ingest.start().await?, quick_config());
+        let caller = tokio::spawn({
+            let batcher = batcher.clone();
+            async move { batcher.enqueue(response("s1"), "check").await }
+        });
+        while ingest.batch_sizes.lock().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(batcher.pending_count(), 0);
+        let flush = tokio::spawn({
+            let batcher = batcher.clone();
+            async move { batcher.flush().await }
+        });
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(!flush.is_finished());
+        ingest.gate.add_permits(1);
+        joined(flush).await?;
+        joined(caller).await??;
+        assert_eq!(batcher.batches_delivered(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_delivery_abandoned_by_its_runtime_reports_a_closed_channel() -> TestResult {
+        // Accepts connections into its backlog but never answers them.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let client = probe_client(&format!("http://{}", silent.local_addr()?))?;
+        let config = BatcherConfig {
+            flush_interval: Duration::from_secs(3600),
+            ..quick_config()
+        };
+        let batcher = ProbeResponseBatcher::new(client, config);
+        let caller_rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        let caller = caller_rt.spawn({
+            let batcher = batcher.clone();
+            async move { batcher.enqueue(response("s1"), "check").await }
+        });
+        while batcher.pending_count() == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let flusher_rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        flusher_rt.spawn({
+            let batcher = batcher.clone();
+            async move { batcher.flush().await }
+        });
+        while batcher.pending_count() > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The batch now belongs to a delivery task on `flusher_rt`; shutting it down drops it.
+        flusher_rt.shutdown_background();
+        assert_eq!(
+            caller_rt.block_on(caller)?,
+            Err(BatcherError::DeliveryFailed {
+                what: "monitor".to_string(),
+                step_id: "s1".to_string(),
+                reason: "batcher channel closed".to_string(),
+            })
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_rejected_batch_is_split_logged_and_delivered_item_by_item() -> TestResult {
+        let ingest = ScriptedIngest::new(&[StatusCode::BAD_REQUEST], &[]);
+        let config = BatcherConfig {
+            flush_interval: Duration::from_millis(20),
+            ..quick_config()
+        };
+        let batcher = ProbeResponseBatcher::new(ingest.start().await?, config);
+        let (logs, _guard) = capture_logs();
+        let (first, second) = tokio::join!(
+            batcher.enqueue(response("s1"), "first"),
+            batcher.enqueue(response("s2"), "second")
+        );
+        first?;
+        second?;
+        assert_eq!(*ingest.batch_sizes.lock(), vec![2]);
+        assert_eq!(ingest.single_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(batcher.fallback_deliveries(), 1);
+        assert_eq!(logs.count(BATCH_SPLIT_WARNING), 1);
+        assert_eq!(logs.count("batch_len=2"), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn single_item_delivery_retries_transient_failures() -> TestResult {
+        let ingest = ScriptedIngest::new(
+            &[StatusCode::NOT_FOUND],
+            &[
+                StatusCode::TOO_MANY_REQUESTS,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ],
+        );
+        let batcher = ProbeResponseBatcher::new(ingest.start().await?, quick_config());
+        let (logs, _guard) = capture_logs();
+        batcher.enqueue(response("s1"), "check").await?;
+        assert_eq!(ingest.single_calls.load(Ordering::SeqCst), 3);
+        assert!(batcher.is_batch_fallback_active());
+        assert_eq!(logs.count(BATCH_UNSUPPORTED_WARNING), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn transport_failures_are_retried_then_reported() -> TestResult {
+        let config = BatcherConfig {
+            max_retries: 1,
+            ..quick_config()
+        };
+        let batcher = ProbeResponseBatcher::new(probe_client("http://127.0.0.1:1")?, config);
+        let res = batcher.enqueue(response("s1"), "the check").await;
+        let message = res.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(
+            message.starts_with(
+                "reporting check of the check step s1 to OneUptime failed: \
+                 control-plane transport error"
+            ),
+            "{message}"
+        );
+        assert_eq!(batcher.dropped_count(), 1);
         Ok(())
     }
 }

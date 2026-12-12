@@ -7,11 +7,13 @@
 //!   `collectedGroups`, and `unavailableGroups` (with `MissingPermission`, `NotSupportedByEngine`,
 //!   `Timeout`, `Error` and copy-pasteable `remediation` GRANTs).
 
+use crate::monitors::custom_code::js_number_to_string;
 use crate::wire::{
     DatabaseMetricGroupStatus, DatabaseMetricGroupUnavailableReason, DatabaseMonitorResponse,
     SqlMonitorResponse,
 };
 use async_trait::async_trait;
+use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::postgres::PgPoolOptions;
@@ -206,6 +208,14 @@ pub async fn run_sql_monitor<E: SqlEngineExecutor>(
     req: &SqlMonitorRequest,
     executor: &E,
 ) -> SqlMonitorResponse {
+    run_sql_monitor_with(req, executor).await
+}
+
+/// Non-generic body of [`run_sql_monitor`]: compiled once for every executor type.
+async fn run_sql_monitor_with(
+    req: &SqlMonitorRequest,
+    executor: &dyn SqlEngineExecutor,
+) -> SqlMonitorResponse {
     let start = Instant::now();
     if req.enforce_read_only {
         if let Err(reason) = validate_read_only_sql(&req.query) {
@@ -342,11 +352,13 @@ fn pg_cell_to_json(row: &sqlx::postgres::PgRow, idx: usize, type_name: &str) -> 
             .ok()
             .flatten()
             .map_or(Value::Null, |v| Value::Number(v.into())),
+        // node-postgres leaves a bigint as its text, so it never loses digits; the TS probe
+        // reported that text (`count(*)` is "5", not 5).
         "INT8" => row
             .try_get::<Option<i64>, _>(idx)
             .ok()
             .flatten()
-            .map_or(Value::Null, |v| Value::Number(v.into())),
+            .map_or(Value::Null, |v| Value::String(v.to_string())),
         "FLOAT4" => row
             .try_get::<Option<f32>, _>(idx)
             .ok()
@@ -359,12 +371,218 @@ fn pg_cell_to_json(row: &sqlx::postgres::PgRow, idx: usize, type_name: &str) -> 
             .flatten()
             .and_then(serde_json::Number::from_f64)
             .map_or(Value::Null, Value::Number),
+        // node-postgres left these as PostgreSQL's text; the TS probe reported that text.
+        "NUMERIC" => pg_binary_cell(row, idx)
+            .and_then(pg_numeric_text)
+            .map_or(Value::Null, Value::String),
+        "TIME" => pg_binary_cell(row, idx)
+            .and_then(pg_time_text)
+            .map_or(Value::Null, Value::String),
+        "TIMETZ" => pg_binary_cell(row, idx)
+            .and_then(pg_timetz_text)
+            .map_or(Value::Null, Value::String),
+        "UUID" => pg_binary_cell(row, idx)
+            .and_then(|bytes| uuid::Uuid::from_slice(bytes).ok())
+            .map_or(Value::Null, |uuid| Value::String(uuid.to_string())),
+        // It parsed these into Dates, which `coerceCell` reported as ISO strings.
+        "TIMESTAMP" | "TIMESTAMPTZ" => pg_binary_cell(row, idx)
+            .and_then(pg_timestamp_iso)
+            .map_or(Value::Null, Value::String),
+        "DATE" => pg_binary_cell(row, idx)
+            .and_then(pg_date_iso)
+            .map_or(Value::Null, Value::String),
+        // It parsed JSON with `JSON.parse` (see `pg_json_value`).
+        "JSON" => pg_binary_cell(row, idx)
+            .and_then(pg_json_value)
+            .unwrap_or(Value::Null),
+        // Binary JSONB is a format version byte (1) followed by the JSON text.
+        "JSONB" => pg_binary_cell(row, idx)
+            .and_then(|bytes| bytes.strip_prefix(&[1]))
+            .and_then(pg_json_value)
+            .unwrap_or(Value::Null),
+        "OID" => pg_binary_cell(row, idx)
+            .and_then(|bytes| Some(u32::from_be_bytes(bytes.try_into().ok()?)))
+            .map_or(Value::Null, |oid| Value::Number(oid.into())),
+        // node-postgres returned a Buffer, which `coerceCell` reported as a placeholder.
+        "BYTEA" => {
+            pg_binary_cell(row, idx).map_or(Value::Null, |_| Value::String("[binary]".to_string()))
+        }
         _ => row
             .try_get::<Option<String>, _>(idx)
             .ok()
             .flatten()
             .map_or(Value::Null, Value::String),
     }
+}
+
+/// The bytes of a non-NULL cell. Prepared statements, which the executor runs, return
+/// every cell in PostgreSQL's binary format.
+fn pg_binary_cell(row: &sqlx::postgres::PgRow, idx: usize) -> Option<&[u8]> {
+    row.try_get_raw(idx).ok()?.as_bytes().ok()
+}
+
+/// Seconds from the Unix epoch to 2000-01-01, PostgreSQL's epoch for binary dates and times.
+const PG_EPOCH_UNIX_SECONDS: i64 = 946_684_800;
+
+/// A binary NUMERIC as PostgreSQL prints it: a header of digit count, weight of the first
+/// digit, sign and display scale, then base-10000 digits.
+fn pg_numeric_text(bytes: &[u8]) -> Option<String> {
+    let word = |at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
+    let (count, weight, sign, scale) = (word(0)?, word(2)? as i16, word(4)?, word(6)?);
+    match sign {
+        0xC000 => return Some("NaN".to_string()),
+        0xD000 => return Some("Infinity".to_string()),
+        0xF000 => return Some("-Infinity".to_string()),
+        _ => {}
+    }
+    let digits = (0..usize::from(count))
+        .map(|i| word(8 + 2 * i))
+        .collect::<Option<Vec<u16>>>()?;
+    // The base-10000 digit worth 10000^(weight - position), zero beyond those stored.
+    let digit = |position: i32| {
+        usize::try_from(position)
+            .ok()
+            .and_then(|position| digits.get(position))
+            .copied()
+            .unwrap_or(0)
+    };
+    let mut text = String::from(if sign == 0x4000 { "-" } else { "" });
+    // The integer part runs from the first digit (or the units, below 1) to the units.
+    let units = i32::from(weight);
+    let first = units.min(0);
+    text.push_str(&digit(first).to_string());
+    for position in first + 1..=units {
+        text.push_str(&format!("{:04}", digit(position)));
+    }
+    if scale > 0 {
+        let mut fraction = String::new();
+        let mut position = units + 1;
+        while fraction.len() < usize::from(scale) {
+            fraction.push_str(&format!("{:04}", digit(position)));
+            position += 1;
+        }
+        fraction.truncate(usize::from(scale));
+        text.push('.');
+        text.push_str(&fraction);
+    }
+    Some(text)
+}
+
+/// `dt` as JavaScript's `Date.prototype.toISOString()` writes it.
+fn js_iso_string(dt: DateTime<Utc>) -> String {
+    let year = dt.year();
+    let year = if (0..=9999).contains(&year) {
+        format!("{year:04}")
+    } else {
+        format!("{year:+07}")
+    };
+    format!("{year}-{}", dt.format("%m-%dT%H:%M:%S%.3fZ"))
+}
+
+/// A binary TIMESTAMP or TIMESTAMPTZ (microseconds since 2000-01-01, UTC for TIMESTAMPTZ)
+/// as an ISO string. node-postgres read a TIMESTAMP in the probe's local time zone; this
+/// reads it as UTC, the zone the probe's container runs in by default. `infinity` has no
+/// date, as it had none in JavaScript.
+fn pg_timestamp_iso(bytes: &[u8]) -> Option<String> {
+    let micros = i64::from_be_bytes(bytes.try_into().ok()?);
+    let unix_micros = micros.checked_add(PG_EPOCH_UNIX_SECONDS * 1_000_000)?;
+    DateTime::from_timestamp_micros(unix_micros).map(js_iso_string)
+}
+
+/// A binary DATE (days since 2000-01-01) as the ISO string of its midnight.
+fn pg_date_iso(bytes: &[u8]) -> Option<String> {
+    let days = i64::from(i32::from_be_bytes(bytes.try_into().ok()?));
+    DateTime::from_timestamp(PG_EPOCH_UNIX_SECONDS + days * 86_400, 0).map(js_iso_string)
+}
+
+/// Microseconds since midnight as PostgreSQL prints a time: `HH:MM:SS[.ffffff]`.
+fn pg_time_of_day(micros: i64) -> String {
+    let (seconds, fraction) = (micros / 1_000_000, micros % 1_000_000);
+    let mut text = format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    );
+    if fraction != 0 {
+        text.push_str(format!(".{fraction:06}").trim_end_matches('0'));
+    }
+    text
+}
+
+/// A binary TIME as PostgreSQL prints it.
+fn pg_time_text(bytes: &[u8]) -> Option<String> {
+    Some(pg_time_of_day(i64::from_be_bytes(bytes.try_into().ok()?)))
+}
+
+/// A binary TIMETZ (the time, then the zone in seconds west of UTC) as PostgreSQL
+/// prints it: `HH:MM:SS[.ffffff]` and the offset as `+HH`, `+HH:MM` or `+HH:MM:SS`.
+fn pg_timetz_text(bytes: &[u8]) -> Option<String> {
+    let micros = i64::from_be_bytes(bytes.get(..8)?.try_into().ok()?);
+    let west = i32::from_be_bytes(bytes.get(8..)?.try_into().ok()?);
+    let offset = west.unsigned_abs();
+    let (hours, minutes, seconds) = (offset / 3600, offset / 60 % 60, offset % 60);
+    let sign = if west <= 0 { '+' } else { '-' };
+    let zone = match (minutes, seconds) {
+        (0, 0) => format!("{sign}{hours:02}"),
+        (_, 0) => format!("{sign}{hours:02}:{minutes:02}"),
+        _ => format!("{sign}{hours:02}:{minutes:02}:{seconds:02}"),
+    };
+    Some(format!("{}{zone}", pg_time_of_day(micros)))
+}
+
+/// A JSON cell as node-postgres parsed it and the TS probe's `coerceCell` reported it:
+/// a scalar as itself, an object or array as its `JSON.stringify` text.
+fn pg_json_value(text: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(text).ok()?;
+    match serde_json::from_str::<Value>(text).ok()? {
+        Value::Object(_) | Value::Array(_) => Some(Value::String(js_json_compact(text))),
+        scalar => Some(scalar),
+    }
+}
+
+/// `JSON.stringify(JSON.parse(text))` for valid JSON `text`: keys stay in order,
+/// whitespace goes, and strings and numbers are written as JavaScript writes them.
+/// (JavaScript also moves integer-like keys first and keeps one of repeated keys.)
+fn js_json_compact(text: &str) -> String {
+    let mut compact = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let token_len = match first {
+            '"' => json_string_len(rest),
+            '-' | '0'..='9' => rest
+                .find(|c: char| !matches!(c, '-' | '+' | '.' | 'e' | 'E' | '0'..='9'))
+                .unwrap_or(rest.len()),
+            _ => first.len_utf8(),
+        };
+        let (token, tail) = rest.split_at(token_len);
+        match first {
+            '"' => {
+                let value = serde_json::from_str::<String>(token).unwrap_or_default();
+                compact.push_str(&serde_json::to_string(&value).unwrap_or_default());
+            }
+            '-' | '0'..='9' => {
+                compact.push_str(&js_number_to_string(token.parse().unwrap_or_default()));
+            }
+            ' ' | '\t' | '\n' | '\r' => {}
+            _ => compact.push_str(token),
+        }
+        rest = tail;
+    }
+    compact
+}
+
+/// The length of the JSON string token (quotes included) that `text` starts with.
+fn json_string_len(text: &str) -> usize {
+    let mut escaped = false;
+    text.char_indices()
+        .skip(1)
+        .find(|&(_, c)| {
+            let closes = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            closes
+        })
+        .map_or(text.len(), |(at, _)| at + 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -417,6 +635,17 @@ pub async fn run_database_health_monitor<E: SqlEngineExecutor>(
     groups: &[CatalogMetricGroupQuery],
     timeout: Duration,
     executor: &E,
+) -> DatabaseMonitorResponse {
+    run_database_health_monitor_with(engine, connection_string, groups, timeout, executor).await
+}
+
+/// Non-generic body of [`run_database_health_monitor`]: compiled once for every executor type.
+async fn run_database_health_monitor_with(
+    engine: DatabaseEngine,
+    connection_string: &str,
+    groups: &[CatalogMetricGroupQuery],
+    timeout: Duration,
+    executor: &dyn SqlEngineExecutor,
 ) -> DatabaseMonitorResponse {
     let start = Instant::now();
     let baseline_query = match engine {
@@ -605,6 +834,8 @@ fn classify_group_error(
 mod tests {
     use super::*;
     use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     struct FakeSqlExecutor;
 
@@ -658,6 +889,39 @@ mod tests {
                 rows,
                 first_row_columns: vec!["cnt".to_string(), "label".to_string()],
             })
+        }
+    }
+
+    /// Driver that answers every query with one single-column row and does not report
+    /// the column order (`first_row_columns` is empty).
+    struct StaticRowExecutor {
+        column: &'static str,
+        value: Value,
+    }
+
+    #[async_trait]
+    impl SqlEngineExecutor for StaticRowExecutor {
+        async fn execute_query(
+            &self,
+            _req: &SqlMonitorRequest,
+        ) -> Result<RawSqlQueryOutput, String> {
+            let mut row = Map::new();
+            row.insert(self.column.to_string(), self.value.clone());
+            Ok(RawSqlQueryOutput {
+                rows: vec![row],
+                first_row_columns: Vec::new(),
+            })
+        }
+    }
+
+    fn sql_request(query: &str, connection_string: &str) -> SqlMonitorRequest {
+        SqlMonitorRequest {
+            engine: DatabaseEngine::Postgres,
+            connection_string: connection_string.to_string(),
+            query: query.to_string(),
+            max_rows: 10,
+            timeout: Duration::from_secs(5),
+            enforce_read_only: true,
         }
     }
 
@@ -783,8 +1047,480 @@ mod tests {
         assert!(!non_pg.is_online);
     }
 
+    #[test]
+    fn sanitize_db_error_without_connection_string_keeps_the_message() {
+        // An empty DSN must not be "redacted" (replacing "" would interleave the marker
+        // between every character of the message).
+        assert_eq!(
+            sanitize_db_error("connection refused (os error 111)", ""),
+            "connection refused (os error 111)"
+        );
+    }
+
     #[tokio::test]
-    async fn database_health_monitor_partial_collection_semantics() {
+    async fn sql_monitor_runs_mutating_queries_when_read_only_guard_is_disabled() {
+        let mut req = sql_request(
+            "DELETE FROM sessions WHERE expired RETURNING id",
+            "postgres://u@127.0.0.1/app",
+        );
+        req.enforce_read_only = false;
+        let res = run_sql_monitor(&req, &FakeSqlExecutor).await;
+        assert!(res.is_online);
+        assert_eq!(res.row_count, Some(3));
+        assert_eq!(res.is_rows_capped, Some(false));
+        assert_eq!(res.query_error, None);
+    }
+
+    #[tokio::test]
+    async fn sql_monitor_scalar_falls_back_to_first_value_without_column_order() {
+        let res = run_sql_monitor(
+            &sql_request(
+                "SELECT count(*) AS total FROM jobs",
+                "postgres://u@127.0.0.1/app",
+            ),
+            &StaticRowExecutor {
+                column: "total",
+                value: json!(17),
+            },
+        )
+        .await;
+        assert!(res.is_online);
+        assert_eq!(res.row_count, Some(1));
+        assert_eq!(res.scalar_value, Some(json!(17)));
+    }
+
+    // -- Fake PostgreSQL server (wire protocol v3) for the native sqlx executor ----------
+
+    /// Frames one backend message: type byte, big-endian length (including itself), body.
+    fn pg_message(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        out.extend_from_slice(&(body.len() as i32 + 4).to_be_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn pg_ready_for_query() -> Vec<u8> {
+        pg_message(b'Z', b"I")
+    }
+
+    /// AuthenticationOk + BackendKeyData + ReadyForQuery.
+    fn pg_startup_ok() -> Vec<u8> {
+        [
+            pg_message(b'R', &0i32.to_be_bytes()),
+            pg_message(b'K', &[0, 0, 0, 7, 0, 0, 0, 9]),
+            pg_ready_for_query(),
+        ]
+        .concat()
+    }
+
+    /// ErrorResponse carrying a severity, SQLSTATE code and message.
+    fn pg_error(severity: &str, code: &str, message: &str) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (field, value) in [
+            (b'S', severity),
+            (b'V', severity),
+            (b'C', code),
+            (b'M', message),
+        ] {
+            body.push(field);
+            body.extend_from_slice(value.as_bytes());
+            body.push(0);
+        }
+        body.push(0);
+        pg_message(b'E', &body)
+    }
+
+    /// RowDescription for `(column name, type OID)` pairs.
+    fn pg_row_description(columns: &[(&str, u32)]) -> Vec<u8> {
+        let mut body = (columns.len() as i16).to_be_bytes().to_vec();
+        for (name, type_oid) in columns {
+            body.extend_from_slice(name.as_bytes());
+            body.push(0);
+            body.extend_from_slice(&0u32.to_be_bytes()); // table OID
+            body.extend_from_slice(&0i16.to_be_bytes()); // column attribute number
+            body.extend_from_slice(&type_oid.to_be_bytes());
+            body.extend_from_slice(&(-1i16).to_be_bytes()); // type size
+            body.extend_from_slice(&(-1i32).to_be_bytes()); // type modifier
+            body.extend_from_slice(&0i16.to_be_bytes()); // format code
+        }
+        pg_message(b'T', &body)
+    }
+
+    /// DataRow of binary-format cells (`None` is SQL NULL).
+    fn pg_data_row(cells: &[Option<Vec<u8>>]) -> Vec<u8> {
+        let mut body = (cells.len() as i16).to_be_bytes().to_vec();
+        for cell in cells {
+            match cell {
+                Some(bytes) => {
+                    body.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
+                    body.extend_from_slice(bytes);
+                }
+                None => body.extend_from_slice(&(-1i32).to_be_bytes()),
+            }
+        }
+        pg_message(b'D', &body)
+    }
+
+    /// Replies to the extended-query flow (Parse/Describe/Bind/Execute/Close/Sync) of a
+    /// SELECT returning `rows`.
+    fn pg_select_replies(
+        columns: &[(&str, u32)],
+        rows: &[Vec<Option<Vec<u8>>>],
+    ) -> Vec<(u8, Vec<u8>)> {
+        let mut execute = Vec::new();
+        for row in rows {
+            execute.extend(pg_data_row(row));
+        }
+        execute.extend(pg_message(
+            b'C',
+            format!("SELECT {}\0", rows.len()).as_bytes(),
+        ));
+        vec![
+            (b'P', pg_message(b'1', &[])),
+            (
+                b'D',
+                [
+                    pg_message(b't', &0i16.to_be_bytes()),
+                    pg_row_description(columns),
+                ]
+                .concat(),
+            ),
+            (b'B', pg_message(b'2', &[])),
+            (b'E', execute),
+            (b'C', pg_message(b'3', &[])),
+            (b'S', pg_ready_for_query()),
+        ]
+    }
+
+    /// Serves one client: answers its StartupMessage with `startup_reply`, then every
+    /// frontend message with the reply registered for its type byte, until the client
+    /// sends Terminate or disconnects. Returns the frontend message types received.
+    async fn serve_fake_postgres(
+        listener: TcpListener,
+        startup_reply: Vec<u8>,
+        replies: Vec<(u8, Vec<u8>)>,
+    ) -> std::io::Result<Vec<u8>> {
+        let (mut sock, _) = listener.accept().await?;
+        let startup_len = sock.read_u32().await? as usize;
+        let mut startup = vec![0u8; startup_len - 4];
+        sock.read_exact(&mut startup).await?;
+        sock.write_all(&startup_reply).await?;
+        let mut received = Vec::new();
+        let mut tag = [0u8; 1];
+        while sock.read(&mut tag).await? == 1 && tag[0] != b'X' {
+            let len = sock.read_u32().await? as usize;
+            let mut body = vec![0u8; len - 4];
+            sock.read_exact(&mut body).await?;
+            received.push(tag[0]);
+            for (_, reply) in replies.iter().filter(|(t, _)| *t == tag[0]) {
+                sock.write_all(reply).await?;
+            }
+        }
+        Ok(received)
+    }
+
+    /// Starts the fake server and returns its task plus a DSN pointing at it.
+    async fn start_fake_postgres(
+        startup_reply: Vec<u8>,
+        replies: Vec<(u8, Vec<u8>)>,
+    ) -> std::io::Result<(tokio::task::JoinHandle<std::io::Result<Vec<u8>>>, String)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let dsn = format!(
+            "postgres://monitor:hunter2@{}/app?sslmode=disable",
+            listener.local_addr()?
+        );
+        let server = tokio::spawn(serve_fake_postgres(listener, startup_reply, replies));
+        Ok((server, dsn))
+    }
+
+    #[tokio::test]
+    async fn postgres_executor_projects_typed_columns_and_caps_rows(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let columns = [
+            ("healthy", 16),      // BOOL
+            ("replicas", 21),     // INT2
+            ("connections", 23),  // INT4
+            ("bytes", 20),        // INT8
+            ("load", 700),        // FLOAT4
+            ("lag_seconds", 701), // FLOAT8
+            ("role", 25),         // TEXT
+            ("note", 25),         // TEXT (NULL)
+            ("drift", 700),       // FLOAT4 NaN has no JSON representation
+        ];
+        let row = |connections: i32| {
+            vec![
+                Some(vec![1]),
+                Some(3i16.to_be_bytes().to_vec()),
+                Some(connections.to_be_bytes().to_vec()),
+                Some(9_000_000_000i64.to_be_bytes().to_vec()),
+                Some(1.5f32.to_be_bytes().to_vec()),
+                Some(2.25f64.to_be_bytes().to_vec()),
+                Some(b"primary".to_vec()),
+                None,
+                Some(f32::NAN.to_be_bytes().to_vec()),
+            ]
+        };
+        let rows = [row(42), row(43), row(44)];
+        let (server, dsn) =
+            start_fake_postgres(pg_startup_ok(), pg_select_replies(&columns, &rows)).await?;
+
+        let mut req = sql_request("SELECT * FROM health", &dsn);
+        req.max_rows = 1;
+        let res = run_sql_monitor(&req, &DefaultSqlExecutor).await;
+
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.row_count, Some(1));
+        assert_eq!(res.is_rows_capped, Some(true));
+        // scalarValue is the first column in database order, not alphabetical order.
+        assert_eq!(res.scalar_value, Some(json!(true)));
+        assert_eq!(
+            res.first_row.map(Value::Object),
+            Some(json!({
+                "healthy": true,
+                "replicas": 3,
+                "connections": 42,
+                "bytes": "9000000000",
+                "load": 1.5,
+                "lag_seconds": 2.25,
+                "role": "primary",
+                "note": null,
+                "drift": null,
+            }))
+        );
+        let received = tokio::time::timeout(Duration::from_secs(10), server).await???;
+        // The query went through Parse/Bind (a prepared statement), so PostgreSQL itself
+        // refuses to run multiple statements smuggled past the read-only guard.
+        assert!(received.contains(&b'P'));
+        assert!(received.contains(&b'B'));
+        Ok(())
+    }
+
+    // The bytes below are what PostgreSQL 15 sends for each value, from
+    // `encode(<type>_send(value), 'hex')`.
+
+    #[tokio::test]
+    async fn postgres_executor_reports_cells_the_way_the_ts_probe_did(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let columns = [
+            ("amount", 1700),   // NUMERIC 123.4500
+            ("at", 1184),       // TIMESTAMPTZ '2024-01-15 10:30:00.123456+00'
+            ("local_at", 1114), // TIMESTAMP '2024-01-15 10:30:00.5'
+            ("day", 1082),      // DATE '2024-01-15'
+            ("opens", 1083),    // TIME '10:30:00.5'
+            ("opens_tz", 1266), // TIMETZ '10:30:00+05:30'
+            ("id", 2950),       // UUID
+            ("doc", 3802),      // JSONB
+            ("raw_doc", 114),   // JSON
+            ("rel", 26),        // OID
+            ("blob", 17),       // BYTEA
+            ("missing", 2950),  // UUID (NULL)
+        ];
+        let mut row = Vec::new();
+        for cell in [
+            "0002000000000004007b1194",
+            "0002b1f843c09c40",
+            "0002b1f843c65b20",
+            "0000224c",
+            "00000008cd15db20",
+            "00000008cd0e3a00ffffb2a8",
+            "a0eebc999c0b4ef8bb6d6bb9bd380a11",
+            "017b2262223a20312c20226161223a205b312c20322e35302c2022782079225d7d",
+            "7b2262223a20312c2020226161223a20747275657d",
+            "000004eb",
+            "0102",
+        ] {
+            row.push(Some(hex::decode(cell)?));
+        }
+        row.push(None);
+        let (server, dsn) =
+            start_fake_postgres(pg_startup_ok(), pg_select_replies(&columns, &[row])).await?;
+
+        let res = run_sql_monitor(
+            &sql_request("SELECT * FROM cells", &dsn),
+            &DefaultSqlExecutor,
+        )
+        .await;
+
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.scalar_value, Some(json!("123.4500")));
+        assert_eq!(
+            res.first_row.map(Value::Object),
+            Some(json!({
+                "amount": "123.4500",
+                "at": "2024-01-15T10:30:00.123Z",
+                "local_at": "2024-01-15T10:30:00.500Z",
+                "day": "2024-01-15T00:00:00.000Z",
+                "opens": "10:30:00.5",
+                "opens_tz": "10:30:00+05:30",
+                "id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+                "doc": r#"{"b":1,"aa":[1,2.5,"x y"]}"#,
+                "raw_doc": r#"{"b":1,"aa":true}"#,
+                "rel": 1259,
+                "blob": "[binary]",
+                "missing": null,
+            }))
+        );
+        tokio::time::timeout(Duration::from_secs(10), server).await???;
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_cells_read_as_postgresql_prints_them() -> Result<(), Box<dyn std::error::Error>> {
+        for (sent, text) in [
+            ("0002000000000004007b1194", "123.4500"),
+            ("0001ffff40000003000a", "-0.001"),
+            ("00010001000000000001", "10000"),
+            ("0000000000000000", "0"),
+            ("0001fffd0000000a0064", "0.0000000001"),
+            ("000300010000000304d2162e2328", "12345678.900"),
+            ("00000000c0000000", "NaN"),
+            ("00000000d0000020", "Infinity"),
+            ("00000000f0000020", "-Infinity"),
+        ] {
+            assert_eq!(pg_numeric_text(&hex::decode(sent)?).as_deref(), Some(text));
+        }
+        // A header announcing a digit that is not there.
+        assert_eq!(pg_numeric_text(&hex::decode("0001000000000000")?), None);
+        Ok(())
+    }
+
+    #[test]
+    fn date_and_timestamp_cells_read_as_javascript_iso_strings(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // What `Date.prototype.toISOString()` returns for each, in Node v26.
+        for (sent, iso) in [
+            ("0002b1f843c09c40", Some("2024-01-15T10:30:00.123Z")),
+            ("ff1fc63d1bb12000", Some("0000-01-01T00:00:00.000Z")), // 0001-01-01 BC
+            ("0487db00298953d8", Some("+012345-06-07T08:09:10.999Z")),
+            ("7fffffffffffffff", None), // infinity
+            ("8000000000000000", None), // -infinity
+        ] {
+            assert_eq!(pg_timestamp_iso(&hex::decode(sent)?).as_deref(), iso);
+        }
+        assert_eq!(pg_timestamp_iso(&[0; 4]), None);
+        assert_eq!(
+            pg_date_iso(&hex::decode("0000224c")?).as_deref(),
+            Some("2024-01-15T00:00:00.000Z")
+        );
+        assert_eq!(pg_date_iso(&hex::decode("7fffffff")?), None); // infinity
+        assert_eq!(pg_date_iso(&hex::decode("80000000")?), None); // -infinity
+        assert_eq!(pg_date_iso(&[0; 8]), None);
+        Ok(())
+    }
+
+    #[test]
+    fn time_cells_read_as_postgresql_prints_them() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            pg_time_text(&hex::decode("00000008cd15db20")?).as_deref(),
+            Some("10:30:00.5")
+        );
+        assert_eq!(
+            pg_time_text(&hex::decode("000000141dd76000")?).as_deref(),
+            Some("24:00:00")
+        );
+        assert_eq!(pg_time_text(&[0; 4]), None);
+        for (sent, text) in [
+            ("00000008cd0e3a00ffffb2a8", "10:30:00+05:30"),
+            ("00000008cd100ec000007080", "10:30:00.12-08"),
+            ("00000008cd0e3a0000003147", "10:30:00-03:30:15"),
+        ] {
+            assert_eq!(pg_timetz_text(&hex::decode(sent)?).as_deref(), Some(text));
+        }
+        assert_eq!(pg_timetz_text(&[0; 4]), None);
+        assert_eq!(pg_timetz_text(&[0; 10]), None);
+        Ok(())
+    }
+
+    #[test]
+    fn json_cells_read_as_the_ts_probe_reported_them() {
+        // JSON.parse, then coerceCell: objects and arrays become their JSON.stringify
+        // text, as Node v26 writes it.
+        assert_eq!(
+            pg_json_value(
+                br#"{"s": "\u00e9\/\n", "n": -0.0, "e": 1E3, "big": 1e21, "small": 0.0000001}"#
+            ),
+            Some(json!(
+                r#"{"s":"é/\n","n":0,"e":1000,"big":1e+21,"small":1e-7}"#
+            ))
+        );
+        assert_eq!(pg_json_value(b"[ ]"), Some(json!("[]")));
+        assert_eq!(pg_json_value(b"42"), Some(json!(42)));
+        assert_eq!(pg_json_value(br#""text""#), Some(json!("text")));
+        assert_eq!(pg_json_value(b"null"), Some(Value::Null));
+        assert_eq!(pg_json_value(b"{"), None);
+        assert_eq!(pg_json_value(&[0xff]), None);
+    }
+
+    #[tokio::test]
+    async fn postgres_executor_reports_query_errors() -> Result<(), Box<dyn std::error::Error>> {
+        let (server, dsn) = start_fake_postgres(
+            pg_startup_ok(),
+            vec![
+                (
+                    b'P',
+                    pg_error(
+                        "ERROR",
+                        "42P01",
+                        "relation \"missing_table\" does not exist",
+                    ),
+                ),
+                (b'S', pg_ready_for_query()),
+            ],
+        )
+        .await?;
+
+        let res = run_sql_monitor(
+            &sql_request("SELECT * FROM missing_table", &dsn),
+            &DefaultSqlExecutor,
+        )
+        .await;
+
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(false));
+        assert!(
+            res.failure_cause
+                .contains("relation \"missing_table\" does not exist"),
+            "{}",
+            res.failure_cause
+        );
+        assert_eq!(res.query_error.as_deref(), Some(res.failure_cause.as_str()));
+        let received = tokio::time::timeout(Duration::from_secs(10), server).await???;
+        assert!(received.contains(&b'P'));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn postgres_executor_reports_authentication_failures_without_credentials(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (server, dsn) = start_fake_postgres(
+            pg_error(
+                "FATAL",
+                "28P01",
+                "password authentication failed for user \"monitor\"",
+            ),
+            Vec::new(),
+        )
+        .await?;
+
+        let res = run_sql_monitor(&sql_request("SELECT 1", &dsn), &DefaultSqlExecutor).await;
+
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(false));
+        assert!(
+            res.failure_cause
+                .contains("password authentication failed for user \"monitor\""),
+            "{}",
+            res.failure_cause
+        );
+        assert!(!res.failure_cause.contains("hunter2"));
+        let received = tokio::time::timeout(Duration::from_secs(10), server).await???;
+        assert!(received.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn database_health_monitor_partial_collection_semantics(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let groups = postgres_health_groups();
         let res = run_database_health_monitor(
             DatabaseEngine::Postgres,
@@ -808,18 +1544,16 @@ mod tests {
         let repl = res
             .unavailable_groups
             .iter()
-            .find(|g| g.group == "replication");
-        assert!(repl.is_some());
-        if let Some(r) = repl {
-            assert_eq!(
-                r.reason,
-                DatabaseMetricGroupUnavailableReason::MissingPermission
-            );
-            assert!(r
-                .remediation
-                .as_deref()
-                .is_some_and(|s| s.contains("GRANT pg_read_all_stats")));
-        }
+            .find(|g| g.group == "replication")
+            .ok_or("replication group should be unavailable")?;
+        assert_eq!(
+            repl.reason,
+            DatabaseMetricGroupUnavailableReason::MissingPermission
+        );
+        assert!(repl
+            .remediation
+            .as_deref()
+            .is_some_and(|s| s.contains("GRANT pg_read_all_stats")));
 
         // NotSupportedByEngine group classified cleanly
         let locks = res.unavailable_groups.iter().find(|g| g.group == "locks");
@@ -930,21 +1664,6 @@ mod tests {
         assert_eq!(azure.metrics.get("ok_str.val"), Some(&12.5));
         assert_eq!(azure.unavailable_groups.len(), 3);
 
-        // Live Postgres closed port fails cleanly through DefaultSqlExecutor
-        let pg_err = run_sql_monitor(
-            &SqlMonitorRequest {
-                engine: DatabaseEngine::Postgres,
-                connection_string: "postgres://u:p@127.0.0.1:1/db".to_string(),
-                query: "SELECT 1".to_string(),
-                max_rows: 10,
-                timeout: Duration::from_millis(200),
-                enforce_read_only: true,
-            },
-            &DefaultSqlExecutor,
-        )
-        .await;
-        assert!(!pg_err.is_online);
-
         // sanitize_db_error with embedded URI credentials, credential-free URI, and password/pwd tokens
         let s1 = sanitize_db_error(
             "failed connecting to postgres://admin:s3cr3t@db.internal:5432/prod and http://noauth.test password=abc pwd=xyz",
@@ -955,5 +1674,74 @@ mod tests {
         assert!(!s1.contains("s3cr3t"));
         assert!(!s1.contains("abc"));
         assert!(!s1.contains("xyz"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn health_monitor_reads_engine_version_from_first_column_when_unnamed() {
+        let res = run_database_health_monitor(
+            DatabaseEngine::Postgres,
+            "postgres://mon@127.0.0.1/db",
+            &[],
+            Duration::from_secs(1),
+            &StaticRowExecutor {
+                column: "server_version",
+                value: json!("PostgreSQL 15.6"),
+            },
+        )
+        .await;
+        assert!(res.is_online);
+        assert_eq!(res.engine_version.as_deref(), Some("PostgreSQL 15.6"));
+        assert_eq!(res.engine_platform, None);
+    }
+
+    #[tokio::test]
+    async fn health_monitor_labels_on_premises_mssql_as_sql_server() {
+        let res = run_database_health_monitor(
+            DatabaseEngine::Mssql,
+            "mssql://mon@127.0.0.1/db",
+            &[],
+            Duration::from_secs(1),
+            &StaticRowExecutor {
+                column: "version",
+                value: json!("Microsoft SQL Server 2022 (RTM) - 16.0.1000.6 (X64)"),
+            },
+        )
+        .await;
+        assert!(res.is_online);
+        assert_eq!(res.engine_platform.as_deref(), Some("SQL Server"));
+    }
+
+    #[tokio::test]
+    async fn health_monitor_reports_groups_without_numeric_values_as_not_supported() {
+        let res = run_database_health_monitor(
+            DatabaseEngine::Postgres,
+            "postgres://mon@127.0.0.1/db",
+            &[CatalogMetricGroupQuery {
+                group: "recovery".to_string(),
+                query: "SELECT pg_is_in_recovery() AS in_recovery".to_string(),
+                permission_remediation: None,
+            }],
+            Duration::from_secs(1),
+            &StaticRowExecutor {
+                column: "in_recovery",
+                value: json!(false),
+            },
+        )
+        .await;
+        assert!(res.is_online);
+        // A non-string baseline value is not a version.
+        assert_eq!(res.engine_version, None);
+        assert!(res.metrics.is_empty());
+        assert!(res.collected_groups.is_empty());
+        assert_eq!(
+            res.unavailable_groups,
+            vec![DatabaseMetricGroupStatus {
+                group: "recovery".to_string(),
+                reason: DatabaseMetricGroupUnavailableReason::NotSupportedByEngine,
+                message: "catalog view returned no numeric metrics".to_string(),
+                remediation: None,
+            }]
+        );
     }
 }

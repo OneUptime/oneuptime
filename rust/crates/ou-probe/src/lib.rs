@@ -12,4 +12,6 @@ pub mod daemon;
 pub mod ingress;
 pub mod monitors;
 pub mod receivers;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod wire;

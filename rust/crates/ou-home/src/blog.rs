@@ -4,10 +4,10 @@
 
 use crate::assets::{notify_indexnow_of_changed_posts, IndexNowSender};
 use crate::catalog::RecentBlogLink;
+use crate::templates::encode_uri_component;
 use chrono::{DateTime, NaiveDate};
 use flate2::read::GzDecoder;
 use parking_lot::RwLock;
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use pulldown_cmark::{html as cmark_html, Options as CmarkOptions, Parser as CmarkParser};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -75,18 +75,9 @@ pub fn blog_tag_slug(tag: &str) -> String {
     slug
 }
 
-fn encode_uri_segment(s: &str) -> String {
-    utf8_percent_encode(s, NON_ALPHANUMERIC)
-        .to_string()
-        .replace("%2D", "-")
-        .replace("%5F", "_")
-        .replace("%2E", ".")
-        .replace("%7E", "~")
-}
-
 /// Canonical page path `/blog/tag/<slug>` for a pre-normalized tag slug.
 pub fn blog_tag_page_path(slug: &str) -> String {
-    format!("/blog/tag/{}", encode_uri_segment(slug))
+    format!("/blog/tag/{}", encode_uri_component(slug))
 }
 
 /// Canonical RSS feed path `/blog/tag/<slug>/rss.xml`.
@@ -565,35 +556,46 @@ pub fn parse_git_commit_log(raw: &str) -> Vec<BlogHistoryCommit> {
 /// Precomputed IDF-weighted index over blog posts (ordered newest-first).
 #[derive(Debug, Default)]
 pub struct RelatedPostsIndex {
-    places_of_slug: HashMap<String, Vec<usize>>,
-    slugs_of_place: Vec<Vec<String>>,
+    /// Places of the posts carrying each distinct tag slug, by tag id.
+    places_of_tag: Vec<Vec<usize>>,
+    /// Ids of the distinct tag slugs of the post at each place.
+    tags_of_place: Vec<Vec<usize>>,
     place_of_file: HashMap<String, usize>,
 }
 
 impl RelatedPostsIndex {
     /// Builds the related-posts index from a newest-first list of `BlogPostHeader`.
     pub fn build(posts: &[BlogPostHeader]) -> Self {
-        let mut places_of_slug: HashMap<String, Vec<usize>> = HashMap::new();
-        let mut slugs_of_place = Vec::with_capacity(posts.len());
+        let mut tag_ids: HashMap<String, usize> = HashMap::new();
+        let mut places_of_tag: Vec<Vec<usize>> = Vec::new();
+        let mut tags_of_place = Vec::with_capacity(posts.len());
         let mut place_of_file = HashMap::with_capacity(posts.len());
 
         for (place, post) in posts.iter().enumerate() {
             place_of_file.entry(post.file_name.clone()).or_insert(place);
-            let mut slugs = Vec::new();
+            let mut tags = Vec::new();
             for tag in &post.tags {
                 let slug = blog_tag_slug(tag);
-                if slug.is_empty() || slugs.contains(&slug) {
+                if slug.is_empty() {
                     continue;
                 }
-                slugs.push(slug.clone());
-                places_of_slug.entry(slug).or_default().push(place);
+                let next_id = tag_ids.len();
+                let id = *tag_ids.entry(slug).or_insert(next_id);
+                if tags.contains(&id) {
+                    continue;
+                }
+                tags.push(id);
+                match places_of_tag.get_mut(id) {
+                    Some(places) => places.push(place),
+                    None => places_of_tag.push(vec![place]),
+                }
             }
-            slugs_of_place.push(slugs);
+            tags_of_place.push(tags);
         }
 
         Self {
-            places_of_slug,
-            slugs_of_place,
+            places_of_tag,
+            tags_of_place,
             place_of_file,
         }
     }
@@ -611,10 +613,8 @@ impl RelatedPostsIndex {
         let total = posts.len() as f64;
         let mut scores: HashMap<usize, f64> = HashMap::new();
 
-        for slug in &self.slugs_of_place[place] {
-            let Some(places) = self.places_of_slug.get(slug) else {
-                continue;
-            };
+        for &tag in &self.tags_of_place[place] {
+            let places = &self.places_of_tag[tag];
             let weight = (total / (places.len() as f64)).ln();
             if weight <= 0.0 {
                 continue;
@@ -785,6 +785,7 @@ pub struct BlogStore {
     blog_root: PathBuf,
     blog_history_root: Option<PathBuf>,
     home_url: String,
+    git_program: PathBuf,
     cache: RwLock<BlogCache>,
 }
 
@@ -795,8 +796,15 @@ impl BlogStore {
             blog_root,
             blog_history_root,
             home_url: home_url.trim_end_matches('/').to_string(),
+            git_program: PathBuf::from("git"),
             cache: RwLock::new(BlogCache::default()),
         }
+    }
+
+    /// Runs `program` instead of the `git` found on `PATH` when syncing the blog checkout.
+    pub fn with_git_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.git_program = program.into();
+        self
     }
 
     /// Clears all file-derived caches after a git pull while preserving accumulated git history.
@@ -899,13 +907,14 @@ impl BlogStore {
     pub fn related_posts(&self, file_name: &str) -> Vec<BlogPostHeader> {
         self.ensure_posts_loaded();
         let c = self.cache.read();
-        let Some(posts) = c.posts.as_deref() else {
-            return Vec::new();
-        };
-        let Some(ref index) = c.related_index else {
-            return Vec::new();
-        };
-        index.find_related(posts, file_name, RELATED_POSTS_LIMIT)
+        // Both are set together by `ensure_posts_loaded`; a pull clearing them in between
+        // reads as no related posts.
+        c.related_index
+            .as_ref()
+            .zip(c.posts.as_deref())
+            .map_or_else(Vec::new, |(index, posts)| {
+                index.find_related(posts, file_name, RELATED_POSTS_LIMIT)
+            })
     }
 
     /// Returns the updated date (`YYYY-MM-DD`) of a post when strictly later than `post_date`.
@@ -1009,8 +1018,9 @@ impl BlogStore {
         host: &str,
         indexnow_sender: Option<&IndexNowSender>,
     ) -> Result<usize, String> {
-        let before = git_rev_parse_head(&self.blog_root);
-        let pull = Command::new("git")
+        let git = self.git_program.as_path();
+        let before = git_rev_parse_head(git, &self.blog_root);
+        let pull = Command::new(git)
             .args(["-C", &self.blog_root.to_string_lossy(), "pull", "--ff-only"])
             .output()
             .map_err(|e| format!("failed to spawn git pull: {e}"))?;
@@ -1023,13 +1033,13 @@ impl BlogStore {
         }
         self.clear_caches_after_pull();
 
-        let after = git_rev_parse_head(&self.blog_root);
+        let after = git_rev_parse_head(git, &self.blog_root);
         if let (Some(from), Some(to)) = (before, after) {
             if from != to {
-                if let Some(commits) = git_log_range(&self.blog_root, &from, &to) {
+                if let Some(commits) = git_log_range(git, &self.blog_root, &from, &to) {
                     self.cache.write().history.add_commits(&commits, &to);
                 }
-                let changed = git_diff_names(&self.blog_root, &from, &to);
+                let changed = git_diff_names(git, &self.blog_root, &from, &to);
                 let accepted =
                     notify_indexnow_of_changed_posts(host, &changed, indexnow_sender).await;
                 return Ok(accepted);
@@ -1172,8 +1182,11 @@ impl BlogStore {
     }
 }
 
+/// One entry per tag slug, named the way most of its posts write it; on a tie, the way the
+/// newest of them does (`posts` is newest first), as `BlogPost.buildTagIndex` does.
 fn build_tag_index(posts: &[BlogPostHeader]) -> HashMap<String, BlogTagSummary> {
-    let mut counts: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    // Each slug's spellings in the order they are first met, with how many posts use them.
+    let mut spellings: HashMap<String, Vec<(String, usize)>> = HashMap::new();
     for post in posts {
         for raw_tag in &post.tags {
             let trimmed = raw_tag.trim();
@@ -1181,28 +1194,27 @@ fn build_tag_index(posts: &[BlogPostHeader]) -> HashMap<String, BlogTagSummary> 
             if slug.is_empty() {
                 continue;
             }
-            *counts
-                .entry(slug)
-                .or_default()
-                .entry(trimmed.to_string())
-                .or_insert(0) += 1;
+            let counts = spellings.entry(slug).or_default();
+            match counts.iter_mut().find(|(spelling, _)| spelling == trimmed) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((trimmed.to_string(), 1)),
+            }
         }
     }
-    let mut index = HashMap::with_capacity(counts.len());
-    for (slug, name_counts) in counts {
-        let best_name = name_counts
-            .into_iter()
-            .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
-            .map_or_else(|| slug.clone(), |(n, _)| n);
-        index.insert(
-            slug.clone(),
-            BlogTagSummary {
-                slug,
-                name: best_name,
-            },
-        );
-    }
-    index
+    spellings
+        .into_iter()
+        .map(|(slug, counts)| {
+            let mut name = String::new();
+            let mut name_count = 0;
+            for (spelling, count) in counts {
+                if count > name_count {
+                    name = spelling;
+                    name_count = count;
+                }
+            }
+            (slug.clone(), BlogTagSummary { slug, name })
+        })
+        .collect()
 }
 
 fn is_safe_segment(seg: &str) -> bool {
@@ -1266,8 +1278,8 @@ fn read_validation_metadata(path: &Path) -> (Option<String>, Option<String>) {
     (parsed.status, formatted_date)
 }
 
-fn git_rev_parse_head(repo: &Path) -> Option<String> {
-    let out = Command::new("git")
+fn git_rev_parse_head(git: &Path, repo: &Path) -> Option<String> {
+    let out = Command::new(git)
         .args(["-C", &repo.to_string_lossy(), "rev-parse", "HEAD"])
         .output()
         .ok()?;
@@ -1278,8 +1290,8 @@ fn git_rev_parse_head(repo: &Path) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-fn git_diff_names(repo: &Path, from: &str, to: &str) -> Vec<String> {
-    let out = Command::new("git")
+fn git_diff_names(git: &Path, repo: &Path, from: &str, to: &str) -> Vec<String> {
+    let out = Command::new(git)
         .args([
             "-C",
             &repo.to_string_lossy(),
@@ -1301,8 +1313,8 @@ fn git_diff_names(repo: &Path, from: &str, to: &str) -> Vec<String> {
     }
 }
 
-fn git_log_range(repo: &Path, from: &str, to: &str) -> Option<Vec<BlogHistoryCommit>> {
-    let out = Command::new("git")
+fn git_log_range(git: &Path, repo: &Path, from: &str, to: &str) -> Option<Vec<BlogHistoryCommit>> {
+    let out = Command::new(git)
         .args([
             "-C",
             &repo.to_string_lossy(),
@@ -1439,43 +1451,39 @@ mod tests {
         std::fs::create_dir_all(blog_root.join("posts/2026-10-03-typha-tuning"))?;
         std::fs::create_dir_all(&hist_root)?;
 
-        std::fs::write(
-            blog_root.join("Blogs.json"),
-            serde_json::to_string(&serde_json::json!([
-                {
-                    "post": "2026-10-01-rust-otel",
-                    "title": "Rust OpenTelemetry",
-                    "description": "Tracing in Rust",
-                    "tags": ["Rust", "OpenTelemetry"],
-                    "authorGitHubUsername": "alice"
-                },
-                {
-                    "post": "2026-10-02-typha-deep-dive",
-                    "title": "Typha Deep Dive",
-                    "description": "Calico Typha",
-                    "tags": ["Kubernetes", "Typha"],
-                    "authorGitHubUsername": "bob"
-                },
-                {
-                    "post": "2026-10-03-typha-tuning",
-                    "title": "Typha Tuning",
-                    "description": "Scaling Typha",
-                    "tags": ["Kubernetes", "Typha", "CI/CD"],
-                    "authorGitHubUsername": "alice"
-                }
-            ]))?,
-        )?;
-        std::fs::write(
-            blog_root.join("Authors.json"),
-            serde_json::to_string(&serde_json::json!({
-                "alice": {
-                    "name": "Alice Dev",
-                    "githubUrl": "https://github.com/alice",
-                    "profileImageUrl": "https://avatars.githubusercontent.com/alice",
-                    "bio": "Systems engineer"
-                }
-            }))?,
-        )?;
+        let blogs_json = serde_json::to_string(&serde_json::json!([
+            {
+                "post": "2026-10-01-rust-otel",
+                "title": "Rust OpenTelemetry",
+                "description": "Tracing in Rust",
+                "tags": ["Rust", "OpenTelemetry"],
+                "authorGitHubUsername": "alice"
+            },
+            {
+                "post": "2026-10-02-typha-deep-dive",
+                "title": "Typha Deep Dive",
+                "description": "Calico Typha",
+                "tags": ["Kubernetes", "Typha"],
+                "authorGitHubUsername": "bob"
+            },
+            {
+                "post": "2026-10-03-typha-tuning",
+                "title": "Typha Tuning",
+                "description": "Scaling Typha",
+                "tags": ["Kubernetes", "Typha", "CI/CD"],
+                "authorGitHubUsername": "alice"
+            }
+        ]))?;
+        std::fs::write(blog_root.join("Blogs.json"), blogs_json)?;
+        let authors_json = serde_json::to_string(&serde_json::json!({
+            "alice": {
+                "name": "Alice Dev",
+                "githubUrl": "https://github.com/alice",
+                "profileImageUrl": "https://avatars.githubusercontent.com/alice",
+                "bio": "Systems engineer"
+            }
+        }))?;
+        std::fs::write(blog_root.join("Authors.json"), authors_json)?;
         std::fs::write(blog_root.join("Tags.md"), "# Tags\n- Rust\n- Kubernetes\n")?;
         std::fs::write(
             blog_root.join("posts/2026-10-03-typha-tuning/README.md"),
@@ -1930,8 +1938,259 @@ mod tests {
         );
         no_hist_store.clear_caches_after_pull();
         assert!(no_hist_store.get_blog_post("2026-10-01-bare").is_some());
-        assert!(git_diff_names(no_hist_dir.path(), "HEAD", "HEAD").is_empty());
-        assert!(git_log_range(no_hist_dir.path(), "HEAD", "HEAD").is_none());
+        assert!(git_diff_names(Path::new("git"), no_hist_dir.path(), "HEAD", "HEAD").is_empty());
+        assert!(git_log_range(Path::new("git"), no_hist_dir.path(), "HEAD", "HEAD").is_none());
+        Ok(())
+    }
+
+    fn header(name: &str, tags: &[&str]) -> BlogPostHeader {
+        BlogPostHeader {
+            title: name.into(),
+            description: String::new(),
+            file_name: name.into(),
+            tags: tags.iter().map(ToString::to_string).collect(),
+            post_date: "2026-10-01".into(),
+            formatted_post_date: "Oct 1, 2026".into(),
+            blog_url: format!("/blog/post/{name}/view"),
+            author_git_hub_username: String::new(),
+            contributors: vec![],
+        }
+    }
+
+    #[test]
+    fn tag_name_is_the_most_used_spelling_and_the_newest_on_a_tie() {
+        // Newest first, as `ensure_posts_loaded` lists them.
+        let posts = [
+            header("p1", &["kubernetes", "OTel"]),
+            header("p2", &["Kubernetes", "otel"]),
+            header("p3", &["otel"]),
+        ];
+        let index = build_tag_index(&posts);
+        let name_of = |slug: &str| index.get(slug).map(|t| t.name.clone());
+        assert_eq!(name_of("kubernetes").as_deref(), Some("kubernetes"));
+        assert_eq!(name_of("otel").as_deref(), Some("otel"));
+        assert_eq!(index.len(), 2);
+    }
+
+    #[test]
+    fn related_posts_weigh_each_distinct_tag_once() {
+        let posts = [
+            header("a", &["Rust", "rust", "Otel"]),
+            header("b", &["Rust"]),
+            header("c", &["Otel", "Go"]),
+            header("d", &["Go"]),
+            header("e", &["Zig"]),
+        ];
+        let index = RelatedPostsIndex::build(&posts);
+        let names = |file: &str| -> Vec<String> {
+            index
+                .find_related(&posts, file, 5)
+                .into_iter()
+                .map(|p| p.file_name)
+                .collect()
+        };
+        // `a` shares one tag with `b` and one with `c`, equally rare: newer first.
+        assert_eq!(names("a"), ["b", "c"]);
+        assert_eq!(names("c"), ["a", "d"]);
+        assert!(names("e").is_empty());
+        assert!(names("missing").is_empty());
+    }
+
+    #[test]
+    fn duplicate_accept_ranges_count_at_their_highest_quality() {
+        assert!(client_prefers_markdown(Some(
+            "text/markdown;q=0.4, text/html;q=0.5, text/markdown;q=0.9"
+        )));
+        assert!(!client_prefers_markdown(Some(
+            "text/html;q=0.1, text/markdown;q=0.5, text/html;q=0.6"
+        )));
+        assert!(!client_prefers_markdown(Some(
+            "*/*;q=0.1, text/markdown;q=0.5, text/*;q=0.6"
+        )));
+    }
+
+    #[test]
+    fn readme_commits_with_unreadable_dates_count_but_set_no_day() {
+        let readme_commit = |post: &str, committed_at: &str| BlogHistoryCommit {
+            author_name: "Dev".into(),
+            author_email: "dev@example.com".into(),
+            committed_at: committed_at.into(),
+            files: vec![format!("posts/{post}/README.md")],
+        };
+        let mut hist = BlogPostHistory::new();
+        hist.add_commits(
+            &[
+                readme_commit("dated", "not-a-date"),
+                readme_commit("dated", "2026-10-05T10:00:00Z"),
+                readme_commit("undated", "not-a-date"),
+                readme_commit("undated", ""),
+            ],
+            &"a".repeat(40),
+        );
+        assert_eq!(hist.updated_date_of("dated").as_deref(), Some("2026-10-05"));
+        assert_eq!(hist.updated_date_of("undated"), None);
+    }
+
+    /// A bare remote with one post, a checkout of it, and a second post pushed after the
+    /// checkout was made: pulling in the checkout brings `posts/2026-10-02-b/README.md`.
+    struct GitBlogFixture {
+        dir: tempfile::TempDir,
+        work: PathBuf,
+    }
+
+    fn git(cwd: &Path, args: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Ada")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .output()?;
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        Ok(())
+    }
+
+    fn git_blog_fixture() -> Result<GitBlogFixture, Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let seed = dir.path().join("seed");
+        let work = dir.path().join("work");
+        git(
+            dir.path(),
+            &["init", "-q", "--bare", "-b", "main", "remote.git"],
+        )?;
+        git(dir.path(), &["clone", "-q", "remote.git", "seed"])?;
+        std::fs::create_dir_all(seed.join("posts/2026-10-01-a"))?;
+        std::fs::write(seed.join("posts/2026-10-01-a/README.md"), "# A\nBody")?;
+        git(&seed, &["add", "-A"])?;
+        git(&seed, &["commit", "-q", "--no-verify", "-m", "a"])?;
+        git(&seed, &["push", "-q", "origin", "HEAD:main"])?;
+        git(dir.path(), &["clone", "-q", "remote.git", "work"])?;
+        std::fs::create_dir_all(seed.join("posts/2026-10-02-b"))?;
+        std::fs::write(seed.join("posts/2026-10-02-b/README.md"), "# B\nNew")?;
+        git(&seed, &["add", "-A"])?;
+        git(&seed, &["commit", "-q", "--no-verify", "-m", "b"])?;
+        git(&seed, &["push", "-q", "origin", "HEAD:main"])?;
+        Ok(GitBlogFixture { dir, work })
+    }
+
+    /// An IndexNow sender that accepts everything and counts the URLs it was given.
+    fn counting_indexnow() -> (
+        IndexNowSender,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let urls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = urls.clone();
+        let sender: IndexNowSender = Box::new(move |req| {
+            seen.fetch_add(req.url_list.len(), std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(200) })
+        });
+        (sender, urls)
+    }
+
+    #[tokio::test]
+    async fn sync_reports_a_git_that_cannot_be_started() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = git_blog_fixture()?;
+        let missing = fixture.work.join("no-such-git");
+        let store = BlogStore::new(fixture.work.clone(), None, "https://oneuptime.com".into())
+            .with_git_program(&missing);
+        let err = store
+            .sync_from_git("oneuptime.com", None)
+            .await
+            .err()
+            .ok_or("sync succeeded without git")?;
+        assert!(err.starts_with("failed to spawn git pull:"), "{err}");
+        Ok(())
+    }
+
+    /// Writes an executable script from another process. Written from here, the file would be
+    /// open for writing in this process for a moment, and a child another test thread forked
+    /// then would hold it open until it execs, failing any run of it with "Text file busy".
+    #[cfg(unix)]
+    fn write_script(path: &Path, body: &str) -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$0""#])
+            .arg(path)
+            .arg(body)
+            .status()?;
+        assert!(written.success(), "could not write {}", path.display());
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sync_still_notifies_indexnow_when_the_pulled_history_cannot_be_read(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = git_blog_fixture()?;
+        let bin = tempdir()?;
+        let wrapper = bin.path().join("git-without-log");
+        // Every git command but `log` (`-C <repo> log ...`) goes to the real git.
+        write_script(
+            &wrapper,
+            "#!/bin/sh\n[ \"$3\" = log ] && exit 1\nexec git \"$@\"\n",
+        )?;
+        let store = BlogStore::new(fixture.work.clone(), None, "https://oneuptime.com".into())
+            .with_git_program(&wrapper);
+        let (sender, urls) = counting_indexnow();
+
+        let accepted = store.sync_from_git("oneuptime.com", Some(&sender)).await?;
+
+        assert_eq!(accepted, 1);
+        assert_eq!(urls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(fixture.work.join("posts/2026-10-02-b/README.md").is_file());
+        let history = &store.cache.read().history;
+        assert_eq!(history.commits_read, 0);
+        assert!(history.contributors_of("2026-10-02-b").is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sync_reads_pulled_history_and_notifies_indexnow(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = git_blog_fixture()?;
+        let store = BlogStore::new(fixture.work.clone(), None, "https://oneuptime.com".into());
+        let (sender, urls) = counting_indexnow();
+
+        assert_eq!(
+            store.sync_from_git("oneuptime.com", Some(&sender)).await?,
+            1
+        );
+
+        assert_eq!(urls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let history = &store.cache.read().history;
+        assert_eq!(history.commits_read, 1);
+        let names: Vec<String> = history
+            .contributors_of("2026-10-02-b")
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, ["Ada"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn first_pull_into_an_empty_checkout_sends_no_indexnow_notice(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = git_blog_fixture()?;
+        let root = fixture.dir.path();
+        let empty = root.join("empty");
+        git(root, &["init", "-q", "-b", "main", "empty"])?;
+        git(&empty, &["remote", "add", "origin", "../remote.git"])?;
+        git(&empty, &["config", "branch.main.remote", "origin"])?;
+        git(&empty, &["config", "branch.main.merge", "refs/heads/main"])?;
+        let store = BlogStore::new(empty.clone(), None, "https://oneuptime.com".into());
+        let (sender, urls) = counting_indexnow();
+
+        // Like `UpdateBlog.ts`: with no commit before the pull there is nothing to diff.
+        assert_eq!(
+            store.sync_from_git("oneuptime.com", Some(&sender)).await?,
+            0
+        );
+
+        assert!(empty.join("posts/2026-10-02-b/README.md").is_file());
+        assert_eq!(urls.load(std::sync::atomic::Ordering::SeqCst), 0);
         Ok(())
     }
 }

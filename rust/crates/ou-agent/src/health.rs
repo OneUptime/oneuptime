@@ -266,7 +266,7 @@ impl HealthState {
 }
 
 fn json_response(status: StatusCode, body: &Value, head_only: bool) -> Response {
-    let serialized = serde_json::to_string(body).unwrap_or_else(|_| "{}".to_string());
+    let serialized = body.to_string();
     let mut resp = if head_only {
         (status, "").into_response()
     } else {
@@ -331,7 +331,7 @@ async fn handle_healthz(method: Method, State(state): State<Arc<HealthState>>) -
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     };
-    let value = serde_json::to_value(&snap).unwrap_or_else(|_| json!({ "status": snap.status }));
+    let value = serde_json::to_value(&snap).unwrap_or_default();
     json_response(status, &value, head_only)
 }
 
@@ -341,7 +341,7 @@ async fn handle_status(method: Method, State(state): State<Arc<HealthState>>) ->
         Err(resp) => return resp,
     };
     let snap = state.snapshot();
-    let value = serde_json::to_value(&snap).unwrap_or_else(|_| json!({ "status": snap.status }));
+    let value = serde_json::to_value(&snap).unwrap_or_default();
     json_response(StatusCode::OK, &value, head_only)
 }
 
@@ -351,7 +351,7 @@ async fn handle_scrape_targets(method: Method, State(state): State<Arc<HealthSta
         Err(resp) => return resp,
     };
     let targets = state.scrape_targets();
-    let value = serde_json::to_value(&targets).unwrap_or_else(|_| json!([]));
+    let value = serde_json::to_value(&targets).unwrap_or_default();
     json_response(StatusCode::OK, &value, head_only)
 }
 
@@ -393,6 +393,7 @@ pub async fn start_health_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::joined;
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
@@ -486,7 +487,70 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
 
         let _ = tx.send(true);
-        handle.await?;
+        joined(handle).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn start_health_server_stops_at_once_when_shutdown_was_already_requested(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_tx, rx) = watch::channel(true);
+        let addr: SocketAddr = "127.0.0.1:0".parse()?;
+        let (_, handle) =
+            start_health_server(addr, Arc::new(HealthState::new("test-agent")), rx).await?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), handle).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn every_route_rejects_methods_other_than_get_and_head(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = health_router(Arc::new(HealthState::new("test-agent")));
+        for uri in [
+            "/",
+            "/healthz",
+            "/livez",
+            "/status/live",
+            "/status/ready",
+            "/status",
+            "/scrape-targets",
+        ] {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .body(Body::empty())?;
+            let resp = app.clone().oneshot(req).await?;
+            assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED, "{uri}");
+            assert_eq!(
+                resp.headers().get(header::ALLOW),
+                Some(&HeaderValue::from_static("GET, HEAD")),
+                "{uri}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn healthy_agent_answers_ok_on_root_and_healthz() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let app = health_router(Arc::new(HealthState::new("test-agent")));
+        for uri in ["/", "/healthz"] {
+            let (st, body) = call_route(&app, Method::GET, uri).await?;
+            assert_eq!(st, StatusCode::OK, "{uri}");
+            assert!(body.contains("\"status\":\"ok\""), "{uri}: {body}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn json_bodies_are_compact_and_uncacheable() -> Result<(), Box<dyn std::error::Error>> {
+        let resp = json_response(StatusCode::OK, &json!({ "a": [1, 2], "b": "x" }), false);
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL),
+            Some(&HeaderValue::from_static("no-store"))
+        );
+        let bytes = resp.into_body().collect().await?.to_bytes();
+        assert_eq!(&bytes[..], br#"{"a":[1,2],"b":"x"}"#);
         Ok(())
     }
 }

@@ -50,3 +50,4 @@ webpki-roots.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 tower.workspace = true
+tracing-subscriber.workspace = true
