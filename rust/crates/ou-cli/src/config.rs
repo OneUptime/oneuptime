@@ -105,22 +105,45 @@ impl ConfigManager {
             .map_err(|e| format!("Failed to write CLI config: {e}"))
     }
 
-    /// Writes `config` as pretty JSON into a file only its owner can read: a new file is
-    /// created `0600` and an existing one is narrowed to `0600` before the API keys go in
-    /// (as `packages/CLI` writes it with `mode: 0o600`), so they are never readable by others.
+    /// Writes `config` as pretty JSON into a file only its owner can read (`packages/CLI`
+    /// writes it with `mode: 0o600`), so the API keys are never readable by others.
     fn write_owner_only(&self, config: &CliConfig) -> std::io::Result<()> {
+        self.write_owner_only_with(config, write_config)
+    }
+
+    /// Writes the config with `write` into a new file beside it, created `0600`, which then
+    /// takes the config's place in one rename: an existing config, whatever its permissions,
+    /// is replaced by an owner-only file, and one that fails part way leaves the config as it
+    /// was rather than empty (which `load` reads as no contexts at all). A config that is a
+    /// link is written through to the file it names, as writing it in place would.
+    fn write_owner_only_with(
+        &self,
+        config: &CliConfig,
+        write: fn(&mut fs::File, &CliConfig) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let target = fs::canonicalize(&self.config_path).unwrap_or(self.config_path.clone());
+        let name = target.file_name().ok_or(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the config path names no file",
+        ))?;
+        let mut staged_name = std::ffi::OsString::from(".");
+        staged_name.push(name);
+        staged_name.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+        let staged = target.with_file_name(staged_name);
+
         let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&self.config_path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        let mut file = options.open(&staged)?;
+        let written = write(&mut file, config);
+        drop(file);
+        let replaced = written.and_then(|()| fs::rename(&staged, &target));
+        if replaced.is_err() {
+            // Nothing took the config's place: what was staged for it goes.
+            let _ = fs::remove_file(&staged);
         }
-        serde_json::to_writer_pretty(&mut file, config)?;
-        file.write_all(b"\n")
+        replaced
     }
 
     /// Adds or replaces a named context. Sets `current_context` only if it was empty.
@@ -288,6 +311,12 @@ impl ConfigManager {
     }
 }
 
+/// The config as JSON, two-space indented as `packages/CLI` writes it, and a line break.
+fn write_config(file: &mut fs::File, config: &CliConfig) -> std::io::Result<()> {
+    serde_json::to_writer_pretty(&mut *file, config)?;
+    file.write_all(b"\n")
+}
+
 /// Masks an API key for display (`abcd****wxyz` for keys > 8 chars, else `****`).
 pub fn mask_api_key(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
@@ -377,11 +406,14 @@ mod tests {
     #[test]
     fn save_reports_a_config_file_that_cannot_be_written() -> TestResult {
         let dir = tempdir()?;
-        let err = ConfigManager::new(dir.path().to_path_buf())
+        let folder = dir.path().join("config.json");
+        fs::create_dir(&folder)?;
+        let err = ConfigManager::new(folder)
             .save(&CliConfig::default())
             .err()
             .ok_or("a folder cannot be written as a file")?;
         assert!(err.starts_with("Failed to write CLI config: "), "{err}");
+        assert_eq!(file_names(dir.path())?, vec!["config.json"]);
         Ok(())
     }
 
@@ -405,6 +437,60 @@ mod tests {
             format!("{}\n", serde_json::to_string_pretty(&config)?)
         );
         assert_eq!(mgr.load(), config);
+        Ok(())
+    }
+
+    /// REGRESSION: the config was emptied when it was opened, before its permissions were set
+    /// and the JSON written, so when either failed (a file the user cannot chmod, a disk that
+    /// is full) the save failed with the file empty, and `load` read that as no contexts at all.
+    #[test]
+    fn a_save_that_fails_part_way_keeps_the_saved_contexts() -> TestResult {
+        let dir = tempdir()?;
+        let mgr = ConfigManager::new(dir.path().join("config.json"));
+        mgr.add_context(context("default"))?;
+        let saved = mgr.add_context(context("prod"))?;
+        let saved_text = fs::read_to_string(mgr.path())?;
+
+        let err = mgr
+            .write_owner_only_with(&CliConfig::default(), |_, _| {
+                Err(std::io::Error::other("No space left on device"))
+            })
+            .err()
+            .ok_or("the write was made to fail")?;
+
+        assert_eq!(err.to_string(), "No space left on device");
+        assert_eq!(fs::read_to_string(mgr.path())?, saved_text);
+        assert_eq!(mgr.load(), saved);
+        assert_eq!(file_names(dir.path())?, vec!["config.json"]);
+        Ok(())
+    }
+
+    /// The names in a folder, in order.
+    fn file_names(dir: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            names.push(entry?.file_name().to_string_lossy().into_owned());
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_writes_through_a_linked_config_to_the_file_it_names() -> TestResult {
+        let dir = tempdir()?;
+        let dotfiles = dir.path().join("dotfiles");
+        fs::create_dir(&dotfiles)?;
+        let real = dotfiles.join("oneuptime.json");
+        let mgr = ConfigManager::new(dir.path().join("config.json"));
+        ConfigManager::new(real.clone()).add_context(context("default"))?;
+        std::os::unix::fs::symlink(&real, mgr.path())?;
+
+        let saved = mgr.add_context(context("prod"))?;
+
+        assert_eq!(fs::read_link(mgr.path())?, real);
+        assert_eq!(ConfigManager::new(real).load(), saved);
+        assert_eq!(file_names(&dotfiles)?, vec!["oneuptime.json"]);
         Ok(())
     }
 
