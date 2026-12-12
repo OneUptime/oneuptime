@@ -869,19 +869,25 @@ async fn a_custom_fields_file_goes_to_whoever_may_read_its_record() -> TestResul
 /// tells nobody which files are there (Node's `CustomFieldFileAPI`): a
 /// kind of record that has no custom fields, ids that are not ids, a caller
 /// who cannot open the project, a record that is not there or whose custom
-/// fields they may not read, a file no file field of the record holds, and
-/// a file of another project - or of none - whatever the record says.
+/// fields they may not read, a file of the project no file field of the
+/// record holds, a file it holds that is gone, and a file of another
+/// project - or of none - whatever the record says.
 #[tokio::test]
 async fn a_custom_fields_file_is_not_found_for_anybody_who_may_not_read_it() -> TestResult {
     let fx = Fixture::new()?;
-    let held = [FILE, OTHER_FILE, RECORD];
+    let orphan = "f1000000-0000-4000-8000-000000000003";
+    let gone = "f1000000-0000-4000-8000-000000000004";
+    let unheld = "f1000000-0000-4000-8000-000000000005";
+    let held = [FILE, OTHER_FILE, orphan, gone];
     fx.store.insert_custom_field_record(incident_holding(&held));
     fx.store
         .insert_file(public_file(FILE, "contract.pdf", "application/pdf"));
+    fx.store
+        .insert_file(public_file(unheld, "unheld.pdf", "application/pdf"));
     let mut elsewhere = public_file(OTHER_FILE, "other.pdf", "application/pdf");
     elsewhere.project_id = Some(OTHER_PROJECT.to_string());
     fx.store.insert_file(elsewhere);
-    let mut nowhere = public_file(RECORD, "orphan.pdf", "application/pdf");
+    let mut nowhere = public_file(orphan, "orphan.pdf", "application/pdf");
     nowhere.project_id = None;
     fx.store.insert_file(nowhere);
     let held_elsewhere = format!("/api/custom-field-file/{OTHER_PROJECT}/incident/{RECORD}/{FILE}");
@@ -919,10 +925,10 @@ async fn a_custom_fields_file_is_not_found_for_anybody_who_may_not_read_it() -> 
             "/api/custom-field-file/{PROJECT}/incident/{missing_record}/{FILE}"
         ))
         .as_owner(),
-        fx.get(&custom_field_file("f1000000-0000-4000-8000-000000000099"))
-            .as_owner(),
+        fx.get(&custom_field_file(unheld)).as_owner(),
+        fx.get(&custom_field_file(gone)).as_owner(),
         fx.get(&custom_field_file(OTHER_FILE)).as_owner(),
-        fx.get(&custom_field_file(RECORD)).as_owner(),
+        fx.get(&custom_field_file(orphan)).as_owner(),
     ] {
         call.send()
             .await?
