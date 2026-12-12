@@ -2357,37 +2357,21 @@ pub fn extract_spki_bitstring(spki_der: &[u8]) -> Option<&[u8]> {
 /// Extracts the `SubjectPublicKeyInfo` `BIT STRING` bytes from a DER-encoded X.509 Certificate.
 pub fn extract_x509_cert_public_key_bitstring(cert_der: &[u8]) -> Option<&[u8]> {
     let (cert_tag, cert_body, _) = der_read_tlv(cert_der)?;
-    if cert_tag != 0x30 {
-        return None;
-    }
     let (tbs_tag, mut tbs_rest, _) = der_read_tlv(cert_body)?;
-    if tbs_tag != 0x30 {
+    if cert_tag != 0x30 || tbs_tag != 0x30 {
         return None;
     }
-    // Optional `[0] EXPLICIT version` tag = 0xA0
-    if tbs_rest.first() == Some(&0xA0) {
-        let (_, _, next) = der_read_tlv(tbs_rest)?;
-        tbs_rest = next;
+    // An optional `[0] EXPLICIT version` (absent in a v1 certificate), then
+    // serialNumber, signature, issuer, validity and subject come before the key.
+    let skipped = if tbs_rest.first() == Some(&0xA0) {
+        6
+    } else {
+        5
+    };
+    for _ in 0..skipped {
+        tbs_rest = der_read_tlv(tbs_rest)?.2;
     }
-    // Skip 5 fields: serialNumber, signature, issuer, validity, subject
-    for _ in 0..5 {
-        let (_, _, next) = der_read_tlv(tbs_rest)?;
-        tbs_rest = next;
-    }
-    // Next field is SubjectPublicKeyInfo SEQUENCE
-    let (spki_tag, spki_body, _) = der_read_tlv(tbs_rest)?;
-    if spki_tag != 0x30 {
-        return None;
-    }
-    let (alg_tag, _, rest) = der_read_tlv(spki_body)?;
-    if alg_tag != 0x30 {
-        return None;
-    }
-    let (bit_tag, bit_body, _) = der_read_tlv(rest)?;
-    if bit_tag != 0x03 || bit_body.len() < 2 || bit_body[0] != 0 {
-        return None;
-    }
-    Some(&bit_body[1..])
+    extract_spki_bitstring(tbs_rest)
 }
 
 /// Verifies SendGrid Signed Event Webhook (ECDSA P-256 SHA-256 over `timestamp + raw_body`).
@@ -2565,10 +2549,7 @@ pub fn is_valid_sns_signing_cert_url(raw_url: &str) -> bool {
     {
         return false;
     }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    if !is_amazon_sns_host(host) {
+    if !parsed.host_str().is_some_and(is_amazon_sns_host) {
         return false;
     }
     let path = parsed.path();
@@ -2667,6 +2648,15 @@ pub fn verify_amazon_sns_event<F>(
 where
     F: FnMut(&str) -> Result<String, String>,
 {
+    verify_sns_message(message, allowed_topic_arns, &mut read_certificate_pem)
+}
+
+/// [`verify_amazon_sns_event`] for any certificate reader, compiled once.
+fn verify_sns_message(
+    message: &Value,
+    allowed_topic_arns: &[String],
+    read_certificate_pem: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> EmailEventVerification {
     let Some(topic_arn) = message.get("TopicArn").and_then(Value::as_str) else {
         return EmailEventVerification::refused("SNS message missing TopicArn.");
     };
