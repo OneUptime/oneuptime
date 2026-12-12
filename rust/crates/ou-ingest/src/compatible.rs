@@ -271,9 +271,8 @@ async fn prometheus_remote_write(
             "OneUptime is temporarily busy; retry remote write.",
         )
             .into_response();
-        if let Ok(val) = HeaderValue::from_str(&retry.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, val);
-        }
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(retry));
         return Ok(resp);
     }
 
@@ -628,9 +627,8 @@ fn splunk_invalid_event(text: &str, code: u32, event_num: usize) -> Response {
 
 fn splunk_shed_response(retry_after: u64) -> Response {
     let mut resp = splunk_json(StatusCode::SERVICE_UNAVAILABLE, "Server is busy", 9);
-    if let Ok(val) = HeaderValue::from_str(&retry_after.max(1).to_string()) {
-        resp.headers_mut().insert(header::RETRY_AFTER, val);
-    }
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after.max(1)));
     resp
 }
 
@@ -1558,10 +1556,10 @@ fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelop
 
         let item_type = item_hdr.get("type").and_then(Value::as_str).unwrap_or("");
         let payload_slice = if let Some(len) = item_hdr.get("length").and_then(Value::as_u64) {
-            let len_usize =
-                usize::try_from(len).map_err(|_| "Sentry item length overflow.".to_string())?;
-            let end = pos
-                .checked_add(len_usize)
+            // A length that does not fit a usize runs past any body.
+            let end = usize::try_from(len)
+                .ok()
+                .and_then(|len| pos.checked_add(len))
                 .filter(|&e| e <= bytes.len())
                 .ok_or_else(|| "Sentry item payload truncated.".to_string())?;
             let slice = &bytes[pos..end];
