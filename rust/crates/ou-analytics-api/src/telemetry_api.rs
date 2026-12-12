@@ -1124,6 +1124,9 @@ async fn logs_export(
         .client
         .query_statement_json_values(&stmt, &QuerySettings::export())
         .await?;
+    // The port's own export (see the module doc). Its format is read in any
+    // case, and its cells are defused as the list export's are, where Node's
+    // streaming export compares the format exactly and only quotes cells.
     if format.eq_ignore_ascii_case("csv") {
         let cols = vec![
             "_id".into(),
