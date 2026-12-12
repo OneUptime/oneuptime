@@ -1,6 +1,9 @@
 //! Behaviour of `ou_ee::billing`: Stripe webhook signatures, the Stripe HTTP
 //! client against a scripted Stripe, and the billing routes.
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::{Request as AxumRequest, State};
@@ -9,6 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 use chrono::Utc;
 use http_body_util::BodyExt;
+use identity::{tenant, Header, Identities};
 use ou_ee::billing::{
     build_billing_router, sign_stripe_webhook_payload, verify_stripe_webhook_signature,
     BillingApiState, BillingError, BillingProvider, BillingSubscription, InvoicePaymentResult,
@@ -346,9 +350,93 @@ fn a_requires_action_error_never_prints_the_client_secret() {
     // The PaymentIntent's client secret completes the payment: it is handed
     // to the cardholder's browser, never written where errors are logged.
     let err = BillingError::RequiresAction {
-        payment_intent_client_secret: Some("pi_1_secret_abc".to_string()),
+        payment_intent_client_secret: Some(CLIENT_SECRET.to_string()),
     };
     assert_eq!(err.to_string(), "invoice requires customer authentication");
+    // Nor when the error itself is printed, as `{:?}` in a log line or a
+    // failed assertion prints it.
+    assert_eq!(
+        format!("{err:?}"),
+        "RequiresAction { has_payment_intent_client_secret: true, .. }"
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            BillingError::RequiresAction {
+                payment_intent_client_secret: None
+            }
+        ),
+        "RequiresAction { has_payment_intent_client_secret: false, .. }"
+    );
+    // The other errors print as they read.
+    assert_eq!(format!("{:?}", BillingError::Disabled), "Disabled");
+    assert_eq!(
+        format!("{:?}", BillingError::InvalidInput("x".to_string())),
+        r#"InvalidInput("x")"#
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            BillingError::InvalidWebhookSignature("y".to_string())
+        ),
+        r#"InvalidWebhookSignature("y")"#
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            BillingError::StripeApi {
+                status: 402,
+                message: "Your card was declined.".to_string()
+            }
+        ),
+        r#"StripeApi { status: 402, message: "Your card was declined." }"#
+    );
+}
+
+/// A PaymentIntent's client secret, as a Stripe refusal can carry it.
+const CLIENT_SECRET: &str = "never-print-this-client-secret-5f1a";
+
+#[tokio::test]
+async fn a_stripe_refusal_keeps_what_stripe_said_and_never_its_whole_answer() -> TestResult {
+    // A declined invoice payment answers with the PaymentIntent, client
+    // secret included. The error keeps only Stripe's sentence, as
+    // stripe-node's StripeError does.
+    let mock = MockStripe::default();
+    let declined = json!({"error": {
+        "code": "card_declined",
+        "message": "Your card was declined.",
+        "payment_intent": {"id": "pi_1", "client_secret": CLIENT_SECRET},
+    }});
+    mock.on(
+        "POST /subscriptions",
+        vec![
+            reply(402, declined),
+            reply(400, json!({"error": {"code": "x"}})),
+        ],
+    );
+    let stripe = stripe_with(&mock).await?;
+    let err = match stripe.subscribe_to_plan("cus_x", "price_p", 3, None).await {
+        Err(err) => err,
+        Ok(other) => return Err(format!("expected a refusal, got {other:?}").into()),
+    };
+    assert_eq!(
+        err,
+        BillingError::StripeApi {
+            status: 402,
+            message: "Your card was declined.".to_string()
+        }
+    );
+    assert!(!err.to_string().contains(CLIENT_SECRET));
+    assert!(!format!("{err:?}").contains(CLIENT_SECRET));
+    // A refusal that gives no sentence says so.
+    assert_eq!(
+        stripe.subscribe_to_plan("cus_x", "price_p", 3, None).await,
+        Err(BillingError::StripeApi {
+            status: 400,
+            message: "Stripe gave no reason".to_string()
+        })
+    );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -461,7 +549,7 @@ async fn a_5xx_on_every_attempt_returns_the_last_answer() -> TestResult {
         stripe.subscribe_to_metered_plan("cus_1", "price_m").await,
         Err(BillingError::StripeApi {
             status: 503,
-            message: "third".to_string()
+            message: "Invalid JSON received from the Stripe API".to_string()
         })
     );
     assert_eq!(mock.calls().len(), 3);
@@ -478,7 +566,7 @@ async fn a_4xx_is_final_and_never_retried() -> TestResult {
         stripe.subscribe_to_plan("cus_x", "price_p", 3, None).await,
         Err(BillingError::StripeApi {
             status: 400,
-            message: refusal.to_string()
+            message: "No such customer".to_string()
         })
     );
     assert_eq!(mock.calls().len(), 1);
@@ -953,7 +1041,7 @@ async fn a_cancellation_is_tried_three_times_on_the_1s_3s_ladder() -> TestResult
         stripe.cancel_subscription("sub_gone").await,
         Err(BillingError::StripeApi {
             status: 404,
-            message: "z".to_string()
+            message: "Invalid JSON received from the Stripe API".to_string()
         })
     );
     assert_eq!(mock.take_calls().len(), 3);
@@ -993,6 +1081,17 @@ async fn a_balance_read_waits_out_429s() -> TestResult {
         vec![reply(200, json!({"id": "cus_2"}))],
     );
     assert_eq!(stripe.get_customer_balance("cus_2").await?, 0);
+    // Stripe answers a deleted customer with a stub, which is no balance.
+    mock.on(
+        "GET /customers/cus_gone",
+        vec![reply(200, json!({"id": "cus_gone", "deleted": true}))],
+    );
+    assert_eq!(
+        stripe.get_customer_balance("cus_gone").await,
+        Err(BillingError::InvalidInput(
+            "Customer not found.".to_string()
+        ))
+    );
     Ok(())
 }
 
@@ -1012,7 +1111,7 @@ async fn a_balance_read_gives_up_after_four_429_retries() -> TestResult {
         stripe.get_customer_balance("cus_1").await,
         Err(BillingError::StripeApi {
             status: 429,
-            message: "still throttled".to_string()
+            message: "Invalid JSON received from the Stripe API".to_string()
         })
     );
     assert_eq!(mock.calls().len(), 1 + STRIPE_READ_429_MAX_RETRIES);
@@ -1025,7 +1124,10 @@ async fn a_balance_read_reports_refusals_and_bad_json() -> TestResult {
     mock.on(
         "GET /customers/cus_1",
         vec![
-            raw_reply(404, "No such customer"),
+            reply(
+                404,
+                json!({"error": {"code": "resource_missing", "message": "No such customer: 'cus_1'"}}),
+            ),
             raw_reply(200, "not json"),
         ],
     );
@@ -1034,7 +1136,7 @@ async fn a_balance_read_reports_refusals_and_bad_json() -> TestResult {
         stripe.get_customer_balance("cus_1").await,
         Err(BillingError::StripeApi {
             status: 404,
-            message: "No such customer".to_string()
+            message: "No such customer: 'cus_1'".to_string()
         })
     );
     assert!(matches!(
@@ -1113,21 +1215,31 @@ impl BillingProvider for FixedBalance {
     }
 }
 
+/// A project that may run pay-as-you-go work and has a Stripe customer.
+const PAYG: &str = "1b4d6a9e-0f3c-4a51-9a3e-5d2c7b8e9f01";
+/// A project paying by card, with no Stripe customer.
+const CARD: &str = "2c5e7b0f-1a4d-4b62-8b4f-6e3d8c9f0a12";
+
 fn billing_state(enabled: bool, balance: Result<i64, BillingError>) -> Arc<BillingApiState> {
     Arc::new(BillingApiState {
         is_billing_enabled: enabled,
         webhook_secret: "whsec_routes".to_string(),
         provider: Arc::new(FixedBalance(balance)),
         payg_allowed: RwLock::new(HashMap::from([
-            ("proj-payg".to_string(), true),
-            ("proj-card".to_string(), false),
+            (PAYG.to_string(), true),
+            (CARD.to_string(), false),
         ])),
-        project_customers: RwLock::new(HashMap::from([(
-            "proj-payg".to_string(),
-            "cus_payg".to_string(),
-        )])),
+        project_customers: RwLock::new(HashMap::from([(PAYG.to_string(), "cus_payg".to_string())])),
         handled_events: RwLock::new(Vec::new()),
     })
+}
+
+/// The billing routes over `state`, and the people who call them: both projects exist.
+fn billing_app(state: Arc<BillingApiState>) -> (Router, Identities) {
+    let ids = Identities::new();
+    ids.known_project(PAYG);
+    ids.known_project(CARD);
+    (build_billing_router(state, ids.auth()), ids)
 }
 
 async fn send(
@@ -1145,7 +1257,7 @@ async fn send(
     Ok((status, body))
 }
 
-fn get(uri: &str, headers: &[(&str, &str)]) -> Result<Request<Body>, axum::http::Error> {
+fn get(uri: &str, headers: &[Header]) -> Result<Request<Body>, axum::http::Error> {
     let mut req = Request::builder().uri(uri);
     for (name, value) in headers {
         req = req.header(*name, *value);
@@ -1178,12 +1290,18 @@ fn billing_state_debug_shows_only_whether_billing_is_on() {
 #[tokio::test]
 async fn the_webhook_route_takes_only_events_signed_with_the_secret() -> TestResult {
     let state = billing_state(true, Ok(0));
-    let app = build_billing_router(Arc::clone(&state));
+    let (app, _) = billing_app(Arc::clone(&state));
     let now = Utc::now().timestamp();
 
     let (status, body) = send(&app, webhook(b"{}", None)?).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body, json!({"error": "Missing stripe-signature header"}));
+    assert_eq!(body, json!({"error": "Missing Stripe signature header"}));
+    let (status, body) = send(&app, webhook(b"", Some("t=1,v1=00"))?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"error": "Missing raw body for webhook verification"})
+    );
 
     let forged = sign_stripe_webhook_payload(
         br#"{"id":"evt_f","type":"invoice.payment_failed"}"#,
@@ -1198,25 +1316,59 @@ async fn the_webhook_route_takes_only_events_signed_with_the_secret() -> TestRes
         )?,
     )
     .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        body,
-        json!({"error": "invalid webhook signature: no matching v1 signature"})
-    );
+    // stripe-node refuses both with an error that is not OneUptime's, which
+    // Node answers as a failure it cannot explain.
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, json!({"error": UNEXPLAINED}));
 
     let not_an_event: &'static [u8] = br#"{"object":"not an event"}"#;
     let sig = sign_stripe_webhook_payload(not_an_event, "whsec_routes", now)?;
-    let (status, body) = send(&app, webhook(not_an_event, Some(&sig))?).await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body, json!({"error": "Invalid webhook event JSON"}));
+    let mut request = webhook(not_an_event, Some(&sig))?;
+    request
+        .headers_mut()
+        .insert("x-request-id", "abcdef12-3456".parse()?);
+    let (status, body) = send(&app, request).await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body,
+        json!({
+            "error": "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: abcdef12.",
+            "reference": "abcdef12",
+        })
+    );
     assert!(state.handled_events.read().is_empty());
+
+    // Without a secret, nothing is checked; with billing off, nothing is done.
+    let unconfigured = Arc::new(BillingApiState {
+        is_billing_enabled: true,
+        webhook_secret: String::new(),
+        provider: Arc::new(FixedBalance(Ok(0))),
+        payg_allowed: RwLock::new(HashMap::new()),
+        project_customers: RwLock::new(HashMap::new()),
+        handled_events: RwLock::new(Vec::new()),
+    });
+    let (app, _) = billing_app(unconfigured);
+    let (status, body) = send(&app, webhook(b"{}", None)?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"error": "Billing webhook secret is not configured"})
+    );
+    let (app, _) = billing_app(billing_state(false, Ok(0)));
+    let (status, body) = send(&app, webhook(b"{}", None)?).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"message": "Billing is not enabled"}));
     Ok(())
 }
+
+/// Node's answer to a failure it cannot explain (`sendUnexplainedError`).
+const UNEXPLAINED: &str =
+    "The server ran into a problem it could not explain, so this did not finish. Try again in a moment.";
 
 #[tokio::test]
 async fn signed_events_are_acknowledged_and_billing_ones_recorded() -> TestResult {
     let state = billing_state(true, Ok(0));
-    let app = build_billing_router(Arc::clone(&state));
+    let (app, _) = billing_app(Arc::clone(&state));
     let now = Utc::now().timestamp();
     let events: [&'static [u8]; 7] = [
         br#"{"id":"evt_1","type":"payment_method.attached"}"#,
@@ -1250,70 +1402,130 @@ async fn signed_events_are_acknowledged_and_billing_ones_recorded() -> TestResul
     Ok(())
 }
 
+/// Node mounts `BillingAPI` whatever billing says: with billing off, the webhook
+/// takes nothing, the gate says every project may (`canUsePayAsYouGo`), and the
+/// balance route says billing is off.
 #[tokio::test]
-async fn billing_routes_are_absent_while_billing_is_off() -> TestResult {
-    let app = build_billing_router(billing_state(false, Ok(0)));
-    let (status, _) = send(&app, webhook(b"{}", Some("t=1,v1=00"))?).await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+async fn with_billing_off_the_routes_answer_as_node_does() -> TestResult {
+    let (app, ids) = billing_app(billing_state(false, Ok(0)));
+    let (status, body) = send(&app, webhook(b"{}", Some("t=1,v1=00"))?).await?;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({"message": "Billing is not enabled"}))
+    );
+    let admin = ids.master_admin()?;
+    for project in [PAYG, CARD] {
+        let (status, body) = send(
+            &app,
+            get("/billing/pay-as-you-go-status", &[admin, tenant(project)])?,
+        )
+        .await?;
+        assert_eq!((status, body), (StatusCode::OK, json!({"isAllowed": true})));
+    }
+    let (status, body) = send(
+        &app,
+        get("/billing/customer-balance", &[admin, tenant(PAYG)])?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"error": "Billing is not enabled for this server"})
+    );
+    // Still only for a signed-in caller.
+    let (status, _) = send(&app, get("/billing/customer-balance", &[tenant(PAYG)])?).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+/// The identity headers ou-ee once trusted are a client's words: a request that
+/// carries them and nothing else is anonymous, and is refused as Node refuses it
+/// (`UserMiddleware.requireUserAuthentication`).
+#[tokio::test]
+async fn forged_identity_headers_get_nothing_from_the_billing_routes() -> TestResult {
+    let (app, ids) = billing_app(billing_state(true, Ok(1_000)));
+    let forged: [Header; 4] = [
+        ("x-master-admin", "true"),
+        ("x-user-id", "a-user"),
+        (
+            "x-project-permissions",
+            "ProjectOwner,ManageProjectBilling,BillingAdmin",
+        ),
+        ("projectid", PAYG),
+    ];
     for uri in ["/billing/pay-as-you-go-status", "/billing/customer-balance"] {
-        let (status, _) = send(
+        let (status, body) = send(&app, get(uri, &forged)?).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(
+            body,
+            json!({"message": "Authentication required. Please sign in to access this resource."}),
+            "{uri}"
+        );
+        // A signed-in outsider who forges them is an outsider still.
+        let outsider = ids.user()?;
+        let mut headers = vec![outsider];
+        headers.extend(forged);
+        let (status, body) = send(&app, get(uri, &headers)?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        assert!(body["error"].is_string(), "{uri}: {body}");
+        assert!(body.get("isAllowed").is_none() && body.get("balance").is_none());
+    }
+    Ok(())
+}
+
+/// A session token that cannot be used is refused as `getUserMiddleware` refuses it:
+/// a `401` the browser answers by renewing its session.
+#[tokio::test]
+async fn a_session_token_that_cannot_be_used_is_refused_before_anything_is_read() -> TestResult {
+    let (app, _) = billing_app(billing_state(true, Ok(0)));
+    for uri in ["/billing/pay-as-you-go-status", "/billing/customer-balance"] {
+        let (status, body) = send(
             &app,
             get(
                 uri,
-                &[("x-master-admin", "true"), ("projectid", "proj-payg")],
+                &[("authorization", "Bearer not-a-session"), tenant(PAYG)],
             )?,
         )
         .await?;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(
+            body,
+            json!({"message": "AccessToken is invalid or expired. Please refresh your token."})
+        );
     }
     Ok(())
 }
 
 #[tokio::test]
 async fn pay_as_you_go_status_needs_a_signed_in_caller_and_a_project() -> TestResult {
-    let app = build_billing_router(billing_state(true, Ok(0)));
-    let (status, _) = send(
-        &app,
-        get(
-            "/billing/pay-as-you-go-status",
-            &[("projectid", "proj-payg")],
-        )?,
-    )
-    .await?;
+    let (app, ids) = billing_app(billing_state(true, Ok(0)));
+    let (status, _) = send(&app, get("/billing/pay-as-you-go-status", &[tenant(PAYG)])?).await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    // "x-master-admin" means a master admin only when it says "true".
-    let (status, _) = send(
-        &app,
-        get(
-            "/billing/pay-as-you-go-status",
-            &[("x-master-admin", "yes"), ("projectid", "proj-payg")],
-        )?,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    for project in [None, Some("   ")] {
-        let mut headers = vec![("x-master-admin", "true")];
-        headers.extend(project.map(|p| ("projectid", p)));
-        let (status, body) = send(&app, get("/billing/pay-as-you-go-status", &headers)?).await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body, json!({"error": "projectid header is required"}));
-    }
-    for (project, allowed) in [
-        ("proj-payg", true),
-        ("proj-card", false),
-        ("proj-unknown", false),
-    ] {
+    let admin = ids.master_admin()?;
+    let (status, body) = send(&app, get("/billing/pay-as-you-go-status", &[admin])?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, json!({"error": "Project ID is required"}));
+    for (project, allowed) in [(PAYG, true), (CARD, false)] {
         let (status, body) = send(
             &app,
-            get(
-                "/billing/pay-as-you-go-status",
-                &[("x-master-admin", "true"), ("projectid", project)],
-            )?,
+            get("/billing/pay-as-you-go-status", &[admin, tenant(project)])?,
         )
         .await?;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, json!({"isAllowed": allowed}), "{project}");
     }
+    // The master API key acts as the instance's master admin.
+    let key = ids.master_api_key();
+    ids.resolver().set_master_api_key(
+        uuid::Uuid::parse_str(key.1)?,
+        Some(uuid::Uuid::new_v4().to_string()),
+    );
+    let (status, body) = send(
+        &app,
+        get("/billing/pay-as-you-go-status", &[key, tenant(PAYG)])?,
+    )
+    .await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({"isAllowed": true})));
     Ok(())
 }
 
@@ -1321,58 +1533,108 @@ async fn pay_as_you_go_status_needs_a_signed_in_caller_and_a_project() -> TestRe
 async fn pay_as_you_go_status_is_only_told_to_the_projects_members() -> TestResult {
     // Node: CallerPermission.isProjectMember(req, projectId) or a master admin,
     // otherwise BadDataException("You do not have access to this project").
-    let app = build_billing_router(billing_state(true, Ok(0)));
-    for held in [None, Some(""), Some(" , ")] {
-        let mut headers = vec![("x-user-id", "u-outsider"), ("projectid", "proj-payg")];
-        headers.extend(held.map(|h| ("x-project-permissions", h)));
-        let (status, body) = send(&app, get("/billing/pay-as-you-go-status", &headers)?).await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{held:?}");
+    let (app, ids) = billing_app(billing_state(true, Ok(0)));
+    let outsiders = [ids.user()?, ids.member(CARD, &["ProjectOwner"])?];
+    for outsider in outsiders {
+        let (status, body) = send(
+            &app,
+            get("/billing/pay-as-you-go-status", &[outsider, tenant(PAYG)])?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(
             body,
             json!({"error": "You do not have access to this project"})
         );
     }
-    // Any member reads the gate, not only the billing roles.
-    for held in ["ProjectMember", "Viewer", "BillingViewer"] {
+    // Any member reads the gate, not only the billing roles: one holding nothing too.
+    for held in [&[][..], &["Viewer"][..], &["BillingViewer"][..]] {
+        let member = ids.member(PAYG, held)?;
         let (status, body) = send(
             &app,
-            get(
-                "/billing/pay-as-you-go-status",
-                &[
-                    ("x-user-id", "u-member"),
-                    ("projectid", "proj-payg"),
-                    ("x-project-permissions", held),
-                ],
-            )?,
+            get("/billing/pay-as-you-go-status", &[member, tenant(PAYG)])?,
         )
         .await?;
-        assert_eq!(status, StatusCode::OK, "{held}");
+        assert_eq!(status, StatusCode::OK, "{held:?}");
         assert_eq!(body, json!({"isAllowed": true}));
     }
+    // So does the project's own API key.
+    let key = ids.project_api_key(PAYG, &[])?;
+    let (status, _) = send(
+        &app,
+        get("/billing/pay-as-you-go-status", &[key, tenant(PAYG)])?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
     Ok(())
 }
 
 #[tokio::test]
 async fn the_customer_balance_needs_billing_permission_and_a_project() -> TestResult {
-    let app = build_billing_router(billing_state(true, Ok(-1_250)));
-    let (status, _) = send(
+    let (app, ids) = billing_app(billing_state(true, Ok(-1_250)));
+    let (status, _) = send(&app, get("/billing/customer-balance", &[tenant(PAYG)])?).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(
         &app,
-        get("/billing/customer-balance", &[("projectid", "proj-payg")])?,
+        get("/billing/customer-balance", &[ids.user()?, tenant(PAYG)])?,
     )
     .await?;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = send(
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"error": "You need Project Owner, Manage Billing or a billing role to view the billing balance."})
+    );
+    // A master admin who names no project names nothing to look up.
+    let (status, body) = send(
         &app,
-        get(
-            "/billing/customer-balance",
-            &[("x-master-admin", "false"), ("projectid", "proj-payg")],
-        )?,
+        get("/billing/customer-balance", &[ids.master_admin()?])?,
     )
     .await?;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, json!({"error": "findOneById.id is required"}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_balance_is_read_by_owners_billing_managers_and_billing_roles() -> TestResult {
+    // PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS in Common/Utils/Project/ProjectBilling.ts.
+    let (app, ids) = billing_app(billing_state(true, Ok(0)));
+    for held in [
+        &["ProjectOwner"][..],
+        &["ManageProjectBilling"][..],
+        &["BillingAdmin"][..],
+        &["BillingMember"][..],
+        &["BillingViewer"][..],
+        &["ProjectMember", "BillingViewer"][..],
+    ] {
+        let member = ids.member(PAYG, held)?;
+        let (status, _) = send(
+            &app,
+            get("/billing/customer-balance", &[member, tenant(PAYG)])?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{held:?}");
+    }
+    // Not a project admin or member, and not a permission OneUptime has.
+    for held in [
+        &["ProjectAdmin"][..],
+        &["ProjectMember"][..],
+        &["ReadProjectBilling"][..],
+        &[][..],
+    ] {
+        let member = ids.member(PAYG, held)?;
+        let (status, _) = send(
+            &app,
+            get("/billing/customer-balance", &[member, tenant(PAYG)])?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{held:?}");
+    }
+    // A billing role in another project reads nothing of this one.
+    let elsewhere = ids.member(CARD, &["ProjectOwner"])?;
     let (status, _) = send(
         &app,
-        get("/billing/customer-balance", &[("x-master-admin", "true")])?,
+        get("/billing/customer-balance", &[elsewhere, tenant(PAYG)])?,
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1380,58 +1642,15 @@ async fn the_customer_balance_needs_billing_permission_and_a_project() -> TestRe
 }
 
 #[tokio::test]
-async fn the_balance_is_read_by_owners_billing_managers_and_billing_roles() -> TestResult {
-    // PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS in Common/Utils/Project/ProjectBilling.ts.
-    let app = build_billing_router(billing_state(true, Ok(0)));
-    for permission in [
-        "ProjectOwner",
-        "ManageProjectBilling",
-        "BillingAdmin",
-        "BillingMember",
-        "BillingViewer",
-        "ProjectMember, BillingViewer",
-    ] {
-        let (status, _) = send(
-            &app,
-            get(
-                "/billing/customer-balance",
-                &[
-                    ("x-project-permissions", permission),
-                    ("projectid", "proj-payg"),
-                ],
-            )?,
-        )
-        .await?;
-        assert_eq!(status, StatusCode::OK, "{permission}");
-    }
-    // Not a project admin or member, and not a permission OneUptime has.
-    for permission in ["ProjectAdmin", "ProjectMember", "ReadProjectBilling", ""] {
-        let (status, _) = send(
-            &app,
-            get(
-                "/billing/customer-balance",
-                &[
-                    ("x-project-permissions", permission),
-                    ("projectid", "proj-payg"),
-                ],
-            )?,
-        )
-        .await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{permission}");
-    }
-    Ok(())
-}
-
-#[tokio::test]
 async fn the_customer_balance_is_answered_in_dollars() -> TestResult {
     // Node's getCustomerBalance answers Stripe's balance (cents) divided by 100.
     for (cents, dollars) in [(-1_250, -12.5), (4_200, 42.0), (0, 0.0)] {
-        let app = build_billing_router(billing_state(true, Ok(cents)));
+        let (app, ids) = billing_app(billing_state(true, Ok(cents)));
         let (status, body) = send(
             &app,
             get(
                 "/billing/customer-balance",
-                &[("x-master-admin", "true"), ("projectid", "proj-payg")],
+                &[ids.master_admin()?, tenant(PAYG)],
             )?,
         )
         .await?;
@@ -1444,12 +1663,12 @@ async fn the_customer_balance_is_answered_in_dollars() -> TestResult {
 #[tokio::test]
 async fn a_project_without_a_stripe_customer_has_no_balance_to_read() -> TestResult {
     // Node: BadDataException("Payment Provider customer not found"), not a zero balance.
-    let app = build_billing_router(billing_state(true, Ok(500)));
+    let (app, ids) = billing_app(billing_state(true, Ok(500)));
     let (status, body) = send(
         &app,
         get(
             "/billing/customer-balance",
-            &[("x-master-admin", "true"), ("projectid", "proj-card")],
+            &[ids.master_admin()?, tenant(CARD)],
         )?,
     )
     .await?;
@@ -1462,8 +1681,10 @@ async fn a_project_without_a_stripe_customer_has_no_balance_to_read() -> TestRes
 }
 
 #[tokio::test]
-async fn a_stripe_failure_reading_the_balance_is_a_bad_gateway() -> TestResult {
-    let app = build_billing_router(billing_state(
+async fn a_stripe_failure_reading_the_balance_is_answered_as_node_answers_it() -> TestResult {
+    // A raw StripeError reaches Node's error handler: a failure it cannot
+    // explain, which says nothing of what Stripe answered.
+    let (app, ids) = billing_app(billing_state(
         true,
         Err(BillingError::StripeApi {
             status: 0,
@@ -1474,14 +1695,29 @@ async fn a_stripe_failure_reading_the_balance_is_a_bad_gateway() -> TestResult {
         &app,
         get(
             "/billing/customer-balance",
-            &[("x-master-admin", "true"), ("projectid", "proj-payg")],
+            &[ids.master_admin()?, tenant(PAYG)],
         )?,
     )
     .await?;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        body,
-        json!({"error": "stripe api error (status 0): connection refused"})
-    );
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, json!({"error": UNEXPLAINED}));
+
+    // A deleted customer is Node's BadDataException.
+    let (app, ids) = billing_app(billing_state(
+        true,
+        Err(BillingError::InvalidInput(
+            "Customer not found.".to_string(),
+        )),
+    ));
+    let (status, body) = send(
+        &app,
+        get(
+            "/billing/customer-balance",
+            &[ids.master_admin()?, tenant(PAYG)],
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, json!({"error": "Customer not found."}));
     Ok(())
 }

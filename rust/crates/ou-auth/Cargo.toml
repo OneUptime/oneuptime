@@ -23,6 +23,7 @@ ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 ou-http-kit.workspace = true
+ou-security.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true

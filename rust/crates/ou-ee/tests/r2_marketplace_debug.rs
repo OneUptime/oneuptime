@@ -3,6 +3,7 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use ou_base_api::InMemoryAuthResolver;
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, CloudMarketplaceKind, CloudMarketplaceState,
     MarketplacePurchaseResolver, MarketplaceTokenRefusal, ResolvedMarketplacePurchase,
@@ -60,18 +61,23 @@ async fn printing_marketplace_settings_and_state_shows_no_secret() -> TestResult
         vercel_idempotency: RwLock::new(HashMap::new()),
     });
     // A buyer arrives, so the state holds a claim, and the claim token is a secret too.
-    let arrival = build_cloud_marketplace_api_router(Arc::clone(&state))
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/marketplace/aws/register")
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(format!(
-                    "x-amzn-marketplace-token={}",
-                    secrets[5]
-                )))?,
-        )
-        .await?;
+    let arrival = build_cloud_marketplace_api_router(
+        Arc::clone(&state),
+        ou_ee::EeAuth::new(Arc::new(InMemoryAuthResolver::new(
+            "marketplace-test-secret",
+        ))),
+    )
+    .oneshot(
+        Request::builder()
+            .method(Method::POST)
+            .uri("/marketplace/aws/register")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "x-amzn-marketplace-token={}",
+                secrets[5]
+            )))?,
+    )
+    .await?;
     assert_eq!(arrival.status(), StatusCode::SEE_OTHER);
     let cookie = arrival
         .headers()

@@ -288,21 +288,28 @@ impl EnterpriseServerModule for DefaultEnterpriseServerModule {
                     Arc::clone(&self.license_api),
                     self.auth.clone(),
                 ))
-                .merge(build_scim_api_router(Arc::clone(&self.scim_api)))
-                .merge(build_governance_api_router(Arc::clone(
-                    &self.governance_api,
-                )));
+                .merge(build_scim_api_router(
+                    Arc::clone(&self.scim_api),
+                    self.auth.clone(),
+                ))
+                .merge(build_governance_api_router(
+                    Arc::clone(&self.governance_api),
+                    self.auth.clone(),
+                ));
         if let Some(ref bill) = self.billing_api {
-            router = router.merge(build_billing_router(Arc::clone(bill)));
+            router = router.merge(build_billing_router(Arc::clone(bill), self.auth.clone()));
         }
         if let Some(ref cm) = self.cloud_marketplace {
-            router = router.merge(build_cloud_marketplace_api_router(Arc::clone(cm)));
+            router = router.merge(build_cloud_marketplace_api_router(
+                Arc::clone(cm),
+                self.auth.clone(),
+            ));
         }
         router
     }
 
     fn admin_health_router(&self) -> Router {
-        build_admin_health_router(Arc::clone(&self.governance_api))
+        build_admin_health_router(Arc::clone(&self.governance_api), self.auth.clone())
     }
 
     async fn register_worker_jobs(&self) -> FaultIsolatedReport {

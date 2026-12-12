@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use chrono::Utc;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+
+use crate::caller::{thrown, unexplained, with_callers, Caller, EeAuth};
 
 /// Pinned Stripe API version (`Stripe-Version` header).
 pub const PINNED_STRIPE_VERSION: &str = "2022-08-01";
@@ -79,25 +81,8 @@ pub const PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS: &[&str] = &[
     "BillingViewer",
 ];
 
-/// Whether the caller holds one of `permissions` in the request's project
-/// (`x-project-permissions`: the caller's permissions there, comma-separated).
-pub(crate) fn holds_any_of(headers: &HeaderMap, permissions: &[&str]) -> bool {
-    headers
-        .get("x-project-permissions")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|held| held.split(',').any(|p| permissions.contains(&p.trim())))
-}
-
-/// Whether the caller is a member of the request's project: holds any permission there.
-fn is_project_member(headers: &HeaderMap) -> bool {
-    headers
-        .get("x-project-permissions")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|held| held.split(',').any(|p| !p.trim().is_empty()))
-}
-
 /// Billing error taxonomy.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[derive(Error, Clone, PartialEq, Eq)]
 pub enum BillingError {
     /// Billing is disabled on this installation (`IsBillingEnabled == false`).
     #[error("billing is disabled")]
@@ -121,9 +106,39 @@ pub enum BillingError {
     StripeApi {
         /// HTTP status code (0 for transport error).
         status: u16,
-        /// Error detail.
+        /// What Stripe said went wrong ([`stripe_error_message`]), never its
+        /// whole answer.
         message: String,
     },
+}
+
+/// Printing an error never shows a PaymentIntent's client secret: errors are
+/// logged, and the secret completes the cardholder's payment.
+impl fmt::Debug for BillingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Disabled => f.write_str("Disabled"),
+            Self::InvalidInput(detail) => f.debug_tuple("InvalidInput").field(detail).finish(),
+            Self::InvalidWebhookSignature(detail) => f
+                .debug_tuple("InvalidWebhookSignature")
+                .field(detail)
+                .finish(),
+            Self::RequiresAction {
+                payment_intent_client_secret,
+            } => f
+                .debug_struct("RequiresAction")
+                .field(
+                    "has_payment_intent_client_secret",
+                    &payment_intent_client_secret.is_some(),
+                )
+                .finish_non_exhaustive(),
+            Self::StripeApi { status, message } => f
+                .debug_struct("StripeApi")
+                .field("status", status)
+                .field("message", message)
+                .finish(),
+        }
+    }
 }
 
 // ============================================================================
@@ -409,7 +424,7 @@ impl StripeBillingProvider {
             if !status.is_success() {
                 return Err(BillingError::StripeApi {
                     status: status.as_u16(),
-                    message: body_text,
+                    message: stripe_error_message(&body_text),
                 });
             }
             return stripe_json(status, &body_text);
@@ -449,7 +464,7 @@ impl StripeBillingProvider {
                     }
                     let err = BillingError::StripeApi {
                         status: status.as_u16(),
-                        message: body_text,
+                        message: stripe_error_message(&body_text),
                     };
                     (err, status.is_server_error())
                 }
@@ -472,6 +487,21 @@ fn stripe_transport_error(err: reqwest::Error) -> BillingError {
     BillingError::StripeApi {
         status: 0,
         message: err.to_string(),
+    }
+}
+
+/// What a refusal from Stripe says went wrong, as stripe-node reads it into a
+/// `StripeError`'s message: the `error.message` of Stripe's JSON, or "Invalid
+/// JSON received from the Stripe API" for an answer that is not JSON. Never the
+/// answer itself, which can hold a PaymentIntent's client secret
+/// (`error.payment_intent.client_secret`) and ends up in logs.
+fn stripe_error_message(body_text: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(body_text) {
+        Ok(body) => body["error"]["message"]
+            .as_str()
+            .unwrap_or("Stripe gave no reason")
+            .to_string(),
+        Err(_) => "Invalid JSON received from the Stripe API".to_string(),
     }
 }
 
@@ -707,10 +737,10 @@ impl BillingProvider for StripeBillingProvider {
                 Ok(resp) if resp.status().is_success() => return Ok(()),
                 Ok(resp) => {
                     let code = resp.status().as_u16();
-                    let msg = resp.text().await.unwrap_or_default();
+                    let body_text = resp.text().await.unwrap_or_default();
                     last_err = BillingError::StripeApi {
                         status: code,
-                        message: msg,
+                        message: stripe_error_message(&body_text),
                     };
                 }
                 Err(e) => {
@@ -732,6 +762,12 @@ impl BillingProvider for StripeBillingProvider {
     async fn get_customer_balance(&self, customer_id: &str) -> Result<i64, BillingError> {
         let path = format!("/customers/{customer_id}");
         let val = self.get_with_429_retry(&path).await?;
+        // A deleted customer is answered as one (`CUSTOMER_NOT_FOUND`).
+        if val["deleted"].as_bool() == Some(true) {
+            return Err(BillingError::InvalidInput(
+                "Customer not found.".to_string(),
+            ));
+        }
         Ok(val["balance"].as_i64().unwrap_or(0))
     }
 }
@@ -789,16 +825,19 @@ impl fmt::Debug for BillingApiState {
     }
 }
 
-/// Builds the Billing Axum router mounted under `/api` (per-route auth only, never blanket layer).
-pub fn build_billing_router(state: Arc<BillingApiState>) -> Router {
-    Router::new()
+/// Builds the Billing Axum router mounted under `/api` (per-route auth only, never blanket
+/// layer): the webhook is Stripe's, the other routes take their caller from the session
+/// through the caller layer `auth` backs.
+pub fn build_billing_router(state: Arc<BillingApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
         .route("/billing/webhook", post(billing_webhook_handler))
         .route(
             "/billing/pay-as-you-go-status",
             get(pay_as_you_go_status_handler),
         )
         .route("/billing/customer-balance", get(customer_balance_handler))
-        .with_state(state)
+        .with_state(state);
+    with_callers(router, auth)
 }
 
 async fn billing_webhook_handler(
@@ -806,37 +845,43 @@ async fn billing_webhook_handler(
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
+    // `BillingAPI`'s `/billing/webhook`, in its order and words.
     if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
+        let answer = serde_json::json!({ "message": "Billing is not enabled" });
+        return (StatusCode::OK, Json(answer)).into_response();
     }
-    let Some(sig) = headers
+    if state.webhook_secret.is_empty() {
+        return thrown(
+            StatusCode::BAD_REQUEST,
+            "Billing webhook secret is not configured",
+        );
+    }
+    let signature = headers
         .get("stripe-signature")
         .and_then(|v| v.to_str().ok())
-    else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Missing stripe-signature header"})),
-        )
-            .into_response();
+        .filter(|signature| !signature.is_empty());
+    let Some(signature) = signature else {
+        return thrown(StatusCode::BAD_REQUEST, "Missing Stripe signature header");
     };
-    if let Err(err) = verify_stripe_webhook_signature(
-        &raw_body,
-        sig,
-        &state.webhook_secret,
-        Utc::now().timestamp(),
-    ) {
-        return (
+    if raw_body.is_empty() {
+        return thrown(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": err.to_string()})),
-        )
-            .into_response();
+            "Missing raw body for webhook verification",
+        );
     }
-    let Ok(event) = serde_json::from_slice::<StripeWebhookEvent>(&raw_body) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Invalid webhook event JSON"})),
-        )
-            .into_response();
+    // stripe-node's `constructEvent` refuses a signature with a
+    // `StripeSignatureVerificationError`, and a body that is not an event with a
+    // `SyntaxError`: neither is one of OneUptime's exceptions, so Node answers
+    // its unexplained 500.
+    let now = Utc::now().timestamp();
+    let verified =
+        verify_stripe_webhook_signature(&raw_body, signature, &state.webhook_secret, now);
+    let event = verified
+        .ok()
+        .and_then(|_| serde_json::from_slice::<StripeWebhookEvent>(&raw_body).ok());
+    let Some(event) = event else {
+        tracing::error!("A Stripe webhook was refused: not signed by Stripe, or not an event.");
+        return unexplained(&headers);
     };
     match event.event_type.as_str() {
         "payment_method.attached"
@@ -859,43 +904,30 @@ async fn billing_webhook_handler(
         .into_response()
 }
 
+/// `GET /billing/pay-as-you-go-status` (`BillingAPI`): whether the project may run
+/// pay-as-you-go work, for a signed-in member of it or a master admin.
 async fn pay_as_you_go_status_handler(
     State(state): State<Arc<BillingApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let is_master = headers
-        .get("x-master-admin")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true");
-    let project_id = headers
-        .get("projectid")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let has_user = headers.contains_key("x-user-id");
-    if !is_master && !has_user {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(pid) = project_id else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "projectid header is required"})),
-        )
-            .into_response();
+    let session = match caller.signed_in().await {
+        Ok(session) => session,
+        Err(refusal) => return refusal,
+    };
+    let Some(pid) = session.project_id() else {
+        return thrown(StatusCode::BAD_REQUEST, "Project ID is required");
     };
     // Members read the feature gate, never card or invoice details (Node:
-    // `CallerPermission.isProjectMember`): a member holds some permission there.
-    if !is_master && !is_project_member(&headers) {
-        return (
+    // `CallerPermission.isProjectMember`), and so do master admins.
+    if !session.is_project_member() && !session.is_master_admin() {
+        return thrown(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "You do not have access to this project"})),
-        )
-            .into_response();
+            "You do not have access to this project",
+        );
     }
-    let is_allowed = state.payg_allowed.read().get(pid).copied().unwrap_or(false);
+    // `PayAsYouGoBillingService.canUsePayAsYouGo`: with billing off, every project may.
+    let is_allowed =
+        !state.is_billing_enabled || state.payg_allowed.read().get(pid).copied().unwrap_or(false);
     (
         StatusCode::OK,
         Json(serde_json::json!({ "isAllowed": is_allowed })),
@@ -903,36 +935,42 @@ async fn pay_as_you_go_status_handler(
         .into_response()
 }
 
+/// `GET /billing/customer-balance` (`BillingAPI`): the project's Stripe balance, for
+/// whoever reads its billing, or a master admin.
 async fn customer_balance_handler(
     State(state): State<Arc<BillingApiState>>,
+    Extension(caller): Extension<Caller>,
     headers: HeaderMap,
 ) -> Response {
+    let session = match caller.signed_in().await {
+        Ok(session) => session,
+        Err(refusal) => return refusal,
+    };
     if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
+        return thrown(
+            StatusCode::BAD_REQUEST,
+            "Billing is not enabled for this server",
+        );
     }
-    let is_master = headers
-        .get("x-master-admin")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true");
-    let has_balance_perm = holds_any_of(&headers, PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS);
-    if !is_master && !has_balance_perm {
-        return StatusCode::FORBIDDEN.into_response();
+    if !session.holds_any_of(PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS)
+        && !session.is_master_admin()
+    {
+        return thrown(
+            StatusCode::BAD_REQUEST,
+            "You need Project Owner, Manage Billing or a billing role to view the billing balance.",
+        );
     }
-    let Some(pid) = headers
-        .get("projectid")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return StatusCode::BAD_REQUEST.into_response();
+    // Node looks the project up by the one the request names (`getTenantId`), and
+    // `findOneById` refuses a lookup with no id.
+    let Some(pid) = session.project_id() else {
+        return thrown(StatusCode::BAD_REQUEST, "findOneById.id is required");
     };
     let customer_id = state.project_customers.read().get(pid).cloned();
     let Some(cid) = customer_id else {
-        return (
+        return thrown(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Payment Provider customer not found" })),
-        )
-            .into_response();
+            "Payment Provider customer not found",
+        );
     };
     match state.provider.get_customer_balance(&cid).await {
         // Stripe counts cents; the route answers dollars, as Node's getCustomerBalance does.
@@ -941,10 +979,13 @@ async fn customer_balance_handler(
             Json(serde_json::json!({ "balance": balance_in_cents as f64 / 100.0 })),
         )
             .into_response(),
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        // Node's provider refuses a deleted customer with a `BadDataException`;
+        // anything else Stripe answers reaches its error handler as a raw
+        // `StripeError`, answered as a failure it cannot explain.
+        Err(BillingError::InvalidInput(message)) => thrown(StatusCode::BAD_REQUEST, &message),
+        Err(err) => {
+            tracing::error!(error = %err, "Reading a project's Stripe balance failed.");
+            unexplained(&headers)
+        }
     }
 }

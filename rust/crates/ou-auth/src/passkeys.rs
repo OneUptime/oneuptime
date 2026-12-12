@@ -468,7 +468,7 @@ pub struct ClientDataJson {
     pub challenge: String,
     /// Origin reported by the browser.
     pub origin: String,
-    /// Optional cross-origin flag.
+    /// Whether the prompt ran in a frame of another site (not judged).
     #[serde(default)]
     pub cross_origin: Option<bool>,
 }
@@ -742,36 +742,6 @@ pub async fn generate_passkey_authentication_options(
     Ok((options, challenge_id))
 }
 
-/// Generates re-authentication challenge options scoped to `session_id`.
-pub async fn generate_reauthentication_options(
-    store: &dyn ChallengeStore,
-    rp: &RelyingPartyConfig,
-    session_id: &str,
-    user_id: &str,
-    policy: UserVerificationPolicy,
-) -> Result<(Value, String), AuthError> {
-    let challenge = generate_webauthn_challenge();
-    let stored = json!({
-        "challenge": challenge,
-        "userId": user_id,
-        "requireUserVerification": policy.requires_uv(),
-    });
-    store
-        .set(
-            &challenge_keys::reauthentication(session_id),
-            stored.to_string(),
-            WEBAUTHN_CHALLENGE_TTL,
-        )
-        .await?;
-    let options = json!({
-        "challenge": challenge,
-        "rpId": rp.rp_id,
-        "timeout": 300_000,
-        "userVerification": policy.as_str(),
-    });
-    Ok((options, challenge))
-}
-
 /// Verifies a WebAuthn authentication assertion (`clientDataJSON`, `authenticatorData` UP/UV/rpIdHash,
 /// `signCount` anti-cloning, optional discoverable `userHandle == base64url(userId)`, and cryptographic signature).
 ///
@@ -845,6 +815,10 @@ pub fn verify_authentication_assertion(
 }
 
 /// Parses and validates `clientDataJSON` against expected `type`, `challenge`, and `origin`.
+///
+/// `crossOrigin` is read and not judged, as `@simplewebauthn/server` (what
+/// Node verifies with) leaves it: a prompt raised in another site's frame
+/// still has to name this origin and answer this challenge.
 pub fn verify_client_data_json(
     raw_bytes: &[u8],
     expected_type: &str,
@@ -874,11 +848,6 @@ pub fn verify_client_data_json(
             "WebAuthn origin '{}' does not match expected origin '{expected_origin}'.",
             parsed.origin
         )));
-    }
-    if parsed.cross_origin == Some(true) {
-        return Err(AuthError::BadData(
-            "Cross-origin WebAuthn assertions are not permitted.".to_string(),
-        ));
     }
     Ok(parsed)
 }
@@ -1243,7 +1212,7 @@ pub struct MobilePasskeyContext {
 }
 
 /// Request body for `POST /mobile-passkey-exchange`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MobilePasskeyExchangeRequest {
     /// 43-char base64url one-time authorization code.
@@ -1252,6 +1221,15 @@ pub struct MobilePasskeyExchangeRequest {
     pub code_verifier: String,
     /// Original app state string.
     pub state: String,
+}
+
+/// The one-time code and the PKCE code verifier are credentials: neither is printed.
+impl std::fmt::Debug for MobilePasskeyExchangeRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MobilePasskeyExchangeRequest")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Validates a 43-char base64url random/S256 token (32 bytes encoded without padding).
@@ -1731,20 +1709,6 @@ mod tests {
         verify_cose_signature(&ed_key, b"test-payload", ed_sig.as_ref())?;
         assert!(verify_cose_signature(&ed_key, b"tampered", ed_sig.as_ref()).is_err());
 
-        let (reauth_opts, reauth_chal) = generate_reauthentication_options(
-            &store,
-            &rp,
-            "sess-1",
-            &user_id,
-            UserVerificationPolicy::Preferred,
-        )
-        .await?;
-        assert_eq!(reauth_opts["challenge"], reauth_chal);
-        assert!(store
-            .take(&challenge_keys::reauthentication("sess-1"))
-            .await?
-            .is_some());
-
         Ok(())
     }
 
@@ -2002,13 +1966,14 @@ mod tests {
             &rp.origin
         )
         .is_err());
-        assert!(verify_client_data_json(
+        // Taken from another site's frame too, as simplewebauthn takes it.
+        let framed = verify_client_data_json(
             br#"{"type":"webauthn.get","challenge":"c","origin":"https://oneuptime.example.com","crossOrigin":true}"#,
             "webauthn.get",
             "c",
-            &rp.origin
-        )
-        .is_err());
+            &rp.origin,
+        )?;
+        assert_eq!(framed.cross_origin, Some(true));
 
         assert!(parse_authenticator_data(&[0u8; 10]).is_err());
         assert!(parse_authenticator_data(&build_auth_data(&rp.rp_id, 0x41, 0, None)).is_err()); // AT set but truncated

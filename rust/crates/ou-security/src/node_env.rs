@@ -102,7 +102,8 @@ fn refuse(name: &str, raw: &str, default: &dyn Display, reason: &str, hint: Opti
         refused.push((name.to_string(), raw.to_string(), reason.to_string()));
     }
     let hint = hint.map(|hint| format!(" {hint}")).unwrap_or_default();
-    tracing::warn!(
+    let warning = format!(
         "Invalid environment variable {name}=\"{raw}\" ({reason}). Falling back to default {default}.{hint}"
     );
+    tracing::warn!("{warning}");
 }

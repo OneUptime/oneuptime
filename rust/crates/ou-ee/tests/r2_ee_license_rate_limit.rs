@@ -250,6 +250,8 @@ fn limiter_at_250_5_seconds_into_a_window() -> LicenseServerRateLimiter {
 /// first refusal of the window (the one Node logs).
 #[tokio::test]
 async fn a_refusal_names_its_counter_and_the_seconds_left() -> TestResult {
+    // The first refusal in a window is logged: every field of that line is computed.
+    ou_testkit::trace_everything();
     let limiter = limiter_at_250_5_seconds_into_a_window();
     let validate = LicenseServerRateLimitBucket::Validate;
     for _ in 0..30 {

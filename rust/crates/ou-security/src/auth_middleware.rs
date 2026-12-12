@@ -157,7 +157,7 @@ fn hex_digest(value: &str) -> Option<[u8; 32]> {
 // ============================================================================
 
 /// Server-side verification configuration for internal OneUptime cluster-key routes.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClusterKeyAuthorization {
     /// Configured `ONEUPTIME_SECRET`, if set.
     configured_secret: Option<String>,
@@ -168,6 +168,16 @@ pub struct ClusterKeyAuthorization {
     wrong_key_limit: Arc<WrongClusterKeyLimit>,
     /// Trusted proxy IP resolver.
     ip_resolver: ClientIpResolver,
+}
+
+/// The cluster key and the key it falls back to are secrets: neither is printed.
+impl std::fmt::Debug for ClusterKeyAuthorization {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClusterKeyAuthorization")
+            .field("has_configured_secret", &self.configured_secret.is_some())
+            .field("ip_resolver", &self.ip_resolver)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ClusterKeyAuthorization {
@@ -628,12 +638,21 @@ fn is_email_domain(domain: &[u8]) -> bool {
 }
 
 /// Axum middleware enforcing `x-oneuptime-mcp-delegation` authorization rules.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct McpDelegationAuthorization {
     enabled: bool,
     token_signing_key: String,
     policy: Arc<dyn McpDelegationPolicyCheck>,
     clock: Arc<dyn Clock>,
+}
+
+/// The key delegation tokens are signed with is a secret: it is not printed.
+impl std::fmt::Debug for McpDelegationAuthorization {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpDelegationAuthorization")
+            .field("enabled", &self.enabled)
+            .finish_non_exhaustive()
+    }
 }
 
 impl McpDelegationAuthorization {
@@ -750,11 +769,20 @@ impl McpDelegationAuthorization {
 // ============================================================================
 
 /// Slack webhook signature verification + atomic replay guard middleware.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SlackAuthorization {
     signing_secret: Option<String>,
     replay_store: Arc<dyn RateLimitStore>,
     clock: Arc<dyn Clock>,
+}
+
+/// Slack's signing secret is not printed.
+impl std::fmt::Debug for SlackAuthorization {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlackAuthorization")
+            .field("has_signing_secret", &self.signing_secret.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SlackAuthorization {
@@ -926,9 +954,18 @@ fn is_slack_url_verification(headers: &axum::http::HeaderMap, raw_body: &[u8]) -
 // ============================================================================
 
 /// Meta WhatsApp Cloud API webhook signature (`X-Hub-Signature-256`) middleware.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WhatsAppAuthorization {
     app_secret: Option<String>,
+}
+
+/// Meta's app secret is not printed.
+impl std::fmt::Debug for WhatsAppAuthorization {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WhatsAppAuthorization")
+            .field("has_app_secret", &self.app_secret.is_some())
+            .finish()
+    }
 }
 
 impl WhatsAppAuthorization {

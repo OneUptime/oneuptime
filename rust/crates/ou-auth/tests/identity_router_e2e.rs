@@ -18,16 +18,19 @@ use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
 use http::HeaderMap;
 use http_body_util::BodyExt;
+use ou_auth::account_links::hash_link_token;
+use ou_auth::account_mail::InMemoryAccountMailer;
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, PasswordHash};
 use ou_auth::oidc::{
     GoogleSignInConfig, Jwk, JwkSet, MicrosoftSignInConfig, OidcDiscoveryDocument, OidcHttpFetcher,
     OidcHttpResponse, MICROSOFT_CONSUMER_TENANT_ID,
 };
 use ou_auth::passkeys::{challenge_keys::sha256_b64url, ChallengeStore, InMemoryChallengeStore};
+use ou_auth::project_sso_confirmation::confirmation_signature;
 use ou_auth::router::{
-    build_identity_router, GlobalAuthSettings, IdentityAppState, IdentityStore,
-    InMemoryIdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceKind, PrivateUserRecord, SamlProviderConfig, UserRecord,
+    build_identity_router, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityAppState,
+    IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
+    PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord, SamlProviderConfig, UserRecord,
 };
 use ou_auth::saml::{
     cert_pem_to_raw_b64, GlobalSsoAttachment, SamlServiceProvider, SamlSigningKey,
@@ -43,6 +46,25 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use url::Url;
 use uuid::Uuid;
+
+/// Sign-in link tokens the error-branch test seeds (and one it never does).
+const ML_OK: &str = "0f8e2c3a-4b5d-4e6f-8a7b-9c0d1e2f3a4b";
+const ML_BLOCKED: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const ML_NOPE: &str = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
+
+/// The token at the end of the latest emailed link to a `page` URL.
+fn emailed_token(
+    mailer: &InMemoryAccountMailer,
+    page: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let link = mailer
+        .sent()
+        .into_iter()
+        .rev()
+        .find_map(|mail| mail.link.filter(|link| link.contains(page)))
+        .ok_or("no such email")?;
+    Ok(link.rsplit('/').next().unwrap_or_default().to_string())
+}
 
 // ============================================================================
 // Test Harness Helpers
@@ -81,6 +103,7 @@ impl OidcHttpFetcher for MockFetcher {
 struct TestApp {
     router: axum::Router,
     state: Arc<IdentityAppState>,
+    mailer: Arc<InMemoryAccountMailer>,
     store: Arc<InMemoryIdentityStore>,
     challenges: Arc<InMemoryChallengeStore>,
     fetcher: Arc<MockFetcher>,
@@ -109,16 +132,16 @@ impl TestApp {
         let store = Arc::new(InMemoryIdentityStore::new());
         let challenges = Arc::new(InMemoryChallengeStore::new());
         let fetcher = Arc::new(MockFetcher::default());
-        let state = Arc::new(IdentityAppState::new(
-            cfg,
-            store.clone(),
-            challenges.clone(),
-            fetcher.clone(),
-        )?);
+        let mailer = Arc::new(InMemoryAccountMailer::new());
+        let state = Arc::new(
+            IdentityAppState::new(cfg, store.clone(), challenges.clone(), fetcher.clone())?
+                .with_mailer(mailer.clone()),
+        );
         let router = build_identity_router(state.clone());
         Ok(Self {
             router,
             state,
+            mailer,
             store,
             challenges,
             fetcher,
@@ -516,13 +539,8 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(fp, json!({}));
-    // The token goes to the inbox only; the test reads it where the mail would.
-    let reset_tok = app
-        .store
-        .find_user_by_email("bob@example.com")
-        .await?
-        .and_then(|u| u.reset_password_token)
-        .ok_or("reset tok")?;
+    // The token goes to the inbox only; the test reads it from the email.
+    let reset_tok = emailed_token(&app.mailer, "/accounts/reset-password/")?;
     let (st, _, _) = app
         .post_json(
             "/api/identity/reset-password",
@@ -541,16 +559,11 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ml, json!({}));
-    let ml_tok = app
-        .store
-        .find_user_by_email("bob@example.com")
-        .await?
-        .and_then(|u| u.magic_link_token)
-        .ok_or("magic link tok")?;
+    let ml_tok = emailed_token(&app.mailer, "/accounts/magic-link-login/")?;
     let (st, _, ml_login) = app
         .post_json(
             "/api/identity/login-with-magic-link",
-            json!({"token": ml_tok}),
+            json!({"magicLinkToken": ml_tok}),
             &[],
         )
         .await?;
@@ -1091,7 +1104,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
 
     // 2. Global SAML with Mobile PKCE hand-off -> /mobile-sso-exchange!
     let verifier = "m".repeat(64);
@@ -1190,7 +1203,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::FOUND);
 
     // 3. StatusPage, Dashboard & Form SAML start -> ACS -> exchange-login-code
     for (start_uri, acs_uri, exch_uri, sp_cfg, email) in [
@@ -1299,24 +1312,33 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
     assert_eq!(st, StatusCode::OK);
     let check_email: Value = serde_json::from_slice(&bytes)?;
     assert_eq!(check_email["title"], "Check your email.");
-    let conf_tok = check_email["confirmationToken"]
-        .as_str()
-        .ok_or("conf tok")?;
+    // The link goes to the mailbox; the test reads it where the owner would.
+    let mailed = hosted.state.after_answer.wait();
+    tokio::time::timeout(std::time::Duration::from_secs(30), mailed).await?;
+    let link = hosted
+        .mailer
+        .sent()
+        .into_iter()
+        .find(|mail| mail.to == "hostednew@example.com")
+        .and_then(|mail| mail.link)
+        .ok_or("confirmation link")?;
+    let link = Url::parse(&link)?;
+    let account = link
+        .query_pairs()
+        .find(|(k, _)| k == "account")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("account")?;
 
     let conf_uri = format!("/api/identity/sso-sign-in-confirmation/saml/{proj_id}/{proj_sso_id}");
     let (st, _, _) = hosted
-        .get_req(&format!("{conf_uri}?token={conf_tok}"), &[])
+        .get_req(&format!("{conf_uri}?account={account}"), &[])
         .await?;
     assert_eq!(st, StatusCode::OK);
     let (st, _, post_conf) = hosted
-        .post_json(
-            &conf_uri,
-            json!({"token": conf_tok, "email": "hostednew@example.com"}),
-            &[],
-        )
+        .post_json(&conf_uri, json!({ "account": account }), &[])
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(post_conf["outcome"], "confirmed");
+    assert_eq!(post_conf["title"], "Single sign-on confirmed.");
 
     Ok(())
 }
@@ -1895,7 +1917,9 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             backup_code_hashes: vec![],
             email_verification_token: None,
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
     let (st, _, _) = app
@@ -2142,7 +2166,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
 
     // Global OIDC with mobile PKCE hand-off!
     let rng = SystemRandom::new();
@@ -2361,7 +2385,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             backup_code_hashes: vec![],
             email_verification_token: None,
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: Some("ml-unv".to_string()),
+            magic_link_expires_at: None,
         })
         .await?;
     let nopass_id = Uuid::new_v4().to_string();
@@ -2384,7 +2410,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             backup_code_hashes: vec![],
             email_verification_token: None,
             reset_password_token: None,
-            magic_link_token: Some("ml-ok".to_string()),
+            reset_password_expires_at: None,
+            magic_link_token: Some(hash_link_token(ML_OK, &app.secret)),
+            magic_link_expires_at: Some(Utc::now() + ChronoDuration::minutes(15)),
         })
         .await?;
     let blocked_id = Uuid::new_v4().to_string();
@@ -2407,7 +2435,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             backup_code_hashes: vec![],
             email_verification_token: None,
             reset_password_token: None,
-            magic_link_token: Some("ml-blocked".to_string()),
+            reset_password_expires_at: None,
+            magic_link_token: Some(hash_link_token(ML_BLOCKED, &app.secret)),
+            magic_link_expires_at: Some(Utc::now() + ChronoDuration::minutes(15)),
         })
         .await?;
 
@@ -2446,53 +2476,44 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // magicLinkToken via /login: valid, invalid, blocked, SSO-required
+    // A sign-in link: never at /login; at /login-with-magic-link, or again
+    // at a second step, while it works, and once.
     let (st, _, _) = app
-        .post_json(
-            "/api/identity/login",
-            json!({"magicLinkToken":"ml-ok"}),
-            &[],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _, _) = app
-        .post_json(
-            "/api/identity/login",
-            json!({"magicLinkToken":"ml-nope"}),
-            &[],
-        )
+        .post_json("/api/identity/login", json!({"magicLinkToken": ML_OK}), &[])
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    for token in [ML_NOPE, ML_BLOCKED, "not-a-token"] {
+        let (st, _, _) = app
+            .post_json(
+                "/api/identity/verify-totp-auth",
+                json!({"magicLinkToken": token}),
+                &[],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{token}");
+    }
+    let magic = "/api/identity/login-with-magic-link";
     let (st, _, _) = app
-        .post_json(
-            "/api/identity/login",
-            json!({"magicLinkToken":"ml-blocked"}),
-            &[],
-        )
+        .post_json(magic, json!({"magicLinkToken": ML_NOPE}), &[])
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _, _) = app
-        .post_json(
-            "/api/identity/login-with-magic-link",
-            json!({"token":"ml-nope"}),
-            &[],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-
     app.store.set_global_settings(GlobalAuthSettings {
         is_sso_required: true,
         ..GlobalAuthSettings::default()
     });
     let (st, _, _) = app
-        .post_json(
-            "/api/identity/login",
-            json!({"magicLinkToken":"ml-ok"}),
-            &[],
-        )
+        .post_json(magic, json!({"magicLinkToken": ML_OK}), &[])
         .await?;
     assert_eq!(st, StatusCode::NOT_ACCEPTABLE);
     app.store.set_global_settings(GlobalAuthSettings::default());
+    let (st, _, _) = app
+        .post_json(magic, json!({"magicLinkToken": ML_OK}), &[])
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(magic, json!({"magicLinkToken": ML_OK}), &[])
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // Blocked user cannot authenticate session or refresh token
     let blocked_sess = app
@@ -2558,7 +2579,8 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::OK);
 
-    // Invitation for an EXISTING user updates password & grants consent
+    // An invitation's own token is no single-use link: answered alike, it
+    // confirms nothing.
     let inv_proj = Uuid::new_v4().to_string();
     app.store.seed_invitation(InvitationRecord {
         token: "inv-existing".to_string(),
@@ -3032,40 +3054,44 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let team_e = Uuid::new_v4().to_string();
     app.store.seed_project(&proj_e, vec![team_e.clone()], None);
 
-    // Project SSO confirmation for blocked user (403) and existing normal user (200)
-    let conf_exp = Utc::now().timestamp() + 3600;
-    let tok_blk = ou_auth::saml::ProjectSsoSignInGate::sign_confirmation_hmac(
-        &app.state.config.token_signing_key,
-        "saml",
-        &proj_e,
-        "p-c",
-        "blocked@example.com",
-        conf_exp,
-    );
-    let (st, _, _) = app
-        .post_json(
-            &format!("/api/identity/sso-sign-in-confirmation/saml/{proj_e}/p-c"),
-            json!({"token": tok_blk, "email": "blocked@example.com"}),
-            &[],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
-    let tok_ex = ou_auth::saml::ProjectSsoSignInGate::sign_confirmation_hmac(
-        &app.state.config.token_signing_key,
-        "saml",
-        &proj_e,
-        "p-c",
-        "nopass@example.com",
-        conf_exp,
-    );
-    let (st, _, _) = app
-        .post_json(
-            &format!("/api/identity/sso-sign-in-confirmation/saml/{proj_e}/p-c"),
-            json!({"token": tok_ex, "email": "nopass@example.com"}),
-            &[],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::OK);
+    // Project SSO confirmation for a blocked account, and for one whose
+    // provider is not the project's any more.
+    let provider_c = Uuid::new_v4().to_string();
+    for (email, title) in [
+        ("blocked@example.com", "Account blocked."),
+        ("nopass@example.com", "Single sign-on is not available."),
+    ] {
+        let user = app
+            .store
+            .find_user_by_email(email)
+            .await?
+            .ok_or("confirming user")?;
+        let token = Uuid::new_v4().to_string();
+        app.store
+            .save_email_verification_token(EmailVerificationTokenRecord {
+                token: token.clone(),
+                user_id: user.id,
+                email: user.email,
+                expires_at: Utc::now() + ChronoDuration::hours(1),
+            })
+            .await?;
+        let signature = confirmation_signature(
+            &app.state.config.token_signing_key,
+            &token,
+            "saml",
+            &proj_e,
+            &provider_c,
+        );
+        let (st, _, page) = app
+            .post_json(
+                &format!("/api/identity/sso-sign-in-confirmation/saml/{proj_e}/{provider_c}"),
+                json!({"token": token, "signature": signature}),
+                &[],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(page["title"], title);
+    }
 
     // Disabled SAML & OIDC providers + 404s across scopes
     let dis_saml = Uuid::new_v4().to_string();
@@ -3145,7 +3171,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .get_req("/api/identity/global-idp-logout/missing", &[])
         .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::OK);
 
     // Enabled project SAML: mobile start without PKCE, invalid base64/UTF-8 SAMLResponse,
     // Project SSO NoTeams, Entra objectId mismatch, existing unverified user, expired mobile flow, valid mobile flow
@@ -3241,7 +3267,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             backup_code_hashes: vec![],
             email_verification_token: None,
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
     let mv = "m".repeat(64);

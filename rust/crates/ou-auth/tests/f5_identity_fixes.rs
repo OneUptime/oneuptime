@@ -4,8 +4,16 @@
 mod f5_common;
 
 use axum::http::StatusCode;
+use chrono::{Duration, Utc};
 use f5_common::{private_user, user, App, TestResult};
-use ou_auth::router::{IdentityStore, PrivateResourceKind};
+use ou_auth::invitation_sso_sign_in::{
+    check_link, confirm, invitation_sso_sign_in_signature, mint_invitation_sso_sign_in_link,
+    spend_link, InvitationSsoSignInOutcome as Outcome,
+};
+use ou_auth::router::{
+    EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord,
+    OidcProviderConfig, PrivateResourceKind,
+};
 use ou_auth::{AuthConfig, HttpProtocol};
 use serde_json::json;
 
@@ -444,7 +452,6 @@ async fn a_reseller_signs_in_as_node_answers_it() -> TestResult {
 /// sign the holder in as it.
 #[tokio::test]
 async fn an_invitation_never_takes_over_an_existing_account() -> TestResult {
-    use ou_auth::router::InvitationRecord;
     let app = App::new()?;
     let mut admin = user("admin@example.com", "Admin-Password-1")?;
     admin.is_master_admin = true;
@@ -488,15 +495,13 @@ async fn an_invitation_never_takes_over_an_existing_account() -> TestResult {
 }
 
 /// Node's `/invitation-sso-sign-in` answers every request with the same empty
-/// success, never cached (`Authentication.ts`), so asking tells nobody whether
-/// a token is live or which project it is for. It takes a live invitation as its
-/// mailbox's consent only on OneUptime Cloud, and never for an invitation already
-/// accepted or a blocked or administrator's account (`InvitationSsoSignIn.confirm`,
-/// `SignUpInvitationUtil.confirmProjectSsoForAccount`).
+/// success, never cached (`Authentication.ts`), whatever came of it. It takes
+/// an invitation's single-use link - a stored token, its signature for this
+/// purpose and the project, and the project - as the mailbox's consent, on
+/// OneUptime Cloud only, and spends it (`InvitationSsoSignIn.confirm`). An
+/// invitation's own token, which the route took before, is no such link.
 #[tokio::test]
-async fn an_invitation_sso_sign_in_is_answered_alike_and_confirmed_as_node_confirms_it(
-) -> TestResult {
-    use ou_auth::router::InvitationRecord;
+async fn an_invitation_sso_sign_in_is_answered_alike_and_takes_only_a_signed_link() -> TestResult {
     const PROJECT: &str = "5f1c1b9e-6a0e-4a8e-9d55-0b6c8a3e2f10";
 
     let mut hosted = AuthConfig::new(f5_common::HOST, HttpProtocol::Https, f5_common::SECRET);
@@ -504,47 +509,43 @@ async fn an_invitation_sso_sign_in_is_answered_alike_and_confirmed_as_node_confi
     let cloud = App::with_config(hosted)?;
     let self_hosted = App::new()?;
 
-    let mut accounts = Vec::new();
+    let mut links = Vec::new();
     for app in [&cloud, &self_hosted] {
-        let mut ids = Vec::new();
-        for (name, blocked, admin, accepted) in [
-            ("live", false, false, false),
-            ("blocked", true, false, false),
-            ("admin", false, true, false),
-            ("accepted", false, false, true),
-        ] {
-            let mut account = user(&format!("{name}@example.com"), "Account-Password-1")?;
-            account.is_blocked = blocked;
-            account.is_master_admin = admin;
-            let account = app.store.upsert_user(account).await?;
-            app.store.seed_invitation(InvitationRecord {
-                token: format!("{name}-token"),
-                project_id: PROJECT.to_string(),
-                team_id: "team".to_string(),
-                email: format!("{name}@example.com"),
-                accepted,
-            });
-            ids.push((name, account.id));
-        }
+        app.store.seed_project_managing_sign_in_with_sso(PROJECT);
+        app.store.seed_oidc_provider(project_oidc_provider(PROJECT));
+        let mut account = user("live@example.com", "Account-Password-1")?;
+        account.is_email_verified = false;
+        let account = app.store.upsert_user(account).await?;
         app.store.seed_invitation(InvitationRecord {
-            token: "nobody-token".to_string(),
+            token: "live-invitation".to_string(),
             project_id: PROJECT.to_string(),
             team_id: "team".to_string(),
-            email: "nobody@example.com".to_string(),
+            email: "live@example.com".to_string(),
             accepted: false,
         });
-        accounts.push(ids);
+        let page = mint_invitation_sso_sign_in_link(
+            app.store.as_ref(),
+            &app.state.config,
+            &account.id,
+            "live@example.com",
+            PROJECT,
+        )
+        .await?;
+        links.push((account.id, link_of(&page)?));
     }
 
-    for app in [&cloud, &self_hosted] {
+    for (app, (account, (token, signature))) in [&cloud, &self_hosted].into_iter().zip(&links) {
+        let link = json!({ "token": token, "signature": signature, "projectId": PROJECT });
         for body in [
             json!({}),
-            json!({ "data": { "token": "no-such-token" } }),
-            json!({ "data": { "token": "nobody-token" } }),
-            json!({ "data": { "token": "blocked-token" } }),
-            json!({ "data": { "token": "admin-token" } }),
-            json!({ "data": { "token": "accepted-token" } }),
-            json!({ "data": { "invitationToken": "live-token" } }),
+            json!({ "token": "live-invitation" }),
+            json!({ "invitationToken": "live-invitation", "projectId": PROJECT }),
+            json!({ "token": token, "projectId": PROJECT }),
+            json!({ "token": token, "signature": "0".repeat(64), "projectId": PROJECT }),
+            // Node reads the link from the top of the body, as the page sends it.
+            json!({ "data": link.clone() }),
+            link.clone(),
+            link,
         ] {
             let (status, headers, answer) = app
                 .post("/api/identity/invitation-sso-sign-in", body.clone(), &[])
@@ -563,22 +564,339 @@ async fn an_invitation_sso_sign_in_is_answered_alike_and_confirmed_as_node_confi
                 Some("0")
             );
         }
+        let is_cloud = std::ptr::eq(app, &cloud);
+        assert_eq!(
+            app.store.has_project_sso_consent(PROJECT, account).await?,
+            is_cloud
+        );
+        // On the cloud the link was spent, the invitation accepted and the
+        // address verified; a self-hosted server wrote nothing.
+        assert_eq!(
+            app.store
+                .find_email_verification_token(token)
+                .await?
+                .is_none(),
+            is_cloud
+        );
+        let invitation = app
+            .store
+            .find_invitation("live-invitation")
+            .await?
+            .ok_or("no invitation")?;
+        assert_eq!(invitation.accepted, is_cloud);
+        let account = app
+            .store
+            .find_user_by_id(account)
+            .await?
+            .ok_or("no account")?;
+        assert_eq!(account.is_email_verified, is_cloud);
     }
+    Ok(())
+}
 
-    let consents = |app: &App, ids: &[(&'static str, String)]| {
+/// Every way `InvitationSsoSignIn.confirm` ends, as Node reads the link and
+/// `SignUpInvitationUtil.confirmProjectSsoForAccount` the account.
+#[tokio::test]
+async fn an_invitation_link_confirms_only_what_node_confirms() -> TestResult {
+    const PROJECT: &str = "5f1c1b9e-6a0e-4a8e-9d55-0b6c8a3e2f10";
+    const UNMANAGED: &str = "7d3e2f1a-0b9c-4d8e-a7f6-5e4d3c2b1a09";
+    const NO_PROVIDER: &str = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+
+    let mut hosted = AuthConfig::new(f5_common::HOST, HttpProtocol::Https, f5_common::SECRET);
+    hosted.is_billing_enabled = true;
+    let app = App::with_config(hosted)?;
+    app.store.seed_project_managing_sign_in_with_sso(PROJECT);
+    app.store
+        .seed_project_managing_sign_in_with_sso(NO_PROVIDER);
+    app.store.seed_oidc_provider(project_oidc_provider(PROJECT));
+    let state = app.state.as_ref();
+    let key = &state.config.token_signing_key;
+
+    // An account invited into `projects`, and a link minted for it.
+    let invited = |name: &'static str, projects: &'static [&'static str]| {
         let store = app.store.clone();
-        let ids = ids.to_vec();
+        let config = app.state.config.clone();
         async move {
-            let mut confirmed = Vec::new();
-            for (name, id) in ids {
-                if store.has_project_sso_consent(PROJECT, &id).await? {
-                    confirmed.push(name);
-                }
+            let account = store
+                .upsert_user(user(&format!("{name}@example.com"), "Account-Password-1")?)
+                .await?;
+            for project in projects {
+                store.seed_invitation(InvitationRecord {
+                    token: format!("{name}-{project}"),
+                    project_id: (*project).to_string(),
+                    team_id: "team".to_string(),
+                    email: format!("{name}@example.com"),
+                    accepted: false,
+                });
             }
-            Ok::<_, ou_auth::AuthError>(confirmed)
+            let page = mint_invitation_sso_sign_in_link(
+                store.as_ref(),
+                &config,
+                &account.id,
+                &format!("{name}@example.com"),
+                PROJECT,
+            )
+            .await?;
+            let (token, signature) = link_of(&page)?;
+            Ok::<_, Box<dyn std::error::Error>>((account, token, signature))
         }
     };
-    assert_eq!(consents(&cloud, &accounts[0]).await?, ["live"]);
-    assert!(consents(&self_hosted, &accounts[1]).await?.is_empty());
+
+    // The page the invitation email links to, signed as Node signs it.
+    let (_, token, signature) = invited("page", &[PROJECT]).await?;
+    assert_eq!(
+        signature,
+        invitation_sso_sign_in_signature(key, &token, PROJECT)
+    );
+    assert_eq!(
+        invitation_sso_sign_in_signature(
+            key,
+            "0B8F2C4E-9A1D-4E7B-8C3F-6D5A4B3C2E1F",
+            "5F1C1B9E-6A0E-4A8E-9D55-0B6C8A3E2F10"
+        ),
+        "a834cffdbd29e2501d7ad1a284269f43271eb3eed45b02364c50afdb7335e7da"
+    );
+
+    // What the request names.
+    for (token, signature, project) in [
+        ("", "", ""),
+        (token.as_str(), "", PROJECT),
+        (token.as_str(), &signature.to_uppercase(), PROJECT),
+        (token.as_str(), signature.as_str(), "not-a-project"),
+        ("not-a-token", signature.as_str(), PROJECT),
+    ] {
+        assert_eq!(
+            confirm(state, token, signature, project).await,
+            Outcome::LinkNotAsked
+        );
+    }
+    assert_eq!(
+        confirm(state, &token, &signature, UNMANAGED).await,
+        Outcome::LinkNotSigned
+    );
+
+    // A link the server signed, for a token it never stored, one expired,
+    // and one whose account is gone.
+    let unstored = "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
+    let signed = invitation_sso_sign_in_signature(key, unstored, PROJECT);
+    assert_eq!(
+        confirm(state, unstored, &signed, PROJECT).await,
+        Outcome::LinkNotLive
+    );
+    let (expired_account, _, _) = invited("expired", &[PROJECT]).await?;
+    for (token, user_id, expires_at) in [
+        (
+            "3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a",
+            expired_account.id.clone(),
+            Utc::now() - Duration::seconds(1),
+        ),
+        (
+            "4e5f6a7b-8c9d-4e0f-9a1b-2c3d4e5f6a7b",
+            "no-such-account".to_string(),
+            Utc::now() + Duration::days(1),
+        ),
+    ] {
+        app.store
+            .save_email_verification_token(EmailVerificationTokenRecord {
+                token: token.to_string(),
+                user_id,
+                email: "expired@example.com".to_string(),
+                expires_at,
+            })
+            .await?;
+        let signed = invitation_sso_sign_in_signature(key, token, PROJECT);
+        assert_eq!(
+            confirm(state, token, &signed, PROJECT).await,
+            Outcome::LinkNotLive
+        );
+    }
+
+    // The account behind the link.
+    let (mut moved, token, signature) = invited("moved", &[PROJECT]).await?;
+    moved.email = "elsewhere@example.com".to_string();
+    app.store.upsert_user(moved).await?;
+    assert_eq!(
+        confirm(state, &token, &signature, PROJECT).await,
+        Outcome::AccountMoved
+    );
+    for (name, blocked, outcome) in [
+        ("blocked", true, Outcome::Blocked),
+        ("admin", false, Outcome::Administrator),
+    ] {
+        let (mut account, token, signature) = invited(name, &[PROJECT]).await?;
+        account.is_blocked = blocked;
+        account.is_master_admin = !blocked;
+        app.store.upsert_user(account).await?;
+        assert_eq!(confirm(state, &token, &signature, PROJECT).await, outcome);
+    }
+    let (_, token, signature) = invited("elsewhere", &[UNMANAGED]).await?;
+    assert_eq!(
+        confirm(state, &token, &signature, PROJECT).await,
+        Outcome::NoInvitationWaiting
+    );
+    // Someone also invited where single sign-on does not manage sign-in
+    // keeps their own sign-in.
+    let (_, token, signature) = invited("both", &[PROJECT, UNMANAGED]).await?;
+    assert_eq!(
+        confirm(state, &token, &signature, PROJECT).await,
+        Outcome::NotManagedBySso
+    );
+    let (_, token, _) = invited("unprovided", &[NO_PROVIDER]).await?;
+    let signed = invitation_sso_sign_in_signature(key, &token, NO_PROVIDER);
+    assert_eq!(
+        confirm(state, &token, &signed, NO_PROVIDER).await,
+        Outcome::NoProjectProvider
+    );
+    // None of these spent its link.
+    assert!(app
+        .store
+        .find_email_verification_token(&token)
+        .await?
+        .is_some());
+
+    // A server that requires single sign-on manages everyone's sign-in itself,
+    // and one whose settings cannot be read finishes nothing.
+    let (_, token, signature) = invited("server", &[PROJECT]).await?;
+    for (settings, outcome) in [
+        (
+            GlobalAuthSettings {
+                is_sso_required: true,
+                ..GlobalAuthSettings::default()
+            },
+            Outcome::NotManagedBySso,
+        ),
+        (
+            GlobalAuthSettings {
+                simulate_config_outage: true,
+                ..GlobalAuthSettings::default()
+            },
+            Outcome::Failed,
+        ),
+    ] {
+        app.store.set_global_settings(settings);
+        assert_eq!(confirm(state, &token, &signature, PROJECT).await, outcome);
+    }
+    app.store.set_global_settings(GlobalAuthSettings::default());
+
+    // The link, in any case, confirms once.
+    let (account, token, signature) = invited("live", &[PROJECT]).await?;
+    assert_eq!(
+        confirm(
+            state,
+            &token.to_uppercase(),
+            &signature,
+            &PROJECT.to_uppercase()
+        )
+        .await,
+        Outcome::Confirmed
+    );
+    assert!(
+        app.store
+            .has_project_sso_consent(PROJECT, &account.id)
+            .await?
+    );
+    assert_eq!(
+        confirm(state, &token, &signature, PROJECT).await,
+        Outcome::LinkNotLive
+    );
+
+    // Of two requests that read one link, only the first to spend it goes on;
+    // and an account whose invitation another link accepted meanwhile joins
+    // nothing more, so no consent is recorded for it.
+    let (account, token, signature) = invited("raced", &[PROJECT]).await?;
+    let first = check_link(state, &token, &signature, PROJECT).await?;
+    let second = check_link(state, &token, &signature, PROJECT).await?;
+    let (Ok(first), Ok(second)) = (first, second) else {
+        return Err("both reads pass every check".into());
+    };
+    let printed = format!("{first:?}");
+    assert!(!printed.contains(&token), "{printed}");
+    assert!(printed.contains(&account.id), "{printed}");
+    assert_eq!(spend_link(state, first).await?, Outcome::Confirmed);
+    assert_eq!(
+        spend_link(state, second).await?,
+        Outcome::LinkSpentMeanwhile
+    );
+
+    let (account, token, signature) = invited("twice", &[PROJECT]).await?;
+    let other = mint_invitation_sso_sign_in_link(
+        app.store.as_ref(),
+        &app.state.config,
+        &account.id,
+        "twice@example.com",
+        PROJECT,
+    )
+    .await?;
+    let (other_token, other_signature) = link_of(&other)?;
+    let first = check_link(state, &token, &signature, PROJECT).await?;
+    let second = check_link(state, &other_token, &other_signature, PROJECT).await?;
+    let (Ok(first), Ok(second)) = (first, second) else {
+        return Err("both links pass every check".into());
+    };
+    assert_eq!(spend_link(state, first).await?, Outcome::Confirmed);
+    assert_eq!(spend_link(state, second).await?, Outcome::NotJoined);
+
+    // A self-hosted server asks no mailbox.
+    let self_hosted = App::new()?;
+    assert_eq!(
+        confirm(self_hosted.state.as_ref(), &token, &signature, PROJECT).await,
+        Outcome::NotNeeded
+    );
     Ok(())
+}
+
+#[test]
+fn an_invitation_links_outcomes_read_as_nodes() {
+    for (outcome, said) in [
+        (Outcome::Confirmed, "confirmed"),
+        (Outcome::NotNeeded, "this server signs people in through a project's single sign-on without asking their mailbox"),
+        (Outcome::LinkNotAsked, "the request did not name a link's token, its signature and a project"),
+        (Outcome::LinkNotSigned, "the link's signature is not the server's, for this project"),
+        (Outcome::LinkNotLive, "the link's token is not live for the address"),
+        (Outcome::AccountMoved, "the account's address is no longer the one the link was sent to"),
+        (Outcome::Blocked, "the account is blocked"),
+        (Outcome::Administrator, "the account is a OneUptime administrator's"),
+        (Outcome::NoInvitationWaiting, "no invitation into the project waits for the account"),
+        (Outcome::NotManagedBySso, "single sign-on would not manage the person's sign-in once they join the project"),
+        (Outcome::NoProjectProvider, "the project has no provider of its own turned on"),
+        (Outcome::LinkSpentMeanwhile, "another request spent the link first"),
+        (Outcome::NotJoined, "no invitation was accepted, so no consent was recorded"),
+        (Outcome::Failed, "the server could not finish"),
+    ] {
+        assert_eq!(outcome.as_str(), said);
+    }
+}
+
+/// An enabled OIDC provider of `project`'s own.
+fn project_oidc_provider(project: &str) -> OidcProviderConfig {
+    OidcProviderConfig {
+        id: format!("oidc-{project}"),
+        owner_id: Some(project.to_string()),
+        name: "Okta".to_string(),
+        description: String::new(),
+        is_enabled: true,
+        discovery_url: "https://idp.example/.well-known/openid-configuration".to_string(),
+        authorization_endpoint: "https://idp.example/authorize".to_string(),
+        client_id: "client".to_string(),
+        client_secret: "client-secret".to_string(),
+        scopes: "openid email profile".to_string(),
+        email_claim: "email".to_string(),
+        default_team_ids: Vec::new(),
+        disable_sign_up_with_sso: false,
+        global_attachments: Vec::new(),
+    }
+}
+
+/// The token and signature of the project SSO page an invitation links to.
+fn link_of(page: &str) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let query = page
+        .strip_prefix(&format!("https://{}/accounts/sso/", f5_common::HOST))
+        .and_then(|rest| rest.split_once('?'))
+        .map(|(_, query)| query)
+        .ok_or("not the project's SSO page")?;
+    let (token, signature) = query
+        .strip_prefix("invitation=")
+        .and_then(|rest| rest.split_once("&signature="))
+        .ok_or("no link on the page")?;
+    Ok((token.to_string(), signature.to_string()))
 }

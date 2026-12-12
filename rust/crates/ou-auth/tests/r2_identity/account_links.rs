@@ -1,0 +1,297 @@
+//! Password reset and sign-in links, minted, kept, mailed and spent as
+//! Node's `/forgot-password`, `/reset-password`, `/send-magic-link` and
+//! `/login-with-magic-link` do.
+
+use crate::common::{user, App, TestResult, SECRET};
+use axum::http::StatusCode;
+use chrono::{DateTime, Duration, Utc};
+use ou_auth::account_mail::{AccountMail, AccountMailKind};
+use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret};
+use ou_auth::router::{GlobalAuthSettings, IdentityStore};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+const SERVER: &str = "https://oneuptime.example.com";
+
+/// What Node keeps of a link's token: `HashedString.hashValue(token,
+/// EncryptionSecret)`, the SHA-256 of the secret and the token.
+fn node_hash(token: &str) -> String {
+    hex::encode(Sha256::digest(format!("{SECRET}{token}").as_bytes()))
+}
+
+/// The token of `mail`'s link to `page`, checking the link is Node's.
+fn token_of(mail: &AccountMail, page: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let link = mail.link.as_deref().ok_or("no link")?;
+    let token = link
+        .strip_prefix(&format!("{SERVER}/accounts/{page}/"))
+        .ok_or("not the page's link")?;
+    assert!(uuid::Uuid::parse_str(token).is_ok(), "{link}");
+    Ok(token.to_string())
+}
+
+/// Whether `at` is `lifetime` from now, give or take a minute.
+fn is_in(at: Option<DateTime<Utc>>, lifetime: Duration) -> bool {
+    let due = Utc::now() + lifetime;
+    at.is_some_and(|at| (at - due).num_seconds().abs() < 60)
+}
+
+fn message(text: &str) -> Value {
+    json!({ "message": text })
+}
+
+#[tokio::test]
+async fn a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day() -> TestResult {
+    let app = App::new()?;
+    app.store
+        .upsert_user(user("ada@example.com", "Old-Password-1")?)
+        .await?;
+    let forgot = "/api/identity/forgot-password";
+    let reset = "/api/identity/reset-password";
+
+    for email in ["Ada@Example.com", "nobody@example.com"] {
+        let (status, _, body) = app
+            .post(forgot, json!({ "data": { "email": email } }))
+            .await?;
+        assert_eq!((status, body), (StatusCode::OK, json!({})), "{email}");
+    }
+    let sent = app.outbox().await?;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].kind, AccountMailKind::ForgotPassword);
+    assert_eq!(sent[0].to, "ada@example.com");
+    assert_eq!(sent[0].subject, "Password Reset Request for OneUptime");
+    let token = token_of(&sent[0], "reset-password")?;
+    let kept = app.account("ada@example.com").await?;
+    assert_eq!(kept.reset_password_token, Some(node_hash(&token)));
+    assert!(is_in(kept.reset_password_expires_at, Duration::days(1)));
+
+    let (status, _, body) = app
+        .post(reset, json!({ "data": { "password": "x" } }))
+        .await?;
+    let incomplete = "This password reset link is incomplete. Open the link from the email again, or ask for a new one on the Forgot Password page.";
+    assert_eq!(
+        (status, body),
+        (StatusCode::BAD_REQUEST, message(incomplete))
+    );
+
+    let new_password =
+        json!({ "data": { "resetPasswordToken": token, "password": "New-Password-2" } });
+    let (status, _, body) = app.post(reset, new_password.clone()).await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({})));
+    let account = app.account("ada@example.com").await?;
+    assert_eq!(account.reset_password_token, None);
+    assert_eq!(account.reset_password_expires_at, None);
+    assert!(account.is_email_verified);
+    let sign_in = json!({ "data": { "email": "ada@example.com", "password": "New-Password-2" } });
+    assert_eq!(
+        app.post("/api/identity/login", sign_in).await?.0,
+        StatusCode::OK
+    );
+
+    // Once.
+    let (status, _, body) = app.post(reset, new_password).await?;
+    let used =
+        "This password reset link has already been used or is not valid. Ask for a new link.";
+    assert_eq!((status, body), (StatusCode::BAD_REQUEST, message(used)));
+
+    // For a day.
+    app.post(forgot, json!({ "data": { "email": "ada@example.com" } }))
+        .await?;
+    let token = token_of(
+        app.outbox().await?.last().ok_or("no email")?,
+        "reset-password",
+    )?;
+    let mut account = app.account("ada@example.com").await?;
+    account.reset_password_expires_at = Some(Utc::now() - Duration::seconds(1));
+    app.store.upsert_user(account).await?;
+    let late = json!({ "data": { "resetPasswordToken": token, "password": "Late-Password-3" } });
+    let (status, _, body) = app.post(reset, late).await?;
+    let expired =
+        "This password reset link has expired. Reset links work for one day. Ask for a new link.";
+    assert_eq!((status, body), (StatusCode::BAD_REQUEST, message(expired)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing() -> TestResult {
+    let app = App::new()?;
+    let mut invited = user("invited@example.com", "unused")?;
+    invited.password_hash = String::new();
+    app.store.upsert_user(invited).await?;
+    let forgot = "/api/identity/forgot-password";
+
+    app.post(
+        forgot,
+        json!({ "data": { "email": "invited@example.com" } }),
+    )
+    .await?;
+    let sent = app.outbox().await?;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].kind, AccountMailKind::SetPassword);
+    assert_eq!(sent[0].subject, "Set Your Password for OneUptime");
+    let token = token_of(&sent[0], "set-password")?;
+    let kept = app.account("invited@example.com").await?;
+    assert_eq!(kept.reset_password_token, Some(node_hash(&token)));
+    assert!(is_in(kept.reset_password_expires_at, Duration::days(7)));
+
+    // While the server requires single sign-on, only a master admin is sent one.
+    app.store.set_global_settings(GlobalAuthSettings {
+        is_sso_required: true,
+        ..GlobalAuthSettings::default()
+    });
+    app.store
+        .upsert_user(user("member@example.com", "Member-Password-1")?)
+        .await?;
+    let mut admin = user("admin@example.com", "Admin-Password-1")?;
+    admin.is_master_admin = true;
+    app.store.upsert_user(admin).await?;
+    for email in ["member@example.com", "admin@example.com"] {
+        let (status, _, body) = app
+            .post(forgot, json!({ "data": { "email": email } }))
+            .await?;
+        assert_eq!((status, body), (StatusCode::OK, json!({})), "{email}");
+    }
+    let sent = app.outbox().await?;
+    let to: Vec<&str> = sent.iter().map(|mail| mail.to.as_str()).collect();
+    assert_eq!(to, ["invited@example.com", "admin@example.com"]);
+    assert_eq!(
+        app.account("member@example.com")
+            .await?
+            .reset_password_token,
+        None
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once() -> TestResult {
+    let app = App::new()?;
+    let mut ada = user("ada@example.com", "Ada-Password-1")?;
+    ada.is_email_verified = false;
+    app.store.upsert_user(ada).await?;
+    let mut blocked = user("blocked@example.com", "Blocked-Password-1")?;
+    blocked.is_blocked = true;
+    app.store.upsert_user(blocked).await?;
+    let mut invited = user("invited@example.com", "unused")?;
+    invited.password_hash = String::new();
+    app.store.upsert_user(invited).await?;
+    let send = "/api/identity/send-magic-link";
+    let sign_in = "/api/identity/login-with-magic-link";
+
+    let addresses = [
+        "ada@example.com",
+        "blocked@example.com",
+        "invited@example.com",
+        "nobody@example.com",
+        "ada@example.com",
+    ];
+    for email in addresses {
+        let (status, _, body) = app
+            .post(send, json!({ "data": { "email": email } }))
+            .await?;
+        assert_eq!((status, body), (StatusCode::OK, json!({})), "{email}");
+    }
+    let sent = app.outbox().await?;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent
+        .iter()
+        .all(|mail| mail.kind == AccountMailKind::MagicLink
+            && mail.to == "ada@example.com"
+            && mail.subject == "Sign in to OneUptime"));
+    let first = token_of(&sent[0], "magic-link-login")?;
+    let latest = token_of(&sent[1], "magic-link-login")?;
+    let kept = app.account("ada@example.com").await?;
+    assert_eq!(kept.magic_link_token, Some(node_hash(&latest)));
+    assert!(is_in(kept.magic_link_expires_at, Duration::minutes(15)));
+
+    // Only the latest link works, as its owner may have pasted it.
+    let invalid = message(
+        "This sign-in link has expired or has already been used. Please ask for a new one.",
+    );
+    let (status, _, body) = app
+        .post(sign_in, json!({ "data": { "magicLinkToken": first } }))
+        .await?;
+    assert_eq!((status, body), (StatusCode::BAD_REQUEST, invalid.clone()));
+    let pasted = format!("  {}  ", latest.to_uppercase());
+    let (status, _, body) = app
+        .post(sign_in, json!({ "data": { "magicLinkToken": pasted } }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let account = app.account("ada@example.com").await?;
+    assert!(account.is_email_verified);
+    assert_eq!(account.magic_link_token, None);
+    let (status, _, body) = app
+        .post(sign_in, json!({ "data": { "magicLinkToken": latest } }))
+        .await?;
+    assert_eq!((status, body), (StatusCode::BAD_REQUEST, invalid.clone()));
+
+    // A link that has run out, or a token that is not one.
+    app.post(send, json!({ "data": { "email": "ada@example.com" } }))
+        .await?;
+    let token = token_of(
+        app.outbox().await?.last().ok_or("no email")?,
+        "magic-link-login",
+    )?;
+    let mut account = app.account("ada@example.com").await?;
+    account.magic_link_expires_at = Some(Utc::now() - Duration::seconds(1));
+    app.store.upsert_user(account).await?;
+    for carried in [json!(token), json!(42), json!("not-a-token"), Value::Null] {
+        let (status, _, body) = app
+            .post(sign_in, json!({ "data": { "magicLinkToken": carried } }))
+            .await?;
+        assert_eq!(
+            (status, body),
+            (StatusCode::BAD_REQUEST, invalid.clone()),
+            "{carried}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResult {
+    let app = App::new()?;
+    let secret = generate_totp_secret();
+    let mut ada = user("ada@example.com", "Ada-Password-1")?;
+    ada.enable_two_factor_auth = true;
+    ada.totp_secret = Some(secret.clone());
+    app.store.upsert_user(ada).await?;
+    app.post(
+        "/api/identity/send-magic-link",
+        json!({ "data": { "email": "ada@example.com" } }),
+    )
+    .await?;
+    let token = token_of(
+        app.outbox().await?.last().ok_or("no email")?,
+        "magic-link-login",
+    )?;
+
+    let link = json!({ "data": { "magicLinkToken": token } });
+    let (status, _, body) = app
+        .post("/api/identity/login-with-magic-link", link)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["twoFactorRequired"], json!(true), "{body}");
+    assert!(app
+        .account("ada@example.com")
+        .await?
+        .magic_link_token
+        .is_some());
+
+    let step = "/api/identity/verify-totp-auth";
+    let wrong = json!({ "data": { "magicLinkToken": token, "totpCode": "000000" } });
+    assert_eq!(app.post(step, wrong).await?.0, StatusCode::BAD_REQUEST);
+    assert!(app
+        .account("ada@example.com")
+        .await?
+        .magic_link_token
+        .is_some());
+
+    let now = u64::try_from(Utc::now().timestamp())?;
+    let code = generate_totp_code(&secret, now)?;
+    let right = json!({ "data": { "magicLinkToken": token, "totpCode": code } });
+    let (status, _, body) = app.post(step, right.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(app.account("ada@example.com").await?.magic_link_token, None);
+    assert_eq!(app.post(step, right).await?.0, StatusCode::BAD_REQUEST);
+    Ok(())
+}

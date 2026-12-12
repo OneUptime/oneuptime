@@ -32,7 +32,7 @@ use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
 
-use crate::caller::{with_callers, Caller, EeAuth};
+use crate::caller::{thrown, with_callers, Caller, EeAuth};
 
 /// Hard upper bound on a compact Ed25519 license token (bytes).
 pub const LICENSE_TOKEN_MAX_LENGTH: usize = 4096;
@@ -73,6 +73,11 @@ pub const LICENSE_SNAPSHOT_REUSE_MS: i64 = 1_000;
 
 /// Maximum distinct instances allowed per license key on the license server.
 pub const MAX_INSTANCES_PER_LICENSE: usize = 100;
+
+/// What the license server answers an instance past [`MAX_INSTANCES_PER_LICENSE`]
+/// (`upsertLicenseInstance`).
+const TOO_MANY_INSTANCES: &str =
+    "Too many instances are registered for this license. Please contact support@oneuptime.com.";
 
 /// Installations a license page link may issue offline tokens for on its own
 /// (`MAX_SELF_SERVED_OFFLINE_INSTALLATIONS`); another one takes a word with sales.
@@ -429,7 +434,7 @@ pub enum LicenseEnvironment {
 }
 
 /// Verified claims extracted from an Ed25519 enterprise license token.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LicenseTokenClaims {
     /// Must equal `"https://oneuptime.com"`.
@@ -462,6 +467,26 @@ pub struct LicenseTokenClaims {
     /// Enterprise custom-branding grant (read leniently; only literal `true` grants; never emitted as `false`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub can_be_white_labelled: Option<bool>,
+}
+
+/// Never prints the license key: whoever holds it activates the license.
+impl fmt::Debug for LicenseTokenClaims {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LicenseTokenClaims")
+            .field("iss", &self.iss)
+            .field("aud", &self.aud)
+            .field("sub", &self.sub)
+            .field("company_name", &self.company_name)
+            .field("user_limit", &self.user_limit)
+            .field("is_evaluation", &self.is_evaluation)
+            .field("features", &self.features)
+            .field("exp", &self.exp)
+            .field("iat", &self.iat)
+            .field("instance_id", &self.instance_id)
+            .field("environment", &self.environment)
+            .field("can_be_white_labelled", &self.can_be_white_labelled)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Whether `segment` is non-empty unpadded base64url (`BASE64URL_SEGMENT` in `LicenseToken.ts`).
@@ -796,7 +821,7 @@ impl LicenseStatus {
 }
 
 /// Snapshot of raw license inputs read from file/env/database.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct LicenseInputs {
     /// Local `GlobalConfig.instanceId`.
     pub instance_id: Option<String>,
@@ -820,6 +845,29 @@ pub struct LicenseInputs {
     pub accept_unverified_legacy: bool,
     /// Whether SaaS billing mode (`BILLING_ENABLED`) is enabled.
     pub is_billing_enabled: bool,
+}
+
+/// Never prints a license token, only whether one was configured: a token
+/// activates the license wherever it is presented.
+impl fmt::Debug for LicenseInputs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LicenseInputs")
+            .field("instance_id", &self.instance_id)
+            .field("token_file_path", &self.token_file_path)
+            .field("has_env_token", &self.env_token.is_some())
+            .field("has_db_token", &self.db_token.is_some())
+            .field("db_legacy_expires_at", &self.db_legacy_expires_at)
+            .field("db_legacy_company_name", &self.db_legacy_company_name)
+            .field("db_legacy_user_limit", &self.db_legacy_user_limit)
+            .field("db_legacy_is_evaluation", &self.db_legacy_is_evaluation)
+            .field(
+                "enterprise_edition_first_seen_at",
+                &self.enterprise_edition_first_seen_at,
+            )
+            .field("accept_unverified_legacy", &self.accept_unverified_legacy)
+            .field("is_billing_enabled", &self.is_billing_enabled)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Resolved point-in-time license classification snapshot.
@@ -1793,7 +1841,7 @@ impl LicenseServerRateLimiter {
 // ============================================================================
 
 /// Stored license record on the Cloud license server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedLicenseRecord {
     /// License record ID.
@@ -1818,6 +1866,25 @@ pub struct ManagedLicenseRecord {
     pub portal_tokens: HashMap<String, bool>,
     /// Audit trail of license activities (never contains raw tokens).
     pub activity_log: Vec<String>,
+}
+
+/// Never prints the license key, and of the portal's sign-in tokens only how
+/// many there are.
+impl fmt::Debug for ManagedLicenseRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ManagedLicenseRecord")
+            .field("id", &self.id)
+            .field("company_name", &self.company_name)
+            .field("user_limit", &self.user_limit)
+            .field("is_evaluation", &self.is_evaluation)
+            .field("features", &self.features)
+            .field("expires_at", &self.expires_at)
+            .field("can_be_white_labelled", &self.can_be_white_labelled)
+            .field("instances", &self.instances)
+            .field("portal_tokens", &self.portal_tokens.len())
+            .field("activity_log", &self.activity_log)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Per-instance heartbeat record stored on the license server.
@@ -1971,7 +2038,7 @@ pub fn build_license_server_router(state: Arc<LicenseApiState>, auth: EeAuth) ->
     with_callers(router, auth)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SetLicenseBody {
     license_key: Option<String>,
@@ -1997,14 +2064,18 @@ async fn set_global_config_license(
         .license_token
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty());
-    if has_key == has_tok {
-        return (
+    // `LicenseClientAPI`'s words for each.
+    if has_key && has_tok {
+        return thrown(
             StatusCode::BAD_REQUEST,
-            Json(
-                serde_json::json!({"error": "Provide either licenseKey or licenseToken, not both"}),
-            ),
-        )
-            .into_response();
+            "Send either a license key (online activation) or a license token (offline activation), not both.",
+        );
+    }
+    if !has_key && !has_tok {
+        return thrown(
+            StatusCode::BAD_REQUEST,
+            "License key is required. To activate an installation that cannot reach oneuptime.com, paste a signed license token instead.",
+        );
     }
     if has_key {
         *state.client_stored_key.write() = body.license_key;
@@ -2082,9 +2153,10 @@ async fn get_license_active_usage(
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ValidateLicenseBody {
+    #[serde(default)]
     license_key: String,
     instance_id: String,
 }
@@ -2111,16 +2183,15 @@ async fn validate_license_key(
         return refusal;
     }
 
+    if body.license_key.is_empty() {
+        return thrown(StatusCode::BAD_REQUEST, "License key is required");
+    }
     let mut guard = state.licenses.write();
     let Some(rec) = guard
         .values_mut()
         .find(|r| r.license_key == body.license_key)
     else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "License not found"})),
-        )
-            .into_response();
+        return thrown(StatusCode::BAD_REQUEST, "License key is invalid");
     };
     // An expired license registers no instance and is handed no token.
     if !is_license_live(rec.expires_at, now) {
@@ -2133,11 +2204,7 @@ async fn validate_license_key(
     if !rec.instances.contains_key(&body.instance_id)
         && rec.instances.len() >= MAX_INSTANCES_PER_LICENSE
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Maximum instances per license reached"})),
-        )
-            .into_response();
+        return thrown(StatusCode::BAD_REQUEST, TOO_MANY_INSTANCES);
     }
     rec.instances
         .entry(body.instance_id.clone())
@@ -2172,9 +2239,10 @@ async fn validate_license_key(
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReportUserCountBody {
+    #[serde(default)]
     license_key: String,
     instance_id: String,
     user_count: u64,
@@ -2204,23 +2272,21 @@ async fn report_license_user_count(
         return refusal;
     }
 
+    // A report's key is read trimmed (`report-user-count`).
+    let license_key = body.license_key.trim();
+    if license_key.is_empty() {
+        return thrown(StatusCode::BAD_REQUEST, "License key is required");
+    }
     let mut guard = state.licenses.write();
-    let Some(rec) = guard
-        .values_mut()
-        .find(|r| r.license_key == body.license_key)
-    else {
-        return StatusCode::NOT_FOUND.into_response();
+    let Some(rec) = guard.values_mut().find(|r| r.license_key == license_key) else {
+        return thrown(StatusCode::BAD_REQUEST, "License key is invalid");
     };
     // A report registers its instance as validation does, under the same cap
     // (`upsertLicenseInstance` serves both routes).
     if !rec.instances.contains_key(&body.instance_id)
         && rec.instances.len() >= MAX_INSTANCES_PER_LICENSE
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Maximum instances per license reached"})),
-        )
-            .into_response();
+        return thrown(StatusCode::BAD_REQUEST, TOO_MANY_INSTANCES);
     }
     let entry = rec
         .instances
@@ -2382,7 +2448,7 @@ async fn revoke_page_links_handler(
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PortalTokenBody {
     token: String,

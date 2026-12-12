@@ -15,7 +15,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// Server-wide authentication settings stored in `GlobalConfig`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct GlobalAuthSettings {
     /// Disable public email/password sign-up.
     pub disable_signup: bool,
@@ -29,8 +29,23 @@ pub struct GlobalAuthSettings {
     pub first_account_setup_token: Option<String>,
 }
 
+/// The first-account setup token is a secret: it is not printed.
+impl std::fmt::Debug for GlobalAuthSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GlobalAuthSettings")
+            .field("disable_signup", &self.disable_signup)
+            .field("is_sso_required", &self.is_sso_required)
+            .field(
+                "require_two_factor_for_master_admins",
+                &self.require_two_factor_for_master_admins,
+            )
+            .field("simulate_config_outage", &self.simulate_config_outage)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Persisted OneUptime user record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct UserRecord {
     /// User UUID.
     pub id: String,
@@ -64,14 +79,37 @@ pub struct UserRecord {
     pub backup_code_hashes: Vec<String>,
     /// Active email verification token.
     pub email_verification_token: Option<String>,
-    /// Active password reset token.
+    /// The password reset (or set-password) link's token, as Node keeps it:
+    /// its hash (`HashedString.hashValue` with the encryption secret), never
+    /// the token the email carries.
     pub reset_password_token: Option<String>,
-    /// Active magic link login token.
+    /// When that link stops working (`resetPasswordExpires`).
+    #[serde(default)]
+    pub reset_password_expires_at: Option<DateTime<Utc>>,
+    /// The sign-in link's token, kept as `reset_password_token` is.
     pub magic_link_token: Option<String>,
+    /// When that link stops working (`magicLinkExpires`).
+    #[serde(default)]
+    pub magic_link_expires_at: Option<DateTime<Utc>>,
+}
+
+/// An account's password hash, second-factor secrets, backup codes and emailed tokens are not printed.
+impl std::fmt::Debug for UserRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserRecord")
+            .field("id", &self.id)
+            .field("email", &self.email)
+            .field("is_password_generated", &self.is_password_generated)
+            .field("is_email_verified", &self.is_email_verified)
+            .field("is_blocked", &self.is_blocked)
+            .field("is_master_admin", &self.is_master_admin)
+            .field("enable_two_factor_auth", &self.enable_two_factor_auth)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Active user session record (`UserSession`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct UserSessionRecord {
     /// Session UUID.
     pub id: String,
@@ -98,6 +136,22 @@ pub struct UserSessionRecord {
     /// The SAML sign-in that gave this session, when one did in a browser.
     #[serde(default)]
     pub saml_sign_in: Option<SamlSessionSignIn>,
+}
+
+/// The refresh token is a credential: it is not printed.
+impl std::fmt::Debug for UserSessionRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserSessionRecord")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("refresh_token_expires_at", &self.refresh_token_expires_at)
+            .field("is_global_login", &self.is_global_login)
+            .field("is_revoked", &self.is_revoked)
+            .field("created_at", &self.created_at)
+            .field("last_active_at", &self.last_active_at)
+            .field("reauthenticated_at", &self.reauthenticated_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a browser sign-in through a SAML provider named the person and
@@ -138,7 +192,7 @@ impl SamlSessionSignIn {
 }
 
 /// Team invitation record for `/sign-up-invitation` & `/invitation-sso-sign-in`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct InvitationRecord {
     /// Invitation token / ID.
     pub token: String,
@@ -150,6 +204,18 @@ pub struct InvitationRecord {
     pub email: String,
     /// Whether already accepted.
     pub accepted: bool,
+}
+
+/// The invitation's token is a credential: it is not printed.
+impl std::fmt::Debug for InvitationRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InvitationRecord")
+            .field("project_id", &self.project_id)
+            .field("team_id", &self.team_id)
+            .field("email", &self.email)
+            .field("accepted", &self.accepted)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Configured SAML 2.0 Identity Provider (Project, Global, StatusPage, Dashboard, or Form).
@@ -188,7 +254,7 @@ pub struct SamlProviderConfig {
 }
 
 /// Configured OIDC Identity Provider (Project, Global, StatusPage, Dashboard, or Form).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct OidcProviderConfig {
     /// Provider UUID.
     pub id: String,
@@ -220,8 +286,22 @@ pub struct OidcProviderConfig {
     pub global_attachments: Vec<GlobalSsoAttachment>,
 }
 
+/// The client secret is not printed.
+impl std::fmt::Debug for OidcProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcProviderConfig")
+            .field("id", &self.id)
+            .field("owner_id", &self.owner_id)
+            .field("name", &self.name)
+            .field("is_enabled", &self.is_enabled)
+            .field("discovery_url", &self.discovery_url)
+            .field("client_id", &self.client_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Reseller partner credential record (`Reseller` in Node).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ResellerRecord {
     /// The reseller's id in its sign-in route (`Reseller.resellerId`).
     pub id: String,
@@ -230,6 +310,42 @@ pub struct ResellerRecord {
     /// The password as Node keeps it (`Reseller.password`, text OneUptime
     /// staff set), compared in constant time at sign-in.
     pub password: String,
+}
+
+/// The reseller's password is not printed.
+impl std::fmt::Debug for ResellerRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResellerRecord")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A link emailed to an account's address (a row of Node's
+/// `EmailVerificationToken` table): it names the account and the address it
+/// went to, and stops working at `expires_at`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EmailVerificationTokenRecord {
+    /// The token the link carries (a UUID).
+    pub token: String,
+    /// The account it was sent for.
+    pub user_id: String,
+    /// The address it was sent to.
+    pub email: String,
+    /// When it stops working.
+    pub expires_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for EmailVerificationTokenRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailVerificationTokenRecord")
+            .field("token", &"<redacted>")
+            .field("user_id", &self.user_id)
+            .field("email", &self.email)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// Private-access resource scope (StatusPage, Dashboard, or Form).
@@ -259,7 +375,7 @@ pub struct PrivateResourceConfig {
 }
 
 /// Private user belonging to a StatusPage, Dashboard, or Form.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PrivateUserRecord {
     /// Private user UUID.
     pub id: String,
@@ -279,8 +395,20 @@ pub struct PrivateUserRecord {
     pub magic_link_token: Option<String>,
 }
 
+/// A private user's password hash and emailed tokens are not printed.
+impl std::fmt::Debug for PrivateUserRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateUserRecord")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("resource_id", &self.resource_id)
+            .field("email", &self.email)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Active private user session (StatusPage, Dashboard, or Form).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PrivateSessionRecord {
     /// Session UUID.
     pub id: String,
@@ -296,6 +424,20 @@ pub struct PrivateSessionRecord {
     pub expires_at: DateTime<Utc>,
     /// Revoked flag.
     pub is_revoked: bool,
+}
+
+/// The refresh token is a credential: it is not printed.
+impl std::fmt::Debug for PrivateSessionRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateSessionRecord")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("resource_id", &self.resource_id)
+            .field("user_id", &self.user_id)
+            .field("expires_at", &self.expires_at)
+            .field("is_revoked", &self.is_revoked)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Pluggable persistence backend for all OneUptime Identity HTTP routers.
@@ -321,6 +463,16 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         token: &str,
     ) -> Result<Option<UserRecord>, AuthError>;
+    /// Spends `user_id`'s sign-in link if it is still `token_hash` and works
+    /// past `now`, and says whether it did: one conditional update, so two
+    /// sign-ins racing with one link cannot both spend it (Node's
+    /// `UserService.consumeMagicLinkToken`).
+    async fn consume_magic_link_token(
+        &self,
+        user_id: &str,
+        token_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, AuthError>;
     /// Inserts or updates a user record.
     async fn upsert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError>;
 
@@ -385,6 +537,30 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     async fn find_invitation(&self, token: &str) -> Result<Option<InvitationRecord>, AuthError>;
     /// Marks an invitation accepted and adds `user_id` to its project/team.
     async fn accept_invitation(&self, token: &str, user_id: &str) -> Result<(), AuthError>;
+    /// The invitations to `email`, in any case, not accepted yet: an
+    /// account's `TeamMember` rows waiting for it, as this store keeps an
+    /// invitation by the address it went to.
+    async fn find_pending_invitations(
+        &self,
+        email: &str,
+    ) -> Result<Vec<InvitationRecord>, AuthError>;
+    /// Whether `project_id` requires single sign-on and manages its people's
+    /// sign-in with it (`Project.requireSsoForLogin` and `manageSignInWithSso`).
+    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError>;
+
+    /// Stores a link emailed to an account (`EmailVerificationTokenService.create`).
+    async fn save_email_verification_token(
+        &self,
+        record: EmailVerificationTokenRecord,
+    ) -> Result<(), AuthError>;
+    /// The emailed link carrying `token`, if one is stored.
+    async fn find_email_verification_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<EmailVerificationTokenRecord>, AuthError>;
+    /// Deletes the emailed link carrying `token`: `true` only for the one call
+    /// that deleted it (`deleteOneBy` answering 1).
+    async fn delete_email_verification_token(&self, token: &str) -> Result<bool, AuthError>;
 
     /// Lists enabled Global SAML & OIDC providers.
     async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError>;
@@ -490,13 +666,14 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
 // In-Memory Reference Store (Full Implementation for Tests & Local Wiring)
 // ============================================================================
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct MemState {
     settings: GlobalAuthSettings,
     users: HashMap<String, UserRecord>,
     sessions: HashMap<String, UserSessionRecord>,
     webauthn: HashMap<String, StoredWebAuthnCredential>,
     invitations: HashMap<String, InvitationRecord>,
+    email_verification_tokens: HashMap<String, EmailVerificationTokenRecord>,
     saml_providers: HashMap<String, SamlProviderConfig>,
     oidc_providers: HashMap<String, OidcProviderConfig>,
     sso_bindings: HashMap<(String, String), String>,
@@ -504,16 +681,31 @@ struct MemState {
     project_teams: HashMap<String, HashSet<String>>,
     project_members: HashMap<String, HashSet<String>>,
     project_seat_limits: HashMap<String, usize>,
+    projects_managing_sign_in_with_sso: HashSet<String>,
     resellers: HashMap<String, ResellerRecord>,
     private_resources: HashMap<(PrivateResourceKind, String), PrivateResourceConfig>,
     private_users: HashMap<String, PrivateUserRecord>,
     private_sessions: HashMap<String, PrivateSessionRecord>,
+    is_session_revocation_down: bool,
 }
 
 /// Complete thread-safe in-memory `IdentityStore` reference implementation.
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct InMemoryIdentityStore {
     inner: Arc<RwLock<MemState>>,
+}
+
+/// The store holds every account's secrets, and keys some records by their
+/// tokens: printing it shows only how much it holds.
+impl std::fmt::Debug for InMemoryIdentityStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = self.inner.read();
+        f.debug_struct("InMemoryIdentityStore")
+            .field("users", &state.users.len())
+            .field("sessions", &state.sessions.len())
+            .field("invitations", &state.invitations.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl InMemoryIdentityStore {
@@ -560,6 +752,15 @@ impl InMemoryIdentityStore {
             .insert(provider.id.clone(), provider);
     }
 
+    /// Makes `project_id` require single sign-on and manage its people's
+    /// sign-in with it.
+    pub fn seed_project_managing_sign_in_with_sso(&self, project_id: &str) {
+        self.inner
+            .write()
+            .projects_managing_sign_in_with_sso
+            .insert(project_id.to_ascii_lowercase());
+    }
+
     /// Seeds a team invitation.
     pub fn seed_invitation(&self, invitation: InvitationRecord) {
         self.inner
@@ -586,6 +787,12 @@ impl InMemoryIdentityStore {
             .write()
             .private_resources
             .insert((cfg.kind, cfg.resource_id.clone()), cfg);
+    }
+
+    /// Makes revoking a session fail until turned off again, as a database
+    /// that is down would (for tests of what a failed sign-out answers).
+    pub fn simulate_session_revocation_outage(&self, is_down: bool) {
+        self.inner.write().is_session_revocation_down = is_down;
     }
 
     /// Marks an existing session as recently re-authenticated (for WebAuthn registration tests).
@@ -661,6 +868,25 @@ impl IdentityStore for InMemoryIdentityStore {
             .values()
             .find(|u| u.magic_link_token.as_deref() == Some(token))
             .cloned())
+    }
+
+    async fn consume_magic_link_token(
+        &self,
+        user_id: &str,
+        token_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, AuthError> {
+        let mut inner = self.inner.write();
+        let Some(user) = inner.users.get_mut(user_id) else {
+            return Ok(false);
+        };
+        let is_live = user.magic_link_token.as_deref() == Some(token_hash)
+            && user.magic_link_expires_at.is_some_and(|at| at > now);
+        if is_live {
+            user.magic_link_token = None;
+            user.magic_link_expires_at = None;
+        }
+        Ok(is_live)
     }
 
     async fn upsert_user(&self, mut user: UserRecord) -> Result<UserRecord, AuthError> {
@@ -764,6 +990,11 @@ impl IdentityStore for InMemoryIdentityStore {
         user_id: Option<&str>,
     ) -> Result<bool, AuthError> {
         let mut guard = self.inner.write();
+        if guard.is_session_revocation_down {
+            return Err(AuthError::ServiceUnavailable(
+                "The session could not be revoked.".to_string(),
+            ));
+        }
         if let Some(s) = guard.sessions.get_mut(session_id) {
             if user_id.is_none_or(|uid| s.user_id == uid) {
                 s.is_revoked = true;
@@ -854,6 +1085,63 @@ impl IdentityStore for InMemoryIdentityStore {
                 .insert(user_id.to_string());
         }
         Ok(())
+    }
+
+    async fn find_pending_invitations(
+        &self,
+        email: &str,
+    ) -> Result<Vec<InvitationRecord>, AuthError> {
+        let email = email.to_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .invitations
+            .values()
+            .filter(|i| !i.accepted && i.email.to_lowercase() == email)
+            .cloned()
+            .collect())
+    }
+
+    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .projects_managing_sign_in_with_sso
+            .contains(&project_id.to_ascii_lowercase()))
+    }
+
+    async fn save_email_verification_token(
+        &self,
+        record: EmailVerificationTokenRecord,
+    ) -> Result<(), AuthError> {
+        self.inner
+            .write()
+            .email_verification_tokens
+            .insert(record.token.to_ascii_lowercase(), record);
+        Ok(())
+    }
+
+    async fn find_email_verification_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<EmailVerificationTokenRecord>, AuthError> {
+        let key = token.to_ascii_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .email_verification_tokens
+            .get(&key)
+            .cloned())
+    }
+
+    async fn delete_email_verification_token(&self, token: &str) -> Result<bool, AuthError> {
+        let key = token.to_ascii_lowercase();
+        Ok(self
+            .inner
+            .write()
+            .email_verification_tokens
+            .remove(&key)
+            .is_some())
     }
 
     async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError> {

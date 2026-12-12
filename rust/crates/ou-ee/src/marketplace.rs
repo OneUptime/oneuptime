@@ -2,7 +2,7 @@
 //! and Self-Hosted Kubernetes Marketplaces (EKS, AKS, GKE) with crash-safe
 //! claim-before-send hourly usage reporting and 72h+30d license classification (`#13754`).
 
-use crate::billing::holds_any_of;
+use crate::caller::{sent, thrown, with_callers, Caller, EeAuth};
 use crate::license::{
     EnterpriseFeature, LicenseSnapshot, LicenseStatus, LicenseTokenSource, LicenseVerification,
     GRACE_PERIOD_DAYS, LICENSE_SNAPSHOT_REUSE_MS,
@@ -14,7 +14,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::Engine as _;
@@ -859,8 +859,12 @@ impl fmt::Debug for CloudMarketplaceState {
 }
 
 /// Builds the Cloud Marketplace `/api` router (per-route auth, never blanket layer).
-pub fn build_cloud_marketplace_api_router(state: Arc<CloudMarketplaceState>) -> Router {
-    Router::new()
+/// The routes that ask who is calling read it from `auth`, as Node's middlewares do.
+pub fn build_cloud_marketplace_api_router(
+    state: Arc<CloudMarketplaceState>,
+    auth: EeAuth,
+) -> Router {
+    let router = Router::new()
         .route(
             "/marketplace/aws/register",
             post(aws_register_post).get(aws_register_get_instructions),
@@ -927,7 +931,8 @@ pub fn build_cloud_marketplace_api_router(state: Arc<CloudMarketplaceState>) -> 
             "/marketplace/vercel/webhook",
             post(vercel_webhook_handler),
         )
-        .with_state(state)
+        .with_state(state);
+    with_callers(router, auth)
 }
 
 /// Builds the Cloud Marketplace `/identity` router (Vercel SSO).
@@ -1174,14 +1179,20 @@ struct AzureLandingQuery {
     token: Option<String>,
 }
 
+/// `getPublicRouteUserMiddleware`, then the landing: the page only asks whether
+/// someone is signed in, to send a buyer who is not straight to Sign in with Microsoft.
 async fn azure_landing_handler(
     State(state): State<Arc<CloudMarketplaceState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
     Query(q): Query<AzureLandingQuery>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let is_signed_in = match caller.public_route_user_id().await {
+        Ok(user_id) => user_id.is_some(),
+        Err(refusal) => return refusal,
+    };
     let Some(token) = q.token.filter(|t| !t.trim().is_empty()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -1193,7 +1204,6 @@ async fn azure_landing_handler(
         );
     };
     let claim_token = issue_claim(&state, marketplace, purchase);
-    let is_signed_in = headers.contains_key("x-user-id");
     let target = if !is_signed_in && state.microsoft_sign_in_configured {
         "/identity/microsoft/sign-in"
     } else {
@@ -1314,57 +1324,76 @@ async fn gcp_events_handler(
         .into_response()
 }
 
+/// `MarketplaceAPI.refuseForeignPages`'s refusal.
+const NOT_FROM_ONEUPTIME: &str = "This request did not come from OneUptime.";
+/// `MarketplaceAPI.getClaimedPurchase`: this browser holds no live claim.
+const NO_PURCHASE_WAITING: &str = "There is no marketplace purchase waiting to be set up in this browser. Open OneUptime from the marketplace you bought it on again.";
+/// `MarketplaceAPI.getUserId`: the request is no person's (a project API key's).
+const PLEASE_SIGN_IN: &str = "Please sign in.";
+/// The usage route's refusal of someone who may not read the project's usage.
+const USAGE_NOT_YOURS: &str = "You need Project Owner, Project Admin, Manage Billing or a billing role to view the project's marketplace usage.";
+/// The usage route's refusal of a request that names no project.
+const CHOOSE_A_PROJECT: &str = "Choose a project first.";
+
+/// What the purchase routes ask before they act (`refuseForeignPages`,
+/// `getUserMiddleware`, `requireUserAuthentication`, `getClaimedPurchase` and
+/// `getUserId`, in that order): the claim this browser holds, and its key.
+async fn claimed_purchase(
+    state: &CloudMarketplaceState,
+    headers: &HeaderMap,
+    caller: &Caller,
+) -> Result<(String, PendingMarketplaceClaim), Response> {
+    if is_foreign_page_request(headers, &state.public_origin) {
+        return Err(sent(StatusCode::FORBIDDEN, NOT_FROM_ONEUPTIME));
+    }
+    let session = caller.signed_in().await?;
+    let now = Utc::now();
+    let claimed = claim_key(headers).and_then(|key| {
+        let claim = state.claims.read().get(&key).cloned();
+        claim
+            .filter(|claim| claim.expires_at > now)
+            .map(|claim| (key, claim))
+    });
+    let Some(claimed) = claimed else {
+        return Err(thrown(StatusCode::FORBIDDEN, NO_PURCHASE_WAITING));
+    };
+    if session.user_id().is_none() {
+        return Err(thrown(StatusCode::UNAUTHORIZED, PLEASE_SIGN_IN));
+    }
+    Ok(claimed)
+}
+
 async fn purchase_details_handler(
     State(state): State<Arc<CloudMarketplaceState>>,
+    Extension(caller): Extension<Caller>,
     headers: HeaderMap,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if is_foreign_page_request(&headers, &state.public_origin) {
-        return StatusCode::FORBIDDEN.into_response();
+    match claimed_purchase(&state, &headers, &caller).await {
+        Ok((_, claim)) => (StatusCode::OK, Json(claim)).into_response(),
+        Err(refusal) => refusal,
     }
-    if !headers.contains_key("x-user-id") {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(key) = claim_key(&headers) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let now = Utc::now();
-    let Some(claim) = state
-        .claims
-        .read()
-        .get(&key)
-        .filter(|claim| claim.expires_at > now)
-        .cloned()
-    else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    (StatusCode::OK, Json(claim)).into_response()
 }
 
 async fn purchase_complete_handler(
     State(state): State<Arc<CloudMarketplaceState>>,
+    Extension(caller): Extension<Caller>,
     headers: HeaderMap,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if is_foreign_page_request(&headers, &state.public_origin) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    if !headers.contains_key("x-user-id") {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(key) = claim_key(&headers) else {
-        return StatusCode::NOT_FOUND.into_response();
+    let (key, claim) = match claimed_purchase(&state, &headers, &caller).await {
+        Ok(claimed) => claimed,
+        Err(refusal) => return refusal,
     };
-    let now = Utc::now();
-    let mut guard = state.claims.write();
-    let Some(claim) = guard.get_mut(&key).filter(|claim| claim.expires_at > now) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    claim.completed = true;
+    state
+        .claims
+        .write()
+        .entry(key)
+        .and_modify(|stored| stored.completed = true);
     (
         StatusCode::OK,
         Json(serde_json::json!({ "completed": true, "marketplace": claim.marketplace })),
@@ -1372,6 +1401,9 @@ async fn purchase_complete_handler(
         .into_response()
 }
 
+/// `refuseForeignPages`, then the browser lets go of its claim: no one is asked who
+/// they are, as in Node. Node only clears the browser's cookie; the claim is dropped
+/// from the store too, since that browser was the one place its token was kept.
 async fn purchase_dismiss_handler(
     State(state): State<Arc<CloudMarketplaceState>>,
     headers: HeaderMap,
@@ -1380,43 +1412,43 @@ async fn purchase_dismiss_handler(
         return StatusCode::NOT_FOUND.into_response();
     }
     if is_foreign_page_request(&headers, &state.public_origin) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    if !headers.contains_key("x-user-id") {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return sent(StatusCode::FORBIDDEN, NOT_FROM_ONEUPTIME);
     }
     if let Some(key) = claim_key(&headers) {
         state.claims.write().remove(&key);
     }
     (
         StatusCode::OK,
-        Json(serde_json::json!({ "dismissed": true })),
+        [(
+            header::SET_COOKIE,
+            format!(
+                "{MARKETPLACE_CLAIM_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"
+            ),
+        )],
+        Json(serde_json::json!({})),
     )
         .into_response()
 }
 
+/// `getUserMiddleware`, `requireUserAuthentication`, then whoever reads the
+/// project's usage history (`PROJECT_USAGE_READ_PERMISSIONS`) or a master admin,
+/// in the project the request names.
 async fn project_usage_handler(
     State(state): State<Arc<CloudMarketplaceState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let is_master = headers
-        .get("x-master-admin")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true");
-    let has_perm = holds_any_of(&headers, PROJECT_USAGE_READ_PERMISSIONS);
-    if !is_master && !has_perm {
-        return StatusCode::FORBIDDEN.into_response();
+    let session = match caller.signed_in().await {
+        Ok(session) => session,
+        Err(refusal) => return refusal,
+    };
+    if !session.holds_any_of(PROJECT_USAGE_READ_PERMISSIONS) && !session.is_master_admin() {
+        return thrown(StatusCode::FORBIDDEN, USAGE_NOT_YOURS);
     }
-    let Some(pid) = headers
-        .get("projectid")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let Some(pid) = session.project_id() else {
+        return thrown(StatusCode::FORBIDDEN, CHOOSE_A_PROJECT);
     };
     let usage = state
         .project_usage
@@ -1818,9 +1850,15 @@ struct VercelSsoQuery {
     resource_id: Option<String>,
 }
 
+/// Sign-in from Vercel (`VercelSignIn.ts`). Who is signing in is what Vercel's ID
+/// token says - the person, their verified email address, their role - once the
+/// one-time code is exchanged for it and its signature checked
+/// (`VercelMarketplaceAPI.exchangeSsoCode`, `VercelMarketplaceAuth.verifyToken`).
+/// Neither is ported, so no code is taken: every sign-in is answered as Node
+/// answers one whose token it could not check, and nothing the request says of
+/// itself (an email "verified", a second factor) is read.
 async fn vercel_sso_handler(
     State(state): State<Arc<CloudMarketplaceState>>,
-    headers: HeaderMap,
     Query(q): Query<VercelSsoQuery>,
 ) -> Response {
     if !state.is_billing_enabled || !state.vercel_configured {
@@ -1832,36 +1870,17 @@ async fn vercel_sso_handler(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let email_verified = headers
-        .get("x-vercel-email-verified")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true");
-    if !email_verified {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({"error": "Verified email is required for Vercel SSO"})),
-        )
-            .into_response();
-    }
-    let user_2fa = headers
-        .get("x-user-2fa-enabled")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true");
-    let user_is_master = headers
-        .get("x-user-is-master-admin")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true");
-    let two_factor_required = is_two_factor_required_for_sign_in(
-        user_2fa,
-        user_is_master,
-        state.require_two_factor_for_master_admins,
-    );
     (
         StatusCode::OK,
-        Json(serde_json::json!({
-            "authenticated": !two_factor_required,
-            "twoFactorRequired": two_factor_required,
-        })),
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        format!(
+            "<html><body><h1>{VERCEL_SIGN_IN_EXPIRED}</h1><p>{VERCEL_SIGN_IN_UNCHECKED}</p></body></html>"
+        ),
     )
         .into_response()
 }
+
+/// `VercelSignIn.ts`'s page for a sign-in whose Vercel token could not be checked.
+const VERCEL_SIGN_IN_EXPIRED: &str = "Your sign-in from Vercel expired.";
+const VERCEL_SIGN_IN_UNCHECKED: &str =
+    "Vercel's sign-in could not be checked. Open OneUptime from your Vercel dashboard again.";

@@ -144,7 +144,9 @@ pub fn user(email: &str, password: &str) -> Result<UserRecord, AuthError> {
         backup_code_hashes: Vec::new(),
         email_verification_token: None,
         reset_password_token: None,
+        reset_password_expires_at: None,
         magic_link_token: None,
+        magic_link_expires_at: None,
     })
 }
 

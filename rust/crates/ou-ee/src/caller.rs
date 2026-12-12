@@ -23,15 +23,25 @@ use std::fmt;
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, Path, Query, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use ou_base_api::{extract_user_access_token, AuthRequestInput, AuthResolver};
+use ou_base_api::{
+    authenticate_request, extract_user_access_token, AuthRequestInput, AuthResolver,
+    ResolvedApiKey, HEADER_MCP_DELEGATION,
+};
+use ou_db_pg::{DbError, InteractionProps, UserTenantAccessPermission, UserType};
+use ou_wire::pagination::is_valid_request_id;
+use ou_wire::{build_error_response, ErrorField, ExceptionCode};
+use uuid::Uuid;
 
 /// The headers ou-ee once read as its caller. Client-sent copies never reach a handler.
 const RETIRED_IDENTITY_HEADERS: [&str; 3] =
     ["x-master-admin", "x-user-id", "x-project-permissions"];
+
+/// The header a request presents an API key in (`ProjectMiddleware.getApiKey`).
+const API_KEY_HEADER: &str = "apikey";
 
 /// `MasterAdminAuthorization`: the request carries no session.
 const ACCESS_TOKEN_REQUIRED: &str = "Unauthorized: Access token is required.";
@@ -41,9 +51,21 @@ const INVALID_ACCESS_TOKEN: &str = "Unauthorized: Invalid or expired access toke
 const USER_BLOCKED: &str = "Your account has been blocked. Please contact your administrator.";
 /// `MasterAdminAuthorization`: signed in, but not as a master admin.
 const ONLY_MASTER_ADMINS: &str = "Unauthorized: Only master admins can perform this action.";
+/// `UserMiddleware.AUTHENTICATION_REQUIRED_MESSAGE`, which
+/// `DatabaseCommonInteractionPropsUtil` shares.
+const AUTHENTICATION_REQUIRED: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// `CommonAPI.assertAuthenticatedProjectMember`: the request names no project.
+const PROJECT_ID_REQUIRED: &str = "Project ID is required";
+/// `CommonAPI`: the caller does not belong to the project the request names.
+pub(crate) const NOT_YOUR_PROJECTS_DATA: &str =
+    "You are not authorized to access this project's data.";
 
 /// The field a middleware's refusal carries its text in (`Response.sendErrorResponse`).
 const MESSAGE: &str = "message";
+/// The field Node's `expressErrorHandler` answers a refusal a route throws in.
+const ERROR: &str = "error";
 
 /// What ou-ee needs to tell who is calling: the resolver behind Node's session,
 /// API-key and project checks. Every router constructor with a route that
@@ -112,9 +134,51 @@ impl fmt::Debug for Caller {
 }
 
 impl Caller {
+    /// `UserMiddleware.getUserMiddleware`: the session, project API key or MCP
+    /// delegation behind the request, and the project it names, refused as that
+    /// middleware refuses. A request with no credentials is an anonymous session.
+    pub(crate) async fn session(&self) -> Result<Session, Response> {
+        let props = authenticate_request(self.auth.resolver.as_ref(), &self.input)
+            .await
+            .map_err(|err| refusal(MESSAGE, err.http_status(), &err.to_string()))?;
+        Ok(Session::new(props))
+    }
+
+    /// The routes Node guards with `UserMiddleware.getUserMiddleware` followed by
+    /// `UserMiddleware.requireUserAuthentication`: some credentials, refused as
+    /// those middlewares refuse.
+    pub(crate) async fn signed_in(&self) -> Result<Session, Response> {
+        let session = self.session().await?;
+        session.require_user_authentication()?;
+        Ok(session)
+    }
+
+    /// `UserMiddleware.getPublicRouteUserMiddleware`'s `userAuthorization?.userId`: the
+    /// person signed in, if anyone is. A public route never acts as its caller, so a
+    /// session token it cannot use (one that does not verify, has expired or whose
+    /// session ended, or a blocked person's) leaves nobody signed in rather than
+    /// refusing the request; an MCP delegation token or an API key is answered as
+    /// itself, as `getUserMiddleware` answers it.
+    pub(crate) async fn public_route_user_id(&self) -> Result<Option<String>, Response> {
+        match authenticate_request(self.auth.resolver.as_ref(), &self.input).await {
+            Ok(props) => Ok(props.user_id),
+            Err(err) if err.http_status() == 401 && self.presents_only_a_session() => Ok(None),
+            Err(err) => Err(refusal(MESSAGE, err.http_status(), &err.to_string())),
+        }
+    }
+
+    /// Whether the request's only credential is a session: it carries no MCP
+    /// delegation token and no API key, which `getUserMiddleware` reads first.
+    fn presents_only_a_session(&self) -> bool {
+        ![HEADER_MCP_DELEGATION, API_KEY_HEADER]
+            .iter()
+            .any(|name| self.input.headers.contains_key(*name))
+    }
+
     /// `MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware`: a signed-in
     /// master admin (`UserMiddleware.readRequestSession`), refused as Node refuses.
-    pub(crate) async fn master_admin(&self) -> Result<(), Response> {
+    /// Answers the master admin's user id.
+    pub(crate) async fn master_admin(&self) -> Result<String, Response> {
         let Some(token) = extract_user_access_token(&self.input.headers) else {
             return Err(refusal(MESSAGE, 401, ACCESS_TOKEN_REQUIRED));
         };
@@ -133,7 +197,42 @@ impl Caller {
         if !session.is_master_admin {
             return Err(refusal(MESSAGE, 422, ONLY_MASTER_ADMINS));
         }
-        Ok(())
+        Ok(session.user_id)
+    }
+
+    /// The routes Node guards with `isAuthorizedMasterAdminMiddleware` followed by
+    /// `UserMiddleware.getUserMiddleware`: a signed-in master admin, whose request
+    /// the second middleware then reads as it reads any.
+    pub(crate) async fn master_admin_session(&self) -> Result<Session, Response> {
+        self.master_admin().await?;
+        self.session().await
+    }
+
+    /// `MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware`: the
+    /// instance's master API key in `apikey`, else a signed-in master admin.
+    pub(crate) async fn master_admin_or_master_api_key(&self) -> Result<(), Response> {
+        if self.presents_the_master_api_key().await {
+            return Ok(());
+        }
+        self.master_admin().await.map(drop)
+    }
+
+    /// `ProjectMiddleware.getApiKey` and `isMasterApiKey`: the request's `apikey` is
+    /// a UUID, and the master API key. Node joins repeated `apikey` lines, which makes
+    /// no UUID; and a key it cannot check is no key: it goes on to the session.
+    async fn presents_the_master_api_key(&self) -> bool {
+        let mut lines = self.input.headers.get_all(API_KEY_HEADER).iter();
+        let (Some(line), None) = (lines.next(), lines.next()) else {
+            return false;
+        };
+        let key = line.to_str().unwrap_or_default().trim();
+        let Some(key) = Uuid::try_parse(key).ok().filter(|_| key.len() == 36) else {
+            return false;
+        };
+        matches!(
+            self.auth.resolver.resolve_api_key(key).await,
+            Ok(Some(ResolvedApiKey::Master { .. }))
+        )
     }
 }
 
@@ -156,6 +255,172 @@ fn blocked_refusal(blocked: Result<bool, String>) -> Option<Response> {
     }
 }
 
+/// What `UserMiddleware.getUserMiddleware` leaves on a request it lets through:
+/// the caller's props, and the project the request names (`tenantId`).
+pub(crate) struct Session {
+    props: InteractionProps,
+    project_id: Option<String>,
+}
+
+impl Session {
+    fn new(props: InteractionProps) -> Self {
+        let project_id = props.normalized_tenant_id();
+        Self { props, project_id }
+    }
+
+    /// The project the request names, if any.
+    pub(crate) fn project_id(&self) -> Option<&str> {
+        self.project_id.as_deref()
+    }
+
+    /// `userAuthorization?.userId`: the person behind the request; a project API key is nobody.
+    pub(crate) fn user_id(&self) -> Option<&str> {
+        self.props.user_id.as_deref()
+    }
+
+    /// `userAuthorization?.isMasterAdmin`: a master admin's session, or the master
+    /// API key, which Node lets act as the instance's master admin
+    /// (`ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware`).
+    pub(crate) fn is_master_admin(&self) -> bool {
+        self.props.is_master_admin
+    }
+
+    /// `UserMiddleware.requireUserAuthentication`: anonymous requests are refused.
+    pub(crate) fn require_user_authentication(&self) -> Result<(), Response> {
+        if self.props.is_anonymous() {
+            return Err(refusal(MESSAGE, 401, AUTHENTICATION_REQUIRED));
+        }
+        Ok(())
+    }
+
+    /// `CommonAPI.assertCredentialsPresent`, which a route throws: anonymous
+    /// requests are refused.
+    fn assert_credentials_present(&self) -> Result<(), Response> {
+        if self.props.is_anonymous() {
+            return Err(thrown(StatusCode::UNAUTHORIZED, AUTHENTICATION_REQUIRED));
+        }
+        Ok(())
+    }
+
+    /// `CommonAPI.assertAuthenticatedUser`: a person, not an API key, refused with
+    /// `not_a_user` otherwise.
+    pub(crate) fn assert_authenticated_user(&self, not_a_user: &str) -> Result<(), Response> {
+        self.assert_credentials_present()?;
+        if self.props.user_id.is_none() {
+            return Err(thrown(StatusCode::UNPROCESSABLE_ENTITY, not_a_user));
+        }
+        Ok(())
+    }
+
+    /// `CommonAPI.assertAuthenticatedProjectMember`: a person who belongs to the
+    /// project the request names. Answers that project.
+    pub(crate) fn assert_authenticated_project_member(&self) -> Result<&str, Response> {
+        self.assert_in_project(self.props.user_id.is_some())
+    }
+
+    /// `CommonAPI.assertAuthenticatedProjectPrincipal`: a person who belongs to the
+    /// project the request names, or that project's own API key. Answers that project.
+    pub(crate) fn assert_authenticated_project_principal(&self) -> Result<&str, Response> {
+        self.assert_in_project(
+            self.props.user_id.is_some() || self.props.user_type == UserType::Api,
+        )
+    }
+
+    /// The project the request names, for a `principal` (a person, or an API key
+    /// where one is accepted) with access to it: refused as `CommonAPI` refuses.
+    fn assert_in_project(&self, principal: bool) -> Result<&str, Response> {
+        self.assert_credentials_present()?;
+        let Some(project) = self.project_id.as_deref() else {
+            return Err(thrown(StatusCode::BAD_REQUEST, PROJECT_ID_REQUIRED));
+        };
+        if !principal || self.project_access().is_none() {
+            return Err(thrown(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                NOT_YOUR_PROJECTS_DATA,
+            ));
+        }
+        Ok(project)
+    }
+
+    /// The caller's props, for a check Node makes with them
+    /// (`CommonAPI.getDatabaseCommonInteractionProps`).
+    pub(crate) fn props(&self) -> &InteractionProps {
+        &self.props
+    }
+
+    /// The caller's access to the request's project (`userTenantAccessPermission[tenantId]`).
+    fn project_access(&self) -> Option<&UserTenantAccessPermission> {
+        self.project_id
+            .as_deref()
+            .and_then(|project| self.props.tenant_access(project))
+    }
+
+    /// `CallerPermission.isProjectMember`: access to the request's project, not
+    /// waiting on an SSO sign-in.
+    pub(crate) fn is_project_member(&self) -> bool {
+        self.project_access()
+            .is_some_and(|access| !access.is_sso_sign_in_awaited)
+    }
+
+    /// `CallerPermission.holdsAnyOf`: one of `accepted` granted in the request's
+    /// project, or globally unless an SSO sign-in is awaited there, and none of
+    /// them blocked project-wide (a block with no labels).
+    pub(crate) fn holds_any_of(&self, accepted: &[&str]) -> bool {
+        let access = self.project_access();
+        let rows = access.map_or(&[][..], |access| &access.permissions[..]);
+        let is_accepted = |permission: &str| accepted.contains(&permission);
+        if rows
+            .iter()
+            .any(|row| row.is_block_row() && !row.has_labels() && is_accepted(&row.permission))
+        {
+            return false;
+        }
+        let globals = match &self.props.user_global_access_permission {
+            Some(global) if !access.is_some_and(|access| access.is_sso_sign_in_awaited) => {
+                &global.global_permissions[..]
+            }
+            _ => &[],
+        };
+        rows.iter()
+            .any(|row| row.is_allow_row() && is_accepted(&row.permission))
+            || globals.iter().any(|permission| is_accepted(permission))
+    }
+}
+
+/// A refusal a Node route throws (`next(err)`), as its `expressErrorHandler` answers
+/// it: `status` and `{ "error": message }`. A middleware's refusal, sent with
+/// `Response.sendErrorResponse`, says `message` instead.
+pub(crate) fn thrown(status: StatusCode, message: &str) -> Response {
+    refusal(ERROR, status.as_u16(), message)
+}
+
+/// An exception a Node route throws, as its `expressErrorHandler` answers it: the
+/// exception's status and `{ "error": message }`.
+pub(crate) fn thrown_error(err: &DbError) -> Response {
+    refusal(ERROR, err.http_status(), &err.to_string())
+}
+
+/// A refusal a Node middleware sends (`Response.sendErrorResponse`): `status` and
+/// `{ "message": message }`.
+pub(crate) fn sent(status: StatusCode, message: &str) -> Response {
+    refusal(MESSAGE, status.as_u16(), message)
+}
+
+/// Node's answer to a failure that is none of OneUptime's exceptions - a raw
+/// `StripeError`, a `SyntaxError` - (`sendUnexplainedError`): `500 {"error"}`
+/// saying only that the server ran into a problem, with the request's
+/// reference when its `X-Request-Id` is one OneUptime keeps.
+pub(crate) fn unexplained(headers: &HeaderMap) -> Response {
+    let request_id = headers
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|id| is_valid_request_id(id));
+    let code = ExceptionCode::ServerException;
+    let answer = build_error_response(code, "", ErrorField::Error, None, request_id, None);
+    let body = serde_json::Value::Object(answer.body);
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
+}
+
 /// Node's refusal: `status` and `{ <field>: message }`.
 fn refusal(field: &'static str, status: u16, message: &str) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -169,6 +434,7 @@ mod tests {
     use axum::routing::get;
     use axum::Extension;
     use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
+    use ou_db_pg::{UserGlobalAccessPermission, UserPermission};
     use tower::ServiceExt;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -176,6 +442,77 @@ mod tests {
     async fn body_of(response: Response) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
         Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// A signed-in person in project `p` holding `rows` there and `global` everywhere.
+    fn session(rows: Vec<UserPermission>, sso_awaited: bool, global: &[&str]) -> Session {
+        let mut props = InteractionProps::for_user("u", Some("p"));
+        props.user_tenant_access_permission.insert(
+            "p".to_string(),
+            UserTenantAccessPermission {
+                permissions: rows,
+                is_sso_sign_in_awaited: sso_awaited,
+            },
+        );
+        props.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: vec!["p".to_string()],
+            global_permissions: global.iter().map(ToString::to_string).collect(),
+        });
+        Session::new(props)
+    }
+
+    #[test]
+    fn a_project_wide_block_outweighs_every_grant() {
+        let blocked = session(
+            vec![
+                UserPermission::allow("BillingAdmin"),
+                UserPermission::block("BillingAdmin"),
+            ],
+            false,
+            &["BillingAdmin"],
+        );
+        assert!(!blocked.holds_any_of(&["BillingAdmin"]));
+        // A block for some labels only leaves the project-wide grant standing.
+        let labelled = session(
+            vec![
+                UserPermission::allow("BillingAdmin"),
+                UserPermission::block("BillingAdmin").with_labels(["label-1"]),
+            ],
+            false,
+            &[],
+        );
+        assert!(labelled.holds_any_of(&["BillingAdmin"]));
+        assert!(!labelled.holds_any_of(&["ProjectOwner"]));
+        // A block row grants nothing, and an allow row of another permission neither.
+        let only_blocks = session(vec![UserPermission::block("BillingViewer")], false, &[]);
+        assert!(!only_blocks.holds_any_of(&["BillingAdmin"]));
+    }
+
+    #[test]
+    fn global_permissions_count_unless_an_sso_sign_in_is_awaited() {
+        let member = session(Vec::new(), false, &["ProjectOwner"]);
+        assert!(member.holds_any_of(&["ProjectOwner"]));
+        assert!(member.is_project_member());
+        let awaiting = session(Vec::new(), true, &["ProjectOwner"]);
+        assert!(!awaiting.holds_any_of(&["ProjectOwner"]));
+        assert!(!awaiting.is_project_member());
+        // Someone with no global permissions read holds none.
+        let mut props = InteractionProps::for_user("u", Some("p"));
+        props
+            .user_tenant_access_permission
+            .insert("p".to_string(), UserTenantAccessPermission::default());
+        assert!(!Session::new(props).holds_any_of(&["ProjectOwner"]));
+    }
+
+    #[tokio::test]
+    async fn a_token_that_cannot_be_used_is_refused_as_invalid_or_expired() -> TestResult {
+        let refused = unreadable_session(401, "the token's signature does not verify");
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            body_of(refused).await?,
+            serde_json::json!({ "message": INVALID_ACCESS_TOKEN })
+        );
+        Ok(())
     }
 
     #[test]
@@ -222,7 +559,9 @@ mod tests {
 
     async fn whoami(Extension(caller): Extension<Caller>) -> Response {
         let admin = caller.master_admin().await;
-        admin.map(|()| "a master admin").into_response()
+        admin
+            .map(|user_id| format!("master admin {user_id}"))
+            .into_response()
     }
 
     #[tokio::test]
@@ -251,7 +590,7 @@ mod tests {
         let response = layered.oneshot(request()?).await?;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
-        assert_eq!(&bytes[..], b"a master admin");
+        assert_eq!(&bytes[..], b"master admin admin-1");
         Ok(())
     }
 }

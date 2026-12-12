@@ -1,6 +1,9 @@
 //! Exhaustive integration, security & guard tests for `ou_ee::marketplace`, `ou_ee::scim`,
 //! `ou_ee::governance`, and `ou_ee::lib` (`#13754`, `#13755`).
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use async_trait::async_trait;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -10,6 +13,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
+use identity::Identities;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_ee::governance::{
@@ -361,7 +365,11 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
         vercel_installations: RwLock::new(HashMap::new()),
         vercel_idempotency: RwLock::new(HashMap::new()),
     });
-    let api = build_cloud_marketplace_api_router(Arc::clone(&cm_state));
+    let ids = Identities::new();
+    let buyer = ids.user()?;
+    let usage_project = ids.project();
+    let admin = ids.master_admin()?;
+    let api = build_cloud_marketplace_api_router(Arc::clone(&cm_state), ids.auth());
     let ident = build_cloud_marketplace_identity_router(Arc::clone(&cm_state));
 
     // AWS GET 400 + POST 303 + Events 401/200
@@ -406,7 +414,7 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
                     .method(Method::POST)
                     .uri("/marketplace/purchase/details")
                     .header(header::ORIGIN, "https://evil.example")
-                    .header("x-user-id", "u1")
+                    .header(buyer.0, buyer.1)
                     .header(header::COOKIE, &cookie_hdr)
                     .body(Body::empty())?
             )
@@ -426,7 +434,7 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
                         .method(Method::POST)
                         .uri(uri)
                         .header(header::ORIGIN, "https://oneuptime.com")
-                        .header("x-user-id", "u1")
+                        .header(buyer.0, buyer.1)
                         .header(header::COOKIE, &cookie_hdr)
                         .body(Body::empty())?
                 )
@@ -499,8 +507,8 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
             .oneshot(
                 Request::builder()
                     .uri("/marketplace/usage")
-                    .header("x-master-admin", "true")
-                    .header("projectid", "p1")
+                    .header(admin.0, admin.1)
+                    .header("tenantid", usage_project)
                     .body(Body::empty())?
             )
             .await?
@@ -638,33 +646,25 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
         StatusCode::OK
     );
 
-    // Vercel SSO refuses unverified email AND requires 2FA for MasterAdmin even when user_2fa=false!
-    assert_eq!(
-        ident
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/vercel/sso?mode=sso&code=abc&state=st")
-                    .header("x-vercel-email-verified", "false")
-                    .body(Body::empty())?
-            )
-            .await?
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    let sso_resp = ident
-        .oneshot(
-            Request::builder()
-                .uri("/vercel/sso?mode=sso&code=abc&state=st")
-                .header("x-vercel-email-verified", "true")
-                .header("x-user-2fa-enabled", "false")
-                .header("x-user-is-master-admin", "true")
-                .body(Body::empty())?,
-        )
-        .await?;
-    let sso_json: serde_json::Value =
-        serde_json::from_slice(&sso_resp.into_body().collect().await?.to_bytes())?;
-    assert_eq!(sso_json["twoFactorRequired"], true);
+    // Vercel SSO signs nobody in on what the request says of itself: Vercel's ID
+    // token is not checked yet, so every sign-in is refused alike.
+    for forged in [
+        &[("x-vercel-email-verified", "false")][..],
+        &[
+            ("x-vercel-email-verified", "true"),
+            ("x-user-2fa-enabled", "false"),
+            ("x-user-is-master-admin", "true"),
+        ],
+    ] {
+        let mut req = Request::builder().uri("/vercel/sso?mode=sso&code=abc&state=st");
+        for (name, value) in forged {
+            req = req.header(*name, *value);
+        }
+        let sso_resp = ident.clone().oneshot(req.body(Body::empty())?).await?;
+        assert_eq!(sso_resp.status(), StatusCode::OK);
+        let page = sso_resp.into_body().collect().await?.to_bytes();
+        assert!(String::from_utf8_lossy(&page).contains("Your sign-in from Vercel expired."));
+    }
 
     Ok(())
 }
@@ -749,9 +749,12 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
     let scim_id = Uuid::new_v4();
     let bearer_plain = "legacy-scim-bearer-secret";
     let bearer_hash = ScimConnectionConfig::hash_secret(bearer_plain);
+    let scim_ids = Identities::new();
+    let scim_project = scim_ids.project();
+    let scim_owner = scim_ids.member(scim_project, &["ProjectOwner"])?;
     let mut conn = ScimConnectionConfig {
         id: scim_id,
-        scope_id: "proj-1".to_string(),
+        scope_id: scim_project.to_string(),
         below_plan: false,
         bearer_token_hash: Some(bearer_hash.clone()),
         oauth_client_id: Some("scim-client-1".to_string()),
@@ -773,7 +776,7 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
         groups: RwLock::new(HashMap::new()),
     });
     let scim_ident = build_scim_identity_router(Arc::clone(&scim_state));
-    let scim_api = build_scim_api_router(Arc::clone(&scim_state));
+    let scim_api = build_scim_api_router(Arc::clone(&scim_state), scim_ids.auth());
 
     // OAuth token: reject Basic + Form simultaneously (RFC 6749 §4.4)
     let basic_v1 = format!("Basic {}", BASE64_STD.encode("scim-client-1:sec-v1"));
@@ -863,7 +866,8 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
                     .uri(format!(
                         "/project-scim/{scim_id}/oauth-client-secret/previous"
                     ))
-                    .header("projectid", "proj-1")
+                    .header(scim_owner.0, scim_owner.1)
+                    .header("tenantid", scim_project)
                     .body(Body::empty())?
             )
             .await?
@@ -891,7 +895,8 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
                 Request::builder()
                     .method(Method::POST)
                     .uri(format!("/project-scim/{scim_id}/oauth-client-secret"))
-                    .header("projectid", "proj-1")
+                    .header(scim_owner.0, scim_owner.1)
+                    .header("tenantid", scim_project)
                     .body(Body::empty())?
             )
             .await?
@@ -1187,7 +1192,12 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         custom_channel_sends: RwLock::new(Vec::new()),
     });
     // Without MasterAdmin AND with invalid JSON, disallowed installation MUST still return 404 (indistinguishable)!
-    let dis_app = build_governance_api_router(dis_gov);
+    let ids = Identities::new();
+    let proj_a = ids.project();
+    let proj_b = ids.project();
+    let (admin_header, admin_token) = ids.session_of("admin-1", true)?;
+    let (member_header, member_token) = ids.member(proj_a, &[])?;
+    let dis_app = build_governance_api_router(dis_gov, ids.auth());
     assert_eq!(
         dis_app
             .oneshot(
@@ -1216,7 +1226,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 team_a,
                 TeamComplianceRecord {
                     team_id: team_a,
-                    project_id: "proj-a".to_string(),
+                    project_id: proj_a.to_string(),
                     compliant: true,
                     non_compliant_members: 0,
                 },
@@ -1225,7 +1235,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 team_b,
                 TeamComplianceRecord {
                     team_id: team_b,
-                    project_id: "proj-b".to_string(),
+                    project_id: proj_b.to_string(),
                     compliant: false,
                     non_compliant_members: 2,
                 },
@@ -1239,7 +1249,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         backup_runs: RwLock::new(Vec::new()),
         custom_channel_sends: RwLock::new(Vec::new()),
     });
-    let gov_app = build_governance_api_router(Arc::clone(&gov_state));
+    let gov_app = build_governance_api_router(Arc::clone(&gov_state), ids.auth());
     let png_url = format!("data:image/png;base64,{}", BASE64_STD.encode(png_bytes));
     let svg_url = format!("data:image/svg+xml;base64,{}", BASE64_STD.encode(safe_svg));
     assert_eq!(
@@ -1249,7 +1259,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 Request::builder()
                     .method(Method::PUT)
                     .uri("/branding/settings")
-                    .header("x-master-admin", "true")
+                    .header(admin_header, admin_token)
                     .body(Body::from(
                         json!({
                             "productName": "AcmeOps",
@@ -1303,15 +1313,15 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         Some("attachment") // SVG MUST be attachment!
     );
 
-    // TeamCompliance: own team -> 200; foreign-project team & nonexistent team -> IDENTICAL 404 body!
+    // TeamCompliance: own team -> 200; foreign-project team & nonexistent team -> IDENTICAL 422 body!
     assert_eq!(
         gov_app
             .clone()
             .oneshot(
                 Request::builder()
                     .uri(format!("/team/compliance-status/{team_a}"))
-                    .header("projectid", "proj-a")
-                    .header("x-user-id", "u1")
+                    .header(member_header, member_token)
+                    .header("tenantid", proj_a)
                     .body(Body::empty())?
             )
             .await?
@@ -1323,8 +1333,8 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         .oneshot(
             Request::builder()
                 .uri(format!("/team/compliance-status/{team_b}"))
-                .header("projectid", "proj-a")
-                .header("x-user-id", "u1")
+                .header(member_header, member_token)
+                .header("tenantid", proj_a)
                 .body(Body::empty())?,
         )
         .await?;
@@ -1333,13 +1343,13 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         .oneshot(
             Request::builder()
                 .uri(format!("/team/compliance-status/{}", Uuid::new_v4()))
-                .header("projectid", "proj-a")
-                .header("x-user-id", "u1")
+                .header(member_header, member_token)
+                .header("tenantid", proj_a)
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(foreign_resp.status(), StatusCode::NOT_FOUND);
-    assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(foreign_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(missing_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         foreign_resp.into_body().collect().await?.to_bytes(),
         missing_resp.into_body().collect().await?.to_bytes()
@@ -1352,8 +1362,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
             Request::builder()
                 .method(Method::POST)
                 .uri("/session-length/preview")
-                .header("x-master-admin", "true")
-                .header("x-user-id", "admin-1")
+                .header(admin_header, admin_token)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"sessionLengthInMinutes":60}"#))?,
         )
@@ -1370,7 +1379,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 Request::builder()
                     .method(Method::POST)
                     .uri("/global-config/help-and-support")
-                    .header("x-master-admin", "true")
+                    .header(admin_header, admin_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"docsUrl":"https://docs.acme.test"}"#))?
             )
@@ -1384,7 +1393,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
             .oneshot(
                 Request::builder()
                     .uri("/global-config/help-and-support/links")
-                    .header("x-user-id", "u1")
+                    .header(member_header, member_token)
                     .body(Body::empty())?
             )
             .await?
@@ -1398,7 +1407,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 Request::builder()
                     .method(Method::POST)
                     .uri("/backup/run-now")
-                    .header("x-master-admin", "true")
+                    .header(admin_header, admin_token)
                     .body(Body::empty())?
             )
             .await?
@@ -1411,7 +1420,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
             .oneshot(
                 Request::builder()
                     .uri("/backup/overview")
-                    .header("x-master-admin", "true")
+                    .header(admin_header, admin_token)
                     .body(Body::empty())?
             )
             .await?
@@ -1436,7 +1445,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
     );
 
     // AdminHealth console routes + read-only query guard
-    let health_app = build_admin_health_router(Arc::clone(&gov_state));
+    let health_app = build_admin_health_router(Arc::clone(&gov_state), ids.auth());
     for path in [
         "/overview",
         "/queues",
@@ -1453,7 +1462,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 .oneshot(
                     Request::builder()
                         .uri(path)
-                        .header("x-master-admin", "true")
+                        .header(admin_header, admin_token)
                         .body(Body::empty())?
                 )
                 .await?
@@ -1468,7 +1477,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 Request::builder()
                     .method(Method::POST)
                     .uri("/query/postgres")
-                    .header("x-master-admin", "true")
+                    .header(admin_header, admin_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"query":"DELETE FROM users"}"#))?
             )
@@ -1482,7 +1491,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
                 Request::builder()
                     .method(Method::POST)
                     .uri("/query/postgres")
-                    .header("x-master-admin", "true")
+                    .header(admin_header, admin_token)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"query":"SELECT 1"}"#))?
             )

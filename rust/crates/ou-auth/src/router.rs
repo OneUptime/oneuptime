@@ -9,6 +9,17 @@
 
 pub use crate::store::*;
 
+use crate::account_links::{
+    has_expired, hash_link_token, is_hyphenated_uuid, read_magic_link_token,
+    INCOMPLETE_RESET_LINK_MESSAGE, MAGIC_LINK_EXPIRY_MINUTES, MAGIC_LINK_INVALID_MESSAGE,
+    RESET_LINK_EXPIRED_MESSAGE, RESET_LINK_INVALID_MESSAGE, RESET_PASSWORD_LINK_EXPIRY_DAYS,
+    SET_PASSWORD_LINK_EXPIRY_DAYS,
+};
+use crate::account_mail::{
+    AccountMail, AccountMailKind, AccountMailer, UndeliveredAccountMailer, PRODUCT_NAME,
+};
+use crate::after_answer::AfterAnswer;
+use crate::attempt_limits::{count_attempt, AttemptLimits};
 use crate::crypto_tokens::{
     build_dashboard_private_user_cookies, build_form_private_user_cookies, build_global_sso_cookie,
     build_project_sso_cookie, build_status_page_session_cookies, build_user_logout_cookies,
@@ -21,6 +32,8 @@ use crate::crypto_tokens::{
     UserSessionClaims, UserSessionCookieInput, DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS,
     SSO_SIGN_IN_LIFETIME_SECONDS,
 };
+use crate::invitation_sso_sign_in;
+use crate::message_page;
 use crate::oidc::{
     build_oidc_authorization_url, build_oidc_state_cookie, complete_oidc_code_exchange,
     evaluate_provider_sign_in_gate, is_valid_email, verify_oidc_state_cookie, ExistingProviderUser,
@@ -39,24 +52,36 @@ use crate::passkeys::{
     RegistrationResponsePayload, RelyingPartyConfig, StoredWebAuthnCredential,
     UserVerificationPolicy,
 };
+use crate::project_sso_confirmation::{
+    confirm_account_page, confirm_new_account_page, expired_link_page, invalid_link_page,
+    is_confirmation_signature_valid, is_project_sso_kind, outcome_page, read_new_account_token,
+    request_confirmation, request_confirmation_for_new_account, PROJECT_SSO_NEW_ACCOUNT_PARAMETER,
+};
 use crate::saml::{
     create_saml_request_url, filter_project_teams, is_usable_single_logout_url,
     verify_saml_response, GlobalSsoProvisioning, ProjectSsoGateOutcome, ProjectSsoGateUser,
-    ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse, SamlProviderKind,
-    SamlServiceProvider, SamlSingleLogout, SsoTeamMembershipOutcome,
-    PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
+    ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse,
+    SamlLogoutMessageKind, SamlProviderKind, SamlServiceProvider, SamlSingleLogout,
+    SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
     PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE, PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
-    PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_STATUS_SUCCESS,
+    PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE,
+    SAML_SIGN_OUT_NOT_CONFIRMED_TITLE, SAML_SIGN_OUT_NOT_SET_UP_MESSAGE,
+    SAML_SIGN_OUT_NOT_SET_UP_TITLE, SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE,
+    SAML_SIGN_OUT_REQUEST_REFUSED_TITLE, SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER,
+    SAML_STATUS_SUCCESS,
 };
 use crate::{AuthConfig, AuthError};
+use axum::extract::rejection::FormRejection;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, MethodRouter};
 use axum::{Form, Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use chrono::Utc;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_security::IdentityRateLimitBucket;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -64,6 +89,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
+
+/// Whose consent a project SSO sign-in asks after when no account has its
+/// address (Node's `NO_ACCOUNT_CONSENT_STAND_IN`): nobody's, so the answer is
+/// always no, and the read takes the time a real one does.
+pub const NO_ACCOUNT_CONSENT_STAND_IN: &str = "00000000-0000-4000-8000-000000000000";
 
 /// Shared state passed to all Identity Axum handlers.
 #[derive(Debug, Clone)]
@@ -78,6 +108,15 @@ pub struct IdentityAppState {
     pub challenges: Arc<dyn ChallengeStore>,
     /// SSRF-guarded HTTP fetcher for OIDC & social providers.
     pub oidc_fetcher: Arc<dyn OidcHttpFetcher>,
+    /// Delivers the account emails (`AccountMailer`): nothing is delivered
+    /// until one is set with [`IdentityAppState::with_mailer`].
+    pub mailer: Arc<dyn AccountMailer>,
+    /// Work started after an answer has gone (`AfterAnswer`).
+    pub after_answer: AfterAnswer,
+    /// What the credential routes' attempts are counted by (Node's
+    /// `IdentityRateLimit`): by default Node's limits, counted in this
+    /// process ([`AttemptLimits::default`]).
+    pub attempt_limits: Arc<AttemptLimits>,
 }
 
 impl IdentityAppState {
@@ -95,7 +134,22 @@ impl IdentityAppState {
             store,
             challenges,
             oidc_fetcher,
+            mailer: Arc::new(UndeliveredAccountMailer),
+            after_answer: AfterAnswer::default(),
+            attempt_limits: Arc::new(AttemptLimits::default()),
         })
+    }
+
+    /// The same state, delivering account email with `mailer`.
+    pub fn with_mailer(mut self, mailer: Arc<dyn AccountMailer>) -> Self {
+        self.mailer = mailer;
+        self
+    }
+
+    /// The same state, counting the credential routes' attempts by `limits`.
+    pub fn with_attempt_limits(mut self, limits: AttemptLimits) -> Self {
+        self.attempt_limits = Arc::new(limits);
+        self
     }
 }
 
@@ -106,10 +160,11 @@ impl IdentityAppState {
 /// - `/api/form/private-user/*`
 /// - `/api/user-webauthn/*`
 pub fn build_identity_router(state: Arc<IdentityAppState>) -> Router {
-    let core = identity_core_routes();
-    let status_page = status_page_routes();
-    let dashboard_private = dashboard_private_routes();
-    let form_private = form_private_routes();
+    let limits = &state.attempt_limits;
+    let core = identity_core_routes(limits);
+    let status_page = status_page_routes(limits);
+    let dashboard_private = dashboard_private_routes(limits);
+    let form_private = form_private_routes(limits);
     let webauthn = user_webauthn_routes();
 
     Router::new()
@@ -123,20 +178,50 @@ pub fn build_identity_router(state: Arc<IdentityAppState>) -> Router {
         .with_state(state)
 }
 
-fn identity_core_routes() -> Router<Arc<IdentityAppState>> {
+type IdentityRoute = MethodRouter<Arc<IdentityAppState>>;
+
+/// `route`, counting each attempt against `bucket` before anything else
+/// (Node's `IdentityRateLimit.getMiddleware(bucket)`, the route's first
+/// handler).
+fn limited(
+    route: IdentityRoute,
+    limits: &Arc<AttemptLimits>,
+    bucket: IdentityRateLimitBucket,
+) -> IdentityRoute {
+    route.route_layer(from_fn_with_state(
+        (Arc::clone(limits), bucket),
+        count_attempt,
+    ))
+}
+
+fn identity_core_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppState>> {
+    use IdentityRateLimitBucket as Bucket;
+    let limited = |route, bucket| limited(route, limits, bucket);
     Router::new()
         // Core authentication & account lifecycle
-        .route("/login", post(handle_login))
-        .route("/login-with-magic-link", post(handle_login_with_magic_link))
-        .route("/signup", post(handle_signup))
-        .route("/sign-up-invitation", post(handle_sign_up_invitation))
+        .route("/login", limited(post(handle_login), Bucket::Login))
+        .route(
+            "/login-with-magic-link",
+            limited(post(handle_login_with_magic_link), Bucket::MagicLink),
+        )
+        .route("/signup", limited(post(handle_signup), Bucket::SignUp))
+        .route(
+            "/sign-up-invitation",
+            limited(post(handle_sign_up_invitation), Bucket::SignUpInvitation),
+        )
         .route(
             "/sign-up-invitation/sso",
-            post(handle_sign_up_invitation_sso),
+            limited(
+                post(handle_sign_up_invitation_sso),
+                Bucket::SignUpInvitation,
+            ),
         )
         .route(
             "/invitation-sso-sign-in",
-            post(handle_invitation_sso_sign_in),
+            limited(
+                post(handle_invitation_sso_sign_in),
+                Bucket::SignUpInvitation,
+            ),
         )
         .route("/forgot-password", post(handle_forgot_password))
         .route("/reset-password", post(handle_reset_password))
@@ -144,36 +229,69 @@ fn identity_core_routes() -> Router<Arc<IdentityAppState>> {
         .route("/verify-email", post(handle_verify_email))
         .route(
             "/resend-verification-email",
-            post(handle_resend_verification_email),
+            limited(
+                post(handle_resend_verification_email),
+                Bucket::VerificationEmailResend,
+            ),
         )
-        .route("/refresh-token", post(handle_refresh_token))
+        .route(
+            "/refresh-token",
+            limited(post(handle_refresh_token), Bucket::RefreshToken),
+        )
         .route("/logout", post(handle_logout))
         // Second factor & Passkeys
-        .route("/verify-totp-auth", post(handle_verify_totp_auth))
-        .route("/verify-webauthn-auth", post(handle_verify_webauthn_auth))
+        .route(
+            "/verify-totp-auth",
+            limited(post(handle_verify_totp_auth), Bucket::TwoFactor),
+        )
+        .route(
+            "/verify-webauthn-auth",
+            limited(post(handle_verify_webauthn_auth), Bucket::TwoFactor),
+        )
         .route(
             "/security-key-sign-in-options",
-            post(handle_security_key_sign_in_options),
+            limited(post(handle_security_key_sign_in_options), Bucket::TwoFactor),
         )
-        .route("/verify-totp-enrolment", post(handle_verify_totp_enrolment))
+        .route(
+            "/verify-totp-enrolment",
+            limited(post(handle_verify_totp_enrolment), Bucket::TwoFactor),
+        )
         .route(
             "/security-key-enrolment-options",
-            post(handle_security_key_enrolment_options),
+            limited(
+                post(handle_security_key_enrolment_options),
+                Bucket::TwoFactor,
+            ),
         )
         .route(
             "/verify-security-key-enrolment",
-            post(handle_verify_security_key_enrolment),
+            limited(
+                post(handle_verify_security_key_enrolment),
+                Bucket::TwoFactor,
+            ),
         )
-        .route("/verify-backup-code", post(handle_verify_backup_code))
+        .route(
+            "/verify-backup-code",
+            limited(post(handle_verify_backup_code), Bucket::BackupCode),
+        )
         .route(
             "/mobile-passkey-enrolment-options",
-            post(handle_mobile_passkey_enrolment_options),
+            limited(
+                post(handle_mobile_passkey_enrolment_options),
+                Bucket::Passkey,
+            ),
         )
-        .route("/passkey-login-options", post(handle_passkey_login_options))
-        .route("/passkey-login", post(handle_passkey_login))
+        .route(
+            "/passkey-login-options",
+            limited(post(handle_passkey_login_options), Bucket::Passkey),
+        )
+        .route(
+            "/passkey-login",
+            limited(post(handle_passkey_login), Bucket::Passkey),
+        )
         .route(
             "/mobile-passkey-exchange",
-            post(handle_mobile_passkey_exchange),
+            limited(post(handle_mobile_passkey_exchange), Bucket::Passkey),
         )
         // First account, sign-in methods, reseller, mobile SSO exchange
         .route("/first-account", post(handle_first_account))
@@ -186,8 +304,14 @@ fn identity_core_routes() -> Router<Arc<IdentityAppState>> {
             "/send-sso-sign-in-links",
             post(handle_send_sso_sign_in_links),
         )
-        .route("/reseller/auth/{resellerid}", post(handle_reseller_auth))
-        .route("/mobile-sso-exchange", post(handle_mobile_sso_exchange))
+        .route(
+            "/reseller/auth/{resellerid}",
+            limited(post(handle_reseller_auth), Bucket::Login),
+        )
+        .route(
+            "/mobile-sso-exchange",
+            limited(post(handle_mobile_sso_exchange), Bucket::MobileSsoExchange),
+        )
         // Active session management
         .route("/sessions", get(handle_list_sessions))
         .route(
@@ -316,9 +440,10 @@ fn identity_core_routes() -> Router<Arc<IdentityAppState>> {
         )
 }
 
-fn status_page_routes() -> Router<Arc<IdentityAppState>> {
+fn status_page_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppState>> {
+    let bucket = IdentityRateLimitBucket::StatusPageLogin;
     Router::new()
-        .route("/login", post(handle_sp_login))
+        .route("/login", limited(post(handle_sp_login), limits, bucket))
         .route("/logout/{statuspageid}", post(handle_sp_logout))
         .route("/refresh-token/{statuspageid}", post(handle_sp_refresh))
         .route("/forgot-password", post(handle_sp_forgot_password))
@@ -334,9 +459,13 @@ fn status_page_routes() -> Router<Arc<IdentityAppState>> {
         )
 }
 
-fn dashboard_private_routes() -> Router<Arc<IdentityAppState>> {
+fn dashboard_private_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppState>> {
+    let bucket = IdentityRateLimitBucket::DashboardPrivateUserLogin;
     Router::new()
-        .route("/login/{dashboardId}", post(handle_dash_login))
+        .route(
+            "/login/{dashboardId}",
+            limited(post(handle_dash_login), limits, bucket),
+        )
         .route("/logout/{dashboardId}", post(handle_dash_logout))
         .route("/refresh-token/{dashboardId}", post(handle_dash_refresh))
         .route(
@@ -357,9 +486,13 @@ fn dashboard_private_routes() -> Router<Arc<IdentityAppState>> {
         )
 }
 
-fn form_private_routes() -> Router<Arc<IdentityAppState>> {
+fn form_private_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppState>> {
+    let bucket = IdentityRateLimitBucket::FormPrivateUserLogin;
     Router::new()
-        .route("/login/{formId}", post(handle_form_login))
+        .route(
+            "/login/{formId}",
+            limited(post(handle_form_login), limits, bucket),
+        )
         .route("/logout/{formId}", post(handle_form_logout))
         .route("/refresh-token/{formId}", post(handle_form_refresh))
         .route(
@@ -389,6 +522,38 @@ fn user_webauthn_routes() -> Router<Arc<IdentityAppState>> {
 // ============================================================================
 // Shared HTTP Helpers
 // ============================================================================
+
+/// What Express's body parsers leave on `req.body`: a posted form's fields
+/// as text (a field sent more than once as a list, as the `qs` parser lists
+/// it), a JSON body as it is, and no fields (`{}`) for anything else.
+pub(crate) fn posted_fields(headers: &HeaderMap, body: &[u8]) -> Result<Value, AuthError> {
+    let content_type = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if content_type.starts_with("application/x-www-form-urlencoded") {
+        let mut fields = serde_json::Map::new();
+        for (name, value) in url::form_urlencoded::parse(body) {
+            let value = Value::String(value.into_owned());
+            match fields.entry(name.into_owned()) {
+                serde_json::map::Entry::Vacant(slot) => {
+                    slot.insert(value);
+                }
+                serde_json::map::Entry::Occupied(mut slot) => match slot.get_mut() {
+                    Value::Array(values) => values.push(value),
+                    first => *first = Value::Array(vec![first.take(), value]),
+                },
+            }
+        }
+        return Ok(Value::Object(fields));
+    }
+    if content_type.starts_with("application/json") {
+        return serde_json::from_slice(body)
+            .map_err(|e| AuthError::BadData(format!("Invalid JSON body: {e}")));
+    }
+    Ok(Value::Object(serde_json::Map::new()))
+}
 
 fn payload_data(body: &Value) -> &Value {
     body.get("data").filter(|v| v.is_object()).unwrap_or(body)
@@ -539,30 +704,114 @@ async fn issue_user_session(
     Ok((session, access_token, cookies))
 }
 
+/// The account a second step proves again: by the sign-in link it carries
+/// again (`magicLinkToken`, spent only once every step has passed), or by
+/// its email and password.
 async fn verify_primary_credentials(
     state: &IdentityAppState,
     data: &Value,
 ) -> Result<UserRecord, AuthError> {
-    let settings = state.store.get_global_settings().await?;
-
-    // Allow magic-link token OR email+password
-    if let Some(magic_token) = field_str(data, "magicLinkToken").filter(|s| !s.trim().is_empty()) {
-        let user = state
-            .store
-            .find_user_by_magic_link_token(magic_token.trim())
-            .await?
-            .ok_or_else(|| AuthError::BadData("Invalid or expired sign-in link.".to_string()))?;
-        if user.is_blocked {
-            return Err(AuthError::BadData("Account is blocked.".to_string()));
-        }
-        if settings.is_sso_required && !user.is_master_admin {
-            return Err(AuthError::SsoRequired(
-                "This server requires single sign-on.".to_string(),
-            ));
-        }
-        return Ok(user);
+    match read_magic_link_token(data) {
+        Some(token) => link_account_that_may_sign_in(state, &token).await,
+        None => verify_password_credentials(state, data).await,
     }
+}
 
+/// The account whose live sign-in link `token` is
+/// (`UserService.findByMagicLinkToken`), if it may sign in with one now: not
+/// blocked, and not refused for lack of single sign-on.
+async fn link_account_that_may_sign_in(
+    state: &IdentityAppState,
+    token: &str,
+) -> Result<UserRecord, AuthError> {
+    let settings = state.store.get_global_settings().await?;
+    let user = find_sign_in_link_account(state, token).await?;
+    if user.is_blocked {
+        return Err(AuthError::BadData("Account is blocked.".to_string()));
+    }
+    if settings.is_sso_required && !user.is_master_admin {
+        return Err(AuthError::SsoRequired(
+            "This server requires single sign-on.".to_string(),
+        ));
+    }
+    Ok(user)
+}
+
+/// The account whose sign-in link `token` is, while the link works, or
+/// Node's refusal of a link that does not: one that is not a token, is not
+/// the account's latest, has been used, or has run out.
+async fn find_sign_in_link_account(
+    state: &IdentityAppState,
+    token: &str,
+) -> Result<UserRecord, AuthError> {
+    let hashed = hash_link_token(token, &state.config.encryption_secret);
+    let user = state.store.find_user_by_magic_link_token(&hashed).await?;
+    match user {
+        Some(user) if is_link_live(user.magic_link_expires_at) => Ok(user),
+        _ => Err(AuthError::BadData(MAGIC_LINK_INVALID_MESSAGE.to_string())),
+    }
+}
+
+/// Spends the sign-in link a second step carries again, if it carries one,
+/// before the session the step finishes is issued.
+async fn spend_link_carried(
+    state: &IdentityAppState,
+    user: &mut UserRecord,
+    data: &Value,
+) -> Result<(), AuthError> {
+    match read_magic_link_token(data) {
+        Some(token) => spend_sign_in_link(state, user, &token).await,
+        None => Ok(()),
+    }
+}
+
+/// Spends the sign-in link `token` that signs `user` in, so it signs in
+/// once (`UserService.consumeMagicLinkToken`), and marks the address it
+/// proved as verified.
+async fn spend_sign_in_link(
+    state: &IdentityAppState,
+    user: &mut UserRecord,
+    token: &str,
+) -> Result<(), AuthError> {
+    let secret = &state.config.encryption_secret;
+    spend_link_in(state.store.as_ref(), secret, user, token).await
+}
+
+/// [`spend_sign_in_link`] in `store`, whose links are hashed with `secret`.
+async fn spend_link_in(
+    store: &dyn IdentityStore,
+    secret: &str,
+    user: &mut UserRecord,
+    token: &str,
+) -> Result<(), AuthError> {
+    let hashed = hash_link_token(token, secret);
+    if !store
+        .consume_magic_link_token(&user.id, &hashed, Utc::now())
+        .await?
+    {
+        return Err(AuthError::BadData(MAGIC_LINK_INVALID_MESSAGE.to_string()));
+    }
+    user.magic_link_token = None;
+    user.magic_link_expires_at = None;
+    if !user.is_email_verified {
+        user.is_email_verified = true;
+        *user = store.upsert_user(user.clone()).await?;
+    }
+    Ok(())
+}
+
+/// Whether a link that stops working at `expires_at` still works.
+fn is_link_live(expires_at: Option<DateTime<Utc>>) -> bool {
+    expires_at.is_some_and(|at| !has_expired(at, Utc::now()))
+}
+
+/// The account `data`'s email and password prove (what `/login` takes:
+/// never a sign-in link).
+async fn verify_password_credentials(
+    state: &IdentityAppState,
+    data: &Value,
+) -> Result<UserRecord, AuthError> {
+    let settings = state.store.get_global_settings().await?;
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
     let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
 
@@ -706,7 +955,7 @@ async fn handle_login(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let user = verify_primary_credentials(&state, payload_data(&body)).await?;
+    let user = verify_password_credentials(&state, payload_data(&body)).await?;
     finish_login_response(&state, &user, &headers).await
 }
 
@@ -715,20 +964,12 @@ async fn handle_login_with_magic_link(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let data = payload_data(&body);
-    let token = CredentialGuard::assert_present(
-        field_str(data, "token").or_else(|| field_str(data, "magicLinkToken")),
-        "Magic Link Token",
-        None,
-    )?;
-    let mut user = state
-        .store
-        .find_user_by_magic_link_token(token)
-        .await?
-        .ok_or_else(|| AuthError::BadData("Invalid or expired magic link.".to_string()))?;
-    user.magic_link_token = None;
-    user.is_email_verified = true;
-    user = state.store.upsert_user(user).await?;
+    let token = read_magic_link_token(payload_data(&body)).unwrap_or_default();
+    let mut user = link_account_that_may_sign_in(&state, &token).await?;
+    // A second step to come carries the link again, and spends it.
+    if !requires_two_factor(&state, &user).await? {
+        spend_sign_in_link(&state, &mut user, &token).await?;
+    }
     finish_login_response(&state, &user, &headers).await
 }
 
@@ -786,7 +1027,9 @@ async fn handle_signup(
             backup_code_hashes: Vec::new(),
             email_verification_token: Some(generate_opaque_token()),
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
 
@@ -850,7 +1093,9 @@ async fn handle_first_account(
             backup_code_hashes: Vec::new(),
             email_verification_token: None,
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
     finish_login_response(&state, &user, &headers).await
@@ -908,7 +1153,9 @@ async fn handle_sign_up_invitation(
             backup_code_hashes: Vec::new(),
             email_verification_token: None,
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
     state.store.accept_invitation(inv_token, &user.id).await?;
@@ -950,20 +1197,23 @@ async fn handle_sign_up_invitation_sso(
         .into_response())
 }
 
-/// `POST /invitation-sso-sign-in`, answered as Node's route answers every
-/// request: the same empty success, never cached, whatever came of it. A token
-/// that is missing, wrong or spent, an account that is blocked or nobody's, and
-/// a confirmation are one answer, so asking tells nobody whether a token is live,
-/// which project it is for, or whether its address has an account.
-///
-/// Unlike Node, which logs a failure and still answers `{}`, a store that fails
-/// is answered as this router answers any store failure: that tells nothing of
-/// the token either.
+/// `POST /invitation-sso-sign-in` (`Authentication.ts`): the project's SSO
+/// page an invitation opened, as its person picks one of the project's
+/// providers, with the invitation's single-use link - its `token` and
+/// `signature` - and the `projectId`, at the top of the body as the page
+/// sends them. On OneUptime's cloud the link is taken as the mailbox's
+/// confirmation of that project's single sign-on
+/// ([`invitation_sso_sign_in::confirm`]). Every request is answered alike -
+/// the same empty success, never cached - whatever came of it, so asking
+/// tells nobody whether a link is live, which project it is for, or whether
+/// its address has an account.
 async fn handle_invitation_sso_sign_in(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
-    confirm_invitation_sso_sign_in(&state, payload_data(&body)).await?;
+) -> Response {
+    let text = |name: &str| field_str(&body, name).unwrap_or_default();
+    invitation_sso_sign_in::confirm(&state, text("token"), text("signature"), text("projectId"))
+        .await;
     let mut response = empty_success();
     let headers = response.headers_mut();
     headers.insert(
@@ -972,93 +1222,135 @@ async fn handle_invitation_sso_sign_in(
     );
     headers.insert(http::header::PRAGMA, HeaderValue::from_static("no-cache"));
     headers.insert(http::header::EXPIRES, HeaderValue::from_static("0"));
-    Ok(response)
+    response
 }
 
-/// Takes a live invitation's token as its mailbox's consent to its project's
-/// single sign-on, as `InvitationSsoSignIn.confirm` does: only where that
-/// consent is asked for at all (OneUptime Cloud, Node's
-/// `ProjectSsoSignInConfirmation.isRequired`), and never for what
-/// `confirmProjectSsoForAccount` turns away: an invitation already accepted, or
-/// a blocked or administrator's account.
-async fn confirm_invitation_sso_sign_in(
-    state: &IdentityAppState,
-    data: &Value,
-) -> Result<(), AuthError> {
-    if !state.config.is_billing_enabled {
-        return Ok(());
-    }
-    let Some(token) = field_str(data, "token").or_else(|| field_str(data, "invitationToken"))
-    else {
-        return Ok(());
-    };
-    let Some(invitation) = state.store.find_invitation(token).await? else {
-        return Ok(());
-    };
-    let Some(user) = state.store.find_user_by_email(&invitation.email).await? else {
-        return Ok(());
-    };
-    if invitation.accepted || user.is_blocked || user.is_master_admin {
-        return Ok(());
-    }
-    state
-        .store
-        .grant_project_sso_consent(&invitation.project_id, &user.id)
-        .await
-}
-
+/// Node's `/forgot-password`: an account with a password is emailed a link
+/// to choose a new one, for a day; one with none yet, a link to set its
+/// first, for a week. The link's token is kept only as its hash. An account
+/// whose sign-in single sign-on manages - everyone but a master admin, while
+/// the server requires it - is sent nothing, and every address gets the
+/// same answer.
 async fn handle_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    if let Some(mut user) = state.store.find_user_by_email(email).await? {
-        user.reset_password_token = Some(generate_opaque_token());
-        let _ = state.store.upsert_user(user).await?;
+    let Some(mut user) = state.store.find_user_by_email(email).await? else {
+        return Ok(empty_success());
+    };
+    let settings = state.store.get_global_settings().await?;
+    if settings.is_sso_required && !user.is_master_admin {
+        return Ok(empty_success());
     }
+    let (lifetime, page, kind, subject) = if user.password_hash.is_empty() {
+        let subject = format!("Set Your Password for {PRODUCT_NAME}");
+        let lifetime = ChronoDuration::days(SET_PASSWORD_LINK_EXPIRY_DAYS);
+        (
+            lifetime,
+            "set-password",
+            AccountMailKind::SetPassword,
+            subject,
+        )
+    } else {
+        let subject = format!("Password Reset Request for {PRODUCT_NAME}");
+        let lifetime = ChronoDuration::days(RESET_PASSWORD_LINK_EXPIRY_DAYS);
+        (
+            lifetime,
+            "reset-password",
+            AccountMailKind::ForgotPassword,
+            subject,
+        )
+    };
+    let token = Uuid::new_v4().to_string();
+    user.reset_password_token = Some(hash_link_token(&token, &state.config.encryption_secret));
+    user.reset_password_expires_at = Some(Utc::now() + lifetime);
+    let to = user.email.clone();
+    state.store.upsert_user(user).await?;
+    let link = format!("{}/accounts/{page}/{token}", state.config.server_address());
+    let mail = AccountMail {
+        kind,
+        to,
+        subject,
+        link: Some(link),
+    };
+    state.mailer.send(mail).await;
     Ok(empty_success())
 }
 
+/// Node's `/reset-password`: the link's token, while it works, sets the
+/// account's password once, verifies its address and ends its sessions.
 async fn handle_reset_password(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let token = CredentialGuard::assert_present(
-        field_str(data, "resetPasswordToken").or_else(|| field_str(data, "token")),
-        "Reset Password Token",
-        None,
+        field_str(data, "resetPasswordToken"),
+        "Reset password token",
+        Some(INCOMPLETE_RESET_LINK_MESSAGE),
     )?;
     let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
+    let hashed = hash_link_token(token, &state.config.encryption_secret);
     let mut user = state
         .store
-        .find_user_by_reset_token(token)
+        .find_user_by_reset_token(&hashed)
         .await?
-        .ok_or_else(|| {
-            AuthError::BadData("Invalid or expired password reset token.".to_string())
-        })?;
+        .ok_or_else(|| AuthError::BadData(RESET_LINK_INVALID_MESSAGE.to_string()))?;
+    if !is_link_live(user.reset_password_expires_at) {
+        return Err(AuthError::BadData(RESET_LINK_EXPIRED_MESSAGE.to_string()));
+    }
     let salt = PasswordHash::generate_salt();
     user.password_hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
     user.is_password_generated = false;
     user.reset_password_token = None;
+    user.reset_password_expires_at = None;
+    user.is_email_verified = true;
     let uid = user.id.clone();
     let _ = state.store.upsert_user(user).await?;
     let _ = state.store.revoke_all_sessions(&uid).await?;
-    Ok((StatusCode::OK, Json(json!({ "status": "ok" }))).into_response())
+    Ok(empty_success())
 }
 
+/// Node's `/send-magic-link`: an account a link could sign in now - one with
+/// a password, not blocked, and not refused for lack of single sign-on - is
+/// emailed one, which works once, for fifteen minutes, and replaces the
+/// last. Its token is kept only as its hash, and every address gets the same
+/// answer.
 async fn handle_send_magic_link(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    if let Some(mut user) = state.store.find_user_by_email(email).await? {
-        user.magic_link_token = Some(generate_opaque_token());
-        let _ = state.store.upsert_user(user).await?;
+    let token = Uuid::new_v4().to_string();
+    let hashed = hash_link_token(&token, &state.config.encryption_secret);
+    let Some(mut user) = state.store.find_user_by_email(email).await? else {
+        return Ok(empty_success());
+    };
+    let settings = state.store.get_global_settings().await?;
+    let is_refused_without_sso = settings.is_sso_required && !user.is_master_admin;
+    if user.password_hash.is_empty() || user.is_blocked || is_refused_without_sso {
+        return Ok(empty_success());
     }
+    user.magic_link_token = Some(hashed);
+    user.magic_link_expires_at =
+        Some(Utc::now() + ChronoDuration::minutes(MAGIC_LINK_EXPIRY_MINUTES));
+    let to = user.email.clone();
+    state.store.upsert_user(user).await?;
+    let link = format!(
+        "{}/accounts/magic-link-login/{token}",
+        state.config.server_address()
+    );
+    let mail = AccountMail {
+        kind: AccountMailKind::MagicLink,
+        to,
+        subject: format!("Sign in to {PRODUCT_NAME}"),
+        link: Some(link),
+    };
+    state.mailer.send(mail).await;
     Ok(empty_success())
 }
 
@@ -1240,7 +1532,7 @@ async fn handle_verify_totp_auth(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let user = verify_primary_credentials(&state, data).await?;
+    let mut user = verify_primary_credentials(&state, data).await?;
     let code = CredentialGuard::assert_present(
         field_str(data, "token").or_else(|| field_str(data, "totpCode")),
         "TOTP Code",
@@ -1253,6 +1545,7 @@ async fn handle_verify_totp_auth(
     if !verify_totp_code(secret, code, Utc::now().timestamp() as u64) {
         return Err(AuthError::BadData("Invalid two-factor code.".to_string()));
     }
+    spend_link_carried(&state, &mut user, data).await?;
     let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
     Ok(json_with_cookies(
@@ -1291,6 +1584,8 @@ async fn handle_verify_totp_enrolment(
     user.backup_code_hashes = generated_codes.into_iter().map(|(_, h)| h).collect();
     user = state.store.upsert_user(user).await?;
 
+    spend_link_carried(&state, &mut user, data).await?;
+
     let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
     Ok(json_with_cookies(
@@ -1324,6 +1619,7 @@ async fn handle_verify_backup_code(
         .ok_or_else(|| AuthError::BadData("Invalid backup code.".to_string()))?;
     user.backup_code_hashes.remove(idx);
     user = state.store.upsert_user(user).await?;
+    spend_link_carried(&state, &mut user, data).await?;
     let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
     Ok(json_with_cookies(
@@ -1355,7 +1651,7 @@ async fn handle_verify_webauthn_auth(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let user = verify_primary_credentials(&state, data).await?;
+    let mut user = verify_primary_credentials(&state, data).await?;
     let assertion: AuthenticationAssertionPayload =
         serde_json::from_value(data.get("credential").cloned().unwrap_or(Value::Null))
             .map_err(|_| AuthError::BadData("Invalid WebAuthn assertion payload.".to_string()))?;
@@ -1380,6 +1676,8 @@ async fn handle_verify_webauthn_auth(
     )?;
     cred.counter = new_cnt;
     state.store.save_webauthn_credential(cred).await?;
+
+    spend_link_carried(&state, &mut user, data).await?;
 
     let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
@@ -1492,6 +1790,8 @@ async fn handle_verify_security_key_enrolment(
     user.enable_two_factor_auth = true;
     user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
     user = state.store.upsert_user(user).await?;
+
+    spend_link_carried(&state, &mut user, data).await?;
 
     let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
@@ -2081,7 +2381,9 @@ async fn finish_social_provider_sign_in(
                     backup_code_hashes: Vec::new(),
                     email_verification_token: None,
                     reset_password_token: None,
+                    reset_password_expires_at: None,
                     magic_link_token: None,
+                    magic_link_expires_at: None,
                 })
                 .await?
         }
@@ -2110,93 +2412,71 @@ async fn handle_saml_signing_certificate(
         .into_response())
 }
 
-async fn handle_project_sso_confirmation_get(
-    Path((kind, project_id, provider_id)): Path<(String, String, String)>,
-    Query(query): Query<HashMap<String, String>>,
-) -> Result<Response, AuthError> {
-    let token = query.get("token").cloned().unwrap_or_default();
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "kind": kind,
-            "projectId": project_id,
-            "providerId": provider_id,
-            "tokenPresent": !token.is_empty(),
-            "action": "POST this URL to confirm project single sign-on.",
-        })),
-    )
-        .into_response())
+/// A text parameter as Node's `readString` reads it: `""` unless it is text.
+fn text_of<'a>(source: &'a Value, key: &str) -> &'a str {
+    source.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
+/// `GET /sso-sign-in-confirmation/{kind}/{projectId}/{providerId}`: the page
+/// a confirmation link opens, asking to confirm, or saying why it cannot
+/// (Node's `API/ProjectSsoSignInConfirmation.ts`). It spends nothing.
+async fn handle_project_sso_confirmation_get(
+    State(state): State<Arc<IdentityAppState>>,
+    Path((kind, project_id, provider_id)): Path<(String, String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let read = |key: &str| query.get(key).map(String::as_str).unwrap_or_default();
+    let key = &state.config.token_signing_key;
+    let account = read(PROJECT_SSO_NEW_ACCOUNT_PARAMETER);
+    let page = if !account.is_empty() {
+        match read_new_account_token(key, account, &kind, &project_id, &provider_id) {
+            None => invalid_link_page(),
+            Some(claims) if claims.is_expired => expired_link_page(),
+            Some(_) => confirm_new_account_page(&kind, &project_id, &provider_id, account),
+        }
+    } else {
+        let (token, signature) = (read("token"), read("signature"));
+        let is_signed_link = is_project_sso_kind(&kind)
+            && is_hyphenated_uuid(&project_id)
+            && is_hyphenated_uuid(&provider_id)
+            && is_hyphenated_uuid(token)
+            && is_confirmation_signature_valid(
+                key,
+                token,
+                signature,
+                &kind,
+                &project_id,
+                &provider_id,
+            );
+        match is_signed_link {
+            true => confirm_account_page(&kind, &project_id, &provider_id, token, signature),
+            false => invalid_link_page(),
+        }
+    };
+    (StatusCode::OK, Json(page)).into_response()
+}
+
+/// `POST /sso-sign-in-confirmation/{kind}/{projectId}/{providerId}`: confirms
+/// the link the page carries - an account's signed token, spent here, or a
+/// new account's claim - and answers the page it ends on.
 async fn handle_project_sso_confirmation_post(
     State(state): State<Arc<IdentityAppState>>,
     Path((kind, project_id, provider_id)): Path<(String, String, String)>,
-    Json(body): Json<Value>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
 ) -> Result<Response, AuthError> {
-    let data = payload_data(&body);
-    let token = CredentialGuard::assert_present(field_str(data, "token"), "Token", None)?;
-    let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    ProjectSsoSignInGate::verify_confirmation_hmac(
-        &state.config.token_signing_key,
-        token,
-        &kind,
-        &project_id,
-        &provider_id,
-        email,
-        Utc::now(),
-    )?;
-
-    let user = match state.store.find_user_by_email(email).await? {
-        Some(mut u) => {
-            if u.is_blocked || u.is_master_admin {
-                return Err(AuthError::Forbidden(
-                    "Account cannot confirm project SSO.".to_string(),
-                ));
-            }
-            u.is_email_verified = true;
-            state.store.upsert_user(u).await?
-        }
-        None => {
-            let salt = PasswordHash::generate_salt();
-            let hash = PasswordHash::hash(
-                &generate_opaque_token(),
-                &salt,
-                &state.config.encryption_secret,
-            )?;
-            state
-                .store
-                .upsert_user(UserRecord {
-                    id: Uuid::new_v4().to_string(),
-                    email: email.to_ascii_lowercase(),
-                    name: field_str(data, "name").unwrap_or("User").to_string(),
-                    timezone: None,
-                    profile_pic_id: None,
-                    password_hash: hash,
-                    password_salt: Some(salt),
-                    is_password_generated: true,
-                    is_email_verified: true,
-                    is_blocked: false,
-                    is_master_admin: false,
-                    enable_two_factor_auth: false,
-                    totp_secret: None,
-                    pending_totp_secret: None,
-                    backup_code_hashes: Vec::new(),
-                    email_verification_token: None,
-                    reset_password_token: None,
-                    magic_link_token: None,
-                })
-                .await?
-        }
+    let body = posted_fields(&headers, &body)?;
+    let account = text_of(&body, PROJECT_SSO_NEW_ACCOUNT_PARAMETER);
+    let outcome = if !account.is_empty() {
+        let confirm = crate::project_sso_confirmation::confirm_new_account;
+        confirm(&state, account, &kind, &project_id, &provider_id).await?
+    } else {
+        let (token, signature) = (text_of(&body, "token"), text_of(&body, "signature"));
+        let confirm = crate::project_sso_confirmation::confirm;
+        confirm(&state, token, signature, &kind, &project_id, &provider_id).await?
     };
-    state
-        .store
-        .grant_project_sso_consent(&project_id, &user.id)
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "outcome": "confirmed", "userId": user.id })),
-    )
-        .into_response())
+    let page = outcome_page(outcome, &kind, &project_id, &provider_id);
+    Ok((StatusCode::OK, Json(page)).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -2344,6 +2624,7 @@ async fn handle_project_saml_acs(
     let xml = decode_saml_response_b64(&form.saml_response)?;
     let now = Utc::now();
     let verified = verify_saml_response(&xml, &provider.public_certificate_pem, &sp, now)?;
+    assert_saml_issuer(&provider.issuer_url, &verified, SAML_ISSUER_MISMATCH, true)?;
     SamlAssertionOneTimeUse::claim(
         state.challenges.as_ref(),
         SamlProviderKind::ProjectSso,
@@ -2436,6 +2717,7 @@ async fn handle_global_saml_acs(
     let xml = decode_saml_response_b64(&form.saml_response)?;
     let now = Utc::now();
     let verified = verify_saml_response(&xml, &provider.public_certificate_pem, &sp, now)?;
+    assert_saml_issuer(&provider.issuer_url, &verified, SAML_ISSUER_MISMATCH, true)?;
     SamlAssertionOneTimeUse::claim(
         state.challenges.as_ref(),
         SamlProviderKind::GlobalSso,
@@ -2471,7 +2753,7 @@ async fn handle_project_saml_slo_get(
     State(state): State<Arc<IdentityAppState>>,
     Path((project_id, provider_id)): Path<(String, String)>,
     RawQuery(raw_query): RawQuery,
-) -> Result<Response, AuthError> {
+) -> Response {
     let sp = SamlServiceProvider::for_project_sso(
         state.config.protocol,
         &state.config.host,
@@ -2493,8 +2775,9 @@ async fn handle_project_saml_slo_get(
 async fn handle_project_saml_slo_post(
     State(state): State<Arc<IdentityAppState>>,
     Path((project_id, provider_id)): Path<(String, String)>,
-    Form(form): Form<SamlSloForm>,
-) -> Result<Response, AuthError> {
+    RawQuery(raw_query): RawQuery,
+    form: Result<Form<SamlSloForm>, FormRejection>,
+) -> Response {
     let sp = SamlServiceProvider::for_project_sso(
         state.config.protocol,
         &state.config.host,
@@ -2507,8 +2790,8 @@ async fn handle_project_saml_slo_post(
         &provider_id,
         Some(&project_id),
         &sp,
-        None,
-        Some(form),
+        raw_query.as_deref(),
+        posted_sign_out_message(form),
     )
     .await
 }
@@ -2517,7 +2800,7 @@ async fn handle_global_saml_slo_get(
     State(state): State<Arc<IdentityAppState>>,
     Path(provider_id): Path<String>,
     RawQuery(raw_query): RawQuery,
-) -> Result<Response, AuthError> {
+) -> Response {
     let sp = SamlServiceProvider::for_global_sso(
         state.config.protocol,
         &state.config.host,
@@ -2538,8 +2821,9 @@ async fn handle_global_saml_slo_get(
 async fn handle_global_saml_slo_post(
     State(state): State<Arc<IdentityAppState>>,
     Path(provider_id): Path<String>,
-    Form(form): Form<SamlSloForm>,
-) -> Result<Response, AuthError> {
+    RawQuery(raw_query): RawQuery,
+    form: Result<Form<SamlSloForm>, FormRejection>,
+) -> Response {
     let sp = SamlServiceProvider::for_global_sso(
         state.config.protocol,
         &state.config.host,
@@ -2551,10 +2835,22 @@ async fn handle_global_saml_slo_post(
         &provider_id,
         None,
         &sp,
-        None,
-        Some(form),
+        raw_query.as_deref(),
+        posted_sign_out_message(form),
     )
     .await
+}
+
+/// The posted form, when it carries a sign-out message (Node's
+/// `SamlSingleLogout.readMessage`): a POST without one is read from its
+/// query, as an HTTP-Redirect message is. Only a form is read: the HTTP-POST
+/// binding posts one (SAML 2.0 Bindings 3.5.4). Node's JSON parser would
+/// also hand `readMessage` the fields of a JSON body, which no identity
+/// provider sends.
+fn posted_sign_out_message(form: Result<Form<SamlSloForm>, FormRejection>) -> Option<SamlSloForm> {
+    form.ok()
+        .map(|Form(form)| form)
+        .filter(|form| form.saml_request.is_some() || form.saml_response.is_some())
 }
 
 /// Ends the sessions of the person a provider's verified sign-out request
@@ -2637,10 +2933,10 @@ async fn find_saml_provider_that_signs_out(
         }))
 }
 
-/// Takes a SAML sign-out message for the provider `provider_id` of the project
-/// `owner_id` (`None` for a global provider), only while that provider signs
-/// people out (`find_saml_provider_that_signs_out`): any other is answered as
-/// one that does not exist.
+/// Answers a SAML sign-out message for the provider `provider_id` of the
+/// project `owner_id` (`None` for a global provider) as Node's
+/// `SamlSingleLogoutEndpoint.handle` does, with its no-cache headers on
+/// every answer.
 async fn handle_saml_slo_common(
     state: &IdentityAppState,
     provider_type: &str,
@@ -2649,11 +2945,58 @@ async fn handle_saml_slo_common(
     sp: &SamlServiceProvider,
     raw_query: Option<&str>,
     post_form: Option<SamlSloForm>,
+) -> Response {
+    let mut answer = take_saml_sign_out(
+        state,
+        provider_type,
+        provider_id,
+        owner_id,
+        sp,
+        raw_query,
+        post_form,
+    )
+    .await
+    .unwrap_or_else(IntoResponse::into_response);
+    message_page::set_no_cache_headers(&mut answer);
+    answer
+}
+
+/// Node's `SamlSingleLogoutEndpoint`: for a provider that does not sign
+/// people out, the page that says so. A `LogoutResponse` that confirms the
+/// sign-out OneUptime sent sends the browser to the sign-in page, and one
+/// that does not, or a message that cannot be read, to the page that says
+/// the identity provider did not confirm it. A `LogoutRequest` that is
+/// verified ends the sessions it names that this provider gave, and is
+/// answered at the provider's Sign Out URL with a signed `LogoutResponse`:
+/// `Success`, or `Responder` when they could not be ended. One that is not
+/// verified ends nothing, and is answered `Requester` when it has an ID to
+/// answer to, or with the page that says it was refused. Nothing here
+/// touches the browser's cookies: a sign-out names sessions, not a browser.
+async fn take_saml_sign_out(
+    state: &IdentityAppState,
+    provider_type: &str,
+    provider_id: &str,
+    owner_id: Option<&str>,
+    sp: &SamlServiceProvider,
+    raw_query: Option<&str>,
+    post_form: Option<SamlSloForm>,
 ) -> Result<Response, AuthError> {
-    let (provider, idp_sign_out_url) =
-        find_saml_provider_that_signs_out(state, provider_id, owner_id)
-            .await?
-            .ok_or_else(|| AuthError::NotFound("SAML provider not found.".to_string()))?;
+    let Some((provider, idp_sign_out_url)) =
+        find_saml_provider_that_signs_out(state, provider_id, owner_id).await?
+    else {
+        // The path's provider ID is logged only when it is one: anything
+        // else in it is the sender's.
+        let logged_id = if is_object_id(provider_id) {
+            provider_id
+        } else {
+            "(not a provider ID)"
+        };
+        tracing::warn!(provider_type, provider_id = %logged_id, "A SAML sign-out message arrived for a provider that does not exist, is off, or does not sign people out.");
+        return Ok(message_page::response(
+            SAML_SIGN_OUT_NOT_SET_UP_TITLE,
+            SAML_SIGN_OUT_NOT_SET_UP_MESSAGE,
+        ));
+    };
     let sp_key = state.config.saml_signing_key.as_ref().ok_or_else(|| {
         AuthError::ServiceUnavailable("SAML signing key not configured.".to_string())
     })?;
@@ -2661,53 +3004,95 @@ async fn handle_saml_slo_common(
     // have a Single Logout URL.
     let slo_url = sp.single_logout_url.as_deref().unwrap_or_default();
     let now = Utc::now();
-
-    let verified = match post_form {
-        Some(f) => SamlSingleLogout::verify_post_message(
-            f.saml_request.as_deref(),
-            f.saml_response.as_deref(),
-            f.relay_state.as_deref(),
-            provider_type,
-            provider_id,
-            &provider.issuer_url,
-            slo_url,
-            &provider.public_certificate_pem,
-            sp_key,
-            now,
-        )?,
-        None => SamlSingleLogout::verify_redirect_message(
-            raw_query.unwrap_or(""),
-            provider_type,
-            provider_id,
-            &provider.issuer_url,
-            slo_url,
-            &provider.public_certificate_pem,
-            sp_key,
-            now,
-        )?,
+    let not_taken = |err: &AuthError| {
+        tracing::warn!(provider_type, provider_id, reason = %err, "A SAML sign-out message was not taken.");
     };
 
-    let clear = build_user_logout_cookies(state.config.protocol);
-    match verified {
-        Ok(req) => {
-            end_sessions_named_by(state, provider_type, provider_id, &req).await?;
-            let url = SamlSingleLogout::build_logout_response_url(
-                &idp_sign_out_url,
-                &sp.entity_id,
-                &req.id,
-                SAML_STATUS_SUCCESS,
-                req.relay_state.as_deref(),
-                sp_key,
-                now,
-            )?;
-            Ok(redirect_with_cookies(&url, &clear))
+    let read = match post_form {
+        Some(form) => SamlSingleLogout::read_post_message(
+            form.saml_request.as_deref(),
+            form.saml_response.as_deref(),
+            form.relay_state.as_deref(),
+        ),
+        None => SamlSingleLogout::read_redirect_message(raw_query.unwrap_or_default()),
+    };
+    let message = match read {
+        Ok(message) => message,
+        Err(err) => {
+            not_taken(&err);
+            return Ok(message_page::response(
+                SAML_SIGN_OUT_NOT_CONFIRMED_TITLE,
+                SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE,
+            ));
         }
-        Err(resp) => Ok(json_with_cookies(
-            StatusCode::OK,
-            json!({ "loggedOut": true, "statusCode": resp.status_code }),
-            &clear,
+    };
+    // Sent as built: the signature covers the query exactly as it is written.
+    let answer_request = |in_response_to: &str, status_code: &str| {
+        SamlSingleLogout::build_logout_response_url(
+            &idp_sign_out_url,
+            &sp.entity_id,
+            in_response_to,
+            status_code,
+            SamlSingleLogout::relay_state_to_echo(message.relay_state.as_deref()),
+            sp_key,
+            now,
+        )
+        .and_then(|url| found(&url))
+    };
+
+    match SamlSingleLogout::verify_received_message(
+        &message,
+        provider_type,
+        provider_id,
+        &provider.issuer_url,
+        slo_url,
+        &provider.public_certificate_pem,
+        sp_key,
+        now,
+    ) {
+        Ok(Err(_confirmed)) => found(&format!(
+            "{}{}/accounts",
+            state.config.protocol.as_prefix(),
+            state.config.host
         )),
+        Ok(Ok(request)) => {
+            let ended = end_sessions_named_by(state, provider_type, provider_id, &request).await;
+            let status_code = match ended {
+                Ok(()) => SAML_STATUS_SUCCESS,
+                Err(err) => {
+                    tracing::error!(provider_type, provider_id, reason = %err, "Could not end the sessions a SAML sign-out request named.");
+                    SAML_STATUS_RESPONDER
+                }
+            };
+            answer_request(&request.id, status_code)
+        }
+        Err(err) => {
+            not_taken(&err);
+            match (message.kind, SamlSingleLogout::peek_request_id(&message)) {
+                (SamlLogoutMessageKind::Request, Some(id)) => {
+                    answer_request(&id, SAML_STATUS_REQUESTER)
+                }
+                (SamlLogoutMessageKind::Request, None) => Ok(message_page::response(
+                    SAML_SIGN_OUT_REQUEST_REFUSED_TITLE,
+                    SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE,
+                )),
+                (SamlLogoutMessageKind::Response, _) => Ok(message_page::response(
+                    SAML_SIGN_OUT_NOT_CONFIRMED_TITLE,
+                    SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE,
+                )),
+            }
+        }
     }
+}
+
+/// Express's `res.redirect(url)`: `302 Found`, to `location` as it is.
+fn found(location: &str) -> Result<Response, AuthError> {
+    let location = HeaderValue::from_str(location)
+        .ok()
+        .ok_or(AuthError::Internal(
+            "A redirect address is not a header value.".to_string(),
+        ))?;
+    Ok((StatusCode::FOUND, [(http::header::LOCATION, location)]).into_response())
 }
 
 async fn handle_status_page_saml_start(
@@ -2857,6 +3242,12 @@ async fn complete_private_saml_acs(
     let xml = decode_saml_response_b64(saml_response_b64)?;
     let now = Utc::now();
     let verified = verify_saml_response(&xml, &provider.public_certificate_pem, sp, now)?;
+    let mismatch = match res_kind {
+        PrivateResourceKind::StatusPage => SAML_ISSUER_MISMATCH,
+        PrivateResourceKind::Dashboard => DASHBOARD_SAML_ISSUER_MISMATCH,
+        PrivateResourceKind::Form => FORM_SAML_ISSUER_MISMATCH,
+    };
+    assert_saml_issuer(&provider.issuer_url, &verified, mismatch, false)?;
     SamlAssertionOneTimeUse::claim(
         state.challenges.as_ref(),
         saml_kind,
@@ -2866,6 +3257,36 @@ async fn complete_private_saml_acs(
     )
     .await?;
     issue_private_sso_login_code_redirect(state, res_kind, resource_id, &verified.email).await
+}
+
+/// What a project, global or status page SAML sign-in answers when the
+/// assertion's Issuer is not the provider's (Node's `SSO.ts`, `GlobalSSO.ts`
+/// and `StatusPageSSO.ts`).
+const SAML_ISSUER_MISMATCH: &str = "Issuer URL does not match";
+/// `DashboardSSO.ts`'s words for the same.
+const DASHBOARD_SAML_ISSUER_MISMATCH: &str = "The identity provider that signed this response is not the one this dashboard trusts. Ask the dashboard's team to check the provider's Issuer URL.";
+/// `FormSSO.ts`'s words for the same.
+const FORM_SAML_ISSUER_MISMATCH: &str = "The identity provider that signed this response is not the one this form trusts. Ask the form's team to check the provider's Issuer URL.";
+
+/// Refuses a verified assertion whose Issuer is not, character for
+/// character, the provider's configured Issuer URL (Node's
+/// `issuerURL.toString() !== issuerUrl`), before it is claimed or anyone is
+/// looked up; the project and global routes log both, as Node does.
+fn assert_saml_issuer(
+    configured: &str,
+    verified: &crate::saml::VerifiedSamlResponse,
+    mismatch: &str,
+    is_logged: bool,
+) -> Result<(), AuthError> {
+    let asserted = verified.issuer_url.as_str();
+    if configured == asserted {
+        return Ok(());
+    }
+    if is_logged {
+        let said = format!("It should be {configured} but it is {asserted}");
+        tracing::error!("Issuer URL does not match. {said}");
+    }
+    Err(AuthError::BadData(mismatch.to_string()))
 }
 
 fn decode_saml_response_b64(b64: &str) -> Result<String, AuthError> {
@@ -3329,15 +3750,14 @@ async fn complete_project_sso_login(
 
     let valid_teams = state.store.valid_project_teams(project_id).await?;
     let joinable_teams = filter_project_teams(default_team_ids, &valid_teams);
-    let has_consent = match existing.as_ref() {
-        Some(u) => {
-            state
-                .store
-                .has_project_sso_consent(project_id, &u.id)
-                .await?
-        }
-        None => false,
-    };
+    // Asked of every address: its account's consent, or a stand-in's when it
+    // has none, so no sign-in answers sooner for the account behind it
+    // (`ProjectSsoSignInGate.decideOnHostedService`).
+    let consent_of = existing
+        .as_ref()
+        .map_or(NO_ACCOUNT_CONSENT_STAND_IN, |u| u.id.as_str());
+    let consent = state.store.has_project_sso_consent(project_id, consent_of);
+    let has_consent = consent.await? && existing.is_some();
 
     let decision = ProjectSsoSignInGate::evaluate(
         state.config.is_billing_enabled,
@@ -3352,25 +3772,37 @@ async fn complete_project_sso_login(
 
     match decision.outcome {
         ProjectSsoGateOutcome::CheckEmail => {
-            let exp = Utc::now().timestamp() + PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS;
-            let confirm_token = if decision.should_send_confirmation_email {
-                Some(ProjectSsoSignInGate::sign_confirmation_hmac(
-                    &state.config.token_signing_key,
-                    kind,
-                    project_id,
-                    provider_id,
-                    email,
-                    exp,
-                ))
-            } else {
-                None
-            };
+            // The link goes to the mailbox, once the answer has gone
+            // (`ProjectSsoSignInGate.decideOnHostedService`): the answer is the
+            // same for every address, and never carries the link.
+            if decision.should_send_confirmation_email {
+                let state = state.clone();
+                let (email, name) = (email.to_string(), name.map(str::to_string));
+                let (kind, project, provider) = (
+                    kind.to_string(),
+                    project_id.to_string(),
+                    provider_id.to_string(),
+                );
+                let after_answer = state.after_answer.clone();
+                after_answer.run(async move {
+                    let (kind, project, provider) = (&kind, &project, &provider);
+                    match existing {
+                        Some(user) => {
+                            request_confirmation(&state, &user, kind, project, provider).await
+                        }
+                        None => {
+                            let name = name.as_deref();
+                            let ask = request_confirmation_for_new_account;
+                            ask(&state, &email, name, kind, project, provider).await
+                        }
+                    }
+                });
+            }
             return Ok((
                 StatusCode::OK,
                 Json(json!({
                     "title": PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
                     "message": PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
-                    "confirmationToken": confirm_token,
                 })),
             )
                 .into_response());
@@ -3421,7 +3853,9 @@ async fn complete_project_sso_login(
                 backup_code_hashes: Vec::new(),
                 email_verification_token: None,
                 reset_password_token: None,
+                reset_password_expires_at: None,
                 magic_link_token: None,
+                magic_link_expires_at: None,
             })
             .await?
     };
@@ -3576,7 +4010,9 @@ async fn complete_global_sso_login(
                     backup_code_hashes: Vec::new(),
                     email_verification_token: None,
                     reset_password_token: None,
+                    reset_password_expires_at: None,
                     magic_link_token: None,
+                    magic_link_expires_at: None,
                 })
                 .await?
         }
@@ -4482,6 +4918,56 @@ async fn handle_webauthn_verify_reg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two sign-ins that both found one live link: only the first to spend
+    /// it signs in (`consumeMagicLinkToken`'s conditional update).
+    #[tokio::test]
+    async fn a_link_two_sign_ins_found_is_spent_by_one() -> Result<(), AuthError> {
+        let store = InMemoryIdentityStore::new();
+        let token = "0f8e2c3a-4b5d-4e6f-8a7b-9c0d1e2f3a4b";
+        let user = UserRecord {
+            id: "6f1e2d3c-4b5a-4968-8776-655443322110".to_string(),
+            email: "ada@example.com".to_string(),
+            name: "Ada".to_string(),
+            timezone: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: false,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            totp_secret: None,
+            pending_totp_secret: None,
+            backup_code_hashes: Vec::new(),
+            email_verification_token: None,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: Some(hash_link_token(token, "secret")),
+            magic_link_expires_at: Some(Utc::now() + ChronoDuration::minutes(15)),
+        };
+        let (mut first, mut second) = (user.clone(), user.clone());
+        store.upsert_user(user).await?;
+        spend_link_in(&store, "secret", &mut first, token).await?;
+        // The link proved the address, and the account says so.
+        let kept = store.find_user_by_id(&first.id).await?;
+        assert!(kept.is_some_and(|kept| kept.is_email_verified && kept.magic_link_token.is_none()));
+        let refused = spend_link_in(&store, "secret", &mut second, token).await;
+        let invalid = MAGIC_LINK_INVALID_MESSAGE.to_string();
+        assert!(matches!(refused, Err(AuthError::BadData(message)) if message == invalid));
+
+        // A verified account's next link is spent as well.
+        let next = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        first.magic_link_token = Some(hash_link_token(next, "secret"));
+        first.magic_link_expires_at = Some(Utc::now() + ChronoDuration::minutes(15));
+        store.upsert_user(first.clone()).await?;
+        spend_link_in(&store, "secret", &mut first, next).await?;
+        assert!(spend_link_in(&store, "secret", &mut first, next)
+            .await
+            .is_err());
+        Ok(())
+    }
 
     #[test]
     fn joining_the_teams_lets_in_only_when_added() {

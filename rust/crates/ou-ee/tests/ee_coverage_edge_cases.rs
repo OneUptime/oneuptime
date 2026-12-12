@@ -1,11 +1,15 @@
 //! Edge-case & exhaustive branch coverage suite for `ou-ee` (`scim`, `marketplace`,
 //! `billing`, `governance`, `license`, `lib`).
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
+use identity::Identities;
 use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_ee::billing::{
@@ -198,9 +202,12 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
     let scim_id = Uuid::new_v4();
     let sp_scim_id = Uuid::new_v4();
     let bearer = "scim-tok-full";
+    let scim_ids = Identities::new();
+    let scim_project = scim_ids.project();
+    let scim_owner = scim_ids.member(scim_project, &["ProjectOwner"])?;
     let conn = ScimConnectionConfig {
         id: scim_id,
-        scope_id: "p1".to_string(),
+        scope_id: scim_project.to_string(),
         below_plan: false,
         bearer_token_hash: Some(ScimConnectionConfig::hash_secret(bearer)),
         oauth_client_id: Some("cid".to_string()),
@@ -255,7 +262,7 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
         groups: RwLock::new(HashMap::new()),
     });
     let ident = build_scim_identity_router(Arc::clone(&state));
-    let api = build_scim_api_router(Arc::clone(&state));
+    let api = build_scim_api_router(Arc::clone(&state), scim_ids.auth());
     let auth = format!("Bearer {bearer}");
 
     // OAuth form-body grant + bad grant_type + bad secret
@@ -516,7 +523,8 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
                     .uri(format!(
                         "/status-page-scim/{sp_scim_id}/oauth-client-secret"
                     ))
-                    .header("projectid", "p1")
+                    .header(scim_owner.0, scim_owner.1)
+                    .header("tenantid", scim_project)
                     .body(Body::empty())?
             )
             .await?
@@ -530,7 +538,8 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
                 .uri(format!(
                     "/status-page-scim/{sp_scim_id}/oauth-client-secret/previous"
                 ))
-                .header("projectid", "p1")
+                .header(scim_owner.0, scim_owner.1)
+                .header("tenantid", scim_project)
                 .body(Body::empty())?
         )
         .await?
@@ -623,7 +632,7 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
         vercel_installations: RwLock::new(HashMap::new()),
         vercel_idempotency: RwLock::new(HashMap::new()),
     });
-    let cm_api = build_cloud_marketplace_api_router(Arc::clone(&cm));
+    let cm_api = build_cloud_marketplace_api_router(Arc::clone(&cm), Identities::new().auth());
     assert_eq!(
         cm_api
             .clone()
@@ -816,14 +825,17 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
     );
 
     // 3. Billing error paths & disabled mode + Cloud DefaultEnterpriseServerModule
-    let bill_dis = build_billing_router(Arc::new(BillingApiState {
-        is_billing_enabled: false,
-        webhook_secret: "s".to_string(),
-        provider: Arc::new(StubBillingProvider),
-        payg_allowed: RwLock::new(HashMap::new()),
-        project_customers: RwLock::new(HashMap::new()),
-        handled_events: RwLock::new(Vec::new()),
-    }));
+    let bill_dis = build_billing_router(
+        Arc::new(BillingApiState {
+            is_billing_enabled: false,
+            webhook_secret: "s".to_string(),
+            provider: Arc::new(StubBillingProvider),
+            payg_allowed: RwLock::new(HashMap::new()),
+            project_customers: RwLock::new(HashMap::new()),
+            handled_events: RwLock::new(Vec::new()),
+        }),
+        Identities::new().auth(),
+    );
     assert_eq!(
         bill_dis
             .oneshot(
@@ -834,30 +846,37 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
             )
             .await?
             .status(),
-        StatusCode::NOT_FOUND
+        StatusCode::OK
     );
+    let billed_project = "7a1c3e5f-2b4d-4f6a-8c9e-1d3f5a7b9c20";
     let bill_err_state = Arc::new(BillingApiState {
         is_billing_enabled: true,
         webhook_secret: "s".to_string(),
         provider: Arc::new(StubBillingProvider),
         payg_allowed: RwLock::new(HashMap::new()),
-        project_customers: RwLock::new(HashMap::from([("p1".to_string(), "cus_1".to_string())])),
+        project_customers: RwLock::new(HashMap::from([(
+            billed_project.to_string(),
+            "cus_1".to_string(),
+        )])),
         handled_events: RwLock::new(Vec::new()),
     });
-    let bill_err = build_billing_router(Arc::clone(&bill_err_state));
+    let ids = Identities::new();
+    ids.known_project(billed_project);
+    let (admin_header, admin_token) = ids.master_admin()?;
+    let bill_err = build_billing_router(Arc::clone(&bill_err_state), ids.auth());
     assert_eq!(
         bill_err
             .clone()
             .oneshot(
                 Request::builder()
                     .uri("/billing/customer-balance")
-                    .header("x-master-admin", "true")
-                    .header("projectid", "p1")
+                    .header(admin_header, admin_token)
+                    .header("tenantid", billed_project)
                     .body(Body::empty())?
             )
             .await?
             .status(),
-        StatusCode::BAD_GATEWAY
+        StatusCode::INTERNAL_SERVER_ERROR
     );
     assert_eq!(
         bill_err
@@ -868,7 +887,7 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
             )
             .await?
             .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
 
     // 4. Governance remaining paths: object storage 5m flush rule, bad data URLs, audit export endpoints, backup find/test, help GET, AdminHealth 403/400
@@ -921,7 +940,10 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
         backup_runs: RwLock::new(Vec::new()),
         custom_channel_sends: RwLock::new(Vec::new()),
     });
-    let gov_app = build_governance_api_router(Arc::clone(&gov));
+    let gov_app = build_governance_api_router(Arc::clone(&gov), ids.auth());
+    let audited = ids.project();
+    let member = ids.member(audited, &[])?;
+    let admin = ids.master_admin()?;
     for (method, uri, admin, pid) in [
         (Method::POST, "/audit-log-export/test", false, true),
         (
@@ -940,13 +962,15 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
         (Method::GET, "/global-config/help-and-support", true, false),
         (Method::POST, "/backup/test", true, false),
         (Method::POST, "/backup/find", true, false),
-    ] {
+    ]
+    .map(|(method, uri, is_admin, pid)| (method, uri, is_admin.then_some(admin), pid))
+    {
         let mut req = Request::builder().method(method).uri(uri);
-        if admin {
-            req = req.header("x-master-admin", "true");
+        if let Some((name, value)) = admin {
+            req = req.header(name, value);
         }
         if pid {
-            req = req.header("projectid", "p1");
+            req = req.header(member.0, member.1).header("tenantid", audited);
         }
         assert_eq!(
             gov_app
@@ -958,20 +982,20 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
             "governance {uri} failed"
         );
     }
-    let ah = build_admin_health_router(Arc::clone(&gov));
+    let ah = build_admin_health_router(Arc::clone(&gov), ids.auth());
     assert_eq!(
         ah.clone()
             .oneshot(Request::builder().uri("/overview").body(Body::empty())?)
             .await?
             .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
     assert_eq!(
         ah.oneshot(
             Request::builder()
                 .method(Method::POST)
                 .uri("/query/mysql")
-                .header("x-master-admin", "true")
+                .header(admin.0, admin.1)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"query":"SELECT 1"}"#))?
         )

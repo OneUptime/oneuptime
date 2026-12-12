@@ -3,15 +3,20 @@
 //! dual-secret rotation (RFC 6749 §4.4), Below-Plan 402 degradation, diff-only
 //! team membership sync, and cross-tenant isolation (`#13755`).
 
+use crate::caller::{
+    thrown, thrown_error, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA,
+};
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{DatabaseRequestType, DbError, RbacEngine};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -770,8 +775,8 @@ pub fn build_scim_identity_router(state: Arc<ScimApiState>) -> Router {
 }
 
 /// Builds the SCIM secret-rotation `/api` router (project-scoped RBAC per route).
-pub fn build_scim_api_router(state: Arc<ScimApiState>) -> Router {
-    Router::new()
+pub fn build_scim_api_router(state: Arc<ScimApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
         .route(
             "/project-scim/{id}/oauth-client-secret",
             post(rotate_project_scim_secret),
@@ -788,7 +793,8 @@ pub fn build_scim_api_router(state: Arc<ScimApiState>) -> Router {
             "/status-page-scim/{id}/oauth-client-secret/previous",
             delete(revoke_previous_status_page_scim_secret),
         )
-        .with_state(state)
+        .with_state(state);
+    with_callers(router, auth)
 }
 
 /// `LicensedFeatureGate.forScim`: every SCIM route, the token route included,
@@ -1727,72 +1733,141 @@ async fn project_scim_bulk(
 async fn rotate_project_scim_secret(
     State(state): State<Arc<ScimApiState>>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    rotate_secret_inner(&state, &id, &headers, false)
+    rotate_secret_inner(&state, &id, &caller, false).await
 }
 
 async fn rotate_status_page_scim_secret(
     State(state): State<Arc<ScimApiState>>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    rotate_secret_inner(&state, &id, &headers, true)
+    rotate_secret_inner(&state, &id, &caller, true).await
 }
 
-/// What Node answers for a connection the caller may not change
-/// (`CommonAPI.assertResourceBelongsToProject`).
-const NOT_YOUR_PROJECTS_DATA: &str = "You are not authorized to access this project's data.";
-
-fn message_response(status: StatusCode, message: &str) -> Response {
-    (status, Json(serde_json::json!({ "message": message }))).into_response()
+/// The caller's project, as `getAuthorizedConnection` asks for it before it reads
+/// anything of the connection: `getUserMiddleware`, then
+/// `CommonAPI.assertAuthenticatedProjectPrincipal` (a member of the project the
+/// request names, or its API key).
+async fn callers_project(caller: &Caller) -> Result<(Session, String), Response> {
+    let session = caller.session().await?;
+    let project = session
+        .assert_authenticated_project_principal()?
+        .to_string();
+    Ok((session, project))
 }
 
-/// The connection the path names, as `SCIMOAuthClientSecret.ts`
-/// (`getAuthorizedConnection`) finds it: the caller must act for a project
-/// (`projectid`, `400` otherwise), and the connection must be that project's.
-/// A connection of another project, a missing one and a malformed id are
-/// refused alike (`422`), so these routes tell nobody which ids exist; being a
-/// master admin changes neither.
+/// The connection the path names, as `getAuthorizedConnection` finds it once the
+/// caller's project is known: only that project's
+/// (`CommonAPI.assertResourceBelongsToProject`). A connection of another project, a
+/// missing one and a malformed id are refused alike (`422`), so these routes tell
+/// nobody which ids exist; being a master admin changes neither.
 fn callers_connection<'a>(
     connections: &'a mut HashMap<Uuid, ScimConnectionConfig>,
     id: &str,
-    headers: &HeaderMap,
+    project: &str,
 ) -> Result<&'a mut ScimConnectionConfig, Response> {
-    let Some(project_id) = headers
-        .get("projectid")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return Err(message_response(
-            StatusCode::BAD_REQUEST,
-            "Project ID is required",
-        ));
-    };
-    Uuid::parse_str(id)
+    Uuid::try_parse(id)
         .ok()
+        .filter(|_| id.len() == HYPHENATED_UUID_LENGTH)
         .and_then(|uuid| connections.get_mut(&uuid))
-        .filter(|conn| conn.scope_id == project_id)
-        .ok_or_else(|| message_response(StatusCode::UNPROCESSABLE_ENTITY, NOT_YOUR_PROJECTS_DATA))
+        .filter(|conn| conn.scope_id.eq_ignore_ascii_case(project))
+        .ok_or_else(|| thrown(StatusCode::UNPROCESSABLE_ENTITY, NOT_YOUR_PROJECTS_DATA))
 }
 
-fn rotate_secret_inner(
+/// `ObjectID.isValidUUID` takes a UUID only in its hyphenated form.
+const HYPHENATED_UUID_LENGTH: usize = 36;
+
+/// What writing `columns` to connection `id` takes of the caller: Node's route
+/// writes through the connection's service with the caller's props
+/// (`ProjectSCIMService.updateOneById`), which asks what any save of a connection
+/// asks (`ModelPermission`): the Enterprise Edition, the plan, and the table's and
+/// the columns' update permissions (a project owner for a project's connection,
+/// whoever may edit the status page's single sign-on for a status page's), which a
+/// master admin is spared. The connection is already known to be the caller's
+/// project's, and neither table scopes its rows by labels or owners, so a write the
+/// check allows is a write of that connection.
+fn may_update(
+    session: &Session,
+    is_status_page: bool,
+    id: Uuid,
+    columns: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), Response> {
+    let table_name = if is_status_page {
+        "StatusPageSCIM"
+    } else {
+        "ProjectSCIM"
+    };
+    let query = serde_json::Map::from_iter([(
+        "_id".to_string(),
+        serde_json::Value::String(id.to_string()),
+    )]);
+    find_table(table_name)
+        .ok_or(DbError::Database(format!("{table_name} is not a table")))
+        .and_then(|table| {
+            RbacEngine::new().check_query_permissions(
+                table,
+                &query,
+                None,
+                None,
+                session.props(),
+                DatabaseRequestType::Update,
+                Some(&columns),
+            )
+        })
+        .map(drop)
+        .map_err(|err| thrown_error(&err))
+}
+
+/// The columns a rotation writes as the person (`SCIMOAuthClientSecret.ts`): the new
+/// secret's hash, and the current one's as the previous. When each stops working is
+/// OneUptime's to write (`ServerSetColumns`), so not asked of the person.
+fn rotated_secret_columns(
+    new_hash: &str,
+    current_hash: Option<&String>,
+) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([
+        (
+            "oauthClientSecretHash".to_string(),
+            serde_json::Value::String(new_hash.to_string()),
+        ),
+        (
+            "oauthPreviousClientSecretHash".to_string(),
+            current_hash.map_or(serde_json::Value::Null, |hash| {
+                serde_json::Value::String(hash.clone())
+            }),
+        ),
+    ])
+}
+
+async fn rotate_secret_inner(
     state: &ScimApiState,
     id: &str,
-    headers: &HeaderMap,
+    caller: &Caller,
     is_status_page: bool,
 ) -> Response {
+    let (session, project) = match callers_project(caller).await {
+        Ok(callers) => callers,
+        Err(refusal) => return refusal,
+    };
     let new_secret = format!("scim_sec_{}", Uuid::new_v4());
     let mut map = if is_status_page {
         state.status_page_connections.write()
     } else {
         state.project_connections.write()
     };
-    let conn = match callers_connection(&mut map, id, headers) {
+    let conn = match callers_connection(&mut map, id, &project) {
         Ok(conn) => conn,
         Err(resp) => return resp,
     };
+    let columns = rotated_secret_columns(
+        &ScimConnectionConfig::hash_secret(&new_secret),
+        conn.oauth_client_secret_hash.as_ref(),
+    );
+    if let Err(refusal) = may_update(&session, is_status_page, conn.id, columns) {
+        return refusal;
+    }
     conn.rotate_oauth_secret(&new_secret);
     (
         StatusCode::OK,
@@ -1808,34 +1883,45 @@ fn rotate_secret_inner(
 async fn revoke_previous_project_scim_secret(
     State(state): State<Arc<ScimApiState>>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    revoke_previous_inner(&state, &id, &headers, false)
+    revoke_previous_inner(&state, &id, &caller, false).await
 }
 
 async fn revoke_previous_status_page_scim_secret(
     State(state): State<Arc<ScimApiState>>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    revoke_previous_inner(&state, &id, &headers, true)
+    revoke_previous_inner(&state, &id, &caller, true).await
 }
 
-fn revoke_previous_inner(
+async fn revoke_previous_inner(
     state: &ScimApiState,
     id: &str,
-    headers: &HeaderMap,
+    caller: &Caller,
     is_status_page: bool,
 ) -> Response {
+    let (session, project) = match callers_project(caller).await {
+        Ok(callers) => callers,
+        Err(refusal) => return refusal,
+    };
     let mut map = if is_status_page {
         state.status_page_connections.write()
     } else {
         state.project_connections.write()
     };
-    let conn = match callers_connection(&mut map, id, headers) {
+    let conn = match callers_connection(&mut map, id, &project) {
         Ok(conn) => conn,
         Err(resp) => return resp,
     };
+    let columns = serde_json::Map::from_iter([(
+        "oauthPreviousClientSecretHash".to_string(),
+        serde_json::Value::Null,
+    )]);
+    if let Err(refusal) = may_update(&session, is_status_page, conn.id, columns) {
+        return refusal;
+    }
     conn.clear_previous_oauth_secret();
     StatusCode::NO_CONTENT.into_response()
 }
