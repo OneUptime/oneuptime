@@ -357,7 +357,7 @@ const GRAPH_SERVER: EmailServer = {
 };
 
 interface CapturedSmtpMail {
-  from: string;
+  from: { name: string; address: string };
   to: string;
   subject: string;
   html: string;
@@ -839,7 +839,10 @@ describe("a status page's logo goes inside the emails that show it", () => {
       PROJECT_SMTP_SERVER,
     );
 
-    expect(payload.from).toBe("Acme Status <status@acme.example.test>");
+    expect(payload.from).toEqual({
+      name: "Acme Status",
+      address: "status@acme.example.test",
+    });
     expect(payload.attachments).toEqual([
       smtpCarriedLogo(contentIdsIn(payload.html)[0]!, STATUS_PAGE_LOGO_BYTES),
     ]);
@@ -1078,7 +1081,10 @@ describe("OneUptime's logo goes out on every way the installation sends email", 
       PROJECT_SMTP_SERVER,
     );
 
-    expect(payload.from).toBe("Acme Status <status@acme.example.test>");
+    expect(payload.from).toEqual({
+      name: "Acme Status",
+      address: "status@acme.example.test",
+    });
     expect(payload.attachments).toEqual([
       smtpLogo(contentIdsIn(payload.html)[0]!),
     ]);

@@ -17,6 +17,7 @@ import MailgunMailProvider from "./MailProviders/MailgunMailProvider";
 import PostmarkMailProvider from "./MailProviders/PostmarkMailProvider";
 import ResendMailProvider from "./MailProviders/ResendMailProvider";
 import MailProviderMessageId from "./MailProviders/MailProviderMessageId";
+import { toOneLine } from "./MailProviders/MailboxAddress";
 import SMTPOAuthService from "./SMTPOAuthService";
 import Hostname from "Common/Types/API/Hostname";
 import URL from "Common/Types/API/URL";
@@ -1750,7 +1751,18 @@ export default class MailService {
         try {
           const sendMailResponse: SMTPTransport.SentMessageInfo =
             await mailer.sendMail({
-              from: `${options.emailServer.fromName.toString()} <${options.emailServer.fromEmail.toString()}>`,
+              /*
+               * The sender as nodemailer's { name, address }, which it quotes
+               * and encodes (RFC 5322, RFC 2047) as the From header needs.
+               * Handed as one "Name <address>" text, it was read back as an
+               * address list: a quote or an angle bracket in the name cut the
+               * name short or was taken for the address (#13847). A line
+               * break in a name is a space, as every other transport has it.
+               */
+              from: {
+                name: toOneLine(options.emailServer.fromName.toString()),
+                address: options.emailServer.fromEmail.toString(),
+              },
               to: mail.toEmail.toString(),
               ...(ccAddresses.length > 0 ? { cc: ccAddresses } : {}),
               ...(replyToAddress ? { replyTo: replyToAddress } : {}),
