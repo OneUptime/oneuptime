@@ -974,7 +974,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    let version = layers_resp["version"]
+    let version = layers_resp["basedOnVersion"]
         .as_str()
         .ok_or("version")?
         .to_string();
@@ -985,12 +985,14 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         ))
     );
 
+    let mut stale = layers_resp.clone();
+    stale["basedOnVersion"] = json!("stale-version");
     let (st, _) = send_json(
         &app,
         Method::POST,
         &format!("/on-call-duty-policy-schedule/{SCHED_ID}/save-layers"),
         admin,
-        Some(json!({ "version": "stale-version", "layers": sched.layers })),
+        Some(stale),
     )
     .await?;
     assert_eq!(st, StatusCode::CONFLICT);
@@ -1000,11 +1002,12 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         Method::POST,
         &format!("/on-call-duty-policy-schedule/{SCHED_ID}/save-layers"),
         admin,
-        Some(json!({ "version": version, "layers": sched.layers })),
+        Some(layers_resp),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(saved["layerCount"], 1);
+    assert_eq!(saved["version"], json!(version));
+    assert_eq!(saved["deletedLayers"], 0);
 
     // 3. Time log minutes-by-user.
     let (st, mins) = send_json(

@@ -337,7 +337,7 @@ fn parse_body_obj(body: Option<Json<Value>>) -> Map<String, Value> {
 
 /// Whether `text` is an ID as `ObjectID.isValidUUID` reads one: a hyphenated UUID, nothing
 /// around it.
-fn is_uuid_text(text: &str) -> bool {
+pub(crate) fn is_uuid_text(text: &str) -> bool {
     text.len() == 36
         && text.char_indices().all(|(i, c)| match i {
             8 | 13 | 18 | 23 => c == '-',

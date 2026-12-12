@@ -1,0 +1,3169 @@
+{
+ "parse": [
+  {
+   "body": null,
+   "result": {
+    "refused": "Send the layers to save: basedOnVersion, layers and deletedLayerIds."
+   }
+  },
+  {
+   "body": [],
+   "result": {
+    "refused": "Send the layers to save: basedOnVersion, layers and deletedLayerIds."
+   }
+  },
+  {
+   "body": "x",
+   "result": {
+    "refused": "Send the layers to save: basedOnVersion, layers and deletedLayerIds."
+   }
+  },
+  {
+   "body": 3,
+   "result": {
+    "refused": "Send the layers to save: basedOnVersion, layers and deletedLayerIds."
+   }
+  },
+  {
+   "body": {},
+   "result": {
+    "refused": "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": 3,
+    "layers": []
+   },
+   "result": {
+    "refused": "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "  ",
+    "layers": []
+   },
+   "result": {
+    "refused": "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "layers": []
+   },
+   "result": {
+    "refused": "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+    "layers": []
+   },
+   "result": {
+    "ok": {
+     "basedOnVersion": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+     "layers": [],
+     "deletedLayerIds": []
+    }
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+    "layers": []
+   },
+   "result": {
+    "ok": {
+     "basedOnVersion": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+     "layers": [],
+     "deletedLayerIds": []
+    }
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+    "layers": []
+   },
+   "result": {
+    "refused": "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v"
+   },
+   "result": {
+    "refused": "Send layers as a list: every layer the schedule keeps, the highest priority first."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": {}
+   },
+   "result": {
+    "refused": "Send layers as a list: every layer the schedule keeps, the highest priority first."
+   }
+  },
+  {
+   "spec": {
+    "layers": 101,
+    "usersPerLayer": 0,
+    "deleted": 0
+   },
+   "result": {
+    "refused": "A save names at most 100 layers."
+   }
+  },
+  {
+   "spec": {
+    "layers": 100,
+    "usersPerLayer": 0,
+    "deleted": 0
+   },
+   "result": {
+    "ok": "accepted"
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [],
+    "deletedLayerIds": "x"
+   },
+   "result": {
+    "refused": "Send deletedLayerIds as a list: the layers the schedule no longer has."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [],
+    "deletedLayerIds": null
+   },
+   "result": {
+    "ok": {
+     "basedOnVersion": "v",
+     "layers": [],
+     "deletedLayerIds": []
+    }
+   }
+  },
+  {
+   "spec": {
+    "layers": 0,
+    "usersPerLayer": 0,
+    "deleted": 101
+   },
+   "result": {
+    "refused": "A save names at most 100 layers."
+   }
+  },
+  {
+   "spec": {
+    "layers": 0,
+    "usersPerLayer": 0,
+    "deleted": 100
+   },
+   "result": {
+    "ok": "accepted"
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     3
+    ]
+   },
+   "result": {
+    "refused": "Each layer in layers is { layerId, users }."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     []
+    ]
+   },
+   "result": {
+    "refused": "Each layer in layers is { layerId, users }."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "users": []
+     }
+    ]
+   },
+   "result": {
+    "refused": "Each layer in layers is named by its layerId."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "nope",
+      "users": []
+     }
+    ]
+   },
+   "result": {
+    "refused": "Each layer in layers is named by its layerId."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": 7,
+      "users": []
+     }
+    ]
+   },
+   "result": {
+    "refused": "Each layer in layers is named by its layerId."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": " 11111111-0000-4000-8000-000000000001 ",
+      "users": []
+     }
+    ]
+   },
+   "result": {
+    "ok": {
+     "basedOnVersion": "v",
+     "layers": [
+      {
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "users": []
+      }
+     ],
+     "deletedLayerIds": []
+    }
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": []
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": []
+     }
+    ]
+   },
+   "result": {
+    "refused": "Name each layer once, in layers or in deletedLayerIds: 11111111-0000-4000-8000-000000000001 is named twice."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": []
+     }
+    ],
+    "deletedLayerIds": [
+     "11111111-0000-4000-8000-000000000001"
+    ]
+   },
+   "result": {
+    "refused": "Name each layer once, in layers or in deletedLayerIds: 11111111-0000-4000-8000-000000000001 is named twice."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [],
+    "deletedLayerIds": [
+     "11111111-0000-4000-8000-000000000001",
+     " 11111111-0000-4000-8000-000000000001 "
+    ]
+   },
+   "result": {
+    "refused": "Name each layer once, in layers or in deletedLayerIds: 11111111-0000-4000-8000-000000000001 is named twice."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [],
+    "deletedLayerIds": [
+     "bad"
+    ]
+   },
+   "result": {
+    "refused": "Each of deletedLayerIds is the id of a layer the schedule no longer has."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [],
+    "deletedLayerIds": [
+     3
+    ]
+   },
+   "result": {
+    "refused": "Each of deletedLayerIds is the id of a layer the schedule no longer has."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001"
+     }
+    ]
+   },
+   "result": {
+    "refused": "Send the users of layer 11111111-0000-4000-8000-000000000001 as a list: the people who take turns in it, in turn order."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": "x"
+     }
+    ]
+   },
+   "result": {
+    "refused": "Send the users of layer 11111111-0000-4000-8000-000000000001 as a list: the people who take turns in it, in turn order."
+   }
+  },
+  {
+   "spec": {
+    "layers": 1,
+    "usersPerLayer": 501,
+    "deleted": 0
+   },
+   "result": {
+    "refused": "A layer takes at most 500 people."
+   }
+  },
+  {
+   "spec": {
+    "layers": 1,
+    "usersPerLayer": 500,
+    "deleted": 0
+   },
+   "result": {
+    "ok": "accepted"
+   }
+  },
+  {
+   "spec": {
+    "layers": 5,
+    "usersPerLayer": 401,
+    "deleted": 0
+   },
+   "result": {
+    "refused": "A save names at most 2000 people."
+   }
+  },
+  {
+   "spec": {
+    "layers": 4,
+    "usersPerLayer": 500,
+    "deleted": 0
+   },
+   "result": {
+    "ok": "accepted"
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       3
+      ]
+     }
+    ]
+   },
+   "result": {
+    "refused": "Each person in a layer's users is { userId }, with the layerUserId of their row when they are in the layer already."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       []
+      ]
+     }
+    ]
+   },
+   "result": {
+    "refused": "Each person in a layer's users is { userId }, with the layerUserId of their row when they are in the layer already."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {}
+      ]
+     }
+    ]
+   },
+   "result": {
+    "refused": "Each person in a layer's users is named by their userId."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "userId": "x"
+       }
+      ]
+     }
+    ]
+   },
+   "result": {
+    "refused": "Each person in a layer's users is named by their userId."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "layerUserId": null
+       }
+      ]
+     }
+    ]
+   },
+   "result": {
+    "ok": {
+     "basedOnVersion": "v",
+     "layers": [
+      {
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "users": [
+        {
+         "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+        }
+       ]
+      }
+     ],
+     "deletedLayerIds": []
+    }
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "layerUserId": "x"
+       }
+      ]
+     }
+    ]
+   },
+   "result": {
+    "refused": "A layerUserId is the row a person is already in a layer by: leave it out for someone added."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "layerUserId": 3
+       }
+      ]
+     }
+    ]
+   },
+   "result": {
+    "refused": "A layerUserId is the row a person is already in a layer by: leave it out for someone added."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "layerUserId": ""
+       }
+      ]
+     }
+    ]
+   },
+   "result": {
+    "refused": "A layerUserId is the row a person is already in a layer by: leave it out for someone added."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "userId": "AAAAAAAA-0000-4000-8000-000000000001",
+        "layerUserId": "BBBBBBBB-0000-4000-8000-000000000001"
+       },
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "layerUserId": " bbbbbbbb-0000-4000-8000-000000000001"
+       }
+      ]
+     }
+    ]
+   },
+   "result": {
+    "refused": "Name each person already in a layer once: bbbbbbbb-0000-4000-8000-000000000001 is named twice."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": [
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001"
+       }
+      ]
+     }
+    ]
+   },
+   "result": {
+    "refused": "Name each person already in a layer once: bbbbbbbb-0000-4000-8000-000000000001 is named twice."
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": " v ",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001"
+       },
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       },
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": [
+     "11111111-0000-4000-8000-000000000002"
+    ],
+    "extra": 1
+   },
+   "result": {
+    "ok": {
+     "basedOnVersion": " v ",
+     "layers": [
+      {
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "users": [
+        {
+         "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+         "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        {
+         "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+        },
+        {
+         "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+        }
+       ]
+      }
+     ],
+     "deletedLayerIds": [
+      "11111111-0000-4000-8000-000000000002"
+     ]
+    }
+   }
+  },
+  {
+   "body": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [],
+      "extra": 2
+     }
+    ]
+   },
+   "result": {
+    "ok": {
+     "basedOnVersion": "v",
+     "layers": [
+      {
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "users": []
+      }
+     ],
+     "deletedLayerIds": []
+    }
+   }
+  }
+ ],
+ "plans": [
+  {
+   "name": "unchanged",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       },
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000004",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [],
+     "layerOrderUpdates": [],
+     "layerUserDeletes": [],
+     "layerUserOrderUpdates": [],
+     "layerUserCreates": [],
+     "layerUsersOfDeletedLayers": [],
+     "layerOrderUpdatesAreMoves": false,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": false,
+      "isLayerOrderChanged": false,
+      "deletedLayerIds": [],
+      "layers": []
+     }
+    }
+   },
+   "isEmpty": true,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 0,
+    "movedLayers": 0,
+    "addedLayerUsers": 0,
+    "removedLayerUsers": 0,
+    "movedLayerUsers": 0
+   }
+  },
+  {
+   "name": "unchanged-twins",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 5
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 5
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 9
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "1-2-3-ng5sx693se-5l7m6tw5e3",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       },
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [],
+     "layerOrderUpdates": [],
+     "layerUserDeletes": [],
+     "layerUserOrderUpdates": [],
+     "layerUserCreates": [],
+     "layerUsersOfDeletedLayers": [],
+     "layerOrderUpdatesAreMoves": false,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": false,
+      "isLayerOrderChanged": false,
+      "deletedLayerIds": [],
+      "layers": []
+     }
+    }
+   },
+   "isEmpty": true,
+   "stateVersion": "1-2-3-ng5sx693se-5l7m6tw5e3",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 0,
+    "movedLayers": 0,
+    "addedLayerUsers": 0,
+    "removedLayerUsers": 0,
+    "movedLayerUsers": 0
+   }
+  },
+  {
+   "name": "empty-state-empty-request",
+   "state": {
+    "layers": [],
+    "layerUsers": []
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [],
+     "layerOrderUpdates": [],
+     "layerUserDeletes": [],
+     "layerUserOrderUpdates": [],
+     "layerUserCreates": [],
+     "layerUsersOfDeletedLayers": [],
+     "layerOrderUpdatesAreMoves": false,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": false,
+      "isLayerOrderChanged": false,
+      "deletedLayerIds": [],
+      "layers": []
+     }
+    }
+   },
+   "isEmpty": true,
+   "stateVersion": "1-0-0-1kpm3s8qvjn-2f0m7b06f06",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 0,
+    "movedLayers": 0,
+    "addedLayerUsers": 0,
+    "removedLayerUsers": 0,
+    "movedLayerUsers": 0
+   }
+  },
+  {
+   "name": "missing-layer",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": []
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": []
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "refused": "Name every layer of the schedule, in layers or in deletedLayerIds: layer 11111111-0000-4000-8000-000000000003 is not named."
+   },
+   "isEmpty": null,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": null
+  },
+  {
+   "name": "unknown-layer",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": []
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": []
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": []
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-00000000000f",
+      "users": []
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "refused": "11111111-0000-4000-8000-00000000000f is not a layer of this schedule. Read its layers again and save your changes to them."
+   },
+   "isEmpty": null,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": null
+  },
+  {
+   "name": "unknown-deleted-layer",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": []
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": []
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": []
+     }
+    ],
+    "deletedLayerIds": [
+     "11111111-0000-4000-8000-00000000000f"
+    ]
+   },
+   "result": {
+    "refused": "11111111-0000-4000-8000-00000000000f is not a layer of this schedule. Read its layers again and save your changes to them."
+   },
+   "isEmpty": null,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": null
+  },
+  {
+   "name": "delete-all",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [],
+    "deletedLayerIds": [
+     "11111111-0000-4000-8000-000000000001",
+     "11111111-0000-4000-8000-000000000002",
+     "11111111-0000-4000-8000-000000000003"
+    ]
+   },
+   "result": {
+    "refused": "A schedule must have at least one layer. Add another layer before deleting this one."
+   },
+   "isEmpty": null,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": null
+  },
+  {
+   "name": "delete-one",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       },
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000004",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": [
+     "11111111-0000-4000-8000-000000000002"
+    ]
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [
+      {
+       "id": "11111111-0000-4000-8000-000000000002",
+       "order": 2
+      }
+     ],
+     "layerOrderUpdates": [
+      {
+       "layer": {
+        "id": "11111111-0000-4000-8000-000000000003",
+        "order": 3
+       },
+       "order": 2
+      }
+     ],
+     "layerUserDeletes": [],
+     "layerUserOrderUpdates": [],
+     "layerUserCreates": [],
+     "layerUsersOfDeletedLayers": [
+      {
+       "id": "bbbbbbbb-0000-4000-8000-000000000003",
+       "layerId": "11111111-0000-4000-8000-000000000002",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+       "order": 1
+      }
+     ],
+     "layerOrderUpdatesAreMoves": false,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": true,
+      "isLayerOrderChanged": false,
+      "deletedLayerIds": [
+       "11111111-0000-4000-8000-000000000002"
+      ],
+      "layers": []
+     }
+    }
+   },
+   "isEmpty": false,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 1,
+    "movedLayers": 0,
+    "addedLayerUsers": 0,
+    "removedLayerUsers": 0,
+    "movedLayerUsers": 0
+   }
+  },
+  {
+   "name": "delete-first",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000004",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": [
+     "11111111-0000-4000-8000-000000000001"
+    ]
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [
+      {
+       "id": "11111111-0000-4000-8000-000000000001",
+       "order": 1
+      }
+     ],
+     "layerOrderUpdates": [
+      {
+       "layer": {
+        "id": "11111111-0000-4000-8000-000000000002",
+        "order": 2
+       },
+       "order": 1
+      },
+      {
+       "layer": {
+        "id": "11111111-0000-4000-8000-000000000003",
+        "order": 3
+       },
+       "order": 2
+      }
+     ],
+     "layerUserDeletes": [],
+     "layerUserOrderUpdates": [],
+     "layerUserCreates": [],
+     "layerUsersOfDeletedLayers": [
+      {
+       "id": "bbbbbbbb-0000-4000-8000-000000000001",
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+       "order": 1
+      },
+      {
+       "id": "bbbbbbbb-0000-4000-8000-000000000002",
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+       "order": 2
+      }
+     ],
+     "layerOrderUpdatesAreMoves": false,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": true,
+      "isLayerOrderChanged": false,
+      "deletedLayerIds": [
+       "11111111-0000-4000-8000-000000000001"
+      ],
+      "layers": []
+     }
+    }
+   },
+   "isEmpty": false,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 1,
+    "movedLayers": 0,
+    "addedLayerUsers": 0,
+    "removedLayerUsers": 0,
+    "movedLayerUsers": 0
+   }
+  },
+  {
+   "name": "move-layers",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000004",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       },
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [],
+     "layerOrderUpdates": [
+      {
+       "layer": {
+        "id": "11111111-0000-4000-8000-000000000003",
+        "order": 3
+       },
+       "order": 1
+      },
+      {
+       "layer": {
+        "id": "11111111-0000-4000-8000-000000000001",
+        "order": 1
+       },
+       "order": 2
+      },
+      {
+       "layer": {
+        "id": "11111111-0000-4000-8000-000000000002",
+        "order": 2
+       },
+       "order": 3
+      }
+     ],
+     "layerUserDeletes": [],
+     "layerUserOrderUpdates": [],
+     "layerUserCreates": [],
+     "layerUsersOfDeletedLayers": [],
+     "layerOrderUpdatesAreMoves": true,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": true,
+      "isLayerOrderChanged": true,
+      "deletedLayerIds": [],
+      "layers": []
+     }
+    }
+   },
+   "isEmpty": false,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 0,
+    "movedLayers": 3,
+    "addedLayerUsers": 0,
+    "removedLayerUsers": 0,
+    "movedLayerUsers": 0
+   }
+  },
+  {
+   "name": "move-twins",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 5
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 5
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 9
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       },
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [],
+     "layerOrderUpdates": [
+      {
+       "layer": {
+        "id": "11111111-0000-4000-8000-000000000001",
+        "order": 1
+       },
+       "order": 2
+      }
+     ],
+     "layerUserDeletes": [],
+     "layerUserOrderUpdates": [
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000002",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+        "order": 5
+       },
+       "order": 1
+      },
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000001",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "order": 5
+       },
+       "order": 2
+      }
+     ],
+     "layerUserCreates": [],
+     "layerUsersOfDeletedLayers": [],
+     "layerOrderUpdatesAreMoves": true,
+     "layerUserMoves": [
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000002",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+        "order": 5
+       },
+       "order": 1
+      },
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000001",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "order": 5
+       },
+       "order": 2
+      }
+     ],
+     "changes": {
+      "hasChanges": true,
+      "isLayerOrderChanged": true,
+      "deletedLayerIds": [],
+      "layers": [
+       {
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "addedCount": 0,
+        "removedCount": 0,
+        "isTurnOrderChanged": true
+       }
+      ]
+     }
+    }
+   },
+   "isEmpty": false,
+   "stateVersion": "1-2-3-ng5sx693se-5l7m6tw5e3",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 0,
+    "movedLayers": 1,
+    "addedLayerUsers": 0,
+    "removedLayerUsers": 0,
+    "movedLayerUsers": 2
+   }
+  },
+  {
+   "name": "twins-as-stored",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 5
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 5
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 9
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       },
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [],
+     "layerOrderUpdates": [],
+     "layerUserDeletes": [],
+     "layerUserOrderUpdates": [],
+     "layerUserCreates": [],
+     "layerUsersOfDeletedLayers": [],
+     "layerOrderUpdatesAreMoves": false,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": false,
+      "isLayerOrderChanged": false,
+      "deletedLayerIds": [],
+      "layers": []
+     }
+    }
+   },
+   "isEmpty": true,
+   "stateVersion": "1-2-3-ng5sx693se-5l7m6tw5e3",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 0,
+    "movedLayers": 0,
+    "addedLayerUsers": 0,
+    "removedLayerUsers": 0,
+    "movedLayerUsers": 0
+   }
+  },
+  {
+   "name": "add-users",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       },
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       },
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       },
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000004",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       },
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [],
+     "layerOrderUpdates": [],
+     "layerUserDeletes": [],
+     "layerUserOrderUpdates": [
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000001",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "order": 1
+       },
+       "order": 2
+      },
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000002",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+        "order": 2
+       },
+       "order": 3
+      }
+     ],
+     "layerUserCreates": [
+      {
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+       "order": 1
+      },
+      {
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+       "order": 4
+      },
+      {
+       "layerId": "11111111-0000-4000-8000-000000000003",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+       "order": 2
+      }
+     ],
+     "layerUsersOfDeletedLayers": [],
+     "layerOrderUpdatesAreMoves": false,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": true,
+      "isLayerOrderChanged": false,
+      "deletedLayerIds": [],
+      "layers": [
+       {
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "addedCount": 2,
+        "removedCount": 0,
+        "isTurnOrderChanged": false
+       },
+       {
+        "layerId": "11111111-0000-4000-8000-000000000003",
+        "addedCount": 1,
+        "removedCount": 0,
+        "isTurnOrderChanged": false
+       }
+      ]
+     }
+    }
+   },
+   "isEmpty": false,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 0,
+    "movedLayers": 0,
+    "addedLayerUsers": 3,
+    "removedLayerUsers": 0,
+    "movedLayerUsers": 0
+   }
+  },
+  {
+   "name": "remove-user",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000004",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [],
+     "layerOrderUpdates": [],
+     "layerUserDeletes": [
+      {
+       "id": "bbbbbbbb-0000-4000-8000-000000000001",
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+       "order": 1
+      }
+     ],
+     "layerUserOrderUpdates": [
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000002",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+        "order": 2
+       },
+       "order": 1
+      }
+     ],
+     "layerUserCreates": [],
+     "layerUsersOfDeletedLayers": [],
+     "layerOrderUpdatesAreMoves": false,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": true,
+      "isLayerOrderChanged": false,
+      "deletedLayerIds": [],
+      "layers": [
+       {
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "addedCount": 0,
+        "removedCount": 1,
+        "isTurnOrderChanged": false
+       }
+      ]
+     }
+    }
+   },
+   "isEmpty": false,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 0,
+    "movedLayers": 0,
+    "addedLayerUsers": 0,
+    "removedLayerUsers": 1,
+    "movedLayerUsers": 0
+   }
+  },
+  {
+   "name": "swap-turns",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       },
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000004",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [],
+     "layerOrderUpdates": [],
+     "layerUserDeletes": [],
+     "layerUserOrderUpdates": [
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000002",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+        "order": 2
+       },
+       "order": 1
+      },
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000001",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "order": 1
+       },
+       "order": 2
+      }
+     ],
+     "layerUserCreates": [],
+     "layerUsersOfDeletedLayers": [],
+     "layerOrderUpdatesAreMoves": false,
+     "layerUserMoves": [
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000002",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+        "order": 2
+       },
+       "order": 1
+      },
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000001",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "order": 1
+       },
+       "order": 2
+      }
+     ],
+     "changes": {
+      "hasChanges": true,
+      "isLayerOrderChanged": false,
+      "deletedLayerIds": [],
+      "layers": [
+       {
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "addedCount": 0,
+        "removedCount": 0,
+        "isTurnOrderChanged": true
+       }
+      ]
+     }
+    }
+   },
+   "isEmpty": false,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 0,
+    "movedLayers": 0,
+    "addedLayerUsers": 0,
+    "removedLayerUsers": 0,
+    "movedLayerUsers": 2
+   }
+  },
+  {
+   "name": "remove-and-add",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       },
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": []
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000004",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [],
+     "layerOrderUpdates": [],
+     "layerUserDeletes": [
+      {
+       "id": "bbbbbbbb-0000-4000-8000-000000000001",
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+       "order": 1
+      },
+      {
+       "id": "bbbbbbbb-0000-4000-8000-000000000003",
+       "layerId": "11111111-0000-4000-8000-000000000002",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+       "order": 1
+      }
+     ],
+     "layerUserOrderUpdates": [
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000002",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+        "order": 2
+       },
+       "order": 1
+      }
+     ],
+     "layerUserCreates": [
+      {
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+       "order": 2
+      }
+     ],
+     "layerUsersOfDeletedLayers": [],
+     "layerOrderUpdatesAreMoves": false,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": true,
+      "isLayerOrderChanged": false,
+      "deletedLayerIds": [],
+      "layers": [
+       {
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "addedCount": 1,
+        "removedCount": 1,
+        "isTurnOrderChanged": false
+       },
+       {
+        "layerId": "11111111-0000-4000-8000-000000000002",
+        "addedCount": 0,
+        "removedCount": 1,
+        "isTurnOrderChanged": false
+       }
+      ]
+     }
+    }
+   },
+   "isEmpty": false,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 0,
+    "movedLayers": 0,
+    "addedLayerUsers": 1,
+    "removedLayerUsers": 2,
+    "movedLayerUsers": 0
+   }
+  },
+  {
+   "name": "row-of-other-layer",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": []
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000004",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "refused": "bbbbbbbb-0000-4000-8000-000000000003 is a person in another layer. To move someone to another layer, add them to it and take them out of the one they are in."
+   },
+   "isEmpty": null,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": null
+  },
+  {
+   "name": "row-unknown",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-00000000000f",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": []
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": []
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "refused": "bbbbbbbb-0000-4000-8000-00000000000f is not a person in this schedule's layers. Leave out the layerUserId of someone you add."
+   },
+   "isEmpty": null,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": null
+  },
+  {
+   "name": "row-other-person",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": []
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": []
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "refused": "bbbbbbbb-0000-4000-8000-000000000001 is the row of another person: send the userId it holds, or add the person you mean."
+   },
+   "isEmpty": null,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": null
+  },
+  {
+   "name": "everything",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": [
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       },
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000004",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": [
+     "11111111-0000-4000-8000-000000000002"
+    ]
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [
+      {
+       "id": "11111111-0000-4000-8000-000000000002",
+       "order": 2
+      }
+     ],
+     "layerOrderUpdates": [
+      {
+       "layer": {
+        "id": "11111111-0000-4000-8000-000000000003",
+        "order": 3
+       },
+       "order": 1
+      },
+      {
+       "layer": {
+        "id": "11111111-0000-4000-8000-000000000001",
+        "order": 1
+       },
+       "order": 2
+      }
+     ],
+     "layerUserDeletes": [
+      {
+       "id": "bbbbbbbb-0000-4000-8000-000000000001",
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+       "order": 1
+      }
+     ],
+     "layerUserOrderUpdates": [
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000004",
+        "layerId": "11111111-0000-4000-8000-000000000003",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "order": 1
+       },
+       "order": 2
+      },
+      {
+       "layerUser": {
+        "id": "bbbbbbbb-0000-4000-8000-000000000002",
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+        "order": 2
+       },
+       "order": 1
+      }
+     ],
+     "layerUserCreates": [
+      {
+       "layerId": "11111111-0000-4000-8000-000000000003",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+       "order": 1
+      }
+     ],
+     "layerUsersOfDeletedLayers": [
+      {
+       "id": "bbbbbbbb-0000-4000-8000-000000000003",
+       "layerId": "11111111-0000-4000-8000-000000000002",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+       "order": 1
+      }
+     ],
+     "layerOrderUpdatesAreMoves": true,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": true,
+      "isLayerOrderChanged": true,
+      "deletedLayerIds": [
+       "11111111-0000-4000-8000-000000000002"
+      ],
+      "layers": [
+       {
+        "layerId": "11111111-0000-4000-8000-000000000003",
+        "addedCount": 1,
+        "removedCount": 0,
+        "isTurnOrderChanged": false
+       },
+       {
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "addedCount": 0,
+        "removedCount": 1,
+        "isTurnOrderChanged": false
+       }
+      ]
+     }
+    }
+   },
+   "isEmpty": false,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 1,
+    "movedLayers": 2,
+    "addedLayerUsers": 1,
+    "removedLayerUsers": 1,
+    "movedLayerUsers": 0
+   }
+  },
+  {
+   "name": "upper-case",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "11111111-0000-4000-8000-000000000003",
+      "order": 3
+     }
+    ],
+    "layerUsers": [
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000001",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000002",
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "order": 2
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000003",
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+      "order": 1
+     },
+     {
+      "id": "bbbbbbbb-0000-4000-8000-000000000004",
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "order": 1
+     }
+    ]
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "layerUserId": "BBBBBBBB-0000-4000-8000-000000000001",
+        "userId": "AAAAAAAA-0000-4000-8000-000000000001"
+       },
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000002",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+       }
+      ]
+     },
+     {
+      "layerId": "11111111-0000-4000-8000-000000000003",
+      "users": [
+       {
+        "layerUserId": "bbbbbbbb-0000-4000-8000-000000000004",
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [],
+     "layerOrderUpdates": [],
+     "layerUserDeletes": [],
+     "layerUserOrderUpdates": [],
+     "layerUserCreates": [],
+     "layerUsersOfDeletedLayers": [],
+     "layerOrderUpdatesAreMoves": false,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": false,
+      "isLayerOrderChanged": false,
+      "deletedLayerIds": [],
+      "layers": []
+     }
+    }
+   },
+   "isEmpty": true,
+   "stateVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 0,
+    "movedLayers": 0,
+    "addedLayerUsers": 0,
+    "removedLayerUsers": 0,
+    "movedLayerUsers": 0
+   }
+  },
+  {
+   "name": "add-to-empty",
+   "state": {
+    "layers": [
+     {
+      "id": "11111111-0000-4000-8000-000000000001",
+      "order": 4
+     }
+    ],
+    "layerUsers": []
+   },
+   "request": {
+    "basedOnVersion": "v",
+    "layers": [
+     {
+      "layerId": "11111111-0000-4000-8000-000000000001",
+      "users": [
+       {
+        "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+       }
+      ]
+     }
+    ],
+    "deletedLayerIds": []
+   },
+   "result": {
+    "ok": {
+     "layerDeletes": [],
+     "layerOrderUpdates": [],
+     "layerUserDeletes": [],
+     "layerUserOrderUpdates": [],
+     "layerUserCreates": [
+      {
+       "layerId": "11111111-0000-4000-8000-000000000001",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+       "order": 1
+      }
+     ],
+     "layerUsersOfDeletedLayers": [],
+     "layerOrderUpdatesAreMoves": false,
+     "layerUserMoves": [],
+     "changes": {
+      "hasChanges": true,
+      "isLayerOrderChanged": false,
+      "deletedLayerIds": [],
+      "layers": [
+       {
+        "layerId": "11111111-0000-4000-8000-000000000001",
+        "addedCount": 1,
+        "removedCount": 0,
+        "isTurnOrderChanged": false
+       }
+      ]
+     }
+    }
+   },
+   "isEmpty": false,
+   "stateVersion": "1-1-0-27ma1xju3er-11rkvw7d1fu",
+   "resultJson": {
+    "version": "V",
+    "deletedLayers": 0,
+    "movedLayers": 0,
+    "addedLayerUsers": 1,
+    "removedLayerUsers": 0,
+    "movedLayerUsers": 0
+   }
+  }
+ ],
+ "unchanged": {
+  "state": {
+   "layers": [
+    {
+     "id": "11111111-0000-4000-8000-000000000002",
+     "order": 2
+    },
+    {
+     "id": "11111111-0000-4000-8000-000000000001",
+     "order": 1
+    },
+    {
+     "id": "11111111-0000-4000-8000-000000000003",
+     "order": 3
+    }
+   ],
+   "layerUsers": [
+    {
+     "id": "bbbbbbbb-0000-4000-8000-000000000001",
+     "layerId": "11111111-0000-4000-8000-000000000001",
+     "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+     "order": 1
+    },
+    {
+     "id": "bbbbbbbb-0000-4000-8000-000000000002",
+     "layerId": "11111111-0000-4000-8000-000000000001",
+     "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+     "order": 2
+    },
+    {
+     "id": "bbbbbbbb-0000-4000-8000-000000000003",
+     "layerId": "11111111-0000-4000-8000-000000000002",
+     "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+     "order": 1
+    },
+    {
+     "id": "bbbbbbbb-0000-4000-8000-000000000004",
+     "layerId": "11111111-0000-4000-8000-000000000003",
+     "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+     "order": 1
+    }
+   ]
+  },
+  "request": {
+   "basedOnVersion": "1-3-4-1tok2e33kl6-26rhjcvqp2n",
+   "layers": [
+    {
+     "layerId": "11111111-0000-4000-8000-000000000001",
+     "users": [
+      {
+       "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+      },
+      {
+       "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+      }
+     ]
+    },
+    {
+     "layerId": "11111111-0000-4000-8000-000000000002",
+     "users": [
+      {
+       "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+      }
+     ]
+    },
+    {
+     "layerId": "11111111-0000-4000-8000-000000000003",
+     "users": [
+      {
+       "layerUserId": "bbbbbbbb-0000-4000-8000-000000000004",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+      }
+     ]
+    }
+   ],
+   "deletedLayerIds": []
+  },
+  "twins": {
+   "layers": [
+    {
+     "id": "11111111-0000-4000-8000-000000000002",
+     "order": 1
+    },
+    {
+     "id": "11111111-0000-4000-8000-000000000001",
+     "order": 1
+    }
+   ],
+   "layerUsers": [
+    {
+     "id": "bbbbbbbb-0000-4000-8000-000000000002",
+     "layerId": "11111111-0000-4000-8000-000000000001",
+     "userId": "aaaaaaaa-0000-4000-8000-000000000002",
+     "order": 5
+    },
+    {
+     "id": "bbbbbbbb-0000-4000-8000-000000000001",
+     "layerId": "11111111-0000-4000-8000-000000000001",
+     "userId": "aaaaaaaa-0000-4000-8000-000000000001",
+     "order": 5
+    },
+    {
+     "id": "bbbbbbbb-0000-4000-8000-000000000003",
+     "layerId": "11111111-0000-4000-8000-000000000002",
+     "userId": "aaaaaaaa-0000-4000-8000-000000000003",
+     "order": 9
+    }
+   ]
+  },
+  "twinsRequest": {
+   "basedOnVersion": "1-2-3-ng5sx693se-5l7m6tw5e3",
+   "layers": [
+    {
+     "layerId": "11111111-0000-4000-8000-000000000001",
+     "users": [
+      {
+       "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+      },
+      {
+       "layerUserId": "bbbbbbbb-0000-4000-8000-000000000002",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000002"
+      }
+     ]
+    },
+    {
+     "layerId": "11111111-0000-4000-8000-000000000002",
+     "users": [
+      {
+       "layerUserId": "bbbbbbbb-0000-4000-8000-000000000003",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000003"
+      }
+     ]
+    }
+   ],
+   "deletedLayerIds": []
+  },
+  "withAddedJson": {
+   "basedOnVersion": "v",
+   "layers": [
+    {
+     "layerId": "11111111-0000-4000-8000-000000000001",
+     "users": [
+      {
+       "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+      },
+      {
+       "layerUserId": "bbbbbbbb-0000-4000-8000-000000000001",
+       "userId": "aaaaaaaa-0000-4000-8000-000000000001"
+      }
+     ]
+    }
+   ],
+   "deletedLayerIds": []
+  }
+ },
+ "refusals": {
+  "layerDelete": "You do not have permission to delete on-call schedule layers. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, On-Call Admin, On-Call Member, Delete On-Call Schedule Layer.",
+  "layerUpdate": "You do not have permission to update on-call schedule layers. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, On-Call Admin, On-Call Member, Edit On-Call Schedule Layer.",
+  "layerUserDelete": "You do not have permission to delete on-call schedule layer users. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, On-Call Admin, On-Call Member, Delete On-Call Schedule Layer.",
+  "layerUserUpdate": "You do not have permission to update on-call schedule layer users. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, On-Call Admin, On-Call Member, Edit On-Call Schedule Layer.",
+  "layerUserCreate": "You do not have permission to create on-call schedule layer users. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, On-Call Admin, On-Call Member, Create On-Call Schedule Layer.",
+  "scheduleRead": "You do not have permission to read on-call schedules. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, On-Call Admin, On-Call Member, On-Call Viewer, Read On-Call Schedule.",
+  "layerRead": "You do not have permission to read on-call schedule layers. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, On-Call Admin, On-Call Member, On-Call Viewer, Read On-Call Schedule Layer.",
+  "ownedCreate": "Your access lets you create On-Call Schedule Layer Users only for the On-Call Schedules you or your teams own.",
+  "notMember": "This on-call schedule layer user references records that are not in this project: User \"aaaaaaaa-0000-4000-8000-000000000003\". Please pick values from this project and try again."
+ }
+}

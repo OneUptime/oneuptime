@@ -37,16 +37,21 @@ use crate::escalation::{
     StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
-use crate::incidents_api::{TableAccess, MONITOR_READ};
+use crate::incidents_api::{is_uuid_text, TableAccess, MONITOR_READ};
 use crate::page_links::{is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
+use crate::schedule_layers_save::{
+    parse_save_layers_request, plan_save_layers, unchanged_request, ScheduleLayersSavePlan,
+};
 use crate::schedule_math::{
     ScheduleLayersSaveUtil, ScheduleResolution, SimulationCaps, UserOverrideRecord,
 };
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_credential_can_write, authenticate_http, holds_any_permission, json_no_cache,
-    parse_uuid, schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
-    OnCallPolicyRecord, PagingLadderStep, StoredScheduleLayer,
+    assert_credential_can_write, assert_credentials_present, assert_tenant_scoped,
+    authenticate_http, holds_any_of, holds_any_permission, json_no_cache, parse_uuid,
+    schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
+    OnCallPolicyRecord, OnCallScheduleRecord, PagingLadderStep, StoredScheduleLayer,
+    StoredScheduleLayerUser, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
@@ -74,20 +79,6 @@ const TIME_LOG_READ_PERMS: &[&str] = &[
     "OnCallMember",
     "OnCallViewer",
     "ReadOnCallDutyPolicyTimeLog",
-];
-
-/// Who may change a schedule's layers: the edit permissions of `OnCallDutyPolicyScheduleLayer`
-/// (`Models/DatabaseModels/OnCallDutyPolicyScheduleLayer.ts`). Node asks each change of a save
-/// its own permission - a layer deleted its delete, a person added their create
-/// (`ScheduleLayersSave.checkPermissions`); a save here replaces the layers whole, so it asks
-/// the layers' edit permission of all of it.
-const SCHEDULE_LAYER_EDIT_PERMS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "OnCallAdmin",
-    "OnCallMember",
-    "EditOnCallDutyPolicyScheduleLayer",
 ];
 
 /// Who may act on another member: send them a test page or a setup reminder
@@ -415,16 +406,6 @@ async fn current_on_duty_escalation_policies(
 // 2. OnCallDutyPolicyScheduleAPI (`layers` & `save-layers` w/ 409 Conflict)
 // ============================================================================
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SaveLayersRequest {
-    /// The version of the layers the changes were made to (`ScheduleLayersSaveRequest`'s
-    /// `basedOnVersion`). `version`, which this route read before, is read as it too.
-    #[serde(default, alias = "version")]
-    based_on_version: Option<String>,
-    layers: Vec<StoredScheduleLayer>,
-}
-
 /// `OnCallDutyPolicySchedule` read permissions.
 const ONCALL_SCHEDULE_READ: TableAccess = TableAccess {
     records: "on-call schedules",
@@ -462,112 +443,363 @@ const ONCALL_SCHEDULE_LAYER_READ: TableAccess = TableAccess {
     ],
 };
 
-/// `ScheduleLayersSave.CONFLICT_MESSAGE`: the layers changed after the caller read them.
-const LAYERS_CONFLICT: &str = "Someone else changed the layers of this schedule after you opened it, so your changes were not saved. Reload to see their changes, then make yours again.";
+/// `OnCallDutyPolicyScheduleLayer` delete permissions.
+const ONCALL_SCHEDULE_LAYER_DELETE: TableAccess = TableAccess {
+    records: "on-call schedule layers",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("OnCallAdmin", "On-Call Admin"),
+        ("OnCallMember", "On-Call Member"),
+        (
+            "DeleteOnCallDutyPolicyScheduleLayer",
+            "Delete On-Call Schedule Layer",
+        ),
+    ],
+};
 
+/// `OnCallDutyPolicyScheduleLayer` update permissions, which its `order` column takes too.
+const ONCALL_SCHEDULE_LAYER_UPDATE: TableAccess = TableAccess {
+    records: "on-call schedule layers",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("OnCallAdmin", "On-Call Admin"),
+        ("OnCallMember", "On-Call Member"),
+        (
+            "EditOnCallDutyPolicyScheduleLayer",
+            "Edit On-Call Schedule Layer",
+        ),
+    ],
+};
+
+/// `OnCallDutyPolicyScheduleLayerUser` delete permissions: a layer's.
+const ONCALL_SCHEDULE_LAYER_USER_DELETE: TableAccess = TableAccess {
+    records: "on-call schedule layer users",
+    permissions: ONCALL_SCHEDULE_LAYER_DELETE.permissions,
+};
+
+/// `OnCallDutyPolicyScheduleLayerUser` update permissions: a layer's.
+const ONCALL_SCHEDULE_LAYER_USER_UPDATE: TableAccess = TableAccess {
+    records: "on-call schedule layer users",
+    permissions: ONCALL_SCHEDULE_LAYER_UPDATE.permissions,
+};
+
+/// `OnCallDutyPolicyScheduleLayerUser` create permissions, which each column it writes takes
+/// too.
+const ONCALL_SCHEDULE_LAYER_USER_CREATE: TableAccess = TableAccess {
+    records: "on-call schedule layer users",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("OnCallAdmin", "On-Call Admin"),
+        ("OnCallMember", "On-Call Member"),
+        (
+            "CreateOnCallDutyPolicyScheduleLayer",
+            "Create On-Call Schedule Layer",
+        ),
+    ],
+};
+
+/// What a schedule that is not there, or not the caller's to read, is answered with
+/// (`${singularName} not found.`).
+const SCHEDULE_NOT_FOUND: &str = "On-Call Schedule not found.";
+
+/// As much of a refused value as a refusal repeats (`refusedValue`): its first 80 UTF-16
+/// units, never half of a character, then "…".
+fn refused_value(text: &str) -> String {
+    const MAX_REFUSED_VALUE_LENGTH: usize = 80;
+    if text.encode_utf16().count() <= MAX_REFUSED_VALUE_LENGTH {
+        return text.to_string();
+    }
+    let mut units = 0;
+    let mut cut: String = text
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= MAX_REFUSED_VALUE_LENGTH
+        })
+        .collect();
+    cut.push('\u{2026}');
+    cut
+}
+
+/// The id a route names, lower-cased (`ObjectID.validateUUID`): a UUID as it was sent, or a
+/// 400 that repeats what was.
+fn validate_route_id(id: &str) -> Result<String, DomainError> {
+    if is_uuid_text(id) {
+        return Ok(id.to_lowercase());
+    }
+    Err(DomainError::BadData(format!(
+        "Invalid ID format: \"{}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
+        refused_value(id)
+    )))
+}
+
+/// The schedule `id` of the caller's project, as the caller reads it.
+async fn read_schedule_of_project(
+    state: &IncidentsDomainState,
+    sched_id: &str,
+    project_id: &str,
+) -> Result<OnCallScheduleRecord, DomainError> {
+    state
+        .oncall_store
+        .get_schedule(sched_id)
+        .await?
+        .filter(|s| s.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(|| DomainError::NotFound(SCHEDULE_NOT_FOUND.to_string()))
+}
+
+/// `GET /on-call-duty-policy-schedule/:id/layers` (`ScheduleLayersSave.read`): the layers as
+/// a save that changes nothing, with the version they are at - what an API caller or
+/// Terraform changes and sends back to `save-layers`.
 async fn get_schedule_layers(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
-    let sched_id = parse_uuid(&id, "Invalid schedule ID.")?;
-    // `ScheduleLayersSave.read`: the schedule, its layers and their people are read with the
-    // caller's props.
+    let project_id = assert_tenant_scoped(&props)?;
+    let sched_id = validate_route_id(&id)?;
+    // `ScheduleLayersSave.read`: the schedule, then its layers and their people, read with
+    // the caller's props.
     ONCALL_SCHEDULE_READ.assert_held(&props, &project_id, "read")?;
+    let sched = read_schedule_of_project(&state, &sched_id, &project_id).await?;
     ONCALL_SCHEDULE_LAYER_READ.assert_held(&props, &project_id, "read")?;
-    let sched = state
-        .oncall_store
-        .get_schedule(&sched_id)
-        .await?
-        .filter(|s| s.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("On-call schedule not found.".to_string()))?;
-
-    let snapshot = schedule_layers_state_of(&sched);
-    let version = ScheduleLayersSaveUtil::get_version(&snapshot);
-
-    Ok(json_no_cache(&json!({
-        "scheduleId": sched.id,
-        "version": version,
-        "layers": sched.layers,
-    })))
+    Ok(json_no_cache(&unchanged_request(
+        &schedule_layers_state_of(&sched),
+    )))
 }
 
+/// A change of a save, checked as it is when made on its own (`assertCallerReaches`): the
+/// caller holds a permission to make it (`access`, refused in its table's words), and one
+/// that reaches every record of the project (`refusal`).
+///
+/// Node narrows a grant limited to some records - the schedules its holder or their teams
+/// own, or records with some labels - to the records it reaches, and a block with labels
+/// refuses the records that carry them. This store keeps no schedule's owners or labels, so
+/// such a grant reaches no layer here, and such a block refuses every one: refused, as Node
+/// refuses a change it does not reach, rather than allowed where Node would refuse.
+fn assert_change_reached(
+    props: &InteractionProps,
+    project_id: &str,
+    access: &TableAccess,
+    operation: &str,
+    refusal: &str,
+) -> Result<(), DomainError> {
+    access.assert_held(props, project_id, operation)?;
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let permissions: Vec<&str> = access.permissions.iter().map(|(name, _)| *name).collect();
+    let is_blocked_by_labels = props
+        .user_tenant_access_permission
+        .iter()
+        .find(|(tenant, _)| tenant.eq_ignore_ascii_case(project_id))
+        .is_some_and(|(_, held)| {
+            held.permissions.iter().any(|row| {
+                row.is_block_permission && permissions.contains(&row.permission.as_str())
+            })
+        });
+    if !is_blocked_by_labels && holds_any_of(props, project_id, &permissions, true) {
+        return Ok(());
+    }
+    Err(DomainError::NotAuthorized(refusal.to_string()))
+}
+
+/// The permission each change of a save takes, as `ScheduleLayersSave.checkPermissions`
+/// checks it - a caller refused any of them saves none of them - and that everyone added is
+/// a member of the project (`ProjectReferenceCheck.validateCreate`).
+async fn check_layers_save(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    plan: &ScheduleLayersSavePlan,
+) -> Result<(), DomainError> {
+    assert_credential_can_write(props)?;
+    if !plan.layer_deletes.is_empty() {
+        assert_change_reached(
+            props,
+            project_id,
+            &ONCALL_SCHEDULE_LAYER_DELETE,
+            "delete",
+            "You do not have permission to delete the layers of this schedule.",
+        )?;
+    }
+    if plan.layer_order_updates_are_moves && !plan.layer_order_updates.is_empty() {
+        assert_change_reached(
+            props,
+            project_id,
+            &ONCALL_SCHEDULE_LAYER_UPDATE,
+            "update",
+            "You do not have permission to change the priority of this schedule's layers.",
+        )?;
+    }
+    if !plan.layer_user_deletes.is_empty() {
+        assert_change_reached(
+            props,
+            project_id,
+            &ONCALL_SCHEDULE_LAYER_USER_DELETE,
+            "delete",
+            "You do not have permission to take people out of this schedule's layers.",
+        )?;
+    }
+    if !plan.layer_user_moves.is_empty() {
+        assert_change_reached(
+            props,
+            project_id,
+            &ONCALL_SCHEDULE_LAYER_USER_UPDATE,
+            "update",
+            "You do not have permission to change the turn order of this schedule's layers.",
+        )?;
+    }
+    // People added: as an addition of each - the caller may create the row, and the person
+    // is a member of the project. Someone added twice to one layer is asked about once.
+    let mut asked: HashSet<(&str, &str)> = HashSet::new();
+    for create in &plan.layer_user_creates {
+        if !asked.insert((&create.layer_id, &create.user_id)) {
+            continue;
+        }
+        assert_change_reached(
+            props,
+            project_id,
+            &ONCALL_SCHEDULE_LAYER_USER_CREATE,
+            "create",
+            "Your access lets you create On-Call Schedule Layer Users only for the On-Call Schedules you or your teams own.",
+        )?;
+        let members = state
+            .oncall_store
+            .find_project_member_ids(project_id, std::slice::from_ref(&create.user_id))
+            .await?;
+        if !members.contains(&create.user_id) {
+            return Err(DomainError::BadData(format!(
+                "This on-call schedule layer user references records that are not in this project: User \"{}\". Please pick values from this project and try again.",
+                create.user_id
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The layers of `schedule` once `plan` is written: the layers deleted gone with their
+/// people, the people taken out gone, the places and turns it writes written, and the people
+/// added - each by a row of their own - at theirs. A list is read by its places and turns
+/// (`build_layer_inputs`, `getVersion`), so rows keep where they are stored.
+fn layers_after_save(
+    schedule: &OnCallScheduleRecord,
+    plan: &ScheduleLayersSavePlan,
+) -> Vec<StoredScheduleLayer> {
+    let deleted_layers: HashSet<&str> = plan
+        .layer_deletes
+        .iter()
+        .map(|layer| layer.id.as_str())
+        .collect();
+    let deleted_rows: HashSet<&str> = plan
+        .layer_user_deletes
+        .iter()
+        .map(|row| row.id.as_str())
+        .collect();
+    let layer_places: HashMap<&str, i32> = plan
+        .layer_order_updates
+        .iter()
+        .map(|write| (write.layer.id.as_str(), write.order))
+        .collect();
+    let row_turns: HashMap<&str, i32> = plan
+        .layer_user_order_updates
+        .iter()
+        .map(|write| (write.layer_user.id.as_str(), write.order))
+        .collect();
+    let mut layers: Vec<StoredScheduleLayer> = Vec::with_capacity(schedule.layers.len());
+    for stored in &schedule.layers {
+        let layer_id = stored.id.to_lowercase();
+        if deleted_layers.contains(layer_id.as_str()) {
+            continue;
+        }
+        let mut layer = stored.clone();
+        layer.order = layer_places
+            .get(layer_id.as_str())
+            .copied()
+            .unwrap_or(layer.order);
+        layer
+            .layer_users
+            .retain(|row| !deleted_rows.contains(row.id.to_lowercase().as_str()));
+        for row in &mut layer.layer_users {
+            row.order = row_turns
+                .get(row.id.to_lowercase().as_str())
+                .copied()
+                .unwrap_or(row.order);
+        }
+        layer.layer_users.extend(
+            plan.layer_user_creates
+                .iter()
+                .filter(|create| create.layer_id == layer_id)
+                .map(|create| StoredScheduleLayerUser {
+                    id: Uuid::new_v4().to_string(),
+                    user_id: create.user_id.clone(),
+                    order: create.order,
+                }),
+        );
+        layers.push(layer);
+    }
+    layers
+}
+
+/// `POST /on-call-duty-policy-schedule/:id/save-layers` (`ScheduleLayersSave.save`): the
+/// changes made on a schedule's Layers page - who takes turns in each layer and in what order,
+/// the layers' priority, the layers deleted - saved at once, to the version they were made
+/// to (409 once the layers changed since).
 async fn save_schedule_layers(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<SaveLayersRequest>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
-    assert_credential_can_write(&props)?;
-    // `ScheduleLayersSaveUtil.parseRequest`: a version, of at most 200 characters as
-    // JavaScript counts them (UTF-16 units).
-    let based_on_version = body
-        .based_on_version
-        .filter(|version| !version.trim().is_empty() && version.encode_utf16().count() <= 200)
-        .ok_or_else(|| {
-            DomainError::BadData(
-                "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
-                    .to_string(),
-            )
-        })?;
-    let sched_id = parse_uuid(&id, "Invalid schedule ID.")?;
-    let existing = state
-        .oncall_store
-        .get_schedule(&sched_id)
-        .await?
-        .filter(|s| s.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("On-call schedule not found.".to_string()))?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    let sched_id = validate_route_id(&id)?;
+    let body = body.map_or_else(|| Value::Object(serde_json::Map::new()), |Json(body)| body);
+    let request = parse_save_layers_request(&body).map_err(DomainError::BadData)?;
 
-    // A save made to layers that changed since is refused before what it changes is asked
-    // of the caller (`ScheduleLayersSave.save`: assertVersion, then checkPermissions).
-    if ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&existing)) != based_on_version
-    {
-        return Err(DomainError::Conflict(LAYERS_CONFLICT.to_string()));
-    }
-    if !holds_any_permission(&props, &project_id, SCHEDULE_LAYER_EDIT_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to edit schedule layers.".to_string(),
+    // 1. The schedule, as the caller reads it.
+    ONCALL_SCHEDULE_READ.assert_held(&props, &project_id, "read")?;
+    let existing = read_schedule_of_project(&state, &sched_id, &project_id).await?;
+
+    // 2. The layers and their people as they are saved, at the version the save was made to:
+    // a save made to layers that changed since is refused before what it changes is asked of
+    // the caller.
+    let stored = schedule_layers_state_of(&existing);
+    if ScheduleLayersSaveUtil::get_version(&stored) != request.based_on_version {
+        return Err(DomainError::Conflict(
+            SCHEDULE_LAYERS_CONFLICT_MESSAGE.to_string(),
         ));
     }
 
-    // `ScheduleLayersSaveUtil.plan`: a save names layers the schedule has, and changes their
-    // order and who takes turns in them - never what a layer is (its name, rotation, hours
-    // or holiday calendar), which only the layer's own edit changes.
-    let mut layers = Vec::with_capacity(body.layers.len());
-    for mut layer in body.layers {
-        let layer_id = layer.id.trim().to_lowercase();
-        let stored = existing
-            .layers
-            .iter()
-            .find(|stored| stored.id.eq_ignore_ascii_case(&layer_id))
-            .ok_or_else(|| {
-                DomainError::BadData(format!(
-                    "{layer_id} is not a layer of this schedule. Read its layers again and save your changes to them."
-                ))
-            })?;
-        layer.id = stored.id.clone();
-        layer.name = stored.name.clone();
-        layer.config = stored.config.clone();
-        layer.holiday_calendar_id = stored.holiday_calendar_id.clone();
-        layers.push(layer);
+    // 3. What the save writes: nothing, for a save that changes nothing.
+    let plan = plan_save_layers(&stored, &request).map_err(DomainError::BadData)?;
+    if plan.is_empty() {
+        let version = ScheduleLayersSaveUtil::get_version(&stored);
+        return Ok(json_no_cache(&plan.result(version)));
     }
 
-    let updated_state = state
-        .oncall_store
-        .compare_and_save_schedule_layers(&existing.id, &based_on_version, layers)
-        .await?;
-    let new_version = ScheduleLayersSaveUtil::get_version(&updated_state);
+    // 4. The permission each change takes.
+    check_layers_save(&state, &props, &project_id, &plan).await?;
 
-    Ok(json_no_cache(&json!({
-        "scheduleId": existing.id,
-        "version": new_version,
-        "layerCount": updated_state.layers.len(),
-        "layerUserCount": updated_state.layer_users.len(),
-    })))
+    // 5. Written at once, held to the version.
+    let saved = state
+        .oncall_store
+        .compare_and_save_schedule_layers(
+            &existing.id,
+            &request.based_on_version,
+            layers_after_save(&existing, &plan),
+        )
+        .await?;
+    let version = ScheduleLayersSaveUtil::get_version(&saved);
+    Ok(json_no_cache(&plan.result(version)))
 }
 
 // ============================================================================

@@ -19,6 +19,7 @@ use ou_domain_incidents::escalation::{
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
 use ou_domain_incidents::page_links::{is_valid_page_link_token, sign_page_link_token};
+use ou_domain_incidents::schedule_layers_save::unchanged_request;
 use ou_domain_incidents::schedule_math::ScheduleLayersState;
 use ou_domain_incidents::schedule_math::{
     DailyRestriction, HolidayDates, LayerConfig, RestrictionTimes, RestrictionType,
@@ -652,6 +653,11 @@ fn message_of(body: &Value) -> &str {
     body["message"].as_str().unwrap_or_default()
 }
 
+/// A save of `schedule`'s layers that changes nothing (`requestToJSON(getUnchangedRequest)`).
+fn unchanged_layers(schedule: &OnCallScheduleRecord) -> Result<Value, serde_json::Error> {
+    serde_json::to_value(unchanged_request(&schedule_layers_state_of(schedule)))
+}
+
 // ============================================================================
 // Test pages answered from the On-Call app (OnCallTestPageAPI.ts)
 // ============================================================================
@@ -880,19 +886,23 @@ async fn time_logs_and_schedule_layers_ask_their_tables_permissions() -> TestRes
         "You do not have permission to read this project's on-call time logs."
     );
 
-    // A project member edits a schedule's layers; who may only edit policies does not.
+    // A project member changes the turn order of a schedule's layer; who may only edit
+    // policies may not even read the schedule.
     let schedule = w.schedule(&[ADMIN, MEMBER]).await?;
-    let version = ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&schedule));
-    let save = json!({ "version": version, "layers": schedule.layers });
+    let mut save = unchanged_layers(&schedule)?;
+    if let Some(users) = save["layers"][0]["users"].as_array_mut() {
+        users.reverse();
+    }
     let uri = format!("/on-call-duty-policy-schedule/{SCHEDULE}/save-layers");
     let (status, body) = w.post(&uri, Who::Editor, save.clone()).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         message_of(&body),
-        "You do not have permission to edit schedule layers."
+        "You do not have permission to read on-call schedules. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, On-Call Admin, On-Call Member, On-Call Viewer, Read On-Call Schedule."
     );
     let (status, body) = w.post(&uri, Who::Member, save).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["movedLayerUsers"], 2);
     Ok(())
 }
 
@@ -2366,58 +2376,40 @@ async fn layers_are_saved_on_the_version_they_were_read_at() -> TestResult {
     let schedule = w.schedule(&[ADMIN, MEMBER]).await?;
     let version = ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&schedule));
     let uri = format!("/on-call-duty-policy-schedule/{SCHEDULE}/save-layers");
+    let made_to = |based_on: Value| -> Result<Value, Box<dyn std::error::Error>> {
+        let mut save = unchanged_layers(&schedule)?;
+        save["basedOnVersion"] = based_on;
+        Ok(save)
+    };
 
     // Saved changes are sent with the version they were made to, as Node names it.
-    let (status, body) = w
-        .post(
-            &uri,
-            Who::Member,
-            json!({ "basedOnVersion": version, "layers": schedule.layers }),
-        )
-        .await?;
+    let (status, body) = w.post(&uri, Who::Member, made_to(json!(version))?).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, body) = w
-        .post(&uri, Who::Member, json!({ "layers": schedule.layers }))
-        .await?;
+    let mut unversioned = made_to(Value::Null)?;
+    if let Some(save) = unversioned.as_object_mut() {
+        save.remove("basedOnVersion");
+    }
+    let (status, body) = w.post(&uri, Who::Member, unversioned).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         message_of(&body),
         "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
     );
-    let (status, _) = w
-        .post(
-            &uri,
-            Who::Member,
-            json!({ "basedOnVersion": "  ", "layers": schedule.layers }),
-        )
-        .await?;
+    let (status, _) = w.post(&uri, Who::Member, made_to(json!("  "))?).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = w
-        .post(
-            &uri,
-            Who::Member,
-            json!({ "basedOnVersion": "v".repeat(201), "layers": schedule.layers }),
-        )
+        .post(&uri, Who::Member, made_to(json!("v".repeat(201)))?)
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     // 200 characters as JavaScript counts them, though more bytes: a version, if not this one.
     let (status, _) = w
-        .post(
-            &uri,
-            Who::Member,
-            json!({ "basedOnVersion": "\u{e9}".repeat(200), "layers": schedule.layers }),
-        )
+        .post(&uri, Who::Member, made_to(json!("\u{e9}".repeat(200)))?)
         .await?;
     assert_eq!(status, StatusCode::CONFLICT);
 
-    // Changes made to layers that changed since are refused first, whoever sends them.
-    let (status, body) = w
-        .post(
-            &uri,
-            Who::Editor,
-            json!({ "basedOnVersion": "stale", "layers": schedule.layers }),
-        )
-        .await?;
+    // Changes made to layers that changed since are refused before what they change is asked
+    // of the caller - once the caller has read the schedule.
+    let (status, body) = w.post(&uri, Who::Viewer, made_to(json!("stale"))?).await?;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         message_of(&body),
@@ -2431,7 +2423,7 @@ async fn layers_are_saved_on_the_version_they_were_read_at() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(message_of(&body), "On-call schedule not found.");
+    assert_eq!(message_of(&body), "On-Call Schedule not found.");
     Ok(())
 }
 
@@ -3090,7 +3082,7 @@ async fn the_schedule_reads_refuse_a_range_or_schedule_they_cannot_read() -> Tes
         )
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(message_of(&body), "On-call schedule not found.");
+    assert_eq!(message_of(&body), "On-Call Schedule not found.");
     Ok(())
 }
 
@@ -3299,6 +3291,15 @@ impl OnCallStore for RacedStore {
     ) -> Result<ScheduleLayersState, DomainError> {
         self.inner
             .compare_and_save_schedule_layers(schedule_id, expected_version, new_layers)
+            .await
+    }
+    async fn find_project_member_ids(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<std::collections::HashSet<String>, DomainError> {
+        self.inner
+            .find_project_member_ids(project_id, user_ids)
             .await
     }
     async fn list_overrides(
@@ -4509,43 +4510,33 @@ async fn the_timeline_serves_a_window_it_can_read() -> TestResult {
 }
 
 /// A save of a schedule's layers changes their order and who takes turns in them, as Node's
-/// does - never what a layer is: a layer the schedule does not have is refused, and the
-/// rotation, hours and holiday calendar sent with one are not what is kept.
+/// does - never what a layer is: a layer the schedule does not have is refused, and a name,
+/// rotation or holiday calendar sent with one is not read.
 #[tokio::test]
 async fn saving_layers_keeps_what_each_layer_is() -> TestResult {
     let w = world().await?;
     let schedule = w.schedule(&[ADMIN, MEMBER]).await?;
-    let version = ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&schedule));
     let uri = format!("/on-call-duty-policy-schedule/{SCHEDULE}/save-layers");
 
-    let mut unknown = schedule.layers.clone();
-    unknown[0].id = MISSING.to_uppercase();
-    let (status, body) = w
-        .post(
-            &uri,
-            Who::Member,
-            json!({ "basedOnVersion": version, "layers": unknown }),
-        )
-        .await?;
+    let mut unknown = unchanged_layers(&schedule)?;
+    unknown["layers"][0]["layerId"] = json!(MISSING.to_uppercase());
+    let (status, body) = w.post(&uri, Who::Member, unknown).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         message_of(&body),
         format!("{MISSING} is not a layer of this schedule. Read its layers again and save your changes to them.")
     );
 
-    let mut changed = schedule.layers.clone();
-    changed[0].id = LAYER.to_uppercase();
-    changed[0].name = "Renamed".to_string();
-    changed[0].config.rotation = RotationInterval::new(RotationUnit::Year, 300_000);
-    changed[0].holiday_calendar_id = Some(CALENDAR.to_string());
-    changed[0].layer_users.reverse();
-    let (status, body) = w
-        .post(
-            &uri,
-            Who::Member,
-            json!({ "basedOnVersion": version, "layers": changed }),
-        )
-        .await?;
+    let mut changed = unchanged_layers(&schedule)?;
+    let layer = &mut changed["layers"][0];
+    layer["layerId"] = json!(LAYER.to_uppercase());
+    layer["name"] = json!("Renamed");
+    layer["rotation"] = json!({ "intervalType": "Year", "intervalCount": 300_000 });
+    layer["holidayCalendarId"] = json!(CALENDAR);
+    if let Some(users) = layer["users"].as_array_mut() {
+        users.reverse();
+    }
+    let (status, body) = w.post(&uri, Who::Member, changed).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let saved = w.store.get_schedule(SCHEDULE).await?.ok_or("no schedule")?;
     let layer = saved.layers.first().ok_or("no layer")?;
@@ -4558,7 +4549,14 @@ async fn saving_layers_keeps_what_each_layer_is() -> TestResult {
         ),
         (LAYER, "Layer", &schedule.layers[0].config, &None)
     );
-    assert_eq!(layer.layer_users, changed[0].layer_users);
+    let mut turns = schedule.layers[0].layer_users.clone();
+    turns.reverse();
+    for (turn, row) in (1..).zip(turns.iter_mut()) {
+        row.order = turn;
+    }
+    let mut saved_turns = layer.layer_users.clone();
+    saved_turns.sort_by_key(|row| row.order);
+    assert_eq!(saved_turns, turns);
     Ok(())
 }
 

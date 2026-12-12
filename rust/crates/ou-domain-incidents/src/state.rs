@@ -256,6 +256,10 @@ pub const AUTHENTICATION_REQUIRED_MESSAGE: &str =
 /// in Node only an MCP client connected with read-only access holds one.
 pub const READ_ONLY_CREDENTIAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
 
+/// `ScheduleLayersSave.CONFLICT_MESSAGE`: a save of a schedule's layers made to layers that
+/// changed after the caller read them.
+pub const SCHEDULE_LAYERS_CONFLICT_MESSAGE: &str = "Someone else changed the layers of this schedule after you opened it, so your changes were not saved. Reload to see their changes, then make yours again.";
+
 /// What refusing a caller with no rights in the request's project says (`CommonAPI`).
 const NOT_AUTHORIZED_IN_PROJECT_MESSAGE: &str =
     "You are not authorized to access this project's data.";
@@ -2671,6 +2675,16 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         new_layers: Vec<StoredScheduleLayer>,
     ) -> Result<ScheduleLayersState, DomainError>;
 
+    /// The users among `user_ids` who are members of `project_id`, lower-cased
+    /// (`ProjectScopedReferenceValidator.findProjectMemberIds`): a membership in any of its
+    /// teams makes one, an invitation still pending included - the people the dashboard's
+    /// pickers offer.
+    async fn find_project_member_ids(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashSet<String>, DomainError>;
+
     /// Lists overrides in `project_id`.
     async fn list_overrides(
         &self,
@@ -2855,12 +2869,23 @@ pub struct InMemoryOnCallStore {
     execution_timelines: RwLock<Vec<crate::escalation::ExecutionLogTimelineRecord>>,
     user_on_call_logs: RwLock<HashMap<String, crate::escalation::UserOnCallLogRecord>>,
     user_on_call_timelines: RwLock<HashMap<String, crate::escalation::UserOnCallLogTimelineRecord>>,
+    /// The members of each project, by project id.
+    project_members: RwLock<HashMap<String, HashSet<String>>>,
 }
 
 impl InMemoryOnCallStore {
     /// Creates an empty in-memory on-call store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Makes `user_id` a member of `project_id`, as a membership of one of its teams does.
+    pub fn add_project_member(&self, project_id: &str, user_id: &str) {
+        self.project_members
+            .write()
+            .entry(project_id.to_lowercase())
+            .or_default()
+            .insert(user_id.to_lowercase());
     }
 }
 
@@ -3014,11 +3039,25 @@ impl OnCallStore for InMemoryOnCallStore {
             crate::schedule_math::ScheduleLayersSaveUtil::get_version(&current_state);
         if current_version != expected_version {
             return Err(DomainError::Conflict(
-                "Someone else changed these schedule layers after you loaded them. Reload the layers and save your changes again.".to_string(),
+                SCHEDULE_LAYERS_CONFLICT_MESSAGE.to_string(),
             ));
         }
         sched.layers = new_layers;
         Ok(schedule_layers_state_of(sched))
+    }
+
+    async fn find_project_member_ids(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashSet<String>, DomainError> {
+        let members = self.project_members.read();
+        let project = members.get(&project_id.to_lowercase());
+        Ok(user_ids
+            .iter()
+            .map(|user_id| user_id.to_lowercase())
+            .filter(|user_id| project.is_some_and(|members| members.contains(user_id)))
+            .collect())
     }
 
     async fn list_overrides(
