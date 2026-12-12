@@ -1561,12 +1561,14 @@ pub struct PrecompressedAsset {
     pub content_type: &'static str,
     /// Chosen `Content-Encoding` (`Some("br")`, `Some("gzip")`, or `None`).
     pub content_encoding: Option<&'static str>,
-    /// Whether `Vary: Accept-Encoding` MUST be emitted (true whenever `.br`/`.gz` siblings exist or on-the-fly gzip applied).
+    /// Whether `Vary: Accept-Encoding` MUST be emitted: whenever `.br`/`.gz` siblings exist, or the
+    /// body is one nginx's gzip would compress for a browser that takes gzip.
     pub vary_accept_encoding: bool,
 }
 
 /// Serves a file from `root` with sibling `.br` / `.gz` negotiation (`compressed_mtime >= orig_mtime`),
-/// falling back to on-the-fly level-5 gzip for compressible bodies `>= 1000` bytes.
+/// falling back to on-the-fly level-5 gzip for compressible bodies `>= 1000` bytes, as nginx's
+/// gzip compressed a file the App sent as it is.
 pub fn serve_precompressed_file(
     root: &Path,
     request_path: &str,
@@ -1598,51 +1600,40 @@ pub fn serve_precompressed_file(
     }
 
     let accepted = accepted_encodings(accept_encoding);
-    let asset = if !available.is_empty() {
-        let chosen = accepted
-            .iter()
-            .find_map(|req_enc| available.iter().find(|(a, _)| a == req_enc));
-        if let Some((enc, path)) = chosen {
-            let bytes = std::fs::read(path).ok()?;
-            PrecompressedAsset {
-                body: Bytes::from(bytes),
-                content_type,
-                content_encoding: Some(enc.as_str()),
-                vary_accept_encoding: true,
-            }
-        } else {
-            let bytes = std::fs::read(&orig_path).ok()?;
-            PrecompressedAsset {
-                body: Bytes::from(bytes),
-                content_type,
-                content_encoding: None,
-                vary_accept_encoding: true,
-            }
-        }
-    } else {
-        let raw = std::fs::read(&orig_path).ok()?;
-        if raw.len() >= GZIP_MIN_LENGTH_BYTES && accepted.contains(&PrecompressedEncoding::Gzip) {
-            if let Some(gz) = gzip_bytes_level5(&raw) {
-                PrecompressedAsset {
-                    body: Bytes::from(gz),
+    let chosen = accepted
+        .iter()
+        .find_map(|wanted| available.iter().find(|(encoding, _)| encoding == wanted));
+    let asset = match chosen {
+        Some((encoding, sibling)) => PrecompressedAsset {
+            body: Bytes::from(std::fs::read(sibling).ok()?),
+            content_type,
+            content_encoding: Some(encoding.as_str()),
+            vary_accept_encoding: true,
+        },
+        // Sent as it is, as the App sent it through nginx's gzip: compressed when it is at
+        // least gzip_min_length and the browser takes gzip (every compressible extension's type
+        // is in gzip_types), and said to vary by Accept-Encoding whether or not (gzip_vary) -
+        // as it is anyway where it has encodings beside it.
+        None => {
+            let raw = std::fs::read(&orig_path).ok()?;
+            let gzip_eligible = raw.len() >= GZIP_MIN_LENGTH_BYTES;
+            let gzipped = (gzip_eligible && accepted.contains(&PrecompressedEncoding::Gzip))
+                .then(|| gzip_bytes_level5(&raw))
+                .flatten();
+            let vary_accept_encoding = gzip_eligible || !available.is_empty();
+            match gzipped {
+                Some(gzipped) => PrecompressedAsset {
+                    body: Bytes::from(gzipped),
                     content_type,
                     content_encoding: Some("gzip"),
                     vary_accept_encoding: true,
-                }
-            } else {
-                PrecompressedAsset {
+                },
+                None => PrecompressedAsset {
                     body: Bytes::from(raw),
                     content_type,
                     content_encoding: None,
-                    vary_accept_encoding: false,
-                }
-            }
-        } else {
-            PrecompressedAsset {
-                body: Bytes::from(raw),
-                content_type,
-                content_encoding: None,
-                vary_accept_encoding: false,
+                    vary_accept_encoding,
+                },
             }
         }
     };

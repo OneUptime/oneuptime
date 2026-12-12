@@ -311,3 +311,52 @@ fn accept_encoding_parameters_are_read_as_node_reads_them() {
         vec![PrecompressedEncoding::Brotli, PrecompressedEncoding::Gzip]
     );
 }
+
+/// Un-gzips `body`.
+fn gunzip(body: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+    use std::io::Read;
+
+    let mut plain = Vec::new();
+    flate2::read::GzDecoder::new(body).read_to_end(&mut plain)?;
+    Ok(plain)
+}
+
+/// A file the App sends as it is - none of its encodings is one the browser takes - goes
+/// through nginx's gzip (`gzip_min_length 1000`, `gzip_vary on`, every compressible extension's
+/// type in `gzip_types`): compressed for a browser that takes gzip, and said to vary by
+/// Accept-Encoding whether or not it is.
+#[tokio::test]
+async fn a_file_sent_as_it_is_is_gzipped_and_varied_as_nginx_does() -> TestResult {
+    use ou_frontend_host::ingress::serve_precompressed_file;
+
+    let dir = tempfile::tempdir()?;
+    let big = "console.log('at least gzip_min_length');\n".repeat(40);
+    std::fs::write(dir.path().join("only-br.js"), &big)?;
+    std::fs::write(dir.path().join("only-br.js.br"), b"brotli")?;
+    std::fs::write(dir.path().join("plain.js"), &big)?;
+    std::fs::write(dir.path().join("small.js"), "console.log(1);")?;
+    let cache_control = "public, max-age=0, must-revalidate";
+
+    // Only a .br beside it, for a browser that takes gzip and not brotli.
+    let gzipped = serve_precompressed_file(dir.path(), "only-br.js", Some("gzip, br;q=0"), cache_control)
+        .ok_or("only-br.js")?;
+    assert_eq!(header_of(&gzipped, "content-encoding").as_deref(), Some("gzip"));
+    assert_eq!(header_of(&gzipped, "vary").as_deref(), Some("Accept-Encoding"));
+    let body = axum::body::to_bytes(gzipped.into_body(), usize::MAX).await?;
+    assert_eq!(gunzip(&body)?, big.as_bytes());
+
+    // Nothing beside it, for a browser that takes no gzip: as it is, varied all the same.
+    let as_it_is = serve_precompressed_file(dir.path(), "plain.js", Some("identity"), cache_control)
+        .ok_or("plain.js")?;
+    assert_eq!(header_of(&as_it_is, "content-encoding"), None);
+    assert_eq!(header_of(&as_it_is, "vary").as_deref(), Some("Accept-Encoding"));
+    assert_eq!(body_text(as_it_is).await?, big);
+
+    // Under gzip_min_length nginx compresses nothing, and says nothing of it.
+    let small = serve_precompressed_file(dir.path(), "small.js", Some("gzip"), cache_control)
+        .ok_or("small.js")?;
+    assert_eq!(header_of(&small, "content-encoding"), None);
+    assert_eq!(header_of(&small, "vary"), None);
+    assert_eq!(body_text(small).await?, "console.log(1);");
+    Ok(())
+}
