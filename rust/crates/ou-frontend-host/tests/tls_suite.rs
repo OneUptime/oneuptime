@@ -3,29 +3,38 @@
 //! checks it, and the listeners, PROXY protocol and certificates as nginx serves them.
 
 use ou_frontend_host::tls::{
-    certificate_covers_host, compile_certified_key, generate_self_signed_with_window,
-    normalize_hostname, parse_certificate_ndjson, parse_pem_blocks, parse_proxy_protocol,
-    parse_ssl_ecdh_curve, parse_x509_der, summarize_tls_policy, validate_own_cert_files,
-    validate_own_cert_pem, CertFindingLevel, CertificatePairPem, CertificateSource, CidrEntry,
+    certificate_covers_host, compile_certified_key, fetch_certificates_ndjson,
+    generate_self_signed_with_window, normalize_hostname, parse_certificate_ndjson,
+    parse_pem_blocks, parse_proxy_protocol, parse_ssl_ecdh_curve, parse_x509_der,
+    summarize_tls_policy, validate_own_cert_files, validate_own_cert_pem, AcmeChallengeStore,
+    AcmeClient, AcmeConfig, AcmeOrderDecision, CertFindingLevel, CertificatePairPem,
+    CertificateSource, CertificateSyncResult, CidrEntry, CloudflareDns01Provider, Dns01Provider,
     IngressReadiness, KeyExchangeGroup, ListenerRole, ListenerTopology, NdjsonCertRecord,
-    OwnCertValidation, ParsedX509Info, ProxyProtocolHeader, ProxyProtocolVersion, SniCertResolver,
-    TlsAccessLogFields, TlsError, TlsPolicy, TlsProtocolPolicy, TrustedProxyAllowlist,
-    SECP384R1MLKEM1024, SECP521R1,
+    OwnCertValidation, ParsedX509Info, ProxyProtocolHeader, ProxyProtocolVersion,
+    Route53Dns01Provider, SniCertResolver, TlsAccessLogFields, TlsError, TlsPolicy,
+    TlsProtocolPolicy, TrustedProxyAllowlist, ACME_ON_DEMAND_WINDOW, LETS_ENCRYPT_ORDER_BUDGET,
+    LETS_ENCRYPT_ORDER_WINDOW, SECP384R1MLKEM1024, SECP521R1,
 };
 
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+use ou_cache::{DistributedLock, LocalCacheBackend};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
     ClientConfig, ClientConnection, DigitallySignedStruct, NamedGroup, PeerMisbehaved,
     ServerConnection, SignatureScheme,
 };
+use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tempfile::tempdir;
+use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1914,5 +1923,173 @@ fn feed_records_without_a_source_are_acme_certificates() -> TestResult {
     let readiness = IngressReadiness::default();
     assert!(readiness.is_live());
     assert!(!readiness.has_completed_first_sync());
+    Ok(())
+}
+
+// ============================================================================
+// The certificate feed and ACME, against what their servers answer
+// ============================================================================
+
+const FEED_LINE: &str =
+    "{\"domain\":\"a.example.com\",\"certificate\":\"c\",\"privateKey\":\"k\"}\n";
+
+/// Serves `app` on a loopback port of its own, for as long as the test runs.
+async fn serve(app: Router) -> Result<String, Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok(format!("http://{address}"))
+}
+
+/// The feed is refused with the shipped cluster secret, and says so when the app cannot
+/// be reached or its answer read; an answer without an ETag gets the SHA-256 of its body.
+#[tokio::test]
+async fn the_certificate_feed_says_why_it_failed() -> TestResult {
+    let base = serve(
+        Router::new()
+            .route("/feed", get(|| async { FEED_LINE }))
+            .route(
+                "/garbled",
+                get(|| async { ([(http::header::CONTENT_ENCODING, "gzip")], "not gzip") }),
+            ),
+    )
+    .await?;
+    let secret = "a-cluster-secret-of-this-install-0123456789";
+    let timeout = Duration::from_secs(5);
+
+    let shipped = fetch_certificates_ndjson(&format!("{base}/feed"), "", None, timeout).await;
+    assert!(matches!(shipped, Err(TlsError::Sync(_))), "{shipped:?}");
+
+    let fetched =
+        fetch_certificates_ndjson(&format!("{base}/feed"), secret, Some(""), timeout).await?;
+    let etag = format!("\"{}\"", hex::encode(Sha256::digest(FEED_LINE.as_bytes())));
+    match fetched {
+        CertificateSyncResult::Updated { etag: got, records } => {
+            assert_eq!(got, etag);
+            assert_eq!(records.len(), 1);
+        }
+        CertificateSyncResult::NotModified => return Err("expected records".into()),
+    }
+
+    let garbled =
+        fetch_certificates_ndjson(&format!("{base}/garbled"), secret, None, timeout).await;
+    assert!(matches!(garbled, Err(TlsError::Sync(_))), "{garbled:?}");
+
+    let closed = TcpListener::bind("127.0.0.1:0").await?;
+    let nobody = format!("http://{}/feed", closed.local_addr()?);
+    drop(closed);
+    let refused = fetch_certificates_ndjson(&nobody, secret, None, timeout).await;
+    assert!(matches!(refused, Err(TlsError::Sync(_))), "{refused:?}");
+    Ok(())
+}
+
+/// The DNS providers' defaults are the providers' own APIs; Cloudflare's answer without a
+/// record ID is an error, not a record.
+#[tokio::test]
+async fn dns_providers_default_to_their_apis_and_need_a_record_id() -> TestResult {
+    let cloudflare = CloudflareDns01Provider::new("zone", "token", None)?;
+    assert!(
+        format!("{cloudflare:?}").contains("api_base: \"https://api.cloudflare.com/client/v4\"")
+    );
+    let route53 = Route53Dns01Provider::new("Z1", "AKID", "SECRET", None)?;
+    assert!(format!("{route53:?}").contains("endpoint_base: \"https://route53.amazonaws.com\""));
+
+    let base = serve(Router::new().route(
+        "/cf/zones/{zone}/dns_records",
+        post(|| async { Json(serde_json::json!({ "result": {} })) }),
+    ))
+    .await?;
+    let without_id = CloudflareDns01Provider::new("zone", "token", Some(format!("{base}/cf")))?;
+    let created = without_id.create_txt_record("a.example.com", "txt").await;
+    assert!(
+        matches!(&created, Err(TlsError::Acme(message)) if message == "Cloudflare response missing result.id"),
+        "{created:?}"
+    );
+    Ok(())
+}
+
+/// A domain is ordered again only after the 15-minute window; at Let's Encrypt, the 301st
+/// order in 3 hours waits until the first is 3 hours old; elsewhere there is no budget.
+#[tokio::test]
+async fn acme_orders_wait_out_the_cooldown_and_lets_encrypts_budget() -> TestResult {
+    let lock = Arc::new(LocalCacheBackend::new(4096));
+    let acme = AcmeClient::new(
+        AcmeConfig::default(),
+        AcmeChallengeStore::new(),
+        lock.clone(),
+        None,
+    )?;
+    let debug = format!("{acme:?}");
+    assert!(debug.contains("uses_le_budget: true"), "{debug}");
+    assert!(debug.contains("has_dns_provider: false"), "{debug}");
+    assert_eq!(acme.build_eab_jws("{}")?, None);
+    let no_provider = acme
+        .run_dns01_lifecycle("a.example.com", "key-authorization")
+        .await;
+    assert!(
+        matches!(&no_provider, Err(TlsError::Acme(message)) if message == "no ACME DNS-01 provider configured"),
+        "{no_provider:?}"
+    );
+
+    let t0 = Instant::now();
+    let order = |domain: String, at: Instant| {
+        let acme = &acme;
+        let lock = lock.clone();
+        async move {
+            let (decision, lease) = acme.try_begin_order(&domain, at).await?;
+            if let Some(lease) = lease {
+                lock.release(&lease).await?;
+            }
+            Ok::<_, Box<dyn std::error::Error>>(decision)
+        }
+    };
+    assert_eq!(
+        order("a.example.com".into(), t0).await?,
+        AcmeOrderDecision::Proceed
+    );
+    let window = ACME_ON_DEMAND_WINDOW;
+    assert_eq!(
+        order("a.example.com".into(), t0 + window - Duration::from_secs(1)).await?,
+        AcmeOrderDecision::InCooldownWindow
+    );
+    let later = t0 + window;
+    assert_eq!(
+        order("a.example.com".into(), later).await?,
+        AcmeOrderDecision::Proceed
+    );
+    for i in 2..LETS_ENCRYPT_ORDER_BUDGET {
+        assert_eq!(
+            order(format!("d{i}.example.com"), later).await?,
+            AcmeOrderDecision::Proceed
+        );
+    }
+    assert_eq!(
+        order("late.example.com".into(), later).await?,
+        AcmeOrderDecision::BudgetExhausted
+    );
+    assert_eq!(
+        order("late.example.com".into(), t0 + LETS_ENCRYPT_ORDER_WINDOW).await?,
+        AcmeOrderDecision::Proceed
+    );
+
+    let elsewhere = AcmeClient::new(
+        AcmeConfig {
+            directory_url: "https://acme.example.org/directory".to_string(),
+            ..AcmeConfig::default()
+        },
+        AcmeChallengeStore::new(),
+        Arc::new(LocalCacheBackend::new(16)),
+        None,
+    )?;
+    assert!(!elsewhere.config().uses_lets_encrypt_budget());
+    let (decision, _) = elsewhere.try_begin_order("a.example.com", t0).await?;
+    assert_eq!(decision, AcmeOrderDecision::Proceed);
+
+    let unparsable = AcmeConfig {
+        directory_url: "not a url".to_string(),
+        ..AcmeConfig::default()
+    };
+    assert!(matches!(unparsable.validate(), Err(TlsError::Acme(message))
+        if message.starts_with("invalid ACME_DIRECTORY_URL: ")));
     Ok(())
 }
