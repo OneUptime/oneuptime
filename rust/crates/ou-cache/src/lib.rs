@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use fred::prelude::*;
 use fred::types::config::TlsConnector;
 use moka::future::Cache;
-use ou_config::{ConfigWarning, EnvSource};
+use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use parking_lot::Mutex;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use std::collections::HashMap;
@@ -57,11 +57,16 @@ impl CacheMode {
     /// certificate and its key, is configured (`ShouldRedisTlsEnable`); `*_USERNAME` and
     /// `*_PASSWORD` as credentials, percent-encoded so any character survives the URL;
     /// and `*_DB` as the database.
-    pub fn from_env(env: &EnvSource) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// A database index above 255, which `fred` cannot select (it takes the index as a
+    /// byte), is refused here, naming its setting, rather than failing later to parse.
+    pub fn from_env(env: &EnvSource) -> Result<Self, ConfigError> {
         let Some(host) = cache_setting(env, "HOST") else {
-            return Self::InProcess {
+            return Ok(Self::InProcess {
                 max_capacity: 100_000,
-            };
+            });
         };
         let mut warnings = Vec::new();
         let scheme = if cache_tls_enabled(env, &mut warnings) {
@@ -86,13 +91,13 @@ impl CacheMode {
             host
         };
         let port = cache_port(env, &mut warnings);
-        let database = match cache_database(env, &mut warnings) {
+        let database = match cache_database(env, &mut warnings)? {
             0 => String::new(),
             db => format!("/{db}"),
         };
-        Self::Valkey {
+        Ok(Self::Valkey {
             url: format!("{scheme}://{credentials}{host}:{port}{database}"),
-        }
+        })
     }
 }
 
@@ -132,9 +137,15 @@ fn cache_port(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> u16 {
         .unwrap_or(6379)
 }
 
-/// The database index (`RedisDb`): a whole number from 0, else 0.
-fn cache_database(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> i64 {
-    env.parse_int(&cache_setting_name(env, "DB"), 0, Some(0), None, warnings)
+/// The database index (`RedisDb`): a whole number from 0, else 0; one above 255 is an
+/// error, as `fred` selects a database by a byte where Node hands `SELECT` any index.
+fn cache_database(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Result<u8, ConfigError> {
+    let key = cache_setting_name(env, "DB");
+    let database = env.parse_int(&key, 0, Some(0), None, warnings);
+    u8::try_from(database).map_err(|_| ConfigError::InvalidValue {
+        reason: format!("database {database} is above 255, the highest this client can select"),
+        key,
+    })
 }
 
 /// `ShouldRedisTlsEnable`: `*_TLS_ENABLED`, or a CA, or a client certificate with its key.

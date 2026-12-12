@@ -379,8 +379,8 @@ async fn the_tls_setting_makes_connect_open_with_a_tls_handshake() -> TestResult
             ("VALKEY_PORT", port.as_str()),
             ("VALKEY_TLS_ENABLED", "true"),
         ])) {
-            CacheMode::Valkey { url } => url,
-            CacheMode::InProcess { .. } => String::new(),
+            Ok(CacheMode::Valkey { url }) => url,
+            _ => String::new(),
         }
     })
     .await?;

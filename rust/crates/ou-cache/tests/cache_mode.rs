@@ -4,33 +4,34 @@
 
 use fred::prelude::Config;
 use ou_cache::CacheMode;
-use ou_config::EnvSource;
+use ou_config::{ConfigError, EnvSource};
 use std::net::SocketAddr;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn valkey_url(pairs: &[(&str, &str)]) -> Result<String, Box<dyn std::error::Error>> {
-    match CacheMode::from_env(&EnvSource::from_pairs(pairs.iter().copied())) {
+    match CacheMode::from_env(&EnvSource::from_pairs(pairs.iter().copied()))? {
         CacheMode::Valkey { url } => Ok(url),
         other => Err(format!("expected Valkey mode, got {other:?}").into()),
     }
 }
 
 #[test]
-fn no_cache_host_means_the_in_process_cache() {
+fn no_cache_host_means_the_in_process_cache() -> TestResult {
     let in_process = CacheMode::InProcess {
         max_capacity: 100_000,
     };
-    assert_eq!(CacheMode::from_env(&EnvSource::new()), in_process);
+    assert_eq!(CacheMode::from_env(&EnvSource::new())?, in_process);
     // Compose writes every listed variable, unset ones as empty strings.
     assert_eq!(
         CacheMode::from_env(&EnvSource::from_pairs([
             ("VALKEY_HOST", ""),
             ("REDIS_HOST", "  "),
             ("VALKEY_PORT", "6379"),
-        ])),
+        ]))?,
         in_process
     );
+    Ok(())
 }
 
 #[test]
@@ -166,6 +167,30 @@ fn database_index_is_selected_through_the_url() -> TestResult {
         assert_eq!(
             valkey_url(&[("VALKEY_HOST", "valkey"), ("VALKEY_DB", db)])?,
             "redis://valkey:6379"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_database_above_255_is_refused_naming_its_setting() -> TestResult {
+    // fred selects a database by a byte, so it could not select one past 255.
+    let url = valkey_url(&[("VALKEY_HOST", "valkey"), ("VALKEY_DB", "255")])?;
+    assert_eq!(url, "redis://valkey:6379/255");
+    assert_eq!(Config::from_url(&url)?.database, Some(255));
+    for (name, value) in [("VALKEY_DB", "256"), ("REDIS_DB", "4096")] {
+        let refused = CacheMode::from_env(&EnvSource::from_pairs([
+            ("VALKEY_HOST", "valkey"),
+            (name, value),
+        ]));
+        assert_eq!(
+            refused,
+            Err(ConfigError::InvalidValue {
+                key: name.to_string(),
+                reason: format!(
+                    "database {value} is above 255, the highest this client can select"
+                ),
+            })
         );
     }
     Ok(())
