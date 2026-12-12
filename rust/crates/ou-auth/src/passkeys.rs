@@ -468,7 +468,7 @@ pub struct ClientDataJson {
     pub challenge: String,
     /// Origin reported by the browser.
     pub origin: String,
-    /// Optional cross-origin flag.
+    /// Whether the prompt ran in a frame of another site (not judged).
     #[serde(default)]
     pub cross_origin: Option<bool>,
 }
@@ -845,6 +845,10 @@ pub fn verify_authentication_assertion(
 }
 
 /// Parses and validates `clientDataJSON` against expected `type`, `challenge`, and `origin`.
+///
+/// `crossOrigin` is read and not judged, as `@simplewebauthn/server` (what
+/// Node verifies with) leaves it: a prompt raised in another site's frame
+/// still has to name this origin and answer this challenge.
 pub fn verify_client_data_json(
     raw_bytes: &[u8],
     expected_type: &str,
@@ -874,11 +878,6 @@ pub fn verify_client_data_json(
             "WebAuthn origin '{}' does not match expected origin '{expected_origin}'.",
             parsed.origin
         )));
-    }
-    if parsed.cross_origin == Some(true) {
-        return Err(AuthError::BadData(
-            "Cross-origin WebAuthn assertions are not permitted.".to_string(),
-        ));
     }
     Ok(parsed)
 }
@@ -2011,13 +2010,14 @@ mod tests {
             &rp.origin
         )
         .is_err());
-        assert!(verify_client_data_json(
+        // Taken from another site's frame too, as simplewebauthn takes it.
+        let framed = verify_client_data_json(
             br#"{"type":"webauthn.get","challenge":"c","origin":"https://oneuptime.example.com","crossOrigin":true}"#,
             "webauthn.get",
             "c",
-            &rp.origin
-        )
-        .is_err());
+            &rp.origin,
+        )?;
+        assert_eq!(framed.cross_origin, Some(true));
 
         assert!(parse_authenticator_data(&[0u8; 10]).is_err());
         assert!(parse_authenticator_data(&build_auth_data(&rp.rp_id, 0x41, 0, None)).is_err()); // AT set but truncated
