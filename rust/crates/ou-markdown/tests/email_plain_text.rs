@@ -2,7 +2,7 @@
 //! `EmailPlainText.fromHtml` (packages/Common/Server/Utils/Mail/EmailPlainText.ts) writes
 //! it. Every expected text here is what Node returns for the same HTML.
 
-use ou_markdown::EmailPlainText;
+use ou_markdown::{EmailPlainText, EMAIL_TRUNCATED_TEXT_NOTE};
 
 fn plain(html: &str) -> String {
     EmailPlainText::from_html(html, None)
@@ -304,4 +304,99 @@ fn a_tag_with_no_name_opens_nothing() {
 #[test]
 fn a_byte_order_mark_before_the_html_is_not_text() {
     assert_eq!(plain("\u{FEFF}<p>Hello</p>"), "Hello");
+}
+
+// ---------------------------------------------------------------------------
+// Text as JavaScript measures it: UTF-16 lengths, JavaScript's whitespace, `\p{L}\p{N}`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_label_ending_in_a_devanagari_vowel_sign_takes_no_colon() {
+    // Hindi's "Severity" and "Current State" end in a vowel sign: a mark, which
+    // `\p{L}\p{N}` leaves out though Rust's `is_alphanumeric` counts it.
+    let html = concat!(
+        r#"<p class="st-DetailCard-label">गंभीरता</p><div>गंभीर</div>"#,
+        r#"<p class="st-DetailCard-label">स्थिति</p><div>जाँच</div>"#,
+    );
+    assert_eq!(plain(html), "गंभीरता गंभीर\nस्थिति जाँच");
+}
+
+#[test]
+fn a_label_ending_in_a_character_past_u_ffff_takes_no_colon() {
+    assert_eq!(
+        plain(r#"<p class="st-DetailCard-label">Status 🚀</p><div>up</div>"#),
+        "Status 🚀 up"
+    );
+}
+
+#[test]
+fn a_text_is_measured_in_utf16_units() {
+    // 30 characters, 60 UTF-16 units: past 59, so cut.
+    let html = format!("<p>{}</p>", "😀".repeat(30));
+    assert_eq!(
+        EmailPlainText::from_html(&html, Some(59)),
+        format!("{}\n\n{EMAIL_TRUNCATED_TEXT_NOTE}", "😀".repeat(5))
+    );
+}
+
+#[test]
+fn a_cut_through_a_character_past_u_ffff_keeps_a_replacement_character() {
+    // Node keeps the first half of the character the cut goes through; it goes out as U+FFFD.
+    let html = format!("<p>{}</p>", "😀".repeat(40));
+    assert_eq!(
+        EmailPlainText::from_html(&html, Some(60)),
+        format!("{}\u{FFFD}\n\n{EMAIL_TRUNCATED_TEXT_NOTE}", "😀".repeat(5))
+    );
+}
+
+#[test]
+fn a_text_is_cut_at_its_last_line_break_in_the_second_half_of_the_room() {
+    let html = format!("<p>{}</p><p>{}</p>", "a".repeat(20), "b".repeat(60));
+    assert_eq!(
+        EmailPlainText::from_html(&html, Some(80)),
+        format!("{}\n\n{EMAIL_TRUNCATED_TEXT_NOTE}", "a".repeat(20))
+    );
+}
+
+#[test]
+fn a_line_break_right_where_the_room_ends_is_where_the_text_is_cut() {
+    // The room beside the note is 31 units; the second line break is the 32nd character.
+    let html = format!(
+        "{}<br>{}<br>{}",
+        "a".repeat(20),
+        "b".repeat(10),
+        "c".repeat(60)
+    );
+    assert_eq!(
+        EmailPlainText::from_html(&html, Some(80)),
+        format!(
+            "{}\n{}\n\n{EMAIL_TRUNCATED_TEXT_NOTE}",
+            "a".repeat(20),
+            "b".repeat(10)
+        )
+    );
+}
+
+#[test]
+fn a_text_with_no_line_break_in_the_second_half_is_cut_where_the_room_ends() {
+    let html = format!("<p>{}</p><p>{}</p>", "a".repeat(5), "b".repeat(80));
+    assert_eq!(
+        EmailPlainText::from_html(&html, Some(80)),
+        format!(
+            "{}\n\n{}\n\n{EMAIL_TRUNCATED_TEXT_NOTE}",
+            "a".repeat(5),
+            "b".repeat(24)
+        )
+    );
+}
+
+#[test]
+fn a_carriage_return_ending_a_preformatted_line_is_kept() {
+    assert_eq!(plain("<pre>a\r\nb</pre>"), "a\r\nb");
+}
+
+#[test]
+fn a_next_line_character_is_no_whitespace_to_trim() {
+    // JavaScript's trim() keeps U+0085, which Rust's trim() takes away.
+    assert_eq!(plain("<p>\u{85}x</p>"), "\u{85}x");
 }

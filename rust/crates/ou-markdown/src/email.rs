@@ -3,9 +3,9 @@
 
 use crate::escape::safe_html_escape;
 use crate::guards::{
-    cut_to_length, floor_char_boundary, hold_back_base64_data, hold_back_over_long_text,
-    hold_back_slow_markdown, parse_inline_image_data_uri, parse_markdown_video_url,
-    InlineImageMimeType, EMAIL_SLOW_MARKDOWN_LIMITS,
+    floor_char_boundary, hold_back_base64_data, hold_back_over_long_text, hold_back_slow_markdown,
+    parse_inline_image_data_uri, parse_markdown_video_url, InlineImageMimeType,
+    EMAIL_SLOW_MARKDOWN_LIMITS,
 };
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -1893,10 +1893,7 @@ impl TextWriter {
 
     /// A label's words end with a colon, unless they end in one already.
     fn end_label(&mut self) {
-        if self.buf.chars().next_back().is_some_and(|last| {
-            last.is_alphanumeric()
-                || matches!(last, ')' | ']' | '"' | '\'' | '\u{2019}' | '\u{201D}')
-        }) {
+        if self.buf.chars().next_back().is_some_and(is_word_ending) {
             self.push(":");
         }
     }
@@ -1971,6 +1968,62 @@ impl TextWriter {
         }
         self.pending_breaks = 0;
     }
+}
+
+/// The characters below U+10000 that `char::is_alphanumeric` counts and JavaScript's
+/// `[\p{L}\p{N}]` does not - the marks and symbols Unicode counts as alphabetic: Devanagari's
+/// vowel signs (Hindi "गंभीरता" ends in one), Arabic's harakat, circled letters - as inclusive
+/// ranges. Worked out with Node 26 (Unicode 17) against Rust 1.100 (Unicode 18); a character
+/// only a later Unicode assigns is left to `is_alphanumeric`.
+#[rustfmt::skip]
+const ALPHABETIC_MARKS: [(u16, u16); 156] = [
+    (0x0345, 0x0345), (0x0363, 0x036F), (0x05B0, 0x05BD), (0x05BF, 0x05BF), (0x05C1, 0x05C2),
+    (0x05C4, 0x05C5), (0x05C7, 0x05C7), (0x0610, 0x061A), (0x064B, 0x0657), (0x0659, 0x065F),
+    (0x0670, 0x0670), (0x06D6, 0x06DC), (0x06E1, 0x06E4), (0x06E7, 0x06E8), (0x06ED, 0x06ED),
+    (0x0711, 0x0711), (0x0730, 0x073F), (0x07A6, 0x07B0), (0x0816, 0x0817), (0x081B, 0x0823),
+    (0x0825, 0x0827), (0x0829, 0x082C), (0x0897, 0x0897), (0x08D4, 0x08DF), (0x08E3, 0x08E9),
+    (0x08F0, 0x0903), (0x093A, 0x093B), (0x093E, 0x094C), (0x094E, 0x094F), (0x0955, 0x0957),
+    (0x0962, 0x0963), (0x0981, 0x0983), (0x09BE, 0x09C4), (0x09C7, 0x09C8), (0x09CB, 0x09CC),
+    (0x09D7, 0x09D7), (0x09E2, 0x09E3), (0x0A01, 0x0A03), (0x0A3E, 0x0A42), (0x0A47, 0x0A48),
+    (0x0A4B, 0x0A4C), (0x0A51, 0x0A51), (0x0A70, 0x0A71), (0x0A75, 0x0A75), (0x0A81, 0x0A83),
+    (0x0ABE, 0x0AC5), (0x0AC7, 0x0AC9), (0x0ACB, 0x0ACC), (0x0AE2, 0x0AE3), (0x0AFA, 0x0AFC),
+    (0x0B01, 0x0B03), (0x0B3E, 0x0B44), (0x0B47, 0x0B48), (0x0B4B, 0x0B4C), (0x0B56, 0x0B57),
+    (0x0B62, 0x0B63), (0x0B82, 0x0B82), (0x0BBE, 0x0BC2), (0x0BC6, 0x0BC8), (0x0BCA, 0x0BCC),
+    (0x0BD7, 0x0BD7), (0x0C00, 0x0C04), (0x0C3E, 0x0C44), (0x0C46, 0x0C48), (0x0C4A, 0x0C4C),
+    (0x0C55, 0x0C56), (0x0C62, 0x0C63), (0x0C81, 0x0C83), (0x0CBE, 0x0CC4), (0x0CC6, 0x0CC8),
+    (0x0CCA, 0x0CCC), (0x0CD5, 0x0CD6), (0x0CE2, 0x0CE3), (0x0CF3, 0x0CF3), (0x0D00, 0x0D03),
+    (0x0D3E, 0x0D44), (0x0D46, 0x0D48), (0x0D4A, 0x0D4C), (0x0D57, 0x0D57), (0x0D62, 0x0D63),
+    (0x0D81, 0x0D83), (0x0DCF, 0x0DD4), (0x0DD6, 0x0DD6), (0x0DD8, 0x0DDF), (0x0DF2, 0x0DF3),
+    (0x0E31, 0x0E31), (0x0E34, 0x0E3A), (0x0E4D, 0x0E4D), (0x0EB1, 0x0EB1), (0x0EB4, 0x0EB9),
+    (0x0EBB, 0x0EBC), (0x0ECD, 0x0ECD), (0x0F71, 0x0F83), (0x0F8D, 0x0F97), (0x0F99, 0x0FBC),
+    (0x102B, 0x1036), (0x1038, 0x1038), (0x103B, 0x103E), (0x1056, 0x1059), (0x105E, 0x1060),
+    (0x1062, 0x1064), (0x1067, 0x106D), (0x1071, 0x1074), (0x1082, 0x108D), (0x108F, 0x108F),
+    (0x109A, 0x109D), (0x1712, 0x1713), (0x1732, 0x1733), (0x1752, 0x1753), (0x1772, 0x1773),
+    (0x17B6, 0x17C8), (0x1885, 0x1886), (0x18A9, 0x18A9), (0x1920, 0x192B), (0x1930, 0x1938),
+    (0x1A17, 0x1A1B), (0x1A55, 0x1A5E), (0x1A61, 0x1A74), (0x1ABF, 0x1AC0), (0x1ACC, 0x1ACE),
+    (0x1B00, 0x1B04), (0x1B35, 0x1B43), (0x1B80, 0x1B82), (0x1BA1, 0x1BA9), (0x1BAC, 0x1BAD),
+    (0x1BE7, 0x1BF1), (0x1C24, 0x1C36), (0x1DD3, 0x1DF4), (0x24B6, 0x24E9), (0x2DE0, 0x2DFF),
+    (0xA674, 0xA67B), (0xA69E, 0xA69F), (0xA802, 0xA802), (0xA80B, 0xA80B), (0xA823, 0xA827),
+    (0xA880, 0xA881), (0xA8B4, 0xA8C3), (0xA8C5, 0xA8C5), (0xA8FF, 0xA8FF), (0xA926, 0xA92A),
+    (0xA947, 0xA952), (0xA980, 0xA983), (0xA9B4, 0xA9BF), (0xA9E5, 0xA9E5), (0xAA29, 0xAA36),
+    (0xAA43, 0xAA43), (0xAA4C, 0xAA4D), (0xAA7B, 0xAA7D), (0xAAB0, 0xAAB0), (0xAAB2, 0xAAB4),
+    (0xAAB7, 0xAAB8), (0xAABE, 0xAABE), (0xAAEB, 0xAAEF), (0xAAF5, 0xAAF5), (0xABE3, 0xABEA),
+    (0xFB1E, 0xFB1E),
+];
+
+/// Whether a label whose words end in `last` takes a colon: Node's `WORD_ENDING`,
+/// `/[\p{L}\p{N})\]"'\u{2019}\u{201D}]/u`, tested on the last UTF-16 unit written - for a
+/// character past U+FFFF, half of one, which never matches.
+fn is_word_ending(last: char) -> bool {
+    let Ok(unit) = u16::try_from(u32::from(last)) else {
+        return false;
+    };
+    let marks_from = ALPHABETIC_MARKS.partition_point(|&(_, end)| end < unit);
+    let is_mark = ALPHABETIC_MARKS
+        .get(marks_from)
+        .is_some_and(|&(first, _)| first <= unit);
+    (last.is_alphanumeric() && !is_mark)
+        || matches!(last, ')' | ']' | '"' | '\'' | '\u{2019}' | '\u{201D}')
 }
 
 /// One open element, and what the text keeps of it.
@@ -2287,30 +2340,62 @@ impl EmailPlainText {
             }
         }
 
-        let tidied = tidy_plain_text(&walk.finish());
-        if tidied.chars().count() <= max_len {
-            return tidied;
-        }
-        let room = max_len.saturating_sub(EMAIL_TRUNCATED_TEXT_NOTE.chars().count() + 2);
-        let cut = cut_to_length(&tidied, room).trim_end();
-        format!("{cut}\n\n{EMAIL_TRUNCATED_TEXT_NOTE}")
+        cut_plain_text(&tidy_plain_text(&walk.finish()), max_len)
     }
 }
 
+/// The finished text: no spaces or tabs at the end of a line, at most one blank line in a
+/// row, and none at either end (Node's `tidy`).
 fn tidy_plain_text(raw: &str) -> String {
     let mut kept = Vec::new();
-    let mut blank_run = 0usize;
+    let mut blank_lines = 0usize;
     for line in raw.split('\n') {
-        let trimmed = line.trim_end_matches([' ', '\t', '\r']);
+        let trimmed = line.trim_end_matches([' ', '\t']);
         if trimmed.is_empty() {
-            blank_run += 1;
-            if blank_run > 1 {
+            blank_lines += 1;
+            if blank_lines > 1 {
                 continue;
             }
         } else {
-            blank_run = 0;
+            blank_lines = 0;
         }
         kept.push(trimmed);
     }
-    kept.join("\n").trim().to_owned()
+    js_trim(&kept.join("\n")).to_owned()
+}
+
+/// A text longer than `max_length` UTF-16 units cut with the note a cut email ends with
+/// (Node's `cutToLength`): at the last line break in the second half of the room the note
+/// leaves, or else where that room ends - halfway through a character past U+FFFF, if one
+/// is there, whose first half Node keeps and which goes out as U+FFFD.
+fn cut_plain_text(text: &str, max_length: usize) -> String {
+    if text.encode_utf16().count() <= max_length {
+        return text.to_owned();
+    }
+    let room = max_length.saturating_sub(EMAIL_TRUNCATED_TEXT_NOTE.encode_utf16().count() + 2);
+
+    // Where the room ends (a byte, and whether it halves a character there), and the last line
+    // break in its second half.
+    let mut room_end = (text.len(), false);
+    let mut line_break = None;
+    let mut unit = 0;
+    for (byte, c) in text.char_indices() {
+        // A line break right where the room ends counts (`lastIndexOf("\n", room)`).
+        if c == '\n' && 2 * unit > room {
+            line_break = Some(byte);
+        }
+        if unit + c.len_utf16() > room {
+            room_end = (byte, unit < room);
+            break;
+        }
+        unit += c.len_utf16();
+    }
+
+    let kept = match (line_break, room_end) {
+        (Some(byte), _) | (None, (byte, false)) => {
+            text[..byte].trim_end_matches(is_js_whitespace).to_owned()
+        }
+        (None, (byte, true)) => format!("{}\u{FFFD}", &text[..byte]),
+    };
+    format!("{kept}\n\n{EMAIL_TRUNCATED_TEXT_NOTE}")
 }
