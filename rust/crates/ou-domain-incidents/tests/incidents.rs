@@ -15,7 +15,7 @@ use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsStore, MonitorSummary, NoteKind, NoteRecord,
     PostmortemActionItemRecord, PrivacyScope, ProjectRecord, PublicNoteApprovalPolicy,
     PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
-    RootCauseSuggestionStatus, StatusPageSummary,
+    RootCauseSuggestionStatus, StateDefinition, StateTimelineRecordKind, StatusPageSummary,
 };
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
@@ -318,6 +318,34 @@ fn waiting_request(
         current_step_order,
         step_records: Vec::new(),
     }
+}
+
+/// A project's incident states, in order: Created (1), Acknowledged (2), Resolved (3) and
+/// Postmortem (4, after resolved). Answers the Created state's ID.
+async fn incident_states(w: &World, project_id: &str) -> Result<String, Box<dyn Error>> {
+    let prefix = &project_id[..2];
+    for (n, name, created, resolved) in [
+        (1, "Created", true, false),
+        (2, "Acknowledged", false, false),
+        (3, "Resolved", false, true),
+        (4, "Postmortem", false, false),
+    ] {
+        w.store
+            .upsert_state(
+                StateTimelineRecordKind::Incident,
+                StateDefinition {
+                    id: format!("5{prefix}{n}0000-0000-4000-8000-000000000000"),
+                    project_id: project_id.to_string(),
+                    name: name.to_string(),
+                    order: Some(n),
+                    is_created_state: created,
+                    is_acknowledged_state: n == 2,
+                    is_resolved_state: resolved,
+                },
+            )
+            .await?;
+    }
+    Ok(format!("5{prefix}10000-0000-4000-8000-000000000000"))
 }
 
 /// Who a request comes from: the headers it carries.
@@ -1000,9 +1028,13 @@ async fn public_note_reach_names_the_event_as_event_id_for_note_writers() -> Tes
 #[tokio::test]
 async fn active_incidents_are_read_with_the_callers_permissions() -> TestResult {
     let w = World::new().await?;
-    w.store.upsert_incident(incident(INC_1)).await?;
+    let created = incident_states(&w, PROJ).await?;
+    let mut open = incident(INC_1);
+    open.current_incident_state_id = created.clone();
+    w.store.upsert_incident(open).await?;
     let mut elsewhere = incident(INC_2);
     elsewhere.project_id = OTHER_PROJ.to_string();
+    elsewhere.current_incident_state_id = incident_states(&w, OTHER_PROJ).await?;
     w.store.upsert_incident(elsewhere).await?;
 
     for uri in ["/incident/active/get-list", "/incident/active/count"] {
@@ -3181,5 +3213,48 @@ async fn public_note_reach_counts_the_events_pages() -> TestResult {
             "{uri}"
         );
     }
+    Ok(())
+}
+
+/// `ActiveIncidentsQuery.narrowToActive`: an incident is active in one of the states its
+/// project counts as not resolved (`ResolvedStateUtil.getUnresolvedStateIds`) - not in the
+/// resolved state or one after it, and not in a state that is none of the project's.
+#[tokio::test]
+async fn active_incidents_are_those_in_a_state_not_resolved() -> TestResult {
+    let w = World::new().await?;
+    let created = incident_states(&w, PROJ).await?;
+    let state = |n: u32| created.replacen("5111", &format!("511{n}"), 1);
+    for (id, state_id) in [
+        ("d1111111-1111-4111-8111-111111111111", state(1)),
+        ("d2222222-2222-4222-8222-222222222222", state(2)),
+        ("d3333333-3333-4333-8333-333333333333", state(3)),
+        ("d4444444-4444-4444-8444-444444444444", state(4)),
+        (
+            "d5555555-5555-4555-8555-555555555555",
+            "59999999-0000-4000-8000-000000000000".to_string(),
+        ),
+        ("d6666666-6666-4666-8666-666666666666", String::new()),
+    ] {
+        let mut inc = incident(id);
+        inc.current_incident_state_id = state_id;
+        w.store.upsert_incident(inc).await?;
+    }
+    let mut elsewhere = incident("d7777777-7777-4777-8777-777777777777");
+    elsewhere.project_id = OTHER_PROJ.to_string();
+    w.store.upsert_incident(elsewhere).await?;
+    w.sign_in_to(OWNER, OTHER_PROJ, allow(OWNER_PERMS), &[])?;
+    let owner = w.owner()?;
+
+    let (status, body) = w.post("/incident/active/count", &owner, json!({})).await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "count": 2 })));
+    // A project with no states has no incident in a state that is not resolved.
+    let (status, body) = w
+        .post(
+            "/incident/active/count",
+            &owner.clone().multi_tenant(),
+            json!({}),
+        )
+        .await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "count": 2 })));
     Ok(())
 }

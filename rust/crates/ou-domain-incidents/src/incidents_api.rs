@@ -1106,11 +1106,14 @@ async fn collect_active_incidents(
             .filter(|s| s.is_resolved_state)
             .filter_map(|s| s.order)
             .min();
-        let resolved_ids: HashSet<String> = states
+        // `IncidentStateService.getUnresolvedIncidentStateIds`: the project's states that are
+        // not its resolved state or one after it. An incident is active only in one of them,
+        // so one in a state that is none of the project's is not.
+        let unresolved_ids: HashSet<String> = states
             .iter()
             .filter(|s| {
-                s.is_resolved_state
-                    || resolved_min_order
+                !s.is_resolved_state
+                    && !resolved_min_order
                         .is_some_and(|min_ord| s.order.is_some_and(|ord| ord >= min_ord))
             })
             .map(|s| s.id.to_lowercase())
@@ -1118,7 +1121,7 @@ async fn collect_active_incidents(
 
         let teams = caller_teams(state, props, &pid).await;
         for inc in state.incidents_store.list_incidents(&pid).await? {
-            if resolved_ids.contains(&inc.current_incident_state_id.to_lowercase()) {
+            if !unresolved_ids.contains(&inc.current_incident_state_id.to_lowercase()) {
                 continue;
             }
             if !can_access_related_record(&inc.privacy, &pid, props, &teams) {
