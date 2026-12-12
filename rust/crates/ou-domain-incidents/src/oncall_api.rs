@@ -890,6 +890,14 @@ async fn post_acknowledge_page(
     Ok(json_no_cache(&json!({ "acknowledged": open_pages.len() })))
 }
 
+/// Whether the caller marked their pages about a record seen.
+///
+/// Not yet Node's routes: `OnCallObserverPageSeen` answers only pages of runs that page as
+/// observers (`isObserverPage`) - the GET each open one (`{pages: [{executionLogId,
+/// policyName}]}`), the POST how many runs it answered (`{seen: n}`), each page answered as
+/// its link answers it. This port has no observer runs yet, so these mark and read the
+/// caller's pages about the record, and never acknowledge anything: a port left to do with
+/// observer paging.
 async fn get_seen_status(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
