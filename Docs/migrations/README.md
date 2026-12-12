@@ -124,3 +124,20 @@ Hand-written migrations live in [`packages/App/FeatureSet/Workers/DataMigrations
 - **Don't hold up the upgrade.** Queue a long ClickHouse mutation to run in the background instead of waiting for it, as `MaterializeAttributeValuesIndex.ts` does.
 
 Their tests live in [`packages/App/Tests/Workers/DataMigrations`](../../packages/App/Tests/Workers/DataMigrations); a `<Name>Clickhouse.test.ts` runs a migration against a real ClickHouse.
+
+## The Rust rewrite's database baseline
+
+The Rust server (`rust/`, [#13706](https://github.com/OneUptime/oneuptime/issues/13706)) runs on the same PostgreSQL and ClickHouse as the Node release. `oneuptime migrate` does not apply the migrations above one by one: it builds a new installation from a baseline, which is what the Node release's own migrate job leaves in an empty PostgreSQL and ClickHouse.
+
+- [`rust/crates/ou-db-pg/baseline`](../../rust/crates/ou-db-pg/baseline): the PostgreSQL schema (`schema.sql`), the TypeORM migrations it holds (`typeorm_migrations.tsv`, written to `migrations` so the Node release can take over a database Rust built without running them again), the data migrations it is done with (`data_migrations.txt`, written to `DataMigrations`) and the `GlobalConfig` row (`global_config.json`).
+- [`rust/crates/ou-db-ch/baseline`](../../rust/crates/ou-db-ch/baseline): every ClickHouse table and materialized view, created `ON CLUSTER` in `CLICKHOUSE_DATABASE` on `CLICKHOUSE_CLUSTER_NAME`.
+
+**Regenerate it with a migration.** A new schema migration, data migration or ClickHouse model changes what the Node migrate job leaves, so change the baseline in the same pull request. With Docker running, from the repository root:
+
+```bash
+npm run generate-rust-baseline
+```
+
+It runs `packages/App/Migrate.ts` against throwaway PostgreSQL, ClickHouse and Valkey containers and writes the five files. CI's "Rust Database Baseline" workflow runs it with `--check` on pull requests that change the Node release's migrations or ClickHouse models, and every night, and fails until the committed baseline is what the job made. "Rust Test" runs `oneuptime migrate` on an empty database and compares its `pg_dump` with the baseline (`--compare-postgres`).
+
+**What `oneuptime migrate` does with an existing database.** It applies the baseline only to an empty database, in chunks it can take up again where an interrupted run stopped (`ou_baseline_progress`). A database the Node release migrated must already hold every migration in the baseline: one an older release migrated is refused with the migrations it lacks, and is migrated by running the Node release's migrate job of this version first. Migrations newer than the baseline are reported and left alone. It refuses an upgrade that skips a major version, as the Node release does (`--allow-major-skip` or `ONEUPTIME_ALLOW_MAJOR_SKIP=true` to override). The Rust server's own schema changes, once there are any, are `SqlMigration`s recorded in `ou_schema_migrations`, under the same advisory lock as the Node release's schema migrations. Tables whose names start with `ou_` are the Rust server's own (`ou_jobs`, `ou_job_dead_letters`, `ou_cron_leases`, `ou_schema_migrations`); the Node release ignores them.
