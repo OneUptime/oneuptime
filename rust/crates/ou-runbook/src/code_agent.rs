@@ -159,12 +159,39 @@ pub fn code_fix_command_environment(base: &BTreeMap<String, String>) -> BTreeMap
 // Same-Server Redirect Verification & Backend API Client (13+ Endpoints)
 // ============================================================================
 
-/// Returns `true` ONLY if `target` has the exact same scheme, host, and effective port as `origin`.
+/// Whether a redirect from `origin` to `target` stays on the server the request was
+/// sent to, as Node's `isRedirectOnSameServer` (Common/Utils/SameServerRedirect.ts)
+/// decides: both are http(s) addresses, `target` names no user, the host is the same,
+/// and so are the scheme and port - or http moved to https from the default port to
+/// the default port, the redirect a TLS front door answers plain HTTP with.
+///
+/// `Url` keeps a host lower-case and leaves a scheme's default port out, as the URLs
+/// Node compares do.
 pub fn is_same_server_redirect(origin: &Url, target: &Url) -> bool {
-    origin.scheme().eq_ignore_ascii_case(target.scheme())
-        && origin.host_str().map(str::to_ascii_lowercase)
-            == target.host_str().map(str::to_ascii_lowercase)
-        && origin.port_or_known_default() == target.port_or_known_default()
+    if !is_server_address(origin)
+        || !is_server_address(target)
+        || names_a_user(target)
+        || origin.host_str() != target.host_str()
+    {
+        return false;
+    }
+    if origin.scheme() == target.scheme() {
+        return origin.port() == target.port();
+    }
+    origin.scheme() == "http"
+        && target.scheme() == "https"
+        && origin.port().is_none()
+        && target.port().is_none()
+}
+
+/// An http or https address (`Url` gives every such address a host).
+fn is_server_address(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
+/// An address naming a user: never where a request carrying a key may be redirected.
+fn names_a_user(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
 }
 
 /// Client for all 13+ OneUptime `/api/ai-agent*` backend endpoints.
