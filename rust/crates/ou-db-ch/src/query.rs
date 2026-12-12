@@ -1067,19 +1067,17 @@ where
     Ok(())
 }
 
+/// The globs of a Wildcard filter on a column or a map key, as Node's
+/// `Wildcard.fromJSON` reads them: each entry of a list as its text (nothing
+/// is ''), or the one value, '' when it is nothing, `false` or 0. A blank glob
+/// is kept: it matches a blank value.
 fn extract_glob_texts(raw: &Value) -> Result<Vec<String>, ClickHouseError> {
-    let entries: Vec<&Value> = match raw {
-        Value::Array(arr) => arr.iter().collect(),
-        other => vec![other],
-    };
-    let mut out = Vec::new();
-    for entry in entries {
-        let s = wire_value_to_string(entry)?;
-        if !s.is_empty() {
-            out.push(s);
-        }
+    match raw {
+        Value::Array(entries) => entries.iter().map(wire_value_to_string).collect(),
+        Value::Null | Value::Bool(false) => Ok(vec![String::new()]),
+        Value::Number(n) if n.as_f64() == Some(0.0) => Ok(vec![String::new()]),
+        other => Ok(vec![wire_value_to_string(other)?]),
     }
-    Ok(out)
 }
 
 fn extract_string_list(raw: &Value) -> Result<Vec<String>, ClickHouseError> {

@@ -293,6 +293,60 @@ fn column_filters() -> Vec<(&'static str, &'static str, Value, Answer)> {
             json!({"severityText": [{"_type": "MultiSearch", "value": "o", "fields": ["body"]}, {"_type": "NotEqual", "value": "WARN"}]}),
             reads(&["l1", "l5", "l6"]),
         ),
+        (
+            "an empty list of globs is no filter",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": []}}),
+            reads(&["l1", "l2", "l3", "l4", "l5", "l6"]),
+        ),
+        (
+            "a blank glob beside another",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": ["", "disk*"]}}),
+            reads(&["l1", "l4"]),
+        ),
+        (
+            "a blank glob",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": ""}}),
+            reads(&["l4"]),
+        ),
+        (
+            "a null glob",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": null}}),
+            reads(&["l4"]),
+        ),
+        (
+            "a false glob",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": false}}),
+            reads(&["l4"]),
+        ),
+        (
+            "a zero glob",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": 0}}),
+            reads(&["l4"]),
+        ),
+        (
+            "a blank glob on a map key",
+            "LogItemV3",
+            json!({"attributes": {"k8s.pod": {"_type": "Wildcard", "value": [""]}}}),
+            reads(&["l4"]),
+        ),
+        (
+            "a null entry among NotWildcard globs",
+            "LogItemV3",
+            json!({"body": {"_type": "NotWildcard", "value": [null, "disk*"]}}),
+            reads(&["l2", "l3", "l5", "l6"]),
+        ),
+        (
+            "a blank glob on an array of text",
+            "LogItemV3",
+            json!({"entityKeys": {"_type": "Wildcard", "value": [""]}}),
+            reads(&[]),
+        ),
     ]
 }
 
