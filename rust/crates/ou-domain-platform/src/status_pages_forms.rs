@@ -9,8 +9,12 @@ use crate::state::{
     ScheduledMaintenanceRecord, StatusPageRecord, StatusPageSubscriberRecord,
 };
 use crate::{
-    assert_authenticated_project_principal, assert_can_write, extract_client_ip, PlatformError,
+    assert_authenticated_project_principal, assert_can_write, caller_reads_in_project,
+    extract_client_ip, PlatformError, RequestHeaders,
 };
+
+/// A project attachment that is not there, or not the reader's (Node's words).
+const ATTACHMENT_NOT_FOUND: &str = "Attachment not found";
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -501,11 +505,11 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/scheduled-maintenance-public-note/attachment/{projectId}/{noteId}/{fileId}",
-            get(maintenance_note_attachment),
+            get(maintenance_public_note_attachment),
         )
         .route(
             "/scheduled-maintenance-internal-note/attachment/{projectId}/{noteId}/{fileId}",
-            get(maintenance_note_attachment),
+            get(maintenance_internal_note_attachment),
         )
         .route(
             "/scheduled-maintenance-public-note/{noteId}/approve",
@@ -666,7 +670,7 @@ fn public_page_not_found_response() -> Response {
 
 async fn status_page_rss_by_host(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Response {
     let host = extract_host_without_port(&headers);
     match state.store.find_status_page(&host).await {
@@ -703,7 +707,7 @@ fn rss_response(page: &StatusPageRecord) -> Response {
 
 async fn status_page_llms_by_id(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(status_page_id): Path<String>,
 ) -> Response {
     match state.store.find_status_page(&status_page_id).await {
@@ -1103,7 +1107,7 @@ async fn status_page_custom_domain_readiness(
 
 async fn status_page_acme_challenge(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(token): Path<String>,
 ) -> Result<Response, PlatformError> {
     let host = extract_host_without_port(&headers);
@@ -1127,7 +1131,7 @@ async fn status_page_acme_challenge(
 
 async fn status_page_listing_monitors(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, _project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1149,7 +1153,7 @@ async fn status_page_listing_monitors(
 }
 
 async fn status_page_test_email_report(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1360,12 +1364,11 @@ async fn legacy_status_page_unsubscribe(
 
 async fn announcement_attachment(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((project_id, announcement_id, file_id)): Path<(String, String, String)>,
 ) -> Result<Response, PlatformError> {
-    let (_principal, caller_project) = assert_authenticated_project_principal(&headers)?;
-    if caller_project != project_id {
-        return Err(PlatformError::NotFound("Attachment not found.".to_string()));
+    if !caller_reads_in_project(&headers, &project_id, "StatusPageAnnouncement")? {
+        return Err(PlatformError::NotFound(ATTACHMENT_NOT_FOUND.to_string()));
     }
     let _ = (state, announcement_id, file_id);
     Ok((
@@ -1387,7 +1390,7 @@ async fn announcement_attachment(
 
 async fn announcement_reach(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, _project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1467,7 +1470,7 @@ async fn status_page_get_form(
 
 async fn status_page_submit_form(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((status_page_id, form_id)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1520,7 +1523,7 @@ async fn status_page_form_follow_up_stop(
 
 async fn maintenance_generate_note_from_ai(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(maintenance_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1537,7 +1540,7 @@ async fn maintenance_generate_note_from_ai(
 
 async fn maintenance_public_note_reach(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     announcement_reach(State(state), headers, Json(body)).await
@@ -1545,7 +1548,7 @@ async fn maintenance_public_note_reach(
 
 async fn maintenance_reach(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     announcement_reach(State(state), headers, Json(body)).await
@@ -1553,14 +1556,14 @@ async fn maintenance_reach(
 
 async fn maintenance_template_reach(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     announcement_reach(State(state), headers, Json(body)).await
 }
 
 async fn maintenance_external_calendar_read_now(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1574,7 +1577,7 @@ async fn maintenance_external_calendar_read_now(
 
 async fn maintenance_transition_handler(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(maintenance_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1639,14 +1642,32 @@ async fn maintenance_transition_handler(
     })))
 }
 
-async fn maintenance_note_attachment(
+async fn maintenance_public_note_attachment(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
-    Path((project_id, note_id, file_id)): Path<(String, String, String)>,
+    headers: RequestHeaders,
+    Path(ids): Path<(String, String, String)>,
 ) -> Result<Response, PlatformError> {
-    let (_principal, caller_project) = assert_authenticated_project_principal(&headers)?;
-    if caller_project != project_id {
-        return Err(PlatformError::NotFound("Attachment not found.".to_string()));
+    maintenance_note_attachment(&state, &headers, ids, "ScheduledMaintenancePublicNote").await
+}
+
+async fn maintenance_internal_note_attachment(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(ids): Path<(String, String, String)>,
+) -> Result<Response, PlatformError> {
+    maintenance_note_attachment(&state, &headers, ids, "ScheduledMaintenanceInternalNote").await
+}
+
+/// A file of a note of `note_table`, read as the person asking: one they
+/// cannot read is not there (Node's note attachment routes).
+async fn maintenance_note_attachment(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    (project_id, note_id, file_id): (String, String, String),
+    note_table: &str,
+) -> Result<Response, PlatformError> {
+    if !caller_reads_in_project(headers, &project_id, note_table)? {
+        return Err(PlatformError::NotFound(ATTACHMENT_NOT_FOUND.to_string()));
     }
     let key = format!("{note_id}:{file_id}");
     for m in state.store.list_scheduled_maintenances(&project_id).await {
@@ -1668,11 +1689,11 @@ async fn maintenance_note_attachment(
                 .into_response());
         }
     }
-    Err(PlatformError::NotFound("Attachment not found.".to_string()))
+    Err(PlatformError::NotFound(ATTACHMENT_NOT_FOUND.to_string()))
 }
 
 async fn maintenance_note_approve(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(note_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1681,7 +1702,7 @@ async fn maintenance_note_approve(
 }
 
 async fn maintenance_note_reject(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(note_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1690,7 +1711,7 @@ async fn maintenance_note_reject(
 }
 
 async fn maintenance_note_resubmit(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(note_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1701,7 +1722,7 @@ async fn maintenance_note_resubmit(
 }
 
 async fn maintenance_note_discard_edit(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(note_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1709,13 +1730,15 @@ async fn maintenance_note_discard_edit(
     Ok(Json(json!({ "noteId": note_id, "discarded": true })))
 }
 
-async fn maintenance_note_approval_notes(headers: HeaderMap) -> Result<Json<Value>, PlatformError> {
+async fn maintenance_note_approval_notes(
+    headers: RequestHeaders,
+) -> Result<Json<Value>, PlatformError> {
     let (_principal, _project_id) = assert_authenticated_project_principal(&headers)?;
     Ok(Json(json!({ "notes": [] })))
 }
 
 async fn maintenance_note_approval_policy(
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, _project_id) = assert_authenticated_project_principal(&headers)?;
     Ok(Json(json!({ "requireApproval": false })))
@@ -1845,7 +1868,7 @@ fn check_form_ip_allowlist(form: &FormRecord, headers: &HeaderMap) -> Result<(),
 
 async fn form_public_sign_in_state(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(share_key): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     guard_form_same_origin(&state, &headers, None)?;
@@ -1860,7 +1883,7 @@ async fn form_public_sign_in_state(
 
 async fn form_public_get(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(share_key): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     guard_form_same_origin(&state, &headers, None)?;
@@ -1879,7 +1902,7 @@ async fn form_public_get(
 
 async fn form_public_submit(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(share_key): Path<String>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1895,7 +1918,7 @@ async fn form_public_submit(
 
 async fn form_public_follow_up(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(share_key): Path<String>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1909,7 +1932,7 @@ async fn form_public_follow_up(
 
 async fn form_public_follow_up_reply(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(share_key): Path<String>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1923,7 +1946,7 @@ async fn form_public_follow_up_reply(
 
 async fn form_public_follow_up_people(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(share_key): Path<String>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1937,7 +1960,7 @@ async fn form_public_follow_up_people(
 
 async fn form_public_follow_up_stop(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(share_key): Path<String>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1951,7 +1974,7 @@ async fn form_public_follow_up_stop(
 
 async fn form_public_follow_up_mine(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(share_key): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1972,7 +1995,7 @@ async fn form_public_follow_up_mine(
 
 async fn form_custom_domain_sign_in_state(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let host = extract_host_without_port(&headers);
     guard_form_same_origin(&state, &headers, Some(&host))?;
@@ -1987,7 +2010,7 @@ async fn form_custom_domain_sign_in_state(
 
 async fn form_custom_domain_get(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let host = extract_host_without_port(&headers);
     guard_form_same_origin(&state, &headers, Some(&host))?;
@@ -2006,7 +2029,7 @@ async fn form_custom_domain_get(
 
 async fn form_custom_domain_submit(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
     let host = extract_host_without_port(&headers);
@@ -2022,7 +2045,7 @@ async fn form_custom_domain_submit(
 
 async fn form_custom_domain_follow_up(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
     let host = extract_host_without_port(&headers);
@@ -2036,7 +2059,7 @@ async fn form_custom_domain_follow_up(
 
 async fn form_custom_domain_follow_up_reply(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
     let host = extract_host_without_port(&headers);
@@ -2050,7 +2073,7 @@ async fn form_custom_domain_follow_up_reply(
 
 async fn form_custom_domain_follow_up_people(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
     let host = extract_host_without_port(&headers);
@@ -2064,7 +2087,7 @@ async fn form_custom_domain_follow_up_people(
 
 async fn form_custom_domain_follow_up_stop(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
     let host = extract_host_without_port(&headers);
@@ -2078,7 +2101,7 @@ async fn form_custom_domain_follow_up_stop(
 
 async fn form_custom_domain_follow_up_mine(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, PlatformError> {
     let host = extract_host_without_port(&headers);
@@ -2273,7 +2296,7 @@ async fn follow_up_stop_core(
 
 async fn staff_follow_up_get(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((record_type, record_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -2288,7 +2311,7 @@ async fn staff_follow_up_get(
 
 async fn staff_follow_up_reply(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((record_type, record_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -2320,7 +2343,7 @@ async fn staff_follow_up_reply(
 
 async fn staff_follow_up_add_person(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((record_type, record_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -2346,7 +2369,7 @@ async fn staff_follow_up_add_person(
 
 async fn staff_follow_up_remove_person(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((record_type, record_id, follower_id)): Path<(String, String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;

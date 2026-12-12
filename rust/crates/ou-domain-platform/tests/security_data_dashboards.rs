@@ -12,7 +12,6 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use common::{api_key_headers, send, send_json, user_headers, TestResult};
-use ou_domain_platform::build_router;
 use ou_domain_platform::security_data::{
     hash_blocklist_secret, md5_hex, BLOCKLIST_FEED_CHALLENGE, BLOCKLIST_FEED_NOT_FOUND_MESSAGE,
     BLOCKLIST_FEED_REALM, DATA_SOURCE_MAX_QUERY_LENGTH, SELF_APPROVAL_REFUSED_MESSAGE,
@@ -77,7 +76,7 @@ async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> Te
         .upsert_playbook_run(make_run(&reject_run_id))
         .await;
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let alice = user_headers("starter-alice", &project_id);
     let bob = user_headers("approver-bob", &project_id);
     let carol = user_headers("approver-carol", &project_id);
@@ -283,7 +282,7 @@ async fn security_blocklist_feed_formats_constant_fallback_protection_and_24h_ro
         })
         .await;
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let auth = user_headers("sec-admin", &project_id);
 
     // 1. Header route without Authorization -> 401 with WWW-Authenticate Basic
@@ -639,7 +638,7 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         })
         .await;
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let auth = user_headers("user-1", &project_id);
     let apikey = api_key_headers(&project_id);
 
@@ -1276,7 +1275,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         })
         .await;
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let auth = user_headers("u2", &project_id);
     let other_auth = user_headers("u3", &other_project_id);
 
@@ -1947,7 +1946,7 @@ async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> Test
         })
         .await;
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let approver = user_headers("approver", &project_id);
 
     // Playbook target type validation (non-array & empty string)
@@ -2081,7 +2080,7 @@ async fn a_missing_dashboard_is_not_found_in_nodes_words() -> TestResult {
     archived.is_archived = true;
     let archived_id = archived.id.clone();
     state.store.upsert_dashboard(archived).await;
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let nobody = Uuid::new_v4().to_string();
     for id in [nobody.as_str(), archived_id.as_str()] {
         let seo = send(
@@ -2118,7 +2117,7 @@ async fn llms_txt_for_a_bare_dashboard_and_an_unknown_host() -> TestResult {
     let bare = dashboard(&project_id, "   ");
     let bare_id = bare.id.clone();
     state.store.upsert_dashboard(bare).await;
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
 
     let llms = send(
         &router,
@@ -2154,7 +2153,7 @@ async fn llms_txt_for_a_bare_dashboard_and_an_unknown_host() -> TestResult {
 async fn the_mattermost_and_topology_stubs_echo_their_request() -> TestResult {
     let state = Arc::new(PlatformDomainState::in_memory());
     let project_id = Uuid::new_v4().to_string();
-    let router = build_router(state);
+    let router = common::router(state);
     let headers = api_key_headers(&project_id);
 
     let connect = send_json(
@@ -2236,7 +2235,7 @@ async fn a_decision_without_a_body_and_on_a_run_that_is_not_there() -> TestResul
     let rejected_id = rejected.id.clone();
     state.store.upsert_playbook_run(approved).await;
     state.store.upsert_playbook_run(rejected).await;
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let bob = user_headers("approver-bob", &project_id);
 
     let approve = send(
@@ -2306,7 +2305,7 @@ async fn approving_a_run_whose_step_is_missing_is_refused_in_nodes_words() -> Te
     run.current_step_index = 1;
     let run_id = run.id.clone();
     state.store.upsert_playbook_run(run).await;
-    let router = build_router(state);
+    let router = common::router(state);
     let missing_step = send_json(
         &router,
         Method::POST,
@@ -2624,7 +2623,7 @@ async fn a_decision_that_loses_the_race_is_refused_in_nodes_words() -> TestResul
     stale.version = 0;
     state.store.upsert_playbook_run(run).await;
     store.script([Some(stale)]);
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let lost = send_json(
         &router,
         Method::POST,
@@ -2698,7 +2697,7 @@ async fn an_undo_is_answered_in_nodes_order_and_words() -> TestResult {
     let queued_id = queued.id.clone();
     state.store.upsert_playbook_run(stopped).await;
     state.store.upsert_playbook_run(queued).await;
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
 
     let refusals = [
         (
@@ -2777,7 +2776,7 @@ async fn an_undo_that_loses_the_race_is_written_again_or_given_up() -> TestResul
     let store = Arc::new(ScriptedRunReads::default());
     let state = state_over(Arc::clone(&store));
     let project_id = Uuid::new_v4().to_string();
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let body = json!({ "stepId": "step-block", "value": "Host-A" });
     let gave_up = "Host-A was released in the product, but the run changed while it was: refresh to see the run, and check the product.";
 
@@ -2852,9 +2851,11 @@ async fn evidence_that_is_not_there_is_not_found_in_nodes_words() -> TestResult 
             attached_events: vec![],
         })
         .await;
-    let router = build_router(state);
+    let router = common::router(state);
     let headers = user_headers("analyst", &project_id);
     let other_project = Uuid::new_v4().to_string();
+    // Another project, which the analyst is not a member of.
+    let _ = user_headers("other-analyst", &other_project);
     for uri in [
         format!("/api/security-case-evidence/file/{project_id}/evidence-2"),
         format!("/api/security-case-evidence/file/{other_project}/evidence-1"),
@@ -2914,7 +2915,7 @@ async fn a_blocklist_feed_without_its_secret_and_with_an_uncommented_entry() -> 
             last_fetched_at: None,
         })
         .await;
-    let router = build_router(state);
+    let router = common::router(state);
     let uri = format!("/api/blocklist-feed/{feed_id}/blocklist.txt?comments=1");
 
     assert_eq!(
@@ -2979,7 +2980,7 @@ async fn a_blocklist_feed_without_its_secret_and_with_an_uncommented_entry() -> 
 /// DetectionRuleAPI, SecurityCaseAPI, SecurityAutomaticResponsePolicyAPI).
 #[tokio::test]
 async fn the_security_stubs_echo_their_request() -> TestResult {
-    let router = build_router(Arc::new(PlatformDomainState::in_memory()));
+    let router = common::router(Arc::new(PlatformDomainState::in_memory()));
     let project_id = Uuid::new_v4().to_string();
     let headers = api_key_headers(&project_id);
     let sent = json!({ "query": "failed logins" });

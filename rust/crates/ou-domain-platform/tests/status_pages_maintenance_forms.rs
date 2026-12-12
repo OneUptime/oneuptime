@@ -8,7 +8,6 @@ mod common;
 use axum::http::{Method, StatusCode};
 use chrono::{Duration, Utc};
 use common::{send, send_json, user_headers, TestResult};
-use ou_domain_platform::build_router;
 use ou_domain_platform::state::{
     FormRecord, MaintenanceStage, PlatformDomainState, ScheduledMaintenanceRecord,
     StatusPageRecord, StatusPageSubscriberRecord,
@@ -133,7 +132,7 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         })
         .await;
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let auth = user_headers("user-1", &project_id);
 
     // Assets, SEO, Badge & Attachments
@@ -710,7 +709,7 @@ async fn scheduled_maintenance_forward_only_stages_batched_pause_release_and_ove
         })
         .await;
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let auth = user_headers("u1", &project_id);
 
     // Same-stage transition rejected
@@ -943,7 +942,7 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
         })
         .await;
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let auth = user_headers("staff-1", &project_id);
 
     // 1. Foreign-page origin guard -> 403
@@ -1409,7 +1408,7 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         })
         .await;
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let auth = user_headers("u1", &project_id);
 
     // Archived & missing status page errors
@@ -1605,6 +1604,8 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         .status,
         StatusCode::NOT_FOUND
     );
+    // A project ID that is not an ID is refused before the route runs, as
+    // UserMiddleware refuses it.
     assert_eq!(
         send(
             &router,
@@ -1615,7 +1616,7 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
 
     // No-index RSS & llms.txt emit X-Robots-Tag: noindex on 200!
@@ -1787,18 +1788,22 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         .status,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(
-        send(
+    // Another project's notes are not the reader's: read as them, there is
+    // nothing there.
+    let other_project = Uuid::new_v4().to_string();
+    let _ = user_headers("other-owner", &other_project);
+    for kind in ["public", "internal"] {
+        let missing = send(
             &router,
             Method::GET,
-            "/api/scheduled-maintenance-public-note/attachment/other-proj/n/f",
+            &format!("/api/scheduled-maintenance-{kind}-note/attachment/{other_project}/n/f"),
             &auth,
-            None
+            None,
         )
-        .await?
-        .status,
-        StatusCode::NOT_FOUND
-    );
+        .await?;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{kind}");
+        assert_eq!(missing.json()?["message"], "Attachment not found", "{kind}");
+    }
 
     // Public & custom-domain form error paths + staff follow-up errors
     let ok_hdrs = [
@@ -1993,7 +1998,7 @@ async fn a_status_page_llms_txt_is_written_as_llms_txt_ts_writes_it() -> TestRes
             false,
         ))
         .await;
-    let router = build_router(state);
+    let router = common::router(state);
     let document = |rss: &str, overview: &str| {
         format!(
             "# Acme Status\n\n> This is a service status page powered by OneUptime. It shows real-time status, incidents, announcements, and maintenance events.\n\n- [RSS Feed]({rss}): RSS feed of incidents, announcements, and maintenance events.\n- [Status Overview JSON]({overview}): Machine-readable JSON overview of the current status, resources, active incidents, announcements, and maintenance events (HTTP GET).\n"

@@ -9,9 +9,10 @@ use crate::status_pages_forms::{
 };
 use crate::{
     assert_authenticated_project_principal, assert_can_write, extract_principal, PlatformError,
+    RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -69,7 +70,7 @@ pub fn root_public_dashboard_routes() -> Router<Arc<PlatformDomainState>> {
 
 async fn root_llms_txt(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Response {
     let host = headers
         .get(header::HOST)
@@ -238,7 +239,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
 async fn resolve_accessible_dashboard(
     state: &PlatformDomainState,
     id_or_domain: &str,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
 ) -> Result<DashboardRecord, PlatformError> {
     let dash = state
         .store
@@ -259,7 +260,7 @@ async fn resolve_accessible_dashboard(
 }
 
 async fn dashboard_convert_query_with_ai(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -277,7 +278,7 @@ async fn dashboard_convert_query_with_ai(
 
 async fn dashboard_seo(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let dash = resolve_accessible_dashboard(&state, &id_or_domain, &headers).await?;
@@ -291,7 +292,7 @@ async fn dashboard_seo(
 
 async fn dashboard_asset_inner(
     state: &PlatformDomainState,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     id_or_domain: &str,
     key: &str,
     content_type: &'static str,
@@ -312,7 +313,7 @@ async fn dashboard_asset_inner(
 
 async fn dashboard_favicon(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     dashboard_asset_inner(&state, &headers, &id_or_domain, "favicon", "image/x-icon").await
@@ -320,7 +321,7 @@ async fn dashboard_favicon(
 
 async fn dashboard_logo(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     dashboard_asset_inner(&state, &headers, &id_or_domain, "logo", "image/png").await
@@ -328,7 +329,7 @@ async fn dashboard_logo(
 
 async fn dashboard_dark_logo(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     dashboard_asset_inner(
@@ -343,7 +344,7 @@ async fn dashboard_dark_logo(
 
 async fn dashboard_overview(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let dash = resolve_accessible_dashboard(&state, &id_or_domain, &headers).await?;
@@ -359,7 +360,7 @@ async fn dashboard_overview(
 
 async fn dashboard_domain_lookup(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let domain = body
@@ -374,7 +375,7 @@ async fn dashboard_domain_lookup(
 
 async fn dashboard_metadata(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
@@ -387,7 +388,7 @@ async fn dashboard_metadata(
 
 async fn dashboard_view_config(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
@@ -399,7 +400,7 @@ async fn dashboard_view_config(
 
 async fn dashboard_attribute_values(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
@@ -408,7 +409,7 @@ async fn dashboard_attribute_values(
 
 async fn dashboard_metric_types(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
@@ -417,7 +418,7 @@ async fn dashboard_metric_types(
 
 async fn dashboard_metrics_aggregate(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
@@ -426,7 +427,7 @@ async fn dashboard_metrics_aggregate(
 
 async fn dashboard_slo_history_aggregate(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
@@ -442,7 +443,7 @@ async fn dashboard_slo_history_aggregate(
 /// identified by `widgetId`, ignoring any caller-supplied query text!
 async fn dashboard_promql_query(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -506,7 +507,7 @@ async fn dashboard_master_password(
 
 async fn dashboard_resource_list(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((dashboard_id, resource_type)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
@@ -519,7 +520,7 @@ async fn dashboard_resource_list(
 
 async fn dashboard_header_counts(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
     let slos = state.store.list_slos(&project_id).await;
@@ -535,7 +536,7 @@ async fn dashboard_header_counts(
 
 async fn dashboard_home_overview(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
     let slos = state.store.list_slos(&project_id).await;
@@ -553,7 +554,7 @@ async fn dashboard_home_overview(
 // ============================================================================
 
 async fn mattermost_authed_post(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -565,7 +566,7 @@ async fn mattermost_authed_post(
     })))
 }
 
-async fn mattermost_authed_get(headers: HeaderMap) -> Result<Json<Value>, PlatformError> {
+async fn mattermost_authed_get(headers: RequestHeaders) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
     Ok(Json(
         json!({ "ok": true, "projectId": project_id, "items": [] }),
@@ -584,7 +585,7 @@ async fn mattermost_webhook(body: Option<Json<Value>>) -> Json<Value> {
 // ============================================================================
 
 async fn video_call_test(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -595,7 +596,7 @@ async fn video_call_test(
     })))
 }
 
-async fn video_call_zoom_reconnect(headers: HeaderMap) -> Result<Json<Value>, PlatformError> {
+async fn video_call_zoom_reconnect(headers: RequestHeaders) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
     Ok(Json(json!({
         "projectId": project_id,
@@ -614,7 +615,7 @@ fn validate_video_provider(provider: &str) -> Result<&str, PlatformError> {
 
 async fn video_call_oauth_authorize_url(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(provider): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, _project_id) = assert_authenticated_project_principal(&headers)?;
@@ -665,7 +666,7 @@ async fn video_call_zoom_events(
 // ============================================================================
 
 async fn topology_post(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -678,7 +679,7 @@ async fn topology_post(
 }
 
 async fn rule_run_handler(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((rule_type, rule_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;

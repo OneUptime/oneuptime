@@ -12,7 +12,8 @@ use crate::state::{
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
-    assert_permission, extract_client_ip, PlatformError,
+    assert_table_permission, caller_reads_in_project, extract_client_ip, PlatformError,
+    RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -24,6 +25,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use md5::{Digest as _, Md5};
 use ou_crypto::timing_safe_equal;
+use ou_db_pg::DatabaseRequestType;
 use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
@@ -679,7 +681,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
 // ============================================================================
 
 async fn detection_rule_action(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(action): Path<String>,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -701,7 +703,7 @@ async fn detection_rule_action(
 
 async fn security_case_overview(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
     let cases = state.store.list_security_cases(&project_id).await;
@@ -713,7 +715,7 @@ async fn security_case_overview(
 }
 
 async fn security_case_generic_post(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -725,7 +727,7 @@ async fn security_case_generic_post(
 }
 
 async fn security_case_setup_action(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(action): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -743,7 +745,7 @@ async fn security_case_setup_action(
 
 async fn security_case_declare_incident(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -767,7 +769,7 @@ async fn security_case_declare_incident(
 
 async fn security_case_ai_triage(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -784,7 +786,7 @@ async fn security_case_ai_triage(
 
 async fn security_case_ai_triage_start(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -801,7 +803,7 @@ async fn security_case_ai_triage_start(
 
 async fn security_case_ai_triage_evidence(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -819,7 +821,7 @@ async fn security_case_ai_triage_evidence(
 
 async fn security_case_ai_response(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -837,7 +839,7 @@ async fn security_case_ai_response(
 
 async fn security_case_ai_response_start(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     update_ai_response_status(&state, &headers, &case_id, "Running").await
@@ -845,7 +847,7 @@ async fn security_case_ai_response_start(
 
 async fn security_case_ai_response_take_over(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     update_ai_response_status(&state, &headers, &case_id, "TakenOver").await
@@ -853,7 +855,7 @@ async fn security_case_ai_response_take_over(
 
 async fn security_case_ai_response_page_now(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     update_ai_response_status(&state, &headers, &case_id, "Paged").await
@@ -861,7 +863,7 @@ async fn security_case_ai_response_page_now(
 
 async fn update_ai_response_status(
     state: &PlatformDomainState,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     case_id: &str,
     new_status: &str,
 ) -> Result<Json<Value>, PlatformError> {
@@ -879,7 +881,7 @@ async fn update_ai_response_status(
 
 async fn security_case_ai_response_approve(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((case_id, action_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     decide_ai_response_action(&state, &headers, &case_id, &action_id, "Approved").await
@@ -887,7 +889,7 @@ async fn security_case_ai_response_approve(
 
 async fn security_case_ai_response_decline(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((case_id, action_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     decide_ai_response_action(&state, &headers, &case_id, &action_id, "Declined").await
@@ -895,7 +897,7 @@ async fn security_case_ai_response_decline(
 
 async fn decide_ai_response_action(
     state: &PlatformDomainState,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     case_id: &str,
     action_id: &str,
     decision: &str,
@@ -918,7 +920,7 @@ async fn decide_ai_response_action(
 }
 
 async fn security_case_context_action(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(action): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -936,11 +938,11 @@ async fn security_case_context_action(
 
 async fn security_case_evidence_file(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((project_id, evidence_id)): Path<(String, String)>,
 ) -> Result<Response, PlatformError> {
-    let (_principal, caller_project) = assert_authenticated_project_principal(&headers)?;
-    if caller_project != project_id {
+    // Read as the person asking: evidence they cannot read is not there.
+    if !caller_reads_in_project(&headers, &project_id, "SecurityCaseEvidence")? {
         return Err(PlatformError::NotFound("Evidence not found".to_string()));
     }
     for case in state.store.list_security_cases(&project_id).await {
@@ -971,7 +973,7 @@ async fn security_case_evidence_file(
 
 async fn security_case_evidence_add_events(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1002,7 +1004,7 @@ async fn security_case_evidence_add_events(
 
 async fn playbook_run_approve(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(run_id): Path<String>,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1018,7 +1020,7 @@ async fn playbook_run_approve(
 
 async fn playbook_run_reject(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(run_id): Path<String>,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1034,16 +1036,17 @@ async fn playbook_run_reject(
 
 async fn decide_playbook_run(
     state: &PlatformDomainState,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     run_id: &str,
     approved: bool,
     body: Value,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(headers)?;
     assert_can_write(&principal)?;
-    assert_permission(
+    assert_table_permission(
         &principal,
-        &["UpdateSecurityPlaybookRun", "ApproveSecurityPlaybookSteps"],
+        "SecurityPlaybookRun",
+        DatabaseRequestType::Update,
         "Approving or rejecting a playbook step takes a role that can run playbooks.",
     )?;
 
@@ -1170,7 +1173,7 @@ async fn decide_playbook_run(
 
 async fn playbook_run_approval_readout(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1217,7 +1220,7 @@ fn is_in_flight(status: PlaybookRunStatus) -> bool {
 /// as writeUndone retries it.
 async fn playbook_run_undo(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(run_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1307,7 +1310,7 @@ async fn playbook_run_undo(
 
 async fn playbook_run_block_address(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     start_one_step_block(&state, &headers, &body, false).await
@@ -1315,7 +1318,7 @@ async fn playbook_run_block_address(
 
 async fn playbook_run_block_campaign(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     start_one_step_block(&state, &headers, &body, true).await
@@ -1323,7 +1326,7 @@ async fn playbook_run_block_campaign(
 
 async fn start_one_step_block(
     state: &PlatformDomainState,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     body: &Value,
     is_campaign: bool,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1398,7 +1401,7 @@ async fn start_one_step_block(
 }
 
 async fn security_watchlist_action(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(action): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1414,13 +1417,15 @@ async fn security_watchlist_action(
     }
 }
 
-async fn security_attack_campaigns_list(headers: HeaderMap) -> Result<Json<Value>, PlatformError> {
+async fn security_attack_campaigns_list(
+    headers: RequestHeaders,
+) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
     Ok(Json(json!({ "projectId": project_id, "campaigns": [] })))
 }
 
 async fn security_attack_campaigns_action(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(action): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1439,7 +1444,7 @@ async fn security_attack_campaigns_action(
 }
 
 async fn security_block_action(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(action): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1456,7 +1461,7 @@ async fn security_block_action(
 }
 
 async fn security_cloud_waf_action(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((cloud_waf_id, action)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1470,7 +1475,7 @@ async fn security_cloud_waf_action(
 }
 
 async fn security_connection_id_post(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(connection_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1483,7 +1488,7 @@ async fn security_connection_id_post(
 }
 
 async fn security_connection_blocking_action(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((connection_id, action)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1497,7 +1502,7 @@ async fn security_connection_blocking_action(
 }
 
 async fn security_generic_authed_post(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     body: Option<Json<Value>>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1536,7 +1541,7 @@ async fn blocklist_feed_fallback(method: Method) -> Response {
 async fn blocklist_feed_dispatch(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(rest): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
@@ -1711,7 +1716,7 @@ fn blocklist_401_response() -> Response {
 
 async fn blocklist_feed_rotate_secret(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(feed_id): Path<String>,
 ) -> Result<Response, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1753,7 +1758,7 @@ async fn blocklist_feed_rotate_secret(
 
 async fn blocklist_feed_revoke_secret(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(feed_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1813,13 +1818,15 @@ async fn data_observability_badge(
         .into_response())
 }
 
-async fn data_observability_simple_post(headers: HeaderMap) -> Result<Json<Value>, PlatformError> {
+async fn data_observability_simple_post(
+    headers: RequestHeaders,
+) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
     Ok(Json(json!({ "ok": true, "projectId": project_id })))
 }
 
 async fn data_observability_action_post(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(action): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1831,7 +1838,7 @@ async fn data_observability_action_post(
 }
 
 async fn data_observability_id_post(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1843,7 +1850,7 @@ async fn data_observability_id_post(
 }
 
 async fn data_observability_id_action_post(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((id, action)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1856,7 +1863,7 @@ async fn data_observability_id_action_post(
 }
 
 async fn data_security_action_post(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(action): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1868,7 +1875,7 @@ async fn data_security_action_post(
 }
 
 async fn data_security_id_action_post(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((id, action)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1881,7 +1888,7 @@ async fn data_security_id_action_post(
 }
 
 async fn data_security_exposure_assessment(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1894,7 +1901,7 @@ async fn data_security_exposure_assessment(
 }
 
 async fn data_security_exposure_assessment_action(
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path((case_id, action)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1917,7 +1924,7 @@ async fn data_security_exposure_assessment_action(
 
 async fn data_source_test(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
@@ -1948,7 +1955,7 @@ async fn data_source_test(
 
 async fn data_source_query(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;

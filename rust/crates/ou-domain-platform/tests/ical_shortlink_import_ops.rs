@@ -14,7 +14,10 @@ mod common;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::IntoResponse as _;
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use common::{api_key_headers, member_headers, send, send_json, user_headers, TestResult};
+use common::{
+    api_key_headers, labelled_member_headers, member_headers, send, send_json, user_headers,
+    TestResult,
+};
 use ou_domain_platform::ical_shortlink_import_ops::{
     hash_calendar_feed_token, ics_escape_text, ics_fold_line, ics_unfold,
     is_valid_calendar_token_shape, mint_calendar_feed_token, new_short_link_record,
@@ -27,10 +30,7 @@ use ou_domain_platform::state::{
     PlatformConfig, PlatformDomainState, PlatformStore as _, ScheduledMaintenanceRecord,
     ToolImportSource,
 };
-use ou_domain_platform::{
-    assert_authenticated_project_member, build_router, extract_client_ip, extract_principal,
-    PlatformError,
-};
+use ou_domain_platform::{extract_client_ip, PlatformError};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -196,7 +196,7 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
         })
         .await;
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let auth = user_headers(user_id, &project_id);
 
     // 1. Rotate/mint personal feed, schedule feed, project feed, maintenance project feed
@@ -467,8 +467,8 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
     state.config.set_now(Some(now));
 
     // 8. Restricted reader on project feeds -> 200 { refusedReason } on /current, 400 on /publish & /rotate!
-    let mut restricted = auth.clone();
-    restricted.push(("x-reads-every-record", "false"));
+    // Their permissions reach only records with a label.
+    let restricted = labelled_member_headers("restricted-reader", &project_id, "ProjectMember");
     let ref_oncall = send(
         &router,
         Method::GET,
@@ -665,7 +665,7 @@ async fn shortlink_status_redirect_and_3_day_billing_ttl() -> TestResult {
     let sid = link.short_id.clone();
     state.store.upsert_short_link(link).await;
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
 
     // "status" health check -> 200 { status: "ok" }
     let status = send(
@@ -729,7 +729,7 @@ async fn tool_import_human_only_11_sources_key_purge_state_machine_and_creator_g
 {
     let state = Arc::new(PlatformDomainState::in_memory());
     let project_id = Uuid::new_v4().to_string();
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
 
     let alice = user_headers("alice", &project_id);
     let bob_admin = user_headers("bob-admin", &project_id);
@@ -756,8 +756,7 @@ async fn tool_import_human_only_11_sources_key_purge_state_machine_and_creator_g
     );
 
     // 2. Member with zero creatable kinds refused with 422
-    let mut no_create = member_headers("charlie", &project_id, "ReadMonitor");
-    no_create.push(("x-creatable-kinds", "none"));
+    let no_create = member_headers("charlie", &project_id, "ReadProjectMonitor");
     assert_eq!(
         send_json(
             &router,
@@ -936,7 +935,7 @@ async fn status_api_and_version_api_dual_mount_5s_cache_single_flight_3500ms_tim
         Arc::new(InMemoryImporterClient::default()),
     ));
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
 
     // 1. Mounted on BOTH /<appName> AND /
     for prefix in ["", "/custom-svc"] {
@@ -1129,7 +1128,7 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
     let project_id = Uuid::new_v4().to_string();
     let user_id = "u-alice";
     let sched_id = Uuid::new_v4().to_string();
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let auth = user_headers(user_id, &project_id);
 
     // Default app_name="api" mounts /api/version and /version
@@ -1612,24 +1611,6 @@ async fn lib_principal_extraction_conflict_error_and_calendar_secret_rotation() 
         PlatformError::Conflict("concurrent modification".to_string()).into_response();
     assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
 
-    // assert_authenticated_project_member edge cases + x-creatable-kinds CSV
-    let mut h_no_tenant = HeaderMap::new();
-    h_no_tenant.insert("x-user-id", HeaderValue::from_static("u1"));
-    h_no_tenant.insert(
-        "x-creatable-kinds",
-        HeaderValue::from_static("monitor, team"),
-    );
-    let p = extract_principal(&h_no_tenant).ok_or("expected principal")?;
-    assert!(p.creatable_resource_kinds.contains("monitor"));
-    assert!(p.creatable_resource_kinds.contains("team"));
-    assert!(assert_authenticated_project_member(&h_no_tenant).is_err());
-
-    let mut h_non_member = HeaderMap::new();
-    h_non_member.insert("x-user-id", HeaderValue::from_static("u1"));
-    h_non_member.insert("tenantid", HeaderValue::from_static("p1"));
-    h_non_member.insert("x-project-member", HeaderValue::from_static("false"));
-    assert!(assert_authenticated_project_member(&h_non_member).is_err());
-
     // Calendar feed: rotating ENCRYPTION_SECRET breaks /current (needsRegeneration=true)
     // while public .ics feed STILL works because lookup uses unkeyed SHA-256 tokenHash!
     let store = Arc::new(InMemoryPlatformStore::new());
@@ -1646,7 +1627,7 @@ async fn lib_principal_extraction_conflict_error_and_calendar_secret_rotation() 
     ));
     let project_id = Uuid::new_v4().to_string();
     let auth = user_headers("u-rot", &project_id);
-    let r1 = build_router(state1);
+    let r1 = common::router(state1);
     let minted = send(
         &r1,
         Method::POST,
@@ -1674,7 +1655,7 @@ async fn lib_principal_extraction_conflict_error_and_calendar_secret_rotation() 
         Arc::new(InMemoryHealthProbe::default()),
         Arc::new(InMemoryImporterClient::default()),
     ));
-    let r2 = build_router(state2);
+    let r2 = common::router(state2);
 
     // /current flags needsRegeneration=true and urls=null
     let cur = send(
@@ -1853,31 +1834,6 @@ fn the_client_ip_is_the_first_forwarded_address_then_the_real_ip() {
     );
 }
 
-#[test]
-fn only_a_signed_in_member_passes_the_project_member_guard() -> TestResult {
-    let mut api_key = HeaderMap::new();
-    api_key.insert("apikey", HeaderValue::from_static("key"));
-    api_key.insert("tenantid", HeaderValue::from_static("p1"));
-    assert!(matches!(
-        assert_authenticated_project_member(&api_key),
-        Err(PlatformError::NotAuthorized(message)) if message.contains("API keys are not permitted")
-    ));
-
-    let mut session = HeaderMap::new();
-    session.insert("cookie", HeaderValue::from_static("user-token=abc"));
-    session.insert("tenantid", HeaderValue::from_static("p1"));
-    let (principal, user_id, project_id) = assert_authenticated_project_member(&session)?;
-    assert_eq!(user_id, "session-user");
-    assert_eq!(project_id, "p1");
-    assert_eq!(principal.user_id.as_deref(), Some("session-user"));
-
-    assert!(matches!(
-        assert_authenticated_project_member(&HeaderMap::new()),
-        Err(PlatformError::NotAuthenticated(_))
-    ));
-    Ok(())
-}
-
 fn state_with_probe(probe: &Arc<InMemoryHealthProbe>) -> Arc<PlatformDomainState> {
     Arc::new(PlatformDomainState::with_components(
         PlatformConfig::default(),
@@ -1897,7 +1853,7 @@ async fn a_status_check_whose_caller_hangs_up_still_answers_the_next() -> TestRe
     let probe = Arc::new(InMemoryHealthProbe::default());
     *probe.ready_delay_ms.write() = 300;
     let state = state_with_probe(&probe);
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
 
     let first = tokio::spawn({
         let router = router.clone();
@@ -1929,7 +1885,7 @@ async fn readiness_passing_after_shutdown_began_is_unavailable_and_not_cached() 
     let probe = Arc::new(InMemoryHealthProbe::default());
     *probe.ready_delay_ms.write() = 200;
     let state = state_with_probe(&probe);
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
 
     let first = tokio::spawn({
         let router = router.clone();
@@ -1954,7 +1910,7 @@ async fn redirect_of(link: &str) -> TestResult<common::HttpResponse> {
     let mut record = new_short_link_record(link, Utc::now());
     record.short_id = "Lnk12345".to_string();
     state.store.upsert_short_link(record).await;
-    let router = build_router(state);
+    let router = common::router(state);
     send(
         &router,
         Method::GET,
@@ -2010,7 +1966,7 @@ async fn a_short_link_is_looked_up_by_its_id_as_given() -> TestResult {
     let mut record = new_short_link_record("https://oneuptime.com/", Utc::now());
     record.short_id = "Lnk12345".to_string();
     state.store.upsert_short_link(record).await;
-    let router = build_router(state);
+    let router = common::router(state);
     for id in ["Lnk12345%20", "%20Lnk12345", "%20"] {
         let resp = send(
             &router,
@@ -2046,7 +2002,7 @@ async fn a_short_link_is_looked_up_by_its_id_as_given() -> TestResult {
 async fn an_import_naming_no_known_tool_is_refused_in_nodes_words() -> TestResult {
     let state = Arc::new(PlatformDomainState::in_memory());
     let project_id = Uuid::new_v4().to_string();
-    let router = build_router(state);
+    let router = common::router(state);
     let alice = user_headers("alice", &project_id);
     for path in ["/api/tool-import/read", "/api/tool-import/upload"] {
         for body in [
@@ -2073,9 +2029,8 @@ async fn an_import_naming_no_known_tool_is_refused_in_nodes_words() -> TestResul
 async fn an_import_its_caller_may_create_nothing_for_is_refused_in_nodes_words() -> TestResult {
     let state = Arc::new(PlatformDomainState::in_memory());
     let project_id = Uuid::new_v4().to_string();
-    let router = build_router(state);
-    let mut no_create = member_headers("charlie", &project_id, "ReadMonitor");
-    no_create.push(("x-creatable-kinds", "none"));
+    let router = common::router(state);
+    let no_create = member_headers("charlie", &project_id, "ReadProjectMonitor");
     for (path, body) in [
         (
             "/api/tool-import/read",
@@ -2104,14 +2059,11 @@ async fn an_import_its_caller_may_create_nothing_for_is_refused_in_nodes_words()
 async fn a_member_who_may_create_one_kind_reads_and_sees_only_what_a_run_has() -> TestResult {
     let state = Arc::new(PlatformDomainState::in_memory());
     let project_id = Uuid::new_v4().to_string();
-    let router = build_router(Arc::clone(&state));
-    // No x-user-name: the run has no creator name.
-    let dana = vec![
-        ("x-user-id", "dana"),
-        ("tenantid", project_id.as_str()),
-        ("x-permissions", "ReadStatusPage"),
-        ("x-creatable-kinds", "statusPageSubscriber"),
-    ];
+    let router = common::router(Arc::clone(&state));
+    // Anyone may create a status page's subscribers (`Public`), so a reader
+    // of status pages may import from Atlassian Statuspage. Their name is not
+    // known here: the run has no creator name.
+    let dana = member_headers("dana", &project_id, "ReadProjectStatusPage");
     let read = send_json(
         &router,
         Method::POST,
@@ -2127,15 +2079,15 @@ async fn a_member_who_may_create_one_kind_reads_and_sees_only_what_a_run_has() -
     assert!(view.get("createdByUserName").is_none());
     assert!(view.get("progress").is_some());
 
-    // Someone who may create only what on-call tools bring over may not.
-    let mut on_call_only = dana.clone();
-    on_call_only[3] = ("x-creatable-kinds", "onCallSchedule");
+    // Someone who may create only what on-call tools bring over may not
+    // import monitors and status pages.
+    let on_call_only = member_headers("erin", &project_id, "OnCallMember");
     let refused = send_json(
         &router,
         Method::POST,
         "/api/tool-import/read",
         &on_call_only,
-        &json!({ "source": "AtlassianStatuspage", "apiKey": "atl-key" }),
+        &json!({ "source": "UptimeRobot", "apiKey": "ur-key" }),
     )
     .await?;
     assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -2334,7 +2286,7 @@ async fn calendar_feed_refusals_are_in_nodes_words() -> TestResult {
             per_ip_limit: 100,
         },
     );
-    let limited_router = build_router(Arc::new(limited));
+    let limited_router = common::router(Arc::new(limited));
     let token = minted_feed_token(&limited_router, &project_id).await?;
     let feed = format!("/api/on-call-calendar/user/{token}/shifts.ics");
     let first = send(&limited_router, Method::GET, &feed, &[], None).await?;
@@ -2348,7 +2300,7 @@ async fn calendar_feed_refusals_are_in_nodes_words() -> TestResult {
     assert!(second.header("retry-after").is_some());
 
     let state = Arc::new(PlatformDomainState::in_memory());
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let token = minted_feed_token(&router, &project_id).await?;
     let feed = format!("/api/on-call-calendar/user/{token}/shifts.ics");
 
@@ -2438,7 +2390,7 @@ async fn an_on_call_feed_covers_today_and_its_future_days_after() -> TestResult 
     let now = dt(2026, 3, 10, 12, 0, 0)?;
     state.config.set_now(Some(now));
     let project_id = Uuid::new_v4().to_string();
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let feed = feed_with_window(&state, &router, &project_id, 7).await?;
 
     let midnight = dt(2026, 3, 10, 0, 0, 0)?;
@@ -2475,7 +2427,7 @@ async fn an_on_call_feed_past_max_events_ends_before_the_day_that_overflows() ->
     let now = dt(2026, 3, 10, 12, 0, 0)?;
     state.config.set_now(Some(now));
     let project_id = Uuid::new_v4().to_string();
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let feed = feed_with_window(&state, &router, &project_id, 60).await?;
 
     // 120 shifts a day for 60 days from today's midnight: 7,200.
@@ -2551,7 +2503,7 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
     let now = dt(2026, 3, 10, 12, 0, 0)?;
     state.config.set_now(Some(now));
     let project_id = Uuid::new_v4().to_string();
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let feed = feed_with_window(&state, &router, &project_id, 7).await?;
     state
         .store
@@ -2679,7 +2631,7 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
 async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResult {
     let state = Arc::new(PlatformDomainState::in_memory());
     let project_id = Uuid::new_v4().to_string();
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let token = minted_feed_token(&router, &project_id).await?;
     let hash = hash_calendar_feed_token(&token);
     let (mut feed, _) = state

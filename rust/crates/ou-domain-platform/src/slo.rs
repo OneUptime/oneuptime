@@ -7,10 +7,11 @@ use crate::state::{
     SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
 };
 use crate::{
-    assert_authenticated_project_principal, assert_can_write, assert_permission, PlatformError,
+    assert_authenticated_project_principal, assert_can_write, assert_table_permission,
+    PlatformError, RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -19,6 +20,7 @@ use chrono::{
     NaiveTime, Offset, TimeZone, Utc,
 };
 use chrono_tz::Tz;
+use ou_db_pg::DatabaseRequestType;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1511,15 +1513,16 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
 
 async fn release_check_handler(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(slo_id): Path<String>,
     Query(query_params): Query<HashMap<String, String>>,
     body: Option<Json<Value>>,
 ) -> Result<Response, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_permission(
+    assert_table_permission(
         &principal,
-        &["ReadServiceLevelObjective", "ReadSlo"],
+        "ServiceLevelObjective",
+        DatabaseRequestType::Read,
         "Checking a release against an SLO takes a role that can read SLOs.",
     )?;
 
@@ -1735,14 +1738,15 @@ fn report_months(
 
 async fn monthly_report_handler(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(slo_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_permission(
+    assert_table_permission(
         &principal,
-        &["ReadServiceLevelObjective", "ReadSlo"],
+        "ServiceLevelObjective",
+        DatabaseRequestType::Read,
         "Reading an SLO's monthly report takes a role that can read SLOs.",
     )?;
 
@@ -1857,7 +1861,7 @@ async fn monthly_report_handler(
 
 async fn recommended_rules_handler(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1881,7 +1885,7 @@ async fn recommended_rules_handler(
 
 async fn add_recommended_rules_handler(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1923,7 +1927,7 @@ async fn add_recommended_rules_handler(
 
 async fn bulk_recommended_rules_handler(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -1954,7 +1958,7 @@ async fn bulk_recommended_rules_handler(
 
 async fn bulk_add_recommended_rules_handler(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -2002,7 +2006,7 @@ async fn bulk_add_recommended_rules_handler(
 
 async fn recommended_policy_handler(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -2026,7 +2030,7 @@ async fn recommended_policy_handler(
 
 async fn add_recommended_policy_handler(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -2064,7 +2068,7 @@ async fn add_recommended_policy_handler(
 
 async fn bulk_recommended_policy_handler(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
@@ -2094,7 +2098,7 @@ async fn bulk_recommended_policy_handler(
 
 async fn bulk_add_recommended_policy_handler(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;

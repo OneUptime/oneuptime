@@ -15,6 +15,7 @@ use crate::state::{
 };
 use crate::{
     assert_authenticated_project_member, assert_can_write, extract_client_ip, PlatformError,
+    RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -24,6 +25,7 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Datelike as _, Duration, TimeZone, Utc};
+use ou_db_pg::DatabaseRequestType;
 use ou_security::{OnCallCalendarFeedRateLimit, RateLimitDecision};
 use rand::RngCore;
 use serde_json::{json, Value};
@@ -543,7 +545,7 @@ async fn calendar_feed_fallback(method: Method) -> Response {
 async fn public_on_call_user_dispatch(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(rest): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
@@ -566,7 +568,7 @@ async fn public_on_call_user_dispatch(
 async fn public_on_call_schedule_dispatch(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(rest): Path<String>,
 ) -> Response {
     let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
@@ -587,7 +589,7 @@ async fn public_on_call_schedule_dispatch(
 async fn public_on_call_project_dispatch(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(rest): Path<String>,
 ) -> Response {
     let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
@@ -608,7 +610,7 @@ async fn public_on_call_project_dispatch(
 async fn public_maintenance_project_dispatch(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(rest): Path<String>,
 ) -> Response {
     let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
@@ -1214,7 +1216,7 @@ async fn rotate_or_mint_feed(
 
 async fn on_call_user_feed_current(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     let existing = state
@@ -1235,7 +1237,7 @@ async fn on_call_user_feed_current(
 
 async fn on_call_user_feed_rotate(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
@@ -1257,7 +1259,7 @@ async fn on_call_user_feed_rotate(
 
 async fn on_call_schedule_feed_current(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(schedule_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
@@ -1279,7 +1281,7 @@ async fn on_call_schedule_feed_current(
 
 async fn on_call_schedule_feed_publish(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(schedule_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     on_call_schedule_feed_rotate(State(state), headers, Path(schedule_id)).await
@@ -1287,7 +1289,7 @@ async fn on_call_schedule_feed_publish(
 
 async fn on_call_schedule_feed_rotate(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(schedule_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
@@ -1310,10 +1312,10 @@ async fn on_call_schedule_feed_rotate(
 
 async fn on_call_project_feed_current(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    if !principal.reads_every_record_in_project {
+    if !principal.reads_every_record_of("OnCallDutyPolicySchedule") {
         return Ok(Json(json!({
             "exists": false,
             "refusedReason": "You can see only some of this project's on-call schedules, so its calendar link, which shows every schedule, is not yours to use. Ask a Project Admin for access to every schedule."
@@ -1332,18 +1334,18 @@ async fn on_call_project_feed_current(
 
 async fn on_call_project_feed_publish(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     on_call_project_feed_rotate(State(state), headers).await
 }
 
 async fn on_call_project_feed_rotate(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
-    if !principal.reads_every_record_in_project {
+    if !principal.reads_every_record_of("OnCallDutyPolicySchedule") {
         return Err(PlatformError::BadData(
             "You can see only some of this project's on-call schedules, so its calendar link is not yours to publish or rotate.".to_string(),
         ));
@@ -1366,7 +1368,7 @@ async fn on_call_project_feed_rotate(
 
 async fn on_call_my_shifts(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     let shifts = state
@@ -1382,10 +1384,10 @@ async fn on_call_my_shifts(
 
 async fn maintenance_project_feed_current(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    if !principal.reads_every_record_in_project {
+    if !principal.reads_every_record_of("ScheduledMaintenance") {
         return Ok(Json(json!({
             "exists": false,
             "refusedReason": "You can see only some of this project's scheduled maintenances, so its project-wide calendar link is not yours to use."
@@ -1409,18 +1411,18 @@ async fn maintenance_project_feed_current(
 
 async fn maintenance_project_feed_publish(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     maintenance_project_feed_rotate(State(state), headers).await
 }
 
 async fn maintenance_project_feed_rotate(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
-    if !principal.reads_every_record_in_project {
+    if !principal.reads_every_record_of("ScheduledMaintenance") {
         return Err(PlatformError::BadData(
             "You must be able to read every scheduled maintenance in the project to manage its calendar link.".to_string(),
         ));
@@ -1604,6 +1606,30 @@ async fn ensure_no_active_import_run(
     Ok(())
 }
 
+/// The tables an import creates records in for each kind it brings over
+/// (`TOOL_IMPORT_KIND_TARGETS`' `createModels`): the caller may import a kind
+/// only if they may create in every one of them.
+const IMPORT_KIND_TABLES: [(&str, &[&str]); 8] = [
+    ("team", &["Team"]),
+    (
+        "onCallPolicy",
+        &["OnCallDutyPolicy", "OnCallDutyPolicyEscalationRule"],
+    ),
+    (
+        "onCallSchedule",
+        &[
+            "OnCallDutyPolicySchedule",
+            "OnCallDutyPolicyScheduleLayer",
+            "OnCallDutyPolicyScheduleLayerUser",
+        ],
+    ),
+    ("escalationRule", &["OnCallDutyPolicyEscalationRule"]),
+    ("monitor", &["Monitor"]),
+    ("statusPage", &["StatusPage", "StatusPageResource"]),
+    ("statusPageResource", &["StatusPageResource"]),
+    ("statusPageSubscriber", &["StatusPageSubscriber"]),
+];
+
 fn ensure_can_create_for_source(
     principal: &crate::state::CallerPrincipal,
     source: ToolImportSource,
@@ -1611,10 +1637,16 @@ fn ensure_can_create_for_source(
     if principal.is_owner_or_admin() {
         return Ok(());
     }
-    let allowed = source
-        .resource_kinds()
-        .iter()
-        .any(|k| principal.creatable_resource_kinds.contains(*k));
+    let allowed = source.resource_kinds().iter().any(|kind| {
+        IMPORT_KIND_TABLES
+            .iter()
+            .find(|(name, _)| name == kind)
+            .is_some_and(|(_, tables)| {
+                tables
+                    .iter()
+                    .all(|table| principal.may(table, DatabaseRequestType::Create))
+            })
+    });
     if !allowed {
         return Err(PlatformError::NotAuthorized(
             "You may not create anything an import brings over. Ask a Project Owner or Project Admin to run the import."
@@ -1626,7 +1658,7 @@ fn ensure_can_create_for_source(
 
 async fn tool_import_list_runs(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     let runs = state
@@ -1644,7 +1676,7 @@ async fn tool_import_list_runs(
 
 async fn tool_import_read(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
@@ -1728,7 +1760,7 @@ async fn tool_import_read(
 
 async fn tool_import_upload(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
@@ -1810,7 +1842,7 @@ async fn tool_import_upload(
 
 async fn tool_import_get_run(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
@@ -1837,7 +1869,7 @@ async fn tool_import_get_run(
 
 async fn tool_import_start_run(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(run_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1917,7 +1949,7 @@ async fn tool_import_start_run(
 
 async fn tool_import_cancel_run(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
