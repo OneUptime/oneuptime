@@ -405,11 +405,15 @@ fn request_cookies(headers: &HeaderMap) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// Adds `cookies` as `Set-Cookie` headers; values are percent-encoded where
+/// they need it, so each makes a header value (one that could not is left
+/// out).
 fn attach_cookies(mut resp: Response, cookies: &[BuiltCookie]) -> Response {
-    for c in cookies {
-        if let Ok(val) = HeaderValue::from_str(&c.to_header_value()) {
-            resp.headers_mut().append(http::header::SET_COOKIE, val);
-        }
+    let values = cookies
+        .iter()
+        .filter_map(|c| HeaderValue::from_str(&c.to_header_value()).ok());
+    for val in values {
+        resp.headers_mut().append(http::header::SET_COOKIE, val);
     }
     resp
 }
@@ -1884,20 +1888,9 @@ fn build_provider_state_cookie(
         mobile_flow_id: None,
         sign_in_again_requested_at: None,
     };
-    let obj = match serde_json::to_value(&payload) {
-        Ok(Value::Object(m)) => m,
-        _ => {
-            return Err(AuthError::Internal(
-                "State serialization failed.".to_string(),
-            ))
-        }
-    };
-    let signed = JsonWebToken::sign_json_payload(
-        &state.config.token_signing_key,
-        obj,
-        OIDC_STATE_COOKIE_TTL_SECONDS,
-        None,
-    )?;
+    let key = &state.config.token_signing_key;
+    let claims = crate::crypto_tokens::to_claim_map(&payload)?;
+    let signed = JsonWebToken::sign_json_payload(key, claims, OIDC_STATE_COOKIE_TTL_SECONDS, None)?;
     Ok(BuiltCookie::new(
         format!("oneuptime-{provider_path}-sign-in"),
         signed,
@@ -2024,14 +2017,14 @@ async fn finish_social_provider_sign_in(
         }),
     );
 
-    let user = match decision {
-        ProviderSignInDecision::Refuse { title, message } => {
-            return Err(AuthError::Forbidden(format!("{title} {message}")));
-        }
-        ProviderSignInDecision::SignInExisting => {
-            existing.ok_or_else(|| AuthError::Internal("Expected existing user.".to_string()))?
-        }
-        ProviderSignInDecision::CreateAndSignIn => {
+    if let ProviderSignInDecision::Refuse { title, message } = decision {
+        return Err(AuthError::Forbidden(format!("{title} {message}")));
+    }
+    // Past the gate, an address with an account signs in as it
+    // (SignInExisting) and one with none gets one (CreateAndSignIn).
+    let user = match existing {
+        Some(existing) => existing,
+        None => {
             let salt = PasswordHash::generate_salt();
             let hash = PasswordHash::hash(
                 &generate_opaque_token(),
@@ -2568,9 +2561,9 @@ async fn handle_saml_slo_common(
     let sp_key = state.config.saml_signing_key.as_ref().ok_or_else(|| {
         AuthError::ServiceUnavailable("SAML signing key not configured.".to_string())
     })?;
-    let slo_url = sp.single_logout_url.as_deref().ok_or_else(|| {
-        AuthError::BadData("Single Logout not supported on this scope.".to_string())
-    })?;
+    // Project and global providers, the only ones signed out here, always
+    // have a Single Logout URL.
+    let slo_url = sp.single_logout_url.as_deref().unwrap_or_default();
     let now = Utc::now();
 
     let verified = match post_form {
@@ -2835,25 +2828,16 @@ async fn start_oidc_redirect(
         None
     };
 
-    let state_cookie = build_oidc_state_cookie(
-        &state.config.token_signing_key,
-        scope,
-        &provider.id,
-        &OidcStateCookiePayload {
-            state: params.state.clone(),
-            nonce: params.nonce.clone(),
-            code_verifier: params.code_verifier.clone(),
-            is_mobile,
-            mobile_flow_id,
-            sign_in_again_requested_at: if is_again {
-                Some(Utc::now().timestamp_millis())
-            } else {
-                None
-            },
-        },
-        state.config.protocol,
-        None,
-    )?;
+    let payload = OidcStateCookiePayload {
+        state: params.state.clone(),
+        nonce: params.nonce.clone(),
+        code_verifier: params.code_verifier.clone(),
+        is_mobile,
+        mobile_flow_id,
+        sign_in_again_requested_at: is_again.then(|| Utc::now().timestamp_millis()),
+    };
+    let (key, protocol) = (&state.config.token_signing_key, state.config.protocol);
+    let state_cookie = build_oidc_state_cookie(key, scope, &provider.id, &payload, protocol, None)?;
 
     let auth_url = build_oidc_authorization_url(
         &provider.authorization_endpoint,
@@ -2992,11 +2976,7 @@ async fn handle_project_oidc_callback(
         None,
         &headers,
         None,
-        if stored.is_mobile {
-            Some(stored.mobile_flow_id.as_deref())
-        } else {
-            None
-        },
+        stored.is_mobile.then_some(stored.mobile_flow_id.as_deref()),
         None,
     )
     .await
@@ -3071,11 +3051,7 @@ async fn handle_global_oidc_callback(
         outcome.name.as_deref(),
         &headers,
         None,
-        if stored.is_mobile {
-            Some(stored.mobile_flow_id.as_deref())
-        } else {
-            None
-        },
+        stored.is_mobile.then_some(stored.mobile_flow_id.as_deref()),
         None,
     )
     .await
@@ -3258,9 +3234,7 @@ async fn complete_project_sso_login(
             .get_project_sso_binding(provider_id, &u.id)
             .await?;
         if ProjectSsoIdentityBinding::is_bound_to_another_person(bound.as_deref(), object_id) {
-            return Err(AuthError::Forbidden(
-                PROJECT_SSO_IDENTITY_MISMATCH_ERROR.to_string(),
-            ));
+            return Err(project_sso_identity_mismatch());
         }
     }
 
@@ -3323,7 +3297,15 @@ async fn complete_project_sso_login(
         ProjectSsoGateOutcome::SignIn => {}
     }
 
-    let mut user = if decision.should_provision_new_user {
+    // Past the gate, an account that exists signs in as itself and an
+    // address with none gets one (should_provision_new_user).
+    let mut user = if let Some(mut u) = existing {
+        if !u.is_email_verified {
+            u.is_email_verified = true;
+            u = state.store.upsert_user(u).await?;
+        }
+        u
+    } else {
         let salt = PasswordHash::generate_salt();
         let hash = PasswordHash::hash(
             &generate_opaque_token(),
@@ -3353,43 +3335,24 @@ async fn complete_project_sso_login(
                 magic_link_token: None,
             })
             .await?
-    } else {
-        let mut u = existing
-            .ok_or_else(|| AuthError::Internal("Expected existing SSO user.".to_string()))?;
-        if !u.is_email_verified {
-            u.is_email_verified = true;
-            u = state.store.upsert_user(u).await?;
-        }
-        u
     };
 
     if let Some(oid) = object_id {
-        if !state
-            .store
-            .bind_project_sso_identity(provider_id, &user.id, oid)
-            .await?
-        {
-            return Err(AuthError::Forbidden(
-                PROJECT_SSO_IDENTITY_MISMATCH_ERROR.to_string(),
-            ));
-        }
+        // Bound by now to this object id, unless another sign-in bound it
+        // to another one in the meantime.
+        let store = &state.store;
+        let binding = store.bind_project_sso_identity(provider_id, &user.id, oid);
+        let bound = binding.await?;
+        bound
+            .then_some(())
+            .ok_or_else(project_sso_identity_mismatch)?;
     }
 
     let user_projects = state.store.user_projects(&user.id).await?;
     if !user_projects.contains(project_id) {
-        match state
-            .store
-            .add_user_to_project_teams(project_id, &user.id, &joinable_teams)
-            .await?
-        {
-            SsoTeamMembershipOutcome::Added => {}
-            SsoTeamMembershipOutcome::NoRoom => {
-                return Err(AuthError::Forbidden("No room in this project.".to_string()));
-            }
-            SsoTeamMembershipOutcome::NoTeams => {
-                return Err(AuthError::BadData("No teams added.".to_string()));
-            }
-        }
+        let store = &state.store;
+        let added = store.add_user_to_project_teams(project_id, &user.id, &joinable_teams);
+        team_membership_result(added.await?)?;
     }
 
     user = state.store.find_user_by_id(&user.id).await?.unwrap_or(user);
@@ -3452,6 +3415,23 @@ async fn complete_project_sso_login(
         &format!("/dashboard/{project_id}"),
         &cookies,
     ))
+}
+
+/// The refusal of a project SSO sign-in whose person the provider bound to
+/// another identity.
+fn project_sso_identity_mismatch() -> AuthError {
+    AuthError::Forbidden(PROJECT_SSO_IDENTITY_MISMATCH_ERROR.to_string())
+}
+
+/// Whether joining the project's SSO teams let the person in.
+fn team_membership_result(outcome: SsoTeamMembershipOutcome) -> Result<(), AuthError> {
+    match outcome {
+        SsoTeamMembershipOutcome::Added => Ok(()),
+        SsoTeamMembershipOutcome::NoRoom => {
+            Err(AuthError::Forbidden("No room in this project.".to_string()))
+        }
+        SsoTeamMembershipOutcome::NoTeams => Err(AuthError::BadData("No teams added.".to_string())),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4408,4 +4388,18 @@ async fn handle_webauthn_verify_reg(
     };
 
     Ok((StatusCode::OK, Json(json!({ "backupCodes": backup_codes }))).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joining_the_teams_lets_in_only_when_added() {
+        assert!(team_membership_result(SsoTeamMembershipOutcome::Added).is_ok());
+        let no_room = team_membership_result(SsoTeamMembershipOutcome::NoRoom);
+        assert!(matches!(no_room, Err(AuthError::Forbidden(_))));
+        let no_teams = team_membership_result(SsoTeamMembershipOutcome::NoTeams);
+        assert!(matches!(no_teams, Err(AuthError::BadData(_))));
+    }
 }

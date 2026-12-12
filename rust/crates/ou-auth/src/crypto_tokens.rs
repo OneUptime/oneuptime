@@ -883,7 +883,8 @@ impl JsonWebToken {
     }
 }
 
-fn to_claim_map<T: Serialize>(value: &T) -> Result<Map<String, Value>, AuthError> {
+/// The JSON object a claims (or state) struct serializes to.
+pub(crate) fn to_claim_map<T: Serialize>(value: &T) -> Result<Map<String, Value>, AuthError> {
     claim_map_of(serde_json::to_value(value))
 }
 
@@ -2360,6 +2361,28 @@ mod tests {
             (&b, "B", Some("Custom B"))
         ])
         .is_err());
+
+        // A token is good from its nbf until its exp; acceptExpired takes an
+        // expired one, and a token with neither is good at any time.
+        let at = |seconds: i64| DecodeOptions {
+            accept_expired: false,
+            now: Utc.timestamp_opt(seconds, 0).single(),
+        };
+        let times = |key: &str| {
+            let mut claims = Map::new();
+            claims.insert(key.to_string(), Value::from(100));
+            claims
+        };
+        assert!(JsonWebToken::check_time_claims(&times("nbf"), at(50)).is_err());
+        assert!(JsonWebToken::check_time_claims(&times("nbf"), at(150)).is_ok());
+        assert!(JsonWebToken::check_time_claims(&times("exp"), at(150)).is_err());
+        assert!(JsonWebToken::check_time_claims(&times("exp"), at(50)).is_ok());
+        let expired_taken = DecodeOptions {
+            accept_expired: true,
+            ..at(150)
+        };
+        assert!(JsonWebToken::check_time_claims(&times("exp"), expired_taken).is_ok());
+        assert!(JsonWebToken::check_time_claims(&Map::new(), at(0)).is_ok());
 
         // Claims are signed only from an object.
         assert!(claim_map_of(Ok(serde_json::json!({ "userId": "u" }))).is_ok());
