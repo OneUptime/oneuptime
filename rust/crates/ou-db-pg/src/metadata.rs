@@ -1057,7 +1057,9 @@ pub struct ParentAccessRule {
     pub parent_table: String,
 }
 
-/// Static table of well-known `@CanAccessIfCanReadOn` child -> parent relation mappings.
+/// Static table of well-known `@CanAccessIfCanReadOn` child -> parent relation mappings,
+/// each as the Node model declares it (`@CanAccessIfCanReadOn("<relation>")`). Not yet every
+/// model Node declares one on: the rest give no parent rule here.
 const CAN_ACCESS_IF_CAN_READ_ON: &[(&str, &str)] = &[
     ("IncidentFeed", "incident"),
     ("IncidentStateTimeline", "incident"),
@@ -1080,18 +1082,20 @@ const CAN_ACCESS_IF_CAN_READ_ON: &[(&str, &str)] = &[
     ("MonitorFeed", "monitor"),
     ("MonitorStatusTimeline", "monitor"),
     ("MonitorProbe", "monitor"),
-    ("MonitorSecret", "monitor"),
     ("MonitorGroupResource", "monitorGroup"),
     ("StatusPageResource", "statusPage"),
     ("StatusPageGroup", "statusPage"),
     ("StatusPagePrivateUser", "statusPage"),
     ("StatusPageDomain", "statusPage"),
     ("StatusPageSSO", "statusPage"),
-    ("StatusPageOidc", "statusPage"),
+    ("StatusPageOIDC", "statusPage"),
     ("StatusPageSubscriber", "statusPage"),
     ("StatusPageHeaderLink", "statusPage"),
     ("StatusPageFooterLink", "statusPage"),
-    ("StatusPageAnnouncement", "statusPage"),
+    // A many-to-many parent: `parent_access_rule` follows only many-to-one
+    // relations, so this gives no rule yet (Node reads the announcement's
+    // status pages).
+    ("StatusPageAnnouncement", "statusPages"),
     ("ScheduledMaintenanceFeed", "scheduledMaintenance"),
     ("ScheduledMaintenanceStateTimeline", "scheduledMaintenance"),
     ("ScheduledMaintenanceInternalNote", "scheduledMaintenance"),
@@ -1101,11 +1105,6 @@ const CAN_ACCESS_IF_CAN_READ_ON: &[(&str, &str)] = &[
     ("WorkflowVariable", "workflow"),
     ("OnCallDutyPolicyFeed", "onCallDutyPolicy"),
     ("OnCallDutyPolicyEscalationRule", "onCallDutyPolicy"),
-    ("OnCallDutyPolicyScheduleLayer", "onCallDutyPolicySchedule"),
-    (
-        "OnCallDutyPolicyScheduleLayerUser",
-        "onCallDutyPolicySchedule",
-    ),
     ("ServiceFeed", "service"),
     ("ServiceLevelObjectiveFeed", "serviceLevelObjective"),
     ("HostFeed", "host"),
@@ -1448,6 +1447,46 @@ mod tests {
         assert_eq!(table_name_to_join_fk("Incident"), "incidentId");
         assert_eq!(table_name_to_join_fk(""), "id");
 
+        Ok(())
+    }
+
+    fn rule(relation: &str, fk: &str, parent: &str) -> Option<ParentAccessRule> {
+        Some(ParentAccessRule {
+            parent_relation: relation.to_string(),
+            parent_fk_column: fk.to_string(),
+            parent_table: parent.to_string(),
+        })
+    }
+
+    #[test]
+    fn parent_rules_are_the_ones_the_node_models_declare() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for (child, _) in CAN_ACCESS_IF_CAN_READ_ON {
+            assert!(find_table(child).is_some(), "{child} is not a table");
+        }
+        // StatusPageOIDC.ts: @CanAccessIfCanReadOn("statusPage").
+        let oidc = find_table("StatusPageOIDC").ok_or("StatusPageOIDC")?;
+        assert_eq!(
+            parent_access_rule(oidc),
+            rule("statusPage", "statusPageId", "StatusPage")
+        );
+        // These models declare none: reading them needs no read on a parent.
+        for child in [
+            "MonitorSecret",
+            "OnCallDutyPolicyScheduleLayer",
+            "OnCallDutyPolicyScheduleLayerUser",
+        ] {
+            let table = find_table(child).ok_or(child)?;
+            assert_eq!(parent_access_rule(table), None, "{child}");
+        }
+        // StatusPageAnnouncement.ts names a many-to-many parent ("statusPages"),
+        // which no rule follows yet.
+        let announcement = find_table("StatusPageAnnouncement").ok_or("announcement")?;
+        assert_eq!(
+            find_relation(announcement, "statusPages").map(|r| r.relation_type),
+            Some("many-to-many")
+        );
+        assert_eq!(parent_access_rule(announcement), None);
         Ok(())
     }
 }
