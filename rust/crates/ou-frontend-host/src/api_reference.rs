@@ -364,11 +364,10 @@ pub fn generate_model_code_examples(
         "count": 1
     });
 
-    let list_request_json =
-        serde_json::to_string_pretty(&list_req).unwrap_or_else(|_| "{}".to_string());
-    let create_request_json =
-        serde_json::to_string_pretty(&create_req).unwrap_or_else(|_| "{}".to_string());
-    let response_json = serde_json::to_string_pretty(&resp).unwrap_or_else(|_| "{}".to_string());
+    // A Value's alternate Display is serde_json's pretty printer, which cannot fail.
+    let list_request_json = format!("{list_req:#}");
+    let create_request_json = format!("{create_req:#}");
+    let response_json = format!("{resp:#}");
 
     let curl_list = format!(
         "curl -X POST \"{endpoint_url}/get-list\" \\\n  -H \"Content-Type: application/json\" \\\n  -H \"APIKey: YOUR_API_KEY\" \\\n  -d '{list_request_json}'"
@@ -408,12 +407,23 @@ pub struct ReferenceCatalog {
     pub data_types_by_path: HashMap<&'static str, &'static ReferenceDataType>,
 }
 
+/// `isInApiReference` (Common/Utils/ApiReferencePage.ts) for a model with an API to document:
+/// one that opts in with `enableDocumentation`, and no master-admin API on the billing-enabled
+/// build, where only a self-hosted instance's master API key could call it.
+fn is_in_api_reference(
+    table_name: &str,
+    enable_documentation: bool,
+    is_billing_enabled: bool,
+) -> bool {
+    enable_documentation && !(is_billing_enabled && is_master_admin_api_table(table_name))
+}
+
 fn pg_table_to_resource(t: &'static PgTableDescriptor) -> ReferenceResource {
     let path = pascal_case_to_dashes(t.table_name);
+    // A model without a CRUD route is listed at its path, as RenderContext.ts lists it.
     let crud_api_path = t
         .crud_api_path
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("/{path}"));
+        .map_or(format!("/{path}"), ToString::to_string);
     let columns = t
         .columns()
         .iter()
@@ -437,16 +447,15 @@ fn pg_table_to_resource(t: &'static PgTableDescriptor) -> ReferenceResource {
     }
 }
 
-fn ch_table_to_resource(t: &'static ChTableDescriptor) -> ReferenceResource {
-    let path = t
-        .crud_api_path
-        .map(|p| p.trim_start_matches('/').to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| pascal_case_to_dashes(t.table_name));
-    let crud_api_path = t
-        .crud_api_path
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("/{path}"));
+/// An analytics model's resource. Only one with a CRUD route is in the reference, so the route
+/// is given: its path is the route without its leading slashes, as
+/// AnalyticsBaseModel.getAPIDocumentationPath gives it ("/logs" is "logs").
+fn ch_table_to_resource(
+    t: &'static ChTableDescriptor,
+    crud_api_path: &'static str,
+) -> ReferenceResource {
+    let path = crud_api_path.trim_start_matches('/').to_string();
+    let crud_api_path = crud_api_path.to_string();
     let columns = t
         .columns()
         .iter()
@@ -473,34 +482,38 @@ fn ch_table_to_resource(t: &'static ChTableDescriptor) -> ReferenceResource {
 impl ReferenceCatalog {
     /// Builds the API Reference resource catalog directly from `ou-schema-ir`.
     pub fn from_schema_ir(is_billing_enabled: bool) -> Self {
-        let mut resources: Vec<ReferenceResource> = Vec::new();
+        let mut resources: Vec<ReferenceResource> = pg_tables()
+            .iter()
+            .filter(|t| {
+                is_in_api_reference(t.table_name, t.enable_documentation, is_billing_enabled)
+            })
+            .map(pg_table_to_resource)
+            .collect();
+        // An analytics model needs a CRUD route too, and is one AnalyticsModels/Index.ts exports.
+        resources.extend(
+            ch_tables()
+                .iter()
+                .filter(|t| {
+                    t.is_exported
+                        && is_in_api_reference(
+                            t.table_name,
+                            t.enable_documentation,
+                            is_billing_enabled,
+                        )
+                })
+                .filter_map(|t| t.crud_api_path.map(|route| ch_table_to_resource(t, route))),
+        );
 
-        for t in pg_tables() {
-            if !t.enable_documentation {
-                continue;
-            }
-            if is_billing_enabled && is_master_admin_api_table(t.table_name) {
-                continue;
-            }
-            resources.push(pg_table_to_resource(t));
-        }
+        // ArrayUtil.sortByFieldName("name"): by name alone, in a sort that keeps the order of
+        // equal names, as JavaScript's does.
+        resources.sort_by(|a, b| a.name.cmp(&b.name));
 
-        for t in ch_tables() {
-            if !t.enable_documentation || t.crud_api_path.is_none() || !t.is_exported {
-                continue;
-            }
-            if is_billing_enabled && is_master_admin_api_table(t.table_name) {
-                continue;
-            }
-            resources.push(ch_table_to_resource(t));
-        }
-
-        resources.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
-
-        let mut resources_by_path = HashMap::with_capacity(resources.len());
-        for (idx, res) in resources.iter().enumerate() {
-            resources_by_path.entry(res.path.clone()).or_insert(idx);
-        }
+        // Resources.ts's dictionary by path: a path listed twice is the last resource's.
+        let resources_by_path = resources
+            .iter()
+            .enumerate()
+            .map(|(idx, res)| (res.path.clone(), idx))
+            .collect();
 
         let mut data_types_by_path = HashMap::with_capacity(REFERENCE_DATA_TYPES.len());
         for dt in REFERENCE_DATA_TYPES {
@@ -767,8 +780,9 @@ impl ApiReferenceEngine {
                 api_path: Some(format!("/api{}", res.crud_api_path)),
             });
         }
-        let body_vec = serde_json::to_vec(&entries).unwrap_or_else(|_| b"[]".to_vec());
-        let gzip_vec = gzip_bytes_level5(&body_vec).unwrap_or_else(|| body_vec.clone());
+        // Neither can fail: the entries are strings, and gzip writes to memory.
+        let body_vec = serde_json::to_vec(&entries).unwrap_or_default();
+        let gzip_vec = gzip_bytes_level5(&body_vec).unwrap_or_default();
         let mut hasher = Sha256::new();
         hasher.update(&body_vec);
         let hash = hex::encode(hasher.finalize());
@@ -845,24 +859,22 @@ impl ApiReferenceEngine {
             .map(|r| serde_json::json!({ "name": r.name, "path": r.path }))
             .collect();
 
-        let rendered = self
-            .jinja
-            .get_template("reference_page")
-            .ok()?
-            .render(context! {
-                lang => lang,
-                dir => dir,
-                page => page,
-                title => title,
-                description => description,
-                canonical_url => canonical_url,
-                x_default_url => x_default_url,
-                hreflang_alternates => hreflang_alternates,
-                featured => featured,
-                examples => examples,
-                is_billing_enabled => self.catalog.is_billing_enabled,
-            })
-            .ok()?;
+        let page_context = context! {
+            lang => lang,
+            dir => dir,
+            page => page,
+            title => title,
+            description => description,
+            canonical_url => canonical_url,
+            x_default_url => x_default_url,
+            hreflang_alternates => hreflang_alternates,
+            featured => featured,
+            examples => examples,
+            is_billing_enabled => self.catalog.is_billing_enabled,
+        };
+        // The template is this file's own, added in `new`: it is there, and renders.
+        let template = self.jinja.get_template("reference_page").ok()?;
+        let rendered = template.render(page_context).ok()?;
 
         self.page_cache.insert(cache_key, rendered.clone()).await;
         Some(rendered)
@@ -887,6 +899,16 @@ impl ApiReferenceEngine {
             )
             .with_state(self)
     }
+}
+
+/// A redirect to `location`: a language and a page the reference has, with the request's own
+/// query at most, which is always a header value.
+fn redirect(status: StatusCode, location: &str) -> Response {
+    let headers: HeaderMap = HeaderValue::from_str(location)
+        .into_iter()
+        .map(|value| (header::LOCATION, value))
+        .collect();
+    (status, headers).into_response()
 }
 
 fn with_query(target: &str, uri: &Uri) -> String {
@@ -915,12 +937,14 @@ async fn reference_root_redirect(headers: HeaderMap) -> Response {
             .get(header::ACCEPT_LANGUAGE)
             .and_then(|v| v.to_str().ok()),
     );
-    let mut resp_headers = HeaderMap::new();
-    resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Language"));
-    if let Ok(loc) = HeaderValue::from_str(&format!("/reference/{lang}/introduction")) {
-        resp_headers.insert(header::LOCATION, loc);
-    }
-    (StatusCode::FOUND, resp_headers).into_response()
+    let mut response = redirect(
+        StatusCode::FOUND,
+        &format!("/reference/{lang}/introduction"),
+    );
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Accept-Language"));
+    response
 }
 
 async fn reference_sitemap(State(engine): State<Arc<ApiReferenceEngine>>) -> Response {
@@ -963,9 +987,12 @@ async fn reference_search_index(
     let etag = payload.etag(accepts_gzip);
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    if let Ok(val) = HeaderValue::from_str(&etag) {
-        resp_headers.insert(header::ETAG, val);
-    }
+    // A hex digest, with a suffix of its own: always a header value.
+    resp_headers.extend(
+        HeaderValue::from_str(&etag)
+            .ok()
+            .map(|value| (header::ETAG, value)),
+    );
     resp_headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static(REFERENCE_SEARCH_INDEX_CACHE_CONTROL),
@@ -1031,11 +1058,10 @@ async fn reference_legacy_not_found(headers: HeaderMap) -> Response {
             .get(header::ACCEPT_LANGUAGE)
             .and_then(|v| v.to_str().ok()),
     );
-    let mut resp_headers = HeaderMap::new();
-    if let Ok(loc) = HeaderValue::from_str(&format!("/reference/{lang}/page-not-found")) {
-        resp_headers.insert(header::LOCATION, loc);
-    }
-    (StatusCode::FOUND, resp_headers).into_response()
+    redirect(
+        StatusCode::FOUND,
+        &format!("/reference/{lang}/page-not-found"),
+    )
 }
 
 async fn reference_single_segment(
@@ -1045,19 +1071,11 @@ async fn reference_single_segment(
 ) -> Response {
     if is_supported_docs_language(&seg) {
         let target = with_query(&format!("/reference/{seg}/introduction"), &uri);
-        let mut headers = HeaderMap::new();
-        if let Ok(loc) = HeaderValue::from_str(&target) {
-            headers.insert(header::LOCATION, loc);
-        }
-        return (StatusCode::MOVED_PERMANENTLY, headers).into_response();
+        return redirect(StatusCode::MOVED_PERMANENTLY, &target);
     }
     if engine.catalog.is_valid_page(&seg) {
         let target = with_query(&format!("/reference/{DEFAULT_DOCS_LANGUAGE}/{seg}"), &uri);
-        let mut headers = HeaderMap::new();
-        if let Ok(loc) = HeaderValue::from_str(&target) {
-            headers.insert(header::LOCATION, loc);
-        }
-        return (StatusCode::MOVED_PERMANENTLY, headers).into_response();
+        return redirect(StatusCode::MOVED_PERMANENTLY, &target);
     }
     reference_not_found_html(DEFAULT_DOCS_LANGUAGE)
 }
