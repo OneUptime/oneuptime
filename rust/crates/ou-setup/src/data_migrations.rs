@@ -1,0 +1,402 @@
+//! The data migration step of the migrate job, as the Node release runs it
+//! (`Workers/Utils/DataMigration.ts`): which version ran the migrations
+//! (`MigratedByRecord.ts`), the data migrations that have not run, one at a
+//! time under the data migration lock, and the version the database is
+//! migrated to (`MigratedVersion.record`).
+//!
+//! Every data migration the Node release ships comes with the baseline but
+//! one: `UpdateGlobalConfigFromEnv`, which a database an earlier Rust
+//! release made does not have, and which this step runs as the Node
+//! release does ([`crate::global_config`]).
+
+use crate::failure_log::{record_migration_failure, MigrationFailureType};
+use crate::global_config::{
+    update_global_config_from_env, CapacitySeed, UPDATE_GLOBAL_CONFIG_FROM_ENV,
+};
+use crate::lock_error_message;
+use crate::migrated_version::record_migrated_version;
+use crate::run_record::RunRecorder;
+use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
+use ou_db_pg::{AdvisoryLockPolicy, DATA_MIGRATION_ADVISORY_LOCK_ID};
+use serde::Serialize;
+use serde_json::{Map, Value};
+use sqlx::{Connection, PgPool};
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+/// How long a run waits for another process's data migrations
+/// (`DEFAULT_ADVISORY_LOCK_ACQUIRE_TIMEOUT_MS`).
+pub const DATA_MIGRATION_LOCK_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// What a `MigratedBy` record's name starts with (`MIGRATED_BY_RECORD_PREFIX`).
+const MIGRATED_BY_RECORD_PREFIX: &str = "MigratedBy:";
+
+/// The longest name `DataMigrations` holds.
+const MAX_RECORD_NAME_LENGTH: usize = 100;
+
+/// The largest integer a JavaScript number holds exactly.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// How long a migration took, as the Node release's progress lines say it
+/// (`formatMigrationDuration`): `47ms`, `21s`, `3m05s`, `1h02m`.
+pub fn format_migration_duration(duration: Duration) -> String {
+    let millis = duration.as_secs_f64() * 1000.0;
+    if millis < 1000.0 {
+        return format!("{}ms", millis.round());
+    }
+    let seconds = (millis / 1000.0).round() as u64;
+    if seconds < 60 {
+        return format!("{seconds}s");
+    }
+    let minutes = seconds / 60;
+    if minutes < 60 {
+        return format!("{minutes}m{:02}s", seconds % 60);
+    }
+    format!("{}h{:02}m", minutes / 60, minutes % 60)
+}
+
+/// Whether `version` names a release (`isRecordedVersion`).
+fn is_recorded_version(version: &str) -> bool {
+    let trimmed = version.trim();
+    !trimmed.is_empty() && trimmed.to_lowercase() != "unknown" && !trimmed.contains(['\r', '\n'])
+}
+
+/// The newest timestamp a schema migration's name ends with
+/// (`newestSchemaMigrationTimestamp`), as JavaScript reads the number.
+pub fn newest_schema_migration_timestamp(names: &[&str]) -> Option<f64> {
+    names
+        .iter()
+        .filter_map(|name| {
+            let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            (digits >= 10)
+                .then(|| name[name.len() - digits..].parse::<f64>().ok())
+                .flatten()
+                .filter(|timestamp| timestamp.is_finite() && *timestamp > 0.0)
+        })
+        .reduce(f64::max)
+}
+
+/// The name of the record a version writes the first time it runs the
+/// migrations (`migratedByRecordName`): none for a version that is not
+/// one, or a name `DataMigrations` cannot hold.
+pub fn migrated_by_record_name(schema_timestamp: Option<f64>, version: &str) -> Option<String> {
+    let version = version.trim();
+    let timestamp = schema_timestamp?;
+    if !is_recorded_version(version)
+        || timestamp > MAX_SAFE_INTEGER
+        || timestamp.fract() != 0.0
+        || timestamp <= 0.0
+    {
+        return None;
+    }
+    let name = format!("{MIGRATED_BY_RECORD_PREFIX}{}:{version}", timestamp as u64);
+    (ou_config::js::utf16_len(&name) <= MAX_RECORD_NAME_LENGTH).then_some(name)
+}
+
+/// What the data migration step did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DataMigrationReport {
+    /// The `MigratedBy` record it wrote, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migrated_by: Option<String>,
+    /// The data migrations it ran (or, in a dry run, would run).
+    pub ran: Vec<String>,
+    /// It recorded the version the database is migrated to.
+    pub migrated_version_recorded: bool,
+}
+
+/// What `UpdateGlobalConfigFromEnv` writes, should it run.
+#[derive(Debug, Clone, Copy)]
+pub struct GlobalConfigUpdate<'a> {
+    /// The mail and Twilio settings, or why they cannot be written.
+    pub messaging: Result<&'a Map<String, Value>, &'a str>,
+    /// The ClickHouse page's settings.
+    pub capacity: &'a CapacitySeed,
+}
+
+/// What the data migration step reads and writes.
+#[derive(Debug, Clone, Copy)]
+pub struct DataMigrationStep<'a> {
+    /// The version that runs.
+    pub version: &'a str,
+    /// The schema migrations this release ships, by name.
+    pub schema_migrations: &'a [&'a str],
+    /// What `UpdateGlobalConfigFromEnv` writes.
+    pub global_config: GlobalConfigUpdate<'a>,
+    /// How long it waits for another process's data migrations.
+    pub lock_wait: Duration,
+}
+
+/// The names of the data migrations that ran.
+async fn executed_names(pool: &PgPool) -> Result<BTreeSet<String>, sqlx::Error> {
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT \"name\" FROM \"DataMigrations\" WHERE \"executed\" = true")
+            .fetch_all(pool)
+            .await?;
+    Ok(names.into_iter().filter(|name| !name.is_empty()).collect())
+}
+
+/// Records a data migration as run, as `DataMigrationService.create` does.
+async fn record_executed(pool: &PgPool, name: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO \"DataMigrations\" (\"version\", \"name\", \"executed\", \"executedAt\", \"createdByActorType\") \
+         VALUES (1, $1, true, now(), 'System')",
+    )
+    .bind(name)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Writes which version ran the migrations, once per version
+/// (`recordMigratedBy`); never fails.
+async fn record_migrated_by(
+    pool: &PgPool,
+    executed: Option<&BTreeSet<String>>,
+    step: &DataMigrationStep<'_>,
+) -> Option<String> {
+    let executed = executed?;
+    let name = migrated_by_record_name(
+        newest_schema_migration_timestamp(step.schema_migrations),
+        step.version,
+    )?;
+    if executed.contains(&name) {
+        return None;
+    }
+    match record_executed(pool, &name).await {
+        Ok(()) => Some(name),
+        Err(err) => {
+            tracing::debug!(
+                "Could not record which version ran the migrations; after a rollback the Health page then says how many migrations are ahead, not which version applied them."
+            );
+            tracing::debug!("{err}");
+            None
+        }
+    }
+}
+
+/// The data migrations this release runs that have not run.
+fn pending(executed: Option<&BTreeSet<String>>) -> Vec<&'static str> {
+    [UPDATE_GLOBAL_CONFIG_FROM_ENV]
+        .into_iter()
+        .filter(|name| executed.is_none_or(|executed| !executed.contains(*name)))
+        .collect()
+}
+
+/// Says what a dry run of the step would do, and changes nothing.
+pub async fn plan_data_migrations(
+    pool: &PgPool,
+    step: &DataMigrationStep<'_>,
+) -> DataMigrationReport {
+    let executed = executed_names(pool).await.ok();
+    let migrated_by = executed.as_ref().and_then(|executed| {
+        migrated_by_record_name(
+            newest_schema_migration_timestamp(step.schema_migrations),
+            step.version,
+        )
+        .filter(|name| !executed.contains(name))
+    });
+    DataMigrationReport {
+        migrated_by,
+        ran: pending(executed.as_ref())
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        migrated_version_recorded: false,
+    }
+}
+
+/// Runs the data migration step as the Node release's migrate job does;
+/// a migration that fails stops the run, with the Node release's words.
+pub async fn run_data_migrations(
+    pool: &PgPool,
+    recorder: &RunRecorder,
+    step: &DataMigrationStep<'_>,
+) -> Result<DataMigrationReport, String> {
+    let executed = match executed_names(pool).await {
+        Ok(executed) => Some(executed),
+        Err(err) => {
+            tracing::error!(
+                "Could not read which data migrations have run; asking about each in turn."
+            );
+            tracing::error!("{err}");
+            None
+        }
+    };
+    let migrated_by = record_migrated_by(pool, executed.as_ref(), step).await;
+    let pending = pending(executed.as_ref());
+    let mut report = DataMigrationReport {
+        migrated_by,
+        ..DataMigrationReport::default()
+    };
+    if pending.is_empty() {
+        tracing::debug!("No data migration is pending.");
+        report.migrated_version_recorded = record_migrated_version(pool, step.version).await;
+        return Ok(report);
+    }
+
+    let mut lock = match pool.acquire().await {
+        Ok(conn) => conn.detach(),
+        Err(err) => return Err(lock_failed(recorder, err.to_string()).await),
+    };
+    let policy = AdvisoryLockPolicy {
+        wait_timeout: step.lock_wait,
+        ..AdvisoryLockPolicy::migrations()
+    };
+    if let Err(err) =
+        acquire_advisory_lock(&mut lock, DATA_MIGRATION_ADVISORY_LOCK_ID, policy).await
+    {
+        let _ = lock.close().await;
+        let message = lock_error_message(&err, "the data migration lock", "the data migrations");
+        return Err(lock_failed(recorder, message).await);
+    }
+    let outcome = run_pending(pool, recorder, step, &pending, &mut report).await;
+    release_advisory_lock(&mut lock, DATA_MIGRATION_ADVISORY_LOCK_ID).await;
+    let _ = lock.close().await;
+    outcome?;
+
+    report.migrated_version_recorded = record_migrated_version(pool, step.version).await;
+    recorder.migrations_ended().await;
+    Ok(report)
+}
+
+/// The data migrations did not run: the lock could not be taken. The run
+/// fails with the error, as the Node release's does.
+async fn lock_failed(recorder: &RunRecorder, message: String) -> String {
+    recorder.fail(&message).await;
+    message
+}
+
+/// Runs `pending` in order, under the lock.
+async fn run_pending(
+    pool: &PgPool,
+    recorder: &RunRecorder,
+    step: &DataMigrationStep<'_>,
+    pending: &[&str],
+    report: &mut DataMigrationReport,
+) -> Result<(), String> {
+    for (index, name) in pending.iter().enumerate() {
+        let place = format!("({} of {})", index + 1, pending.len());
+        let outcome: Result<Option<Duration>, String> = async {
+            // Asked again under the lock: another process may have run it.
+            if executed_names(pool)
+                .await
+                .map_err(|err| err.to_string())?
+                .contains(*name)
+            {
+                return Ok(None);
+            }
+            tracing::info!("Applying data migration {name} {place}.");
+            recorder
+                .migration_started(name, index + 1, pending.len())
+                .await;
+            let started = Instant::now();
+            run_one(pool, step).await?;
+            Ok(Some(started.elapsed()))
+        }
+        .await;
+        match outcome {
+            Ok(None) => tracing::debug!("Skipping Database Migration:{name}"),
+            Ok(Some(took)) => {
+                tracing::info!(
+                    "Applied data migration {name} {place} in {}.",
+                    format_migration_duration(took)
+                );
+                report.ran.push((*name).to_string());
+            }
+            Err(message) => {
+                tracing::error!("Database Migration Failed:{name}");
+                tracing::error!("{message}");
+                record_migration_failure(
+                    pool,
+                    name,
+                    MigrationFailureType::DataMigration,
+                    &message,
+                    step.version,
+                )
+                .await;
+                recorder.fail(&message).await;
+                return Err(format!(
+                    "Data migration \"{name}\" failed; halting the migration chain (every migration after it is skipped until this one succeeds). Underlying error: {message}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Runs `UpdateGlobalConfigFromEnv`, and records that it ran.
+async fn run_one(pool: &PgPool, step: &DataMigrationStep<'_>) -> Result<(), String> {
+    update_global_config_from_env(
+        pool,
+        step.global_config.messaging,
+        step.global_config.capacity,
+    )
+    .await?;
+    record_executed(pool, UPDATE_GLOBAL_CONFIG_FROM_ENV)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_are_said_as_the_node_release_says_them() {
+        assert_eq!(
+            format_migration_duration(Duration::from_micros(47_400)),
+            "47ms"
+        );
+        assert_eq!(
+            format_migration_duration(Duration::from_millis(999)),
+            "999ms"
+        );
+        assert_eq!(
+            format_migration_duration(Duration::from_millis(21_400)),
+            "21s"
+        );
+        assert_eq!(format_migration_duration(Duration::from_secs(185)), "3m05s");
+        assert_eq!(
+            format_migration_duration(Duration::from_secs(3_720)),
+            "1h02m"
+        );
+    }
+
+    #[test]
+    fn the_migrated_by_record_is_named_as_the_node_release_names_it() {
+        let names = [
+            "InitialMigration1717605043663",
+            "AddEnterpriseLicenseCustomerAccess1809353779000",
+            "NoTimestamp",
+            "Short123456789",
+        ];
+        let newest = newest_schema_migration_timestamp(&names);
+        assert_eq!(newest, Some(1_809_353_779_000.0));
+        assert_eq!(
+            migrated_by_record_name(newest, " 18.8.0 ").as_deref(),
+            Some("MigratedBy:1809353779000:18.8.0")
+        );
+        assert_eq!(migrated_by_record_name(newest, "unknown"), None);
+        assert_eq!(migrated_by_record_name(newest, "18.8\n0"), None);
+        assert_eq!(migrated_by_record_name(newest, ""), None);
+        assert_eq!(migrated_by_record_name(None, "18.8.0"), None);
+        assert_eq!(migrated_by_record_name(Some(1e20), "18.8.0"), None);
+        assert_eq!(migrated_by_record_name(Some(1.5), "18.8.0"), None);
+        assert_eq!(migrated_by_record_name(Some(-1.0), "18.8.0"), None);
+        assert_eq!(migrated_by_record_name(newest, &"9".repeat(80)), None);
+        assert_eq!(newest_schema_migration_timestamp(&["Zero0000000000"]), None);
+    }
+
+    #[test]
+    fn only_what_has_not_run_is_pending() {
+        assert_eq!(pending(None), [UPDATE_GLOBAL_CONFIG_FROM_ENV]);
+        let ran = BTreeSet::from([UPDATE_GLOBAL_CONFIG_FROM_ENV.to_string()]);
+        assert!(pending(Some(&ran)).is_empty());
+        assert_eq!(
+            pending(Some(&BTreeSet::new())),
+            [UPDATE_GLOBAL_CONFIG_FROM_ENV]
+        );
+    }
+}

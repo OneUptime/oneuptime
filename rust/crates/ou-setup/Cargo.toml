@@ -9,8 +9,10 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
+ou-auth.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
+ou-db-pg.workspace = true
 ou-schema-ir.workspace = true
 regex-automata.workspace = true
 serde.workspace = true

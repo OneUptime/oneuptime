@@ -2881,8 +2881,10 @@ name = "ou-setup"
 version = "18.7.0"
 dependencies = [
  "chrono",
+ "ou-auth",
  "ou-config",
  "ou-crypto",
+ "ou-db-pg",
  "ou-schema-ir",
  "regex-automata",
  "serde",

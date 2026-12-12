@@ -8,7 +8,9 @@
 //!   (`InstanceChangeEvent`, [`change_event`]) and the ClickHouse schema
 //!   sync (`ClickhouseSchemaSync`, [`clickhouse_sync`]);
 //! - the ENCRYPTION_SECRET check (`InstanceEncryptionKeyCheck`, [`key_check`]);
-//! - the version the database is migrated to ([`migrated_version`]).
+//! - the data migration `UpdateGlobalConfigFromEnv` and the version records
+//!   of the data migration step ([`global_config`], [`data_migrations`],
+//!   [`migrated_version`]).
 //!
 //! Each writes what the Node code it ports writes, in the same columns and
 //! formats, so the Node release and this one can run against the same
@@ -16,12 +18,16 @@
 
 pub mod change_event;
 pub mod clickhouse_sync;
+pub mod data_migrations;
 pub mod failure_log;
+pub mod global_config;
 pub mod key_check;
 pub mod migrated_version;
+pub mod node_values;
 pub mod run_record;
 
 use ou_config::js;
+use ou_db_pg::migration_lock::{advisory_lock_parts, AdvisoryLockError};
 use regex_automata::meta::Regex;
 use std::sync::OnceLock;
 
@@ -54,6 +60,25 @@ pub const MAX_SHORT_TEXT_LENGTH: usize = 100;
 /// `name` as PostgreSQL reads a quoted identifier.
 pub(crate) fn quote_identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// Why `lock` could not be taken for `work`, as the Node release says it
+/// (`PostgresAdvisoryLockTimeoutError`); a database error in its own words.
+pub(crate) fn lock_error_message(err: &AdvisoryLockError, lock: &str, work: &str) -> String {
+    match err {
+        AdvisoryLockError::Timeout(timeout) => {
+            let (class_id, obj_id) = advisory_lock_parts(timeout.lock_id);
+            let holder = timeout
+                .holder
+                .as_deref()
+                .map_or(String::new(), |holder| format!(" ({holder})"));
+            format!(
+                "Gave up after {} s waiting for another OneUptime process to finish {work}: it still holds {lock}{holder}. Processes that run {work} take turns at them, so that two never run the same one at once; look at that process's log. pg_locks lists the lock as an advisory lock with classid {class_id} and objid {obj_id}.",
+                (timeout.waited.as_secs_f64()).round()
+            )
+        }
+        AdvisoryLockError::Sqlx(err) => err.to_string(),
+    }
 }
 
 /// The name of this machine, as Node's `os.hostname()` gives it: the kernel's
@@ -101,6 +126,35 @@ mod tests {
         assert_eq!(host_name_from(None, None), "");
         // Whatever this machine is called, it is read without its newline.
         assert!(!host_name().ends_with('\n'));
+    }
+
+    #[test]
+    fn lock_errors_are_said_as_the_node_release_says_them() {
+        let timeout = |holder: Option<&str>| {
+            AdvisoryLockError::Timeout(ou_db_pg::AdvisoryLockTimeout {
+                lock_id: 8_029_466_109_966_647_297,
+                waited: std::time::Duration::from_millis(300_499),
+                holder: holder.map(str::to_string),
+            })
+        };
+        assert_eq!(
+            lock_error_message(&timeout(None), "the data migration lock", "the data migrations"),
+            "Gave up after 300 s waiting for another OneUptime process to finish the data migrations: it still holds the data migration lock. Processes that run the data migrations take turns at them, so that two never run the same one at once; look at that process's log. pg_locks lists the lock as an advisory lock with classid 1869505762 and objid 2493087745."
+        );
+        assert!(lock_error_message(
+            &timeout(Some("Postgres session 7 from 10.0.0.5")),
+            "the startup migration lock",
+            "the startup migrations"
+        )
+        .contains("it still holds the startup migration lock (Postgres session 7 from 10.0.0.5)."));
+        assert_eq!(
+            lock_error_message(
+                &AdvisoryLockError::Sqlx(sqlx::Error::PoolClosed),
+                "the data migration lock",
+                "the data migrations"
+            ),
+            sqlx::Error::PoolClosed.to_string()
+        );
     }
 
     #[test]
