@@ -7,8 +7,13 @@ use crate::js::ast::{
 };
 use crate::js::lexer::{tokenize, TokenKind};
 
-/// Maximum AST nesting depth accepted by the parser.
-pub const MAX_PARSE_DEPTH: usize = 64;
+/// Maximum nesting depth the parser accepts. Every recursive step of the
+/// grammar counts one (a statement, an assignment-level expression, a binary
+/// operand, a unary operand, a template literal's `${...}`), however the script
+/// nests it, so the native stack the parser uses stays bounded: a script of
+/// `!!!...x`, `a ** b ** ...` or `[[[...]]]` gets a `SyntaxError` instead of
+/// overflowing the host thread's stack, which aborts the whole process.
+pub const MAX_PARSE_DEPTH: usize = 256;
 
 /// Parses ECMAScript source text into a sequence of statements.
 pub fn parse_program(source: &str) -> Result<Vec<Stmt>, SandboxError> {
@@ -28,12 +33,14 @@ pub fn parse_program(source: &str) -> Result<Vec<Stmt>, SandboxError> {
     Ok(stmts)
 }
 
-fn parse_expr_str(source: &str) -> Result<Expr, SandboxError> {
+/// Parses a template literal's `${...}` source at the nesting depth of the
+/// template it is in, so nested templates count towards `MAX_PARSE_DEPTH`.
+fn parse_expr_str(source: &str, depth: usize) -> Result<Expr, SandboxError> {
     let tokens = tokenize(source)?;
     let mut parser = Parser {
         tokens,
         pos: 0,
-        depth: 0,
+        depth,
     };
     let expr = parser.parse_expr()?;
     Ok(expr)
@@ -89,12 +96,12 @@ impl Parser {
     }
 
     fn enter_depth(&mut self) -> Result<(), SandboxError> {
-        self.depth += 1;
-        if self.depth > MAX_PARSE_DEPTH {
+        if self.depth >= MAX_PARSE_DEPTH {
             return Err(SandboxError::SyntaxError(format!(
                 "Expression nesting exceeds maximum depth ({MAX_PARSE_DEPTH})"
             )));
         }
+        self.depth += 1;
         Ok(())
     }
 
@@ -444,13 +451,17 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, SandboxError> {
+        self.parse_assignment()
+    }
+
+    fn parse_assignment(&mut self) -> Result<Expr, SandboxError> {
         self.enter_depth()?;
-        let res = self.parse_assignment();
+        let res = self.parse_assignment_inner();
         self.leave_depth();
         res
     }
 
-    fn parse_assignment(&mut self) -> Result<Expr, SandboxError> {
+    fn parse_assignment_inner(&mut self) -> Result<Expr, SandboxError> {
         if let Some(arrow) = self.try_parse_arrow_fn()? {
             return Ok(arrow);
         }
@@ -565,6 +576,13 @@ impl Parser {
     }
 
     fn parse_binary_prec(&mut self, min_prec: u8) -> Result<Expr, SandboxError> {
+        self.enter_depth()?;
+        let res = self.parse_binary_prec_inner(min_prec);
+        self.leave_depth();
+        res
+    }
+
+    fn parse_binary_prec_inner(&mut self, min_prec: u8) -> Result<Expr, SandboxError> {
         let mut left = self.parse_unary()?;
         while let Some((op, prec, right_assoc)) = self.peek_binary_op() {
             if prec < min_prec {
@@ -583,6 +601,13 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, SandboxError> {
+        self.enter_depth()?;
+        let res = self.parse_unary_inner();
+        self.leave_depth();
+        res
+    }
+
+    fn parse_unary_inner(&mut self) -> Result<Expr, SandboxError> {
         match self.peek() {
             TokenKind::Await => {
                 self.bump();
@@ -786,7 +811,7 @@ impl Parser {
                         parts.push(TemplatePart::Text(text));
                     }
                     if let Some(expr_src) = expr_opt {
-                        parts.push(TemplatePart::Expr(parse_expr_str(&expr_src)?));
+                        parts.push(TemplatePart::Expr(parse_expr_str(&expr_src, self.depth)?));
                     }
                 }
                 Ok(Expr::Template(parts))
