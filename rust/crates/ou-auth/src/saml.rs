@@ -1053,6 +1053,21 @@ fn assert_within_window(
     Ok(())
 }
 
+/// A time attribute of a sign-out message, or `None` when it is absent or
+/// blank; one that is there but is not a time is refused
+/// (`SamlSingleLogout.readTime`).
+fn read_slo_time(element: &XmlElement, name: &str) -> Result<Option<DateTime<Utc>>, AuthError> {
+    let Some(value) = element.attr(name).map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    match parse_saml_time(value) {
+        Ok(time) => Ok(Some(time)),
+        Err(_) => Err(AuthError::BadData(format!(
+            "The SAML sign-out message has an invalid {name}."
+        ))),
+    }
+}
+
 fn parse_saml_time(raw: &str) -> Result<DateTime<Utc>, AuthError> {
     let trimmed = raw.trim();
     DateTime::parse_from_rfc3339(trimmed)
@@ -2024,19 +2039,24 @@ impl SamlSingleLogout {
                         "Incoming SAML LogoutRequest must be cryptographically signed.".to_string(),
                     ));
                 }
+                // As `SamlSingleLogout.assertRequestIsForUs`: a request names
+                // when it was issued, and is taken only in the minutes after.
+                // One with no IssueInstant would end sessions whenever it is
+                // replayed, however long after it was signed.
                 let skew = ChronoDuration::seconds(CLOCK_SKEW_SECONDS);
-                if let Some(ii) = root.attr("IssueInstant") {
-                    let t = parse_saml_time(ii)?;
-                    assert_within_window(
-                        now,
-                        Some(t),
-                        Some(t + ChronoDuration::seconds(SLO_REQUEST_LIFETIME_SECONDS)),
-                        skew,
-                    )?;
+                let issue_instant = read_slo_time(&root, "IssueInstant")?;
+                if let Some(t) = read_slo_time(&root, "NotOnOrAfter")? {
+                    if now >= t + skew {
+                        return Err(AuthError::BadData(
+                            "The sign-out request has expired.".to_string(),
+                        ));
+                    }
                 }
-                if let Some(noa) = root.attr("NotOnOrAfter") {
-                    let t = parse_saml_time(noa)?;
-                    assert_within_window(now, None, Some(t), skew)?;
+                let lifetime = ChronoDuration::seconds(SLO_REQUEST_LIFETIME_SECONDS);
+                if !issue_instant.is_some_and(|t| now + skew >= t && now < t + lifetime + skew) {
+                    return Err(AuthError::BadData(
+                        "The sign-out request was not issued in the last few minutes.".to_string(),
+                    ));
                 }
                 let name_id = root
                     .direct_children_ns(SAML2_ASSERTION_NS, "NameID")
