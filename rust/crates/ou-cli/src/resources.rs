@@ -48,14 +48,24 @@ impl ActionSpecKind {
         }
     }
 
-    /// Friendly ID prefix (`INC-`, `ALT-`, `IE-`, `AE-`, `SM-`).
-    pub fn friendly_prefix(self) -> &'static str {
-        match self {
-            Self::Incident => "INC",
-            Self::Alert => "ALT",
-            Self::IncidentEpisode => "IE",
-            Self::AlertEpisode => "AE",
-            Self::ScheduledMaintenance => "SM",
+    /// The columns a friendly ID is read from, and an example of one, as
+    /// `FRIENDLY_ID_COLUMNS` in `packages/CLI/Commands/ActionCommands.ts` names them.
+    pub fn friendly_id_columns(self) -> FriendlyIdColumns {
+        let (with_prefix_column, number_column, example) = match self {
+            Self::Incident => ("incidentNumberWithPrefix", "incidentNumber", "INC-18"),
+            Self::Alert => ("alertNumberWithPrefix", "alertNumber", "ALT-12"),
+            Self::IncidentEpisode => ("episodeNumberWithPrefix", "episodeNumber", "IE-4"),
+            Self::AlertEpisode => ("episodeNumberWithPrefix", "episodeNumber", "AE-7"),
+            Self::ScheduledMaintenance => (
+                "scheduledMaintenanceNumberWithPrefix",
+                "scheduledMaintenanceNumber",
+                "SM-5",
+            ),
+        };
+        FriendlyIdColumns {
+            with_prefix_column,
+            number_column,
+            example,
         }
     }
 
@@ -718,24 +728,52 @@ fn api_string(value: Option<&Value>) -> &str {
     }
 }
 
-/// Parses a friendly ID (`INC-18`, `ALT-12`, `IE-4`, `AE-7`, `SM-5`, `#18`, `18`) into its
-/// numeric sequence number if it is not already a UUID.
-pub fn parse_friendly_number(spec: ActionSpecKind, input: &str) -> Option<u64> {
-    let trimmed = input.trim();
-    if uuid::Uuid::parse_str(trimmed).is_ok() {
+/// The columns of a record's friendly ID: `INC-18` in one, `18` in the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FriendlyIdColumns {
+    pub with_prefix_column: &'static str,
+    pub number_column: &'static str,
+    pub example: &'static str,
+}
+
+/// Whether `id` is a UUID as `ObjectID.isValidUUID` reads one: 8-4-4-4-12 hex digits, of
+/// either case.
+pub fn is_valid_uuid(id: &str) -> bool {
+    let groups: Vec<&str> = id.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The query `resolveRecordId` finds a record by its trimmed friendly ID with: `INC-18`
+/// (`/^[A-Za-z][A-Za-z0-9]*-\d+$/`) by the prefixed column, upper-cased; `18` or `#18` by
+/// the number column, when above 0. `None` for anything else.
+pub fn friendly_id_query(columns: FriendlyIdColumns, trimmed: &str) -> Option<Value> {
+    let all_digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let is_prefixed = trimmed.split_once('-').is_some_and(|(prefix, number)| {
+        prefix.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && prefix.bytes().all(|b| b.is_ascii_alphanumeric())
+            && all_digits(number)
+    });
+    if is_prefixed {
+        return Some(json!({ columns.with_prefix_column: trimmed.to_ascii_uppercase() }));
+    }
+    let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if !all_digits(digits) {
         return None;
     }
-    if let Some(rest) = trimmed.strip_prefix('#') {
-        return rest.parse::<u64>().ok();
-    }
-    if let Ok(n) = trimmed.parse::<u64>() {
-        return Some(n);
-    }
-    let upper = trimmed.to_ascii_uppercase();
-    let prefix = format!("{}-", spec.friendly_prefix());
-    upper
-        .strip_prefix(&prefix)
-        .and_then(|rest| rest.parse::<u64>().ok())
+    // `Number.parseInt`: past what a u64 holds, the nearest double, and past that, Infinity.
+    let number = match digits.parse::<u64>() {
+        Ok(number) => Value::from(number),
+        Err(_) => digits
+            .parse::<f64>()
+            .ok()
+            .filter(|number| number.is_finite())
+            .map(Value::from)?,
+    };
+    (number.as_f64() > Some(0.0)).then(|| json!({ columns.number_column: number }))
 }
 
 /// Parsed dynamic field flags and `--*-email` companion flags.
@@ -1098,6 +1136,43 @@ mod tests {
             "The incident resource has no field \"nope\". `oneuptime incident fields` lists them."
         );
         Ok(())
+    }
+
+    /// The queries `resolveRecordId` built for these IDs (trimmed), and the IDs it refused.
+    #[test]
+    fn friendly_ids_are_read_as_node_reads_them() {
+        let columns = ActionSpecKind::Alert.friendly_id_columns();
+        for (id, query) in [
+            ("ALT-12", Some(json!({ "alertNumberWithPrefix": "ALT-12" }))),
+            (
+                "alt-012",
+                Some(json!({ "alertNumberWithPrefix": "ALT-012" })),
+            ),
+            ("x9-1", Some(json!({ "alertNumberWithPrefix": "X9-1" }))),
+            ("#12", Some(json!({ "alertNumber": 12 }))),
+            ("0012", Some(json!({ "alertNumber": 12 }))),
+            ("-18", None),
+            ("9-1", None),
+            ("A-", None),
+            ("A-1-2", None),
+            ("#", None),
+            ("##1", None),
+            ("#0", None),
+            ("1.5", None),
+            ("", None),
+        ] {
+            assert_eq!(friendly_id_query(columns, id), query, "{id}");
+        }
+        for (id, is_uuid) in [
+            ("6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11", true),
+            ("6F1C2A40-3B1E-4C55-9A0B-3E2F8D7C1A11", true),
+            ("6f1c2a403b1e4c559a0b3e2f8d7c1a11", false),
+            ("{6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11}", false),
+            ("6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a1g", false),
+            ("6f1c2a40-3b1e-4c55-9a0b3-e2f8d7c1a11", false),
+        ] {
+            assert_eq!(is_valid_uuid(id), is_uuid, "{id}");
+        }
     }
 
     type AskedSelects = Rc<RefCell<Vec<Value>>>;
@@ -1552,25 +1627,6 @@ mod tests {
             }))
         );
 
-        // Friendly numbers
-        assert_eq!(
-            parse_friendly_number(ActionSpecKind::Incident, "INC-18"),
-            Some(18)
-        );
-        assert_eq!(
-            parse_friendly_number(ActionSpecKind::Alert, "alt-42"),
-            Some(42)
-        );
-        assert_eq!(
-            parse_friendly_number(ActionSpecKind::Incident, "#9"),
-            Some(9)
-        );
-        assert_eq!(
-            parse_friendly_number(ActionSpecKind::Incident, "7"),
-            Some(7)
-        );
-        assert_eq!(parse_friendly_number(ActionSpecKind::Incident, uid), None);
-
         // Auto-strip column extraction
         assert_eq!(
             extract_disallowed_select_column(
@@ -1589,7 +1645,7 @@ mod tests {
             ActionSpecKind::ScheduledMaintenance,
         ] {
             assert!(!spec.action_names().is_empty());
-            assert!(!spec.friendly_prefix().is_empty());
+            assert!(!spec.friendly_id_columns().example.is_empty());
             assert!(!spec.parent_id_field().is_empty());
             assert!(!spec.state_id_field().0.is_empty());
             assert!(!spec.related_api_paths().0.is_empty());

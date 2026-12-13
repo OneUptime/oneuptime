@@ -17,8 +17,8 @@ use crate::error::{is_json_requested, CliError, CliExitCode, ErrorContext};
 use crate::output::{format_json, format_value, render_grid, DisplayOptions, OutputFormat};
 use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
-    default_select_for, describe_fields, find_resource, parse_dynamic_field_flags,
-    parse_friendly_number, read_with_auto_strip, resolve_user_id_by_email, ActionSpecKind,
+    default_select_for, describe_fields, find_resource, friendly_id_query, is_valid_uuid,
+    parse_dynamic_field_flags, read_with_auto_strip, resolve_user_id_by_email, FriendlyIdColumns,
     ResourceDescriptor, ResourceModelType,
 };
 use crate::telemetry::{
@@ -2888,9 +2888,8 @@ async fn cmd_resource_action(
         .map_err(CliError::new)?;
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
 
-    // Resolve friendly ID (e.g. INC-18) -> UUID
-    let (record_id, current_state_id) =
-        resolve_action_target(&client, resource, spec, &raw_id).await?;
+    let record_id =
+        resolve_record_id(&client, resource, Some(spec.friendly_id_columns()), &raw_id).await?;
     let (state_path, timeline_path, internal_note_path, public_note_path) =
         spec.related_api_paths();
 
@@ -2936,6 +2935,20 @@ async fn cmd_resource_action(
     }
 
     // State transition: acknowledge / resolve / start / end
+    let (current_state_col, _) = spec.state_id_field();
+    let record = client
+        .read(
+            &resource.api_path,
+            &record_id,
+            json!({ "_id": true, current_state_col: true }),
+        )
+        .await?;
+    let current_state_id = record
+        .body
+        .get(current_state_col)
+        .and_then(|v| v.get("value").or(Some(v)))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
     let states_resp = client
         .list(
             state_path,
@@ -3041,69 +3054,76 @@ async fn cmd_resource_action(
     Ok((summary, CliExitCode::Success))
 }
 
-async fn resolve_action_target(
+/// `resolveRecordId` in `packages/CLI/Commands/ActionCommands.ts`: a UUID as it is; a
+/// friendly ID (`INC-18`, `#18`, `18`) by the one record it finds; else Node's refusal.
+async fn resolve_record_id(
     client: &ApiClient,
     resource: &ResourceDescriptor,
-    spec: ActionSpecKind,
-    raw_id: &str,
-) -> Result<(String, Option<String>), CliError> {
-    let (current_state_col, _) = spec.state_id_field();
-    if let Some(num) = parse_friendly_number(spec, raw_id) {
-        let number_col = match spec {
-            ActionSpecKind::Incident => "incidentNumber",
-            ActionSpecKind::Alert => "alertNumber",
-            ActionSpecKind::IncidentEpisode => "episodeNumber",
-            ActionSpecKind::AlertEpisode => "episodeNumber",
-            ActionSpecKind::ScheduledMaintenance => "scheduledMaintenanceNumber",
-        };
-        let resp = client
-            .list(
-                &resource.api_path,
-                json!({ number_col: num }),
-                json!({ "_id": true, current_state_col: true }),
-                0,
-                1,
-                json!({}),
-            )
-            .await?;
-        let row = resp
-            .body
-            .get("data")
-            .and_then(Value::as_array)
-            .and_then(|a| a.first())
-            .ok_or_else(|| {
-                CliError::api(
-                    404,
-                    format!("{} {raw_id} not found.", resource.singular_name),
-                )
-            })?;
-        let id = row
-            .get("_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let state_id = row
-            .get(current_state_col)
-            .and_then(|v| v.get("value").or(Some(v)))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
-        return Ok((id, state_id));
+    columns: Option<FriendlyIdColumns>,
+    id: &str,
+) -> Result<String, CliError> {
+    let trimmed = ou_config::js::trim(id);
+    if is_valid_uuid(trimmed) {
+        return Ok(trimmed.to_string());
     }
-
-    let resp = client
-        .read(
+    let name = &resource.name;
+    let Some(columns) = columns else {
+        return Err(CliError::new(format!(
+            "\"{id}\" is not an ID. IDs look like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11: `oneuptime {name} list` shows them."
+        )));
+    };
+    let query = friendly_id_query(columns, trimmed).ok_or_else(|| {
+        CliError::new(format!(
+            "\"{id}\" is not a valid ID. Pass a UUID (like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11) or friendly ID (like {}): `oneuptime {name} list` shows them.",
+            columns.example
+        ))
+    })?;
+    let found = client
+        .list(
             &resource.api_path,
-            raw_id,
-            json!({ "_id": true, current_state_col: true }),
+            query,
+            json!({ "_id": true }),
+            0,
+            1,
+            json!({}),
         )
         .await?;
-    let state_id = resp
-        .body
-        .get(current_state_col)
-        .and_then(|v| v.get("value").or(Some(v)))
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    Ok((raw_id.to_string(), state_id))
+    let matched_id = rows_of(&found.body)
+        .first()
+        .map(|row| id_of(row.get("_id")))
+        .unwrap_or_default();
+    if matched_id.is_empty() {
+        return Err(CliError::new(format!(
+            "No {} found with ID \"{trimmed}\". Run `oneuptime {name} list` to see available records.",
+            resource.singular_name
+        )));
+    }
+    Ok(matched_id)
+}
+
+/// `rowsOf` in `ActionCommands.ts`: a list's rows, whether the answer is them or holds them
+/// as `data`.
+fn rows_of(answer: &Value) -> &[Value] {
+    match answer {
+        Value::Array(rows) => rows,
+        _ => answer
+            .get("data")
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice),
+    }
+}
+
+/// `idOf` in `ActionCommands.ts`: an ID as text, or the `value` or `_id` text it wraps.
+fn id_of(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(id)) => id.clone(),
+        Some(Value::Object(wrapped)) => ["value", "_id"]
+            .iter()
+            .find_map(|key| wrapped.get(*key).and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_string(),
+        _ => String::new(),
+    }
 }
 
 struct WritePayload {
@@ -7617,27 +7637,134 @@ mod tests {
         Ok(())
     }
 
+    /// `resolveRecordId`'s refusals, the queries it sends, the answers it reads an ID from,
+    /// and a UUID taken as it is: the results Node's own resolveRecordId gave.
     #[tokio::test]
-    async fn unknown_friendly_id_is_not_found() -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident/get-list",
-            vec![Reply::ok(json!({ "data": [] }))],
-        )])
+    async fn friendly_ids_are_resolved_and_refused_as_node_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let none = || Reply::ok(json!({ "data": [] }));
+        let (base_url, fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                "/api/incident/get-list",
+                vec![
+                    none(),
+                    none(),
+                    none(),
+                    none(),
+                    Reply::ok(json!([{ "_id": { "_type": "ObjectID", "value": "w1" } }])),
+                    Reply::ok(json!({ "data": [{ "_id": { "_id": "w2" } }] })),
+                    Reply::ok(json!({ "data": [{ "_id": 5 }] })),
+                    Reply::ok(json!({ "data": {} })),
+                ],
+            ),
+            (
+                Method::POST,
+                "/api/incident-internal-note",
+                vec![Reply::ok(json!({ "_id": "n1" }))],
+            ),
+        ])
         .await?;
         let dir = tempdir()?;
         let rt = env_runtime(dir.path(), &base_url)?;
+        let not_found = |id: &str| {
+            format!(
+                "Error: No Incident found with ID \"{id}\". Run `oneuptime incident list` to see available records."
+            )
+        };
+        let not_valid = |id: &str| {
+            format!(
+                "Error: \"{id}\" is not a valid ID. Pass a UUID (like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11) or friendly ID (like INC-18): `oneuptime incident list` shows them."
+            )
+        };
+        let huge = "9".repeat(400);
+        let mut refusals = vec![
+            ("INC-99", not_found("INC-99")),
+            (" inc-99 ", not_found("inc-99")),
+            ("#007", not_found("#007")),
+            ("18446744073709551616", not_found("18446744073709551616")),
+        ];
+        for id in [
+            "#0",
+            "0",
+            "INC_18",
+            " x ",
+            "A-1-2",
+            &huge,
+            "\u{ff11}\u{ff18}",
+        ] {
+            refusals.push((id, not_valid(id)));
+        }
+        for (id, stderr) in &refusals {
+            assert_fails(
+                &rt,
+                &["incident", "acknowledge", id],
+                CliExitCode::GeneralError,
+                stderr,
+            )
+            .await;
+        }
+        let lookups = fake.bodies(Method::POST, "/api/incident/get-list").await;
+        assert_eq!(
+            lookups.first(),
+            Some(&json!({
+                "query": { "incidentNumberWithPrefix": "INC-99" },
+                "select": { "_id": true },
+                "skip": 0,
+                "limit": 1,
+                "sort": {}
+            }))
+        );
+        let queries: Vec<&Value> = lookups.iter().map(|body| &body["query"]).collect();
+        assert_eq!(
+            queries,
+            [
+                &json!({ "incidentNumberWithPrefix": "INC-99" }),
+                &json!({ "incidentNumberWithPrefix": "INC-99" }),
+                &json!({ "incidentNumber": 7 }),
+                &json!({ "incidentNumber": 18_446_744_073_709_552_000.0 }),
+            ]
+        );
 
-        assert_fails(
-            &rt,
-            &["incident", "acknowledge", "INC-99"],
-            CliExitCode::NotFound,
-            "Not found: API error (404): Incident INC-99 not found.\n`oneuptime incident list` shows the ones this key may read.",
-        )
-        .await;
-        let bodies = fake.bodies(Method::POST, "/api/incident/get-list").await;
-        assert_eq!(bodies.len(), 1);
-        assert_eq!(bodies[0]["query"], json!({ "incidentNumber": 99 }));
+        // add-note takes friendly IDs too; the ID is read from a list or its `data`, as text
+        // or wrapped, and an answer without one finds nothing.
+        fn note(id: &str) -> Vec<&str> {
+            vec!["incident", "add-note", id, "--note", "Seen"]
+        }
+        for _ in 0..2 {
+            let mut argv = vec!["oneuptime"];
+            argv.extend(note("#5"));
+            let out = run_cli(&args(&argv), &rt).await;
+            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+        }
+        for _ in 0..2 {
+            assert_fails(
+                &rt,
+                &note("#5"),
+                CliExitCode::GeneralError,
+                &not_found("#5"),
+            )
+            .await;
+        }
+        let uuid = "6F1C2A40-3B1E-4C55-9A0B-3E2F8D7C1A11";
+        let padded = format!("{uuid} ");
+        let mut argv = vec!["oneuptime"];
+        argv.extend(note(&padded));
+        let out = run_cli(&args(&argv), &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+        let noted: Vec<Value> = fake
+            .bodies(Method::POST, "/api/incident-internal-note")
+            .await
+            .iter()
+            .map(|body| body["data"]["incidentId"].clone())
+            .collect();
+        assert_eq!(noted, [json!("w1"), json!("w2"), json!(uuid)]);
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/incident/get-list")
+                .await
+                .len(),
+            8
+        );
         Ok(())
     }
 
@@ -7648,8 +7775,13 @@ mod tests {
             (
                 Method::POST,
                 "/api/scheduled-maintenance/get-list",
+                vec![Reply::ok(json!({ "data": [{ "_id": "sm1" }] }))],
+            ),
+            (
+                Method::POST,
+                "/api/scheduled-maintenance/sm1/get-item",
                 vec![Reply::ok(json!({
-                    "data": [{ "_id": "sm1", "currentScheduledMaintenanceStateId": "st-scheduled" }]
+                    "_id": "sm1", "currentScheduledMaintenanceStateId": "st-scheduled"
                 }))],
             ),
             (
@@ -7698,8 +7830,8 @@ mod tests {
         assert_eq!(
             queries,
             [
-                json!({ "scheduledMaintenanceNumber": 5 }),
-                json!({ "scheduledMaintenanceNumber": 5 }),
+                json!({ "scheduledMaintenanceNumberWithPrefix": "SM-5" }),
+                json!({ "scheduledMaintenanceNumberWithPrefix": "SM-5" }),
             ]
         );
         assert_eq!(
@@ -7714,7 +7846,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn friendly_ids_look_up_each_kind_by_its_number_column(
+    async fn friendly_ids_look_up_each_kind_by_its_prefixed_column(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let alert_states = Reply::ok(json!({
             "data": [
@@ -7727,15 +7859,25 @@ mod tests {
             (
                 Method::POST,
                 "/api/alert/get-list",
-                vec![Reply::ok(json!({ "data": [{ "_id": "a1", "currentAlertStateId": "as-new" }] }))],
+                vec![Reply::ok(json!({ "data": [{ "_id": "a1" }] }))],
+            ),
+            (
+                Method::POST,
+                "/api/alert/a1/get-item",
+                vec![Reply::ok(json!({ "_id": "a1", "currentAlertStateId": "as-new" }))],
             ),
             (Method::POST, "/api/alert-state/get-list", vec![alert_states]),
             (Method::POST, "/api/alert-state-timeline", vec![Reply::ok(json!({}))]),
             (
                 Method::POST,
                 "/api/incident-episode/get-list",
+                vec![Reply::ok(json!({ "data": [{ "_id": "ie1" }] }))],
+            ),
+            (
+                Method::POST,
+                "/api/incident-episode/ie1/get-item",
                 vec![Reply::ok(json!({
-                    "data": [{ "_id": "ie1", "currentIncidentStateId": { "_type": "ObjectID", "value": "is-new" } }]
+                    "_id": "ie1", "currentIncidentStateId": { "_type": "ObjectID", "value": "is-new" }
                 }))],
             ),
             (
@@ -7756,7 +7898,12 @@ mod tests {
             (
                 Method::POST,
                 "/api/alert-episode/get-list",
-                vec![Reply::ok(json!({ "data": [{ "_id": "ae1", "currentAlertStateId": "as-ack" }] }))],
+                vec![Reply::ok(json!({ "data": [{ "_id": "ae1" }] }))],
+            ),
+            (
+                Method::POST,
+                "/api/alert-episode/ae1/get-item",
+                vec![Reply::ok(json!({ "_id": "ae1", "currentAlertStateId": "as-ack" }))],
             ),
             (
                 Method::POST,
@@ -7795,12 +7942,18 @@ mod tests {
         }
 
         for (path, query) in [
-            ("/api/alert/get-list", json!({ "alertNumber": 3 })),
+            (
+                "/api/alert/get-list",
+                json!({ "alertNumberWithPrefix": "ALT-3" }),
+            ),
             (
                 "/api/incident-episode/get-list",
-                json!({ "episodeNumber": 4 }),
+                json!({ "episodeNumberWithPrefix": "IE-4" }),
             ),
-            ("/api/alert-episode/get-list", json!({ "episodeNumber": 7 })),
+            (
+                "/api/alert-episode/get-list",
+                json!({ "episodeNumberWithPrefix": "AE-7" }),
+            ),
         ] {
             let bodies = fake.bodies(Method::POST, path).await;
             assert_eq!(bodies.len(), 1, "{path}");
