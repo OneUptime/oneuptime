@@ -5,9 +5,8 @@ use crate::email::{
 };
 use crate::messaging_push::{
     can_transition_whatsapp_status, is_valid_telegram_secret_token, send_signed_webhook,
-    verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient, ExpoPushTarget,
-    ExpoRelayOutcome, TelegramClient, WhatsAppClient, WhatsAppDeliveryStatus,
-    WhatsAppSendsOnTheirWay,
+    verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient, TelegramClient,
+    WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSendsOnTheirWay,
 };
 use crate::rules::js_number;
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
@@ -27,14 +26,28 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use ou_http_kit::{verify_slack_signature, SsrfPolicy};
+use ou_security::{
+    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
+};
 use parking_lot::Mutex;
+use push_relay::push_relay_routes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
+
+mod answers;
+mod push_relay;
+
+pub use push_relay::{
+    read_push_relay_server_enabled, PushRelayRateLimits, RelayRateLimiter, RelayRouteRateLimit,
+    MAX_EXPO_PUSH_RECEIPT_IDS_PER_REQUEST, PUSH_RELAY_NOT_SERVED_MESSAGE,
+    RELAY_RATE_LIMITER_MAX_ENTRIES, RELAY_RATE_LIMIT_PER_ADDRESS,
+};
 
 /// Provider secrets used by `POST /email/events/{provider}`.
 #[derive(Debug, Clone, Default)]
@@ -69,6 +82,25 @@ pub struct NotificationRouterState {
     /// The `/whatsapp/send` requests Meta has not answered yet.
     pub whatsapp_sends: WhatsAppSendsOnTheirWay,
     pub expo_client: Option<Arc<ExpoPushClient>>,
+    /// Whether this server relays pushes for servers without Expo credentials of their
+    /// own (Node `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED`); everywhere else the relay's
+    /// routes answer `404`. It sends with `expo_client`, which holds `EXPO_ACCESS_TOKEN`.
+    pub push_relay_server_enabled: bool,
+    /// Each relay route's requests a minute, per client address and per IPv6 `/64`.
+    pub push_relay_rate_limits: PushRelayRateLimits,
+    /// Where a request comes from, behind the proxies this server trusts
+    /// (`TRUSTED_PROXY_HOPS`); the relay's rate limits count by it.
+    pub client_ip_resolver: ClientIpResolver,
+    /// How long the relay waits for Expo to take a push (`EXPO_PUSH_SEND_TIMEOUT_MS`).
+    pub expo_send_timeout: Duration,
+    /// How long the relay waits for Expo's receipts (`EXPO_PUSH_RECEIPTS_REQUEST_TIMEOUT_MS`).
+    pub expo_receipts_timeout: Duration,
+    /// The waits before asking Expo again after its `429`, as `expo-server-sdk` waits.
+    pub expo_rate_limit_waits: [Duration; 2],
+    /// Checks the cluster-key header of every route only OneUptime's own services call
+    /// (`ONEUPTIME_SECRET`). By default a key nobody holds, so those routes refuse every
+    /// request until the server is given its own.
+    pub cluster_key: Arc<ClusterKeyAuthorization>,
     pub slack_client: Option<Arc<SlackClient>>,
     pub slack_signing_secret: Option<String>,
     pub teams_client: Option<Arc<MicrosoftTeamsClient>>,
@@ -87,6 +119,7 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_telegram_client", &self.telegram_client.is_some())
             .field("has_whatsapp_client", &self.whatsapp_client.is_some())
             .field("has_expo_client", &self.expo_client.is_some())
+            .field("push_relay_server_enabled", &self.push_relay_server_enabled)
             .field("has_slack_client", &self.slack_client.is_some())
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_bot_verifier", &self.bot_verifier.is_some())
@@ -104,7 +137,13 @@ impl Default for NotificationRouterState {
             twilio_webhook_auth_token: None,
             twilio_callback_token: None,
             twilio_public_base_url: "https://oneuptime.local".to_owned(),
-            keypad_signing_secret: "test-keypad-secret".to_owned(),
+            // A secret nobody holds: keypad tokens are accepted only once the server is
+            // given its own, never with one anyone can read here.
+            keypad_signing_secret: format!(
+                "{}{}",
+                Uuid::new_v4().simple(),
+                Uuid::new_v4().simple()
+            ),
             gateway_client: None,
             gateway_callback_token: None,
             telegram_client: None,
@@ -115,6 +154,20 @@ impl Default for NotificationRouterState {
             whatsapp_statuses: Mutex::new(HashMap::new()),
             whatsapp_sends: WhatsAppSendsOnTheirWay::default(),
             expo_client: None,
+            push_relay_server_enabled: false,
+            push_relay_rate_limits: PushRelayRateLimits::default(),
+            client_ip_resolver: ClientIpResolver::default(),
+            expo_send_timeout: Duration::from_secs(30),
+            expo_receipts_timeout: Duration::from_secs(30),
+            expo_rate_limit_waits: [Duration::from_secs(1), Duration::from_secs(2)],
+            cluster_key: Arc::new(ClusterKeyAuthorization::new(
+                None,
+                format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+                Arc::new(WrongClusterKeyLimit::new(Arc::new(
+                    InMemoryRateLimitStore::new(),
+                ))),
+                ClientIpResolver::default(),
+            )),
             slack_client: None,
             slack_signing_secret: None,
             teams_client: None,
@@ -182,18 +235,44 @@ fn twilio_webhook_urls(public_base_url: &str, headers: &HeaderMap, uri: &Uri) ->
 /// Build the complete notification Axum router mounted at BOTH `/*` and `/api/notification/*`,
 /// plus workspace endpoints `/api/slack/*`, `/api/microsoft-bot/*`, and `/api/microsoft-teams/*`.
 pub fn notification_router(state: Arc<NotificationRouterState>) -> Router {
-    let core = core_notification_routes();
+    let core = core_notification_routes(&state);
     Router::new()
         .merge(core.clone())
         .nest("/api/notification", core)
-        .merge(workspace_routes())
+        .merge(workspace_routes(&state))
         .with_state(state)
 }
 
-fn core_notification_routes() -> Router<Arc<NotificationRouterState>> {
-    Router::new()
-        .route("/email/send", post(handle_email_send))
+fn core_notification_routes(
+    state: &Arc<NotificationRouterState>,
+) -> Router<Arc<NotificationRouterState>> {
+    // Signed by the provider that calls them, or open by design (the push relay).
+    let open = Router::new()
         .route("/email/events/{provider}", post(handle_email_events))
+        .route(
+            "/sms/status-callback/{token}",
+            post(handle_twilio_status_callback),
+        )
+        .route(
+            "/call/status-callback/{token}",
+            post(handle_twilio_status_callback),
+        )
+        .route("/call/gather-input", post(handle_call_gather_input))
+        .route(
+            "/call-and-sms-gateway/status-callback/{token}",
+            post(handle_gateway_status_callback),
+        )
+        .route("/incoming-call/webhook", post(handle_incoming_call_webhook))
+        .route("/telegram/webhook", post(handle_telegram_webhook))
+        .route(
+            "/whatsapp/webhook",
+            get(handle_whatsapp_webhook_verify).post(handle_whatsapp_webhook_event),
+        )
+        .nest_service("/push-relay", push_relay_routes(Arc::clone(state)));
+    // Each of these sends with this server's credentials, or buys and releases its
+    // phone numbers: only OneUptime's own services may ask, with the cluster-key header.
+    let internal = Router::new()
+        .route("/email/send", post(handle_email_send))
         .route("/smtp-config/test", post(handle_smtp_config_test))
         .route("/broadcast-email/send", post(handle_broadcast_email_send))
         .route(
@@ -201,17 +280,8 @@ fn core_notification_routes() -> Router<Arc<NotificationRouterState>> {
             post(handle_subscriber_preview),
         )
         .route("/sms/send", post(handle_sms_send))
-        .route(
-            "/sms/status-callback/{token}",
-            post(handle_twilio_status_callback),
-        )
         .route("/call/make-call", post(handle_call_make))
         .route("/call/twiml", post(handle_call_twiml))
-        .route(
-            "/call/status-callback/{token}",
-            post(handle_twilio_status_callback),
-        )
-        .route("/call/gather-input", post(handle_call_gather_input))
         .route(
             "/call-and-sms-gateway/send",
             post(handle_call_and_sms_gateway_send),
@@ -220,38 +290,58 @@ fn core_notification_routes() -> Router<Arc<NotificationRouterState>> {
             "/call-and-sms-gateway/test",
             post(handle_call_and_sms_gateway_test),
         )
-        .route(
-            "/call-and-sms-gateway/status-callback/{token}",
-            post(handle_gateway_status_callback),
-        )
-        .route("/incoming-call/webhook", post(handle_incoming_call_webhook))
         .route("/phone-number/search", post(handle_phone_number_search))
         .route("/phone-number/purchase", post(handle_phone_number_purchase))
         .route("/phone-number/release", post(handle_phone_number_release))
         .route("/telegram/send", post(handle_telegram_send))
-        .route("/telegram/webhook", post(handle_telegram_webhook))
         .route("/whatsapp/send", post(handle_whatsapp_send))
-        .route(
-            "/whatsapp/webhook",
-            get(handle_whatsapp_webhook_verify).post(handle_whatsapp_webhook_event),
-        )
         .route("/webhook/send", post(handle_outgoing_webhook_send))
-        .route("/push-relay/send", post(handle_push_relay_send))
-        .route("/push-relay/receipts", post(handle_push_relay_receipts))
         .route("/server-test/send", post(handle_server_test_send))
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(state),
+            require_cluster_key,
+        ));
+    open.merge(internal)
 }
 
-fn workspace_routes() -> Router<Arc<NotificationRouterState>> {
-    Router::new()
+/// Node's `ClusterKeyAuthorization.isAuthorizedServiceMiddleware`: the request names
+/// this installation's cluster key in the cluster-key header, or is refused before its
+/// route reads it.
+async fn require_cluster_key(
+    State(state): State<Arc<NotificationRouterState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    Arc::clone(&state.cluster_key)
+        .authorize_request(request, next)
+        .await
+}
+
+fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<NotificationRouterState>> {
+    let open = Router::new()
         .route("/api/slack/events", post(handle_slack_events))
         .route("/api/slack/actions", post(handle_slack_actions))
-        .route("/api/slack/send", post(handle_slack_send))
         .route(
             "/api/microsoft-bot/messages",
             post(handle_microsoft_bot_messages),
-        )
+        );
+    let internal = Router::new()
+        .route("/api/slack/send", post(handle_slack_send))
         .route("/api/microsoft-teams/send", post(handle_teams_send))
         .route("/api/microsoft-teams/webhook", post(handle_teams_webhook))
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(state),
+            require_cluster_key,
+        ));
+    open.merge(internal)
+}
+
+/// A provider that failed to take a message, as Node answers an `Error` it does not
+/// explain (`next(err)`): `500` and the request's reference, the provider's own words
+/// kept to the log.
+fn provider_failure(headers: &HeaderMap, error: &dyn std::fmt::Display) -> Response {
+    tracing::error!("Notification provider failed: {error}");
+    answers::unexplained_answer(&answers::request_id(headers))
 }
 
 // ============================================================================
@@ -270,6 +360,7 @@ struct SendEmailRequest {
 
 async fn handle_email_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<SendEmailRequest>,
 ) -> Response {
     let Some(transport) = &state.mail_transport else {
@@ -298,12 +389,13 @@ async fn handle_email_send(
     };
     match send_even_without_images(transport.as_ref(), &msg, &[]).await {
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
 async fn handle_smtp_config_test(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<SendEmailRequest>,
 ) -> Response {
     let transport = state
@@ -333,7 +425,7 @@ async fn handle_smtp_config_test(
     };
     match send_even_without_images(transport.as_ref(), &msg, &[]).await {
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -508,6 +600,7 @@ struct SendSmsRequest {
 
 async fn handle_sms_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<SendSmsRequest>,
 ) -> Response {
     let Some(twilio) = &state.twilio_client else {
@@ -521,7 +614,7 @@ async fn handle_sms_send(
         .await
     {
         Ok(sid) => (StatusCode::OK, Json(json!({ "sid": sid }))).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -537,6 +630,7 @@ struct MakeCallRequest {
 
 async fn handle_call_make(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<MakeCallRequest>,
 ) -> Response {
     let Some(twilio) = &state.twilio_client else {
@@ -557,7 +651,7 @@ async fn handle_call_make(
         .await
     {
         Ok(sid) => (StatusCode::OK, Json(json!({ "sid": sid }))).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -791,6 +885,7 @@ struct PhoneSearchRequest {
 
 async fn handle_phone_number_search(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<PhoneSearchRequest>,
 ) -> Response {
     let Some(twilio) = &state.twilio_client else {
@@ -804,7 +899,7 @@ async fn handle_phone_number_search(
         .await
     {
         Ok(list) => (StatusCode::OK, Json(list)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -816,6 +911,7 @@ struct PhonePurchaseRequest {
 
 async fn handle_phone_number_purchase(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<PhonePurchaseRequest>,
 ) -> Response {
     let Some(twilio) = &state.twilio_client else {
@@ -829,7 +925,7 @@ async fn handle_phone_number_purchase(
         .await
     {
         Ok(purchased) => (StatusCode::OK, Json(purchased)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -840,6 +936,7 @@ struct PhoneReleaseRequest {
 
 async fn handle_phone_number_release(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<PhoneReleaseRequest>,
 ) -> Response {
     let Some(twilio) = &state.twilio_client else {
@@ -850,7 +947,7 @@ async fn handle_phone_number_release(
     };
     match twilio.release_number(&req.incoming_number_sid).await {
         Ok(released) => (StatusCode::OK, Json(json!({ "released": released }))).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -868,6 +965,7 @@ struct TelegramSendRequest {
 
 async fn handle_telegram_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<TelegramSendRequest>,
 ) -> Response {
     let Some(client) = &state.telegram_client else {
@@ -886,7 +984,7 @@ async fn handle_telegram_send(
         .await
     {
         Ok(msg_id) => (StatusCode::OK, Json(json!({ "message_id": msg_id }))).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -939,6 +1037,7 @@ struct WhatsAppSendRequest {
 
 async fn handle_whatsapp_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<WhatsAppSendRequest>,
 ) -> Response {
     let Some(client) = &state.whatsapp_client else {
@@ -948,9 +1047,9 @@ async fn handle_whatsapp_send(
         );
     };
     // On its way until Meta answers and the message's id is written: a status Meta
-    // sends before then is asked for again. Dropped at the end, after the id is in.
-    let _on_its_way = state.whatsapp_sends.start();
-    match client
+    // sends before then is asked for again. Finished after the id is in.
+    let on_its_way = state.whatsapp_sends.start().await;
+    let sent = client
         .send_template_message(
             &req.access_token,
             &req.phone_number_id,
@@ -961,16 +1060,17 @@ async fn handle_whatsapp_send(
             &req.ordered_param_names,
             &req.variables,
         )
-        .await
-    {
-        Ok(id) => {
-            state
-                .whatsapp_statuses
-                .lock()
-                .insert(id.clone(), WhatsAppDeliveryStatus::Sent);
-            (StatusCode::OK, Json(json!({ "message_id": id }))).into_response()
-        }
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        .await;
+    if let Ok(id) = &sent {
+        state
+            .whatsapp_statuses
+            .lock()
+            .insert(id.clone(), WhatsAppDeliveryStatus::Sent);
+    }
+    state.whatsapp_sends.finish(on_its_way).await;
+    match sent {
+        Ok(id) => (StatusCode::OK, Json(json!({ "message_id": id }))).into_response(),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -1085,6 +1185,9 @@ async fn handle_whatsapp_webhook_event(
     let now_ms = Utc::now().timestamp_millis();
     let mut updated = 0usize;
     let mut send_again = false;
+    // Read before the statuses are: a send that ends writes its message's id before it
+    // stops being on its way, so a status finds one or the other.
+    let sending = state.whatsapp_sends.at(now_ms).await;
     {
         let mut store = state.whatsapp_statuses.lock();
         for item in whatsapp_status_items(&event) {
@@ -1103,10 +1206,7 @@ async fn handle_whatsapp_webhook_event(
                     }
                 }
                 None => {
-                    // Looked at while the statuses are locked: a send that ends now
-                    // writes its message's id first, so a status finds one or the other.
                     send_again |= whatsapp_status_age_secs(item, now_ms).is_some_and(|age| {
-                        let sending = state.whatsapp_sends.at(Instant::now());
                         whatsapp_unknown_id_http_status(age, sending)
                             == StatusCode::SERVICE_UNAVAILABLE
                     });
@@ -1158,89 +1258,6 @@ async fn handle_outgoing_webhook_send(
     }
 }
 
-/// The words Node's relay answers a gone device's push with
-/// (`PushNotificationService.getRelayDeviceNotRegisteredAnswer`). A sender stops
-/// pushing to the token only on a `410` whose `details.error` says
-/// `DeviceNotRegistered` (`isRelayDeviceNotRegisteredAnswer`).
-const EXPO_DEVICE_NOT_REGISTERED_EXPLANATION: &str = "Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid.";
-
-/// Expo's refusal of a push as Node's relay answers it
-/// (`PushNotificationService.getRelayExpoRefusalAnswer`): Expo's message, and its code
-/// in `details.error` when it names one.
-fn expo_refusal_answer(refusal: &str) -> Value {
-    let refusal_json: Value = serde_json::from_str(refusal).unwrap_or(Value::Null);
-    let details = refusal_json
-        .pointer("/details/error")
-        .and_then(Value::as_str)
-        .map_or_else(|| json!({}), |code| json!({ "error": code }));
-    json!({
-        "message": refusal_json.get("message").and_then(Value::as_str).unwrap_or(refusal),
-        "details": details,
-    })
-}
-
-#[derive(Debug, Deserialize)]
-struct PushRelaySendRequest {
-    targets: Vec<ExpoPushTarget>,
-}
-
-async fn handle_push_relay_send(
-    State(state): State<Arc<NotificationRouterState>>,
-    Json(req): Json<PushRelaySendRequest>,
-) -> Response {
-    let Some(client) = &state.expo_client else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "expo push client not configured",
-        );
-    };
-    // Answered as Node's relay (`API/PushRelay.ts`) answers: `410` when Expo says the
-    // device's token is gone, so the sender stops pushing to it, and `422` when Expo
-    // refused the push itself.
-    match client.send_batch(&req.targets).await {
-        Ok(ExpoRelayOutcome::Tickets(tickets)) => (
-            StatusCode::OK,
-            Json(json!({ "success": true, "tickets": tickets })),
-        )
-            .into_response(),
-        Ok(ExpoRelayOutcome::GoneDeactivate(_)) => (
-            StatusCode::GONE,
-            Json(json!({
-                "message": EXPO_DEVICE_NOT_REGISTERED_EXPLANATION,
-                "details": { "error": "DeviceNotRegistered" },
-            })),
-        )
-            .into_response(),
-        Ok(ExpoRelayOutcome::InvalidPayload(refusal)) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(expo_refusal_answer(&refusal)),
-        )
-            .into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct PushRelayReceiptsRequest {
-    ticket_ids: Vec<String>,
-}
-
-async fn handle_push_relay_receipts(
-    State(state): State<Arc<NotificationRouterState>>,
-    Json(req): Json<PushRelayReceiptsRequest>,
-) -> Response {
-    let Some(client) = &state.expo_client else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "expo push client not configured",
-        );
-    };
-    match client.poll_receipts(&req.ticket_ids).await {
-        Ok(receipts) => (StatusCode::OK, Json(receipts)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
-    }
-}
-
 #[derive(Debug, Deserialize)]
 struct ServerTestSendRequest {
     channel: String,
@@ -1251,6 +1268,7 @@ struct ServerTestSendRequest {
 
 async fn handle_server_test_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<ServerTestSendRequest>,
 ) -> Response {
     let msg_text = req
@@ -1286,7 +1304,7 @@ async fn handle_server_test_send(
                 Ok(res) => {
                     (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
                 }
-                Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+                Err(e) => provider_failure(&headers, &e),
             }
         }
         "sms" => {
@@ -1300,7 +1318,7 @@ async fn handle_server_test_send(
                 Ok(sid) => {
                     (StatusCode::OK, Json(json!({ "ok": true, "sid": sid }))).into_response()
                 }
-                Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+                Err(e) => provider_failure(&headers, &e),
             }
         }
         _ => json_error(StatusCode::BAD_REQUEST, "unsupported test send channel"),
@@ -1385,6 +1403,7 @@ struct SlackSendRequest {
 
 async fn handle_slack_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<SlackSendRequest>,
 ) -> Response {
     let Some(slack) = &state.slack_client else {
@@ -1413,7 +1432,7 @@ async fn handle_slack_send(
         .await
     {
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -1458,6 +1477,7 @@ struct TeamsSendRequest {
 
 async fn handle_teams_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<TeamsSendRequest>,
 ) -> Response {
     let Some(teams) = &state.teams_client else {
@@ -1479,7 +1499,7 @@ async fn handle_teams_send(
         .await
     {
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -1492,6 +1512,7 @@ struct TeamsWebhookRequest {
 
 async fn handle_teams_webhook(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<TeamsWebhookRequest>,
 ) -> Response {
     let Some(teams) = &state.teams_client else {
@@ -1505,6 +1526,6 @@ async fn handle_teams_webhook(
         .await
     {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }

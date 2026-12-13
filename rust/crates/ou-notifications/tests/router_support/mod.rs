@@ -5,10 +5,11 @@
 
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::http::{header, HeaderMap, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::Router;
 use http_body_util::BodyExt;
+use ou_http_kit::cluster_key::CLUSTER_KEY_HEADER;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use parking_lot::Mutex;
@@ -50,8 +51,42 @@ impl Reply {
     }
 }
 
+/// A failure answered as Node answers an `Error` it does not explain: `500`, its
+/// sentence, and the request's reference, the provider's own words left out.
+pub fn assert_unexplained(reply: &Reply) -> Result<(), BoxError> {
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let answer = reply.json()?;
+    let reference = answer["reference"].as_str().ok_or("no reference")?;
+    assert_eq!(reference.len(), 8);
+    assert_eq!(
+        answer["error"],
+        format!("The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: {reference}.")
+    );
+    Ok(())
+}
+
 pub fn router(state: NotificationRouterState) -> Router {
-    notification_router(Arc::new(state))
+    keyed_router(Arc::new(state))
+}
+
+/// The router, each request it is sent carrying the cluster key its state expects,
+/// as OneUptime's own services send it, unless the request names one itself.
+pub fn keyed_router(state: Arc<NotificationRouterState>) -> Router {
+    let key = state.cluster_key.expected_wire_key();
+    notification_router(state).layer(axum::middleware::map_request(
+        move |mut request: Request<Body>| {
+            let key = key.clone();
+            async move {
+                let headers = request.headers_mut();
+                if !headers.contains_key(CLUSTER_KEY_HEADER) {
+                    if let Ok(value) = HeaderValue::from_str(&key) {
+                        headers.insert(CLUSTER_KEY_HEADER, value);
+                    }
+                }
+                request
+            }
+        },
+    ))
 }
 
 pub async fn send(app: &Router, request: Request<Body>) -> Result<Reply, BoxError> {

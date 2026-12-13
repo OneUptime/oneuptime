@@ -1,4 +1,6 @@
 use aws_lc_rs::rand::SystemRandom;
+mod router_support;
+
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
@@ -21,7 +23,7 @@ use ou_notifications::messaging_push::{
     ExpoPushTarget, ExpoRelayOutcome, PushDeliveryLevel, PushEndpointOutcome, TelegramClient,
     UnifiedPushDeviceKeys, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending,
 };
-use ou_notifications::router::{notification_router, EmailEventSecrets, NotificationRouterState};
+use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
 use ou_notifications::rules::{
     does_condition_match, evaluate_merged_page_standing, find_cover_page, get_due_repeat_number,
     get_first_owed_rule_execution, get_on_call_page_merge_taken_over_message,
@@ -1301,6 +1303,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         ))),
         twilio_webhook_auth_token: Some("twilio-auth".to_owned()),
         twilio_callback_token: Some("cb-tok".to_owned()),
+        keypad_signing_secret: "test-keypad-secret".to_owned(),
         gateway_client: Some(Arc::new(gw)),
         gateway_callback_token: Some("gw-cb-tok".to_owned()),
         telegram_client: Some(Arc::new(TelegramClient::new(&base))),
@@ -1311,8 +1314,9 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         expo_client: Some(Arc::new(ExpoPushClient::new(
             format!("{base}/expo/send"),
             format!("{base}/expo/receipts"),
-            None,
+            Some("expo-tok".to_owned()),
         ))),
+        push_relay_server_enabled: true,
         slack_client: Some(Arc::new(SlackClient::new(&base, false))),
         slack_signing_secret: Some("slack-sec".to_owned()),
         teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
@@ -1330,7 +1334,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         ..NotificationRouterState::default()
     };
 
-    let app = notification_router(Arc::new(state));
+    let app = router_support::keyed_router(Arc::new(state));
 
     // Verify BOTH `/` and `/api/notification` prefixes! Twilio is given the public
     // URL, where `/api/notification` is served as `/notification`.
@@ -1601,28 +1605,22 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         assert_eq!(st, StatusCode::OK);
 
         // Push relay send & receipts
-        let (st, _) = send_json(
+        let (st, v) = send_json(
             &app,
             &format!("{prefix}/push-relay/send"),
-            json!({
-                "targets": [{
-                    "to": "ExponentPushToken[a]",
-                    "title": "T",
-                    "body": "B",
-                    "level": "critical",
-                    "url": null
-                }]
-            }),
+            json!({ "to": "ExponentPushToken[a]", "title": "T", "body": "B" }),
         )
         .await?;
         assert_eq!(st, StatusCode::OK);
-        let (st, _) = send_json(
+        assert_eq!(v, json!({ "success": true, "receiptId": "t1" }));
+        let (st, v) = send_json(
             &app,
             &format!("{prefix}/push-relay/receipts"),
-            json!({ "ticket_ids": ["t1"] }),
+            json!({ "ids": ["t1"] }),
         )
         .await?;
         assert_eq!(st, StatusCode::OK);
+        assert_eq!(v, json!({ "receipts": { "t1": { "status": "ok" } } }));
 
         // Server test send (email & sms)
         let (st, _) = send_json(

@@ -7,13 +7,12 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use chrono::Utc;
 use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
-use ou_notifications::messaging_push::{
-    ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppDeliveryStatus,
-};
-use ou_notifications::router::{notification_router, NotificationRouterState};
+use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient, WhatsAppDeliveryStatus};
+use ou_notifications::router::NotificationRouterState;
 use ou_notifications::voice_sms::TwilioClient;
 use router_support::{
-    post_json, router, send, serve, FakeProvider, RecordingMailTransport, Reply, TestResult,
+    assert_unexplained, keyed_router, post_json, router, send, serve, FakeProvider,
+    RecordingMailTransport, Reply, TestResult,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -54,7 +53,7 @@ async fn telegram_send_posts_to_the_bot_and_answers_the_message_id() -> TestResu
 }
 
 #[tokio::test]
-async fn telegram_send_answers_502_with_telegrams_description() -> TestResult {
+async fn telegram_send_answers_500_with_telegrams_description() -> TestResult {
     let telegram = FakeProvider::start(
         StatusCode::BAD_REQUEST,
         r#"{"ok":false,"description":"Bad Request: chat not found"}"#,
@@ -67,11 +66,7 @@ async fn telegram_send_answers_502_with_telegrams_description() -> TestResult {
 
     let reply = post_json(&app, "/telegram/send", &telegram_send_body()).await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        reply.error()?,
-        "Telegram returned HTTP 400: Bad Request: chat not found"
-    );
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
@@ -179,7 +174,7 @@ async fn whatsapp_send_authenticates_with_the_access_token_at_the_phone_number_i
         whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
         ..NotificationRouterState::default()
     });
-    let app = notification_router(Arc::clone(&state));
+    let app = keyed_router(Arc::clone(&state));
 
     let reply = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
 
@@ -207,7 +202,7 @@ async fn whatsapp_send_authenticates_with_the_access_token_at_the_phone_number_i
 }
 
 #[tokio::test]
-async fn whatsapp_send_answers_502_when_meta_refuses() -> TestResult {
+async fn whatsapp_send_answers_500_when_meta_refuses() -> TestResult {
     let meta = FakeProvider::start(
         StatusCode::BAD_REQUEST,
         r#"{"error":{"message":"(#132001) Template name does not exist"}}"#,
@@ -220,10 +215,7 @@ async fn whatsapp_send_answers_502_when_meta_refuses() -> TestResult {
 
     let reply = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    let error = reply.error()?;
-    assert!(error.starts_with("WhatsApp returned HTTP 400"), "{error}");
-    assert!(error.contains("132001"));
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
@@ -325,7 +317,7 @@ async fn post_whatsapp_event(
     body: &str,
     signature: Option<String>,
 ) -> Result<Reply, Box<dyn std::error::Error>> {
-    let app = notification_router(Arc::clone(state));
+    let app = keyed_router(Arc::clone(state));
     let mut request = Request::builder()
         .method("POST")
         .uri("/whatsapp/webhook")
@@ -455,7 +447,7 @@ async fn whatsapp_event_asks_meta_again_for_a_status_that_comes_while_its_send_i
         .whatsapp_statuses
         .lock()
         .insert("wamid.known".to_owned(), WhatsAppDeliveryStatus::Sent);
-    let app = notification_router(Arc::clone(&state));
+    let app = keyed_router(Arc::clone(&state));
     let sending = tokio::spawn(async move {
         post_json(&app, "/whatsapp/send", &whatsapp_send_body())
             .await
@@ -526,9 +518,9 @@ async fn a_whatsapp_send_meta_refused_is_no_longer_on_its_way() -> TestResult {
         whatsapp_app_secret: Some(WHATSAPP_APP_SECRET.to_owned()),
         ..NotificationRouterState::default()
     });
-    let app = notification_router(Arc::clone(&state));
+    let app = keyed_router(Arc::clone(&state));
     let refused = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
-    assert_eq!(refused.status, StatusCode::BAD_GATEWAY);
+    assert_unexplained(&refused)?;
 
     let body = statuses_now(&[("wamid.unknown", "failed")]);
     let reply = post_whatsapp_event(&state, &body, signed(&body)).await?;
@@ -553,7 +545,7 @@ async fn whatsapp_event_reads_a_status_time_as_nodes_number_does() -> TestResult
     ];
     for timestamp in recent {
         let state = whatsapp_state(&[]);
-        let _on_its_way = state.whatsapp_sends.start();
+        let _on_its_way = state.whatsapp_sends.start().await;
         let body = meta_status_event(json!([
             { "id": "wamid.not-yet-logged", "status": "sent", "timestamp": timestamp }
         ]));
@@ -586,7 +578,7 @@ async fn whatsapp_event_does_not_ask_again_for_an_old_or_undated_unknown_status(
     for timestamp in not_recent {
         let state = whatsapp_state(&[]);
         // A send on its way, so what decides is the status's time alone.
-        let _on_its_way = state.whatsapp_sends.start();
+        let _on_its_way = state.whatsapp_sends.start().await;
         let mut status = json!({ "id": "wamid.never-logged", "status": "delivered" });
         if let Some(ts) = &timestamp {
             status["timestamp"] = ts.clone();
@@ -714,211 +706,6 @@ async fn outgoing_webhook_to_a_destination_the_ssrf_policy_blocks_is_400() -> Te
 }
 
 // ----------------------------------------------------------------------------
-// Expo push relay
-// ----------------------------------------------------------------------------
-
-fn relay_state(expo: &FakeProvider) -> NotificationRouterState {
-    NotificationRouterState {
-        expo_client: Some(Arc::new(ExpoPushClient::new(
-            format!("{}/push/send", expo.base_url),
-            format!("{}/push/getReceipts", expo.base_url),
-            Some("expo-access-token".to_owned()),
-        ))),
-        ..NotificationRouterState::default()
-    }
-}
-
-fn relay_send_body() -> Value {
-    json!({
-        "targets": [{
-            "to": "ExponentPushToken[abc]",
-            "title": "Incident",
-            "body": "Checkout API is down",
-            "level": "critical"
-        }]
-    })
-}
-
-#[tokio::test]
-async fn push_relay_send_answers_expos_tickets() -> TestResult {
-    let expo = FakeProvider::start(
-        StatusCode::OK,
-        r#"{"data":[{"status":"ok","id":"ticket-1"}]}"#,
-    )
-    .await?;
-    let app = router(relay_state(&expo));
-
-    let reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        reply.json()?,
-        json!({
-            "success": true,
-            "tickets": [{ "status": "ok", "id": "ticket-1", "error_code": null, "message": null }]
-        })
-    );
-    let request = expo.single_request()?;
-    assert_eq!(request.path, "/push/send");
-    assert_eq!(
-        request.header("authorization"),
-        Some("Bearer expo-access-token")
-    );
-    let messages = request.json()?;
-    assert_eq!(messages[0]["to"], "ExponentPushToken[abc]");
-    assert_eq!(messages[0]["interruptionLevel"], "critical");
-    Ok(())
-}
-
-#[tokio::test]
-async fn push_relay_send_answers_410_when_the_device_is_gone() -> TestResult {
-    let expo = FakeProvider::start(
-        StatusCode::GONE,
-        r#"{"message":"ExponentPushToken[abc] is not a registered push notification recipient","details":{"error":"DeviceNotRegistered"}}"#,
-    )
-    .await?;
-    let app = router(relay_state(&expo));
-
-    let reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
-
-    // Node's answer word for word: a sender reads both the 410 and `details.error`.
-    assert_eq!(reply.status, StatusCode::GONE);
-    assert_eq!(
-        reply.json()?,
-        json!({
-            "message": "Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid.",
-            "details": { "error": "DeviceNotRegistered" }
-        })
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn push_relay_send_answers_422_with_expos_refusal() -> TestResult {
-    let expo = FakeProvider::start(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        r#"{"message":"Message too big for ExponentPushToken[abc]","details":{"error":"MessageTooBig"}}"#,
-    )
-    .await?;
-    let app = router(relay_state(&expo));
-
-    let reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
-
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let answer = reply.json()?;
-    assert_eq!(answer["details"], json!({ "error": "MessageTooBig" }));
-    let message = answer["message"].as_str().ok_or("no message")?;
-    assert!(message.starts_with("Message too big for "), "{message}");
-    // The push token is taken out of what the relay passes on.
-    assert!(!message.contains("ExponentPushToken[abc]"), "{message}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn push_relay_send_passes_on_a_refusal_naming_no_code_as_it_is() -> TestResult {
-    let expo = FakeProvider::start(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        r#"{"message":"push refused","details":{}}"#,
-    )
-    .await?;
-    let app = router(relay_state(&expo));
-
-    let reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
-
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        reply.json()?,
-        json!({ "message": "push refused", "details": {} })
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn push_relay_send_answers_502_to_a_422_that_is_no_refusal() -> TestResult {
-    // Node reads a 422 as Expo's refusal only in the relay's shape
-    // (PushNotificationService.getRelayExpoRefusal): a 422 from anything else in the
-    // way says nothing about the push, so it is a failure like any other.
-    let expo = FakeProvider::start(StatusCode::UNPROCESSABLE_ENTITY, "push refused").await?;
-    let app = router(relay_state(&expo));
-
-    let reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
-
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert!(reply.error()?.starts_with("ExpoPush returned HTTP 422"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn push_relay_answers_502_when_expo_fails() -> TestResult {
-    let expo = FakeProvider::start(StatusCode::INTERNAL_SERVER_ERROR, r#"{"errors":[]}"#).await?;
-    let app = router(relay_state(&expo));
-
-    let send_reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
-    assert_eq!(send_reply.status, StatusCode::BAD_GATEWAY);
-    assert!(send_reply
-        .error()?
-        .starts_with("ExpoPush returned HTTP 500"));
-
-    let receipts_reply = post_json(
-        &app,
-        "/push-relay/receipts",
-        &json!({ "ticket_ids": ["ticket-1"] }),
-    )
-    .await?;
-    assert_eq!(receipts_reply.status, StatusCode::BAD_GATEWAY);
-    assert!(receipts_reply
-        .error()?
-        .starts_with("ExpoReceipts returned HTTP 500"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn push_relay_receipts_answers_each_tickets_receipt() -> TestResult {
-    let expo = FakeProvider::start(
-        StatusCode::OK,
-        r#"{"data":{"ticket-1":{"status":"error","details":{"error":"DeviceNotRegistered"}}}}"#,
-    )
-    .await?;
-    let app = router(relay_state(&expo));
-
-    let reply = post_json(
-        &app,
-        "/push-relay/receipts",
-        &json!({ "ticket_ids": ["ticket-1"] }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        reply.json()?,
-        json!([{ "ticket_id": "ticket-1", "status": "error", "error_code": "DeviceNotRegistered" }])
-    );
-    let request = expo.single_request()?;
-    assert_eq!(request.path, "/push/getReceipts");
-    assert_eq!(request.json()?, json!({ "ids": ["ticket-1"] }));
-    Ok(())
-}
-
-#[tokio::test]
-async fn push_relay_answers_503_without_an_expo_client() -> TestResult {
-    let app = router(NotificationRouterState::default());
-
-    let send_reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
-    let receipts_reply = post_json(
-        &app,
-        "/push-relay/receipts",
-        &json!({ "ticket_ids": ["ticket-1"] }),
-    )
-    .await?;
-
-    for reply in [send_reply, receipts_reply] {
-        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(reply.error()?, "expo push client not configured");
-    }
-    Ok(())
-}
-
-// ----------------------------------------------------------------------------
 // Server test sends
 // ----------------------------------------------------------------------------
 
@@ -949,7 +736,7 @@ async fn server_test_email_is_sent_with_the_message_html_escaped() -> TestResult
 }
 
 #[tokio::test]
-async fn server_test_email_answers_502_with_the_transport_failure() -> TestResult {
+async fn server_test_email_answers_500_with_the_transport_failure() -> TestResult {
     let transport = Arc::new(RecordingMailTransport::failing_for(&["admin@example.com"]));
     let app = router(NotificationRouterState {
         mail_transport: Some(Arc::clone(&transport) as _),
@@ -963,11 +750,7 @@ async fn server_test_email_answers_502_with_the_transport_failure() -> TestResul
     )
     .await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        reply.error()?,
-        "email transport error: mailbox admin@example.com is unavailable"
-    );
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
@@ -1001,7 +784,7 @@ async fn server_test_sms_is_sent_with_the_default_message() -> TestResult {
 }
 
 #[tokio::test]
-async fn server_test_sms_answers_502_when_twilio_refuses() -> TestResult {
+async fn server_test_sms_answers_500_when_twilio_refuses() -> TestResult {
     let twilio = FakeProvider::start(StatusCode::BAD_REQUEST, r#"{"code":21211}"#).await?;
     let app = router(NotificationRouterState {
         twilio_client: Some(Arc::new(TwilioClient::new(
@@ -1020,8 +803,7 @@ async fn server_test_sms_answers_502_when_twilio_refuses() -> TestResult {
     )
     .await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert!(reply.error()?.starts_with("Twilio returned HTTP 400"));
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
