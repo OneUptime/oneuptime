@@ -481,6 +481,7 @@ async fn create_account(
         email: claims.email.to_ascii_lowercase(),
         name: claims.name.clone().unwrap_or_default(),
         timezone: None,
+        clock_format: None,
         profile_pic_id: None,
         password_hash: hash,
         password_salt: Some(salt),

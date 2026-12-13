@@ -200,11 +200,20 @@ async fn an_unclaimed_account_gets_its_link_to_finish_setting_up() -> TestResult
 
 async fn a_self_hosted_server_still_signs_a_new_account_in_at_once() -> TestResult {
     let app = App::new()?;
-    let (status, _, answer) = app
+    let (status, headers, answer) = app
         .post("/api/identity/signup", sign_up("ada@example.com"))
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert!(answer["token"].is_string(), "{answer}");
+    // Node answers the new account, signed in by its cookies: no tokens.
+    let email = json!({ "_type": "Email", "value": "ada@example.com" });
+    assert_eq!(answer["email"], email, "{answer}");
+    assert!(answer.get("_miscData").is_none(), "{answer}");
+    let cookies = headers.get_all(header::SET_COOKIE);
+    let names: Vec<&str> = cookies.iter().filter_map(|c| c.to_str().ok()).collect();
+    assert!(
+        names.iter().any(|c| c.starts_with("user-token=")),
+        "{names:?}"
+    );
     assert!(app.account("ada@example.com").await?.is_email_verified);
     assert!(app.outbox().await?.is_empty());
     Ok(())

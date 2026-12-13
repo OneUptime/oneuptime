@@ -87,7 +87,7 @@ use axum::routing::{get, post, MethodRouter};
 use axum::{Form, Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_security::{IdentityRateLimitBucket, SameOriginRequest};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -1064,48 +1064,162 @@ async fn backup_codes_if_none(
     Ok(generated.into_iter().map(|(display, _)| display).collect())
 }
 
+/// Node's `TWO_FACTOR_MESSAGES` (Common/Types/Accounts/SignInMessages).
+const TWO_FACTOR_WRONG_CODE_MESSAGE: &str =
+    "That code is not right. Enter the 6-digit code your authenticator app shows now.";
+const TWO_FACTOR_WRONG_BACKUP_CODE_MESSAGE: &str =
+    "That backup code is not right, or it was already used. Each backup code works once.";
+const TWO_FACTOR_AUTHENTICATOR_GONE_MESSAGE: &str =
+    "This authenticator is no longer set up for your account. Go back and sign in again.";
+/// A second step asked of an account that needs none.
+const TWO_FACTOR_NOT_ENABLED_MESSAGE: &str =
+    "Two factor authentication is not enabled for this account.";
+/// Node's `ExceptionMessages.UserBlocked`.
+const USER_BLOCKED_MESSAGE: &str =
+    "Your account has been blocked. Please contact your administrator.";
+
 async fn finish_login_response(
     state: &IdentityAppState,
     user: &UserRecord,
     headers: &HeaderMap,
 ) -> Result<Response, AuthError> {
     if requires_two_factor(state, user).await? {
-        let keys = state.store.list_webauthn_credentials(&user.id).await?;
-        let authenticators = state.store.list_totp_authenticators(&user.id).await?;
-        let has_totp = authenticators.iter().any(|a| a.is_verified);
-        let has_webauthn = !keys.is_empty();
-        if !has_totp && !has_webauthn {
-            let pending = pending_totp_enrolment(state, user, authenticators).await?;
-            return Ok((
-                StatusCode::OK,
-                Json(json!({
-                    "twoFactorEnrolmentRequired": true,
-                    "totpSecret": pending.secret,
-                    "mobilePasskeyEnrolment": state.config.protocol.is_https(),
-                })),
-            )
-                .into_response());
-        }
-        return Ok((
-            StatusCode::OK,
-            Json(json!({
-                "twoFactorRequired": true,
-                "hasTotp": has_totp,
-                "hasWebAuthn": has_webauthn,
-            })),
-        )
-            .into_response());
+        return second_step_answer(state, user).await;
     }
+    sign_in_answer(state, user, headers, None).await
+}
 
+/// A value of one of Node's types, as its JSON carries it.
+fn typed(kind: &str, value: &str) -> Value {
+    json!({ "_type": kind, "value": value })
+}
+
+/// The account as the sign-in pages and the mobile app read it:
+/// `BaseModel.toJSON(UserResponse.toResponseUser(user), User)`, with
+/// Node's `_miscData` beside it, if any (`Response.sendEntityResponse`).
+fn user_answer(user: &UserRecord, misc: Option<Value>) -> Value {
+    let mut answer = json!({
+        "_id": user.id,
+        "name": (!user.name.is_empty()).then(|| typed("Name", &user.name)),
+        "email": typed("Email", &user.email),
+        "isEmailVerified": user.is_email_verified,
+        "profilePictureId": user.profile_pic_id.as_deref().map(|id| typed("ObjectID", id)),
+        "timezone": user.timezone,
+        "clockFormat": user.clock_format,
+        "isMasterAdmin": user.is_master_admin,
+        "enableTwoFactorAuth": user.enable_two_factor_auth,
+    });
+    if let Some(misc) = misc {
+        answer["_miscData"] = misc;
+    }
+    answer
+}
+
+/// What a password or sign-in link that needs a second step is answered
+/// (`login`): the authenticator apps and security keys to pick from, and how
+/// many backup codes are left - left out when they cannot be counted, which
+/// is unknown, not none; or, with none set up, the authenticator app to
+/// enrol. No session is made.
+async fn second_step_answer(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<Response, AuthError> {
+    let keys = state.store.list_webauthn_credentials(&user.id).await?;
+    let authenticators = state.store.list_totp_authenticators(&user.id).await?;
+    if keys.is_empty() && !authenticators.iter().any(|a| a.is_verified) {
+        let pending = pending_totp_enrolment(state, user, authenticators).await?;
+        let mut misc = json!({
+            "twoFactorEnrolmentRequired": true,
+            "twoFactorAuthId": pending.id,
+            "twoFactorOtpUrl": pending.otp_url,
+        });
+        // Only a server reached over HTTPS can run the phone's passkey prompt.
+        if state.config.protocol.is_https() {
+            misc["mobilePasskeyEnrolment"] = json!(true);
+        }
+        return Ok((StatusCode::OK, Json(user_answer(user, Some(misc)))).into_response());
+    }
+    let totp: Vec<Value> = authenticators
+        .iter()
+        .filter(|a| a.is_verified)
+        .map(|a| json!({ "_id": a.id, "name": a.name, "userId": typed("ObjectID", &a.user_id) }))
+        .collect();
+    let keys: Vec<Value> = keys
+        .iter()
+        .map(|k| {
+            let user_id = typed("ObjectID", &k.user_id);
+            json!({ "_id": k.id, "name": k.name, "isPasskey": k.is_passkey, "userId": user_id })
+        })
+        .collect();
+    let mut misc = json!({ "totpAuthList": totp, "webAuthnList": keys });
+    match state.store.count_unused_backup_codes(&user.id).await {
+        Ok(count) => misc["backupCodeCount"] = json!(count),
+        Err(error) => tracing::error!(%error, "Backup codes could not be counted."),
+    }
+    Ok((StatusCode::OK, Json(user_answer(user, Some(misc)))).into_response())
+}
+
+/// A finished sign-in (`finalizeUserLogin`, then `sendEntityResponse`): the
+/// session's cookies, and the account with the tokens a mobile app keeps
+/// in `_miscData`. A sign-in that has just enrolled a second step shows
+/// the backup codes it minted, once, or says the account has some already.
+async fn sign_in_answer(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    headers: &HeaderMap,
+    enrolment_codes: Option<Vec<String>>,
+) -> Result<Response, AuthError> {
     let (session, access_token, cookies) = issue_user_session(state, user, true, headers).await?;
+    let mut misc = session_tokens(&session, &access_token);
+    match enrolment_codes {
+        Some(codes) if codes.is_empty() => misc["hasBackupCodes"] = json!(true),
+        Some(codes) => misc["backupCodes"] = json!(codes),
+        None => {}
+    }
     Ok(json_with_cookies(
         StatusCode::OK,
-        json!({
-            "user": { "id": user.id, "email": user.email, "name": user.name, "isMasterAdmin": user.is_master_admin },
-            "token": access_token,
-            "refreshToken": session.refresh_token,
-            "sessionId": session.id,
-        }),
+        user_answer(user, Some(misc)),
+        &cookies,
+    ))
+}
+
+/// The tokens of a session made or renewed, as Node answers them.
+fn session_tokens(session: &UserSessionRecord, access_token: &str) -> Value {
+    let expires_at = session.refresh_token_expires_at;
+    json!({
+        "accessToken": access_token,
+        "refreshToken": session.refresh_token,
+        "refreshTokenExpiresAt": expires_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+    })
+}
+
+/// A passkey sign-in's answer: Node's passkey sign-ins do not load
+/// `enableTwoFactorAuth`, so the account they answer leaves it out.
+fn passkey_answer(user: &UserRecord, session: &UserSessionRecord, access_token: &str) -> Value {
+    let mut answer = user_answer(user, Some(session_tokens(session, access_token)));
+    let _ = answer
+        .as_object_mut()
+        .and_then(|fields| fields.remove("enableTwoFactorAuth"));
+    answer
+}
+
+/// What a finished sign-up is answered (`signInNewAccount`): the account,
+/// signed in by its cookies; or, when it must set up a second step first,
+/// the account not signed in and told so (`SIGN_UP_TWO_FACTOR_REQUIRED_FIELD`),
+/// for the sign-up page to send its person to sign in.
+async fn sign_up_answer(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    headers: &HeaderMap,
+) -> Result<Response, AuthError> {
+    if requires_two_factor(state, user).await? {
+        let misc = json!({ "twoFactorAuthRequired": true });
+        return Ok((StatusCode::OK, Json(user_answer(user, Some(misc)))).into_response());
+    }
+    let (_, _, cookies) = issue_user_session(state, user, true, headers).await?;
+    Ok(json_with_cookies(
+        StatusCode::OK,
+        user_answer(user, None),
         &cookies,
     ))
 }
@@ -1193,7 +1307,7 @@ async fn handle_signup(
         ));
     }
     let user = create_account(&state, &account, true).await?;
-    finish_login_response(&state, &user, &headers).await
+    sign_up_answer(&state, &user, &headers).await
 }
 
 /// What a sign-up asks for: the account's address, name and password, and
@@ -1220,6 +1334,7 @@ async fn create_account(
             email: account.email.clone(),
             name: account.name.clone(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: hash,
             password_salt: Some(salt),
@@ -1334,6 +1449,7 @@ async fn handle_first_account(
             email: email.to_ascii_lowercase(),
             name: name.to_string(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: hash,
             password_salt: Some(salt),
@@ -1390,6 +1506,7 @@ async fn handle_sign_up_invitation(
             email: inv.email.to_ascii_lowercase(),
             name: name.to_string(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: hash,
             password_salt: Some(salt),
@@ -1663,23 +1780,32 @@ async fn handle_refresh_token(
     let body_token = body
         .as_ref()
         .and_then(|Json(b)| field_str(payload_data(b), "refreshToken").map(ToString::to_string));
-    let refresh_token = body_token
-        .or_else(|| cookies.get(cookie_names::USER_REFRESH_TOKEN).cloned())
-        .ok_or_else(|| AuthError::NotAuthenticated("Refresh token is required.".to_string()))?;
+    // The cookie first, as Node reads it; the mobile app sends the body.
+    let refresh_token = cookies
+        .get(cookie_names::USER_REFRESH_TOKEN)
+        .cloned()
+        .or(body_token)
+        .ok_or_else(|| {
+            AuthError::NotAuthenticated("You are signed out. Please sign in again.".to_string())
+        })?;
 
     let session = state
         .store
         .rotate_session_refresh_token(&refresh_token)
         .await?
         .ok_or_else(|| {
-            AuthError::NotAuthenticated("Invalid or expired refresh token.".to_string())
+            AuthError::NotAuthenticated("Session expired. Please sign in again.".to_string())
         })?;
     let user = state
         .store
         .find_user_by_id(&session.user_id)
         .await?
-        .filter(|u| !u.is_blocked)
-        .ok_or_else(|| AuthError::NotAuthenticated("User not found or blocked.".to_string()))?;
+        .ok_or_else(|| AuthError::NotAuthenticated("Account no longer exists.".to_string()))?;
+    if user.is_blocked {
+        return Err(AuthError::NotAuthenticated(
+            USER_BLOCKED_MESSAGE.to_string(),
+        ));
+    }
 
     let access_token = JsonWebToken::sign_user_login_token(
         &state.config.token_signing_key,
@@ -1725,11 +1851,7 @@ async fn handle_refresh_token(
     });
     Ok(json_with_cookies(
         StatusCode::OK,
-        json!({
-            "token": access_token,
-            "refreshToken": session.refresh_token,
-            "sessionId": session.id,
-        }),
+        session_tokens(&session, &access_token),
         &out_cookies,
     ))
 }
@@ -1793,30 +1915,24 @@ async fn handle_verify_totp_auth(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data).await?;
-    let code = CredentialGuard::assert_present(field_str(data, "code"), "TOTP Code", None)?;
-    let authenticators = state.store.list_totp_authenticators(&user.id).await?;
-    let verified: Vec<&TotpAuthenticatorRecord> =
-        authenticators.iter().filter(|a| a.is_verified).collect();
-    if verified.is_empty() {
+    let code = field_str(data, "code").unwrap_or_default();
+    // The verified authenticator the page named (`twoFactorAuthId`).
+    let named = field_str(data, "twoFactorAuthId");
+    let authenticator = state
+        .store
+        .list_totp_authenticators(&user.id)
+        .await?
+        .into_iter()
+        .filter(|a| a.is_verified)
+        .find(|a| named.is_none_or(|id| a.id.eq_ignore_ascii_case(id)))
+        .ok_or_else(|| AuthError::BadData(TWO_FACTOR_AUTHENTICATOR_GONE_MESSAGE.to_string()))?;
+    if !verify_totp_code(&authenticator.secret, code, Utc::now().timestamp() as u64) {
         return Err(AuthError::BadData(
-            "Authenticator app is not configured.".to_string(),
+            TWO_FACTOR_WRONG_CODE_MESSAGE.to_string(),
         ));
     }
-    let now = Utc::now().timestamp() as u64;
-    if !verified
-        .iter()
-        .any(|a| verify_totp_code(&a.secret, code, now))
-    {
-        return Err(AuthError::BadData("Invalid two-factor code.".to_string()));
-    }
     spend_link_carried(&state, &mut user, data).await?;
-    let (session, access_token, cookies) =
-        issue_user_session(&state, &user, true, &headers).await?;
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({ "token": access_token, "refreshToken": session.refresh_token, "sessionId": session.id }),
-        &cookies,
-    ))
+    sign_in_answer(&state, &user, &headers, None).await
 }
 
 async fn handle_verify_totp_enrolment(
@@ -1826,17 +1942,22 @@ async fn handle_verify_totp_enrolment(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data).await?;
-    let code = CredentialGuard::assert_present(field_str(data, "code"), "TOTP Code", None)?;
+    let named = CredentialGuard::assert_present(
+        field_str(data, "twoFactorAuthId"),
+        "Two factor auth id",
+        None,
+    )?;
+    let code = CredentialGuard::assert_present(field_str(data, "code"), "Code", None)?;
     let mut pending = state
         .store
         .list_totp_authenticators(&user.id)
         .await?
         .into_iter()
-        .find(|a| !a.is_verified)
-        .ok_or_else(|| AuthError::BadData("No pending TOTP enrolment found.".to_string()))?;
+        .find(|a| !a.is_verified && a.id.eq_ignore_ascii_case(named))
+        .ok_or_else(|| AuthError::BadData(TWO_FACTOR_AUTHENTICATOR_GONE_MESSAGE.to_string()))?;
     if !verify_totp_code(&pending.secret, code, Utc::now().timestamp() as u64) {
         return Err(AuthError::BadData(
-            "Invalid TOTP enrolment code.".to_string(),
+            TWO_FACTOR_WRONG_CODE_MESSAGE.to_string(),
         ));
     }
     pending.is_verified = true;
@@ -1850,18 +1971,7 @@ async fn handle_verify_totp_enrolment(
     user = state.store.upsert_user(user).await?;
 
     spend_link_carried(&state, &mut user, data).await?;
-
-    let (session, access_token, cookies) =
-        issue_user_session(&state, &user, true, &headers).await?;
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({
-            "token": access_token,
-            "refreshToken": session.refresh_token,
-            "backupCodes": display_codes,
-        }),
-        &cookies,
-    ))
+    sign_in_answer(&state, &user, &headers, Some(display_codes)).await
 }
 
 async fn handle_verify_backup_code(
@@ -1871,6 +1981,18 @@ async fn handle_verify_backup_code(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data).await?;
+    if !requires_two_factor(&state, &user).await? {
+        return Err(AuthError::BadData(
+            TWO_FACTOR_NOT_ENABLED_MESSAGE.to_string(),
+        ));
+    }
+    let keys = state.store.list_webauthn_credentials(&user.id).await?;
+    let authenticators = state.store.list_totp_authenticators(&user.id).await?;
+    if keys.is_empty() && !authenticators.iter().any(|a| a.is_verified) {
+        return Err(AuthError::BadData(
+            "Two factor authentication is not set up for this account.".to_string(),
+        ));
+    }
     let code = CredentialGuard::assert_present(field_str(data, "backupCode"), "Backup code", None)?;
     let presented_hash = hash_backup_code(code, &user.id, &state.config.encryption_secret);
     if !state
@@ -1878,16 +2000,12 @@ async fn handle_verify_backup_code(
         .consume_backup_code(&user.id, &presented_hash)
         .await?
     {
-        return Err(AuthError::BadData("Invalid backup code.".to_string()));
+        return Err(AuthError::BadData(
+            TWO_FACTOR_WRONG_BACKUP_CODE_MESSAGE.to_string(),
+        ));
     }
     spend_link_carried(&state, &mut user, data).await?;
-    let (session, access_token, cookies) =
-        issue_user_session(&state, &user, true, &headers).await?;
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({ "token": access_token, "refreshToken": session.refresh_token }),
-        &cookies,
-    ))
+    sign_in_answer(&state, &user, &headers, None).await
 }
 
 async fn handle_security_key_sign_in_options(
@@ -1895,6 +2013,11 @@ async fn handle_security_key_sign_in_options(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let user = verify_primary_credentials(&state, payload_data(&body)).await?;
+    if !requires_two_factor(&state, &user).await? {
+        return Err(AuthError::BadData(
+            TWO_FACTOR_NOT_ENABLED_MESSAGE.to_string(),
+        ));
+    }
     let creds = state.store.list_webauthn_credentials(&user.id).await?;
     let (options, _challenge) = generate_security_key_authentication_options(
         state.challenges.as_ref(),
@@ -1938,14 +2061,7 @@ async fn handle_verify_webauthn_auth(
     state.store.save_webauthn_credential(cred).await?;
 
     spend_link_carried(&state, &mut user, data).await?;
-
-    let (session, access_token, cookies) =
-        issue_user_session(&state, &user, true, &headers).await?;
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({ "token": access_token, "refreshToken": session.refresh_token }),
-        &cookies,
-    ))
+    sign_in_answer(&state, &user, &headers, None).await
 }
 
 async fn handle_security_key_enrolment_options(
@@ -2049,18 +2165,7 @@ async fn handle_verify_security_key_enrolment(
     user = state.store.upsert_user(user).await?;
 
     spend_link_carried(&state, &mut user, data).await?;
-
-    let (session, access_token, cookies) =
-        issue_user_session(&state, &user, true, &headers).await?;
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({
-            "token": access_token,
-            "refreshToken": session.refresh_token,
-            "backupCodes": display,
-        }),
-        &cookies,
-    ))
+    sign_in_answer(&state, &user, &headers, Some(display)).await
 }
 
 async fn handle_passkey_login_options(
@@ -2145,7 +2250,7 @@ async fn handle_passkey_login(
         .store
         .find_user_by_id(&user_id)
         .await?
-        .filter(|u| !u.is_blocked)
+        .filter(|u| u.is_email_verified && !u.is_blocked)
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
 
     if let Some(mobile_ctx) = MobilePasskeyLogin::consume_challenge_context(
@@ -2155,27 +2260,20 @@ async fn handle_passkey_login(
     )
     .await?
     {
-        let (code, redirect_url) = MobilePasskeyLogin::create_authorization_code(
+        let (_, callback_url) = MobilePasskeyLogin::create_authorization_code(
             state.challenges.as_ref(),
             &user.id,
             &mobile_ctx,
             &state.rp,
         )
         .await?;
-        return Ok((
-            StatusCode::OK,
-            Json(json!({ "redirectUrl": redirect_url, "code": code })),
-        )
-            .into_response());
+        let answer = json!({ "mobileAuth": { "callbackUrl": callback_url } });
+        return Ok((StatusCode::OK, Json(answer)).into_response());
     }
-
-    let (session, access_token, out_cookies) =
+    let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({ "token": access_token, "refreshToken": session.refresh_token }),
-        &out_cookies,
-    ))
+    let answer = passkey_answer(&user, &session, &access_token);
+    Ok(json_with_cookies(StatusCode::OK, answer, &cookies))
 }
 
 async fn handle_mobile_passkey_exchange(
@@ -2190,25 +2288,12 @@ async fn handle_mobile_passkey_exchange(
         .store
         .find_user_by_id(&user_id)
         .await?
-        .filter(|u| !u.is_blocked)
-        .ok_or_else(|| {
-            AuthError::BadData(crate::passkeys::MOBILE_PASSKEY_HANDOFF_ERROR.to_string())
-        })?;
-    let (session, access_token, cookies) =
-        issue_user_session(&state, &user, true, &headers).await?;
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({
-            "accessToken": access_token,
-            "refreshToken": session.refresh_token,
-            "refreshTokenExpiresAt": session.refresh_token_expires_at.to_rfc3339(),
-            "userId": user.id,
-            "email": user.email,
-            "name": user.name,
-            "isMasterAdmin": user.is_master_admin,
-        }),
-        &cookies,
-    ))
+        .filter(|u| u.is_email_verified && !u.is_blocked)
+        .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
+    // The app keeps the tokens: no cookies are set (`setCookie: false`).
+    let (session, access_token, _) = issue_user_session(&state, &user, true, &headers).await?;
+    let answer = passkey_answer(&user, &session, &access_token);
+    Ok((StatusCode::OK, Json(answer)).into_response())
 }
 
 async fn handle_sign_in_methods(
@@ -2651,6 +2736,7 @@ async fn finish_social_provider_sign_in(
                     email: email.to_ascii_lowercase(),
                     name: name.unwrap_or("User").to_string(),
                     timezone: None,
+                    clock_format: None,
                     profile_pic_id: None,
                     password_hash: hash,
                     password_salt: Some(salt),
@@ -4149,6 +4235,7 @@ async fn complete_project_sso_login(
                 email: email.to_ascii_lowercase(),
                 name: name.unwrap_or("User").to_string(),
                 timezone: None,
+                clock_format: None,
                 profile_pic_id: None,
                 password_hash: hash,
                 password_salt: Some(salt),
@@ -4302,6 +4389,7 @@ async fn complete_global_sso_login(
                     email: email.to_ascii_lowercase(),
                     name: name.unwrap_or("User").to_string(),
                     timezone: None,
+                    clock_format: None,
                     profile_pic_id: None,
                     password_hash: hash,
                     password_salt: Some(salt),
@@ -5378,6 +5466,7 @@ mod tests {
             email: "ada@example.com".to_string(),
             name: "Ada".to_string(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: String::new(),
             password_salt: None,

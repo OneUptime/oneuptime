@@ -278,7 +278,9 @@ async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResul
         .post("/api/identity/login-with-magic-link", link)
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["twoFactorRequired"], json!(true), "{body}");
+    // Node's answer names the authenticator a code is asked of.
+    let listed = &body["_miscData"]["totpAuthList"];
+    assert_eq!(listed[0]["_id"], json!(authenticator), "{body}");
     assert!(app
         .account("ada@example.com")
         .await?

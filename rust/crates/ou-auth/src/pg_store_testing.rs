@@ -34,6 +34,19 @@ impl PgIdentityStore {
         Ok(())
     }
 
+    /// Keeps a picture (`File`), as a profile page uploads one.
+    pub async fn seed_picture(&self, file_id: &str) -> Result<(), AuthError> {
+        sqlx::query(
+            r#"INSERT INTO "File" ("_id", "file", "name", "fileType", "slug", "version")
+               VALUES ($1, '\x89504e47', 'picture.png', 'image/png', 'picture-png', 1)"#,
+        )
+        .bind(uuid(file_id)?)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
     /// Deletes a private user of any page, their sessions with them.
     pub async fn remove_private_user(&self, user_id: &str) -> Result<(), AuthError> {
         let user = uuid(user_id)?;

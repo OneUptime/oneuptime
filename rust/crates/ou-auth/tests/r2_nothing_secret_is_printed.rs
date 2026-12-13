@@ -60,6 +60,7 @@ fn nothing_secret_is_printed() {
                 email: "person@example.com".to_string(),
                 name: "Person".to_string(),
                 timezone: None,
+                clock_format: None,
                 profile_pic_id: None,
                 password_hash: secret(),
                 password_salt: Some(secret()),

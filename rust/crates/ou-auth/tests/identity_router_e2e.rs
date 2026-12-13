@@ -21,7 +21,7 @@ use http_body_util::BodyExt;
 use ou_auth::account_links::hash_link_token;
 use ou_auth::account_mail::InMemoryAccountMailer;
 use ou_auth::crypto_tokens::{
-    generate_totp_code, generate_totp_secret, totp_otp_url, PasswordHash,
+    generate_totp_code, generate_totp_secret, parse_cookie_header, totp_otp_url, PasswordHash,
 };
 use ou_auth::oidc::{
     GoogleSignInConfig, Jwk, JwkSet, MicrosoftSignInConfig, OidcDiscoveryDocument, OidcHttpFetcher,
@@ -251,6 +251,22 @@ fn cookie_header_from_set_cookies(hdrs: &HeaderMap) -> String {
         .filter_map(|s| s.split(';').next())
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+/// The value of the cookie `name` an answer set.
+fn set_cookie(hdrs: &HeaderMap, name: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let cookies = parse_cookie_header(&cookie_header_from_set_cookies(hdrs));
+    Ok(cookies.get(name).cloned().ok_or(format!("no {name}"))?)
+}
+
+/// The session an access token was signed for.
+fn session_of(jwt: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let payload = jwt.split('.').nth(1).ok_or("not a JWT")?;
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?;
+    Ok(claims["sessionId"]
+        .as_str()
+        .ok_or("no sessionId")?
+        .to_string())
 }
 
 fn encode_es256_cose_key(uncompressed: &[u8]) -> Vec<u8> {
@@ -526,8 +542,18 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["twoFactorEnrolmentRequired"], true);
-    let totp_secret = body["totpSecret"].as_str().ok_or("totpSecret")?.to_string();
+    let enrolment = &body["_miscData"];
+    assert_eq!(enrolment["twoFactorEnrolmentRequired"], true);
+    let authenticator = enrolment["twoFactorAuthId"]
+        .as_str()
+        .ok_or("twoFactorAuthId")?
+        .to_string();
+    let otp_url = enrolment["twoFactorOtpUrl"].as_str().ok_or("otp url")?;
+    let totp_secret = url::Url::parse(otp_url)?
+        .query_pairs()
+        .find(|(name, _)| name == "secret")
+        .map(|(_, value)| value.into_owned())
+        .ok_or("totp secret")?;
     // Signing in again before enrolling shows the same authenticator.
     let (st, _, again) = app
         .post_json(
@@ -537,24 +563,28 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(again["totpSecret"], body["totpSecret"]);
+    assert_eq!(again["_miscData"], body["_miscData"]);
 
     // Complete TOTP enrolment -> signs in & returns backup codes
     let totp_code = generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?;
     let (st, hdrs, body) = app
         .post_json(
             "/api/identity/verify-totp-enrolment",
-            json!({"email":"admin@example.com","password":"Password123!","code": totp_code}),
+            json!({"email":"admin@example.com","password":"Password123!","code": totp_code,
+                "twoFactorAuthId": authenticator}),
             &[],
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let admin_jwt = body["token"].as_str().ok_or("admin jwt")?.to_string();
-    let admin_refresh = body["refreshToken"]
+    let admin_jwt = body["_miscData"]["accessToken"]
+        .as_str()
+        .ok_or("admin jwt")?
+        .to_string();
+    let admin_refresh = body["_miscData"]["refreshToken"]
         .as_str()
         .ok_or("admin refresh")?
         .to_string();
-    let backup_code = body["backupCodes"][0]
+    let backup_code = body["_miscData"]["backupCodes"][0]
         .as_str()
         .ok_or("backup code")?
         .to_string();
@@ -570,12 +600,15 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(login_2fa["twoFactorRequired"], true);
+    let listed = &login_2fa["_miscData"];
+    assert_eq!(listed["totpAuthList"][0]["_id"], json!(authenticator));
+    assert_eq!(listed["backupCodeCount"], 10);
 
     let (st, _, _) = app
         .post_json(
             "/verify-totp-auth",
-            json!({"email":"admin@example.com","password":"Password123!","code": generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?}),
+            json!({"email":"admin@example.com","password":"Password123!","code": generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?,
+                "twoFactorAuthId": authenticator}),
             &[],
         )
         .await?;
@@ -589,7 +622,10 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let second_sess_id = backup_resp["token"].as_str().ok_or("tok2")?.to_string();
+    let second_sess_id = backup_resp["_miscData"]["accessToken"]
+        .as_str()
+        .ok_or("tok2")?
+        .to_string();
     assert!(!second_sess_id.is_empty());
 
     // Sessions listing, revoke-others, refresh token rotation, and logout
@@ -710,8 +746,10 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let bob_jwt = ml_login["token"].as_str().ok_or("bob jwt")?;
-    let bob_sess_id = ml_login["sessionId"].as_str().ok_or("bob sess")?;
+    let bob_jwt = ml_login["_miscData"]["accessToken"]
+        .as_str()
+        .ok_or("bob jwt")?;
+    let bob_sess_id = session_of(bob_jwt)?;
     let (st, _, _) = app
         .post_json(
             &format!("/api/identity/sessions/{bob_sess_id}/revoke"),
@@ -842,7 +880,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
     let origin = "https://oneuptime.example.com";
 
     // Create user & sign in
-    let (st, _, su) = app
+    let (st, su_hdrs, su) = app
         .post_json(
             "/api/identity/signup",
             json!({"email":"pk@example.com","password":"Password123!","name":"PK User"}),
@@ -850,9 +888,10 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let user_id = su["user"]["id"].as_str().ok_or("uid")?.to_string();
-    let jwt = su["token"].as_str().ok_or("jwt")?.to_string();
-    let sess_id = su["sessionId"].as_str().ok_or("sid")?.to_string();
+    // Node signs a new account in by its cookies alone.
+    let user_id = su["_id"].as_str().ok_or("uid")?.to_string();
+    let jwt = set_cookie(&su_hdrs, "user-token")?;
+    let sess_id = session_of(&jwt)?;
     let auth = format!("Bearer {jwt}");
 
     // /api/user-webauthn/generate-registration-options requires reauthentication
@@ -911,6 +950,24 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ver_reg["backupCodes"].as_array().map(Vec::len), Some(10));
+    // A key asks for nothing until the account turns two-factor sign-in on.
+    let (st, _, refused) = app
+        .post_json(
+            "/api/identity/security-key-sign-in-options",
+            json!({"email":"pk@example.com","password":"Password123!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let not_enabled = "Two factor authentication is not enabled for this account.";
+    assert_eq!(refused, json!({ "message": not_enabled }));
+    let mut account = app
+        .store
+        .find_user_by_email("pk@example.com")
+        .await?
+        .ok_or("pk user")?;
+    account.enable_two_factor_auth = true;
+    app.store.upsert_user(account).await?;
 
     // Security key sign-in options + verify-webauthn-auth (2FA with UV=0 allowed!)
     let (st, _, sk_opts) = app
@@ -997,9 +1054,16 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let mobile_code = pk_login_resp["code"].as_str().ok_or("mobile code")?;
+    let callback = pk_login_resp["mobileAuth"]["callbackUrl"]
+        .as_str()
+        .ok_or("callback")?;
+    let mobile_code = url::Url::parse(callback)?
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .ok_or("mobile code")?;
 
-    let (st, _, exch) = app
+    let (st, exch_hdrs, exch) = app
         .post_json(
             "/api/identity/mobile-passkey-exchange",
             json!({"code": mobile_code, "codeVerifier": verifier, "state": pkce_state}),
@@ -1007,7 +1071,11 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(exch["userId"], user_id);
+    // Node's account answer, the app's tokens in `_miscData`; no cookies.
+    assert_eq!(exch["_id"], user_id);
+    assert!(exch["_miscData"]["accessToken"].is_string(), "{exch}");
+    assert!(exch.get("enableTwoFactorAuth").is_none(), "{exch}");
+    assert!(exch_hdrs.get(header::SET_COOKIE).is_none());
 
     // Security-key enrolment options (mobile hand-off) + /mobile-passkey-enrolment-options + /verify-security-key-enrolment
     let (st, _, enrol_opts) = app
@@ -1983,7 +2051,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
     let app = TestApp::new(false)?;
 
     // 1. Create master admin + regular user + blocked user + legacy-hash user
-    let (st, _, admin_su) = app
+    let (st, admin_hdrs, _) = app
         .post_json(
             "/api/identity/signup",
             json!({"email":"master@example.com","password":"MasterPassword1!","name":"Master"}),
@@ -1991,7 +2059,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let admin_jwt = admin_su["token"].as_str().ok_or("admin jwt")?.to_string();
+    let admin_jwt = set_cookie(&admin_hdrs, "user-token")?;
 
     let (st, _, _) = app
         .post_json(
@@ -2029,6 +2097,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             email: "legacy@example.com".to_string(),
             name: "Legacy".to_string(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: legacy_hash,
             password_salt: Some(legacy_salt),
@@ -2444,7 +2513,10 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::OK);
     let root_cookies = cookie_header_from_set_cookies(&hdrs);
-    let root_token = body["token"].as_str().ok_or("root tok")?.to_string();
+    let root_token = body["_miscData"]["accessToken"]
+        .as_str()
+        .ok_or("root tok")?
+        .to_string();
 
     // Authenticate via user-token cookie instead of Authorization header
     let (st, _, _) = app
@@ -2497,6 +2569,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             email: "unverified@example.com".to_string(),
             name: "Unv".to_string(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: pw_hash.clone(),
             password_salt: Some(salt.clone()),
@@ -2518,6 +2591,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             email: "nopass@example.com".to_string(),
             name: "NoPass".to_string(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: String::new(),
             password_salt: None,
@@ -2539,6 +2613,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             email: "blocked@example.com".to_string(),
             name: "Blocked".to_string(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: pw_hash.clone(),
             password_salt: Some(salt.clone()),
@@ -3024,7 +3099,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert!(pk_done["token"].is_string());
+    assert!(pk_done["_miscData"]["accessToken"].is_string(), "{pk_done}");
 
     // 5. Provider Sign-In error & existing-user / refused branches
     let (st, _, _) = app
@@ -3371,6 +3446,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             email: "unv-sso@example.com".into(),
             name: "UnvSso".into(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: String::new(),
             password_salt: None,

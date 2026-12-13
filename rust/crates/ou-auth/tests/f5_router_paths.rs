@@ -213,7 +213,9 @@ async fn sign_out_ends_what_it_can_read_and_nothing_else() -> TestResult {
             &[],
         )
         .await?;
-    let token = signed_in["token"].as_str().ok_or("token")?;
+    let token = signed_in["_miscData"]["accessToken"]
+        .as_str()
+        .ok_or("token")?;
 
     // Lower-case "bearer" is read as Node's header parser reads it.
     let bearer = format!("bearer {token}");

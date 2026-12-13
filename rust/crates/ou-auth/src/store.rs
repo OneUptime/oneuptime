@@ -11,6 +11,9 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+
+/// What a simulated outage answers a count of backup codes with.
+pub const BACKUP_CODES_UNCOUNTED: &str = "The backup codes could not be counted.";
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -55,6 +58,9 @@ pub struct UserRecord {
     pub name: String,
     /// Optional timezone.
     pub timezone: Option<String>,
+    /// The account's 12- or 24-hour clock (`clockFormat`), if it chose one.
+    #[serde(default)]
+    pub clock_format: Option<String>,
     /// Optional profile picture UUID.
     pub profile_pic_id: Option<String>,
     /// Stored password hash (`scrypt$...` or legacy SHA-256).
@@ -563,7 +569,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         sign_in: SamlSessionSignIn,
     ) -> Result<(), AuthError>;
 
-    /// Lists WebAuthn credentials for `user_id`.
+    /// The account's security keys and passkeys, newest first, as Node's
+    /// `findBy` sorts them (`UserWebAuthn` where `userId` and `isVerified`).
     async fn list_webauthn_credentials(
         &self,
         user_id: &str,
@@ -573,8 +580,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         credential_id: &str,
     ) -> Result<Option<StoredWebAuthnCredential>, AuthError>;
-    /// The account's authenticator apps, verified or not, oldest first
-    /// (`UserTotpAuth` where `userId`).
+    /// The account's authenticator apps, verified or not, newest first, as
+    /// Node's `findBy` sorts them (`UserTotpAuth` where `userId`).
     async fn list_totp_authenticators(
         &self,
         user_id: &str,
@@ -752,7 +759,7 @@ struct MemState {
     settings: GlobalAuthSettings,
     users: HashMap<String, UserRecord>,
     sessions: HashMap<String, UserSessionRecord>,
-    webauthn: HashMap<String, StoredWebAuthnCredential>,
+    webauthn: Vec<StoredWebAuthnCredential>,
     totp_authenticators: Vec<TotpAuthenticatorRecord>,
     backup_codes: Vec<BackupCodeRecord>,
     invitations: HashMap<String, InvitationRecord>,
@@ -771,6 +778,7 @@ struct MemState {
     private_sessions: HashMap<String, PrivateSessionRecord>,
     is_session_revocation_down: bool,
     is_account_store_down: bool,
+    is_backup_code_store_down: bool,
 }
 
 /// Complete thread-safe in-memory `IdentityStore` reference implementation.
@@ -883,6 +891,12 @@ impl InMemoryIdentityStore {
     /// that is down would (for tests of work that cannot save one).
     pub fn simulate_account_store_outage(&self, is_down: bool) {
         self.inner.write().is_account_store_down = is_down;
+    }
+
+    /// Makes counting an account's backup codes fail until turned off again
+    /// (for tests of what is answered without the count).
+    pub fn simulate_backup_code_outage(&self, is_down: bool) {
+        self.inner.write().is_backup_code_store_down = is_down;
     }
 
     /// Removes an account and nothing else that names it (for tests of
@@ -1131,7 +1145,8 @@ impl IdentityStore for InMemoryIdentityStore {
             .inner
             .read()
             .webauthn
-            .values()
+            .iter()
+            .rev()
             .filter(|c| c.user_id == user_id)
             .cloned()
             .collect())
@@ -1145,7 +1160,7 @@ impl IdentityStore for InMemoryIdentityStore {
             .inner
             .read()
             .webauthn
-            .values()
+            .iter()
             .find(|c| c.credential_id == credential_id)
             .cloned())
     }
@@ -1154,7 +1169,12 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         cred: StoredWebAuthnCredential,
     ) -> Result<(), AuthError> {
-        self.inner.write().webauthn.insert(cred.id.clone(), cred);
+        let mut inner = self.inner.write();
+        let credentials = &mut inner.webauthn;
+        match credentials.iter_mut().find(|kept| kept.id == cred.id) {
+            Some(kept) => *kept = cred,
+            None => credentials.push(cred),
+        }
         Ok(())
     }
 
@@ -1167,6 +1187,7 @@ impl IdentityStore for InMemoryIdentityStore {
             .read()
             .totp_authenticators
             .iter()
+            .rev()
             .filter(|a| a.user_id == user_id)
             .cloned()
             .collect())
@@ -1177,10 +1198,14 @@ impl IdentityStore for InMemoryIdentityStore {
         authenticator: TotpAuthenticatorRecord,
     ) -> Result<(), AuthError> {
         let mut inner = self.inner.write();
-        inner
-            .totp_authenticators
-            .retain(|kept| kept.id != authenticator.id);
-        inner.totp_authenticators.push(authenticator);
+        let authenticators = &mut inner.totp_authenticators;
+        match authenticators
+            .iter_mut()
+            .find(|kept| kept.id == authenticator.id)
+        {
+            Some(kept) => *kept = authenticator,
+            None => authenticators.push(authenticator),
+        }
         Ok(())
     }
 
@@ -1193,9 +1218,13 @@ impl IdentityStore for InMemoryIdentityStore {
     }
 
     async fn count_unused_backup_codes(&self, user_id: &str) -> Result<usize, AuthError> {
-        Ok(self
-            .inner
-            .read()
+        let inner = self.inner.read();
+        if inner.is_backup_code_store_down {
+            return Err(AuthError::ServiceUnavailable(
+                BACKUP_CODES_UNCOUNTED.to_string(),
+            ));
+        }
+        Ok(inner
             .backup_codes
             .iter()
             .filter(|c| c.user_id == user_id && c.used_at.is_none())

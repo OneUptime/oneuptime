@@ -56,9 +56,10 @@ fn message(text: &str) -> Value {
     json!({ "message": text })
 }
 
-/// Whether `body` is a signed-in answer.
+/// Whether `body` is a signed-in answer: Node's, the access token in its
+/// `_miscData`.
 fn is_signed_in(body: &Value) -> bool {
-    body["token"]
+    body["_miscData"]["accessToken"]
         .as_str()
         .is_some_and(|token| !token.is_empty())
 }
@@ -273,7 +274,7 @@ async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
     };
     let (status, _, answer) = app.post("/status-page/login", login(&password)).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert!(is_signed_in(&answer), "{answer}");
+    assert!(answer["token"].is_string(), "{answer}");
 
     // Its forgot-password page, as Node writes it.
     let forgot = json!({ "data": { "statusPageId": page, "email": ADA }, "miscDataProps": {} });

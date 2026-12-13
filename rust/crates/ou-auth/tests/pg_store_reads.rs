@@ -218,6 +218,7 @@ fn account() -> UserRecord {
         email: "ada@example.com".to_string(),
         name: "Ada Lovelace".to_string(),
         timezone: None,
+        clock_format: None,
         profile_pic_id: None,
         password_hash: String::new(),
         password_salt: None,

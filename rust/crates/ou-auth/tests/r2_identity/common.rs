@@ -237,6 +237,7 @@ pub fn user(email: &str, password: &str) -> Result<UserRecord, AuthError> {
         email: email.to_string(),
         name: "Test User".to_string(),
         timezone: None,
+        clock_format: None,
         profile_pic_id: None,
         password_hash: PasswordHash::hash(password, &salt, SECRET)?,
         password_salt: Some(salt),

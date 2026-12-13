@@ -257,8 +257,9 @@ fn session_cookies_carry_the_timezone_and_picture_when_there_are_some() {
         .collect::<Vec<_>>()
     };
     let with = cookies(Some("Europe/Berlin"), Some("pic-1"));
+    // Kept thirty days, whatever is left of the session, as Node keeps it.
     assert!(with.iter().any(|c| c.starts_with(&format!(
-        "{}=Europe/Berlin; Path=/; Max-Age=0",
+        "{}=Europe%2FBerlin; Max-Age=2592000; Path=/;",
         cookie_names::USER_TIMEZONE
     ))));
     assert!(with

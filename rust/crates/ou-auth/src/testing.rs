@@ -22,7 +22,7 @@ use crate::store::{
     EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InMemoryIdentityStore,
     InvitationRecord, OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind,
     PrivateSessionRecord, PrivateUserRecord, ResellerRecord, SamlProviderConfig, SamlSessionSignIn,
-    TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
+    TotpAuthenticatorRecord, UserRecord, UserSessionRecord, BACKUP_CODES_UNCOUNTED,
 };
 use crate::{AuthConfig, AuthError};
 use async_trait::async_trait;
@@ -69,6 +69,7 @@ pub fn store(config: &AuthConfig) -> Arc<TwinStore> {
         is_config_down: AtomicBool::new(false),
         is_revocation_down: AtomicBool::new(false),
         is_account_store_down: AtomicBool::new(false),
+        is_backup_code_store_down: AtomicBool::new(false),
         reauthenticated: Mutex::new(HashSet::new()),
         public_urls: Mutex::new(HashMap::new()),
         authorization_endpoints: Mutex::new(HashMap::new()),
@@ -106,6 +107,7 @@ enum Seed {
     PrivateResource(PrivateResourceConfig),
     RemoveUser(String),
     RemovePrivateUser(String),
+    Picture(String),
 }
 
 /// The store of one run: in memory, or over Node's tables.
@@ -117,6 +119,7 @@ pub struct TwinStore {
     is_config_down: AtomicBool,
     is_revocation_down: AtomicBool,
     is_account_store_down: AtomicBool,
+    is_backup_code_store_down: AtomicBool,
     reauthenticated: Mutex<HashSet<String>>,
     public_urls: Mutex<HashMap<(PrivateResourceKind, String), String>>,
     authorization_endpoints: Mutex<HashMap<String, String>>,
@@ -204,6 +207,14 @@ impl TwinStore {
         self.seed(Seed::PrivateResource(config));
     }
 
+    /// Keeps a picture an account can show: Node's `User.profilePictureId`
+    /// names a `File` row. An account in memory names any picture.
+    pub fn seed_picture(&self, file_id: &str) {
+        if self.postgres.is_some() {
+            self.seed(Seed::Picture(file_id.to_string()));
+        }
+    }
+
     /// Removes an account. Node's tables remove what names it with it.
     pub fn remove_user(&self, user_id: &str) {
         if self.postgres.is_none() {
@@ -228,6 +239,12 @@ impl TwinStore {
     pub fn simulate_account_store_outage(&self, is_down: bool) {
         self.memory.simulate_account_store_outage(is_down);
         self.is_account_store_down.store(is_down, Ordering::SeqCst);
+    }
+
+    pub fn simulate_backup_code_outage(&self, is_down: bool) {
+        self.memory.simulate_backup_code_outage(is_down);
+        self.is_backup_code_store_down
+            .store(is_down, Ordering::SeqCst);
     }
 
     pub fn mark_session_reauthenticated(&self, session_id: &str) {
@@ -263,6 +280,7 @@ impl TwinStore {
                 Seed::PrivateResource(config) => postgres.seed_private_resource(&config).await,
                 Seed::RemoveUser(user) => postgres.remove_user(&user).await,
                 Seed::RemovePrivateUser(user) => postgres.remove_private_user(&user).await,
+                Seed::Picture(file) => postgres.seed_picture(&file).await,
             };
             // A record whose IDs are not UUIDs cannot be in Node's tables:
             // it is not there to be found.
@@ -468,6 +486,10 @@ impl IdentityStore for TwinStore {
     }
 
     async fn count_unused_backup_codes(&self, user_id: &str) -> Result<usize, AuthError> {
+        if self.is_postgres_down(&self.is_backup_code_store_down) {
+            let refusal = BACKUP_CODES_UNCOUNTED.to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
         self.ready().await?.count_unused_backup_codes(user_id).await
     }
 

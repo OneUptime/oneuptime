@@ -2648,7 +2648,7 @@ mod tests {
             MobileSsoHandOff::build_intent_cookie("prov-1", Some(&flow_id), HttpProtocol::Https);
         assert!(intent_cookie
             .to_header_value()
-            .contains("SameSite=None; Secure"));
+            .contains("Secure; SameSite=None"));
         assert_eq!(
             MobileSsoHandOff::resolve_flow_id(
                 None,

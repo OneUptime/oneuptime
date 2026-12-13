@@ -6,13 +6,14 @@ mod f5_common;
 use axum::http::StatusCode;
 use chrono::{Duration, Utc};
 use f5_common::{private_user, user, App, TestResult};
+use ou_auth::crypto_tokens::{generate_totp_secret, totp_otp_url};
 use ou_auth::invitation_sso_sign_in::{
     check_link, confirm, invitation_sso_sign_in_signature, mint_invitation_sso_sign_in_link,
     spend_link, InvitationSsoSignInOutcome as Outcome,
 };
 use ou_auth::router::{
     EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord,
-    OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind,
+    OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind, TotpAuthenticatorRecord,
 };
 use ou_auth::{AuthConfig, HttpProtocol};
 use serde_json::json;
@@ -192,7 +193,19 @@ async fn backup_codes_node_issued_sign_in_once() -> TestResult {
     let app = App::new()?;
     let mut account = user("backup@example.com", "Backup-Password-1")?;
     account.id = NODE_BACKUP_CODE_USER.to_string();
+    account.enable_two_factor_auth = true;
     app.store.upsert_user(account).await?;
+    let secret = generate_totp_secret();
+    app.store
+        .save_totp_authenticator(TotpAuthenticatorRecord {
+            id: Uuid::new_v4().to_string(),
+            user_id: NODE_BACKUP_CODE_USER.to_string(),
+            name: "Authenticator App".to_string(),
+            otp_url: totp_otp_url(&secret, "backup@example.com"),
+            secret,
+            is_verified: true,
+        })
+        .await?;
     app.store
         .add_backup_codes(NODE_BACKUP_CODE_USER, &[NODE_BACKUP_CODE_HASH.to_string()])
         .await?;
@@ -206,11 +219,14 @@ async fn backup_codes_node_issued_sign_in_once() -> TestResult {
         .post("/api/identity/verify-backup-code", attempt.clone(), &[])
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body["token"].is_string());
-    let (status, _, _) = app
+    assert!(body["_miscData"]["accessToken"].is_string(), "{body}");
+    let (status, _, body) = app
         .post("/api/identity/verify-backup-code", attempt, &[])
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    let spent =
+        "That backup code is not right, or it was already used. Each backup code works once.";
+    assert_eq!(body, json!({ "message": spent }));
     Ok(())
 }
 

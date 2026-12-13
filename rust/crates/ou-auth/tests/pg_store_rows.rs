@@ -204,6 +204,7 @@ async fn rows_rust_writes_are_read_by_node() -> TestResult {
             email: "ada@example.com".to_string(),
             name: "Ada Lovelace".to_string(),
             timezone: Some("Europe/London".to_string()),
+            clock_format: None,
             profile_pic_id: None,
             password_hash: PasswordHash::hash(PASSWORD, SALT, SECRET)?,
             password_salt: Some(SALT.to_string()),

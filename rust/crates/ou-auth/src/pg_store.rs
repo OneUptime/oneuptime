@@ -63,7 +63,7 @@ const PASSWORD_RESET: &str = "Password reset";
 /// Who a row OneUptime writes on its own is created by (`RecordActorType.System`).
 const SYSTEM_ACTOR: &str = "System";
 
-const USER_COLUMNS: &str = r#""_id", "email", "name", "timezone", "profilePictureId",
+const USER_COLUMNS: &str = r#""_id", "email", "name", "timezone", "clockFormat", "profilePictureId",
     "password", "passwordSalt", "isPasswordGenerated", "isEmailVerified", "isBlocked",
     "isMasterAdmin", "enableTwoFactorAuth", "resetPasswordToken", "resetPasswordExpires",
     "magicLinkToken", "magicLinkExpires""#;
@@ -182,6 +182,7 @@ fn user_of(row: &PgRow) -> Result<UserRecord, sqlx::Error> {
         email: text(row, "email")?,
         name: text(row, "name")?,
         timezone: row.try_get("timezone")?,
+        clock_format: row.try_get("clockFormat")?,
         profile_pic_id: uuid_text(row, "profilePictureId")?,
         password_hash: text(row, "password")?,
         password_salt: row.try_get("passwordSalt")?,
@@ -950,11 +951,12 @@ impl IdentityStore for PgIdentityStore {
                "password", "passwordSalt", "isPasswordGenerated", "isEmailVerified", "isBlocked",
                "isMasterAdmin", "enableTwoFactorAuth", "resetPasswordToken",
                "resetPasswordExpires", "magicLinkToken", "magicLinkExpires", "version",
-               "createdByActorType", "createdAt", "updatedAt")
+               "createdByActorType", "clockFormat", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-               $17, 1, $18, now(), now())
+               $17, 1, $18, $19, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "email" = EXCLUDED."email",
                "name" = EXCLUDED."name", "timezone" = EXCLUDED."timezone",
+               "clockFormat" = EXCLUDED."clockFormat",
                "profilePictureId" = EXCLUDED."profilePictureId",
                "password" = EXCLUDED."password", "passwordSalt" = EXCLUDED."passwordSalt",
                "isPasswordGenerated" = EXCLUDED."isPasswordGenerated",
@@ -985,6 +987,7 @@ impl IdentityStore for PgIdentityStore {
         .bind(&user.magic_link_token)
         .bind(user.magic_link_expires_at)
         .bind(SYSTEM_ACTOR)
+        .bind(&user.clock_format)
         .execute(&self.pool)
         .await
         .map_err(failed)?;
@@ -1170,7 +1173,7 @@ impl IdentityStore for PgIdentityStore {
         };
         let sql = format!(
             r#"SELECT {WEBAUTHN_COLUMNS} FROM "UserWebAuthn" WHERE "userId" = $1
-               AND "isVerified" = true AND "deletedAt" IS NULL ORDER BY "createdAt""#
+               AND "isVerified" = true AND "deletedAt" IS NULL ORDER BY "createdAt" DESC"#
         );
         let rows = sqlx::query(&sql)
             .bind(user)
@@ -1247,7 +1250,7 @@ impl IdentityStore for PgIdentityStore {
         };
         let sql = format!(
             r#"SELECT {TOTP_COLUMNS} FROM "UserTotpAuth" WHERE "userId" = $1
-               AND "deletedAt" IS NULL ORDER BY "createdAt""#
+               AND "deletedAt" IS NULL ORDER BY "createdAt" DESC"#
         );
         let rows = sqlx::query(&sql)
             .bind(user)
