@@ -5,13 +5,16 @@
 //! On OneUptime's cloud (`BILLING_ENABLED`) the probe asks well-known sites in turn until one
 //! answers. A positive answer is kept for 15 seconds, a negative one never, and checks that
 //! fail at the same time share one round of asking. A self-hosted probe reports every failed
-//! check here: the TS probe's `ProbeEgress`, which holds some of them after the probe lost
-//! the internet access it had, is not ported yet.
+//! check but the scheduled ones of public addresses while it has lost the internet access it
+//! had, which it learns by asking the same sites over HTTPS (`ProbeEgress`).
 
+use crate::monitors::network::check_port;
 use crate::monitors::ping::{
     ping_reference_site, PingProgram, DEFAULT_PING_RETRIES, DEFAULT_PING_TIMEOUT,
 };
+use crate::monitors::probe_egress::{EgressReport, ProbeEgress, ReferenceSitesVerdict};
 use crate::monitors::website_api::{execute_http_monitor, HttpMonitorRequestConfig};
+use chrono::Utc;
 use futures::future::{BoxFuture, FutureExt, Shared};
 use ou_http_kit::SsrfPolicy;
 use parking_lot::Mutex;
@@ -19,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
 
 /// The sites asked, in order (`REFERENCE_DOMAINS`).
 const REFERENCE_DOMAINS: [&str; 5] = [
@@ -37,10 +40,15 @@ const POSITIVE_TTL: Duration = Duration::from_secs(15);
 const MAX_SHARING_AGE: Duration = Duration::from_secs(5 * 60);
 
 /// How the TS probe's Website monitor asked a site when none of its options were set: five
-/// seconds an attempt, four retries a second apart.
+/// seconds an attempt, four retries (a second apart, as every Website check's).
 const REFERENCE_TIMEOUT: Duration = Duration::from_secs(5);
 const REFERENCE_RETRIES: u32 = 4;
-const REFERENCE_RETRY_PAUSE: Duration = Duration::from_secs(1);
+
+/// The port a port round connects to on each site, and how the TS probe's Port monitor
+/// connected to it when none of its options were set: five seconds an attempt, four retries.
+const REFERENCE_PORT: u16 = 80;
+const REFERENCE_PORT_TIMEOUT: Duration = Duration::from_secs(5);
+const REFERENCE_PORT_RETRIES: u32 = 4;
 
 /// What a failed check of a monitor type asks the reference sites with. Each is asked and
 /// remembered on its own: reaching the sites one way does not prove the others work.
@@ -50,6 +58,8 @@ pub(crate) enum OnlineCheckProtocol {
     Website,
     /// A ping (`canProbeMonitorPingMonitors`).
     Ping,
+    /// A TCP connection to port 80 (`canProbeMonitorPortMonitors`).
+    Port,
 }
 
 /// The sites asked and how.
@@ -71,23 +81,18 @@ struct ReferenceSites {
     /// sets none.
     ping_timeout: Duration,
     ping_retries: u32,
-}
-
-impl ReferenceSites {
-    /// What a round of `protocol` asks, in order.
-    fn asked(&self, protocol: OnlineCheckProtocol) -> &[String] {
-        match protocol {
-            OnlineCheckProtocol::Website => &self.websites,
-            OnlineCheckProtocol::Ping => &self.pings,
-        }
-    }
+    /// The hosts and ports a port round connects to.
+    ports: Vec<(String, u16)>,
+    /// The time a connection may take, and the retries a site gets.
+    port_timeout: Duration,
+    port_retries: u32,
 }
 
 /// A round of asking still running, shared by the checks that wait for it.
 struct RoundInProgress {
     started_at: Instant,
     id: u64,
-    verdict: Shared<BoxFuture<'static, bool>>,
+    verdict: Shared<BoxFuture<'static, ReferenceSitesVerdict>>,
 }
 
 /// What is known for a protocol.
@@ -116,8 +121,11 @@ type SharedBook = Arc<Mutex<Book>>;
 /// Asks whether this probe is online (shared by every clone).
 #[derive(Clone)]
 pub(crate) struct OnlineCheck {
-    /// `None` on a self-hosted probe, which reports every failed check.
-    reference_sites: Option<Arc<ReferenceSites>>,
+    reference_sites: Arc<ReferenceSites>,
+    /// Whether every failed check asks the sites: on OneUptime's cloud. A self-hosted probe
+    /// asks them only for what `egress` holds.
+    on_cloud: bool,
+    egress: ProbeEgress,
     book: SharedBook,
     next_round: Arc<AtomicU64>,
 }
@@ -126,14 +134,16 @@ impl std::fmt::Debug for OnlineCheck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OnlineCheck")
             .field("reference_sites", &self.reference_sites)
+            .field("on_cloud", &self.on_cloud)
             .finish_non_exhaustive()
     }
 }
 
 impl OnlineCheck {
-    /// The check a probe runs: the reference sites on OneUptime's cloud (`billing_enabled`),
-    /// none on a self-hosted probe.
-    pub(crate) fn new(billing_enabled: bool, ssrf_policy: SsrfPolicy) -> Self {
+    /// The check a probe runs: asking the reference sites for every failed check on
+    /// OneUptime's cloud (`billing_enabled`), and on a self-hosted probe only while it holds
+    /// the failed checks of public addresses (`holds_results`).
+    pub(crate) fn new(billing_enabled: bool, holds_results: bool, ssrf_policy: SsrfPolicy) -> Self {
         let sites = ReferenceSites {
             websites: REFERENCE_DOMAINS
                 .iter()
@@ -146,22 +156,30 @@ impl OnlineCheck {
             ping_program: PingProgram::default(),
             ping_timeout: DEFAULT_PING_TIMEOUT,
             ping_retries: DEFAULT_PING_RETRIES,
+            ports: REFERENCE_DOMAINS
+                .iter()
+                .map(|domain| (domain.to_string(), REFERENCE_PORT))
+                .collect(),
+            port_timeout: REFERENCE_PORT_TIMEOUT,
+            port_retries: REFERENCE_PORT_RETRIES,
         };
-        Self::with_sites(billing_enabled.then_some(sites))
+        Self::with_sites(sites, billing_enabled, ProbeEgress::new(holds_results))
     }
 
-    fn with_sites(reference_sites: Option<ReferenceSites>) -> Self {
+    fn with_sites(reference_sites: ReferenceSites, on_cloud: bool, egress: ProbeEgress) -> Self {
         Self {
-            reference_sites: reference_sites.map(Arc::new),
+            reference_sites: Arc::new(reference_sites),
+            on_cloud,
+            egress,
             book: SharedBook::default(),
             next_round: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    /// A cloud probe's check asking `websites` (local fakes in tests), one attempt each.
+    /// Asking `websites` (local fakes in tests), one attempt each.
     #[cfg(test)]
-    pub(crate) fn asking(websites: Vec<String>) -> Self {
-        Self::with_sites(Some(ReferenceSites {
+    fn test_sites(websites: Vec<String>) -> ReferenceSites {
+        ReferenceSites {
             websites,
             ssrf_policy: crate::test_support::loopback_ssrf_policy(),
             timeout: Duration::from_secs(2),
@@ -170,18 +188,54 @@ impl OnlineCheck {
             ping_program: PingProgram::default(),
             ping_timeout: Duration::from_secs(1),
             ping_retries: 0,
-        }))
+            ports: Vec::new(),
+            port_timeout: Duration::from_secs(1),
+            port_retries: 0,
+        }
+    }
+
+    /// A cloud probe's check asking `websites` (local fakes in tests), one attempt each.
+    #[cfg(test)]
+    pub(crate) fn asking(websites: Vec<String>) -> Self {
+        Self::with_sites(Self::test_sites(websites), true, ProbeEgress::new(true))
+    }
+
+    /// A self-hosted probe's check holding results, asking `websites` (local fakes in tests)
+    /// whether it reaches the internet and looking names up with `resolver`.
+    #[cfg(test)]
+    pub(crate) fn self_hosted_asking(
+        websites: Vec<String>,
+        resolver: impl crate::monitors::network::HostResolver + 'static,
+    ) -> Self {
+        let egress = ProbeEgress::resolving_with(true, Arc::new(resolver));
+        Self::with_sites(Self::test_sites(websites), false, egress)
     }
 
     /// This check, its ping rounds pinging `hosts` with `program` (fakes in tests).
     #[cfg(test)]
     pub(crate) fn pinging(self, hosts: Vec<String>, program: PingProgram) -> Self {
-        let sites = self.reference_sites.as_deref().map(|sites| ReferenceSites {
+        let sites = ReferenceSites {
             pings: hosts,
             ping_program: program,
-            ..sites.clone()
-        });
-        Self::with_sites(sites)
+            ..(*self.reference_sites).clone()
+        };
+        Self::with_sites(sites, self.on_cloud, self.egress)
+    }
+
+    /// This check, its port rounds connecting to `ports` (local listeners in tests).
+    #[cfg(test)]
+    pub(crate) fn connecting(self, ports: Vec<(String, u16)>) -> Self {
+        let sites = ReferenceSites {
+            ports,
+            ..(*self.reference_sites).clone()
+        };
+        Self::with_sites(sites, self.on_cloud, self.egress)
+    }
+
+    /// What this probe knows of its internet access (in tests, to say it reached it).
+    #[cfg(test)]
+    pub(crate) fn egress(&self) -> &ProbeEgress {
+        &self.egress
     }
 
     /// Whether a failed Website-like check (SQL, Database, DNS) is to be reported.
@@ -194,17 +248,59 @@ impl OnlineCheck {
         self.check(OnlineCheckProtocol::Ping).await
     }
 
+    /// Whether a failed Port or NTP check is to be reported.
+    pub(crate) async fn can_probe_port_monitors(&self) -> bool {
+        self.check(OnlineCheckProtocol::Port).await
+    }
+
     async fn check(&self, protocol: OnlineCheckProtocol) -> bool {
-        let Some(sites) = &self.reference_sites else {
-            return true;
+        if self.on_cloud {
+            return self.ask_references(protocol).await.is_online;
+        }
+        // The sites are asked outside the check that failed (`outsideAnyCheck`): the time left
+        // to it does not cut their attempts short.
+        let asking = self.clone();
+        let ask_websites = || async move {
+            tokio::spawn(async move { asking.check_website_references().await })
+                .await
+                .ok()
         };
+        self.egress.can_report_failed_check(ask_websites).await
+    }
+
+    /// Whether a reference site answers a request (`checkWebsiteReferences`), and why none
+    /// did.
+    pub(crate) async fn check_website_references(&self) -> ReferenceSitesVerdict {
+        self.ask_references(OnlineCheckProtocol::Website).await
+    }
+
+    /// Asks the reference sites whether this probe reaches the internet as it starts and
+    /// every `interval` after (`ProbeEgress.start`). Runs until dropped.
+    pub(crate) async fn watch_egress(&self, interval: Duration) {
+        let mut ticks = tokio::time::interval(interval);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            ticks.tick().await;
+            let verdict = self.check_website_references().await;
+            self.egress.record(&verdict, Utc::now());
+        }
+    }
+
+    /// What is known of this probe's internet access, once it was asked.
+    pub(crate) fn egress_report(&self) -> Option<EgressReport> {
+        self.egress.report()
+    }
+
+    /// Asks the sites over `protocol` (`askReferences`), or shares a round already asking.
+    async fn ask_references(&self, protocol: OnlineCheckProtocol) -> ReferenceSitesVerdict {
+        let sites = &self.reference_sites;
         let verdict = {
             let mut book = self.book.lock();
             let now = book.now();
             let state = book.protocols.entry(protocol).or_default();
             if let Some(online_at) = state.last_online_at {
                 if now.duration_since(online_at) < POSITIVE_TTL {
-                    return true;
+                    return ReferenceSitesVerdict::ONLINE;
                 }
                 state.last_online_at = None;
             }
@@ -238,33 +334,68 @@ impl OnlineCheck {
 }
 
 /// Asks the sites in turn until one answers, and records the answer if the round is still
-/// the protocol's current one: a newer round may have replaced one that ran too long.
+/// the protocol's current one: a newer round may have replaced one that ran too long. A site
+/// that does not answer says why, if it can.
 async fn ask_round(
     sites: Arc<ReferenceSites>,
     protocol: OnlineCheckProtocol,
     book: SharedBook,
     id: u64,
-) -> bool {
-    let mut online = false;
-    for site in sites.asked(protocol) {
-        let answered = match protocol {
-            OnlineCheckProtocol::Website => ask_site(&sites, site).await,
-            OnlineCheckProtocol::Ping => {
-                ping_reference_site(
+) -> ReferenceSitesVerdict {
+    let asks: Vec<(String, BoxFuture<'_, Result<(), String>>)> = match protocol {
+        OnlineCheckProtocol::Website => sites
+            .websites
+            .iter()
+            .map(|site| {
+                // The TS probe names a site by its domain.
+                let name = site.strip_prefix("https://").unwrap_or(site).to_string();
+                (name, ask_site(&sites, site).boxed())
+            })
+            .collect(),
+        OnlineCheckProtocol::Ping => sites
+            .pings
+            .iter()
+            .map(|site| {
+                let ask = ping_reference_site(
                     sites.ping_program.clone(),
                     site.clone(),
                     sites.ping_timeout,
                     sites.ping_retries,
-                )
-                .await
-            }
-        };
-        if answered {
-            online = true;
+                );
+                (site.clone(), ask.map(answered).boxed())
+            })
+            .collect(),
+        OnlineCheckProtocol::Port => sites
+            .ports
+            .iter()
+            .map(|(host, port)| {
+                let ask = async {
+                    let connected =
+                        check_port(host, *port, sites.port_timeout, sites.port_retries).await;
+                    answered(connected.is_online)
+                };
+                (format!("{host}:{port}"), ask.boxed())
+            })
+            .collect(),
+    };
+    let mut verdict = ReferenceSitesVerdict {
+        is_online: false,
+        error: None,
+    };
+    for (site, ask) in asks {
+        let Err(cause) = ask.await else {
+            verdict = ReferenceSitesVerdict::ONLINE;
             break;
-        }
+        };
         tracing::debug!(site = %site, "reference site did not answer");
+        let cause = if cause.is_empty() {
+            "no answer"
+        } else {
+            &cause
+        };
+        verdict.error = Some(format!("{site}: {cause}"));
     }
+    let online = verdict.is_online;
     let mut book = book.lock();
     let now = book.now();
     let state = book.protocols.entry(protocol).or_default();
@@ -276,25 +407,41 @@ async fn ask_round(
         state.in_progress = None;
         state.last_online_at = online.then_some(now);
     }
-    online
+    verdict
 }
 
-/// Whether the page `site` answered.
-async fn ask_site(sites: &ReferenceSites, site: &str) -> bool {
+/// A site that answered, or one that did without saying why not.
+fn answered(is_online: bool) -> Result<(), String> {
+    if is_online {
+        Ok(())
+    } else {
+        Err(String::new())
+    }
+}
+
+/// Whether the page `site` answered, and why not.
+async fn ask_site(sites: &ReferenceSites, site: &str) -> Result<(), String> {
     let mut config = HttpMonitorRequestConfig::website(site, false, sites.ssrf_policy.clone());
     config.timeout = sites.timeout;
     config.retries = sites.retries;
-    config.retry_delay = REFERENCE_RETRY_PAUSE;
-    execute_http_monitor(&config).await.is_online
+    let outcome = execute_http_monitor(&config).await;
+    if outcome.is_online {
+        Ok(())
+    } else {
+        Err(outcome.failure_cause)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::serve;
+    use crate::monitors::check_budget;
+    use crate::monitors::probe_egress::{run_scheduled, start_step, CheckTarget};
+    use crate::test_support::{serve, FakeResolver};
     use axum::http::StatusCode;
     use axum::routing::get;
     use axum::Router;
+    use serde_json::json;
     use std::sync::atomic::AtomicUsize;
 
     /// A site that counts its visitors and answers each after `delay` with `status`.
@@ -335,42 +482,158 @@ mod tests {
 
     #[test]
     fn the_cloud_asks_the_reference_sites_over_https() {
-        let check = OnlineCheck::new(true, SsrfPolicy::default());
-        let sites = check
-            .reference_sites
-            .as_deref()
-            .map(|sites| sites.websites.clone());
+        let check = OnlineCheck::new(true, true, SsrfPolicy::default());
+        let sites = &check.reference_sites;
         assert_eq!(
-            sites,
-            Some(vec![
+            sites.websites,
+            vec![
                 "https://google.com".to_string(),
                 "https://facebook.com".to_string(),
                 "https://microsoft.com".to_string(),
                 "https://youtube.com".to_string(),
                 "https://apple.com".to_string(),
-            ])
+            ]
         );
         assert!(format!("{check:?}").contains("google.com"));
         // A ping round pings the same sites, as a Ping monitor whose step sets nothing.
-        let pinged = check
-            .reference_sites
-            .as_deref()
-            .map(|sites| (sites.pings.clone(), sites.ping_timeout, sites.ping_retries));
         assert_eq!(
-            pinged,
-            Some((
+            (sites.pings.clone(), sites.ping_timeout, sites.ping_retries),
+            (
                 REFERENCE_DOMAINS.map(ToString::to_string).to_vec(),
                 Duration::from_secs(5),
                 4
-            ))
+            )
+        );
+        // A port round connects to port 80 of each, as a Port monitor whose step sets nothing.
+        assert_eq!(
+            (sites.ports.clone(), sites.port_timeout, sites.port_retries),
+            (
+                REFERENCE_DOMAINS
+                    .map(|domain| (domain.to_string(), 80))
+                    .to_vec(),
+                Duration::from_secs(5),
+                4
+            )
         );
     }
 
     #[tokio::test]
-    async fn a_self_hosted_probe_reports_every_failed_check() {
-        let check = OnlineCheck::new(false, SsrfPolicy::default());
+    async fn a_self_hosted_probe_reports_every_failed_check_it_does_not_hold() {
+        let check = OnlineCheck::new(false, true, SsrfPolicy::default());
+        // It learns whether it reaches the internet from the same sites, over HTTPS.
+        assert_eq!(
+            check.reference_sites.websites.len(),
+            REFERENCE_DOMAINS.len()
+        );
+        assert_eq!(check.egress_report(), None);
         assert!(check.can_probe_website_monitors().await);
         assert!(check.can_probe_ping_monitors().await);
+        assert!(check.can_probe_port_monitors().await);
+    }
+
+    /// A scheduled check of a public address, on a self-hosted probe that reached the
+    /// internet: whether its failure is reported, and what the probe learned.
+    async fn scheduled_public_check(
+        check: &OnlineCheck,
+        protocol: OnlineCheckProtocol,
+    ) -> (bool, Option<EgressReport>) {
+        check
+            .egress()
+            .record(&ReferenceSitesVerdict::ONLINE, Utc::now());
+        let reported = run_scheduled(async {
+            start_step(|| {
+                CheckTarget::of("mon-1", "Port", &json!({ "monitorDestination": "1.1.1.1" }))
+            });
+            check.check(protocol).await
+        })
+        .await;
+        (reported, check.egress_report())
+    }
+
+    #[tokio::test]
+    async fn a_self_hosted_probe_that_lost_the_internet_holds_failures_of_public_addresses(
+    ) -> std::io::Result<()> {
+        let (down, visits) = unreachable_site().await?;
+        let public = FakeResolver::answering(&[[1, 1, 1, 1].into()]);
+        let check = OnlineCheck::self_hosted_asking(vec![down.clone()], public);
+        for protocol in [
+            OnlineCheckProtocol::Website,
+            OnlineCheckProtocol::Ping,
+            OnlineCheckProtocol::Port,
+        ] {
+            let (reported, report) = scheduled_public_check(&check, protocol).await;
+            assert!(!reported, "{protocol:?}");
+            let report = report.ok_or(std::io::Error::other("the probe learned nothing"))?;
+            assert!(!report.reachable && report.has_reached && report.lost_at.is_some());
+            assert_eq!(report.held_monitor_count, 1);
+            let error = report.error.unwrap_or_default();
+            assert!(error.starts_with(&format!("{down}: ")), "{error}");
+            assert!(error.len() > down.len() + 2, "{error}");
+        }
+        // Every protocol asked the websites, each time.
+        assert_eq!(visits.load(Ordering::SeqCst), 3);
+        // A failure outside a scheduled check is reported without asking.
+        assert!(check.can_probe_website_monitors().await);
+        assert_eq!(visits.load(Ordering::SeqCst), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_sites_are_asked_outside_the_check_that_failed() -> std::io::Result<()> {
+        // A site that answers after the check that failed has run out of time.
+        let (slow, _) = site(StatusCode::OK, Duration::from_millis(1500)).await?;
+        let public = FakeResolver::answering(&[[1, 1, 1, 1].into()]);
+        let check = OnlineCheck::self_hosted_asking(vec![slow], public);
+        let (reported, report) = check_budget::run(
+            Some(Duration::from_secs(1)),
+            scheduled_public_check(&check, OnlineCheckProtocol::Website),
+        )
+        .await;
+        assert!(reported);
+        assert_eq!(
+            report.map(|report| (report.reachable, report.error)),
+            Some((true, None))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_internet_is_asked_for_as_the_probe_starts() -> std::io::Result<()> {
+        let (up, visits) = site(StatusCode::OK, Duration::ZERO).await?;
+        let check =
+            OnlineCheck::self_hosted_asking(vec![up], FakeResolver::failing("no such host"));
+        let watched = tokio::time::timeout(
+            Duration::from_secs(1),
+            check.watch_egress(Duration::from_secs(600)),
+        )
+        .await;
+        // It watches until dropped, asking again after the interval.
+        assert!(watched.is_err());
+        assert_eq!(visits.load(Ordering::SeqCst), 1);
+        let report = check.egress_report();
+        assert_eq!(
+            report.map(|report| (report.reachable, report.has_reached, report.holds_results)),
+            Some((true, true, true))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn connecting_to_the_sites_is_asked_and_kept_apart_from_fetching_them(
+    ) -> std::io::Result<()> {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let open = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let (down, _) = unreachable_site().await?;
+        let check = OnlineCheck::asking(vec![down]).connecting(vec![
+            ("127.0.0.1".to_string(), closed.port()),
+            ("127.0.0.1".to_string(), open.local_addr()?.port()),
+        ]);
+        assert!(check.can_probe_port_monitors().await);
+        assert!(!check.can_probe_website_monitors().await);
+        // Nothing answers the port round of a check that connects nowhere.
+        let check = OnlineCheck::asking(Vec::new()).connecting(Vec::new());
+        assert!(!check.can_probe_port_monitors().await);
+        Ok(())
     }
 
     #[tokio::test]

@@ -1,6 +1,8 @@
 //! Microsoft SQL Server for the SQL Query and Database monitors, as the TS probe ran it with
 //! mssql and tedious (`SqlMonitor.runMicrosoftSqlServerQuery`,
-//! `buildMicrosoftSqlServerPoolConfig`, `DatabaseMonitor.openSqlServerSession`).
+//! `buildMicrosoftSqlServerPoolConfig`, `DatabaseMonitor.openSqlServerSession`). A request
+//! that fails keeps every message SQL Server sent, as mssql did. Windows Integrated
+//! Authentication (msnodesqlv8) is not supported, and TLS is rustls's, not tedious's.
 
 use crate::monitors::custom_code::js_number_to_string;
 use crate::monitors::sql::{
@@ -8,11 +10,19 @@ use crate::monitors::sql::{
     JsRow, SqlConnectionConfig,
 };
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use parking_lot::Mutex;
 use serde_json::Value;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, FromSql, Row};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
+use tracing::field::{Field, Visit};
+use tracing::instrument::WithSubscriber;
+use tracing::level_filters::LevelFilter;
+use tracing::{Dispatch, Event, Level, Metadata, Subscriber};
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
 /// The name every session gives itself (`appName`), the Database monitor's too.
 const APPLICATION_NAME: &str = "OneUptimeProbe-SQLMonitor";
@@ -25,6 +35,58 @@ const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const WINDOWS_AUTHENTICATION_UNAVAILABLE: &str = "Windows Integrated \
     Authentication is not supported by this probe: it signs in to Microsoft SQL Server with \
     a SQL Server login only. Use a SQL Server login (username and password) for this monitor.";
+
+/// Where tiberius logs each error token it reads, at `ERROR`, with its `message` and `code`.
+const ERROR_TOKEN_LOG_TARGET: &str = "tiberius::tds::stream::token";
+
+tokio::task_local! {
+    /// What SQL Server said to the request being read, in order.
+    static SERVER_ERRORS: Arc<Mutex<Vec<DbError>>>;
+}
+
+/// What a request is read under: it hears tiberius's log of the error tokens alone, and keeps
+/// them. tiberius keeps the first message SQL Server sends as its error, and drops the rest;
+/// mssql kept every one, the last as the error and the others before it in
+/// `precedingErrors`, and the permission a DMV read lacks is only ever named before the last.
+static SERVER_ERROR_LOG: LazyLock<Dispatch> = LazyLock::new(|| {
+    let error_tokens = filter_fn(is_error_token).with_max_level_hint(LevelFilter::ERROR);
+    Dispatch::new(tracing_subscriber::registry().with(ErrorTokenLog.with_filter(error_tokens)))
+});
+
+/// Keeps each error token tiberius logs for the request being read.
+struct ErrorTokenLog;
+
+fn is_error_token(metadata: &Metadata<'_>) -> bool {
+    metadata.target() == ERROR_TOKEN_LOG_TARGET && *metadata.level() == Level::ERROR
+}
+
+impl<S: Subscriber> Layer<S> for ErrorTokenLog {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut error = DbError {
+            code: Some("EREQUEST".to_string()),
+            ..DbError::default()
+        };
+        event.record(&mut ErrorToken(&mut error));
+        let _ = SERVER_ERRORS.try_with(|errors| errors.lock().push(error));
+    }
+}
+
+/// Reads an error token's `message` and `code` (its number) from tiberius's log of it.
+struct ErrorToken<'a>(&'a mut DbError);
+
+impl Visit for ErrorToken<'_> {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.message = format!("{value:?}");
+        }
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if field.name() == "code" {
+            self.0.number = i64::try_from(value).ok();
+        }
+    }
+}
 
 /// An open connection.
 pub(crate) struct MsSqlSession {
@@ -107,9 +169,14 @@ impl MsSqlSession {
                 .into_first_result()
                 .await
         };
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let run = SERVER_ERRORS.scope(
+            Arc::clone(&said),
+            run.with_subscriber(SERVER_ERROR_LOG.clone()),
+        );
         match tokio::time::timeout(self.request_timeout, run).await {
             Ok(Ok(rows)) => Ok(rows.iter().map(mssql_row).collect()),
-            Ok(Err(error)) => Err(mssql_error(error)),
+            Ok(Err(error)) => Err(request_error(mssql_error(error), said.lock().split_off(0))),
             Err(_) => Err(DbError::coded(
                 format!(
                     "Timeout: Request failed to complete in {}ms",
@@ -160,6 +227,18 @@ pub(crate) async fn run_query(
     rows
 }
 
+/// A request's error as mssql gave it: the last message SQL Server `said`, the others before
+/// it. Without any, as tiberius gave it.
+fn request_error(error: DbError, mut said: Vec<DbError>) -> DbError {
+    match said.pop() {
+        Some(last) if error.code.as_deref() == Some("EREQUEST") => DbError {
+            preceding: said,
+            ..last
+        },
+        _ => error,
+    }
+}
+
 /// A driver error as mssql worded it: the server's message and number, or the socket's.
 fn mssql_error(error: tiberius::error::Error) -> DbError {
     match error {
@@ -167,6 +246,7 @@ fn mssql_error(error: tiberius::error::Error) -> DbError {
             message: token.message().to_string(),
             code: Some("EREQUEST".to_string()),
             number: Some(i64::from(token.code())),
+            ..DbError::default()
         },
         tiberius::error::Error::Io { message, .. } => {
             DbError::coded(format!("Connection lost - {message}"), "ESOCKET")
@@ -246,6 +326,7 @@ mod tests {
     use tiberius::time::{Date, DateTime2, DateTimeOffset, SmallDateTime, Time};
     use tiberius::xml::XmlData;
     use tiberius::Uuid;
+    use tracing::{error, info};
 
     const INT: [u8; 2] = [0x26, 4];
     const NVARCHAR: [u8; 8] = [0xe7, 200, 0, 0x09, 0x04, 0xd0, 0x00, 0x34];
@@ -389,6 +470,33 @@ mod tests {
         Ok(())
     }
 
+    /// The error token tiberius logs as it reads one, with fields it does not log today, and
+    /// what it might log at another level or elsewhere.
+    fn log_as_tiberius_might() {
+        const TOKEN: &str = ERROR_TOKEN_LOG_TARGET;
+        const MISSING: &str = "Invalid object name 'missing'.";
+        error!(target: TOKEN, message = %MISSING, code = 208_u32, state = 1_u64, class = ?16);
+        info!(target: TOKEN, message = %"Changed database context to 'master'.", code = 5701_u32);
+        error!(target: "tiberius::tds::stream", message = %"Not a token.");
+    }
+
+    #[test]
+    fn only_tiberius_s_log_of_an_error_token_is_kept() {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        SERVER_ERRORS.sync_scope(Arc::clone(&said), || {
+            tracing::dispatcher::with_default(&SERVER_ERROR_LOG, log_as_tiberius_might);
+        });
+        assert_eq!(
+            *said.lock(),
+            [DbError {
+                message: "Invalid object name 'missing'.".to_string(),
+                code: Some("EREQUEST".to_string()),
+                number: Some(208),
+                ..DbError::default()
+            }]
+        );
+    }
+
     #[tokio::test]
     async fn failures_say_what_mssql_said() -> Result<(), Box<dyn std::error::Error>> {
         let server = fakes::sql_server(script(vec![
@@ -414,8 +522,50 @@ mod tests {
                 message: "Invalid object name 'missing'.".to_string(),
                 code: Some("EREQUEST".to_string()),
                 number: Some(208),
+                ..DbError::default()
             })
         );
+        // SQL Server's every message is kept: the last as the error, the others before it.
+        let server = fakes::sql_server(script(vec![(
+            "sys.dm_os_sys_info",
+            Answer::Error(
+                "300,297".to_string(),
+                "VIEW SERVER STATE permission was denied on object 'server', database 'master'.\n\
+                 The user does not have permission to perform this action."
+                    .to_string(),
+            ),
+        )]))
+        .await?;
+        let error = run_query(
+            &config_for(server.addr),
+            "SELECT 1 FROM sys.dm_os_sys_info",
+            10,
+        )
+        .await
+        .err();
+        let denied = DbError {
+            message: "VIEW SERVER STATE permission was denied on object 'server', database \
+                      'master'."
+                .to_string(),
+            code: Some("EREQUEST".to_string()),
+            number: Some(300),
+            ..DbError::default()
+        };
+        assert_eq!(
+            error,
+            Some(DbError {
+                message: "The user does not have permission to perform this action.".to_string(),
+                code: Some("EREQUEST".to_string()),
+                number: Some(297),
+                preceding: vec![denied],
+            })
+        );
+        // Without what SQL Server said, an error is as tiberius gave it.
+        let lost = DbError::coded("Connection lost - reset", "ESOCKET");
+        let said = vec![DbError::new("said")];
+        assert_eq!(request_error(lost.clone(), said), lost);
+        let refused = DbError::coded("Invalid object name 'missing'.", "EREQUEST");
+        assert_eq!(request_error(refused.clone(), Vec::new()), refused);
         // A transaction that cannot begin is not rolled back; one with no row cap is.
         let server = fakes::sql_server(script(vec![(
             "BEGIN",

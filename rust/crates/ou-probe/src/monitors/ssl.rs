@@ -5,10 +5,12 @@
 //! - Live `tokio-rustls` TLS handshake capturing peer certificate chain even on
 //!   verification failure, alongside strict WebPKI chain & hostname verification.
 
+use crate::monitors::check_budget::cap_attempt_timeout;
 use crate::monitors::network::{
     connect_host, describe_attempts, HostConnectError, HostResolver, SystemResolver,
 };
-use crate::wire::SslMonitorResponse;
+use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
+use crate::wire::{ProbeAttempt, SslMonitorResponse};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use parking_lot::Mutex;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -523,6 +525,131 @@ fn map_rustls_error_code(err: &RustlsError, leaf_der: &[u8]) -> String {
     code.to_string()
 }
 
+/// Why a check read no certificate: what it says, and whether it ran out of time.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{message}")]
+pub struct SslCheckFailure {
+    /// The failure cause.
+    pub message: String,
+    /// Whether the connection or the handshake ran out of time.
+    pub is_timeout: bool,
+}
+
+impl SslCheckFailure {
+    /// A failure that took no longer than it was given.
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            is_timeout: false,
+        }
+    }
+
+    /// A connection or handshake that ran out of time.
+    fn timed_out(message: String) -> Self {
+        Self {
+            message,
+            is_timeout: true,
+        }
+    }
+}
+
+/// What an SSL Certificate check found once its attempts were done (`SSLMonitor.ping`).
+#[derive(Debug, Clone)]
+pub(crate) struct SslCheckOutcome {
+    /// Whether a TLS handshake completed and a certificate was read.
+    pub(crate) is_online: bool,
+    /// Whether the last attempt ran out of time; `None` when it read a certificate.
+    pub(crate) is_timeout: Option<bool>,
+    /// Why the server could not be reached, or why its certificate is not valid.
+    pub(crate) failure_cause: String,
+    /// How long the handshake took, when one completed.
+    pub(crate) response_time_in_ms: Option<f64>,
+    /// The certificate, or (reaching none) that no valid certificate was seen.
+    pub(crate) ssl_response: SslMonitorResponse,
+    /// Every attempt.
+    pub(crate) probe_attempts: Vec<ProbeAttempt>,
+}
+
+/// Checks the certificate `host:port` serves as the TS probe's `SSLMonitor.ping` does: a
+/// server that cannot be reached, or whose certificate is not valid, is tried again a second
+/// later, `retries` times, since the next connection may reach another backend or a
+/// certificate just replaced.
+pub(crate) async fn check_certificate(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    retries: u32,
+) -> SslCheckOutcome {
+    check_certificate_with(&SystemResolver, host, port, timeout, retries, &[]).await
+}
+
+/// [`check_certificate`] resolving `host` through `resolver` and trusting `extra_roots` too.
+async fn check_certificate_with(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    retries: u32,
+    extra_roots: &[CertificateDer<'static>],
+) -> SslCheckOutcome {
+    let mut attempts = Vec::new();
+    loop {
+        let attempt_number = attempts.len() as u32 + 1;
+        let attempted_at = Utc::now();
+        let started = Instant::now();
+        let timeout = cap_attempt_timeout(timeout, Duration::ZERO);
+        let outcome = match check_ssl_with(resolver, host, port, timeout, extra_roots).await {
+            Ok(certificate) => SslCheckOutcome {
+                is_online: true,
+                is_timeout: None,
+                // The validation problem, for whoever gets paged.
+                failure_cause: certificate
+                    .certificate_validation_error
+                    .clone()
+                    .unwrap_or_default(),
+                response_time_in_ms: certificate.response_time_in_ms,
+                ssl_response: certificate,
+                probe_attempts: Vec::new(),
+            },
+            Err(failure) => SslCheckOutcome {
+                is_online: false,
+                is_timeout: Some(failure.is_timeout),
+                failure_cause: failure.message,
+                response_time_in_ms: None,
+                // No certificate was seen: not one signed by a CA either, and the validation
+                // fields stay empty, as no certificate failed them.
+                ssl_response: SslMonitorResponse {
+                    is_valid_certificate: Some(false),
+                    is_self_signed: Some(false),
+                    certificate_validation_error: Some(String::new()),
+                    certificate_validation_error_code: Some(String::new()),
+                    ..SslMonitorResponse::default()
+                },
+                probe_attempts: Vec::new(),
+            },
+        };
+        let is_valid = outcome.ssl_response.is_valid_certificate != Some(false);
+        attempts.push(ProbeAttempt {
+            attempt_number,
+            attempted_at,
+            response_received_at: Utc::now(),
+            response_time_in_ms: Some(started.elapsed().as_millis() as f64),
+            response_code: None,
+            is_online: outcome.is_online,
+            failure_cause: (!(outcome.is_online && is_valid))
+                .then(|| outcome.failure_cause.clone()),
+        });
+        if (!outcome.is_online || !is_valid) && can_retry(attempt_number, retries) {
+            tokio::time::sleep(RETRY_PAUSE).await;
+            continue;
+        }
+        return SslCheckOutcome {
+            probe_attempts: attempts,
+            ..outcome
+        };
+    }
+}
+
 /// Connects to `host:port` over TLS, parses the leaf X.509 certificate, validates
 /// chain + hostname against WebPKI roots (plus optional `extra_roots`), and returns `SslMonitorResponse`.
 pub async fn check_ssl(
@@ -530,15 +657,15 @@ pub async fn check_ssl(
     port: u16,
     timeout: Duration,
     extra_roots: &[CertificateDer<'static>],
-) -> Result<SslMonitorResponse, String> {
+) -> Result<SslMonitorResponse, SslCheckFailure> {
     check_ssl_with(&SystemResolver, host, port, timeout, extra_roots).await
 }
 
-/// The failure cause for connecting to `host:port` failing with `error`.
-fn connect_failure(host: &str, port: u16, error: HostConnectError) -> String {
+/// The failure for connecting to `host:port` failing with `error`.
+fn connect_failure(host: &str, port: u16, error: HostConnectError) -> SslCheckFailure {
     let why = match error {
         HostConnectError::LookupTimedOut | HostConnectError::TimedOut { .. } => {
-            return format!("TCP connect to {host}:{port} timed out");
+            return SslCheckFailure::timed_out(format!("TCP connect to {host}:{port} timed out"));
         }
         HostConnectError::Lookup(e) => e.to_string(),
         HostConnectError::NoAddresses => "could not resolve to any address".to_string(),
@@ -547,7 +674,7 @@ fn connect_failure(host: &str, port: u16, error: HostConnectError) -> String {
             _ => describe_attempts(&errors),
         },
     };
-    format!("TCP connect to {host}:{port} failed: {why}")
+    SslCheckFailure::new(format!("TCP connect to {host}:{port} failed: {why}"))
 }
 
 /// [`check_ssl`] resolving `host` through `resolver`. The connect tries the host's addresses as
@@ -558,7 +685,7 @@ async fn check_ssl_with(
     port: u16,
     timeout: Duration,
     extra_roots: &[CertificateDer<'static>],
-) -> Result<SslMonitorResponse, String> {
+) -> Result<SslMonitorResponse, SslCheckFailure> {
     let start = Instant::now();
     let provider = Arc::new(aws_lc_rs::default_provider());
     let mut root_store = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -570,7 +697,7 @@ async fn check_ssl_with(
         WebPkiServerVerifier::builder_with_provider(Arc::new(root_store), Arc::clone(&provider))
             .build()
             .ok()
-            .ok_or("failed to build WebPKI verifier")?;
+            .ok_or(SslCheckFailure::new("failed to build WebPKI verifier"))?;
 
     let captured = Arc::new(Mutex::new(CapturedTlsState::default()));
     let verifier = Arc::new(InspectingCertVerifier {
@@ -583,7 +710,7 @@ async fn check_ssl_with(
     let tls_config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .ok()
-        .ok_or("TLS config error")?
+        .ok_or(SslCheckFailure::new("TLS config error"))?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
@@ -592,7 +719,7 @@ async fn check_ssl_with(
         ServerName::IpAddress(ip.into())
     } else {
         ServerName::try_from(host.to_string())
-            .map_err(|e| format!("invalid TLS server name '{host}': {e}"))?
+            .map_err(|e| SslCheckFailure::new(format!("invalid TLS server name '{host}': {e}")))?
     };
 
     let deadline = tokio::time::Instant::now() + timeout;
@@ -604,8 +731,12 @@ async fn check_ssl_with(
     let connector = TlsConnector::from(Arc::new(tls_config));
     let tls_stream = tokio::time::timeout(timeout, connector.connect(server_name, tcp))
         .await
-        .map_err(|_| format!("TLS handshake with {host}:{port} timed out"))?
-        .map_err(|e| format!("TLS handshake with {host}:{port} failed: {e}"))?;
+        .map_err(|_| {
+            SslCheckFailure::timed_out(format!("TLS handshake with {host}:{port} timed out"))
+        })?
+        .map_err(|e| {
+            SslCheckFailure::new(format!("TLS handshake with {host}:{port} failed: {e}"))
+        })?;
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let (_, conn) = tls_stream.get_ref();
@@ -625,8 +756,8 @@ async fn check_ssl_with(
     let leaf_der = state
         .leaf_der
         .as_deref()
-        .ok_or("TLS peer presented no certificate")?;
-    let parsed = parse_x509_der(leaf_der).map_err(|e| e.to_string())?;
+        .ok_or(SslCheckFailure::new("TLS peer presented no certificate"))?;
+    let parsed = parse_x509_der(leaf_der).map_err(|e| SslCheckFailure::new(e.to_string()))?;
     let (is_valid, err_code, err_msg) = match &state.validation_error {
         None => (true, None, None),
         Some((code, msg)) => (false, Some(code.clone()), Some(msg.clone())),
@@ -1428,6 +1559,93 @@ mod tests {
         Ok(())
     }
 
+    /// Completes `count` TLS handshakes on `listener`, one after another.
+    async fn serve_tls_handshakes(
+        listener: TcpListener,
+        (cert, key): (Vec<u8>, PrivateKeyDer<'static>),
+        count: usize,
+    ) -> TestResult {
+        let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(vec![CertificateDer::from(cert)], key)?;
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        for _ in 0..count {
+            let (stream, _) = listener.accept().await?;
+            drop(acceptor.accept(stream).await?);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_invalid_certificate_is_checked_again_a_second_later() -> TestResult {
+        let ca = TestCa::new()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let server = tokio::spawn(serve_tls_handshakes(listener, localhost_leaf(&ca)?, 2));
+        let started = Instant::now();
+
+        let out = check_certificate_with(
+            &SystemResolver,
+            "127.0.0.1",
+            port,
+            Duration::from_secs(5),
+            1,
+            &[],
+        )
+        .await;
+
+        joined(server).await??;
+        assert!(started.elapsed() >= RETRY_PAUSE);
+        assert!(out.is_online);
+        assert_eq!(out.is_timeout, None);
+        let cause = out
+            .ssl_response
+            .certificate_validation_error
+            .clone()
+            .ok_or("no validation error")?;
+        assert_eq!(out.failure_cause, cause);
+        assert_eq!(
+            out.response_time_in_ms,
+            out.ssl_response.response_time_in_ms
+        );
+        let attempts: Vec<(u32, bool, Option<String>)> = out
+            .probe_attempts
+            .iter()
+            .map(|a| (a.attempt_number, a.is_online, a.failure_cause.clone()))
+            .collect();
+        assert_eq!(
+            attempts,
+            [(1, true, Some(cause.clone())), (2, true, Some(cause))]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_valid_certificate_is_checked_once() -> TestResult {
+        let ca = TestCa::new()?;
+        let (port, server) =
+            start_tls_server(rustls::DEFAULT_VERSIONS, localhost_leaf(&ca)?).await?;
+
+        let out = check_certificate_with(
+            &SystemResolver,
+            "127.0.0.1",
+            port,
+            Duration::from_secs(5),
+            3,
+            std::slice::from_ref(&ca.cert),
+        )
+        .await;
+
+        joined(server).await??;
+        assert!(out.is_online);
+        assert_eq!(out.failure_cause, "");
+        assert_eq!(out.ssl_response.is_valid_certificate, Some(true));
+        assert_eq!(out.probe_attempts.len(), 1);
+        assert_eq!(out.probe_attempts[0].failure_cause, None);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn tls12_servers_report_their_protocol_version() -> TestResult {
         let ca = TestCa::new()?;
@@ -1564,7 +1782,7 @@ mod tests {
 
         joined(server).await??;
         assert_eq!(
-            res.err().as_deref(),
+            res.err().map(|f| f.message).as_deref(),
             Some("malformed ASN.1 DER structure: DER element extends past buffer")
         );
         Ok(())
@@ -1574,8 +1792,9 @@ mod tests {
     async fn invalid_server_names_are_rejected_before_connecting() {
         let res = check_ssl("bad host name!", 443, Duration::from_secs(5), &[]).await;
         assert!(
-            res.as_ref()
-                .is_err_and(|e| e.starts_with("invalid TLS server name 'bad host name!'")),
+            res.as_ref().is_err_and(|e| e
+                .message
+                .starts_with("invalid TLS server name 'bad host name!'")),
             "{res:?}"
         );
     }
@@ -1673,7 +1892,7 @@ mod tests {
             ),
         ] {
             let res = check_ssl_with(&resolver, "tls.example", port, timeout, &[]).await;
-            assert_eq!(res.err(), Some(cause));
+            assert_eq!(res.err().map(|f| f.message), Some(cause));
         }
         Ok(())
     }
@@ -1683,7 +1902,7 @@ mod tests {
         let res = check_ssl("127.0.0.1", 1, Duration::from_secs(5), &[]).await;
         assert!(
             res.as_ref()
-                .is_err_and(|e| e.starts_with("TCP connect to 127.0.0.1:1 failed: ")),
+                .is_err_and(|e| e.message.starts_with("TCP connect to 127.0.0.1:1 failed: ")),
             "{res:?}"
         );
     }
@@ -1701,7 +1920,10 @@ mod tests {
 
         assert_eq!(
             res.err(),
-            Some(format!("TCP connect to 127.0.0.1:{port} timed out"))
+            Some(SslCheckFailure {
+                message: format!("TCP connect to 127.0.0.1:{port} timed out"),
+                is_timeout: true,
+            })
         );
         Ok(())
     }
@@ -1716,7 +1938,10 @@ mod tests {
 
         assert_eq!(
             res.err(),
-            Some(format!("TLS handshake with 127.0.0.1:{port} timed out"))
+            Some(SslCheckFailure {
+                message: format!("TLS handshake with 127.0.0.1:{port} timed out"),
+                is_timeout: true,
+            })
         );
         Ok(())
     }
@@ -1739,7 +1964,7 @@ mod tests {
         joined(server).await??;
         let prefix = format!("TLS handshake with 127.0.0.1:{port} failed: ");
         assert!(
-            res.as_ref().is_err_and(|e| e.starts_with(&prefix)),
+            res.as_ref().is_err_and(|e| e.message.starts_with(&prefix)),
             "{res:?}"
         );
         Ok(())

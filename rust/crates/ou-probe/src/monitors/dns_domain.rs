@@ -7,10 +7,13 @@
 //!   + live TCP WHOIS / HTTP RDAP client.
 
 use crate::monitors::network::wildcard_bind_addr;
+use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::is_js_space;
+use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
 use crate::wire::{
     DnsRecordType, DnssecDsRecord, DnssecKeyRecord, DnssecMonitorResponse, DnssecNameserverCheck,
     DnssecResolverCheck, DnssecRrsigRecord, DomainLookupMethod, DomainMonitorResponse,
+    ProbeAttempt,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use rand::Rng;
@@ -679,7 +682,11 @@ pub fn evaluate_dnssec(
     DnssecMonitorResponse {
         is_online: true,
         response_time_in_ms,
-        failure_cause: String::new(),
+        failure_cause: if is_chain_valid {
+            String::new()
+        } else {
+            DNSSEC_CHAIN_INVALID.to_string()
+        },
         domain_name: domain_name.to_string(),
         is_timeout: Some(false),
         is_zone_signed,
@@ -696,6 +703,43 @@ pub fn evaluate_dnssec(
         is_chain_valid,
         probe_attempts: None,
         total_attempts: Some(1),
+    }
+}
+
+/// What a sweep whose DNSSEC chain does not validate says (`DnssecMonitorUtil.query`).
+const DNSSEC_CHAIN_INVALID: &str = "DNSSEC chain validation failed.";
+
+/// Checks `domain`'s DNSSEC as the TS probe's `DnssecMonitorUtil.query` does: a sweep whose
+/// chain does not validate is run again a second later, `retries` times, and the last one is
+/// reported with every attempt.
+pub(crate) async fn query_dnssec(
+    domain: &str,
+    resolvers: &[SocketAddr],
+    timeout: Duration,
+    retries: u32,
+) -> DnssecMonitorResponse {
+    let mut attempts = Vec::new();
+    loop {
+        let attempt_number = attempts.len() as u32 + 1;
+        let attempted_at = Utc::now();
+        let mut response = check_dnssec(domain, resolvers, timeout).await;
+        let failed = !response.failure_cause.is_empty();
+        attempts.push(ProbeAttempt {
+            attempt_number,
+            attempted_at,
+            response_received_at: Utc::now(),
+            response_time_in_ms: Some(response.response_time_in_ms),
+            response_code: None,
+            is_online: response.is_online,
+            failure_cause: failed.then(|| response.failure_cause.clone()),
+        });
+        if failed && can_retry(attempt_number, retries) {
+            tokio::time::sleep(RETRY_PAUSE).await;
+            continue;
+        }
+        response.total_attempts = Some(attempt_number);
+        response.probe_attempts = Some(attempts);
+        return response;
     }
 }
 
@@ -1069,28 +1113,139 @@ pub fn parse_whois_text(
     }
 }
 
+/// Why a domain's registration could not be read (`DomainLookupError`): what happened,
+/// whether it ran out of time, and whether it may be the probe's network's doing (a registry
+/// that answered the domain does not exist has shown the network works).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{message}")]
+pub struct DomainLookupFailure {
+    /// The failure cause.
+    pub message: String,
+    /// Whether the lookup ran out of time.
+    pub is_timeout: bool,
+    /// Whether the failure may be transient, the probe's network's included.
+    pub is_retryable: bool,
+}
+
+impl DomainLookupFailure {
+    /// A transient failure: `error` failing the request or reading its answer.
+    fn transient(message: String, error: &reqwest::Error) -> Self {
+        Self {
+            message,
+            is_timeout: error.is_timeout(),
+            is_retryable: true,
+        }
+    }
+}
+
 /// Fetches a domain record from an RDAP endpoint URL (e.g. `https://rdap.verisign.com/com/v1/domain/example.com`).
 pub async fn query_rdap_url(
     domain_name: &str,
     rdap_url: &str,
     timeout: Duration,
-) -> Result<DomainMonitorResponse, String> {
+) -> Result<DomainMonitorResponse, DomainLookupFailure> {
     let start = Instant::now();
     let resp = send_rdap_request(rdap_url, timeout)
         .await
-        .map_err(|e| format!("RDAP request failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("RDAP returned HTTP {}", resp.status()));
+        .map_err(|e| DomainLookupFailure::transient(format!("RDAP request failed: {e}"), &e))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(DomainLookupFailure {
+            message: format!("RDAP returned HTTP {status}"),
+            is_timeout: false,
+            // The registry answered that the domain is not registered.
+            is_retryable: status != http::StatusCode::NOT_FOUND,
+        });
     }
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("RDAP invalid JSON: {e}"))?;
+        .map_err(|e| DomainLookupFailure::transient(format!("RDAP invalid JSON: {e}"), &e))?;
     Ok(parse_rdap_json(
         domain_name,
         &json,
         start.elapsed().as_secs_f64() * 1000.0,
     ))
+}
+
+/// Looks `domain_name` up at `rdap_url` as the TS probe's `DomainMonitorUtil.query` does: a
+/// lookup that fails, the domain not being registered too, is tried again a second later,
+/// `retries` times. One that still fails is reported, a timeout in the probe's words, unless
+/// the failure may be the network's and `online_check` says this probe itself is offline:
+/// then nothing is.
+pub(crate) async fn lookup_domain(
+    domain_name: &str,
+    rdap_url: &str,
+    timeout: Duration,
+    retries: u32,
+    lookup_method: DomainLookupMethod,
+    online_check: Option<&OnlineCheck>,
+) -> Option<DomainMonitorResponse> {
+    let mut attempts = Vec::new();
+    loop {
+        let attempt_number = attempts.len() as u32 + 1;
+        let attempted_at = Utc::now();
+        let started = Instant::now();
+        let result = query_rdap_url(domain_name, rdap_url, timeout).await;
+        let response_time_in_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let failure = match result {
+            Ok(mut record) => {
+                attempts.push(ProbeAttempt {
+                    attempt_number,
+                    attempted_at,
+                    response_received_at: Utc::now(),
+                    response_time_in_ms: Some(response_time_in_ms),
+                    response_code: None,
+                    is_online: true,
+                    failure_cause: None,
+                });
+                record.total_attempts = Some(attempt_number);
+                record.probe_attempts = Some(attempts);
+                return Some(record);
+            }
+            Err(failure) => failure,
+        };
+        attempts.push(ProbeAttempt {
+            attempt_number,
+            attempted_at,
+            response_received_at: Utc::now(),
+            response_time_in_ms: Some(response_time_in_ms),
+            response_code: None,
+            is_online: false,
+            failure_cause: Some(failure.message.clone()),
+        });
+        if can_retry(attempt_number, retries) {
+            tokio::time::sleep(RETRY_PAUSE).await;
+            continue;
+        }
+        if let Some(online_check) = online_check.filter(|_| failure.is_retryable) {
+            if !online_check.can_probe_website_monitors().await {
+                return None;
+            }
+        }
+        return Some(DomainMonitorResponse {
+            is_online: false,
+            response_time_in_ms,
+            failure_cause: if failure.is_timeout {
+                probe_timeout_failure_cause(attempt_number)
+            } else {
+                failure.message
+            },
+            domain_name: domain_name.to_string(),
+            registrar: None,
+            registrar_url: None,
+            created_date: None,
+            updated_date: None,
+            expires_date: None,
+            name_servers: None,
+            dnssec: None,
+            domain_status: None,
+            is_timeout: Some(failure.is_timeout),
+            probe_attempts: Some(attempts),
+            total_attempts: Some(attempt_number),
+            lookup_method: Some(lookup_method),
+        });
+    }
 }
 
 /// Issues the RDAP `GET` (a client that cannot be built fails like the request itself).
@@ -2340,7 +2495,11 @@ mod tests {
                 Duration::from_secs(5)
             )
             .await,
-            Err("RDAP returned HTTP 404 Not Found".to_string())
+            Err(DomainLookupFailure {
+                message: "RDAP returned HTTP 404 Not Found".to_string(),
+                is_timeout: false,
+                is_retryable: false,
+            })
         );
         let bad_json = query_rdap_url(
             "e.com",
@@ -2351,14 +2510,14 @@ mod tests {
         assert!(
             bad_json
                 .as_ref()
-                .is_err_and(|e| e.starts_with("RDAP invalid JSON: ")),
+                .is_err_and(|e| e.message.starts_with("RDAP invalid JSON: ") && e.is_retryable),
             "{bad_json:?}"
         );
         let refused = query_rdap_url("e.com", "http://127.0.0.1:1/x", Duration::from_secs(5)).await;
         assert!(
             refused
                 .as_ref()
-                .is_err_and(|e| e.starts_with("RDAP request failed: ")),
+                .is_err_and(|e| e.message.starts_with("RDAP request failed: ") && e.is_retryable),
             "{refused:?}"
         );
         Ok(())

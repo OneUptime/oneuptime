@@ -506,7 +506,7 @@ mod tests {
     }
 
     fn self_hosted() -> OnlineCheck {
-        OnlineCheck::new(false, ou_http_kit::SsrfPolicy::default())
+        OnlineCheck::new(false, true, ou_http_kit::SsrfPolicy::default())
     }
 
     /// What a server that knows these names answers, the way the fake in the TS probe's

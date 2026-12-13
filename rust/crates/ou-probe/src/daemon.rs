@@ -17,18 +17,22 @@ use crate::ingress::{
     build_incoming_request_ingress_router, build_probe_control_router, IngressState,
     NetworkDevicePollTracker, ProbeControlState,
 };
+use crate::monitors::check_budget;
 use crate::monitors::icmp_capability::ICMP_RECHECK_INTERVAL;
+use crate::monitors::probe_egress::{self, PROBE_EGRESS_CHECK_INTERVAL};
 use crate::monitors::MonitorExecutor;
 use crate::receivers::netflow::NetFlowReceiver;
 use crate::receivers::snmp_trap::SnmpTrapReceiver;
 use crate::receivers::syslog::SyslogReceiver;
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_runtime::{RuntimeState, ShutdownSignal};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 const SYSLOG_BIND_FAILED: &str = "syslog receiver could not bind UDP/TCP port";
 
@@ -45,6 +49,10 @@ pub struct ProbeDaemon {
     poll_interval: Duration,
     alive_interval: Duration,
     start_passive_receivers: bool,
+    /// This process among the probe's replicas (`PROBE_INSTANCE_ID`).
+    instance_id: String,
+    /// When it started, for its uptime.
+    started_at: Instant,
 }
 
 impl ProbeDaemon {
@@ -70,7 +78,33 @@ impl ProbeDaemon {
             poll_interval: Duration::from_secs(5),
             alive_interval: Duration::from_secs(60),
             start_passive_receivers: true,
+            instance_id: Uuid::new_v4().to_string(),
+            started_at: Instant::now(),
         })
+    }
+
+    /// What this replica says of itself with each heartbeat (`collectProbeReplicaDiagnostics`):
+    /// which process it is, whether it pings, and whether it reaches the internet.
+    fn diagnostics(&self, now: DateTime<Utc>) -> Value {
+        let icmp = self.executor.icmp_status();
+        let mut diagnostics = json!({
+            "instanceId": self.instance_id,
+            "hostname": self.config.hostname,
+            "reportedVersion": Some(&self.config.probe_version).filter(|version| !version.is_empty()),
+            "reportedAt": now.to_rfc3339_opts(SecondsFormat::Millis, true),
+            "uptimeSeconds": self.started_at.elapsed().as_secs_f64().round() as u64,
+            "icmpCapable": icmp.icmp_capable,
+            "icmpError": icmp.icmp_error,
+            "icmpFallbackActive": icmp.icmp_fallback_active,
+        });
+        if let Some(egress) = self
+            .executor
+            .egress_report()
+            .and_then(|report| serde_json::to_value(report).ok())
+        {
+            diagnostics["egress"] = egress;
+        }
+        diagnostics
     }
 
     /// Overrides the monitor executor (useful for injecting custom SSRF policy in tests).
@@ -138,8 +172,20 @@ impl ProbeDaemon {
             tasks.spawn(async move {
                 // The semaphores are never closed, so this always holds a permit.
                 let _permit = sem.acquire_owned().await;
+                // Within its time budget: 90% of its interval, at most the deadline. Every
+                // attempt, retry and traceroute of the check fits in it; the deadline stays,
+                // for a check that never settles.
+                let budget = check_budget::budget_for(
+                    monitor.get("monitoringInterval").and_then(Value::as_str),
+                    Duration::from_millis(deadline_ms),
+                    Utc::now(),
+                );
                 let check = async {
-                    let results = exec.execute_monitor_json(&monitor, &pid).await;
+                    let results = probe_egress::run_scheduled(check_budget::run(
+                        budget,
+                        exec.execute_monitor_json(&monitor, &pid),
+                    ))
+                    .await;
                     for result in results {
                         let label = format!("monitor {}", result.monitor_id.as_str());
                         if let Err(err) = batcher.enqueue(result, label).await {
@@ -292,6 +338,18 @@ impl ProbeDaemon {
             }
         });
 
+        // Whether this probe reaches the internet: asked now and every ten minutes, so one that
+        // loses the access it had says so and holds the failed checks of public addresses
+        // (`ProbeEgress.start`).
+        let egress_executor = self.executor.clone();
+        let egress_shutdown = shutdown.clone();
+        bg_tasks.spawn(async move {
+            tokio::select! {
+                () = egress_shutdown.wait() => {}
+                () = egress_executor.watch_egress(PROBE_EGRESS_CHECK_INTERVAL) => {}
+            }
+        });
+
         runtime_state.gate().open();
         tracing::info!(%local_control_addr, "native Rust probe daemon ready");
 
@@ -308,7 +366,11 @@ impl ProbeDaemon {
                     break;
                 }
                 _ = alive_tick.tick() => {
-                    if let Err(err) = self.client.send_alive(json!({ "hostname": self.config.hostname })).await {
+                    let check_in = json!({
+                        "hostname": self.config.hostname,
+                        "diagnostics": self.diagnostics(Utc::now()),
+                    });
+                    if let Err(err) = self.client.send_alive(check_in).await {
                         tracing::warn!(error = %err, "probe /alive heartbeat failed");
                     }
                 }
@@ -430,7 +492,10 @@ pub async fn run_probe_daemon_with_shutdown(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{capture_logs, joined, serve};
+    use crate::monitors::icmp_capability::IcmpCapability;
+    use crate::monitors::online_check::OnlineCheck;
+    use crate::monitors::probe_egress::ReferenceSitesVerdict;
+    use crate::test_support::{capture_logs, dns_reply, joined, serve, FakeDns, FakeResolver};
     use axum::extract::Path;
     use axum::http::StatusCode;
     use axum::{
@@ -466,7 +531,15 @@ mod tests {
         Ok(cfg)
     }
 
-    /// A one-step monitor of a type the executor rejects without any I/O,
+    /// The executor of a daemon whose `config` is `config`, learning whether it reaches the
+    /// internet from `websites` (local fakes) rather than the reference sites.
+    fn executor_asking(config: &ProbeConfig, websites: Vec<String>) -> MonitorExecutor {
+        let online_check =
+            OnlineCheck::self_hosted_asking(websites, FakeResolver::failing("no such host"));
+        MonitorExecutor::from_config(config).with_online_check(online_check)
+    }
+
+    /// A one-step monitor of a type the probe does not check, answered without any I/O,
     /// identified by `id` under `id_key`.
     fn manual_monitor(id_key: &str, id: Value) -> Value {
         let mut monitor = json!({
@@ -499,6 +572,7 @@ mod tests {
     struct DaemonMockState {
         target_url: String,
         alive_calls: Arc<AtomicUsize>,
+        alive_check_ins: Arc<Mutex<Vec<Value>>>,
         served_monitor_once: Arc<AtomicBool>,
         served_test_once: Arc<AtomicBool>,
         ingested_monitors: Arc<Mutex<Vec<Value>>>,
@@ -519,10 +593,13 @@ mod tests {
         let cp_app = Router::new()
             .route(
                 "/probe-ingest/alive",
-                post(|State(st): State<DaemonMockState>| async move {
-                    st.alive_calls.fetch_add(1, Ordering::SeqCst);
-                    Json(json!({ "status": "ok" }))
-                }),
+                post(
+                    |State(st): State<DaemonMockState>, Json(check_in): Json<Value>| async move {
+                        st.alive_calls.fetch_add(1, Ordering::SeqCst);
+                        st.alive_check_ins.lock().push(check_in);
+                        Json(json!({ "status": "ok" }))
+                    },
+                ),
             )
             .route(
                 "/probe-ingest/monitor/list",
@@ -612,7 +689,8 @@ mod tests {
         let mut cfg = ProbeConfig::from_env(&env, None)?;
         cfg.port = 0; // ephemeral control port
 
-        let exec = MonitorExecutor::from_config(&cfg).with_ssrf_policy(SsrfPolicy {
+        // It learns that it reaches the internet from the target.
+        let exec = executor_asking(&cfg, vec![target_url.clone()]).with_ssrf_policy(SsrfPolicy {
             allow_private_networks: true,
             allowlist: AllowlistEntry::parse("127.0.0.1/32").into_iter().collect(),
             ..SsrfPolicy::default()
@@ -630,9 +708,11 @@ mod tests {
         let gate = rt_state.gate().clone();
 
         let task = tokio::spawn(async move { daemon.run_with_shutdown(rt_state, sig).await });
-        // The startup check-in plus one heartbeat, and both kinds of work delivered.
+        // The startup check-in plus a heartbeat saying the probe reaches the internet, and both
+        // kinds of work delivered.
+        let reached = |check_in: &Value| check_in["diagnostics"]["egress"]["reachable"] == true;
         wait_until(&|| {
-            st.alive_calls.load(Ordering::SeqCst) >= 2
+            st.alive_check_ins.lock().iter().any(reached)
                 && !st.ingested_monitors.lock().is_empty()
                 && !st.ingested_tests.lock().is_empty()
         })
@@ -644,6 +724,56 @@ mod tests {
         assert_eq!(st.ingested_monitors.lock().len(), 1);
         assert_eq!(st.ingested_monitors.lock()[0]["isOnline"], json!(true));
         assert_eq!(st.ingested_tests.lock().len(), 1);
+        // Each heartbeat says which replica sends it (`collectProbeReplicaDiagnostics`).
+        let check_ins = st.alive_check_ins.lock().clone();
+        let heartbeat = check_ins.iter().find(|check_in| reached(check_in));
+        let diagnostics = heartbeat.map(|check_in| check_in["diagnostics"].clone());
+        let diagnostics = diagnostics.unwrap_or_default();
+        assert_eq!(diagnostics["instanceId"].as_str().map(str::len), Some(36));
+        assert_eq!(diagnostics["hostname"], json!("localhost"));
+        assert_eq!(
+            diagnostics["reportedVersion"],
+            json!(env!("CARGO_PKG_VERSION"))
+        );
+        let reported_at = diagnostics["reportedAt"].as_str().unwrap_or_default();
+        assert!(
+            DateTime::parse_from_rfc3339(reported_at).is_ok(),
+            "{reported_at}"
+        );
+        assert!(reported_at.ends_with('Z'), "{reported_at}");
+        assert!(diagnostics["uptimeSeconds"].is_u64());
+        assert!(diagnostics["icmpCapable"].is_boolean());
+        assert!(diagnostics["icmpFallbackActive"].is_boolean());
+        assert_eq!(diagnostics["egress"]["hasReached"], json!(true));
+        assert_eq!(diagnostics["egress"]["holdsResults"], json!(true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn each_heartbeat_says_whether_the_probe_pings() -> TestResult {
+        let config = daemon_config("http://127.0.0.1:1", &[])?;
+        // A probe without ping, as the image was before it shipped one.
+        let icmp = IcmpCapability::looking_at(Vec::new());
+        let exec = MonitorExecutor::from_config(&config).with_icmp_capability(icmp.clone());
+        let daemon = ProbeDaemon::new(config)?.with_executor(exec);
+        let said = |diagnostics: Value| {
+            (
+                diagnostics["icmpCapable"].clone(),
+                diagnostics["icmpError"].clone(),
+                diagnostics["icmpFallbackActive"].clone(),
+            )
+        };
+        // Until it has looked, it is taken to ping, as the TS probe takes it.
+        let unknown = said(daemon.diagnostics(Utc::now()));
+        assert_eq!(unknown, (json!(true), Value::Null, json!(false)));
+        // It finds no ping and reaches the internet, so it checks its Ping monitors over TCP
+        // port 80, and says so in the TS probe's words.
+        let online_check =
+            OnlineCheck::self_hosted_asking(Vec::new(), FakeResolver::failing("no such host"));
+        icmp.decide_at_start(&online_check).await;
+        let words = "ICMP ping binary (/bin/ping) was not found. Install iputils-ping or use the official OneUptime probe image.";
+        let degraded = said(daemon.diagnostics(Utc::now()));
+        assert_eq!(degraded, (json!(false), json!(words), json!(true)));
         Ok(())
     }
 
@@ -736,7 +866,9 @@ mod tests {
         cfg.netflow_receiver_port = netflow_port;
         cfg.ipfix_receiver_port = 0;
         cfg.sflow_receiver_port = 0;
+        let exec = executor_asking(&cfg, Vec::new());
         let daemon = ProbeDaemon::new(cfg)?
+            .with_executor(exec)
             .with_intervals(Duration::from_millis(5), Duration::from_secs(60))
             .with_passive_receivers(true);
         let (runtime, shutdown) = runtime_and_shutdown();
@@ -838,6 +970,115 @@ mod tests {
         assert_eq!(daemon.batcher().pending_count(), 0);
         // The monitor list was fetched, and nothing was ever reported.
         assert_eq!(*requested.lock(), ["/probe-ingest/monitor/list"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_check_retries_only_while_its_budget_has_time() -> TestResult {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let monitor = json!({
+            "_id": "mon-port",
+            "projectId": "proj-1",
+            "monitorType": "Port",
+            "monitoringInterval": "* * * * *",
+            "monitorSteps": { "monitorStepsInstanceArray": [{
+                "id": "step-1",
+                "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+                "monitorDestinationPort": { "_type": "Port", "value": closed.port() },
+                "retryCount": 3,
+            }] }
+        });
+        let ingested = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&ingested);
+        let app = Router::new()
+            .route(
+                "/probe-ingest/monitor/list",
+                post(move || {
+                    let monitor = monitor.clone();
+                    async move { Json(json!([monitor])) }
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/response/ingest-batch",
+                post(move |Json(body): Json<Value>| {
+                    let responses = body["probeMonitorResponses"].as_array().cloned();
+                    record.lock().extend(responses.unwrap_or_default());
+                    async { Json(json!({ "ok": true })) }
+                }),
+            );
+        let base = format!("http://{}", serve(app).await?);
+        // A budget of 3 seconds: the 54 seconds of a one-minute interval, cut to the deadline,
+        // a quarter of it kept for the traceroute.
+        let config = daemon_config(&base, &[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "3000")])?;
+        let daemon = ProbeDaemon::new(config)?;
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            daemon.poll_and_execute_monitors_once(),
+        )
+        .await??;
+        daemon.batcher().flush().await;
+        // A refused connection, a second's pause and another: a third would not fit.
+        let ingested = ingested.lock().clone();
+        assert_eq!(ingested.len(), 1);
+        assert_eq!(ingested[0]["isOnline"], json!(false));
+        assert_eq!(ingested[0]["totalAttempts"], json!(2));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_check_of_a_public_address_is_held_while_the_probe_has_lost_the_internet(
+    ) -> TestResult {
+        let dns = FakeDns::start(|query| Some(dns_reply(query, 3, &[]))).await?;
+        // A DNS server named in public: the probe looks it up as the fake.
+        let monitor = json!({
+            "_id": "mon-dns",
+            "projectId": "proj-1",
+            "monitorType": "DNS",
+            "monitorSteps": { "monitorStepsInstanceArray": [{
+                "id": "step-1",
+                "dnsMonitor": {
+                    "queryName": "nx.example",
+                    "hostname": "dns.public.example",
+                    "port": dns.address.port(),
+                    "retries": 0,
+                },
+            }] }
+        });
+        // Every request is recorded and answered with the monitor list.
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&requested);
+        let app = Router::new().fallback(move |uri: axum::http::Uri| {
+            record.lock().push(uri.path().to_string());
+            let monitor = monitor.clone();
+            async move { Json(json!([monitor])) }
+        });
+        let base = format!("http://{}", serve(app).await?);
+        let config = daemon_config(&base, &[])?;
+        // A probe that reached the internet, and now reaches none of the sites.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let public = FakeResolver::answering(&[[1, 1, 1, 1].into()]);
+        let online_check =
+            OnlineCheck::self_hosted_asking(vec![format!("http://{closed}/")], public);
+        online_check
+            .egress()
+            .record(&ReferenceSitesVerdict::ONLINE, Utc::now());
+        let exec = MonitorExecutor::from_config(&config)
+            .with_host_resolver(FakeResolver::answering(&[[127, 0, 0, 1].into()]))
+            .with_online_check(online_check);
+        let daemon = ProbeDaemon::new(config)?.with_executor(exec);
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            daemon.poll_and_execute_monitors_once(),
+        )
+        .await??;
+        daemon.batcher().flush().await;
+        // The monitor list was fetched, and the failure was never reported.
+        assert_eq!(*requested.lock(), ["/probe-ingest/monitor/list"]);
+        let report = daemon.executor.egress_report();
+        assert_eq!(
+            report.map(|report| (report.reachable, report.held_monitor_count)),
+            Some((false, 1))
+        );
         Ok(())
     }
 
@@ -1007,7 +1248,9 @@ mod tests {
         let taken = std::net::TcpListener::bind("127.0.0.1:0")?;
         let mut cfg = daemon_config(&base, &[])?;
         cfg.ingress_port = Some(taken.local_addr()?.port());
+        let exec = executor_asking(&cfg, Vec::new());
         let daemon = ProbeDaemon::new(cfg)?
+            .with_executor(exec)
             .with_intervals(Duration::from_millis(5), Duration::from_millis(5))
             .with_passive_receivers(false);
         let (runtime, shutdown) = runtime_and_shutdown();

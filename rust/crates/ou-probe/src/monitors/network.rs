@@ -3,6 +3,9 @@
 //! - `NtpMonitor`: pure-Rust RFC 4330/5905 48-byte SNTP v4 codec + live UDP exchange
 //! - `NetworkPathMonitor`: bounded concurrent DNS lookup + traceroute diagnostics (`NetworkPathTrace`)
 
+use crate::monitors::check_budget::cap_attempt_timeout;
+use crate::monitors::online_check::OnlineCheck;
+use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::wire::{
     DnsLookupResult, NetworkPathTrace, NtpLeapIndicator, NtpMonitorResponse, PortMonitorTimings,
     ProbeAttempt, RequestFailedDetails, RequestFailedPhase, TraceRoute, TraceRouteHop,
@@ -232,14 +235,27 @@ pub struct PortMonitorOutcome {
     pub total_attempts: u32,
 }
 
-/// Checks TCP reachability of `host:port`, capturing DNS, TCP, and total timings.
+/// A connection slower than this is made again, to confirm it (`PortMonitor.ping`).
+const SLOW_CONNECT_RETRY_AFTER: Duration = Duration::from_secs(10);
+
+/// Checks TCP reachability of `host:port`, capturing DNS, TCP, and total timings, as the TS
+/// probe's `PortMonitor.ping` does: a port that refuses, or a connection slower than ten
+/// seconds, is tried again a second later, `retries` times.
 pub async fn check_port(
     host: &str,
     port: u16,
     timeout: Duration,
     retries: u32,
 ) -> PortMonitorOutcome {
-    check_port_with(&SystemResolver, host, port, timeout, retries).await
+    check_port_with(
+        &SystemResolver,
+        host,
+        port,
+        timeout,
+        retries,
+        SLOW_CONNECT_RETRY_AFTER,
+    )
+    .await
 }
 
 /// Why one port-check attempt did not connect.
@@ -345,21 +361,24 @@ async fn port_attempt(
     })
 }
 
+/// [`check_port`] resolving `host` through `resolver`, a connection slower than `slow_after`
+/// being made again.
 async fn check_port_with(
     resolver: &dyn HostResolver,
     host: &str,
     port: u16,
     timeout: Duration,
     retries: u32,
+    slow_after: Duration,
 ) -> PortMonitorOutcome {
-    let max_attempts = retries.saturating_add(1);
     let mut attempts = Vec::new();
     let mut attempt_number = 1u32;
     loop {
         let attempted_at = Utc::now();
         let started = Instant::now();
-        let result = port_attempt(resolver, host, port, timeout).await;
-        let elapsed_ms = whole_ms(started.elapsed());
+        let attempt_timeout = cap_attempt_timeout(timeout, Duration::ZERO);
+        let result = port_attempt(resolver, host, port, attempt_timeout).await;
+        let elapsed = started.elapsed();
         match result {
             Ok(timings) => {
                 attempts.push(ProbeAttempt {
@@ -371,6 +390,11 @@ async fn check_port_with(
                     is_online: true,
                     failure_cause: None,
                 });
+                if elapsed > slow_after && can_retry(attempt_number, retries) {
+                    tokio::time::sleep(RETRY_PAUSE).await;
+                    attempt_number += 1;
+                    continue;
+                }
                 return PortMonitorOutcome {
                     is_online: true,
                     is_timeout: false,
@@ -387,12 +411,13 @@ async fn check_port_with(
                     attempt_number,
                     attempted_at,
                     response_received_at: Utc::now(),
-                    response_time_in_ms: Some(elapsed_ms),
+                    response_time_in_ms: Some(whole_ms(elapsed)),
                     response_code: None,
                     is_online: false,
                     failure_cause: Some(failure.cause.clone()),
                 });
-                if attempt_number < max_attempts {
+                if can_retry(attempt_number, retries) {
+                    tokio::time::sleep(RETRY_PAUSE).await;
                     attempt_number += 1;
                     continue;
                 }
@@ -667,11 +692,74 @@ impl NtpPacket {
     }
 }
 
-/// Executes a live UDP SNTP v4 query against `host:port` (default 123).
-pub async fn check_ntp(host: &str, port: u16, timeout: Duration) -> NtpMonitorResponse {
-    check_ntp_with(&SystemResolver, host, port, timeout).await
+/// Checks the NTP server at `host:port` as the TS probe's `NtpMonitor.query` does: a server
+/// that does not answer is asked again a second later, `retries` times; one that still does
+/// not answer is reported with the number of attempts, unless `online_check` says this probe
+/// itself is offline (`canProbeMonitorPortMonitors`), when nothing is reported.
+pub(crate) async fn query_ntp(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    retries: u32,
+    online_check: Option<&OnlineCheck>,
+) -> Option<NtpMonitorResponse> {
+    query_ntp_with(&SystemResolver, host, port, timeout, retries, online_check).await
 }
 
+/// [`query_ntp`] resolving `host` through `resolver`.
+async fn query_ntp_with(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    retries: u32,
+    online_check: Option<&OnlineCheck>,
+) -> Option<NtpMonitorResponse> {
+    let mut attempts: Vec<ProbeAttempt> = Vec::new();
+    loop {
+        let attempt_number = attempts.len() as u32 + 1;
+        let attempted_at = Utc::now();
+        let started = Instant::now();
+        let mut response = check_ntp_with(resolver, host, port, timeout).await;
+        attempts.push(ProbeAttempt {
+            attempt_number,
+            attempted_at,
+            response_received_at: Utc::now(),
+            response_time_in_ms: Some(if response.is_online {
+                response.response_time_in_ms
+            } else {
+                (started.elapsed().as_secs_f64() * 1_000_000.0).round() / 1000.0
+            }),
+            response_code: None,
+            is_online: response.is_online,
+            failure_cause: (!response.is_online).then(|| response.failure_cause.clone()),
+        });
+        if !response.is_online {
+            if can_retry(attempt_number, retries) {
+                tokio::time::sleep(RETRY_PAUSE).await;
+                continue;
+            }
+            // A probe that lost its own network fails every check at once: nothing is
+            // reported rather than the time server blamed for it.
+            if let Some(online_check) = online_check {
+                if !online_check.can_probe_port_monitors().await {
+                    return None;
+                }
+            }
+            // `withAttemptCount`: the attempts are counted from two on.
+            if attempt_number > 1 {
+                response.failure_cause =
+                    format!("{} Tried {attempt_number} times.", response.failure_cause);
+            }
+            response.port = Some(port);
+        }
+        response.total_attempts = Some(attempt_number);
+        response.probe_attempts = Some(attempts);
+        return Some(response);
+    }
+}
+
+/// One SNTP exchange with `host:port`, resolving `host` through `resolver`.
 async fn check_ntp_with(
     resolver: &dyn HostResolver,
     host: &str,
@@ -1257,6 +1345,7 @@ mod tests {
             port,
             Duration::from_secs(5),
             0,
+            SLOW_CONNECT_RETRY_AFTER,
         )
         .await;
         assert!(res.is_online, "{}", res.failure_cause);
@@ -1288,6 +1377,7 @@ mod tests {
             port,
             Duration::from_secs(5),
             0,
+            SLOW_CONNECT_RETRY_AFTER,
         )
         .await;
         assert!(res.is_online, "{}", res.failure_cause);
@@ -1307,6 +1397,7 @@ mod tests {
             port,
             Duration::from_secs(5),
             0,
+            SLOW_CONNECT_RETRY_AFTER,
         )
         .await;
         assert!(res.is_online, "{}", res.failure_cause);
@@ -1328,6 +1419,7 @@ mod tests {
             port,
             Duration::from_secs(5),
             0,
+            SLOW_CONNECT_RETRY_AFTER,
         )
         .await;
         assert!(!res.is_online);
@@ -1358,6 +1450,7 @@ mod tests {
             port,
             Duration::from_secs(5),
             0,
+            SLOW_CONNECT_RETRY_AFTER,
         )
         .await;
         assert!(!res.is_online);
@@ -1380,7 +1473,13 @@ mod tests {
 
     #[tokio::test]
     async fn check_port_retries_refused_connections() -> TestResult {
+        let started = Instant::now();
         let closed = check_port("127.0.0.1", 1, Duration::from_secs(5), 1).await;
+        // A second apart, as the TS probe's retries.
+        assert!(started.elapsed() >= RETRY_PAUSE);
+        assert!(
+            closed.probe_attempts[1].attempted_at >= closed.probe_attempts[0].response_received_at
+        );
         assert!(!closed.is_online);
         assert!(!closed.is_timeout);
         assert_eq!(closed.total_attempts, 2);
@@ -1397,6 +1496,39 @@ mod tests {
             .ok_or("missing failure details")?;
         assert_eq!(details.failed_phase, RequestFailedPhase::TcpConnection);
         assert_eq!(details.error_code.as_deref(), Some("OS_111"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_slow_connection_is_made_again_to_confirm_it() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let slow_lookup = FakeResolver::answering_after(Duration::from_millis(60), &[LOOPBACK]);
+        let started = Instant::now();
+        let res = check_port_with(
+            &slow_lookup,
+            "db.internal",
+            port,
+            Duration::from_secs(5),
+            1,
+            Duration::from_millis(50),
+        )
+        .await;
+        assert!(started.elapsed() >= RETRY_PAUSE);
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.total_attempts, 2);
+        assert!(res.probe_attempts.iter().all(|attempt| attempt.is_online));
+        // Without a retry left, the slow connection stands.
+        let res = check_port_with(
+            &slow_lookup,
+            "db.internal",
+            port,
+            Duration::from_secs(5),
+            0,
+            Duration::from_millis(50),
+        )
+        .await;
+        assert!(res.is_online && res.total_attempts == 1);
         Ok(())
     }
 
@@ -1432,6 +1564,7 @@ mod tests {
             port,
             Duration::from_millis(600),
             0,
+            SLOW_CONNECT_RETRY_AFTER,
         )
         .await;
         // The lookup took 400 ms of the 600 ms, so connecting got the other 200 ms.
@@ -1454,6 +1587,7 @@ mod tests {
             port,
             Duration::from_millis(200),
             0,
+            SLOW_CONNECT_RETRY_AFTER,
         )
         .await;
         assert!(res.is_timeout);
@@ -1472,6 +1606,7 @@ mod tests {
             80,
             Duration::from_secs(5),
             1,
+            SLOW_CONNECT_RETRY_AFTER,
         )
         .await;
         assert!(!res.is_online);
@@ -1496,6 +1631,7 @@ mod tests {
             80,
             Duration::from_secs(5),
             0,
+            SLOW_CONNECT_RETRY_AFTER,
         )
         .await;
         assert!(!res.is_online);
@@ -1517,6 +1653,7 @@ mod tests {
             80,
             Duration::from_millis(50),
             0,
+            SLOW_CONNECT_RETRY_AFTER,
         )
         .await;
         assert!(!res.is_online);
@@ -1579,10 +1716,22 @@ mod tests {
         let port = socket.local_addr()?.port();
         let server = tokio::spawn(serve_ntp(socket, valid_reply));
 
-        let ntp_res = check_ntp("127.0.0.1", port, Duration::from_secs(5)).await;
+        let ntp_res = query_ntp("127.0.0.1", port, Duration::from_secs(5), 3, None)
+            .await
+            .ok_or("no result")?;
 
         joined(server).await??;
         assert!(ntp_res.is_online, "{}", ntp_res.failure_cause);
+        // A server that answers the first time is not asked again.
+        assert_eq!(ntp_res.total_attempts, Some(1));
+        let attempts = ntp_res.probe_attempts.clone().ok_or("no attempts")?;
+        assert_eq!(attempts.len(), 1);
+        assert!(attempts[0].is_online && attempts[0].failure_cause.is_none());
+        assert_eq!(
+            attempts[0].response_time_in_ms,
+            Some(ntp_res.response_time_in_ms)
+        );
+        assert_eq!(ntp_res.port, Some(port));
         assert!(ntp_res.is_synchronized);
         assert_eq!(ntp_res.stratum, Some(1));
         assert_eq!(ntp_res.reference_id.as_deref(), Some("GPS"));
@@ -1621,7 +1770,13 @@ mod tests {
         let addr = socket.local_addr()?;
         let server = tokio::spawn(serve_ntp(socket, runt_reply));
 
-        let ntp_res = check_ntp("127.0.0.1", addr.port(), Duration::from_millis(100)).await;
+        let ntp_res = check_ntp_with(
+            &SystemResolver,
+            "127.0.0.1",
+            addr.port(),
+            Duration::from_millis(100),
+        )
+        .await;
 
         joined(server).await??;
         assert!(!ntp_res.is_online);
@@ -1634,10 +1789,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_silent_server_is_asked_again_a_second_later() -> TestResult {
+        let silent = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = silent.local_addr()?;
+        let started = Instant::now();
+
+        let ntp_res = query_ntp(
+            "127.0.0.1",
+            addr.port(),
+            Duration::from_millis(100),
+            1,
+            None,
+        )
+        .await
+        .ok_or("no result")?;
+
+        assert!(started.elapsed() >= RETRY_PAUSE);
+        assert!(!ntp_res.is_online);
+        assert_eq!(ntp_res.is_timeout, Some(true));
+        let cause = format!("NTP server {addr} timed out");
+        assert_eq!(ntp_res.failure_cause, format!("{cause} Tried 2 times."));
+        assert_eq!(ntp_res.port, Some(addr.port()));
+        assert_eq!(ntp_res.total_attempts, Some(2));
+        let attempts = ntp_res.probe_attempts.ok_or("no attempts")?;
+        let numbered: Vec<(u32, bool, Option<&str>)> = attempts
+            .iter()
+            .map(|a| (a.attempt_number, a.is_online, a.failure_cause.as_deref()))
+            .collect();
+        assert_eq!(
+            numbered,
+            [
+                (1, false, Some(cause.as_str())),
+                (2, false, Some(cause.as_str()))
+            ]
+        );
+        assert!(attempts[1].attempted_at >= attempts[0].response_received_at);
+        assert!(attempts
+            .iter()
+            .all(|a| a.response_time_in_ms.is_some_and(|ms| ms >= 100.0)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_cannot_connect_anywhere_reports_no_ntp_result() -> TestResult {
+        let silent = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = silent.local_addr()?;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let offline = OnlineCheck::asking(Vec::new())
+            .connecting(vec![("127.0.0.1".to_string(), closed.port())]);
+        let ntp_res = query_ntp(
+            "127.0.0.1",
+            addr.port(),
+            Duration::from_millis(50),
+            0,
+            Some(&offline),
+        )
+        .await;
+        assert!(ntp_res.is_none());
+
+        // A probe that can connect out reports the failure, of one attempt without a count.
+        let open = TcpListener::bind("127.0.0.1:0").await?;
+        let online = OnlineCheck::asking(Vec::new())
+            .connecting(vec![("127.0.0.1".to_string(), open.local_addr()?.port())]);
+        let ntp_res = query_ntp(
+            "127.0.0.1",
+            addr.port(),
+            Duration::from_millis(50),
+            0,
+            Some(&online),
+        )
+        .await
+        .ok_or("no result")?;
+        assert_eq!(
+            ntp_res.failure_cause,
+            format!("NTP server {addr} timed out")
+        );
+        assert_eq!(ntp_res.total_attempts, Some(1));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn check_ntp_with_no_time_left_reports_no_reply() -> TestResult {
         let silent = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = silent.local_addr()?;
-        let ntp_res = check_ntp("127.0.0.1", addr.port(), Duration::ZERO).await;
+        let ntp_res =
+            check_ntp_with(&SystemResolver, "127.0.0.1", addr.port(), Duration::ZERO).await;
         assert_eq!(ntp_res.is_timeout, Some(true));
         assert_eq!(
             ntp_res.failure_cause,
@@ -1649,7 +1885,13 @@ mod tests {
     #[tokio::test]
     async fn check_ntp_reports_send_failures() {
         // The limited broadcast address without SO_BROADCAST is refused locally.
-        let ntp_res = check_ntp("255.255.255.255", 123, Duration::from_secs(5)).await;
+        let ntp_res = check_ntp_with(
+            &SystemResolver,
+            "255.255.255.255",
+            123,
+            Duration::from_secs(5),
+        )
+        .await;
         assert!(!ntp_res.is_online);
         assert_eq!(ntp_res.is_timeout, Some(false));
         assert_eq!(

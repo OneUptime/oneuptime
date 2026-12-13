@@ -94,6 +94,10 @@ pub struct ProbeConfig {
     /// Whether the probe runs on OneUptime's cloud (`BILLING_ENABLED`): there a failed check
     /// first asks well-known sites whether the probe itself is online.
     pub billing_enabled: bool,
+    /// Whether a self-hosted probe that reached the internet and lost it holds the failed
+    /// checks of public addresses until it is back (`PROBE_HOLD_RESULTS_WHEN_OFFLINE`,
+    /// default `true`), so their monitors keep their status.
+    pub hold_results_when_offline: bool,
     /// Maximum concurrent traceroute executions (`PROBE_MAX_CONCURRENT_TRACEROUTES`, default `4`).
     pub max_concurrent_traceroutes: usize,
     /// Timeout for forwarding incoming requests (`PROBE_INGRESS_FORWARD_TIMEOUT_MS`, default `10_000`).
@@ -315,6 +319,12 @@ impl ProbeConfig {
             &mut warnings,
         );
         let billing_enabled = env.parse_bool("BILLING_ENABLED", false, false, &mut warnings);
+        let hold_results_when_offline = env.parse_bool(
+            "PROBE_HOLD_RESULTS_WHEN_OFFLINE",
+            true,
+            false,
+            &mut warnings,
+        );
         let allow_private_network_monitors =
             if requested_private && register_probe_key.is_some() && billing_enabled {
                 warnings.push(ConfigWarning {
@@ -452,6 +462,7 @@ impl ProbeConfig {
             monitor_retry_limit,
             allow_private_network_monitors,
             billing_enabled,
+            hold_results_when_offline,
             max_concurrent_traceroutes,
             ingress_forward_timeout_ms,
             ingress_forward_retry_limit,
@@ -600,6 +611,7 @@ mod tests {
         assert_eq!(cfg.monitor_check_timeout_ms, 900_000);
         assert_eq!(cfg.monitor_retry_limit, 3);
         assert!(!cfg.billing_enabled);
+        assert!(cfg.hold_results_when_offline);
         Ok(())
     }
 
@@ -624,6 +636,8 @@ mod tests {
         ])?;
         assert_eq!(long.monitor_check_timeout_ms, 1_020_000);
         assert!(long.billing_enabled);
+        let reporting = with(&[("PROBE_HOLD_RESULTS_WHEN_OFFLINE", "false")])?;
+        assert!(!reporting.hold_results_when_offline);
         // An API timeout past what a timer holds leaves the deadline at the most it can be.
         let huge = with(&[("PROBE_API_REQUEST_TIMEOUT_IN_MS", "9000000000")])?;
         assert_eq!(huge.monitor_check_timeout_ms, MAX_TIMER_DELAY_MS);

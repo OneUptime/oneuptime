@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Multi-arch distroless image for the unified `oneuptime` Rust binary (<80 MB target).
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
+ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:nonroot
 
 FROM ${RUST_IMAGE} AS builder
@@ -11,8 +12,30 @@ COPY packages/Common/Server/Locales/ ./packages/Common/Server/Locales/
 WORKDIR /src/rust
 RUN cargo build --release --bin oneuptime
 
+# iputils' ping, which the probe runs for its Ping and IP monitors as the Node probe's image
+# does (#13955), with the libraries distroless lacks. ping sends over an unprivileged ICMP
+# socket where net.ipv4.ping_group_range lets it (Docker's default), and otherwise over a raw
+# socket, which the image's user, not root, opens with the CAP_NET_RAW ping carries as a file
+# capability. The capability is permitted, not effective: ping raises it only to open a raw
+# socket, so it still starts where the capability is dropped (Pod Security "restricted"),
+# where the kernel refuses to run a file whose capability is effective.
+FROM ${DEBIAN_IMAGE} AS ping
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends iputils-ping libcap2-bin \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /out/bin \
+    && cp /usr/bin/ping /out/bin/ping \
+    && ln -s ping /out/bin/ping4 \
+    && ln -s ping /out/bin/ping6 \
+    && setcap cap_net_raw+p /out/bin/ping \
+    && for lib in $(ldd /usr/bin/ping | awk '$3 ~ /^\// { print $3 }'); do \
+         case "$lib" in */libc.so.*) continue ;; esac; \
+         mkdir -p "/out$(dirname "$lib")" && cp -L "$lib" "/out$lib"; \
+       done
+
 FROM ${DISTROLESS_IMAGE} AS runtime
 WORKDIR /app
+COPY --from=ping /out/ /
 COPY --from=builder /src/rust/target/release/oneuptime /usr/local/bin/oneuptime
 ENV PORT=3002 \
     APP_ROLE=all
