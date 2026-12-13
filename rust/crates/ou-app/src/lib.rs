@@ -33,6 +33,7 @@ pub mod identity;
 pub mod incidents;
 pub mod ingest;
 pub mod keys;
+pub mod not_served;
 pub mod platform;
 pub mod probes;
 pub mod realtime;

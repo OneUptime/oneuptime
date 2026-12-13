@@ -315,7 +315,6 @@ impl PubSubBackend for Deaf {
     }
 }
 
-/// Composes the app on `env`, with `files`, after `steps`, retried quickly.
 /// Takes every log event, at every level, and writes it nowhere: tracing
 /// builds an event's fields only for a subscriber that wants it, so without
 /// one the code that names them never runs.
@@ -328,6 +327,7 @@ pub fn logged() {
     let _ = tracing::subscriber::set_global_default(subscriber);
 }
 
+/// Composes the app on `env`, with `files`, after `steps`, retried quickly.
 pub async fn compose(env: &EnvSource, files: &Path, steps: Vec<BootStep>) -> TestResult<AppServer> {
     logged();
     let config = config(env)?;

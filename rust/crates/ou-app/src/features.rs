@@ -63,6 +63,7 @@ use crate::enterprise::EnterpriseContext;
 use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings, PublicPages};
+use crate::not_served::{self, NOT_SERVED_TABLES};
 use crate::{auth, http, identity, ingest, keys, probes, realtime, workers, AppFiles};
 
 /// What the feature sets are built from.
@@ -660,6 +661,10 @@ fn notification(_: &Context<'_>, builder: &mut Builder) {
     );
 }
 
+/// The CRUD routes this server does not serve yet, in the report.
+const NOT_SERVED_ROUTES: &str =
+    "ou_base_api::BaseApiRouter's routes for the tables in ou_app::not_served::NOT_SERVED_TABLES";
+
 /// The CRUD API's name in the report.
 const BASE_API_ROUTER: &str = "ou_base_api::BaseApiRouter (every model's CRUD under /api) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
 
@@ -685,6 +690,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         Arc::new(openapi).into_router(),
     );
     let resolver: Arc<dyn AuthResolver> = context.auth.clone();
+    let prefix = "/api";
     let crud = BaseApiConfig {
         executor: Arc::new(SqlxPgExecutor::new(
             context.datastores.postgres.clone(),
@@ -694,9 +700,18 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         service_config: context.database.config(),
         hooks: HashMap::new(),
         markdown_files_resolver: None,
-        mount_prefix: "/api".to_string(),
+        mount_prefix: prefix.to_string(),
     };
-    builder.mount(feature_set, BASE_API_ROUTER, BaseApiRouter::build(crud));
+    builder.mount(
+        feature_set,
+        BASE_API_ROUTER,
+        not_served::refuse(BaseApiRouter::build(crud), prefix, NOT_SERVED_TABLES),
+    );
+    builder.lacks(
+        feature_set,
+        NOT_SERVED_ROUTES,
+        "this server serving those tables as Node does: until it does, their routes answer that they are not served yet",
+    );
     builder.lacks(
         feature_set,
         "the inline images ou_base_api's /api/<model>/:id/markdown-files hands out",
@@ -713,7 +728,11 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         Some(valkey) => builder.mount(
             feature_set,
             PLATFORM_ROUTER,
-            crate::platform::router(context, Arc::clone(&resolver), valkey),
+            not_served_yet(crate::platform::router(
+                context,
+                Arc::clone(&resolver),
+                valkey,
+            )),
         ),
         None => builder.lacks(
             feature_set,
@@ -750,6 +769,13 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     ] {
         builder.lacks(feature_set, router, lacks);
     }
+}
+
+/// `router`, under `/api`, with its routes under the paths of the tables
+/// this server does not serve yet answering so, as their CRUD routes do
+/// ([`not_served`]).
+fn not_served_yet(router: Router) -> Router {
+    not_served::refuse(router, "/api", NOT_SERVED_TABLES)
 }
 
 /// The AI routes' name in the report.
@@ -792,7 +818,8 @@ fn ai(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolv
     builder.mount(
         feature_set,
         AI_ROUTER,
-        Router::new().nest("/api", ou_ai::build_router(Arc::new(state))),
+        // None of today's AI routes is under such a table's path.
+        not_served_yet(Router::new().nest("/api", ou_ai::build_router(Arc::new(state)))),
     );
     builder.lacks(
         feature_set,

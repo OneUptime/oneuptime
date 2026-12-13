@@ -150,6 +150,13 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         anonymous.body
     );
     assert!(!anonymous.body.contains("\"data\""), "{}", anonymous.body);
+    // A table this server does not serve yet answers so on its CRUD routes.
+    let not_served = post_json(router, "/api/ai-run/get-list", &query, &own).await?;
+    assert_eq!(not_served.status, 400, "{}", not_served.body);
+    assert_eq!(
+        not_served.json()?,
+        json!({"message": "AI Run is not served by this OneUptime server yet."})
+    );
 
     // The incidents' own routes are Node's, under /api, on Node's tables:
     // one with no credentials counts no active incident.
@@ -195,6 +202,20 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     .await?;
     assert_eq!(badge.status, 500, "{}", badge.body);
     assert_eq!(badge.body, DATA_PRODUCT_BADGE_NOT_SERVED);
+    // A platform route under the path of a table this server does not serve
+    // yet answers so, as the table's CRUD routes do.
+    let rotate = post_json(
+        router,
+        &format!("/api/security-blocklist-feed/{share_key}/rotate-secret"),
+        &json!({}),
+        &own,
+    )
+    .await?;
+    assert_eq!(rotate.status, 400, "{}", rotate.body);
+    assert_eq!(
+        rotate.json()?,
+        json!({"message": "Blocklist Feed is not served by this OneUptime server yet."})
+    );
 
     // The workers' queue size is read at the path a probe posts its own to.
     let queue = get(router, "/metrics/queue-size", &own).await?;
