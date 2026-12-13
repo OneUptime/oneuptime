@@ -1599,19 +1599,20 @@ const NO_PROJECT: &str = "This request names no project. Use a project API key, 
 /// may read in it. A caller is refused as Node's route guard and handler
 /// refuse it, in OneUptime's error envelope (`{"message": ...}`), not the
 /// API's: Node passes those refusals on to its error handler.
-fn authorize_compatible_read(
+async fn authorize_compatible_read(
     headers: &RequestCaller,
     table: &str,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
-    let (project_id, scope) =
-        authorize_guarded_read(headers, table, NO_PROJECT).map_err(IntoResponse::into_response)?;
+    let (project_id, scope) = authorize_guarded_read(headers, None, table, NO_PROJECT)
+        .await
+        .map_err(IntoResponse::into_response)?;
     Ok((project_id, scope.to_service_filter(None, None)))
 }
 
-fn authorize_prom_caller(
+async fn authorize_prom_caller(
     headers: &RequestCaller,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
-    authorize_compatible_read(headers, "MetricItemV3")
+    authorize_compatible_read(headers, "MetricItemV3").await
 }
 
 fn format_prom_value(v: f64) -> String {
@@ -1710,7 +1711,7 @@ async fn prom_query(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_prom_caller(&headers) {
+    let (project_id, filter) = match authorize_prom_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1765,7 +1766,7 @@ async fn prom_query_range(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_prom_caller(&headers) {
+    let (project_id, filter) = match authorize_prom_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1851,7 +1852,7 @@ async fn prom_series(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_prom_caller(&headers) {
+    let (project_id, filter) = match authorize_prom_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1896,7 +1897,7 @@ async fn prom_labels(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
 ) -> Response {
-    let (project_id, filter) = match authorize_prom_caller(&headers) {
+    let (project_id, filter) = match authorize_prom_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1932,7 +1933,7 @@ async fn prom_label_values(
     headers: RequestCaller,
     Path(label_name): Path<String>,
 ) -> Response {
-    let (project_id, filter) = match authorize_prom_caller(&headers) {
+    let (project_id, filter) = match authorize_prom_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1977,7 +1978,7 @@ async fn prom_label_values(
 }
 
 async fn prom_query_exemplars(headers: RequestCaller) -> Response {
-    if let Err(resp) = authorize_prom_caller(&headers) {
+    if let Err(resp) = authorize_prom_caller(&headers).await {
         return resp;
     }
     prom_success(json!([]))
@@ -1997,7 +1998,7 @@ async fn prom_metadata(
     headers: RequestCaller,
     AxumQuery(params): AxumQuery<BTreeMap<String, String>>,
 ) -> Response {
-    let (project_id, filter) = match authorize_prom_caller(&headers) {
+    let (project_id, filter) = match authorize_prom_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -2045,7 +2046,7 @@ async fn prom_metadata(
 }
 
 async fn prom_buildinfo(headers: RequestCaller) -> Response {
-    if let Err(resp) = authorize_prom_caller(&headers) {
+    if let Err(resp) = authorize_prom_caller(&headers).await {
         return resp;
     }
     prom_success(json!({
@@ -2059,14 +2060,14 @@ async fn prom_buildinfo(headers: RequestCaller) -> Response {
 }
 
 async fn prom_rules(headers: RequestCaller) -> Response {
-    if let Err(resp) = authorize_prom_caller(&headers) {
+    if let Err(resp) = authorize_prom_caller(&headers).await {
         return resp;
     }
     prom_success(json!({ "groups": [] }))
 }
 
 async fn prom_alerts(headers: RequestCaller) -> Response {
-    if let Err(resp) = authorize_prom_caller(&headers) {
+    if let Err(resp) = authorize_prom_caller(&headers).await {
         return resp;
     }
     prom_success(json!({ "alerts": [] }))
@@ -2363,10 +2364,10 @@ fn loki_text_error(status: StatusCode, msg: &str) -> Response {
         .into_response()
 }
 
-fn authorize_loki_caller(
+async fn authorize_loki_caller(
     headers: &RequestCaller,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
-    authorize_compatible_read(headers, "LogItemV3")
+    authorize_compatible_read(headers, "LogItemV3").await
 }
 
 fn parse_loki_time_ns(raw: Option<&String>, default_ns: i128) -> Result<i128, String> {
@@ -2405,7 +2406,7 @@ async fn loki_query(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_loki_caller(&headers) {
+    let (project_id, filter) = match authorize_loki_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -2463,7 +2464,7 @@ async fn loki_query_range(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_loki_caller(&headers) {
+    let (project_id, filter) = match authorize_loki_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -2714,7 +2715,7 @@ async fn loki_labels(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
 ) -> Response {
-    let (project_id, filter) = match authorize_loki_caller(&headers) {
+    let (project_id, filter) = match authorize_loki_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -2754,7 +2755,7 @@ async fn loki_label_values(
     headers: RequestCaller,
     Path(label_name): Path<String>,
 ) -> Response {
-    let (project_id, filter) = match authorize_loki_caller(&headers) {
+    let (project_id, filter) = match authorize_loki_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -2805,7 +2806,7 @@ async fn loki_series(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_loki_caller(&headers) {
+    let (project_id, filter) = match authorize_loki_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -2870,7 +2871,7 @@ async fn loki_series(
 }
 
 async fn loki_buildinfo(headers: RequestCaller) -> Response {
-    if let Err(resp) = authorize_loki_caller(&headers) {
+    if let Err(resp) = authorize_loki_caller(&headers).await {
         return resp;
     }
     (

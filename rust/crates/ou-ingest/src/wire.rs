@@ -6,6 +6,8 @@
 //! - Constant-time HMAC-SHA1 / HMAC-SHA256 / SHA-256 helpers
 //! - ClickHouse `JSONEachRow` batch writer helper
 
+use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -18,7 +20,9 @@ use ou_security::{is_private_network_address, ClientIpResolver};
 use serde_json::{json, Value};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use std::convert::Infallible;
 use std::io::Read;
+use std::net::{IpAddr, SocketAddr};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use uuid::Uuid;
@@ -760,15 +764,38 @@ fn parse_content_disposition(headers: &str) -> Result<(String, Option<String>), 
     Ok((field_name, filename))
 }
 
+/// The address of the transport peer a request came over, when the server is
+/// served with connect info (axum's `ConnectInfo`): Node's
+/// `req.socket.remoteAddress`, the client a request is attributed to when no
+/// trusted proxy wrote one (`X-Forwarded-For` holds fewer entries than
+/// `TRUSTED_PROXY_HOPS` counts, or the hops are 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientPeer(pub Option<IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientPeer {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Infallible> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        Ok(Self(peer.map(|ConnectInfo(address)| address.ip())))
+    }
+}
+
 /// The client a wrong key is counted for (`WrongKeyLimit.getClientIp`): the
 /// address `resolver` attributes the request to, through the proxies
 /// `TRUSTED_PROXY_HOPS` counts (never an entry the client wrote ahead of
-/// theirs), or "unknown", which every caller that cannot be placed shares.
-/// `None` for a private network address, whose keys Node never counts: the
-/// bundled probes and an installation's own senders share those.
-pub fn wrong_key_client(headers: &HeaderMap, resolver: &ClientIpResolver) -> Option<String> {
+/// theirs), else the transport `peer`, as Node's `resolveTrustedClientIp`
+/// falls back to the socket's address; or "unknown", which every caller
+/// that cannot be placed shares. `None` for a private network address, whose
+/// keys Node never counts: the bundled probes and an installation's own
+/// senders share those.
+pub fn wrong_key_client(
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+    resolver: &ClientIpResolver,
+) -> Option<String> {
     let client = resolver
-        .resolve(headers, None)
+        .resolve(headers, peer)
         .unwrap_or_else(|| "unknown".to_string());
     (!is_private_network_address(&client)).then_some(client)
 }
@@ -919,21 +946,48 @@ pub fn json_error_with_retry_after(
     resp
 }
 
-/// Maps a [`WireCodecError`] into a standard JSON HTTP error response.
+/// What Node answers a failure nothing explains, with no request reference
+/// to give (`UNEXPLAINED_ERROR_MESSAGES.server`): the cause stays out of the
+/// answer.
+pub const UNEXPLAINED_SERVER_ERROR_MESSAGE: &str =
+    "The server ran into a problem it could not explain, so this did not finish. Try again in a moment.";
+
+/// A refusal after the key check, answered as Node's error handler answers
+/// a route's `next(err)`: `{ "error": ... }`.
+pub fn json_refusal(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": message.into() }))).into_response()
+}
+
+/// [`json_refusal`] with a `Retry-After` header.
+pub fn json_refusal_with_retry_after(
+    status: StatusCode,
+    message: impl Into<String>,
+    retry_after_seconds: u64,
+) -> Response {
+    let mut resp = json_refusal(status, message);
+    resp.headers_mut().insert(
+        header::RETRY_AFTER,
+        HeaderValue::from(retry_after_seconds.max(1)),
+    );
+    resp
+}
+
+/// Maps a [`WireCodecError`] into the refusal of a body, `{ "error": ... }`
+/// as Node's error handler answers its body readers' refusals.
 pub fn map_wire_codec_error(err: WireCodecError) -> Response {
     match err {
-        WireCodecError::TooLarge { max_bytes } => json_error(
+        WireCodecError::TooLarge { max_bytes } => json_refusal(
             StatusCode::PAYLOAD_TOO_LARGE,
             format!("Payload exceeds maximum size of {max_bytes} bytes."),
         ),
-        WireCodecError::UnsupportedEncoding(enc) => json_error(
+        WireCodecError::UnsupportedEncoding(enc) => json_refusal(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             format!("Unsupported Content-Encoding: {enc}."),
         ),
         WireCodecError::Buffer(_) => {
-            json_error_with_retry_after(StatusCode::SERVICE_UNAVAILABLE, "Ingest buffer busy.", 5)
+            json_refusal_with_retry_after(StatusCode::SERVICE_UNAVAILABLE, "Ingest buffer busy.", 5)
         }
-        other => json_error(StatusCode::BAD_REQUEST, other.to_string()),
+        other => json_refusal(StatusCode::BAD_REQUEST, other.to_string()),
     }
 }
 

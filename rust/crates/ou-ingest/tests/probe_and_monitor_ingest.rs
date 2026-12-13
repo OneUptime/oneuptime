@@ -1,4 +1,5 @@
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode};
 use chrono::Utc;
 use flate2::write::GzEncoder;
@@ -24,8 +25,10 @@ use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::SourceMapState;
 use ou_ingest::wire::hmac_sha256_hex;
 use ou_ingest::wire::sha256_hex;
+use ou_security::ClientIpResolver;
 use serde_json::{json, Value};
 use std::io::Write;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
@@ -2250,8 +2253,8 @@ async fn probe_queue_size_is_the_queue_backlog_and_503_when_it_cannot_be_read() 
     // The stand-in for Node's count of the probe's overdue monitors.
     let (state, jobs, _buf) = ProbeIngestState::in_memory();
     edge_probe(&state);
-    ou_ingest::auth::JobEnqueuer::enqueue(jobs.as_ref(), &ou_jobs::EnqueueJob::new("q", json!({})))
-        .await?;
+    let job = ou_jobs::EnqueueJob::new("probe-ingest", json!({}));
+    ou_ingest::auth::JobEnqueuer::enqueue(jobs.as_ref(), &job).await?;
     let app = probe_ingest::router(state);
     let (status, _, answer) = send(&app, probe_post("/metrics/queue-size", json!({}))?).await?;
     assert_eq!(status, StatusCode::OK);
@@ -2484,6 +2487,212 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
         .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
+    Ok(())
+}
+
+/// Sends `body` to `uri` over a connection from `peer`, with no proxy in
+/// front: what `into_make_service_with_connect_info` hands each request.
+async fn send_from_peer(
+    app: &axum::Router,
+    uri: &str,
+    peer: &str,
+    extra: &[(&str, &str)],
+    body: String,
+) -> Result<StatusCode, Box<dyn std::error::Error>> {
+    let peer: SocketAddr = SocketAddr::new(peer.parse()?, 40_000);
+    let mut req = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .extension(ConnectInfo(peer));
+    for (name, value) in extra {
+        req = req.header(*name, *value);
+    }
+    let (status, _, _) = send(app, req.body(Body::from(body))?).await?;
+    Ok(status)
+}
+
+#[tokio::test]
+async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_locks_out_no_other(
+) -> TestResult {
+    let right_probe_key = concat!("probe", "-key-", "right");
+    let right_register_key = concat!("register", "-key-", "right");
+    let right_secret = concat!("monitor", "-secret-", "right");
+    let (state, _jobs, _buf) = ProbeIngestState::in_memory();
+    state.register_probe(ProbeRecord {
+        id: "probe-peer".to_string(),
+        key: right_probe_key.to_string(),
+        project_id: None,
+        name: "p".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    state.set_register_probe_key(Some(right_register_key.to_string()));
+    let probes = probe_ingest::router(state);
+
+    let (monitors_state, _jobs) = MonitorIngestState::in_memory();
+    monitors_state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+        monitor_id: "ir-peer".to_string(),
+        secret_key: "peer-key".to_string(),
+        require_secret: true,
+        project_secrets: vec![right_secret.to_string()],
+        coalesce_pending: false,
+    });
+    let monitors = monitor_ingest::router(monitors_state);
+
+    // One client guesses from its own address, IPv4 and IPv6 alike; another,
+    // holding the right key, calls from a different one.
+    for (guesser, other) in [
+        ("203.0.113.5", "198.51.100.9"),
+        ("2001:db8::5", "2001:db9::9"),
+    ] {
+        let mut statuses = Vec::new();
+        for guess in 0..5 {
+            statuses.push(
+                send_from_peer(
+                    &probes,
+                    "/alive",
+                    guesser,
+                    &[],
+                    format!(r#"{{"probeId":"probe-peer","probeKey":"guess-{guess}"}}"#),
+                )
+                .await?,
+            );
+        }
+        assert_eq!(
+            statuses.last(),
+            Some(&StatusCode::TOO_MANY_REQUESTS),
+            "{statuses:?}"
+        );
+        let right_probe = format!(r#"{{"probeId":"probe-peer","probeKey":"{right_probe_key}"}}"#);
+        assert_eq!(
+            send_from_peer(&probes, "/alive", other, &[], right_probe.clone()).await?,
+            StatusCode::OK
+        );
+        // The guesser is refused whichever key it carries, the right one too.
+        assert_eq!(
+            send_from_peer(&probes, "/alive", guesser, &[], right_probe).await?,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+
+        let mut statuses = Vec::new();
+        for guess in 0..5 {
+            statuses.push(
+                send_from_peer(
+                    &probes,
+                    "/register",
+                    guesser,
+                    &[],
+                    format!(
+                        r#"{{"registerProbeKey":"guess-{guess}","probeKey":"k","probeName":"n"}}"#
+                    ),
+                )
+                .await?,
+            );
+        }
+        assert_eq!(
+            statuses.last(),
+            Some(&StatusCode::TOO_MANY_REQUESTS),
+            "{statuses:?}"
+        );
+        let registration = format!(
+            r#"{{"registerProbeKey":"{right_register_key}","probeKey":"k-{other}","probeName":"n"}}"#
+        );
+        assert_eq!(
+            send_from_peer(&probes, "/register", other, &[], registration).await?,
+            StatusCode::OK
+        );
+
+        let mut statuses = Vec::new();
+        for guess in 0..5 {
+            let secret = format!("wrong-secret-{guess}");
+            statuses.push(
+                send_from_peer(
+                    &monitors,
+                    "/incoming-request/peer-key",
+                    guesser,
+                    &[("x-oneuptime-secret", secret.as_str())],
+                    "{}".to_string(),
+                )
+                .await?,
+            );
+        }
+        assert_eq!(
+            statuses.last(),
+            Some(&StatusCode::TOO_MANY_REQUESTS),
+            "{statuses:?}"
+        );
+        assert_eq!(
+            send_from_peer(
+                &monitors,
+                "/incoming-request/peer-key",
+                other,
+                &[("x-oneuptime-secret", right_secret)],
+                "{}".to_string(),
+            )
+            .await?,
+            StatusCode::OK
+        );
+    }
+
+    // A socket on a private network is never counted: the bundled probes share one.
+    for guess in 0..8 {
+        let status = send_from_peer(
+            &probes,
+            "/alive",
+            "10.0.0.7",
+            &[],
+            format!(r#"{{"probeId":"probe-peer","probeKey":"private-{guess}"}}"#),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn with_no_trusted_proxy_the_socket_is_the_client_whatever_the_header_says() -> TestResult {
+    let (mut state, _jobs, _buf) = ProbeIngestState::in_memory();
+    state.client_ip = ClientIpResolver::new(0);
+    let right_key = concat!("probe", "-key-", "right");
+    state.register_probe(ProbeRecord {
+        id: "probe-hops".to_string(),
+        key: right_key.to_string(),
+        project_id: None,
+        name: "p".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    let probes = probe_ingest::router(state);
+
+    // TRUSTED_PROXY_HOPS=0: X-Forwarded-For is the caller's own writing, so
+    // a new address in it each time buys no new client.
+    let mut statuses = Vec::new();
+    for guess in 0..5 {
+        let forwarded = format!("192.0.2.{guess}");
+        statuses.push(
+            send_from_peer(
+                &probes,
+                "/alive",
+                "203.0.113.77",
+                &[("x-forwarded-for", forwarded.as_str())],
+                format!(r#"{{"probeId":"probe-hops","probeKey":"guess-{guess}"}}"#),
+            )
+            .await?,
+        );
+    }
+    assert_eq!(
+        statuses.last(),
+        Some(&StatusCode::TOO_MANY_REQUESTS),
+        "{statuses:?}"
+    );
+    let right = format!(r#"{{"probeId":"probe-hops","probeKey":"{right_key}"}}"#);
+    assert_eq!(
+        send_from_peer(&probes, "/alive", "203.0.113.78", &[], right).await?,
+        StatusCode::OK
+    );
     Ok(())
 }
 

@@ -13,6 +13,7 @@
 pub mod base_api;
 pub mod caller;
 pub mod promql_loki;
+pub mod read_scope;
 pub mod scope;
 pub mod telemetry_api;
 

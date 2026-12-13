@@ -5,15 +5,15 @@
 
 use crate::auth::{
     authenticate_http, check_signal_shed_429, read_oneuptime_token, IngestSignal, KeyType,
-    TelemetryAuthPolicy, TelemetryKeyStore, TelemetryState,
+    TelemetryIngestSurface, TelemetryKeyStore, TelemetryState,
 };
 use crate::dsym::{self, DsymUpload};
 use crate::wire::{
     ct_eq_bytes, decode_body_http, decode_http_body, extract_basic_credentials,
     extract_bearer_token, gunzip_bounded, header_str, is_gzip_magic, is_valid_uuid, json_error,
-    map_wire_codec_error, parse_multipart_form, sha256_hex, verify_hmac_sha1_hex,
+    json_refusal, map_wire_codec_error, parse_multipart_form, sha256_hex, verify_hmac_sha1_hex,
     verify_hmac_sha256_hex, write_ch_rows, write_rows_http, ProtoReader, ProtoWriter,
-    WireCodecError,
+    WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -49,10 +49,10 @@ pub const PUBSUB_MAX_WIRE_BYTES: usize = 1024 * 1024;
 pub const PUBSUB_MAX_DATA_BYTES: usize = 512 * 1024;
 /// OpAMP protobuf message cap (1 MiB).
 pub const OPAMP_MAX_BYTES: usize = 1024 * 1024;
-/// Product analytics batch wire cap (512 KiB).
-pub const PRODUCT_ANALYTICS_MAX_BATCH_BYTES: usize = 512 * 1024;
-/// Maximum Kubernetes cost allocation rows per request.
-pub const MAX_K8S_COST_ALLOCATIONS: usize = 10_000;
+/// Product analytics batch wire cap (64 KiB, `PRODUCT_ANALYTICS_MAX_BATCH_BYTES`).
+pub const PRODUCT_ANALYTICS_MAX_BATCH_BYTES: usize = 64 * 1024;
+/// Maximum Kubernetes cost allocation rows per request (`MAX_KUBERNETES_COST_ALLOCATIONS_PER_REQUEST`).
+pub const MAX_K8S_COST_ALLOCATIONS: usize = 5_000;
 /// Maximum single MQTT packet size (256 KiB payload + 8 KiB header headroom).
 pub const MQTT_MAX_PACKET_BYTES: usize = 256 * 1024 + 8 * 1024;
 /// Default MQTT maximum concurrent connections (`MQTT_MAX_CONNECTIONS`).
@@ -146,20 +146,16 @@ async fn fluent_ingest(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Fluent,
     )
     .await?;
-    check_signal_shed_429(
-        &state.shedding,
-        IngestSignal::Logs,
-        "Log ingestion is temporarily throttled.",
-    )?;
+    check_signal_shed_429(&state.shedding, IngestSignal::Logs)?;
 
     let content_type = header_str(&headers, "content-type")
         .unwrap_or("")
         .to_ascii_lowercase();
     if content_type.contains("msgpack") {
-        return Err(json_error(
+        return Err(json_refusal(
             StatusCode::BAD_REQUEST,
             "MessagePack format is not supported on /fluentd/v1/logs. Send JSON, NDJSON, or plain text.",
         ));
@@ -167,9 +163,9 @@ async fn fluent_ingest(
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let text = std::str::from_utf8(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Fluent body must be valid UTF-8."))?;
+        .map_err(|_| json_refusal(StatusCode::BAD_REQUEST, "Fluent body must be valid UTF-8."))?;
     let records = parse_fluent_records(&content_type, text)
-        .map_err(|msg| json_error(StatusCode::BAD_REQUEST, msg))?;
+        .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
 
     let now = Utc::now().to_rfc3339();
     let rows: Vec<Value> = records
@@ -748,7 +744,7 @@ async fn syslog_http_ingest(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Syslog,
     )
     .await?;
 
@@ -2331,7 +2327,7 @@ async fn vercel_log_drain_ingest(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::VercelLogDrain,
     )
     .await?;
 
@@ -2343,9 +2339,11 @@ async fn vercel_log_drain_ingest(
         .as_deref()
         .unwrap_or(policy.secret_key.as_str());
     if sig.is_empty() || !verify_hmac_sha1_hex(signing_secret.as_bytes(), &decoded, sig) {
+        // 403, not 401: Vercel shows the drain as errored, with this
+        // message, rather than retrying a delivery never to be taken.
         return Err(json_error(
             StatusCode::FORBIDDEN,
-            "Invalid or missing x-vercel-signature header.",
+            "The x-vercel-signature header does not match this delivery. For a drain you set up yourself, set its signing secret to the OneUptime ingestion key you send in x-oneuptime-token.",
         ));
     }
 
@@ -2353,7 +2351,7 @@ async fn vercel_log_drain_ingest(
     let trimmed = text.trim();
     let entries: Vec<Value> = if trimmed.starts_with('[') {
         serde_json::from_str::<Vec<Value>>(trimmed).map_err(|_| {
-            json_error(
+            json_refusal(
                 StatusCode::BAD_REQUEST,
                 "Malformed Vercel JSON array payload.",
             )
@@ -2362,7 +2360,7 @@ async fn vercel_log_drain_ingest(
         let mut out = Vec::new();
         for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let v: Value = serde_json::from_str(line).map_err(|_| {
-                json_error(
+                json_refusal(
                     StatusCode::BAD_REQUEST,
                     "Malformed Vercel NDJSON log entry.",
                 )
@@ -2430,9 +2428,11 @@ async fn pyroscope_ingest(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Pyroscope,
     )
     .await?;
+    // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
+    check_signal_shed_429(&state.shedding, IngestSignal::Profiles)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -2447,7 +2447,7 @@ async fn pyroscope_ingest(
             .next()
             .map(|f| f.bytes)
             .ok_or_else(|| {
-                json_error(
+                json_refusal(
                     StatusCode::BAD_REQUEST,
                     "Multipart Pyroscope upload missing profile file.",
                 )
@@ -2470,7 +2470,7 @@ async fn pyroscope_ingest(
 
     let (profile_row, sample_rows) =
         parse_pyroscope_profile_bytes(&policy.project_id, &app_name, spy, format, &raw_profile)
-            .map_err(|msg| json_error(StatusCode::BAD_REQUEST, msg))?;
+            .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
 
     write_rows_http(
         state.ingest_buffer.as_ref(),
@@ -2511,9 +2511,11 @@ async fn pyroscope_push_ingest(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Pyroscope,
     )
     .await?;
+    // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
+    check_signal_shed_429(&state.shedding, IngestSignal::Profiles)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -2522,7 +2524,7 @@ async fn pyroscope_push_ingest(
     } else {
         parse_pyroscope_push_proto(&decoded)
     }
-    .map_err(|msg| json_error(StatusCode::BAD_REQUEST, msg))?;
+    .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
 
     let mut profile_rows = Vec::new();
     let mut sample_rows = Vec::new();
@@ -2796,13 +2798,13 @@ async fn change_events_ingest(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::ChangeEvents,
     )
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let val: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Change events body must be JSON."))?;
+        .map_err(|_| json_refusal(StatusCode::BAD_REQUEST, "Change events body must be JSON."))?;
 
     let candidates: Vec<Value> = match val {
         Value::Array(arr) => arr,
@@ -2813,7 +2815,7 @@ async fn change_events_ingest(
             .unwrap_or_default(),
         Value::Object(_) => vec![val],
         _ => {
-            return Err(json_error(
+            return Err(json_refusal(
                 StatusCode::BAD_REQUEST,
                 "Expected JSON object or array of change events.",
             ))
@@ -2879,13 +2881,14 @@ async fn security_events_ingest(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::SecurityEvents,
     )
     .await?;
+    check_signal_shed_429(&state.shedding, IngestSignal::SecurityEvents)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let val: Value = serde_json::from_slice(&decoded).map_err(|_| {
-        json_error(
+        json_refusal(
             StatusCode::BAD_REQUEST,
             "Security events body must be valid JSON.",
         )
@@ -2906,7 +2909,7 @@ async fn security_events_ingest(
             .unwrap_or_default(),
         Value::Object(_) => vec![val],
         _ => {
-            return Err(json_error(
+            return Err(json_refusal(
                 StatusCode::BAD_REQUEST,
                 "Expected JSON object or array of security events.",
             ))
@@ -3041,13 +3044,13 @@ async fn openlineage_ingest(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::OpenLineage,
     )
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let val: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid OpenLineage JSON."))?;
+        .map_err(|_| json_refusal(StatusCode::BAD_REQUEST, "Invalid OpenLineage JSON."))?;
 
     let list: Vec<Value> = match val {
         Value::Array(a) => a,
@@ -3072,7 +3075,7 @@ async fn openlineage_ingest(
     }
 
     if accepted == 0 {
-        return Err(json_error(
+        return Err(json_refusal(
             StatusCode::BAD_REQUEST,
             "The request holds no OpenLineage event with a job namespace and name.",
         ));
@@ -3094,15 +3097,15 @@ async fn dbt_artifacts_ingest(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::DbtArtifacts,
     )
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let val: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid dbt artifacts JSON."))?;
+        .map_err(|_| json_refusal(StatusCode::BAD_REQUEST, "Invalid dbt artifacts JSON."))?;
     let Some(obj) = val.as_object() else {
-        return Err(json_error(
+        return Err(json_refusal(
             StatusCode::BAD_REQUEST,
             "dbt body must be a JSON object.",
         ));
@@ -3115,7 +3118,7 @@ async fn dbt_artifacts_ingest(
         .and_then(Value::as_object);
 
     if manifest.is_none() && run_results.is_none() {
-        return Err(json_error(
+        return Err(json_refusal(
             StatusCode::BAD_REQUEST,
             "Send dbt's manifest.json as manifest, its run_results.json as run_results, or both.",
         ));
@@ -3162,19 +3165,19 @@ async fn kubernetes_cost_ingest(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::KubernetesCost,
     )
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let val: Value = serde_json::from_slice(&decoded).map_err(|_| {
-        json_error(
+        json_refusal(
             StatusCode::BAD_REQUEST,
             "Request body must be a JSON object.",
         )
     })?;
     let Some(obj) = val.as_object() else {
-        return Err(json_error(
+        return Err(json_refusal(
             StatusCode::BAD_REQUEST,
             "Request body must be a JSON object.",
         ));
@@ -3185,22 +3188,22 @@ async fn kubernetes_cost_ingest(
         .map(str::trim)
         .unwrap_or("");
     if cluster_name.is_empty() {
-        return Err(json_error(
+        return Err(json_refusal(
             StatusCode::BAD_REQUEST,
             "clusterName is required and must be a non-empty string.",
         ));
     }
     let Some(allocations) = obj.get("allocations").and_then(Value::as_array) else {
-        return Err(json_error(
+        return Err(json_refusal(
             StatusCode::BAD_REQUEST,
             "allocations must be an array.",
         ));
     };
     if allocations.len() > MAX_K8S_COST_ALLOCATIONS {
-        return Err(json_error(
+        return Err(json_refusal(
             StatusCode::BAD_REQUEST,
             format!(
-                "allocations must contain at most {MAX_K8S_COST_ALLOCATIONS} rows per request."
+                "allocations must contain at most {MAX_K8S_COST_ALLOCATIONS} rows per request. Chunk the payload."
             ),
         ));
     }
@@ -3267,7 +3270,7 @@ async fn product_analytics_events_ingest(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::BROWSER_ALLOWED,
+        TelemetryIngestSurface::SessionReplay,
     )
     .await?;
 
@@ -3276,62 +3279,33 @@ async fn product_analytics_events_ingest(
             StatusCode::PAYLOAD_TOO_LARGE,
             Json(json!({
                 "reason": "payload-too-large",
-                "message": "Product analytics batch exceeds maximum size."
+                "message": format!(
+                    "A product analytics batch may not exceed {PRODUCT_ANALYTICS_MAX_BATCH_BYTES} bytes."
+                ),
             })),
         )
             .into_response());
     }
 
-    let app_id = header_str(&headers, "x-oneuptime-app-identifier")
-        .unwrap_or("")
-        .trim();
-    if app_id.is_empty() {
-        return Ok((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "reason": "missing-app-identifier",
-                "message": "Send the RUM application identifier in x-oneuptime-app-identifier."
-            })),
-        )
-            .into_response());
-    }
-
-    let recorder_kind = header_str(&headers, "x-oneuptime-recorder-kind")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("dom");
-    if recorder_kind != "dom" && recorder_kind != "rn-view-tree" {
-        return Ok((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "reason": "unsupported-recorder-kind",
-                "message": "x-oneuptime-recorder-kind must be omitted, \"dom\", or \"rn-view-tree\"."
-            })),
-        )
-            .into_response());
-    }
-    if recorder_kind == "rn-view-tree" {
-        let mobile_id = header_str(&headers, "x-oneuptime-mobile-app-identifier")
-            .unwrap_or("")
-            .trim();
-        if mobile_id.is_empty() || !mobile_id.contains('.') {
+    // Read as the session replay routes read them, refused in Node's words
+    // with the product analytics answer's own `{ reason, message }`.
+    let (app_id, recorder_kind) = match crate::session_replay::read_replay_headers(&headers) {
+        Ok(read) => read,
+        Err((reason, message)) => {
             return Ok((
                 StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "reason": "invalid-mobile-app-identifier",
-                    "message": "Send a valid Android package or iOS bundle identifier in x-oneuptime-mobile-app-identifier."
-                })),
+                Json(json!({ "reason": reason, "message": message })),
             )
-                .into_response());
+                .into_response())
         }
-    }
+    };
 
     let parsed: Value = serde_json::from_slice(&body).map_err(|_| {
         (
             StatusCode::BAD_REQUEST,
             Json(json!({
-                "reason": "malformed-body",
-                "message": "Product analytics batch must be valid JSON."
+                "reason": "not-an-object",
+                "message": "The product analytics batch could not be read."
             })),
         )
             .into_response()
@@ -3340,8 +3314,8 @@ async fn product_analytics_events_ingest(
         return Ok((
             StatusCode::BAD_REQUEST,
             Json(json!({
-                "reason": "malformed-body",
-                "message": "Product analytics batch must be a JSON object."
+                "reason": "not-an-object",
+                "message": "The product analytics batch could not be read."
             })),
         )
             .into_response());
@@ -3441,36 +3415,43 @@ async fn fivetran_webhook_ingest(
     Path(ingestion_key_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
+) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return (StatusCode::OK, Json(json!({ "accepted": 0 }))).into_response();
+        return Ok((StatusCode::OK, Json(json!({ "accepted": 0 }))).into_response());
     }
+    // An unknown key and a wrong signature are refused alike, so the URL
+    // tells nothing of which keys exist.
     let refuse = || {
         json_error(
             StatusCode::FORBIDDEN,
-            "This delivery is not signed with the ingestion key the URL names.",
+            "This delivery is not signed with the ingestion key the URL names. Set the Fivetran webhook's secret to the ingestion key whose ID is in the URL.",
         )
     };
 
     if !is_valid_uuid(&ingestion_key_id) {
-        return refuse();
+        return Err(refuse());
     }
-    let Some(policy) = state.key_store.find_key_by_id(&ingestion_key_id).await else {
-        return refuse();
+    let Some(key) = state.key_store.find_key_by_id(&ingestion_key_id).await else {
+        return Err(refuse());
     };
-    if !policy.enabled || policy.expired || policy.key_type != KeyType::Server {
-        return refuse();
-    }
     let Some(sig) = header_str(&headers, "x-fivetran-signature-256") else {
-        return refuse();
+        return Err(refuse());
     };
-    if !verify_hmac_sha256_hex(policy.secret_key.as_bytes(), &body, sig) {
-        return refuse();
+    if key.secret_key.is_empty() || !verify_hmac_sha256_hex(key.secret_key.as_bytes(), &body, sig) {
+        return Err(refuse());
     }
+    // Signed with the key: it is then checked as every ingest route's is.
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        Some(key.secret_key.as_str()),
+        TelemetryIngestSurface::SyncWebhooks,
+    )
+    .await?;
 
     let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
     state.record_side_effect("fivetran", &policy.project_id, payload);
-    (StatusCode::OK, Json(json!({ "accepted": 1 }))).into_response()
+    Ok((StatusCode::OK, Json(json!({ "accepted": 1 }))).into_response())
 }
 
 async fn airbyte_webhook_ingest(
@@ -3482,11 +3463,13 @@ async fn airbyte_webhook_ingest(
     if state.shedding.is_ingestion_disabled() {
         return Ok((StatusCode::OK, Json(json!({ "accepted": 0 }))).into_response());
     }
+    // The URL carries the key, unless the request names one itself.
+    let token = read_oneuptime_token(&headers).unwrap_or_else(|| ingestion_key.trim().to_string());
     let policy = authenticate_http(
         state.key_store.as_ref(),
         &headers,
-        Some(ingestion_key.as_str()),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        Some(token.as_str()),
+        TelemetryIngestSurface::SyncWebhooks,
     )
     .await?;
 
@@ -3506,9 +3489,17 @@ async fn opamp_ingest(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::OPAMP,
+        TelemetryIngestSurface::HostCollectorManagement,
     )
     .await?;
+
+    // A host's collector sends the host's telemetry, not one service's.
+    if policy.pinned_service_name.is_some() {
+        return Err(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This telemetry ingestion key is pinned to a single service, so it cannot manage a host's collector: a host sends the host's telemetry, not one service's. Use an unpinned server ingestion key.",
+        ));
+    }
 
     let ct = header_str(&headers, "content-type")
         .unwrap_or("")
@@ -3594,7 +3585,7 @@ async fn dsyms_upload(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::DSYM,
+        TelemetryIngestSurface::Dsym,
     )
     .await?;
 
@@ -3626,7 +3617,7 @@ async fn android_agent_log_sessions(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::AndroidAgentLogSessions,
     )
     .await?;
 
@@ -3769,7 +3760,12 @@ async fn metrics_queue_size(State(state): State<TelemetryState>) -> Response {
         Ok(queue_size) => {
             (StatusCode::OK, Json(json!({ "queueSize": queue_size }))).into_response()
         }
-        Err(err) => json_error(StatusCode::SERVICE_UNAVAILABLE, err.to_string()),
+        // Node hands the failure to its error handler (next(err)), whose
+        // answer says nothing of the store's error.
+        Err(_) => json_refusal(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            UNEXPLAINED_SERVER_ERROR_MESSAGE,
+        ),
     }
 }
 

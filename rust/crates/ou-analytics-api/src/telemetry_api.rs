@@ -414,12 +414,13 @@ struct ScopedSignalRequest {
     end: DateTime<Utc>,
 }
 
-fn prepare_signal_request(
+async fn prepare_signal_request(
     headers: &RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<ScopedSignalRequest, AnalyticsApiError> {
-    let (project_id, scope) = authorize_guarded_read(headers, sig.table, "Invalid Project ID")?;
+    let (project_id, scope) =
+        authorize_guarded_read(headers, Some(&raw_body), sig.table, "Invalid Project ID").await?;
 
     let safe = copy_safe_json_value(&raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
@@ -463,13 +464,14 @@ fn prepare_signal_request(
 /// route needs a project (422), then refuses a caller who may not read the
 /// signal. The handler then refuses a master admin whose request names no
 /// project with `no_project` (400).
-pub(crate) fn authorize_guarded_read(
+pub(crate) async fn authorize_guarded_read(
     headers: &RequestCaller,
+    body: Option<&Value>,
     table: &str,
     no_project: &str,
 ) -> Result<(String, TelemetryReadScope), AnalyticsApiError> {
-    let caller = headers.caller()?;
     let table = schema_table(table)?;
+    let caller = headers.caller_for(body, table, OperationKind::Read).await?;
     if caller.tenant_id.is_none()
         && !(caller.is_root || caller.is_master_admin || caller.is_anonymous())
     {
@@ -578,7 +580,7 @@ async fn run_signal_attributes(
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig)?;
+    let req = prepare_signal_request(&headers, raw_body, sig).await?;
     let mut stmt =
         Statement::from_sql("SELECT DISTINCT arrayJoin(attributeKeys) AS attributeKey FROM ");
     stmt.push_identifier(state.client.database());
@@ -608,7 +610,7 @@ async fn run_signal_attribute_values(
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig)?;
+    let req = prepare_signal_request(&headers, raw_body, sig).await?;
     let attr_key = req
         .body
         .get("attributeKey")
@@ -650,7 +652,7 @@ async fn run_hashed_address_search(
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig)?;
+    let req = prepare_signal_request(&headers, raw_body, sig).await?;
     let address = req
         .body
         .get("address")
@@ -690,7 +692,7 @@ async fn run_signal_histogram(
     sig: SignalSpec,
     group_col: Option<&str>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig)?;
+    let req = prepare_signal_request(&headers, raw_body, sig).await?;
     let bucket_secs = compute_bucket_secs(
         req.start,
         req.end,
@@ -738,7 +740,7 @@ async fn run_signal_facets(
     sig: SignalSpec,
     default_facet_keys: &[&str],
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig)?;
+    let req = prepare_signal_request(&headers, raw_body, sig).await?;
     let keys: Vec<String> = extract_opt_string_vec(&req.body, "facetKeys")
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| {
@@ -801,7 +803,7 @@ async fn run_signal_analytics(
     sig: SignalSpec,
     default_metric_col: &str,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig)?;
+    let req = prepare_signal_request(&headers, raw_body, sig).await?;
     let agg_fn = match req
         .body
         .get("aggregationType")
@@ -868,7 +870,7 @@ async fn run_monitor_preview(
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig)?;
+    let req = prepare_signal_request(&headers, raw_body, sig).await?;
     let mut stmt = Statement::from_sql("SELECT count() AS count FROM ");
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".");
@@ -893,7 +895,7 @@ async fn run_session_count(
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig)?;
+    let req = prepare_signal_request(&headers, raw_body, sig).await?;
     let mut stmt =
         Statement::from_sql("SELECT uniqExact(attributes['session.id']) AS sessionCount FROM ");
     stmt.push_identifier(state.client.database());
@@ -1051,7 +1053,7 @@ async fn logs_error_patterns(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG)?;
+    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
     let mut stmt = Statement::from_sql(
         "SELECT substring(coalesce(body, ''), 1, 160) AS pattern, count() AS count, min(time) AS firstSeen, max(time) AS lastSeen FROM ",
     );
@@ -1071,7 +1073,7 @@ async fn logs_error_pattern_correlation(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG)?;
+    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
     let pattern = req
         .body
         .get("pattern")
@@ -1102,7 +1104,7 @@ async fn logs_export(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG)?;
+    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
     let limit = req
         .body
         .get("limit")
@@ -1154,7 +1156,7 @@ async fn logs_context(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG)?;
+    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
     let anchor = req
         .body
         .get("time")
@@ -1211,7 +1213,7 @@ async fn logs_drop_filter_estimate(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_LOG)?;
+    let req = prepare_signal_request(&h, b, SIG_LOG).await?;
     let mut stmt = Statement::from_sql(
         "SELECT count() AS matchedCount, sum(length(coalesce(body, ''))) AS matchedBytes FROM ",
     );
@@ -1254,7 +1256,7 @@ async fn traces_health(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE)?;
+    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
     let mut stmt = Statement::from_sql(
         "SELECT count() AS totalSpans, countIf(statusCode = 2) AS errorSpans, \
         avg(durationUnixNano) AS avgDurationNs, quantile(0.95)(durationUnixNano) AS p95DurationNs, \
@@ -1322,7 +1324,7 @@ async fn llm_conversations(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE)?;
+    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
     let limit = req
         .body
         .get("limit")
@@ -1354,7 +1356,7 @@ async fn llm_conversation(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE)?;
+    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
     let conv_id = req
         .body
         .get("conversationId")
@@ -1392,7 +1394,7 @@ async fn llm_answer_stats(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE)?;
+    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
     let mut stmt = Statement::from_sql(
         "SELECT count() AS totalAnswers, countIf(statusCode = 2) AS problemAnswers FROM ",
     );
@@ -1416,7 +1418,7 @@ async fn llm_metric_usage(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_METRIC)?;
+    let req = prepare_signal_request(&h, b, SIG_METRIC).await?;
     let mut stmt = Statement::from_sql(
         "SELECT name, sum(coalesce(value, 0)) AS totalValue, count() AS pointCount FROM ",
     );
@@ -1436,7 +1438,7 @@ async fn llm_usage(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE)?;
+    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
     let mut stmt = Statement::from_sql(
         "SELECT attributes['gen_ai.request.model'] AS model, count() AS calls, \
         sum(toInt64OrZero(attributes['gen_ai.usage.input_tokens'])) AS inputTokens, \
@@ -1458,7 +1460,7 @@ async fn llm_setup_check(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE)?;
+    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
     let mut stmt = Statement::from_sql("SELECT count() AS spanCount FROM ");
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".SpanItemV3");
@@ -1500,7 +1502,7 @@ async fn metrics_has_exemplars(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_METRIC)?;
+    let req = prepare_signal_request(&h, b, SIG_METRIC).await?;
     let mut stmt = Statement::from_sql("SELECT 1 AS hasExemplars FROM ");
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".MetricItemV3");
@@ -1522,7 +1524,7 @@ async fn metrics_for_trace(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_METRIC)?;
+    let req = prepare_signal_request(&h, b, SIG_METRIC).await?;
     let trace_id = req
         .body
         .get("traceId")
@@ -1584,7 +1586,7 @@ async fn exceptions_resolve_stack_trace(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_EXCEPTION)?;
+    let req = prepare_signal_request(&h, b, SIG_EXCEPTION).await?;
     let stack = req
         .body
         .get("stackTrace")
@@ -1616,7 +1618,7 @@ async fn exceptions_monitor_preview_list(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_EXCEPTION)?;
+    let req = prepare_signal_request(&h, b, SIG_EXCEPTION).await?;
     let mut stmt = Statement::from_sql(
         "SELECT fingerprint, any(exceptionType) AS exceptionType, any(message) AS message, count() AS count FROM ",
     );
@@ -1640,7 +1642,7 @@ async fn profiles_flamegraph(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
+    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
     let mut stmt = Statement::from_sql(
         "SELECT stacktraceHash, sum(value) AS totalValue, count() AS sampleCount FROM ",
     );
@@ -1660,7 +1662,7 @@ async fn profiles_function_list(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
+    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
     let mut stmt = Statement::from_sql(
         "SELECT stacktraceHash, sum(value) AS selfValue, count() AS samples FROM ",
     );
@@ -1680,7 +1682,7 @@ async fn profiles_service_hot_spots(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
+    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
     let mut stmt =
         Statement::from_sql("SELECT primaryEntityId, profileType, sum(value) AS totalValue FROM ");
     stmt.push_identifier(st.client.database());
@@ -1707,7 +1709,7 @@ async fn profiles_get_pprof(
     h: RequestCaller,
     Path(profile_id): Path<String>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, json!({}), SIG_PROFILE)?;
+    let req = prepare_signal_request(&h, json!({}), SIG_PROFILE).await?;
     let mut stmt =
         Statement::from_sql("SELECT _id, profileType, startTime, durationNano, sampleCount FROM ");
     stmt.push_identifier(st.client.database());
@@ -1738,7 +1740,7 @@ async fn profiles_diff_flamegraph(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
+    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
     let mut stmt = Statement::from_sql("SELECT stacktraceHash, sum(value) AS totalValue FROM ");
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ProfileSampleItemV3");
@@ -1756,7 +1758,7 @@ async fn profiles_function_focus(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
+    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
     let mut stmt = Statement::from_sql("SELECT stacktraceHash, sum(value) AS totalValue FROM ");
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ProfileSampleItemV3");
@@ -1778,7 +1780,7 @@ async fn profiles_breakdown(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
+    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
     let mut stmt = Statement::from_sql(
         "SELECT profileType, sum(value) AS totalValue, count() AS samples FROM ",
     );
@@ -1798,7 +1800,7 @@ async fn profiles_function_comparison(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
+    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
     let mut stmt = Statement::from_sql("SELECT stacktraceHash, sum(value) AS totalValue FROM ");
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ProfileSampleItemV3");
@@ -1816,7 +1818,7 @@ async fn profiles_profile_types(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE)?;
+    let req = prepare_signal_request(&h, b, SIG_PROFILE).await?;
     let mut stmt = Statement::from_sql("SELECT DISTINCT profileType FROM ");
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ProfileItemV3");
@@ -1850,7 +1852,7 @@ async fn profiles_trace_presence(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
+    let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE).await?;
     let trace_ids = extract_opt_string_vec(&req.body, "traceIds").unwrap_or_default();
     if trace_ids.is_empty() {
         return Ok((StatusCode::OK, Json(json!({ "traceIds": [] }))).into_response());
@@ -1888,7 +1890,7 @@ async fn rum_replay_list(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
     let limit = req
         .body
         .get("limit")
@@ -1921,7 +1923,7 @@ async fn rum_replay_summaries(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
     let session_ids = extract_opt_string_vec(&req.body, "sessionIds").unwrap_or_default();
     if session_ids.is_empty() {
         return Ok((StatusCode::OK, Json(json!({ "summaries": [] }))).into_response());
@@ -1950,7 +1952,7 @@ async fn rum_replay_resolve(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
     let session_id = req
         .body
         .get("sessionId")
@@ -1982,7 +1984,7 @@ async fn rum_replay_users(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
     let mut stmt = Statement::from_sql(
         "SELECT identifiedUserId, uniqExact(sessionId) AS sessionCount, max(startTime) AS lastSeenAt FROM ",
     );
@@ -2004,7 +2006,7 @@ async fn rum_replay_user_flow(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
     let mut stmt = Statement::from_sql("SELECT entryUrl, exitUrl, count() AS transitions FROM ");
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".RumSessionV1");
@@ -2022,7 +2024,7 @@ async fn rum_replay_manifest(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
     let session_id = req
         .body
         .get("sessionId")
@@ -2057,7 +2059,7 @@ async fn rum_replay_chunks(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
     let session_id = req
         .body
         .get("sessionId")
@@ -2091,7 +2093,7 @@ async fn rum_replay_heartbeat(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
     let session_id = req
         .body
         .get("sessionId")
@@ -2125,7 +2127,7 @@ async fn rum_replay_views(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
     let session_id = req
         .body
         .get("sessionId")
@@ -2151,7 +2153,7 @@ async fn rum_replay_for_exception(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
     let fingerprint = req
         .body
         .get("fingerprint")
@@ -2180,7 +2182,7 @@ async fn rum_replay_ingest_status(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
     let mut stmt = Statement::from_sql(
         "SELECT count() AS sessionCount, max(startTime) AS lastIngestedAt FROM ",
     );
@@ -2203,7 +2205,7 @@ async fn rum_replay_target(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
     let trace_id = req
         .body
         .get("traceId")
@@ -2236,7 +2238,7 @@ async fn rum_pa_summary(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
     let mut stmt = Statement::from_sql(
         "SELECT count() AS totalEvents, uniqExact(sessionId) AS uniqueSessions, uniqExact(personKey) AS uniquePeople FROM ",
     );
@@ -2267,7 +2269,7 @@ async fn rum_pa_breakdown(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
     let by = req
         .body
         .get("by")
@@ -2296,7 +2298,7 @@ async fn rum_pa_people(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
     let mut stmt = Statement::from_sql(
         "SELECT personKey, count() AS eventCount, uniqExact(sessionId) AS sessionCount, max(time) AS lastSeenAt FROM ",
     );
@@ -2316,7 +2318,7 @@ async fn rum_pa_person(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
     let person_key = req
         .body
         .get("personKey")
@@ -2347,7 +2349,7 @@ async fn rum_pa_event_names(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
     let mut stmt = Statement::from_sql("SELECT name, count() AS count FROM ");
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".RumProductAnalyticsEventV1");
@@ -2381,7 +2383,7 @@ async fn rum_pa_event_properties(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
     let mut stmt =
         Statement::from_sql("SELECT DISTINCT arrayJoin(mapKeys(properties)) AS propertyKey FROM ");
     stmt.push_identifier(st.client.database());
@@ -2408,7 +2410,7 @@ async fn rum_pa_funnel(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
     let steps = extract_opt_string_vec(&req.body, "steps").unwrap_or_default();
     if steps.is_empty() {
         return Err(AnalyticsApiError::BadData(
@@ -2438,7 +2440,7 @@ async fn rum_pa_retention(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
+    let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT).await?;
     let mut stmt = Statement::from_sql(
         "SELECT toStartOfDay(time) AS cohortDay, uniqExact(personKey) AS activePeople FROM ",
     );
@@ -2462,7 +2464,7 @@ async fn service_dependency_timeseries(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE)?;
+    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
     let caller_id = req
         .body
         .get("callerServiceId")
@@ -2529,7 +2531,7 @@ async fn service_operational_status(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE)?;
+    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
     let service_ids = extract_opt_string_vec(&req.body, "serviceIds").unwrap_or_default();
     let allowed = if service_ids.is_empty() {
         Vec::new()
@@ -2559,7 +2561,7 @@ async fn receiving_gaps(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_METRIC)?;
+    let req = prepare_signal_request(&h, b, SIG_METRIC).await?;
     if req.end <= req.start {
         return Err(AnalyticsApiError::BadData(
             "endsAt must be after startsAt.".into(),
@@ -2592,7 +2594,7 @@ async fn network_traffic_summary(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_NETFLOW)?;
+    let req = prepare_signal_request(&h, b, SIG_NETFLOW).await?;
     let mut stmt = Statement::from_sql(
         "SELECT sourceIp, destinationIp, protocol, sum(bytes) AS totalBytes, sum(packets) AS totalPackets FROM ",
     );
@@ -2612,7 +2614,7 @@ async fn network_traffic_find_address(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_NETFLOW)?;
+    let req = prepare_signal_request(&h, b, SIG_NETFLOW).await?;
     let query_text = req
         .body
         .get("query")
@@ -2645,7 +2647,7 @@ async fn network_traffic_usage_summary(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_NET_USAGE)?;
+    let req = prepare_signal_request(&h, b, SIG_NET_USAGE).await?;
     let mut stmt = Statement::from_sql(
         "SELECT kind, sum(receivedBytes) AS receivedBytes, sum(sentBytes) AS sentBytes FROM ",
     );
@@ -2665,7 +2667,7 @@ async fn network_traffic_usage_list(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_NET_USAGE)?;
+    let req = prepare_signal_request(&h, b, SIG_NET_USAGE).await?;
     let limit = req
         .body
         .get("limit")

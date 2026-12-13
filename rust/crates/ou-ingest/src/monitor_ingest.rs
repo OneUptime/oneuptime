@@ -7,7 +7,7 @@ use crate::probe_ingest::WrongKeyLimiter;
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
     ct_eq_bytes, decode_http_body, header_str, json_error, json_error_with_retry_after, sha256_hex,
-    wrong_key_client, WireCodecError,
+    wrong_key_client, ClientPeer, WireCodecError,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -663,6 +663,7 @@ async fn handle_incoming_request(
     method: Method,
     Path(secret_key): Path<String>,
     Query(query): Query<HashMap<String, String>>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -698,7 +699,7 @@ async fn handle_incoming_request(
 
     if let Some(ref policy) = monitor_policy {
         if policy.require_secret {
-            let bucket = wrong_key_client(&headers, &state.client_ip)
+            let bucket = wrong_key_client(&headers, peer, &state.client_ip)
                 .map(|client| format!("incoming-secret:{client}:{trimmed_key}"));
 
             if let Some(retry_after) = bucket

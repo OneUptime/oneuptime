@@ -7,9 +7,12 @@
 //! from the stores. A caller is never what the request's headers claim it is.
 //!
 //! Every route takes a [`RequestCaller`]: the request's headers, and the
-//! caller the state's [`CallerResolver`] found behind them. ou-analytics-api
-//! ships [`AuthenticatedCallers`], which resolves through ou-base-api's
-//! [`authenticate_request`].
+//! state's [`CallerResolver`]. A route asks it for its caller with the
+//! request's body, which can name the project, and the table it reads, whose
+//! read scope the caller is narrowed to. ou-analytics-api ships
+//! [`AuthenticatedCallers`], which resolves through ou-base-api's
+//! [`authenticate_request`] and reads read scopes from Postgres
+//! ([`ReadScopes`]).
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -18,40 +21,57 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::extract::{FromRequestParts, Query};
 use axum::http::request::Parts;
-use axum::http::HeaderValue;
+use axum::http::{HeaderValue, Request};
 use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
-use ou_db_pg::{
-    DbError, InteractionProps, PermissionScope, UserPermission, UserTenantAccessPermission,
-};
+use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
+use ou_schema_ir::ChTableDescriptor;
 use ou_wire::HEADER_API_KEY;
+use serde_json::Value;
 
-use crate::scope::{extract_api_key_from_headers, CallerContext};
+use crate::read_scope::{ReadScopes, ResourceScopeStore};
+use crate::scope::{extract_api_key_from_headers, CallerContext, OperationKind};
 use crate::{AnalyticsApiError, AnalyticsApiState};
 
 /// Finds who is calling: the port of `UserMiddleware.getUserMiddleware`.
 #[async_trait]
 pub trait CallerResolver: Send + Sync {
-    /// The caller behind the credentials `request` carries.
-    async fn resolve_caller(&self, request: &Parts) -> Result<CallerContext, AnalyticsApiError>;
+    /// The caller behind the credentials `request` carries. `body` is the
+    /// request's JSON body: its `projectId` names the project when nothing
+    /// else does (`ProjectMiddleware.getProjectId`).
+    async fn resolve_caller(
+        &self,
+        request: &Parts,
+        body: Option<&Value>,
+    ) -> Result<CallerContext, AnalyticsApiError>;
+
+    /// `caller`, with what it may reach of `table` for `op` filled in. A
+    /// resolver whose callers carry their scopes already leaves them be.
+    async fn scope_to_table(
+        &self,
+        caller: CallerContext,
+        _table: &ChTableDescriptor,
+        _op: OperationKind,
+    ) -> Result<CallerContext, AnalyticsApiError> {
+        Ok(caller)
+    }
 }
 
-/// Resolves callers through ou-base-api's [`authenticate_request`].
-///
-/// What the resolver cannot tell yet is read so that it grants nothing: a
-/// grant limited to labels or to what the caller owns reaches no record (the
-/// records it reaches are Postgres's to name), a block row blocks its
-/// permission outright, a request across projects holds a permission only
-/// where every project it reads grants it, and the company AI tool services a
-/// caller may not read are unknown, so such a caller reads no span.
+/// Resolves callers through ou-base-api's [`authenticate_request`], and reads
+/// what their grants reach of each table from Postgres ([`ReadScopes`]).
 #[derive(Clone)]
 pub struct AuthenticatedCallers {
     resolver: Arc<dyn AuthResolver>,
+    scopes: Arc<ReadScopes>,
 }
 
 impl AuthenticatedCallers {
-    /// Tells callers apart with `resolver`.
-    pub fn new(resolver: Arc<dyn AuthResolver>) -> Self {
-        Self { resolver }
+    /// Tells callers apart with `resolver`, and looks up what their grants
+    /// name in `store`.
+    pub fn new(resolver: Arc<dyn AuthResolver>, store: Arc<dyn ResourceScopeStore>) -> Self {
+        Self {
+            resolver,
+            scopes: Arc::new(ReadScopes::new(store)),
+        }
     }
 }
 
@@ -65,7 +85,11 @@ impl fmt::Debug for AuthenticatedCallers {
 
 #[async_trait]
 impl CallerResolver for AuthenticatedCallers {
-    async fn resolve_caller(&self, request: &Parts) -> Result<CallerContext, AnalyticsApiError> {
+    async fn resolve_caller(
+        &self,
+        request: &Parts,
+        body: Option<&Value>,
+    ) -> Result<CallerContext, AnalyticsApiError> {
         let mut headers = request.headers.clone();
         // Prometheus and Loki clients send the project API key as a bearer token
         // or a basic-auth password (`CompatibleQueryAuthorization`).
@@ -82,12 +106,21 @@ impl CallerResolver for AuthenticatedCallers {
             path_params: HashMap::new(),
             query_params,
             headers,
-            body: None,
+            body: body.and_then(Value::as_object).cloned(),
         };
         let props = authenticate_request(self.resolver.as_ref(), &input)
             .await
             .map_err(refused_by_auth)?;
         Ok(caller_of(&props))
+    }
+
+    async fn scope_to_table(
+        &self,
+        caller: CallerContext,
+        table: &ChTableDescriptor,
+        op: OperationKind,
+    ) -> Result<CallerContext, AnalyticsApiError> {
+        self.scopes.scope_to_table(caller, table, op).await
     }
 }
 
@@ -100,7 +133,9 @@ fn refused_by_auth(err: DbError) -> AnalyticsApiError {
     }
 }
 
-/// The caller `props` describe, in the terms the analytics checks read.
+/// The caller `props` describe, in the terms the analytics checks read: what
+/// its rows grant and block, and the rows themselves, project by project, for
+/// a table's read scope to be worked out from ([`ReadScopes`]).
 fn caller_of(props: &InteractionProps) -> CallerContext {
     let mut caller = CallerContext {
         tenant_id: props.normalized_tenant_id(),
@@ -110,7 +145,6 @@ fn caller_of(props: &InteractionProps) -> CallerContext {
         is_root: props.is_root,
         is_master_admin: props.is_master_admin,
         can_write: !props.is_read_only_credential,
-        llm_restricted_services_unknown: true,
         ..CallerContext::default()
     };
     if props.is_multi_tenant_request {
@@ -120,59 +154,62 @@ fn caller_of(props: &InteractionProps) -> CallerContext {
             .filter(|(_, access)| !access.is_sso_sign_in_awaited)
             .collect();
         projects.sort_by(|a, b| a.0.cmp(b.0));
-        let mut held: Option<BTreeSet<String>> = None;
         for (project_id, access) in projects {
             caller.allowed_project_ids.push(project_id.clone());
-            let (granted, blocked) = grants_of(&access.permissions);
-            caller.blocked_permissions.extend(blocked);
-            held = Some(match held {
-                None => granted,
-                Some(so_far) => so_far.intersection(&granted).cloned().collect(),
-            });
+            // Each project's blocks are weighed in its own check, table by table.
+            caller.permissions.extend(grants_of(&access.permissions).0);
+            caller
+                .permission_rows
+                .insert(project_id.clone(), access.permissions.clone());
         }
-        caller.permissions = held.unwrap_or_default();
-    } else if let Some(access) = caller
-        .tenant_id
-        .as_deref()
-        .and_then(|tenant| props.tenant_access(tenant))
-    {
-        let (granted, blocked) = grants_of(&access.permissions);
-        caller.permissions = granted;
-        caller.blocked_permissions = blocked;
+    } else if let Some(tenant) = caller.tenant_id.clone() {
+        if let Some(access) = props.tenant_access(&tenant) {
+            let (granted, blocked) = grants_of(&access.permissions);
+            caller.permissions = granted;
+            caller.blocked_permissions = blocked;
+            caller
+                .permission_rows
+                .insert(tenant, access.permissions.clone());
+        }
     }
     caller
 }
 
-/// The permissions `rows` grant on every record of their project, and the
-/// permissions they block anywhere.
+/// The permissions an allow row of `rows` grants, whatever labels or owners
+/// narrow it, and those a block with no labels takes away
+/// (`HeldPermissions.allowed` and `.blocked`).
 fn grants_of(rows: &[UserPermission]) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut granted = BTreeSet::new();
     let mut blocked = BTreeSet::new();
-    for row in rows {
-        if row.is_block_permission {
-            blocked.insert(row.permission.clone());
-        } else if reaches_every_record(row) {
+    for row in rows.iter().filter(|row| !row.permission.is_empty()) {
+        if !row.is_block_permission {
             granted.insert(row.permission.clone());
+        } else if row.label_ids.is_empty() {
+            blocked.insert(row.permission.clone());
         }
     }
     (granted, blocked)
 }
 
-/// Whether a grant is limited by neither labels nor ownership.
-fn reaches_every_record(row: &UserPermission) -> bool {
-    row.label_ids.is_empty() && matches!(row.scope, None | Some(PermissionScope::All))
-}
-
-/// Who sent a route's request: [`RequestCaller::caller`] gives the caller, or
-/// the refusal resolving it met, where the route asks.
+/// Who sent a route's request: [`RequestCaller::caller_for`] gives the
+/// caller, narrowed to a table, or the refusal resolving it met, where the
+/// route asks.
 pub struct RequestCaller {
-    caller: Result<CallerContext, AnalyticsApiError>,
+    request: Parts,
+    callers: Arc<dyn CallerResolver>,
 }
 
 impl RequestCaller {
-    /// Who sent the request, or why that could not be told.
-    pub fn caller(&self) -> Result<CallerContext, AnalyticsApiError> {
-        self.caller.clone()
+    /// Who sent the request, with `body` (its JSON body, which can name the
+    /// project), and what of `table` they may reach for `op`.
+    pub async fn caller_for(
+        &self,
+        body: Option<&Value>,
+        table: &ChTableDescriptor,
+        op: OperationKind,
+    ) -> Result<CallerContext, AnalyticsApiError> {
+        let caller = self.callers.resolve_caller(&self.request, body).await?;
+        self.callers.scope_to_table(caller, table, op).await
     }
 }
 
@@ -190,8 +227,15 @@ impl FromRequestParts<Arc<AnalyticsApiState>> for RequestCaller {
         parts: &mut Parts,
         state: &Arc<AnalyticsApiState>,
     ) -> Result<Self, Self::Rejection> {
+        // What the caller is told apart by: the request line and headers.
+        let (mut request, ()) = Request::new(()).into_parts();
+        request.method = parts.method.clone();
+        request.uri = parts.uri.clone();
+        request.version = parts.version;
+        request.headers = parts.headers.clone();
         Ok(Self {
-            caller: state.callers.resolve_caller(parts).await,
+            request,
+            callers: Arc::clone(&state.callers),
         })
     }
 }
@@ -199,6 +243,7 @@ impl FromRequestParts<Arc<AnalyticsApiState>> for RequestCaller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::PermissionScope;
 
     fn grant(permission: &str) -> UserPermission {
         UserPermission {
@@ -219,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn only_grants_that_reach_every_record_are_held() {
+    fn every_allow_row_grants_and_only_blocks_with_no_labels_block() {
         let labelled = UserPermission {
             label_ids: vec!["l-1".to_string()],
             ..grant("ReadTelemetryServiceLog")
@@ -228,48 +273,53 @@ mod tests {
             scope: Some(PermissionScope::Owned),
             ..grant("ReadTelemetryServiceTraces")
         };
-        let by_labels = UserPermission {
-            scope: Some(PermissionScope::Labels),
+        let labelled_block = UserPermission {
+            is_block_permission: true,
+            label_ids: vec!["l-2".to_string()],
             ..grant("ReadTelemetryServiceMetrics")
-        };
-        let everywhere = UserPermission {
-            scope: Some(PermissionScope::All),
-            ..grant("ProjectMember")
         };
         let block = UserPermission {
             is_block_permission: true,
-            label_ids: vec!["l-2".to_string()],
-            ..grant("ReadTelemetryServiceLog")
+            ..grant("DeleteLog")
         };
         let (granted, blocked) = grants_of(&[
             labelled,
             owned,
-            by_labels,
-            everywhere,
+            labelled_block,
             block,
-            grant("ReadLog"),
+            grant(""),
+            grant("ProjectMember"),
         ]);
         assert_eq!(
             granted.into_iter().collect::<Vec<_>>(),
-            vec!["ProjectMember".to_string(), "ReadLog".to_string()]
+            vec![
+                "ProjectMember".to_string(),
+                "ReadTelemetryServiceLog".to_string(),
+                "ReadTelemetryServiceTraces".to_string()
+            ]
         );
         assert_eq!(
             blocked.into_iter().collect::<Vec<_>>(),
-            vec!["ReadTelemetryServiceLog".to_string()]
+            vec!["DeleteLog".to_string()]
         );
     }
 
     #[test]
-    fn across_projects_a_permission_is_held_only_where_every_project_grants_it() {
+    fn across_projects_each_project_keeps_its_own_rows() {
         let mut props = InteractionProps::for_user("u-1", None::<String>);
         props.is_multi_tenant_request = true;
+        let block = UserPermission {
+            is_block_permission: true,
+            ..grant("ProjectMember")
+        };
         props.user_tenant_access_permission.insert(
             "p-2".to_string(),
-            access(vec![grant("ReadLog"), grant("ProjectMember")], false),
+            access(vec![grant("ReadLog"), block.clone()], false),
         );
-        props
-            .user_tenant_access_permission
-            .insert("p-1".to_string(), access(vec![grant("ReadLog")], false));
+        props.user_tenant_access_permission.insert(
+            "p-1".to_string(),
+            access(vec![grant("ProjectMember")], false),
+        );
         props
             .user_tenant_access_permission
             .insert("p-3".to_string(), access(vec![grant("ProjectOwner")], true));
@@ -277,12 +327,14 @@ mod tests {
         assert_eq!(caller.allowed_project_ids, vec!["p-1", "p-2"]);
         assert_eq!(
             caller.permissions.into_iter().collect::<Vec<_>>(),
-            vec!["ReadLog".to_string()]
+            vec!["ProjectMember".to_string(), "ReadLog".to_string()]
         );
-        assert!(caller.llm_restricted_services_unknown);
-
-        props.user_tenant_access_permission.clear();
-        assert!(caller_of(&props).permissions.is_empty());
+        assert!(caller.blocked_permissions.is_empty());
+        assert_eq!(
+            caller.permission_rows.get("p-2"),
+            Some(&vec![grant("ReadLog"), block])
+        );
+        assert!(!caller.permission_rows.contains_key("p-3"));
     }
 
     #[test]
@@ -294,7 +346,7 @@ mod tests {
         };
         props.user_tenant_access_permission.insert(
             "p-1".to_string(),
-            access(vec![grant("ReadLog"), block], false),
+            access(vec![grant("ReadLog"), block.clone()], false),
         );
         let caller = caller_of(&props);
         assert_eq!(caller.tenant_id.as_deref(), Some("p-1"));
@@ -306,13 +358,23 @@ mod tests {
             caller.blocked_permissions.into_iter().collect::<Vec<_>>(),
             vec!["DeleteLog".to_string()]
         );
+        assert_eq!(
+            caller.permission_rows.get("p-1"),
+            Some(&vec![grant("ReadLog"), block])
+        );
         assert!(caller.allowed_project_ids.is_empty());
+
+        // A request that names no project holds nothing.
+        let nowhere = caller_of(&InteractionProps::for_user("u-3", None::<String>));
+        assert!(nowhere.permissions.is_empty());
+        assert!(nowhere.permission_rows.is_empty());
 
         // A project the caller holds nothing in grants nothing.
         let stranger = caller_of(&InteractionProps::for_user("u-2", Some("P-9")));
         assert_eq!(stranger.tenant_id.as_deref(), Some("p-9"));
         assert!(stranger.permissions.is_empty());
         assert!(stranger.blocked_permissions.is_empty());
+        assert!(stranger.permission_rows.is_empty());
     }
 
     #[test]
@@ -327,14 +389,23 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn nothing_of_a_resolver_or_a_request_is_printed() -> Result<(), Box<dyn std::error::Error>> {
-        let resolver = AuthenticatedCallers::new(Arc::new(ou_base_api::InMemoryAuthResolver::new(
-            concat!("jwt", "-", "secret"),
-        )));
+    #[tokio::test]
+    async fn nothing_of_a_resolver_or_a_request_is_printed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // A pool that never connects: nothing here reads the database.
+        let pool =
+            sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://127.0.0.1:1/none")?;
+        let resolver = Arc::new(AuthenticatedCallers::new(
+            Arc::new(ou_base_api::InMemoryAuthResolver::new(concat!(
+                "jwt", "-", "secret"
+            ))),
+            Arc::new(crate::read_scope::PgResourceScopeStore::new(pool)),
+        ));
         assert_eq!(format!("{resolver:?}"), "AuthenticatedCallers { .. }");
+        let (request, ()) = Request::new(()).into_parts();
         let request = RequestCaller {
-            caller: Ok(CallerContext::default()),
+            request,
+            callers: resolver,
         };
         assert_eq!(format!("{request:?}"), "RequestCaller { .. }");
         Ok(())

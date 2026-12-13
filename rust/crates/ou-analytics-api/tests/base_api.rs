@@ -727,7 +727,14 @@ async fn a_created_row_is_stamped_as_node_stamps_it() -> Result<(), Box<dyn std:
     )
     .await?;
     assert_eq!(row["retentionDate"], "2030-01-01 00:00:00");
-    let cost = create("/cloud-cost", hdrs.to_vec(), json!({"service": "EC2"})).await?;
+    // Nobody but the server writes cloud costs (CloudCost's create list is
+    // empty), so a master admin writes this one.
+    let server = vec![
+        ("tenantid", TEST_TENANT_ID),
+        ("x-ou-user-id", "33333333-3333-3333-3333-333333333333"),
+        ("x-ou-is-master-admin", "true"),
+    ];
+    let cost = create("/cloud-cost", server, json!({"service": "EC2"})).await?;
     assert!(cost.get("retentionDate").is_none());
     assert_eq!(
         cost["_id"]
@@ -1265,25 +1272,37 @@ async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn st
         send_json(&router, Method::POST, "/logs", &hdrs, Some(json!("nope"))).await?;
     assert_eq!(st_cr_bad, StatusCode::BAD_REQUEST);
 
-    // AuditLogV2 (non-owned-through) update & delete
-    let (st_au_upd, _) = send_json(
-        &router,
-        Method::PUT,
-        "/audit-log/33333333-3333-3333-3333-333333333333",
-        &hdrs,
-        Some(json!({"data": {"resourceName": "Renamed"}})),
-    )
-    .await?;
-    assert_eq!(st_au_upd, StatusCode::OK);
-    let (st_au_del, _) = send_json(
-        &router,
-        Method::DELETE,
-        "/audit-log/33333333-3333-3333-3333-333333333333",
-        &hdrs,
-        None,
-    )
-    .await?;
-    assert_eq!(st_au_del, StatusCode::OK);
+    // AuditLogV2 (non-owned-through) update & delete: nobody may (its update
+    // and delete lists are empty), so an owner is refused and only a master
+    // admin gets through.
+    let master_admin = [
+        ("tenantid", TEST_TENANT_ID),
+        ("x-ou-user-id", "33333333-3333-3333-3333-333333333333"),
+        ("x-ou-is-master-admin", "true"),
+    ];
+    for (headers, expected) in [
+        (&hdrs[..], StatusCode::UNPROCESSABLE_ENTITY),
+        (&master_admin[..], StatusCode::OK),
+    ] {
+        let (st_au_upd, _) = send_json(
+            &router,
+            Method::PUT,
+            "/audit-log/33333333-3333-3333-3333-333333333333",
+            headers,
+            Some(json!({"data": {"resourceName": "Renamed"}})),
+        )
+        .await?;
+        assert_eq!(st_au_upd, expected);
+        let (st_au_del, _) = send_json(
+            &router,
+            Method::DELETE,
+            "/audit-log/33333333-3333-3333-3333-333333333333",
+            headers,
+            None,
+        )
+        .await?;
+        assert_eq!(st_au_del, expected);
+    }
 
     // CloudCost validation errors: tag without tagKey, bad cloudAccountIds UUID, reversed dates, bad period, >400d export
     for bad_payload in [

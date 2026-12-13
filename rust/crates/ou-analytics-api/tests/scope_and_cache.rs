@@ -6,9 +6,10 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use common::parse_caller_headers;
 use ou_analytics_api::scope::{
     authorize_and_scope_query, check_create_row_scope, extract_api_key_from_headers,
-    extract_requested_ids, owned_through_for_table, required_table_permissions, CallerContext,
-    OperationKind, ScopeError, SnappedWindowBucket, SnappedWindowCache, TelemetryReadScope,
-    TelemetryServiceFilter, MIN_AGGREGATE_CACHE_TTL_SECS, NO_RESOURCE_ID, OWNED_THROUGH_REGISTRY,
+    extract_requested_ids, granting_table_permissions, owned_through_for_table,
+    required_table_permissions, table_wildcard, CallerContext, OperationKind, ScopeError,
+    SnappedWindowBucket, SnappedWindowCache, TelemetryReadScope, TelemetryServiceFilter,
+    MIN_AGGREGATE_CACHE_TTL_SECS, NO_RESOURCE_ID, OWNED_THROUGH_REGISTRY,
 };
 use ou_db_ch::Statement;
 use ou_schema_ir::{ch_tables, find_ch_table};
@@ -891,50 +892,86 @@ fn every_analytics_table_is_scoped_to_the_callers_project_root_included(
     row.insert("primaryEntityId".into(), json!("svc-anything"));
     check_create_row_scope(&root, log_table, &row)?;
 
-    // Each operation's grants, read's alone including the operational ones.
-    let expected = |op: OperationKind, extra: &[&str]| {
-        let mut perms = vec![
-            "ProjectOwner".to_string(),
-            "ProjectAdmin".to_string(),
-            format!("{}Log", op_prefix(op)),
-            format!("{}ProjectLog", op_prefix(op)),
-        ];
-        perms.extend(extra.iter().map(|p| p.to_string()));
+    // Each operation's grants: the Log model's own lists in Node, and the
+    // operational wildcard of each.
+    let log = |extra: &[&str]| {
+        let mut perms: Vec<String> = ["ProjectOwner", "ProjectAdmin"]
+            .iter()
+            .chain(extra)
+            .map(ToString::to_string)
+            .collect();
+        perms.dedup();
         perms
     };
-    assert_eq!(
-        required_table_permissions(log_table, OperationKind::Read),
-        expected(
+    for (op, list, wildcard) in [
+        (
             OperationKind::Read,
-            &[
+            log(&[
                 "ProjectMember",
-                "ReadAllOperationalResources",
-                "ReadAllProjectResources"
-            ]
-        )
-    );
-    assert_eq!(
-        required_table_permissions(log_table, OperationKind::Create),
-        expected(OperationKind::Create, &["CreateAllProjectResources"])
-    );
-    assert_eq!(
-        required_table_permissions(log_table, OperationKind::Update),
-        expected(OperationKind::Update, &["EditAllProjectResources"])
-    );
-    assert_eq!(
-        required_table_permissions(log_table, OperationKind::Delete),
-        expected(OperationKind::Delete, &["DeleteAllProjectResources"])
-    );
-    Ok(())
-}
-
-fn op_prefix(op: OperationKind) -> &'static str {
-    match op {
-        OperationKind::Read => "Read",
-        OperationKind::Create => "Create",
-        OperationKind::Update => "Edit",
-        OperationKind::Delete => "Delete",
+                "Viewer",
+                "TelemetryAdmin",
+                "TelemetryMember",
+                "TelemetryViewer",
+                "ReadTelemetryServiceLog",
+            ]),
+            "ReadAllOperationalResources",
+        ),
+        (
+            OperationKind::Create,
+            log(&[
+                "ProjectMember",
+                "TelemetryAdmin",
+                "TelemetryMember",
+                "CreateTelemetryServiceLog",
+            ]),
+            "CreateAllOperationalResources",
+        ),
+        (
+            OperationKind::Update,
+            log(&[
+                "ProjectMember",
+                "TelemetryAdmin",
+                "TelemetryMember",
+                "EditTelemetryServiceLog",
+            ]),
+            "EditAllOperationalResources",
+        ),
+        (
+            OperationKind::Delete,
+            log(&[
+                "ProjectMember",
+                "TelemetryAdmin",
+                "TelemetryMember",
+                "DeleteTelemetryServiceLog",
+            ]),
+            "DeleteAllOperationalResources",
+        ),
+    ] {
+        let sorted = |mut perms: Vec<String>| {
+            perms.sort();
+            perms
+        };
+        let list = sorted(list);
+        assert_eq!(sorted(required_table_permissions(log_table, op)), list);
+        assert_eq!(table_wildcard(log_table, op), Some(wildcard));
+        // The wildcard grants unless a block with no labels takes it away.
+        let granting = granting_table_permissions(log_table, op, &BTreeSet::new());
+        assert_eq!(granting.last().map(String::as_str), Some(wildcard));
+        let blocked = BTreeSet::from([wildcard.to_string()]);
+        assert_eq!(
+            sorted(granting_table_permissions(log_table, op, &blocked)),
+            list
+        );
     }
+    // A table nobody may write grants no wildcard, and one that is not
+    // operational has none.
+    let cloud_cost = find_ch_table("CloudCostV1").ok_or("cloud cost")?;
+    assert!(required_table_permissions(cloud_cost, OperationKind::Create).is_empty());
+    assert!(
+        granting_table_permissions(cloud_cost, OperationKind::Create, &BTreeSet::new()).is_empty()
+    );
+    assert_eq!(table_wildcard(cloud_cost, OperationKind::Read), None);
+    Ok(())
 }
 
 #[test]

@@ -1066,17 +1066,19 @@ async fn session_replay_all_error_codes_caps_and_directives() -> TestResult {
         .0,
         StatusCode::BAD_REQUEST
     );
+    // The validate probe needs no identifier: it says none was sent.
+    let (status, _, probe) = send(
+        &app,
+        Request::builder()
+            .uri("/session-replay/v1/validate")
+            .header("x-oneuptime-token", "br-edge")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .uri("/session-replay/v1/validate")
-                .header("x-oneuptime-token", "br-edge")
-                .body(Body::empty())?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
+        serde_json::from_slice::<Value>(&probe)?["appIdentifierProvided"],
+        false
     );
 
     // Oversized body > 2 MiB -> 413
@@ -1104,7 +1106,7 @@ async fn session_replay_all_error_codes_caps_and_directives() -> TestResult {
                 .uri("/session-replay/v1/chunk")
                 .header("x-oneuptime-token", "br-edge")
                 .header("x-oneuptime-app-identifier", "ok-app")
-                .header("x-oneuptime-recorder-kind", "canvas-v99")
+                .header("x-oneuptime-replay-recorder-kind", "canvas-v99")
                 .body(Body::from("x"))?,
         )
         .await?
@@ -1119,7 +1121,7 @@ async fn session_replay_all_error_codes_caps_and_directives() -> TestResult {
                 .uri("/session-replay/v1/chunk")
                 .header("x-oneuptime-token", "br-edge")
                 .header("x-oneuptime-app-identifier", "ok-app")
-                .header("x-oneuptime-recorder-kind", "rn-view-tree")
+                .header("x-oneuptime-replay-recorder-kind", "rn-view-tree")
                 .header("x-oneuptime-mobile-app-identifier", "invalid_no_dot")
                 .body(Body::from("x"))?,
         )
@@ -1139,7 +1141,7 @@ async fn session_replay_all_error_codes_caps_and_directives() -> TestResult {
             .uri("/session-replay/v1/chunk")
             .header("x-oneuptime-token", "br-edge")
             .header("x-oneuptime-app-identifier", "ok-app")
-            .header("x-oneuptime-recorder-kind", "rn-view-tree")
+            .header("x-oneuptime-replay-recorder-kind", "rn-view-tree")
             .header("x-oneuptime-mobile-app-identifier", "com.example.app")
             .body(Body::from(bad_frame))?,
     )
@@ -1168,11 +1170,12 @@ async fn session_replay_all_error_codes_caps_and_directives() -> TestResult {
             .body(Body::from(snap_too_large))?,
     )
     .await?;
+    // Node's 422 names the error and says no more: the recorder drops the
+    // chunk and goes on.
     assert_eq!(st_422, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&b_422)?["directive"],
-        "continue"
-    );
+    let b_422 = serde_json::from_slice::<Value>(&b_422)?;
+    assert_eq!(b_422["error"], "snapshot-too-large");
+    assert_eq!(b_422.get("directive"), None);
 
     // 204 directives: disabled, budget-exhausted, not-sampled
     for (app_id, expected_reason) in [
@@ -1736,7 +1739,17 @@ async fn session_replay_schema_versions_legacy_payloads_and_validated_policies()
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             serde_json::from_slice::<Value>(&body)?,
-            json!({"valid": true, "projectId": "proj-v", "appIdentifier": app_id, "enabled": enabled})
+            json!({
+                "tokenProvided": true,
+                "valid": true,
+                "projectId": "proj-v",
+                "appIdentifierProvided": true,
+                "isSessionReplayEnabled": enabled,
+                "sessionReplayDisabledDetail": if enabled { Value::Null } else { json!("application-not-enabled") },
+                "isIngestEnabledOnThisInstance": true,
+                "keyType": "Server",
+                "message": "Ingestion token is valid.",
+            })
         );
     }
     Ok(())
@@ -1838,10 +1851,11 @@ async fn source_map_uploads_are_refused_and_answered_as_node_does() -> TestResul
             "Bundle a.js appears more than once in this request.".to_string(),
         ),
     ];
+    // Past the key check, Node's error handler answers them: `{ error }`.
     for (body, said) in refusals {
         let (status, answer) = upload(&app, body).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
-        assert_eq!(answer["message"], said);
+        assert_eq!(answer, json!({ "error": said }));
     }
 
     // Stored: the ".map" ending goes in any case, version 3.0 is 3, and the
@@ -1872,7 +1886,7 @@ async fn source_map_uploads_are_refused_and_answered_as_node_does() -> TestResul
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        answer["message"],
+        answer["error"],
         "This release already has 1 source maps and this upload would take it past the limit of 2 per release. Delete unused maps, use a new serviceVersion, or raise SOURCE_MAP_MAX_MAPS_PER_RELEASE."
     );
 
@@ -1905,10 +1919,12 @@ async fn source_map_uploads_are_refused_and_answered_as_node_does() -> TestResul
         source_map_upload(&service, &[("b.js.map", map)]),
     )
     .await?;
+    // The store's own error (a path, here) is not told to the uploader.
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(answer["message"]
-        .as_str()
-        .is_some_and(|m| m.starts_with("Failed to persist source map to blob store")));
+    assert_eq!(
+        answer,
+        json!({ "error": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment." })
+    );
     Ok(())
 }
 

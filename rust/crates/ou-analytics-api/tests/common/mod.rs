@@ -232,7 +232,11 @@ pub struct HeaderCallers;
 
 #[async_trait]
 impl CallerResolver for HeaderCallers {
-    async fn resolve_caller(&self, request: &Parts) -> Result<CallerContext, AnalyticsApiError> {
+    async fn resolve_caller(
+        &self,
+        request: &Parts,
+        _body: Option<&Value>,
+    ) -> Result<CallerContext, AnalyticsApiError> {
         Ok(parse_caller_headers(&request.headers)?)
     }
 }
@@ -314,8 +318,8 @@ pub fn parse_caller_headers(headers: &HeaderMap) -> Result<CallerContext, ScopeE
         writable_resource_ids,
         blocked_resource_ids,
         llm_restricted_service_ids,
-        llm_restricted_services_unknown: false,
         denied_columns,
+        ..CallerContext::default()
     })
 }
 

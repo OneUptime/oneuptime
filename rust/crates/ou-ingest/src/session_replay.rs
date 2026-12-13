@@ -3,9 +3,10 @@
 //! Offload with Transparent Legacy ClickHouse/Inline Base64 Fallback.
 
 use crate::auth::{
-    authenticate_telemetry_token, read_oneuptime_token, TelemetryAuthPolicy, TelemetryKeyStore,
+    authenticate_telemetry_token, read_oneuptime_token, KeyType, TelemetryIngestSurface,
+    TelemetryKeyStore,
 };
-use crate::wire::{gunzip_bounded, header_str, write_ch_rows, WireCodecError};
+use crate::wire::{gunzip_bounded, header_str, json_error, write_ch_rows, WireCodecError};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -17,6 +18,12 @@ use base64::Engine as _;
 use chrono::Utc;
 use ou_blob::{BlobError, BlobStore};
 use ou_db_ch::IngestBuffer;
+use ou_telemetry::auth::{
+    extract_ingestion_token, is_mobile_key_pinned_to_app, parse_session_replay_recorder_kind,
+    OriginAllowList, DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
+    HEADER_SESSION_REPLAY_APP_ID, HEADER_SESSION_REPLAY_MOBILE_APP_ID,
+    HEADER_SESSION_REPLAY_RECORDER_KIND, MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
+};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -45,7 +52,7 @@ pub const MAX_SESSION_REPLAY_CHUNK_OFFSET_MS: u64 = 273_600_000;
 pub const BLOB_OFFLOAD_THRESHOLD_BYTES: usize = 64 * 1024;
 
 /// Vary header attached to `GET /session-replay/v1/config`.
-pub const SESSION_REPLAY_CONFIG_VARY: &str = "Origin, x-oneuptime-token, x-oneuptime-app-identifier, x-oneuptime-recorder-kind, x-oneuptime-mobile-app-identifier";
+pub const SESSION_REPLAY_CONFIG_VARY: &str = "Origin, x-oneuptime-token, x-oneuptime-service-token, x-oneuptime-ingestion-key, x-oneuptime-app-identifier, x-oneuptime-user-ref, x-oneuptime-replay-recorder-kind, x-oneuptime-mobile-app-identifier";
 
 /// Structured parse error codes emitted by `SessionReplayEnvelopeParser`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -799,80 +806,34 @@ async fn session_replay_chunk(
     let origin = header_str(&headers, "origin");
     let key_policy = match authenticate_telemetry_token(
         state.key_store.as_ref(),
+        &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::BROWSER_ALLOWED,
-        origin,
+        TelemetryIngestSurface::SessionReplay,
     )
     .await
     {
         Ok(p) => p,
-        Err(refusal) => {
-            return (
-                refusal.status,
-                Json(json!({ "directive": "stop", "message": refusal.message })),
-            )
-                .into_response()
-        }
+        Err(refusal) => return json_error(refusal.status, refusal.message),
     };
 
     if body.len() > MAX_SESSION_REPLAY_CHUNK_BYTES {
         return (
             StatusCode::PAYLOAD_TOO_LARGE,
             Json(json!({
-                "directive": "continue",
-                "reason": "payload-too-large",
-                "message": format!("Chunk request exceeds {MAX_SESSION_REPLAY_CHUNK_BYTES} bytes."),
+                "error": "payload-too-large",
+                "message": format!(
+                    "A session replay chunk request may not exceed {MAX_SESSION_REPLAY_CHUNK_BYTES} bytes. Received at least {}.",
+                    body.len()
+                ),
             })),
         )
             .into_response();
     }
 
-    let app_id = header_str(&headers, "x-oneuptime-app-identifier")
-        .unwrap_or("")
-        .trim();
-    if app_id.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "directive": "stop",
-                "reason": "missing-app-identifier",
-                "message": "x-oneuptime-app-identifier header is required.",
-            })),
-        )
-            .into_response();
-    }
-
-    let recorder_kind = header_str(&headers, "x-oneuptime-recorder-kind")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("dom");
-    if recorder_kind != "dom" && recorder_kind != "rn-view-tree" {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "directive": "stop",
-                "reason": "unsupported-recorder-kind",
-                "message": "x-oneuptime-recorder-kind must be \"dom\" or \"rn-view-tree\".",
-            })),
-        )
-            .into_response();
-    }
-    if recorder_kind == "rn-view-tree" {
-        let mobile_id = header_str(&headers, "x-oneuptime-mobile-app-identifier")
-            .unwrap_or("")
-            .trim();
-        if mobile_id.is_empty() || !mobile_id.contains('.') {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "directive": "stop",
-                    "reason": "invalid-mobile-app-identifier",
-                    "message": "x-oneuptime-mobile-app-identifier must be a valid bundle/package ID.",
-                })),
-            )
-                .into_response();
-        }
-    }
+    let (app_id, recorder_kind) = match read_replay_headers(&headers) {
+        Ok(read) => read,
+        Err((error, message)) => return deterministic_rejection(error, &message),
+    };
 
     let app_policy = state
         .policies
@@ -921,23 +882,31 @@ async fn session_replay_chunk(
 
     let parsed = match SessionReplayEnvelopeParser::parse(&body, app_id) {
         Ok(ok) => ok,
-        Err(err) => {
-            let directive = if err.error.status_code() == StatusCode::UNPROCESSABLE_ENTITY {
-                "continue"
-            } else {
-                "stop"
-            };
+        // One chunk too big, or placed past any session: the next is fine.
+        Err(err) if err.error.status_code() == StatusCode::UNPROCESSABLE_ENTITY => {
             return (
-                err.error.status_code(),
-                Json(json!({
-                    "directive": directive,
-                    "reason": err.error.as_code(),
-                    "message": err.message,
-                })),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": err.error.as_code(), "message": err.message })),
             )
                 .into_response();
         }
+        Err(err) => return deterministic_rejection(err.error.as_code(), &err.message),
     };
+
+    // Every frame is the recorder the key check admitted: a request let in
+    // as one trust boundary is never stored as the other.
+    if parsed
+        .frames
+        .iter()
+        .any(|frame| frame.envelope.recorder_kind != recorder_kind)
+    {
+        return deterministic_rejection(
+            "recorder-kind-mismatch",
+            &format!(
+                "Every replay frame recorderKind must match the {HEADER_SESSION_REPLAY_RECORDER_KIND} request header ({recorder_kind})."
+            ),
+        );
+    }
 
     if app_policy.require_consent
         && parsed
@@ -999,31 +968,28 @@ async fn session_replay_config(
     headers: HeaderMap,
 ) -> Response {
     let token = read_oneuptime_token(&headers);
-    let origin = header_str(&headers, "origin");
     let key_policy = match authenticate_telemetry_token(
         state.key_store.as_ref(),
+        &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::BROWSER_ALLOWED,
-        origin,
+        TelemetryIngestSurface::SessionReplay,
     )
     .await
     {
         Ok(p) => p,
-        Err(refusal) => {
-            return (refusal.status, Json(json!({ "message": refusal.message }))).into_response()
-        }
+        Err(refusal) => return json_error(refusal.status, refusal.message),
     };
 
-    let app_id = header_str(&headers, "x-oneuptime-app-identifier")
-        .unwrap_or("")
-        .trim();
-    if app_id.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "message": "x-oneuptime-app-identifier header is required." })),
-        )
-            .into_response();
-    }
+    let (app_id, _) = match read_replay_headers(&headers) {
+        Ok(read) => read,
+        Err((error, message)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": error, "message": message })),
+            )
+                .into_response()
+        }
+    };
 
     let app_policy = state
         .policies
@@ -1076,63 +1042,145 @@ async fn session_replay_config(
     resp
 }
 
-/// Whether a recorder's key and application are good. Node's answer says
-/// more (tokenProvided, appIdentifierProvided, isSessionReplayEnabled,
-/// sessionReplayDisabledDetail, isIngestEnabledOnThisInstance, keyType and
-/// a message, with a missing application identifier not an error); that
-/// is not ported, and this answers `valid`, the project, the application
-/// and whether replay is enabled for it.
+/// Node's key-validity probe, mirroring `/otlp/v1/validate`: whether the
+/// chunk route would take this key, for an install script or a "Test your
+/// installation" panel. The key is held to what the ingest guard holds it
+/// to (`TelemetryIngestionKeyGuard.getRefusal`), but not to its origins:
+/// the probe is run from curl, CI or a settings page, none of which sends
+/// the recorder's Origin. A mobile key is held to the app it is pinned to.
 async fn session_replay_validate(
     State(state): State<SessionReplayState>,
     headers: HeaderMap,
 ) -> Response {
-    let token = read_oneuptime_token(&headers);
-    let origin = header_str(&headers, "origin");
-    let key_policy = match authenticate_telemetry_token(
-        state.key_store.as_ref(),
-        token.as_deref(),
-        TelemetryAuthPolicy::BROWSER_ALLOWED,
-        origin,
-    )
-    .await
-    {
-        Ok(p) => p,
-        Err(refusal) => {
-            return (
-                refusal.status,
-                Json(json!({ "valid": false, "message": refusal.message })),
-            )
-                .into_response()
-        }
+    let refused = |body: Value| (StatusCode::UNAUTHORIZED, Json(body)).into_response();
+    let Some(token) = extract_ingestion_token(&headers) else {
+        return refused(json!({
+            "tokenProvided": false,
+            "valid": false,
+            "message": "No ingestion token provided. Send it in the x-oneuptime-token header.",
+        }));
     };
-
-    let app_id = header_str(&headers, "x-oneuptime-app-identifier")
-        .unwrap_or("")
-        .trim();
-    if app_id.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "valid": false, "message": "Missing x-oneuptime-app-identifier." })),
-        )
-            .into_response();
+    let Some(key) = state.key_store.find_key_by_secret(&token).await else {
+        return refused(json!({
+            "tokenProvided": true,
+            "valid": false,
+            "message": "This ingestion token is unknown or has been revoked. Create or copy a live key from Project Settings > Telemetry & APM > Ingestion Keys, then update the recorder snippet.",
+        }));
+    };
+    let refusal = if !key.enabled {
+        Some(("disabled", DISABLED_INGESTION_KEY_MESSAGE))
+    } else if key.expired {
+        Some(("expired", EXPIRED_INGESTION_KEY_MESSAGE))
+    } else {
+        None
+    };
+    if let Some((reason, message)) = refusal {
+        return refused(json!({
+            "tokenProvided": true,
+            "valid": false,
+            "keyType": key.key_type,
+            "reason": reason,
+            "message": message,
+        }));
     }
 
-    let enabled = state
-        .policies
-        .read()
-        .get(&app_id.to_ascii_lowercase())
-        .is_none_or(|p| p.enabled);
+    let app_id = header_str(&headers, HEADER_SESSION_REPLAY_APP_ID)
+        .unwrap_or("")
+        .trim();
+    if key.key_type == KeyType::Mobile
+        && !app_id.is_empty()
+        && !is_mobile_key_pinned_to_app(key.pinned_service_name.as_deref(), Some(app_id))
+    {
+        return refused(json!({
+            "tokenProvided": true,
+            "valid": false,
+            "keyType": key.key_type,
+            "reason": "surface-not-allowed-for-mobile-key",
+            "message": MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
+        }));
+    }
+
+    // An application is made on first sight, so only one switched off has
+    // replay off.
+    let enabled = !app_id.is_empty()
+        && state
+            .policies
+            .read()
+            .get(&app_id.to_ascii_lowercase())
+            .is_none_or(|p| p.enabled);
+    let disabled_detail = (!app_id.is_empty() && !enabled).then_some("application-not-enabled");
 
     (
         StatusCode::OK,
         Json(json!({
+            "tokenProvided": true,
             "valid": true,
-            "projectId": key_policy.project_id,
-            "appIdentifier": app_id,
-            "enabled": enabled,
+            "projectId": key.project_id,
+            "appIdentifierProvided": !app_id.is_empty(),
+            "isSessionReplayEnabled": enabled,
+            "sessionReplayDisabledDetail": disabled_detail,
+            "isIngestEnabledOnThisInstance": true,
+            "keyType": key.key_type,
+            "message": "Ingestion token is valid.",
         })),
     )
         .into_response()
+}
+
+/// A request the recorder should give up on (Node's
+/// `sendDeterministicRejection`): 400, with a stop and why.
+fn deterministic_rejection(error: &str, message: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "error": error,
+            "message": message,
+            "directive": "stop",
+            "reason": error,
+            // No policy was resolved; 0 is "unknown" to the recorder.
+            "configEpoch": 0,
+        })),
+    )
+        .into_response()
+}
+
+/// The application and recorder a replay request names, as Node's chunk
+/// and config routes read them, or the refusal's code and words.
+pub(crate) fn read_replay_headers(
+    headers: &HeaderMap,
+) -> Result<(&str, &'static str), (&'static str, String)> {
+    let app_id = header_str(headers, HEADER_SESSION_REPLAY_APP_ID)
+        .unwrap_or("")
+        .trim();
+    if app_id.is_empty() {
+        return Err((
+            "missing-app-identifier",
+            format!(
+                "Send the RUM application identifier in the {HEADER_SESSION_REPLAY_APP_ID} header."
+            ),
+        ));
+    }
+    let Some(recorder_kind) = parse_session_replay_recorder_kind(headers) else {
+        return Err((
+            "unsupported-recorder-kind",
+            format!(
+                "The {HEADER_SESSION_REPLAY_RECORDER_KIND} header must be omitted, \"dom\", or \"rn-view-tree\"."
+            ),
+        ));
+    };
+    if recorder_kind == "rn-view-tree"
+        && header_str(headers, HEADER_SESSION_REPLAY_MOBILE_APP_ID)
+            .and_then(OriginAllowList::mobile_app_origin)
+            .is_none()
+    {
+        return Err((
+            "invalid-mobile-app-identifier",
+            format!(
+                "Send a valid Android package name or iOS bundle identifier in the {HEADER_SESSION_REPLAY_MOBILE_APP_ID} header."
+            ),
+        ));
+    }
+    Ok((app_id, recorder_kind))
 }
 
 async fn session_replay_loader_js(State(state): State<SessionReplayState>) -> Response {

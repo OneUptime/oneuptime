@@ -163,7 +163,9 @@ async fn handle_get_list(
     params: ListQueryParams,
     raw_body: Option<Value>,
 ) -> Result<Response, RouteError> {
-    let caller = headers.caller()?;
+    let caller = headers
+        .caller_for(raw_body.as_ref(), table, OperationKind::Read)
+        .await?;
     let safe_body = raw_body
         .map(|v| copy_safe_json_value(&v))
         .unwrap_or_else(|| json!({}));
@@ -241,7 +243,9 @@ async fn handle_aggregate(
     headers: RequestCaller,
     raw_body: Option<Value>,
 ) -> Result<Response, RouteError> {
-    let caller = headers.caller()?;
+    let caller = headers
+        .caller_for(raw_body.as_ref(), table, OperationKind::Read)
+        .await?;
     let safe_body = raw_body
         .map(|v| copy_safe_json_value(&v))
         .unwrap_or_else(|| json!({}));
@@ -400,7 +404,9 @@ async fn handle_count(
     headers: RequestCaller,
     raw_body: Option<Value>,
 ) -> Result<Response, RouteError> {
-    let caller = headers.caller()?;
+    let caller = headers
+        .caller_for(raw_body.as_ref(), table, OperationKind::Read)
+        .await?;
     let safe_body = raw_body
         .map(|v| copy_safe_json_value(&v))
         .unwrap_or_else(|| json!({}));
@@ -480,7 +486,9 @@ async fn handle_get_item(
     id: String,
     raw_body: Option<Value>,
 ) -> Result<Response, RouteError> {
-    let caller = headers.caller()?;
+    let caller = headers
+        .caller_for(raw_body.as_ref(), table, OperationKind::Read)
+        .await?;
     let safe_body = raw_body
         .map(|v| copy_safe_json_value(&v))
         .unwrap_or_else(|| json!({}));
@@ -529,7 +537,9 @@ async fn handle_create_item(
     headers: RequestCaller,
     raw_body: Value,
 ) -> Result<Response, RouteError> {
-    let caller = headers.caller()?;
+    let caller = headers
+        .caller_for(Some(&raw_body), table, OperationKind::Create)
+        .await?;
     let safe_body = copy_safe_json_value(&raw_body);
     let mut item = safe_body
         .as_object()
@@ -595,7 +605,9 @@ async fn handle_update_item(
     id: String,
     raw_body: Value,
 ) -> Result<Response, RouteError> {
-    let caller = headers.caller()?;
+    let caller = headers
+        .caller_for(Some(&raw_body), table, OperationKind::Update)
+        .await?;
     let safe_body = copy_safe_json_value(&raw_body);
     let mut data = safe_body
         .as_object()
@@ -658,7 +670,9 @@ async fn handle_delete_item(
     headers: RequestCaller,
     id: String,
 ) -> Result<Response, RouteError> {
-    let caller = headers.caller()?;
+    let caller = headers
+        .caller_for(None, table, OperationKind::Delete)
+        .await?;
     let mut write_query = Map::new();
     write_query.insert("_id".to_string(), Value::String(id.clone()));
     authorize_and_scope_query(&caller, table, OperationKind::Delete, &mut write_query, &[])?;
@@ -742,8 +756,8 @@ async fn handle_audit_log_related_record_names(
             "Audit Log ID is not valid.".to_string(),
         )));
     }
-    let caller = headers.caller()?;
     let table = schema_table("AuditLogV2")?;
+    let caller = headers.caller_for(None, table, OperationKind::Read).await?;
 
     let mut query = Map::new();
     query.insert("_id".to_string(), Value::String(id.clone()));
@@ -799,8 +813,10 @@ async fn handle_cloud_cost_breakdown(
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
 ) -> Result<Response, RouteError> {
-    let caller = headers.caller()?;
     let table = schema_table("CloudCostV1")?;
+    let caller = headers
+        .caller_for(Some(&raw_body), table, OperationKind::Read)
+        .await?;
 
     let safe_body = copy_safe_json_value(&raw_body);
     let body = safe_body.as_object().cloned().unwrap_or_default();
@@ -927,8 +943,10 @@ async fn handle_cloud_cost_export(
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
 ) -> Result<Response, RouteError> {
-    let caller = headers.caller()?;
     let table = schema_table("CloudCostV1")?;
+    let caller = headers
+        .caller_for(Some(&raw_body), table, OperationKind::Read)
+        .await?;
 
     let safe_body = copy_safe_json_value(&raw_body);
     let body = safe_body.as_object().cloned().unwrap_or_default();

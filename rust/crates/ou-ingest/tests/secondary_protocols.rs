@@ -2671,7 +2671,7 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
                 .uri("/session-replay/v1/events")
                 .header("x-oneuptime-token", "br-spec")
                 .header("x-oneuptime-app-identifier", "pa-gated")
-                .header("x-oneuptime-recorder-kind", "invalid")
+                .header("x-oneuptime-replay-recorder-kind", "invalid")
                 .body(Body::from("{}"))?,
         )
         .await?
@@ -2686,7 +2686,7 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
                 .uri("/session-replay/v1/events")
                 .header("x-oneuptime-token", "br-spec")
                 .header("x-oneuptime-app-identifier", "pa-gated")
-                .header("x-oneuptime-recorder-kind", "rn-view-tree")
+                .header("x-oneuptime-replay-recorder-kind", "rn-view-tree")
                 .header("x-oneuptime-mobile-app-identifier", "nodot")
                 .body(Body::from("{}"))?,
         )
@@ -2703,7 +2703,7 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
                     .uri("/session-replay/v1/events")
                     .header("x-oneuptime-token", "br-spec")
                     .header("x-oneuptime-app-identifier", "pa-gated")
-                    .header("x-oneuptime-recorder-kind", "rn-view-tree")
+                    .header("x-oneuptime-replay-recorder-kind", "rn-view-tree")
                     .header("x-oneuptime-mobile-app-identifier", "com.ok.app")
                     .body(Body::from(body))?,
             )
@@ -3533,7 +3533,8 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
         Some(json!("unknown-service"))
     );
 
-    // The queue size is 503 when the queue cannot be read.
+    // The queue size, when the queue cannot be read, is Node's error
+    // handler's answer: a 500 that says nothing of the store's error.
     state.job_enqueuer = Arc::new(DownQueue);
     let app = secondary::router(state);
     let (status, _, answer) = send(
@@ -3543,10 +3544,12 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
             .body(Body::empty())?,
     )
     .await?;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
-        serde_json::from_slice::<Value>(&answer)?["message"],
-        ou_ingest::auth::JobEnqueueError::Unavailable("down".to_string()).to_string()
+        (status, serde_json::from_slice::<Value>(&answer)?),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment." })
+        )
     );
     Ok(())
 }

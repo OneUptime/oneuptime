@@ -8,7 +8,7 @@ use ou_ingest::auth::MemoryIngestBuffer;
 use ou_ingest::auth::{
     authenticate_http, authenticate_telemetry_token, check_signal_shed_429, CloudStreamConnection,
     DeduplicationLedger, GcpOidcVerifier, IngestSignal, IoTDeviceCredential, JobEnqueuer, KeyType,
-    OidcClaims, PgJobEnqueuer, SheddingController, TelemetryAuthPolicy, TelemetryKeyPolicy,
+    OidcClaims, PgJobEnqueuer, SheddingController, TelemetryIngestSurface, TelemetryKeyPolicy,
     TelemetryKeyStore, TelemetryState,
 };
 use ou_ingest::wire::{
@@ -19,7 +19,11 @@ use ou_ingest::wire::{
     snappy_compress_block, snappy_decompress, verify_hmac_sha1_hex, verify_hmac_sha256_hex,
     write_ch_rows, write_rows_http, ProtoReader, ProtoWriter, WireCodecError,
 };
-use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_jobs::EnqueueJob;
+use ou_telemetry::auth::{
+    DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE, INVALID_INGESTION_TOKEN_MESSAGE,
+    MISSING_INGESTION_TOKEN_MESSAGE,
+};
 use serde_json::json;
 use std::io::Write;
 use std::time::Duration;
@@ -343,109 +347,118 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
     mob.key_type = KeyType::Mobile;
     store.upsert_key(mob);
 
-    // Token auth checks
+    // Token auth checks, in Node's order and words.
+    let none = HeaderMap::new();
+    let mut from_shop = HeaderMap::new();
+    from_shop.insert("origin", HeaderValue::from_static("https://shop.example"));
+    let mut from_app = HeaderMap::new();
+    from_app.insert(
+        "origin",
+        HeaderValue::from_static("https://app.example.com"),
+    );
+    let refusal = |headers: &HeaderMap, token: Option<&'static str>, surface| {
+        let store = store.clone();
+        let headers = headers.clone();
+        async move {
+            authenticate_telemetry_token(store.as_ref(), &headers, token, surface)
+                .await
+                .err()
+                .map(|r| (r.status, r.message))
+        }
+    };
     assert_eq!(
-        authenticate_telemetry_token(store.as_ref(), None, TelemetryAuthPolicy::SERVER_ONLY, None)
-            .await
-            .err()
-            .map(|r| r.status),
-        Some(StatusCode::UNAUTHORIZED)
+        refusal(&none, None, TelemetryIngestSurface::Fluent).await,
+        Some((
+            StatusCode::UNAUTHORIZED,
+            MISSING_INGESTION_TOKEN_MESSAGE.to_string()
+        ))
     );
     assert_eq!(
-        authenticate_telemetry_token(
-            store.as_ref(),
-            Some("unknown"),
-            TelemetryAuthPolicy::SERVER_ONLY,
-            None
-        )
-        .await
-        .err()
-        .map(|r| r.status),
-        Some(StatusCode::UNAUTHORIZED)
+        refusal(&none, Some("  "), TelemetryIngestSurface::Fluent).await,
+        Some((
+            StatusCode::UNAUTHORIZED,
+            MISSING_INGESTION_TOKEN_MESSAGE.to_string()
+        ))
     );
     assert_eq!(
-        authenticate_telemetry_token(
-            store.as_ref(),
-            Some("exp-secret"),
-            TelemetryAuthPolicy::SERVER_ONLY,
-            None
-        )
-        .await
-        .err()
-        .map(|r| r.status),
-        Some(StatusCode::UNAUTHORIZED)
+        refusal(&none, Some("unknown"), TelemetryIngestSurface::Fluent).await,
+        Some((
+            StatusCode::UNAUTHORIZED,
+            INVALID_INGESTION_TOKEN_MESSAGE.to_string()
+        ))
     );
     assert_eq!(
-        authenticate_telemetry_token(
-            store.as_ref(),
-            Some("dis-secret"),
-            TelemetryAuthPolicy::SERVER_ONLY,
-            None
-        )
-        .await
-        .err()
-        .map(|r| r.status),
-        Some(StatusCode::UNPROCESSABLE_ENTITY)
+        refusal(&none, Some("exp-secret"), TelemetryIngestSurface::Fluent).await,
+        Some((
+            StatusCode::UNAUTHORIZED,
+            EXPIRED_INGESTION_KEY_MESSAGE.to_string()
+        ))
     );
     assert_eq!(
-        authenticate_telemetry_token(
-            store.as_ref(),
+        refusal(&none, Some("dis-secret"), TelemetryIngestSurface::Fluent).await,
+        Some((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            DISABLED_INGESTION_KEY_MESSAGE.to_string()
+        ))
+    );
+    // A key both switched off and out of date is refused as switched off,
+    // so switching a leaked key off stops it whatever else is true of it.
+    let mut both = TelemetryKeyPolicy::browser("k-both", "proj-1", "both-secret");
+    both.enabled = false;
+    both.expired = true;
+    store.upsert_key(both);
+    assert_eq!(
+        refusal(&none, Some("both-secret"), TelemetryIngestSurface::Fluent).await,
+        Some((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            DISABLED_INGESTION_KEY_MESSAGE.to_string()
+        ))
+    );
+    // A browser key is refused naming the route it was sent to.
+    assert_eq!(
+        refusal(&from_shop, Some("br-secret"), TelemetryIngestSurface::Fluent).await,
+        Some((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "A browser ingestion key cannot be used for Fluentd / Fluent Bit ingest. Use a server ingestion key."
+                .to_string()
+        ))
+    );
+    assert_eq!(
+        refusal(
+            &from_shop,
             Some("br-secret"),
-            TelemetryAuthPolicy::SERVER_ONLY,
-            None
+            TelemetryIngestSurface::OtelTraces
         )
-        .await
-        .err()
-        .map(|r| r.status),
-        Some(StatusCode::UNPROCESSABLE_ENTITY)
-    );
-    assert!(authenticate_telemetry_token(
-        store.as_ref(),
-        Some("br-secret"),
-        TelemetryAuthPolicy::BROWSER_ALLOWED,
-        Some("https://shop.example")
-    )
-    .await
-    .is_ok());
-    assert!(authenticate_telemetry_token(
-        store.as_ref(),
-        Some("mob-secret"),
-        TelemetryAuthPolicy::BROWSER_ALLOWED,
+        .await,
         None
-    )
-    .await
-    .is_ok());
+    );
     assert_eq!(
-        authenticate_telemetry_token(
-            store.as_ref(),
+        refusal(
+            &none,
+            Some("mob-secret"),
+            TelemetryIngestSurface::OtelTraces
+        )
+        .await,
+        None
+    );
+    // A pinned key passes the key check; the routes that cannot take one
+    // refuse it themselves.
+    assert_eq!(
+        refusal(
+            &none,
             Some("pin-secret"),
-            TelemetryAuthPolicy::OPAMP,
-            None
+            TelemetryIngestSurface::HostCollectorManagement
         )
-        .await
-        .err()
-        .map(|r| r.status),
-        Some(StatusCode::UNPROCESSABLE_ENTITY)
-    );
-    assert_eq!(
-        authenticate_telemetry_token(
-            store.as_ref(),
-            Some("srv-secret"),
-            TelemetryAuthPolicy::SERVER_ONLY,
-            Some("https://evil.example")
-        )
-        .await
-        .err(),
+        .await,
         None
     );
-    assert!(authenticate_telemetry_token(
-        store.as_ref(),
-        Some("srv-secret"),
-        TelemetryAuthPolicy::SERVER_ONLY,
-        Some("https://app.example.com")
-    )
-    .await
-    .is_ok());
+    // A server key's allowed origins hold no request back.
+    for headers in [&none, &from_shop, &from_app] {
+        assert_eq!(
+            refusal(headers, Some("srv-secret"), TelemetryIngestSurface::Fluent).await,
+            None
+        );
+    }
 
     // Cluster key, IoT device, CloudStream, OIDC
     assert!(!store.verify_cluster_key("anything"));
@@ -513,13 +526,18 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
         let _ = ledger.claim(&format!("k-{i}"));
     }
 
-    // MemoryJobEnqueuer idempotency + failure toggle
-    let mut job = EnqueueJob::new("q1", json!({"x": 1}));
+    // MemoryJobEnqueuer idempotency + failure toggle; only the ingest
+    // queues are its backlog.
+    let mut job = EnqueueJob::new("probe-ingest", json!({"x": 1}));
     job.idempotency_key = Some("idem-1".to_string());
     assert_eq!(jobs.enqueue(&job).await?, Some(1));
     assert_eq!(jobs.enqueue(&job).await?, None);
+    assert_eq!(
+        jobs.enqueue(&EnqueueJob::new("Worker", json!({}))).await?,
+        Some(2)
+    );
     assert_eq!(jobs.backlog_size().await?, 1);
-    assert_eq!(jobs.snapshot().len(), 1);
+    assert_eq!(jobs.snapshot().len(), 2);
     jobs.set_fail_enqueue(true);
     assert!(jobs
         .enqueue(&EnqueueJob::new("q1", json!({})))
@@ -628,29 +646,36 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
         store.as_ref(),
         &empty_hdrs,
         Some("srv-secret"),
-        TelemetryAuthPolicy::SERVER_ONLY
+        TelemetryIngestSurface::Fluent
     )
     .await
     .is_ok());
-    assert!(authenticate_http(
+    let refused = authenticate_http(
         store.as_ref(),
         &empty_hdrs,
         None,
-        TelemetryAuthPolicy::SERVER_ONLY
+        TelemetryIngestSurface::Fluent,
     )
     .await
-    .is_err());
+    .err()
+    .ok_or("a request with no key was let in")?;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    let body = axum::body::to_bytes(refused.into_body(), 1 << 16).await?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body)?,
+        json!({ "message": MISSING_INGESTION_TOKEN_MESSAGE })
+    );
     shed.set_shed(IngestSignal::Metrics, Some(7));
-    assert!(check_signal_shed_429(&shed, IngestSignal::Metrics, "busy").is_err());
+    assert!(check_signal_shed_429(&shed, IngestSignal::Metrics).is_err());
     shed.set_shed(IngestSignal::Metrics, None);
-    assert!(check_signal_shed_429(&shed, IngestSignal::Metrics, "busy").is_ok());
+    assert!(check_signal_shed_429(&shed, IngestSignal::Metrics).is_ok());
 
     // PgJobEnqueuer wrapper (lazy pool exercises constructor, backlog_size, and JobError -> JobEnqueueError)
     let lazy_pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(20))
         .connect_lazy("postgres://user:pass@127.0.0.1:1/test")?;
-    let pg_enq = PgJobEnqueuer::new(PgJobQueue::new(lazy_pool));
-    assert_eq!(pg_enq.backlog_size().await?, 0);
+    let pg_enq = PgJobEnqueuer::new(lazy_pool);
+    assert!(pg_enq.backlog_size().await.is_err());
     assert!(pg_enq
         .enqueue(&EnqueueJob::new("q-test", json!({"k": "v"})))
         .await
@@ -887,10 +912,14 @@ async fn browser_and_mobile_keys_are_held_to_where_node_lets_them_write() -> Tes
     store.upsert_key(mobile);
 
     let refusal =
-        |token: &'static str, policy: TelemetryAuthPolicy, origin: Option<&'static str>| {
+        |token: &'static str, surface: TelemetryIngestSurface, origin: Option<&'static str>| {
             let store = store.clone();
             async move {
-                authenticate_telemetry_token(store.as_ref(), Some(token), policy, origin)
+                let mut headers = HeaderMap::new();
+                if let Some(origin) = origin {
+                    headers.insert("origin", HeaderValue::from_static(origin));
+                }
+                authenticate_telemetry_token(store.as_ref(), &headers, Some(token), surface)
                     .await
                     .err()
                     .map(|r| (r.status.as_u16(), r.message))
@@ -900,18 +929,18 @@ async fn browser_and_mobile_keys_are_held_to_where_node_lets_them_write() -> Tes
     // A browser key: from a page its allow list names, and only there.
     for origin in ["https://shop.example", "https://eu.shop.example"] {
         assert_eq!(
-            refusal("br-secret", TelemetryAuthPolicy::SENTRY, Some(origin)).await,
+            refusal("br-secret", TelemetryIngestSurface::Sentry, Some(origin)).await,
             None
         );
     }
     assert_eq!(
-        refusal("br-secret", TelemetryAuthPolicy::BROWSER_ALLOWED, None).await,
+        refusal("br-secret", TelemetryIngestSurface::OtelLogs, None).await,
         Some((422, "This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.".to_string()))
     );
     assert_eq!(
         refusal(
             "br-secret",
-            TelemetryAuthPolicy::SENTRY,
+            TelemetryIngestSurface::Sentry,
             Some("https://evil.example")
         )
         .await,
@@ -926,7 +955,7 @@ async fn browser_and_mobile_keys_are_held_to_where_node_lets_them_write() -> Tes
         assert_eq!(
             refusal(
                 token,
-                TelemetryAuthPolicy::SENTRY,
+                TelemetryIngestSurface::Sentry,
                 Some("https://shop.example")
             )
             .await
@@ -935,21 +964,22 @@ async fn browser_and_mobile_keys_are_held_to_where_node_lets_them_write() -> Tes
         );
     }
     assert_eq!(
-        refusal("br-secret", TelemetryAuthPolicy::SERVER_ONLY, Some("https://shop.example")).await,
-        Some((422, "A browser ingestion key cannot be used for this ingest endpoint. Use a server ingestion key.".to_string()))
+        refusal("br-secret", TelemetryIngestSurface::Datadog, Some("https://shop.example")).await,
+        Some((422, "A browser ingestion key cannot be used for Datadog intake. Use a server ingestion key.".to_string()))
     );
 
-    // A mobile key: its app's session replays, never Sentry, never from a page.
+    // A mobile key: its app's OTLP and session replays, never Sentry, never
+    // from a page.
     assert_eq!(
-        refusal("mob-secret", TelemetryAuthPolicy::BROWSER_ALLOWED, None).await,
+        refusal("mob-secret", TelemetryIngestSurface::OtelMetrics, None).await,
         None
     );
     assert_eq!(
-        refusal("mob-secret", TelemetryAuthPolicy::SENTRY, None).await,
+        refusal("mob-secret", TelemetryIngestSurface::Sentry, None).await,
         Some((422, "A mobile ingestion key cannot be used for Sentry ingest: it sends only a mobile app's OTLP traces, logs and metrics over HTTP, and its session replays. Use a server ingestion key here.".to_string()))
     );
     assert_eq!(
-        refusal("mob-secret", TelemetryAuthPolicy::BROWSER_ALLOWED, Some("https://shop.example")).await,
+        refusal("mob-secret", TelemetryIngestSurface::OtelMetrics, Some("https://shop.example")).await,
         Some((422, "A mobile ingestion key cannot be used from a web page: this request sent an Origin header, which only a browser sends. Use a browser ingestion key in a web page.".to_string()))
     );
     Ok(())

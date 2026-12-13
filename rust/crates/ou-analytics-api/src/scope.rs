@@ -7,6 +7,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use http::HeaderMap;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_ch::{parse_datetime_value, ParamOptions, Statement};
+use ou_db_pg::UserPermission;
 use ou_schema_ir::ChTableDescriptor;
 use ou_wire::{ExceptionCode, HEADER_API_KEY};
 use serde::{Deserialize, Serialize};
@@ -298,10 +299,16 @@ pub struct CallerContext {
     pub is_master_admin: bool,
     /// Whether this credential is permitted to perform write operations.
     pub can_write: bool,
-    /// Permissions granted in the active tenant (e.g. `ProjectOwner`, `ReadLog`, ...).
+    /// Permissions an allow row grants in the active tenant, whatever labels
+    /// or owners narrow it (e.g. `ProjectOwner`, `ReadTelemetryServiceLog`).
+    /// A request across projects holds those of every project it reads.
     pub permissions: BTreeSet<String>,
-    /// Explicitly denied permissions (unlabeled block rows).
+    /// Permissions blocked table-wide (block rows with no labels).
     pub blocked_permissions: BTreeSet<String>,
+    /// The caller's permission rows in each project it reads, by project ID:
+    /// what a table's read scope is worked out from (see `read_scope`).
+    #[serde(default)]
+    pub permission_rows: BTreeMap<String, Vec<UserPermission>>,
     /// Projects accessible to a multi-tenant caller.
     pub allowed_project_ids: Vec<String>,
     /// Resource IDs readable by the caller (`None` = project-wide access).
@@ -311,12 +318,9 @@ pub struct CallerContext {
     /// Resource IDs explicitly blocked by label-scoped block rules.
     pub blocked_resource_ids: Vec<String>,
     /// Company AI tool services restricted to owners/admins (`LlmConversationPrivacy`).
+    /// The shipped resolver blocks them in a span table's scope itself, project
+    /// by project ([`crate::read_scope::ReadScopes`]), and leaves this empty.
     pub llm_restricted_service_ids: Vec<String>,
-    /// Whether `llm_restricted_service_ids` could not be looked up. Node's lookup
-    /// fails closed (`LlmConversationPrivacy.getRestrictedServiceIds` throws), so
-    /// a caller who may not read restricted conversations then reads no span.
-    #[serde(default)]
-    pub llm_restricted_services_unknown: bool,
     /// Columns explicitly denied to this caller on read or write.
     pub denied_columns: BTreeSet<String>,
 }
@@ -801,33 +805,69 @@ pub fn extract_requested_ids(val: &Value) -> Option<Vec<String>> {
 // Table & Column RBAC + Tenant & @OwnedThrough Enforcement
 // ============================================================================
 
-/// Returns the expected table-level permission names for `(table, op)`.
+/// The permissions that let a caller do `op` on `table`: the model's own
+/// `accessControl` list (empty: nobody may).
 pub fn required_table_permissions(table: &ChTableDescriptor, op: OperationKind) -> Vec<String> {
-    let prefix = match op {
-        OperationKind::Read => "Read",
-        OperationKind::Create => "Create",
-        OperationKind::Update => "Edit",
-        OperationKind::Delete => "Delete",
+    let list = match op {
+        OperationKind::Read => table.read_permissions(),
+        OperationKind::Create => table.create_permissions(),
+        OperationKind::Update => table.update_permissions(),
+        OperationKind::Delete => table.delete_permissions(),
     };
-    let mut perms = vec![
-        "ProjectOwner".to_string(),
-        "ProjectAdmin".to_string(),
-        format!("{prefix}{}", table.class_name),
-        format!("{prefix}Project{}", table.class_name),
-    ];
-    match op {
-        OperationKind::Read => {
-            perms.push("ProjectMember".to_string());
-            if table.is_operational_resource {
-                perms.push("ReadAllOperationalResources".to_string());
-            }
-            perms.push("ReadAllProjectResources".to_string());
-        }
-        OperationKind::Create => perms.push("CreateAllProjectResources".to_string()),
-        OperationKind::Update => perms.push("EditAllProjectResources".to_string()),
-        OperationKind::Delete => perms.push("DeleteAllProjectResources".to_string()),
+    list.iter().map(ToString::to_string).collect()
+}
+
+/// The `*AllOperationalResources` permission that also lets a caller do `op`
+/// on an `@OperationalResource` table (`HeldPermissionsUtil.getModelWildcard`).
+pub const fn table_wildcard(table: &ChTableDescriptor, op: OperationKind) -> Option<&'static str> {
+    if !table.is_operational_resource {
+        return None;
     }
-    perms
+    Some(match op {
+        OperationKind::Read => "ReadAllOperationalResources",
+        OperationKind::Create => "CreateAllOperationalResources",
+        OperationKind::Update => "EditAllOperationalResources",
+        OperationKind::Delete => "DeleteAllOperationalResources",
+    })
+}
+
+/// The permissions whose allow rows let a caller do `op` on `table`: its
+/// list, and its wildcard unless a block with no labels takes that away or
+/// nobody may (`HeldPermissionsUtil.getGrantingPermissions`).
+pub fn granting_table_permissions(
+    table: &ChTableDescriptor,
+    op: OperationKind,
+    blocked: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut granting = required_table_permissions(table, op);
+    if let Some(wildcard) = table_wildcard(table, op) {
+        if !granting.is_empty()
+            && !granting.iter().any(|p| p == wildcard)
+            && !blocked.contains(wildcard)
+        {
+            granting.push(wildcard.to_string());
+        }
+    }
+    granting
+}
+
+/// Whether a caller holding `permissions`, and blocked table-wide from
+/// `blocked`, may do `op` on `table` (`ModelPermission
+/// .checkModelLevelPermissions`): an allow row for a granting permission,
+/// and no block with no labels on any of the table's own.
+pub fn may_operate_on_table(
+    permissions: &BTreeSet<String>,
+    blocked: &BTreeSet<String>,
+    table: &ChTableDescriptor,
+    op: OperationKind,
+) -> bool {
+    let granted = granting_table_permissions(table, op, blocked)
+        .iter()
+        .any(|p| permissions.contains(p));
+    granted
+        && !required_table_permissions(table, op)
+            .iter()
+            .any(|p| blocked.contains(p))
 }
 
 /// Checks table-level RBAC, tenant scoping, multi-tenant write prohibition,
@@ -895,19 +935,19 @@ pub fn authorize_and_scope_query(
 
     // Table-level RBAC check
     let check_op_perms = |kind: OperationKind| -> Result<(), ScopeError> {
-        let allowed = required_table_permissions(table, kind);
-        let explicitly_blocked = allowed
-            .iter()
-            .any(|p| caller.blocked_permissions.contains(p));
-        let granted = allowed.iter().any(|p| caller.permissions.contains(p));
-        if explicitly_blocked || !granted {
-            return Err(ScopeError::NotAuthorized(format!(
-                "You do not have permission to {} {}.",
-                kind.as_str(),
-                table.plural_name
-            )));
+        if may_operate_on_table(
+            &caller.permissions,
+            &caller.blocked_permissions,
+            table,
+            kind,
+        ) {
+            return Ok(());
         }
-        Ok(())
+        Err(ScopeError::NotAuthorized(format!(
+            "You do not have permission to {} {}.",
+            kind.as_str(),
+            table.plural_name
+        )))
     };
 
     check_op_perms(op)?;
@@ -935,14 +975,7 @@ pub fn authorize_and_scope_query(
 
     if let Some(owned) = owned_through_for_table(table.table_name) {
         if owned.llm_privacy && !caller.may_read_llm_restricted() {
-            read_scope = if caller.llm_restricted_services_unknown {
-                TelemetryReadScope {
-                    readable_ids: Some(Vec::new()),
-                    blocked_ids: read_scope.blocked_ids,
-                }
-            } else {
-                read_scope.with_blocked_services(&caller.llm_restricted_service_ids)
-            };
+            read_scope = read_scope.with_blocked_services(&caller.llm_restricted_service_ids);
         }
 
         let effective_scope = if op.is_write() {
@@ -966,8 +999,8 @@ pub fn authorize_and_scope_query(
 ///
 /// A row that names no resource is refused under any scope limited to some
 /// resources. Node also lets Owned grants create such a row where the model's
-/// unattributed rows belong to the project (`reachesRowsOfNoResource`); the
-/// caller context carries no Owned grants, so that is not ported.
+/// unattributed rows belong to the project (`reachesRowsOfNoResource`); that
+/// is not ported, so such a row is refused.
 pub fn check_create_row_scope(
     caller: &CallerContext,
     table: &ChTableDescriptor,

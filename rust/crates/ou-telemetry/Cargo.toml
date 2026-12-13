@@ -23,6 +23,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 ou-cache.workspace = true
 ou-db-ch.workspace = true
+ou-db-pg.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
@@ -30,10 +31,14 @@ ruzstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# The Postgres-backed tests use the baseline fixtures, which only the feature builds.
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
 tempfile.workspace = true
 tower.workspace = true

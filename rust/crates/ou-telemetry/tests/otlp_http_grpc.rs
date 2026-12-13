@@ -11,6 +11,7 @@ use http::{HeaderValue, Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Frame;
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use ou_cache::LocalCacheBackend;
 use ou_db_ch::{IngestBuffer, WalConfig};
 use ou_telemetry::auth::{
     BudgetLimits, BudgetSignal, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
@@ -41,9 +42,45 @@ use ou_telemetry::otlp_http::{
 use ou_telemetry::pipelines::{
     InMemoryScrubRuleStore, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
 };
+use ou_telemetry::service_resolution::{
+    ServiceResolution, ServiceResolutionError, TelemetryServiceResolver, TelemetryServiceStore,
+};
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use tokio::net::TcpStream;
 use tower::ServiceExt;
+
+/// Services named by their names: each resource is filed under `service-<name>`.
+struct NamedServices;
+
+#[async_trait::async_trait]
+impl TelemetryServiceStore for NamedServices {
+    async fn find_service(
+        &self,
+        _project_id: &str,
+        service_name: &str,
+    ) -> Result<Option<ServiceResolution>, ServiceResolutionError> {
+        Ok(Some(ServiceResolution {
+            service_id: format!("service-{service_name}"),
+            retain_telemetry_data_for_days: None,
+            telemetry_retention_config: None,
+        }))
+    }
+
+    async fn create_service(
+        &self,
+        _project_id: &str,
+        service_name: &str,
+    ) -> Result<ServiceResolution, ServiceResolutionError> {
+        Err(ServiceResolutionError::NotFound(service_name.to_string()))
+    }
+}
+
+fn service_resolver() -> Arc<TelemetryServiceResolver> {
+    Arc::new(TelemetryServiceResolver::new(
+        Arc::new(NamedServices),
+        Arc::new(LocalCacheBackend::new(1_000)),
+    ))
+}
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -126,6 +163,7 @@ impl TestHarness {
             encryption_secret: "test-secret".into(),
             max_wire_bytes: 1024 * 1024,
             max_decompressed_bytes: 2 * 1024 * 1024,
+            service_resolver: service_resolver(),
         });
 
         Ok(Self {
@@ -1092,6 +1130,7 @@ async fn otlp_http_and_grpc_edge_cases_json_deflate_pinned_drops_and_backpressur
         encryption_secret: "test-secret".into(),
         max_wire_bytes: 1024 * 1024,
         max_decompressed_bytes: 2 * 1024 * 1024,
+        service_resolver: service_resolver(),
     });
     let bp_app = build_otlp_http_router(Arc::clone(&bp_svc));
     let resp = bp_app
@@ -1208,6 +1247,7 @@ async fn otlp_http_decompressed_bomb_and_grpc_deflate_zstd_encodings() -> TestRe
         encryption_secret: "test-secret".into(),
         max_wire_bytes: 1024 * 1024,
         max_decompressed_bytes: 128, // tiny decompressed cap!
+        service_resolver: service_resolver(),
     });
     let mut gz = GzEncoder::new(Vec::new(), Compression::best());
     gz.write_all(&[b'A'; 4096])?;
@@ -1322,7 +1362,13 @@ async fn otlp_http_decompressed_bomb_and_grpc_deflate_zstd_encodings() -> TestRe
     };
     let sec_stats = h
         .service
-        .ingest_decoded_signal(&auth_direct, BudgetSignal::SecurityEvents, false, b"{}")
+        .ingest_decoded_signal(
+            &auth_direct,
+            BudgetSignal::SecurityEvents,
+            false,
+            b"{}",
+            None,
+        )
         .await?;
     assert_eq!(sec_stats.accepted_rows, 0);
 
@@ -1339,6 +1385,7 @@ async fn otlp_http_decompressed_bomb_and_grpc_deflate_zstd_encodings() -> TestRe
             BudgetSignal::Logs,
             false,
             &serde_json::to_vec(&host_only)?,
+            None,
         )
         .await?;
     assert_eq!(host_stats.accepted_rows, 1);
@@ -1364,6 +1411,7 @@ async fn otlp_grpc_oversized_frame_percent_encoding_and_budget_rate_limit() -> T
         encryption_secret: "test-secret".into(),
         max_wire_bytes: 64,          // tiny wire cap!
         max_decompressed_bytes: 128, // tiny decompressed cap!
+        service_resolver: service_resolver(),
     });
     let grpc = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&small_svc)).await?;
     let addr = grpc.local_addr;
@@ -1461,7 +1509,13 @@ async fn otlp_grpc_oversized_frame_percent_encoding_and_budget_rate_limit() -> T
     };
     let sec_stats = h
         .service
-        .ingest_decoded_signal(&auth_direct, BudgetSignal::SecurityEvents, false, b"{}")
+        .ingest_decoded_signal(
+            &auth_direct,
+            BudgetSignal::SecurityEvents,
+            false,
+            b"{}",
+            None,
+        )
         .await?;
     assert_eq!(sec_stats.accepted_rows, 0);
 
@@ -1478,6 +1532,7 @@ async fn otlp_grpc_oversized_frame_percent_encoding_and_budget_rate_limit() -> T
             BudgetSignal::Logs,
             false,
             &serde_json::to_vec(&host_only)?,
+            None,
         )
         .await?;
     assert_eq!(host_stats.accepted_rows, 1);
