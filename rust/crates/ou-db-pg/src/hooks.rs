@@ -629,9 +629,18 @@ pub enum HookRegistryError {
 }
 
 /// Every model's hooks, by table: what `PgService` runs (`PgServiceConfig::hooks`).
+///
+/// A table's hooks are its own - those its crate registers - beneath those of a Node base
+/// class its service extends, when one is registered for it (`register_base`): what runs is
+/// the base class's hooks, then the table's own, whichever was registered first.
 #[derive(Clone, Default)]
 pub struct PgHookRegistry {
+    /// What runs, by table.
     hooks: HashMap<&'static str, Arc<dyn ModelHooks>>,
+    /// The tables' own hooks.
+    own: HashMap<&'static str, Arc<dyn ModelHooks>>,
+    /// The hooks of the base classes the tables' services extend.
+    bases: HashMap<&'static str, Arc<dyn ModelHooks>>,
 }
 
 impl PgHookRegistry {
@@ -649,11 +658,42 @@ impl PgHookRegistry {
     ) -> Result<(), HookRegistryError> {
         let table = find_table(table_name)
             .ok_or_else(|| HookRegistryError::UnknownTable(table_name.to_string()))?;
-        if self.hooks.contains_key(table.table_name) {
+        if self.own.contains_key(table.table_name) {
             return Err(HookRegistryError::AlreadyRegistered(table.table_name));
         }
-        self.hooks.insert(table.table_name, hooks);
+        self.own.insert(table.table_name, hooks);
+        self.compose(table.table_name);
         Ok(())
+    }
+
+    /// Registers `hooks` as those of the Node base class the service of `table_name` extends
+    /// (`LabelAndOwnerRuleBaseService`, say): they run before the table's own, which a crate
+    /// registers with `register`, before or after. A table no model has, and a table with a
+    /// base class's hooks already, are refused.
+    pub fn register_base(
+        &mut self,
+        table_name: &str,
+        hooks: Arc<dyn ModelHooks>,
+    ) -> Result<(), HookRegistryError> {
+        let table = find_table(table_name)
+            .ok_or_else(|| HookRegistryError::UnknownTable(table_name.to_string()))?;
+        if self.bases.contains_key(table.table_name) {
+            return Err(HookRegistryError::AlreadyRegistered(table.table_name));
+        }
+        self.bases.insert(table.table_name, hooks);
+        self.compose(table.table_name);
+        Ok(())
+    }
+
+    /// The hooks that run for `table_name`: its base class's, then its own.
+    fn compose(&mut self, table_name: &'static str) {
+        let base = self.bases.get(table_name).cloned();
+        let own = self.own.get(table_name).cloned();
+        let hooks = match (base, own) {
+            (Some(base), Some(own)) => Some(Arc::new(Layered { base, own }) as Arc<dyn ModelHooks>),
+            (base, own) => base.or(own),
+        };
+        self.hooks.extend(hooks.map(|hooks| (table_name, hooks)));
     }
 
     /// The hooks of the table `table_name`, if it has any.
@@ -678,9 +718,388 @@ impl PgHookRegistry {
         self.hooks.is_empty()
     }
 
-    /// Sets the hooks of `table_name`, over any it had (`PgService::register_hooks`).
+    /// Sets the own hooks of `table_name`, over any it had (`PgService::register_hooks`).
     pub(crate) fn set(&mut self, table_name: &'static str, hooks: Arc<dyn ModelHooks>) {
-        self.hooks.insert(table_name, hooks);
+        self.own.insert(table_name, hooks);
+        self.compose(table_name);
+    }
+}
+
+/// What a write carries forward through a base class's hooks and a table's own
+/// (`PgHookRegistry::register_base`): each layer's own, kept apart.
+#[derive(Default)]
+struct Carried {
+    base: CarryForward,
+    own: CarryForward,
+}
+
+impl Carried {
+    /// The layers' carry-forwards, out of the slot their `on_before_*` hooks left them in.
+    fn take(slot: &mut CarryForward) -> Self {
+        slot.take::<Carried>().unwrap_or_default()
+    }
+}
+
+/// Runs `$call` - an awaited hook of `$hooks` handed `$on` - for the base class's hooks, then,
+/// unless that failed, for the table's own, each with what it carried forward in
+/// `$on.carry_forward`.
+macro_rules! base_then_own_carrying {
+    ($layers:expr, $on:expr, |$hooks:ident| $call:expr) => {{
+        let mut carried = Carried::take(&mut $on.carry_forward);
+        $on.carry_forward = std::mem::take(&mut carried.base);
+        let $hooks = &$layers.base;
+        let base = $call.await;
+        carried.base = std::mem::take(&mut $on.carry_forward);
+        let result = match base {
+            Ok(()) => {
+                $on.carry_forward = std::mem::take(&mut carried.own);
+                let $hooks = &$layers.own;
+                let own = $call.await;
+                carried.own = std::mem::take(&mut $on.carry_forward);
+                own
+            }
+            Err(error) => Err(error),
+        };
+        $on.carry_forward = CarryForward::new(carried);
+        result
+    }};
+}
+
+/// A base class's hooks over a table's own, as `PgHookRegistry::register_base` composes them:
+/// each hook runs the base class's, then the table's own - a Node subclass calls `super`
+/// first - and each layer is handed back only what it carried forward itself.
+struct Layered {
+    base: Arc<dyn ModelHooks>,
+    own: Arc<dyn ModelHooks>,
+}
+
+/// Both layers' answers, the base class's first, each once.
+fn both_layers(base: Vec<&'static str>, own: Vec<&'static str>) -> Vec<&'static str> {
+    let mut names = base;
+    for name in own {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+#[async_trait]
+impl ModelHooks for Layered {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let base = self.base.on_before_create(ctx, create_by).await?;
+        let mut on_create = self.own.on_before_create(ctx, base.create_by).await?;
+        let own = std::mem::take(&mut on_create.carry_forward);
+        on_create.carry_forward = CarryForward::new(Carried {
+            base: base.carry_forward,
+            own,
+        });
+        Ok(on_create)
+    }
+
+    async fn on_before_create_unique_check(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        self.base
+            .on_before_create_unique_check(ctx, create_by)
+            .await?;
+        self.own.on_before_create_unique_check(ctx, create_by).await
+    }
+
+    async fn on_create_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        base_then_own_carrying!(self, on_create, |hooks| hooks
+            .on_create_permitted(ctx, on_create))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let mut created = Some(created);
+        let result = base_then_own_carrying!(self, on_create, |hooks| async {
+            let row = created.take().unwrap_or_default();
+            created = Some(hooks.on_create_success(ctx, on_create, row).await?);
+            Ok(())
+        });
+        result.map(|()| created.unwrap_or_default())
+    }
+
+    async fn on_create_error(
+        &self,
+        ctx: HookContext<'_>,
+        error: &DbError,
+        on_create: Option<&mut OnCreate>,
+        statement: FailedStatement,
+    ) {
+        match on_create {
+            Some(on_create) => {
+                let _: Result<(), DbError> =
+                    base_then_own_carrying!(self, on_create, |hooks| async {
+                        hooks
+                            .on_create_error(ctx, error, Some(on_create), statement)
+                            .await;
+                        Ok(())
+                    });
+            }
+            None => {
+                self.base.on_create_error(ctx, error, None, statement).await;
+                self.own.on_create_error(ctx, error, None, statement).await;
+            }
+        }
+    }
+
+    async fn on_before_find(
+        &self,
+        ctx: HookContext<'_>,
+        find_by: FindBy,
+    ) -> Result<OnFind, DbError> {
+        let base = self.base.on_before_find(ctx, find_by).await?;
+        let mut on_find = self.own.on_before_find(ctx, base.find_by).await?;
+        let own = std::mem::take(&mut on_find.carry_forward);
+        on_find.carry_forward = CarryForward::new(Carried {
+            base: base.carry_forward,
+            own,
+        });
+        Ok(on_find)
+    }
+
+    async fn on_find_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_find: &mut OnFind,
+        rows: Vec<PgRow>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let mut rows = Some(rows);
+        let result = base_then_own_carrying!(self, on_find, |hooks| async {
+            let found = rows.take().unwrap_or_default();
+            rows = Some(hooks.on_find_success(ctx, on_find, found).await?);
+            Ok(())
+        });
+        result.map(|()| rows.unwrap_or_default())
+    }
+
+    async fn on_find_error(&self, ctx: HookContext<'_>, error: &DbError) {
+        self.base.on_find_error(ctx, error).await;
+        self.own.on_find_error(ctx, error).await;
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let base = self.base.on_before_update(ctx, update_by).await?;
+        let mut on_update = self.own.on_before_update(ctx, base.update_by).await?;
+        let own = std::mem::take(&mut on_update.carry_forward);
+        on_update.carry_forward = CarryForward::new(Carried {
+            base: base.carry_forward,
+            own,
+        });
+        Ok(on_update)
+    }
+
+    async fn on_before_update_unique_check(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        self.base
+            .on_before_update_unique_check(ctx, update_by)
+            .await?;
+        self.own.on_before_update_unique_check(ctx, update_by).await
+    }
+
+    async fn on_update_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        self.base.on_update_permitted(ctx, update_by).await?;
+        self.own.on_update_permitted(ctx, update_by).await
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        base_then_own_carrying!(self, on_update, |hooks| hooks.on_update_success(
+            ctx,
+            on_update,
+            updated_ids
+        ))
+    }
+
+    async fn on_update_error(
+        &self,
+        ctx: HookContext<'_>,
+        error: &DbError,
+        on_update: Option<&mut OnUpdate>,
+        statement: FailedStatement,
+    ) {
+        match on_update {
+            Some(on_update) => {
+                let _: Result<(), DbError> =
+                    base_then_own_carrying!(self, on_update, |hooks| async {
+                        hooks
+                            .on_update_error(ctx, error, Some(on_update), statement)
+                            .await;
+                        Ok(())
+                    });
+            }
+            None => {
+                self.base.on_update_error(ctx, error, None, statement).await;
+                self.own.on_update_error(ctx, error, None, statement).await;
+            }
+        }
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let base = self.base.on_before_delete(ctx, delete_by).await?;
+        let mut on_delete = self.own.on_before_delete(ctx, base.delete_by).await?;
+        let own = std::mem::take(&mut on_delete.carry_forward);
+        on_delete.carry_forward = CarryForward::new(Carried {
+            base: base.carry_forward,
+            own,
+        });
+        Ok(on_delete)
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        base_then_own_carrying!(self, on_delete, |hooks| hooks.on_delete_success(
+            ctx,
+            on_delete,
+            deleted_ids
+        ))
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        base_then_own_carrying!(self, on_delete, |hooks| hooks.on_hard_delete_success(
+            ctx,
+            on_delete,
+            deleted_ids
+        ))
+    }
+
+    async fn on_delete_error(
+        &self,
+        ctx: HookContext<'_>,
+        error: &DbError,
+        on_delete: Option<&mut OnDelete>,
+        statement: FailedStatement,
+    ) {
+        match on_delete {
+            Some(on_delete) => {
+                let _: Result<(), DbError> =
+                    base_then_own_carrying!(self, on_delete, |hooks| async {
+                        hooks
+                            .on_delete_error(ctx, error, Some(on_delete), statement)
+                            .await;
+                        Ok(())
+                    });
+            }
+            None => {
+                self.base.on_delete_error(ctx, error, None, statement).await;
+                self.own.on_delete_error(ctx, error, None, statement).await;
+            }
+        }
+    }
+
+    async fn on_before_move_in_list(
+        &self,
+        ctx: HookContext<'_>,
+        id: Uuid,
+        changed_rows: &[MovedRow],
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        self.base
+            .on_before_move_in_list(ctx, id, changed_rows, props)
+            .await?;
+        self.own
+            .on_before_move_in_list(ctx, id, changed_rows, props)
+            .await
+    }
+
+    async fn on_move_in_list_success(
+        &self,
+        ctx: HookContext<'_>,
+        row: &PgRow,
+        changed_rows: &[MovedRow],
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        self.base
+            .on_move_in_list_success(ctx, row, changed_rows, props)
+            .await?;
+        self.own
+            .on_move_in_list_success(ctx, row, changed_rows, props)
+            .await
+    }
+
+    async fn check_create_before_references(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        self.base
+            .check_create_before_references(ctx, create_by)
+            .await?;
+        self.own
+            .check_create_before_references(ctx, create_by)
+            .await
+    }
+
+    async fn check_update_before_references(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        self.base
+            .check_update_before_references(ctx, update_by)
+            .await?;
+        self.own
+            .check_update_before_references(ctx, update_by)
+            .await
+    }
+
+    fn relations_checked_by_service(&self, write: ProjectReferenceWrite<'_>) -> Vec<&'static str> {
+        both_layers(
+            self.base.relations_checked_by_service(write),
+            self.own.relations_checked_by_service(write),
+        )
+    }
+
+    fn lists_checked_by_service(&self, write: ProjectReferenceWrite<'_>) -> Vec<&'static str> {
+        both_layers(
+            self.base.lists_checked_by_service(write),
+            self.own.lists_checked_by_service(write),
+        )
     }
 }
 

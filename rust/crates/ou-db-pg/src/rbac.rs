@@ -301,12 +301,21 @@ pub fn plan_required_message(plan: PlanType) -> String {
 pub struct RbacEngine {
     /// Billing plan gate registry (`@TableBillingAccessControl`).
     pub billing_gates: BillingPlanGateRegistry,
+    /// Node's `IsBillingEnabled` (`BILLING_ENABLED`): whether this install is OneUptime's
+    /// hosted service, which bills its projects. Off unless the app turns it on.
+    pub is_billing_enabled: bool,
 }
 
 impl RbacEngine {
     /// Creates an `RbacEngine` with default OneUptime billing gates.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The engine of an install that bills its projects (`BILLING_ENABLED`), or not.
+    pub fn with_billing_enabled(mut self, is_billing_enabled: bool) -> Self {
+        self.is_billing_enabled = is_billing_enabled;
+        self
     }
 
     /// Converts an authorization refusal into `401 NotAuthenticated` for anonymous callers.
@@ -1784,6 +1793,14 @@ mod tests {
     const T2: &str = "66666666-6666-4666-8666-666666666666";
     const L1: &str = "77777777-7777-4777-8777-777777777777";
     const L2: &str = "88888888-8888-4888-8888-888888888888";
+
+    #[test]
+    fn an_install_bills_its_projects_only_when_the_app_says_so() {
+        assert!(!RbacEngine::new().is_billing_enabled);
+        let hosted = RbacEngine::new().with_billing_enabled(true);
+        assert!(hosted.is_billing_enabled);
+        assert!(!hosted.with_billing_enabled(false).is_billing_enabled);
+    }
 
     fn user_with_perms(tenant: &str, perms: Vec<UserPermission>) -> InteractionProps {
         let mut props = InteractionProps::for_user(U1, Some(tenant));

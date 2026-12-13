@@ -81,7 +81,7 @@ pub use service::{
     AuditEvent, CountByGroupExecRequest, CountByGroupResult, CountByGroupRow, CountExecRequest,
     CountResult, CreateResult, DeleteExecRequest, FindExecRequest, FindResult, InMemoryPgExecutor,
     InsertExecRequest, ListChange, ListChanges, M2mWrite, MoveInListExecRequest, MoveInListResult,
-    MovedRow, NoopPgHooks, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
+    MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
     PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision,
     ReadReplicaRouter, RealtimeEvent, RealtimeEventEmitter, RecordOwnershipInfo,
     RecordingAuditEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,

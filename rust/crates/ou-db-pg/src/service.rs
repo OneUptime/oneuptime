@@ -9,8 +9,8 @@ use crate::hooks::{
 };
 use crate::metadata::{
     find_column, find_link_table_relation, find_relation, find_table, is_server_owned_on_create,
-    join_table_columns, list_order_spec, list_relation_columns, table_name_to_join_fk,
-    target_table_of, OwnerTableRegistry,
+    is_server_owned_on_update, join_table_columns, list_order_spec, list_relation_columns,
+    table_name_to_join_fk, target_table_of, OwnerTableRegistry,
 };
 use crate::project_references;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
@@ -23,6 +23,7 @@ use crate::query::{
     COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
 use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
+use crate::relation_id;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::PubSubBackend;
@@ -30,7 +31,7 @@ use ou_crypto::{
     decrypt_with_rotation, encrypt, generate_password_salt, hash_password, legacy_hash_bare,
     ENCRYPTED_VALUE_PREFIX,
 };
-use ou_schema_ir::PgTableDescriptor;
+use ou_schema_ir::{PgRelationDescriptor, PgTableDescriptor};
 use ou_wire::ObjectType;
 use parking_lot::Mutex;
 use rand::Rng;
@@ -1429,6 +1430,28 @@ fn join_table_refusal(join_table: &str) -> impl Fn(sqlx::Error) -> DbError + '_ 
     move |e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table))
 }
 
+/// A NULL bound with no type, which PostgreSQL types from where it stands, as it types a `NULL`
+/// written in the statement: the column a create or an update writes it to, or the column a
+/// condition holds it against. Bound as text, it was refused by every column that is not text
+/// ("column ... is of type uuid but expression is of type text"), so no write could clear one.
+struct UntypedNull;
+
+impl sqlx::Type<sqlx::Postgres> for UntypedNull {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        // OID 0 leaves the parameter's type unspecified, for PostgreSQL to infer.
+        sqlx::postgres::PgTypeInfo::with_oid(sqlx::postgres::types::Oid(0))
+    }
+}
+
+impl sqlx::Encode<'_, sqlx::Postgres> for UntypedNull {
+    fn encode_by_ref(
+        &self,
+        _buf: &mut sqlx::postgres::PgArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        Ok(sqlx::encode::IsNull::Yes)
+    }
+}
+
 fn bind_sqlx_params<'q>(
     mut q: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     params: &'q [SqlParam],
@@ -1444,7 +1467,7 @@ fn bind_sqlx_params<'q>(
             SqlParam::Timestamp(ts) => q.bind(*ts),
             SqlParam::TextArray(arr) => q.bind(arr),
             SqlParam::UuidArray(arr) => q.bind(arr),
-            SqlParam::Null => q.bind(Option::<String>::None),
+            SqlParam::Null => q.bind(UntypedNull),
         };
     }
     q
@@ -2969,6 +2992,24 @@ pub struct CreateResult {
     pub fields_left_out: Vec<String>,
 }
 
+/// The one row an update or a delete writes, as `PgService::find_one_row_and_hold_update_to_it`
+/// and `find_one_row_and_hold_delete_to_it` read it (Node's `{ row, writesMore }`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OneRowOfWrite {
+    /// The row the write reaches: `None` when it reaches none, or more than one.
+    pub row: Option<PgRow>,
+    /// Whether the write reaches more than one row. It is then left as it was.
+    pub writes_more: bool,
+}
+
+impl OneRowOfWrite {
+    /// The answer for a write of more than one row.
+    const MORE: Self = Self {
+        row: None,
+        writes_more: true,
+    };
+}
+
 /// Result of `PgService::find_by`.
 #[derive(Debug, Clone)]
 pub struct FindResult {
@@ -3192,11 +3233,19 @@ impl PgService {
     ) -> Result<CreateResult, DbError> {
         let table = ctx.table;
         let CreateBy {
-            data: raw_data,
+            data: mut raw_data,
             misc_data_props,
             props,
-            fields_left_out,
+            mut fields_left_out,
         } = create_by;
+        enforce_tenant_relation_matches_scalar(table, &mut raw_data, &props)?;
+        fill_id_columns_from_relations(
+            table,
+            &mut raw_data,
+            &props,
+            DatabaseRequestType::Create,
+            &mut fields_left_out,
+        );
 
         // Reject client-supplied `_id` for non-root / non-master-admin callers
         if !props.is_root && !props.is_master_admin {
@@ -3875,6 +3924,75 @@ impl PgService {
         Ok(rows)
     }
 
+    /// Node's `findOneRowAndHoldUpdateToIt`, for a check that applies only to an update of one
+    /// row: the row `update_by` writes, read as `find_rows_and_hold_update_to_them` reads its
+    /// rows, with the update held to it - or no row, and the update held to none, when it
+    /// writes none. An update of more than one row answers `writes_more` and no row, and is
+    /// left as it is, for the check to refuse it or let it be: two rows read tell, however many
+    /// it writes.
+    pub async fn find_one_row_and_hold_update_to_it(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &mut UpdateBy,
+        select: &Map<String, Value>,
+    ) -> Result<OneRowOfWrite, DbError> {
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &update_by.query,
+            None,
+            None,
+            &update_by.props,
+            DatabaseRequestType::Update,
+            Some(&update_by.data),
+        )?;
+        let page = (update_by.skip, update_by.limit.min(2));
+        let mut rows = self
+            .read_rows_of_write(table, checked.branches, select, page, &update_by.props)
+            .await?;
+        if rows.len() > 1 {
+            return Ok(OneRowOfWrite::MORE);
+        }
+        update_by.limit = hold_query_to_rows(&mut update_by.query, &rows);
+        update_by.skip = 0;
+        Ok(OneRowOfWrite {
+            row: rows.pop(),
+            writes_more: false,
+        })
+    }
+
+    /// Node's `findOneRowAndHoldDeleteToIt`, for a hook that acts on the one row a delete
+    /// removes: as `find_one_row_and_hold_update_to_it`, for the rows a delete is about to
+    /// remove, which its props may delete (`writes_more` is Node's `deletesMore`).
+    pub async fn find_one_row_and_hold_delete_to_it(
+        &self,
+        table: &'static PgTableDescriptor,
+        delete_by: &mut DeleteBy,
+        select: &Map<String, Value>,
+    ) -> Result<OneRowOfWrite, DbError> {
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &delete_by.query,
+            None,
+            None,
+            &delete_by.props,
+            DatabaseRequestType::Delete,
+            None,
+        )?;
+        let page = (delete_by.skip, delete_by.limit.min(2));
+        let mut rows = self
+            .read_rows_of_write(table, checked.branches, select, page, &delete_by.props)
+            .await?;
+        if rows.len() > 1 {
+            return Ok(OneRowOfWrite::MORE);
+        }
+        delete_by.limit = hold_query_to_rows(&mut delete_by.query, &rows);
+        delete_by.skip = 0;
+        Ok(OneRowOfWrite {
+            row: rows.pop(),
+            writes_more: false,
+        })
+    }
+
     /// The rows of a write `branches` reach, a page of them, with `select` and their ids.
     async fn read_rows_of_write(
         &self,
@@ -3969,6 +4087,15 @@ impl PgService {
     ) -> Result<u64, DbError> {
         let table = ctx.table;
         let hooks = hooks.filter(|_| !update_by.props.ignore_hooks);
+        enforce_tenant_relation_matches_scalar(table, &mut update_by.data, &update_by.props)?;
+        // An update takes out no relation, so it leaves out nothing more.
+        fill_id_columns_from_relations(
+            table,
+            &mut update_by.data,
+            &update_by.props,
+            DatabaseRequestType::Update,
+            &mut Vec::new(),
+        );
         // Node's ProjectReferencesService.onBeforeUpdate runs as the table's hooks do.
         let checks_references =
             !update_by.props.ignore_hooks && project_references::checks_references(table);
@@ -4849,6 +4976,111 @@ impl PgService {
             })
             .await;
         }
+    }
+}
+
+/// Node's `enforceTenantRelationMatchesScalar`: a write made in a project, but by OneUptime
+/// itself (root) or a master admin, names its project only by the tenant column, which the
+/// request's project stamps. TypeORM stores a relation over a column it joins on in place of the
+/// column, so the tenant relation (`project: {"_id": ...}`) is refused when it names another
+/// project, and otherwise taken out of the write, on a create and on an update alike.
+fn enforce_tenant_relation_matches_scalar(
+    table: &PgTableDescriptor,
+    data: &mut Map<String, Value>,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    // The tenant relation of a write made in a project by someone other than OneUptime or a
+    // master admin, as it was sent. A project has none: its tenant column is its own id.
+    let held = (!props.is_root && !props.is_master_admin)
+        .then_some(())
+        .and(table.tenant_column.zip(props.tenant_id.as_deref()))
+        .and_then(|(tenant_column, tenant_id)| {
+            let relation = table.relations().iter().find(|relation| {
+                is_single_relation(relation) && relation.join_column == Some(tenant_column)
+            })?;
+            Some((relation, data.get(relation.property_name)?, tenant_id))
+        });
+    let Some((relation, sent, tenant_id)) = held else {
+        return Ok(());
+    };
+    if relation_id::read(sent).is_some_and(|id| id != tenant_id) {
+        return Err(DbError::BadData(format!(
+            "The {} relation does not belong to this project.",
+            relation.property_name
+        )));
+    }
+    data.remove(relation.property_name);
+    Ok(())
+}
+
+/// A relation a row holds one record of, joined on a column of its own.
+fn is_single_relation(relation: &PgRelationDescriptor) -> bool {
+    matches!(relation.relation_type, "many-to-one" | "one-to-one")
+}
+
+/// Node's `fillIdColumnsFromRelations`, and TypeORM's write of what it leaves: a record a write
+/// names only by its relation - `statusPage: {"_id": ...}`, as the dashboard's forms send it, or
+/// the relation's id itself (`RelationIdUtil.read`) - is that id in the column the relation joins
+/// on, which TypeORM stores. A column the write sets already, a clear included, is left as it is.
+/// On an update, a relation cleared (`null`) clears its column, as TypeORM's UPDATE does; a create
+/// leaves a column it names nothing in unset. Done before the write's permissions are checked, so
+/// the column's create or update list, the tenant's pin, and every check and hook after them read
+/// the reference the row will hold.
+///
+/// A relation over a column only OneUptime writes (`createdByUser`) fills nothing, but on a write
+/// OneUptime makes itself or a master admin's, which write such columns: a create takes it out
+/// and returns its name, for the fields the create leaves out, as Node takes out both names of
+/// such a column (`ColumnsOnlyOneUptimeWrites`, `UserAttribution`); an update leaves it unwritten.
+/// The names taken out join `fields_left_out`, each once.
+fn fill_id_columns_from_relations(
+    table: &PgTableDescriptor,
+    data: &mut Map<String, Value>,
+    props: &InteractionProps,
+    request: DatabaseRequestType,
+    fields_left_out: &mut Vec<String>,
+) {
+    let writes_server_owned = props.is_root || props.is_master_admin;
+    // Each single relation the write names: its name, the column it joins on, what was sent.
+    let named: Vec<_> = table
+        .relations()
+        .iter()
+        .filter(|relation| is_single_relation(relation))
+        .filter_map(|relation| {
+            let id_column = relation
+                .join_column
+                .filter(|name| *name != relation.property_name);
+            let (id_column, sent) = (id_column?, data.get(relation.property_name)?);
+            Some((
+                relation.property_name,
+                id_column,
+                find_column(table, id_column)?,
+                sent.clone(),
+            ))
+        })
+        .collect();
+    for (relation, id_column, column, sent) in named {
+        let server_owned = match request {
+            DatabaseRequestType::Create => is_server_owned_on_create(column),
+            _ => is_server_owned_on_update(column),
+        };
+        if server_owned && !writes_server_owned {
+            if request == DatabaseRequestType::Create {
+                data.remove(relation);
+                if !fields_left_out.iter().any(|left_out| left_out == relation) {
+                    fields_left_out.push(relation.to_string());
+                }
+            }
+            continue;
+        }
+        if data.contains_key(id_column) {
+            continue;
+        }
+        let id = match relation_id::read(&sent) {
+            Some(id) => Value::String(id),
+            None if sent.is_null() && request == DatabaseRequestType::Update => Value::Null,
+            None => continue,
+        };
+        data.insert(id_column.to_string(), id);
     }
 }
 
@@ -7708,5 +7940,112 @@ mod tests {
 
     fn label_id(id: &str) -> Result<Uuid, uuid::Error> {
         Uuid::parse_str(id)
+    }
+
+    fn written(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_tenant_relation_names_the_request_project_or_is_refused(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let products = find_pg_table("DataProduct").ok_or("no DataProduct table")?;
+        let projects = find_pg_table("Project").ok_or("no Project table")?;
+        let person = InteractionProps::for_user(U1, Some(P1));
+
+        // Another project's, refused in Node's words; the request's, or none, taken out.
+        let mut data = written(json!({ "project": { "_id": P2 } }));
+        assert_eq!(
+            enforce_tenant_relation_matches_scalar(products, &mut data, &person),
+            Err(DbError::BadData(
+                "The project relation does not belong to this project.".to_string()
+            ))
+        );
+        for sent in [json!({ "_id": P1 }), json!(P1), Value::Null] {
+            let mut data = Map::from_iter([("project".to_string(), sent)]);
+            enforce_tenant_relation_matches_scalar(products, &mut data, &person)?;
+            assert!(data.is_empty());
+        }
+
+        // OneUptime's own write, a master admin's, one made in no project, and a project's,
+        // which has no tenant relation: left as they were sent.
+        let mut master_admin = person.clone();
+        master_admin.is_master_admin = true;
+        let mut in_no_project = person.clone();
+        in_no_project.tenant_id = None;
+        let unchecked = [
+            (products, InteractionProps::root()),
+            (products, master_admin),
+            (products, in_no_project),
+            (projects, person),
+        ];
+        for (table, props) in unchecked {
+            let mut data = written(json!({ "project": { "_id": P2 } }));
+            enforce_tenant_relation_matches_scalar(table, &mut data, &props)?;
+            assert_eq!(data, written(json!({ "project": { "_id": P2 } })));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_relation_fills_the_column_it_joins_on_as_typeorm_writes_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let products = find_pg_table("DataProduct").ok_or("no DataProduct table")?;
+        let person = InteractionProps::for_user(U1, Some(P1));
+        let (create, update) = (DatabaseRequestType::Create, DatabaseRequestType::Update);
+
+        let fill = |data: &mut Map<String, Value>, props: &InteractionProps, request| {
+            let mut left_out = Vec::new();
+            fill_id_columns_from_relations(products, data, props, request, &mut left_out);
+            left_out
+        };
+
+        // A record, an id as the wire writes one, an id alone: the column holds the id.
+        let mut data = written(json!({
+            "ownerTeam": { "_id": { "_type": "ObjectID", "value": P2 } },
+            "ownerUser": U1,
+            "project": { "id": P1 },
+        }));
+        assert!(fill(&mut data, &person, create).is_empty());
+        assert_eq!(data.get("ownerTeamId"), Some(&json!(P2)));
+        assert_eq!(data.get("ownerUserId"), Some(&json!(U1)));
+        assert_eq!(data.get("projectId"), Some(&json!(P1)));
+
+        // A column the write sets itself, a clear included, is left as it is.
+        let sent = written(json!({ "ownerTeamId": null, "ownerTeam": { "_id": P2 } }));
+        let mut data = sent.clone();
+        fill(&mut data, &person, update);
+        assert_eq!(data, sent);
+
+        // A relation cleared clears its column on an update; on a create it leaves the column
+        // unset, as does a relation that names no record on either.
+        let mut data = written(json!({ "ownerUser": null, "ownerTeam": {} }));
+        fill(&mut data, &person, update);
+        assert_eq!(data.get("ownerUserId"), Some(&Value::Null));
+        assert!(!data.contains_key("ownerTeamId"));
+        let mut data = written(json!({ "ownerUser": null }));
+        fill(&mut data, &person, create);
+        assert!(!data.contains_key("ownerUserId"));
+
+        // A column only OneUptime writes: a person's create takes the relation out and names
+        // it, once, a person's update leaves it unwritten, and OneUptime's own write fills it.
+        let creator = || written(json!({ "createdByUser": { "_id": U1 } }));
+        let mut data = creator();
+        assert_eq!(
+            fill(&mut data, &person, create),
+            vec!["createdByUser".to_string()]
+        );
+        assert!(data.is_empty());
+        let mut data = creator();
+        let mut left_out = vec!["createdByUser".to_string(), "ownerUser".to_string()];
+        fill_id_columns_from_relations(products, &mut data, &person, create, &mut left_out);
+        assert_eq!(left_out, ["createdByUser", "ownerUser"]);
+        let mut data = creator();
+        assert!(fill(&mut data, &person, update).is_empty());
+        assert_eq!(data, creator());
+        let mut data = creator();
+        fill(&mut data, &InteractionProps::root(), create);
+        assert_eq!(data.get("createdByUserId"), Some(&json!(U1)));
+        Ok(())
     }
 }

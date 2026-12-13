@@ -2,10 +2,14 @@
 //! `DatabaseService` subclasses for them override, run by `PgService` where Node runs it.
 //!
 //! [`register_model_hooks`] registers every one of them; the server calls it, as it calls
-//! each crate's, into the one `PgHookRegistry` it hands every `PgService`.
+//! each crate's, into the one `PgHookRegistry` it hands every `PgService`. It also registers
+//! the hooks of Node's generic base classes under the tables of the services that extend them
+//! (`PgHookRegistry::register_base`), so they run beneath whatever hooks each table's own
+//! crate registers.
 
 pub mod budgets;
 pub mod js;
+pub mod label_and_owner_rules;
 pub mod line_items;
 pub mod off_hours;
 pub mod recommendation;
@@ -49,7 +53,8 @@ fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 7] {
     ]
 }
 
-/// Registers the hooks of every model this crate owns into `registry`.
+/// Registers the hooks of every model this crate owns into `registry`, and those of Node's
+/// generic base classes under the tables of their subclasses.
 pub fn register_model_hooks(
     registry: &mut PgHookRegistry,
     deps: &ModelHookDeps,
@@ -58,6 +63,7 @@ pub fn register_model_hooks(
     for (table, hooks) in model_hooks() {
         registry.register(table, hooks)?;
     }
+    label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
     Ok(())
 }
 
@@ -69,18 +75,18 @@ mod tests {
     fn every_hook_registers_once() -> Result<(), HookRegistryError> {
         let mut registry = PgHookRegistry::new();
         register_model_hooks(&mut registry, &ModelHookDeps::default())?;
-        assert_eq!(
-            registry.table_names(),
-            vec![
-                "CloudCostLineItem",
-                "CloudCostSetting",
-                "CloudCostView",
-                "CloudOffHoursSchedule",
-                "CloudRequiredTag",
-                "OpenStackBudget",
-                "RecommendationDismissal",
-            ]
-        );
+        let mut tables = vec![
+            "CloudCostLineItem",
+            "CloudCostSetting",
+            "CloudCostView",
+            "CloudOffHoursSchedule",
+            "CloudRequiredTag",
+            "OpenStackBudget",
+            "RecommendationDismissal",
+        ];
+        tables.extend(label_and_owner_rules::LABEL_AND_OWNER_RULE_TABLES);
+        tables.sort_unstable();
+        assert_eq!(registry.table_names(), tables);
         assert_eq!(
             register_model_hooks(&mut registry, &ModelHookDeps::default()),
             Err(HookRegistryError::AlreadyRegistered("CloudCostLineItem"))
