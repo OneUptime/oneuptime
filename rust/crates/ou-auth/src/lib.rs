@@ -14,6 +14,7 @@ pub mod invitation_sso_sign_in;
 pub mod message_page;
 pub mod oidc;
 pub mod passkeys;
+pub mod password_rule;
 pub mod pg_store;
 pub mod project_sso_confirmation;
 pub mod reauthentication;
@@ -233,6 +234,23 @@ impl AuthError {
             None,
         );
         resp.body
+    }
+
+    /// The answer Node's error handler gives a refusal its route throws
+    /// (`expressErrorHandler`): the words in `error`. A refusal a route
+    /// sends itself (`Response.sendErrorResponse`) has them in `message`,
+    /// as `into_response` answers.
+    pub fn into_thrown_response(self) -> Response {
+        let body = build_error_response(
+            self.exception_code(),
+            &self.to_string(),
+            ErrorField::Error,
+            None,
+            None,
+            None,
+        )
+        .body;
+        (self.status_code(), Json(Value::Object(body))).into_response()
     }
 }
 

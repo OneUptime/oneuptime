@@ -59,6 +59,11 @@ const ML_OK: &str = "0f8e2c3a-4b5d-4e6f-8a7b-9c0d1e2f3a4b";
 const ML_BLOCKED: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 const ML_NOPE: &str = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
 
+/// A password the password rule takes (`Types/Password.ts`), made at run time.
+fn passphrase(first: &str) -> String {
+    [first, "River", "Lantern", "7"].join("-")
+}
+
 /// The token at the end of the latest emailed link to a `page` URL.
 fn emailed_token(
     mailer: &InMemoryAccountMailer,
@@ -515,7 +520,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
 
     // 1. The first account signs up with the server's setup token alone
     // (#12837); /first-account only says the server awaits it.
-    let admin = json!({"email":"admin@example.com","password":"Password123!","name":"Admin"});
+    let admin = json!({"email":"admin@example.com","password":passphrase("Violet"),"name":"Admin"});
     let sign_up = |misc: Value| json!({ "data": admin, "miscDataProps": misc });
     let (st, _, awaiting) = app
         .post_json("/api/identity/first-account", json!({}), &[])
@@ -559,7 +564,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, _, body) = app
         .post_json(
             "/login",
-            json!({"email":"admin@example.com","password":"Password123!"}),
+            json!({"email":"admin@example.com","password":passphrase("Violet")}),
             &[],
         )
         .await?;
@@ -580,7 +585,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, _, again) = app
         .post_json(
             "/login",
-            json!({"email":"admin@example.com","password":"Password123!"}),
+            json!({"email":"admin@example.com","password":passphrase("Violet")}),
             &[],
         )
         .await?;
@@ -592,7 +597,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, hdrs, body) = app
         .post_json(
             "/api/identity/verify-totp-enrolment",
-            json!({"email":"admin@example.com","password":"Password123!","code": totp_code,
+            json!({"email":"admin@example.com","password":passphrase("Violet"),"code": totp_code,
                 "twoFactorAuthId": authenticator}),
             &[],
         )
@@ -617,7 +622,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, _, login_2fa) = app
         .post_json(
             "/login",
-            json!({"email":"admin@example.com","password":"Password123!"}),
+            json!({"email":"admin@example.com","password":passphrase("Violet")}),
             &[],
         )
         .await?;
@@ -629,7 +634,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, _, _) = app
         .post_json(
             "/verify-totp-auth",
-            json!({"email":"admin@example.com","password":"Password123!","code": generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?,
+            json!({"email":"admin@example.com","password":passphrase("Violet"),"code": generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?,
                 "twoFactorAuthId": authenticator}),
             &[],
         )
@@ -639,7 +644,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, _, backup_resp) = app
         .post_json(
             "/verify-backup-code",
-            json!({"email":"admin@example.com","password":"Password123!","backupCode": backup_code}),
+            json!({"email":"admin@example.com","password":passphrase("Violet"),"backupCode": backup_code}),
             &[],
         )
         .await?;
@@ -709,7 +714,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, _, _) = app
         .post_json(
             "/api/identity/signup",
-            json!({"data":{"email":"bob@example.com","password":"BobPassword1!","name":"Bob"}}),
+            json!({"data":{"email":"bob@example.com","password":passphrase("Bob"),"name":"Bob"}}),
             &[],
         )
         .await?;
@@ -786,7 +791,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, _, su) = hosted_app
         .post_json(
             "/api/identity/signup",
-            json!({"email":"unverified@example.com","password":"Password123!","name":"Unverified"}),
+            json!({"email":"unverified@example.com","password":passphrase("Violet"),"name":"Unverified"}),
             &[],
         )
         .await?;
@@ -905,7 +910,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
     let (st, su_hdrs, su) = app
         .post_json(
             "/api/identity/signup",
-            json!({"email":"pk@example.com","password":"Password123!","name":"PK User"}),
+            json!({"email":"pk@example.com","password":passphrase("Violet"),"name":"PK User"}),
             &[],
         )
         .await?;
@@ -976,7 +981,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
     let (st, _, refused) = app
         .post_json(
             "/api/identity/security-key-sign-in-options",
-            json!({"email":"pk@example.com","password":"Password123!"}),
+            json!({"email":"pk@example.com","password":passphrase("Violet")}),
             &[],
         )
         .await?;
@@ -995,7 +1000,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
     let (st, _, sk_opts) = app
         .post_json(
             "/api/identity/security-key-sign-in-options",
-            json!({"email":"pk@example.com","password":"Password123!"}),
+            json!({"email":"pk@example.com","password":passphrase("Violet")}),
             &[],
         )
         .await?;
@@ -1012,7 +1017,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
             "/api/identity/verify-webauthn-auth",
             json!({
                 "email":"pk@example.com",
-                "password":"Password123!",
+                "password":passphrase("Violet"),
                 "credential": browser_assertion(&cred_b64, &sk_cd, &sk_ad, sk_sig.as_ref(), None),
             }),
             &[],
@@ -1103,7 +1108,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
     let (st, _, enrol_opts) = app
         .post_json(
             "/api/identity/security-key-enrolment-options",
-            json!({"email":"pk@example.com","password":"Password123!","mobileHandOff": true}),
+            json!({"email":"pk@example.com","password":passphrase("Violet"),"mobileHandOff": true}),
             &[],
         )
         .await?;
@@ -1132,7 +1137,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
             "/api/identity/verify-security-key-enrolment",
             json!({
                 "email":"pk@example.com",
-                "password":"Password123!",
+                "password":passphrase("Violet"),
                 "name":"Second Passkey",
                 "credential": browser_registration(cred2, &reg2_cd, &reg2_ad, &["hybrid"]),
             }),
@@ -2531,7 +2536,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         first_account_setup_token: Some("setup-secret".to_string()),
         ..GlobalAuthSettings::default()
     });
-    let root = json!({"email":"root@example.com","password":"Password1!","name":"Root"});
+    let root = json!({"email":"root@example.com","password": passphrase("Root"),"name":"Root"});
     let (st, _, _) = app
         .post_json(
             "/api/identity/signup",
@@ -2587,7 +2592,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/signup",
-            json!({"email":"not-an-email","password":"Password1!","name":"Bad"}),
+            json!({"email":"not-an-email","password": passphrase("Root"),"name":"Bad"}),
             &[],
         )
         .await?;
@@ -2864,7 +2869,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-totp-auth",
-            json!({"email":"root@example.com","password":"Password1!","code":"123456"}),
+            json!({"email":"root@example.com","password": passphrase("Root"),"code":"123456"}),
             &[],
         )
         .await?;
@@ -2872,7 +2877,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-totp-enrolment",
-            json!({"email":"root@example.com","password":"Password1!","code":"123456"}),
+            json!({"email":"root@example.com","password": passphrase("Root"),"code":"123456"}),
             &[],
         )
         .await?;
@@ -2898,7 +2903,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-totp-auth",
-            json!({"email":"root@example.com","password":"Password1!","code":"000000"}),
+            json!({"email":"root@example.com","password": passphrase("Root"),"code":"000000"}),
             &[],
         )
         .await?;
@@ -2906,7 +2911,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-totp-enrolment",
-            json!({"email":"root@example.com","password":"Password1!","code":"000000"}),
+            json!({"email":"root@example.com","password": passphrase("Root"),"code":"000000"}),
             &[],
         )
         .await?;
@@ -2914,7 +2919,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-backup-code",
-            json!({"email":"root@example.com","password":"Password1!","backupCode":"XXXX-YYYY"}),
+            json!({"email":"root@example.com","password": passphrase("Root"),"backupCode":"XXXX-YYYY"}),
             &[],
         )
         .await?;
@@ -2924,7 +2929,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-webauthn-auth",
-            json!({"email":"root@example.com","password":"Password1!","credential":"bad"}),
+            json!({"email":"root@example.com","password": passphrase("Root"),"credential":"bad"}),
             &[],
         )
         .await?;
@@ -2932,7 +2937,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-webauthn-auth",
-            json!({"email":"root@example.com","password":"Password1!","credential":{"id":"c","rawId":"c","type":"public-key","response":{"clientDataJSON":"a","authenticatorData":"a","signature":"a"}}}),
+            json!({"email":"root@example.com","password": passphrase("Root"),"credential":{"id":"c","rawId":"c","type":"public-key","response":{"clientDataJSON":"a","authenticatorData":"a","signature":"a"}}}),
             &[],
         )
         .await?;
@@ -2940,7 +2945,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/security-key-enrolment-options",
-            json!({"email":"root@example.com","password":"Password1!"}),
+            json!({"email":"root@example.com","password": passphrase("Root")}),
             &[],
         )
         .await?;
@@ -2948,7 +2953,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-security-key-enrolment",
-            json!({"email":"root@example.com","password":"Password1!","credential":"bad"}),
+            json!({"email":"root@example.com","password": passphrase("Root"),"credential":"bad"}),
             &[],
         )
         .await?;

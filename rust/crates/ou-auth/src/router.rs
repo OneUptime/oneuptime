@@ -50,7 +50,7 @@ use crate::oidc::{
     OidcAuthParameters, OidcEmailVerificationGate, OidcHttpFetcher, OidcScope,
     OidcStateCookiePayload, ProviderSignInAccountCheck, ProviderSignInDecision,
     MOBILE_SSO_HAND_OFF_EXPIRED_ERROR, MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE, OIDC_RESPONSE_REFUSAL,
-    OIDC_STATE_COOKIE_TTL_SECONDS, SSO_REQUIRED_SIGN_IN_MESSAGE,
+    OIDC_STATE_COOKIE_TTL_SECONDS, SSO_REQUIRED_SIGN_IN_MESSAGE, SSO_REQUIRED_SIGN_UP_MESSAGE,
 };
 use crate::passkeys::{
     assert_passkey_origin, build_passkey_login_cookie, challenge_keys,
@@ -61,6 +61,7 @@ use crate::passkeys::{
     RegistrationResponsePayload, RelyingPartyConfig, StoredWebAuthnCredential,
     UserVerificationPolicy,
 };
+use crate::password_rule::supplied_password_error;
 use crate::project_sso_confirmation::{
     confirm_account_page, confirm_new_account_page, expired_link_page, invalid_link_page,
     is_confirmation_signature_valid, is_project_sso_kind, outcome_page, read_new_account_token,
@@ -1305,6 +1306,13 @@ async fn handle_signup(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let settings = state.store.get_global_settings().await?;
+    // While the server requires single sign-on, a sign-up makes no account:
+    // one is made by signing in with SSO, or by an invitation
+    // (`assertSignUpAllowed`). Node throws the refusal, so it is in `error`.
+    if settings.is_sso_required {
+        let refusal = AuthError::BadData(SSO_REQUIRED_SIGN_UP_MESSAGE.to_string());
+        return Ok(refusal.into_thrown_response());
+    }
     let setup_token = first_admin::read_setup_token(&body["miscDataProps"]);
     let is_first =
         !state.config.is_billing_enabled && state.store.is_awaiting_first_account().await?;
@@ -1317,6 +1325,11 @@ async fn handle_signup(
         return Err(AuthError::BadData(SIGN_UP_TURNED_OFF_MESSAGE.to_string()));
     }
     let data = payload_data(&body);
+    // The rule for a new password, before anything else is read from the
+    // form. Node throws its refusal, so it is in `error`.
+    if let Some(refusal) = supplied_password_error(&data["password"]) {
+        return Ok(AuthError::BadData(refusal.to_string()).into_thrown_response());
+    }
     let email = request_fields::email(data, "email")?;
     let password = request_fields::password(data, "password")?;
     let name =

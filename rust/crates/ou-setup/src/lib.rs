@@ -33,7 +33,7 @@ pub mod key_check;
 pub mod llm_provider;
 pub mod migrated_version;
 pub mod node_values;
-pub mod password_rule;
+pub use ou_auth::password_rule;
 pub mod run_record;
 pub mod startup;
 
@@ -51,18 +51,6 @@ pub(crate) type Pattern = OnceLock<Option<Regex>>;
 /// `pattern`, compiled from `source` the first time.
 pub(crate) fn regex(pattern: &'static Pattern, source: &str) -> Option<&'static Regex> {
     pattern.get_or_init(|| Regex::new(source).ok()).as_ref()
-}
-
-/// `text` without what `pattern` matches (`text.replace(pattern, "")`).
-pub(crate) fn remove_matches(text: &str, pattern: &Regex) -> String {
-    let mut kept = String::with_capacity(text.len());
-    let mut last = 0;
-    for found in pattern.find_iter(text) {
-        kept.push_str(&text[last..found.start()]);
-        last = found.end();
-    }
-    kept.push_str(&text[last..]);
-    kept
 }
 
 /// The longest error message a record keeps (`MAX_ERROR_MESSAGE_LENGTH`).
