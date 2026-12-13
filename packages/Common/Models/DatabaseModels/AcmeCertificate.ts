@@ -78,11 +78,12 @@ export default class AcmeCertificate extends BaseModel {
    * encrypted at rest, as the keys customers upload for their own
    * certificates are (StatusPageDomain.customCertificateKey). The Greenlock
    * store writes it through the service, which encrypts it
-   * (GreenlockUtil.orderCert, on every order and renewal), and nginx's jobs
-   * read it as OneUptime through the service, which decrypts it
-   * (Nginx/Jobs/AcmeWriteCertificates, WriteServerCertToDisk). The keys
-   * stored before were encrypted by the EncryptLetsEncryptKeys data
-   * migration; until it reaches a row, that row's key reads as itself.
+   * (GreenlockUtil.orderCert, on every order and renewal), and the ingress's
+   * certificate sidecar reads it decrypted, from the app
+   * (App/API/IngressCertificates.ts) or the database
+   * (rust/crates/ou-ingress). The keys stored before were encrypted by the
+   * EncryptLetsEncryptKeys data migration; until it reaches a row, that
+   * row's key reads as itself.
    * Nobody reads it through the API (read: []).
    */
   @ColumnAccessControl({

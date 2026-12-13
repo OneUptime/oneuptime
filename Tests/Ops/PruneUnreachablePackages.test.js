@@ -5,12 +5,13 @@
  * keep only the packages their programs reach, as the Nginx image did while
  * its certificate sidecar ran on Node.js.
  *
- * The sidecar (packages/Nginx/Index.ts) imports part of Common, and Common's
- * package.json lists every package any part of OneUptime needs: installed as
- * it was, 810 MB of packages (mermaid, React, Playwright, Twilio, ...) went
- * into an image of 1.5 GB (2 GB in `docker images`) whose sidecar loads about
- * 105 MB of them. The image's build stage now walks the sidecar's imports
- * with esbuild and prunes Common to what the walk reaches: 0.7 GB.
+ * The sidecar imported part of Common, and Common's package.json lists every
+ * package any part of OneUptime needs: installed as it was, 810 MB of
+ * packages (mermaid, React, Playwright, Twilio, ...) went into an image of
+ * 1.5 GB (2 GB in `docker images`) whose sidecar loaded about 105 MB of them.
+ * The image's build stage walked the sidecar's imports with esbuild and
+ * pruned Common to what the walk reached: 0.7 GB. The sidecar is Rust now
+ * (rust/bins/oneuptime-ingress), and the Runner and App images walk theirs.
  *
  * What has to hold, and what each part of this suite pins:
  *
@@ -18,7 +19,7 @@
  *    through the program's own files (a linked local package such as Common
  *    is the program's own code) and on into each package and the packages it
  *    requires, nested ones included. A package is resolved the way require()
- *    resolves it (its "require" export, as ts-node runs the sidecar), so a
+ *    resolves it (its "require" export, as ts-node runs a program), so a
  *    dual package's ES module and what only that imports do not count. A
  *    package that is not installed is optional (typeorm's other drivers) and
  *    is noted, not fatal. Files that are not code (a .node addon, a
@@ -68,16 +69,14 @@
  *    nothing in, an entry with no JavaScript beside it and a folder that is
  *    not there, and refusing changes nothing.
  *  - The real programs, where their packages are installed (a developer's
- *    checkout, and for the sidecar Ops Config Test's ingress-prune job, which
- *    installs them and sets RUN_REAL_SIDECAR_PRUNE_TESTS=1 so its walk fails
- *    rather than skips without them; the image build itself is the check
- *    everywhere else): the Runner's walk reads its files without a computed
- *    import; the sidecar's and the App's find computed loads and starts only
- *    in their entry loaders - for the sidecar, the one that starts the
- *    names-and-addresses model's worker, which it reaches through Common's
- *    DatabaseService - and reach ONNX Runtime only through that worker; each
- *    reaches what it runs on and none of the Dashboard's packages, and every
- *    package any of them finds missing is one of the optional ones below.
+ *    checkout; the image build itself is the check everywhere else): the
+ *    Runner's walk reads its files without a computed import; the App's
+ *    finds computed loads and starts only in its entry loaders - the one that
+ *    starts the names-and-addresses model's worker, which it reaches through
+ *    Common's DatabaseService - and reaches ONNX Runtime only through that
+ *    worker; each reaches what it runs on and none of the Dashboard's
+ *    packages, and every package either finds missing is one of the optional
+ *    ones below.
  *
  * ContainerImageHardening.test.js holds the Runner and App Dockerfiles'
  * stages to the script (where it runs, and that only what it leaves ships),
@@ -149,11 +148,11 @@ function packageJson(name, extra = {}) {
 }
 
 /*
- * A program laid out as the image lays out the sidecar: app/ imports a linked
- * local package, shared/, as Nginx imports Common, and the packages live in
- * shared/node_modules.
+ * A program laid out as the Runner's and the Probe's images lay theirs out:
+ * app/ imports a linked local package, shared/, as they import Common, and
+ * the packages live in shared/node_modules.
  */
-function sidecarLikeProgram() {
+function linkedPackageProgram() {
   const root = temporaryDirectory("prune-walk-");
   writeTree(root, {
     "app/package.json": packageJson("app"),
@@ -779,7 +778,7 @@ describe("the walk, with esbuild", () => {
   let walk;
 
   beforeAll(async () => {
-    root = sidecarLikeProgram();
+    root = linkedPackageProgram();
     walk = await walkImports({
       entry: path.join(root, "app", "Index.ts"),
       esbuild,
@@ -1305,7 +1304,7 @@ describe("pruneUnreachablePackages", () => {
   }
 
   test("takes the unreached dependencies out of package.json, names the reached packages nothing else keeps, and runs npm prune there, offline", async () => {
-    const root = sidecarLikeProgram();
+    const root = linkedPackageProgram();
     withDependencies(root);
     const npm = npmPruneThatRemoves([
       path.join(root, "shared", "node_modules", "unused"),
@@ -1371,7 +1370,7 @@ describe("pruneUnreachablePackages", () => {
   });
 
   test("--dry-run says what it would remove and changes nothing", async () => {
-    const root = sidecarLikeProgram();
+    const root = linkedPackageProgram();
     withDependencies(root);
     const before = fs.readFileSync(
       path.join(root, "shared", "package.json"),
@@ -1400,7 +1399,7 @@ describe("pruneUnreachablePackages", () => {
   });
 
   test("fails when npm prune removed a package the program reaches", async () => {
-    const root = sidecarLikeProgram();
+    const root = linkedPackageProgram();
     withDependencies(root);
     const npm = npmPruneThatRemoves([
       path.join(root, "shared", "node_modules", "gamma"),
@@ -1420,7 +1419,7 @@ describe("pruneUnreachablePackages", () => {
   });
 
   test("refuses to prune for a program with a computed import, and changes nothing", async () => {
-    const root = sidecarLikeProgram();
+    const root = linkedPackageProgram();
     withDependencies(root);
     writeTree(root, {
       "app/Plugin.ts": [
@@ -1513,7 +1512,7 @@ describe("pruneUnreachablePackages", () => {
   });
 
   test("refuses to prune for a program with a require.resolve() of a computed name or with options, and changes nothing", async () => {
-    const root = sidecarLikeProgram();
+    const root = linkedPackageProgram();
     withDependencies(root);
     writeTree(root, {
       "app/Resolve.ts": [
@@ -2864,8 +2863,8 @@ describe("with real npm", () => {
   /*
    * 14.0.100's image build: debug (through acme-client) requires
    * supports-color in a try, and depends on nothing that brings it. Only
-   * chalk did, for @elastic/elasticsearch's apache-arrow, which the sidecar
-   * never reaches - so npm removed supports-color and has-flag, and the
+   * chalk did, for @elastic/elasticsearch's apache-arrow, which the ingress's
+   * sidecar never reached - so npm removed supports-color and has-flag, and the
    * build stopped on "npm prune removed packages the program reaches".
    */
   test("keeps a package the program reaches that only an unreached package kept installed, with what it needs", async () => {
@@ -3063,99 +3062,6 @@ describe("with real npm", () => {
   }, 120000);
 });
 
-/*
- * The real sidecar, where its packages are installed: a developer's checkout
- * after `npm ci` in packages/Common and packages/Nginx, and Ops Config Test's
- * ingress-prune job, which installs both and sets
- * RUN_REAL_SIDECAR_PRUNE_TESTS=1: there these fail, rather than skip, when the
- * packages are missing. The job's main test step installs neither, and until
- * 2026-11-02 the image build was the only check of the real sidecar: #5358's
- * require.resolve("typeorm") failed master's Push Test Images after it merged
- * (fixed in 552b5ee5e4), and would have failed the release that carried it.
- */
-const SIDECAR_ENTRY = path.join(REPO_ROOT, "packages", "Nginx", "Index.ts");
-const SIDECAR_INSTALLED =
-  fs.existsSync(
-    path.join(REPO_ROOT, "packages", "Nginx", "node_modules", "Common"),
-  ) &&
-  fs.existsSync(
-    path.join(REPO_ROOT, "packages", "Common", "node_modules", "typeorm"),
-  );
-const REAL_SIDECAR_REQUIRED = process.env.RUN_REAL_SIDECAR_PRUNE_TESTS === "1";
-const OPS_WORKFLOW = path.join(
-  REPO_ROOT,
-  ".github",
-  "workflows",
-  "test.ops.yaml",
-);
-
-describe("the real certificate sidecar's walk runs in CI", () => {
-  test("where RUN_REAL_SIDECAR_PRUNE_TESTS asks for it, packages/Common's and packages/Nginx's packages are installed", () => {
-    if (!REAL_SIDECAR_REQUIRED) {
-      return;
-    }
-
-    expect({
-      required: REAL_SIDECAR_REQUIRED,
-      nginxLinksCommon: fs.existsSync(
-        path.join(REPO_ROOT, "packages", "Nginx", "node_modules", "Common"),
-      ),
-      commonHasTypeorm: fs.existsSync(
-        path.join(REPO_ROOT, "packages", "Common", "node_modules", "typeorm"),
-      ),
-    }).toEqual({
-      required: true,
-      nginxLinksCommon: true,
-      commonHasTypeorm: true,
-    });
-  });
-
-  test("Ops Config Test's ingress-prune job installs both and runs this suite with RUN_REAL_SIDECAR_PRUNE_TESTS=1", () => {
-    const yaml = require("js-yaml");
-    const {
-      stepCommand,
-      stepWorkingDirectory,
-    } = require("./Utils/WorkflowStep");
-    const job = yaml.load(fs.readFileSync(OPS_WORKFLOW, "utf8")).jobs[
-      "ingress-prune"
-    ];
-
-    expect(job).toBeDefined();
-
-    const steps = job.steps;
-    const installs = steps
-      .filter((step) => {
-        return stepCommand(step).startsWith("npm ");
-      })
-      .map((step) => {
-        return stepWorkingDirectory(step);
-      });
-
-    expect(installs).toEqual([
-      "Tests/Ops",
-      "packages/Common",
-      "packages/Nginx",
-    ]);
-
-    const runs = steps.filter((step) => {
-      return stepCommand(step).includes("PruneUnreachablePackages");
-    });
-
-    expect(runs).toHaveLength(1);
-    expect(stepWorkingDirectory(runs[0])).toBe("Tests/Ops");
-    expect(runs[0].env).toEqual(
-      expect.objectContaining({ RUN_REAL_SIDECAR_PRUNE_TESTS: "1" }),
-    );
-    // After the installs it needs, under a limit of its own.
-    expect(steps.indexOf(runs[0])).toBeGreaterThan(
-      steps.findIndex((step) => {
-        return stepWorkingDirectory(step) === "packages/Nginx";
-      }),
-    );
-    expect(Number(job["timeout-minutes"])).toBeGreaterThan(0);
-  });
-});
-
 // Packages a reached package requires inside a try or for a database
 // OneUptime does not use. None is installed, and none has to be (ssh2's
 // cpu-features, a native helper it requires in a try, is installed where a
@@ -3212,9 +3118,9 @@ function isOptionalMissing(specifier) {
 
 /*
  * Data Security's names-and-addresses model, whose worker thread alone
- * requires ONNX Runtime. Both the sidecar and the App reach the code that
- * starts it (through Common's DatabaseService, for the sidecar), so both
- * images walk the worker as an entry, with its starter as an entry loader.
+ * requires ONNX Runtime. The App reaches the code that starts it (through
+ * Common's DatabaseService), so its image walks the worker as an entry, with
+ * its starter as an entry loader.
  */
 const MODEL_DIRECTORY = path.join(
   REPO_ROOT,
@@ -3227,128 +3133,6 @@ const MODEL_DIRECTORY = path.join(
 );
 const MODEL_WORKER = path.join(MODEL_DIRECTORY, "NameAddressModelWorker.cjs");
 const MODEL_THREAD = path.join(MODEL_DIRECTORY, "NameAddressModelThread.ts");
-
-/*
- * The real sidecar, as the ingress image walks it
- * (packages/Nginx/Dockerfile.tpl): its entry and the model's worker, with the
- * model's thread as its one entry loader.
- */
-const SIDECAR_ENTRY_LOADERS = [MODEL_THREAD];
-
-(SIDECAR_INSTALLED || REAL_SIDECAR_REQUIRED ? describe : describe.skip)(
-  "the real certificate sidecar",
-  () => {
-    let walk;
-    let alone;
-    const common = path.join(REPO_ROOT, "packages", "Common");
-
-    beforeAll(async () => {
-      walk = await walkImports({
-        entries: [SIDECAR_ENTRY, MODEL_WORKER],
-        esbuild,
-      });
-      alone = await walkImports({ entry: SIDECAR_ENTRY, esbuild });
-    }, 120000);
-
-    // The top-level packages of Common a walk reached, by name.
-    function reachedNames(of = walk) {
-      const nodeModules = path.join(common, "node_modules");
-      return new Set(
-        [...of.reached]
-          .map((directory) => {
-            return path.relative(nodeModules, directory).split(path.sep);
-          })
-          .filter((parts) => {
-            return parts[0] !== ".." && !parts.includes("node_modules");
-          })
-          .map((parts) => {
-            return parts.join("/");
-          }),
-      );
-    }
-
-    test("loads and starts code by a computed name only in its entry loader, the names-and-addresses model's thread", () => {
-      expect(walk.ownFiles.length).toBeGreaterThan(1000);
-      const computed = findComputedImports({
-        files: walk.ownFiles,
-        typescript,
-      });
-      expect(
-        [
-          ...new Set(
-            computed.map((item) => {
-              return item.file;
-            }),
-          ),
-        ].sort(),
-      ).toEqual(
-        SIDECAR_ENTRY_LOADERS.map((file) => {
-          return fs.realpathSync(file);
-        }).sort(),
-      );
-      for (const loader of SIDECAR_ENTRY_LOADERS) {
-        expect(walk.ownFiles).toContain(fs.realpathSync(loader));
-        expect(alone.ownFiles).toContain(fs.realpathSync(loader));
-      }
-    });
-
-    test("reaches onnxruntime-web only through the names-and-addresses model's worker, which is why the worker is an entry", () => {
-      expect(reachedNames(alone).has("onnxruntime-web")).toBe(false);
-      expect(reachedNames(walk).has("onnxruntime-web")).toBe(true);
-    });
-
-    test("reaches what the sidecar runs on", () => {
-      const names = reachedNames();
-      for (const name of [
-        "typeorm",
-        "pg",
-        "express",
-        "ioredis",
-        "acme-client",
-        "node-forge",
-        "reflect-metadata",
-      ]) {
-        expect({ name, reached: names.has(name) }).toEqual({
-          name,
-          reached: true,
-        });
-      }
-    });
-
-    test("reaches none of the Dashboard's packages", () => {
-      const names = reachedNames();
-      for (const name of [
-        "mermaid",
-        "react",
-        "react-dom",
-        "recharts",
-        "posthog-js",
-        "playwright",
-        "esbuild",
-        "twilio",
-        "stripe",
-      ]) {
-        expect({ name, reached: names.has(name) }).toEqual({
-          name,
-          reached: false,
-        });
-      }
-    });
-
-    test("finds missing only the optional packages it is known to", () => {
-      const missing = [
-        ...new Set(
-          walk.missing.map((item) => {
-            return item.specifier;
-          }),
-        ),
-      ].filter((specifier) => {
-        return !isOptionalMissing(specifier);
-      });
-      expect(missing).toEqual([]);
-    });
-  },
-);
 
 /*
  * The top-level packages of Common a walk reached, by name.

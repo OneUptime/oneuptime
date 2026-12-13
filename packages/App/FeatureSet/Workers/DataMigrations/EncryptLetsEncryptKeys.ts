@@ -35,7 +35,8 @@ import {
  * The ingress of this release serves every certificate throughout:
  * DatabaseService.decrypt hands back a key that is not our ciphertext as it
  * is, and decrypts the rest, so its jobs write the same key to disk before
- * and after (Nginx/Jobs/AcmeWriteCertificates, WriteServerCertToDisk).
+ * and after (its Node.js certificate sidecar's AcmeWriteCertificates and
+ * WriteServerCertToDisk, which rust/crates/ou-ingress has since replaced).
  */
 export default class EncryptLetsEncryptKeys extends DataMigrationBase {
   public constructor() {

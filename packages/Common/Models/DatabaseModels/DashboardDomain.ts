@@ -639,9 +639,10 @@ export default class DashboardDomain extends BaseModel {
     /*
      * Write-only: nobody reads the key back through the API - not a Viewer,
      * not the people who may change it. It is written with the certificate
-     * and kept encrypted at rest; nginx reads it as OneUptime to serve the
-     * domain (Nginx/Jobs/WriteCustomCertsToDisk), and the edit form leaves
-     * it blank, keeping the stored one (ModelForm's write-only fields).
+     * and kept encrypted at rest; the ingress reads it as OneUptime to serve
+     * the domain (App/API/IngressCertificates.ts, rust/crates/ou-ingress),
+     * and the edit form leaves it blank, keeping the stored one (ModelForm's
+     * write-only fields).
      */
     read: [],
     update: [

@@ -49,11 +49,10 @@ jest.mock("Common/Server/Utils/Logger", () => {
  * (Scripts/Install/SupportBundle.js and its script inside the app's
  * container, and diagnose.sh's second pod script, #12797), `npm run
  * doctor` and diagnose.sh to the address check's too (#12976), each from a
- * script of its own, `npm run backup`'s report and a Kubernetes install's
- * backup check-in (packages/App/scripts/backup-check-in.js, #12904) to the
- * backup run's, and the ingress's certificate fetch
- * (packages/Nginx/CertificateFetch.js, #12140) to the certificates'
- * (CLUSTER_KEY_ROUTE_TOOL_CALLERS), as the quickstart's doctor presents its
+ * script of its own, and `npm run backup`'s report and a Kubernetes
+ * install's backup check-in (packages/App/scripts/backup-check-in.js,
+ * #12904) to the backup run's (CLUSTER_KEY_ROUTE_TOOL_CALLERS), as the
+ * quickstart's doctor presents its
  * server-secrets volume's to the doctor's (#12818), and `npm run doctor --
  * --report` and the chart's doctor CronJob what they saw to the host
  * checks' (#12820); ClusterKeyGuard holds how each writes that request.
@@ -61,9 +60,8 @@ jest.mock("Common/Server/Utils/Logger", () => {
  * doctor as `npm start` ends, in a folder with a config.env, the scripts
  * diagnose.sh hands the app pod and the doctor the app's container with
  * their environment, helm test's and the doctor CronJob's with their pod's,
- * the quickstart's doctor with the key file init-secrets writes, the backup
- * check-in as a backup tool runs it in the app's pod, and the certificate
- * fetch with the ingress's - against a
+ * the quickstart's doctor with the key file init-secrets writes, and the
+ * backup check-in as a backup tool runs it in the app's pod - against a
  * server that answers each route as the app's check decides:
  * ClusterKeyAuthorization.isAcceptedClusterKey, in a fresh copy of the
  * product loaded with the ONEUPTIME_SECRET the app runs with. So the way the
@@ -99,8 +97,6 @@ const APP_CONTAINER_BUNDLE_TOOL: string =
 const HELM_TEST_TOOL: string = "HelmChart/Public/oneuptime/files/helm-test.js";
 // `npm run backup`'s report of how the run went (#7026).
 const BACKUP_TOOL: string = "Scripts/Install/BackupScriptRun.js";
-// The ingress asking the app for the TLS certificates nginx serves (#12140).
-const INGRESS_TOOL: string = "packages/Nginx/CertificateFetch.js";
 // compose.quickstart.yml's doctor service (#12818).
 const QUICKSTART_DOCTOR_TOOL: string = "Scripts/Install/QuickstartDoctor.js";
 // `npm run doctor -- --report`'s report of what it saw on this host (#12820).
@@ -129,7 +125,6 @@ const TOOL_PATHS: Record<string, string> = {
   [BACKUP_TOOL]: "/api/admin/health/backup-run",
   [HOST_CHECKS_TOOL]: "/api/admin/health/host-checks",
   [SCHEDULED_DOCTOR_TOOL]: "/api/admin/health/host-checks",
-  [INGRESS_TOOL]: "/api/ingress/certificates",
   [CHECK_IN_TOOL]: "/api/admin/health/backup-run",
   [DOCTOR_ADDRESS_CHECK_TOOL]: "/api/admin/health/address-check",
   [DIAGNOSE_ADDRESS_CHECK]: "/api/admin/health/address-check",
@@ -747,36 +742,6 @@ const TOOL_RUNS: Record<string, ToolRun> = {
       "OneUptime Health was told what the cluster's doctor found, and lists it under Seen from the cluster.",
     asks: ["/api/admin/health/host-checks"],
   },
-  [INGRESS_TOOL]: {
-    run: async (
-      port: number,
-      key: string,
-      startApp: (configured: string) => void,
-    ): Promise<string> => {
-      // The ingress and the app run with the same ONEUPTIME_SECRET, as the chart and docker-compose.base.yml hand both.
-      startApp(key);
-
-      /*
-       * In the ingress's container: the app where nginx proxies to it. No
-       * PROVISION_SSL, so it asks for the custom domains' certificates
-       * alone, of which there are none: nothing is written.
-       */
-      return await runProgram(
-        process.execPath,
-        [path.join(REPOSITORY_ROOT, INGRESS_TOOL), "--once"],
-        {
-          env: {
-            SERVER_APP_HOSTNAME: "127.0.0.1",
-            APP_PORT: String(port),
-            ONEUPTIME_SECRET: key,
-          },
-        },
-      );
-    },
-    printed:
-      "Copied the custom domains' certificates from the app: 0 certificates, 0 files written.",
-    asks: ["/api/ingress/certificates"],
-  },
   /*
    * diagnose.sh's address check (#12976): inside the app pod, as the
    * findings' script, with the pod's environment and the address it opens.
@@ -900,26 +865,6 @@ describe("the key the installation's own tools present is the key the app accept
 
   beforeAll(async () => {
     server = createServer((req: IncomingMessage, res: ServerResponse) => {
-      if (req.method === "POST" && req.url === toolCaller(INGRESS_TOOL).path) {
-        const isAccepted: boolean = accepts(req.headers["clusterkey"]);
-
-        answered.push({ path: req.url || "", accepted: isAccepted });
-
-        // As IngressCertificates answers: its lines, then the last one, or the check's refusal.
-        res.writeHead(
-          isAccepted ? 200 : 400,
-          isAccepted
-            ? { "content-type": "application/x-ndjson; charset=utf-8" }
-            : { "content-type": "application/json" },
-        );
-        res.end(
-          isAccepted
-            ? `${JSON.stringify({ end: true, etag: "e0", unchanged: false, count: 0 })}\n`
-            : JSON.stringify({ message: "Invalid cluster key provided" }),
-        );
-        return;
-      }
-
       if (
         req.method === "POST" &&
         (req.url === toolCaller(DOCTOR_TOOL).path ||
@@ -1076,7 +1021,6 @@ describe("the key the installation's own tools present is the key the app accept
           APP_CONTAINER_DOCTOR_TOOL,
           APP_CONTAINER_BUNDLE_TOOL,
           SCHEDULED_DOCTOR_TOOL,
-          INGRESS_TOOL,
           CHECK_IN_TOOL,
         ].sort(),
       );

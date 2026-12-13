@@ -32,10 +32,7 @@ const REPOSITORY_DIRECTORY: string = path.join(APP_DIRECTORY, "..", "..");
 const HAS_EE: boolean = fs.existsSync(path.join(REPOSITORY_DIRECTORY, "ee"));
 
 // Every file of these runs on a schedule.
-const JOB_DIRECTORIES: Array<string> = [
-  "packages/App/FeatureSet/Workers/Jobs",
-  "packages/Nginx/Jobs",
-];
+const JOB_DIRECTORIES: Array<string> = ["packages/App/FeatureSet/Workers/Jobs"];
 
 // ee/Server's files that register a job, or sit in a Jobs directory.
 const EE_SERVER_DIRECTORY: string = "ee/Server";
@@ -62,8 +59,6 @@ const UNBOUNDED_READS_WHEN_WRITTEN: Record<string, number> = {
   "packages/App/FeatureSet/Workers/Jobs/ScheduledMaintenancePublicNote/SendNotificationToSubscribers.ts": 2,
   "packages/App/FeatureSet/Workers/Jobs/ScheduledMaintenanceStateTimeline/SendNotificationToSubscribers.ts": 1,
   "packages/App/FeatureSet/Workers/Jobs/StatusPage/SendReportsToSubscribers.ts": 1,
-  "packages/Nginx/Jobs/AcmeWriteCertificates.ts": 3,
-  "packages/Nginx/Jobs/WriteCustomCertsToDisk.ts": 3,
   "ee/Server/Billing/Jobs/PopulatePlanNameInProject.ts": 1,
   "ee/Server/Billing/Jobs/SendDailyEmailsToOwnersIfSubscriptionIsOverdue.ts": 2,
 };
@@ -233,12 +228,6 @@ describe("a job's findAllBy has a limit, or reads in the order of the primary ke
   test("the jobs are read", () => {
     // About 300 files when this was written (with ee/).
     expect(FILES.length).toBeGreaterThan(HAS_EE ? 290 : 270);
-
-    expect(
-      FILES.some((read: ReadFile): boolean => {
-        return read.file.endsWith("Nginx/Jobs/AcmeWriteCertificates.ts");
-      }),
-    ).toBe(true);
 
     // The reads #12192 moved to the order of the key are seen as bounded.
     for (const file of [

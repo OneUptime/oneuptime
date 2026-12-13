@@ -1,5 +1,5 @@
 //! THE INGRESS'S TLS CERTIFICATES, FROM THE APP (#12140), as
-//! `packages/Nginx/CertificateFetch.js` copies them.
+//! the Node.js sidecar's `CertificateFetch.js` copied them.
 //!
 //! It asks the app's `POST /api/ingress/certificates` for them with the
 //! installation's cluster key, `ONEUPTIME_SECRET`: URI-encoded, in the header

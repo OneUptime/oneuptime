@@ -35,21 +35,11 @@ interface Server {
   directory: string;
 }
 
-/*
- * The ingress's image runs nginx and its Rust certificate sidecar,
- * oneuptime-ingress (packages/Nginx/run.sh), and no Node.js, whatever its
- * package's start script says.
- */
-const IMAGES_THAT_RUN_NO_NODE: Array<string> = ["Nginx"];
-
 // Packages that ship an image and whose start script execs node.
 function servers(): Array<Server> {
   const servers: Array<Server> = [];
   for (const name of fs.readdirSync(PACKAGES).sort()) {
     const directory: string = path.join(PACKAGES, name);
-    if (IMAGES_THAT_RUN_NO_NODE.includes(name)) {
-      continue;
-    }
     const packageJson: string = path.join(directory, "package.json");
     if (
       !fs.existsSync(path.join(directory, "Dockerfile.tpl")) ||

@@ -188,7 +188,7 @@ const CASES = [
 
 describe("every Node.js service's start script opens with the heap rule", () => {
   test("the scripts it reads are there (the checks below are not vacuous)", () => {
-    expect(SCRIPTS).toHaveLength(7);
+    expect(SCRIPTS).toHaveLength(6);
     for (const { name, script } of SCRIPTS) {
       expect({ name, script: typeof script }).toEqual({
         name,

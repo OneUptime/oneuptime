@@ -177,7 +177,7 @@ pub trait Log: Send + Sync + std::fmt::Debug {
     fn say(&self, level: LogLevel, message: &str);
 }
 
-/// The container's log as `CertificateFetch.js` writes it: `[ingress]
+/// The container's log as `CertificateFetch.js` wrote it: `[ingress]
 /// <message>`, on standard output for debug and info lines and on standard
 /// error for the others.
 #[derive(Debug, Clone, Copy, Default)]

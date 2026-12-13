@@ -22,15 +22,15 @@ import crypto from "crypto";
 /*
  * THE INGRESS'S TLS CERTIFICATES (#12140)
  *
- * The ingress's certificate fetch (packages/Nginx/CertificateFetch.js) asks
- * here for the certificates nginx serves, with the installation's cluster
- * key, instead of reading them from PostgreSQL itself. The certificates come
+ * The ingress's certificate sidecar (rust/crates/ou-ingress/src/from_app.rs)
+ * asks here for the certificates nginx serves, with the installation's
+ * cluster key, instead of reading them from PostgreSQL itself. The certificates come
  * with their private keys, so only the cluster key opens this route, in the
  * header alone (ClusterKeyAuthorization), as it opens every route that
  * OneUptime's own services call.
  *
- * Two sets, as the ingress's database sidecar (packages/Nginx/Jobs) reads
- * them:
+ * Two sets, as the sidecar copies them from the database where it cannot
+ * ask here (rust/crates/ou-ingress/src/from_database.rs):
  *   - primary-host: the Let's Encrypt certificate of HOST, without its port,
  *     when it has been issued;
  *   - custom-domains: each status page's, dashboard's and form's domain with
@@ -486,7 +486,7 @@ export class IngressCertificates {
 
 const router: ExpressRouter = Express.getRouter();
 
-// packages/Nginx/CertificateFetch.js, with the cluster key.
+// The ingress's certificate sidecar (rust/crates/ou-ingress/src/from_app.rs), with the cluster key.
 router.post(
   "/certificates",
   ClusterKeyAuthorization.isAuthorizedServiceMiddleware,

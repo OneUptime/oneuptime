@@ -1,13 +1,13 @@
 //! `oneuptime-ingress`, as run.sh runs it:
 //!   - `oneuptime-ingress`: the certificates copied from the app, and the
 //!     status checks answered, until it cannot ask the app
-//!     (`node CertificateFetch.js`); it exits with
+//!     (as `node CertificateFetch.js` did); it exits with
 //!     [`FALL_BACK_EXIT_STATUS`](crate::FALL_BACK_EXIT_STATUS) then;
 //!   - `oneuptime-ingress --once`: each set copied from the app once
-//!     (`node CertificateFetch.js --once`);
+//!     (as `node CertificateFetch.js --once` did);
 //!   - `oneuptime-ingress --from-database`: the certificates copied from
 //!     PostgreSQL, and the status checks answered, for as long as the
-//!     container runs (`Index.ts`, through package.json's start script);
+//!     container runs (as the Node.js sidecar's `Index.ts` did);
 //!   - `oneuptime-ingress host-certificate --check | --install [folder]`:
 //!     your own certificate for HOST checked, or copied once before nginx
 //!     starts (`node HostCertificate.js`).
@@ -117,8 +117,8 @@ async fn stopped(mut stopping: watch::Receiver<bool>) {
     let _ = stopping.wait_for(|stop| *stop).await;
 }
 
-/// `node CertificateFetch.js`: the status checks answered on `PORT`, and the
-/// certificates copied from the app until it cannot ask it.
+/// As `node CertificateFetch.js` did: the status checks answered on `PORT`,
+/// and the certificates copied from the app until it cannot ask it.
 async fn copy_from_the_app(env: Env, stop: Wait) -> i32 {
     let port = status::port_of(&env);
     let from_app = Arc::new(from_app(env));
@@ -183,9 +183,9 @@ pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
     options
 }
 
-/// `Index.ts`: the status checks answered on `PORT` at once, PostgreSQL
-/// connected to until it answers, then the three jobs run for as long as
-/// this runs.
+/// As the Node.js sidecar's `Index.ts` did: the status checks answered on
+/// `PORT` at once, PostgreSQL connected to until it answers, then the three
+/// jobs run for as long as this runs.
 async fn from_database(env: Env, stop: Wait) -> i32 {
     let log: Arc<dyn Log> = Arc::new(ServiceLog::from_env(&env));
     // The settings read from files (SecretFiles.ts): one that cannot be

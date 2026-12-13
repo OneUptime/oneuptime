@@ -641,9 +641,9 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     expressApp.use("/api/admin/self-monitoring", AdminSelfMonitoringAPI);
 
     /*
-     * The TLS certificates nginx serves, for the ingress's certificate fetch
-     * (Nginx/CertificateFetch.js), which takes the cluster key
-     * (App/API/IngressCertificates.ts, #12140).
+     * The TLS certificates nginx serves, for the ingress's certificate
+     * sidecar (rust/crates/ou-ingress/src/from_app.rs), which presents the
+     * cluster key (App/API/IngressCertificates.ts, #12140).
      */
     expressApp.use("/api/ingress", IngressCertificatesAPI);
 

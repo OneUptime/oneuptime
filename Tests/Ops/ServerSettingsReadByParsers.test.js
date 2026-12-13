@@ -43,8 +43,6 @@ const NOT_SERVER_CODE = /\.(test|spec)\.[a-z]+$|\.d\.ts$/;
 
 // Files that read a setting so, and why each may.
 const ALLOWED = {
-  "packages/Nginx/CertificateFetch.js":
-    "The ingress's own process, which loads nothing from Common: it reads PROVISION_SSL exactly as the ingress's run.sh does (and EnvironmentConfig reads it exactly so too), and its own PORT.",
   "packages/Common/UI/esbuild-config.js":
     "Building the frontends, not running OneUptime: `analyze` is a switch of the build.",
   "packages/App/FeatureSet/BrowserRecorder/esbuild.config.js":

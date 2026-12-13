@@ -42,7 +42,7 @@ fn answer(status: StatusCode, body: &serde_json::Value) -> Response {
 }
 
 /// The status routes, answered as `CertificateFetch.js`'s
-/// `startStatusServer` answers them.
+/// `startStatusServer` answered them.
 pub fn router(readiness: Arc<dyn Readiness>) -> Router {
     Router::new().fallback(move |request: Request<Body>| {
         let readiness = Arc::clone(&readiness);
