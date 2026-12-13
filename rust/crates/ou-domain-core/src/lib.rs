@@ -3,6 +3,7 @@
 //! Infrastructure & Cloud Inventory) domain logic and Axum HTTP routers (`ou-domain-core`).
 
 pub mod files_settings;
+pub mod hooks;
 pub mod monitors_probes;
 pub mod network_inventory;
 pub mod not_served;
