@@ -407,15 +407,19 @@ export default class MigratedVersion {
     }
 
     try {
-      const recorded: string | null = await this.queryRecorded(dataSource);
+      const stored: string | null = await this.queryStored(dataSource);
 
-      if (!this.isNewer(version, recorded)) {
+      if (!this.isNewer(version, this.trimmed(stored))) {
         return;
       }
 
+      /*
+       * Compared with the value as stored, not as trimmed: a padded or
+       * blank record is replaced like any other (#13976).
+       */
       await dataSource.query(
         `UPDATE "GlobalConfig" SET "lastMigratedVersion" = $1 WHERE "_id" = $2 AND "lastMigratedVersion" IS NOT DISTINCT FROM $3`,
-        [version, GLOBAL_CONFIG_ID, recorded],
+        [version, GLOBAL_CONFIG_ID, stored],
       );
     } catch (error) {
       logger.warn(
@@ -426,7 +430,15 @@ export default class MigratedVersion {
     }
   }
 
+  // The record, trimmed, or null when there is none or it is blank.
   private static async queryRecorded(
+    dataSource: DataSource,
+  ): Promise<string | null> {
+    return this.trimmed(await this.queryStored(dataSource));
+  }
+
+  // GlobalConfig.lastMigratedVersion as stored, or null.
+  private static async queryStored(
     dataSource: DataSource,
   ): Promise<string | null> {
     const rows: unknown = await dataSource.query(
@@ -437,9 +449,11 @@ export default class MigratedVersion {
       ? (rows[0] as { version?: unknown } | undefined)?.version
       : undefined;
 
-    return typeof version === "string" && version.trim()
-      ? version.trim()
-      : null;
+    return typeof version === "string" ? version : null;
+  }
+
+  private static trimmed(version: string | null): string | null {
+    return version && version.trim() ? version.trim() : null;
   }
 
   private static getErrorCode(error: unknown): string | null {

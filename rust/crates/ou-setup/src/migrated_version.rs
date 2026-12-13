@@ -41,25 +41,30 @@ pub fn is_newer(version: Option<&str>, than: Option<&str>) -> bool {
     }
 }
 
-/// The version the database is migrated to, trimmed (`queryRecorded`).
-async fn query_recorded(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
+/// The version the database is migrated to, as stored (`queryStored`).
+async fn query_stored(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
     let version: Option<Option<String>> = sqlx::query_scalar(
         "SELECT \"lastMigratedVersion\" AS \"version\" FROM \"GlobalConfig\" WHERE \"_id\" = $1",
     )
     .bind(Uuid::nil())
     .fetch_optional(pool)
     .await?;
-    Ok(version
-        .flatten()
-        .map(|version| version.trim().to_string())
-        .filter(|version| !version.is_empty()))
+    Ok(version.flatten())
+}
+
+/// A stored version, trimmed, or none when it is blank (`trimmed`).
+fn trimmed(version: Option<&str>) -> Option<String> {
+    version
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+        .map(str::to_string)
 }
 
 /// The version the database is migrated to: none on a new database, or
 /// when it cannot be read, which is logged.
 pub async fn read_migrated_version(pool: &PgPool) -> Option<String> {
-    match query_recorded(pool).await {
-        Ok(version) => version,
+    match query_stored(pool).await {
+        Ok(version) => trimmed(version.as_deref()),
         Err(err) => {
             // The table (a new database) or the column (an older one) is not there yet.
             let not_there_yet = matches!(
@@ -82,16 +87,18 @@ pub async fn record_migrated_version(pool: &PgPool, version: &str) -> bool {
         return false;
     }
     let written = async {
-        let recorded = query_recorded(pool).await?;
-        if !is_newer(Some(version), recorded.as_deref()) {
+        let stored = query_stored(pool).await?;
+        if !is_newer(Some(version), trimmed(stored.as_deref()).as_deref()) {
             return Ok(false);
         }
+        // Compared with the value as stored, not as trimmed: a padded or
+        // blank record is replaced like any other (#13976).
         sqlx::query(
             "UPDATE \"GlobalConfig\" SET \"lastMigratedVersion\" = $1 WHERE \"_id\" = $2 AND \"lastMigratedVersion\" IS NOT DISTINCT FROM $3",
         )
         .bind(version)
         .bind(Uuid::nil())
-        .bind(recorded)
+        .bind(stored)
         .execute(pool)
         .await
         .map(|done| done.rows_affected() > 0)
@@ -139,19 +146,29 @@ mod tests {
             read_migrated_version(&pool).await.as_deref(),
             Some("18.8.0")
         );
-        // Never an older version, or none, over a newer one.
+        // Never an older version, or none, over a newer one, padded or not.
         assert!(!record_migrated_version(&pool, "18.7.0").await);
+        assert!(!record_migrated_version(&pool, "18.8.0").await);
         assert!(!record_migrated_version(&pool, "unknown").await);
-        // As the Node release compares it: trimmed, so a padded value stays.
-        assert!(!record_migrated_version(&pool, "18.9.0").await);
-        sqlx::query("UPDATE \"GlobalConfig\" SET \"lastMigratedVersion\" = '18.8.0'")
-            .execute(&pool)
-            .await?;
+        // A padded record is replaced like any other (#13976).
         assert!(record_migrated_version(&pool, "18.9.0").await);
         assert_eq!(
             read_migrated_version(&pool).await.as_deref(),
             Some("18.9.0")
         );
+        // So is a blank one, which reads as none.
+        for blank in ["", "   "] {
+            sqlx::query("UPDATE \"GlobalConfig\" SET \"lastMigratedVersion\" = $1")
+                .bind(blank)
+                .execute(&pool)
+                .await?;
+            assert_eq!(read_migrated_version(&pool).await, None);
+            assert!(record_migrated_version(&pool, "18.9.0").await);
+            assert_eq!(
+                read_migrated_version(&pool).await.as_deref(),
+                Some("18.9.0")
+            );
+        }
 
         // Any other failure: logged, and none.
         pool.close().await;

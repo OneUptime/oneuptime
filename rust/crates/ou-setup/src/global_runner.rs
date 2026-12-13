@@ -185,7 +185,7 @@ pub async fn seed_bundled_global_runner(
             .execute(pool)
             .await
             .map_err(error_text)?;
-            tracing::info!("The bundled global Runner's key changed with GLOBAL_RUNNER_KEY: it connects with the new key from now on.");
+            tracing::info!("The bundled global Runner's key changed with GLOBAL_RUNNER_KEY, and it connects with the new key from now on.");
         }
         GlobalRunnerAction::Create => {
             let key = encrypt_column("key", &settings.key, MAX_KEY_LENGTH, &encryption.secret)?;
