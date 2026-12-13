@@ -702,7 +702,7 @@ mod tests {
             chunked_err,
             Err(HttpClientError::ResponseTooLarge { .. })
         ));
-        raw_task.await??;
+        tokio::time::timeout(Duration::from_secs(20), raw_task).await???;
         // Transport error against a closed port
         let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
         let closed_port = closed_listener.local_addr()?.port();
@@ -888,7 +888,7 @@ mod tests {
         ));
 
         let _ = tx_srv.send(());
-        let _ = srv.await;
+        let _ = tokio::time::timeout(Duration::from_secs(20), srv).await?;
         Ok(())
     }
 }
