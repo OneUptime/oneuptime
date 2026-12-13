@@ -6121,6 +6121,40 @@ mod tests {
         Ok(())
     }
 
+    /// Node's ApiClient sends each request to the instance URL's protocol and hostname and
+    /// the request's route: a path, query or fragment in the instance URL, or a scheme in
+    /// capitals, changes nothing.
+    #[tokio::test]
+    async fn requests_leave_out_the_instance_urls_path() -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![(
+            Method::POST,
+            "/api/incident/get-list",
+            vec![Reply::ok(json!({ "data": [] }))],
+        )])
+        .await?;
+        let dir = tempdir()?;
+        let host = base_url.trim_start_matches("http://");
+        for instance_url in [
+            format!("{base_url}/oneuptime/"),
+            format!("HTTP://{host}/dashboard?tab=1#top"),
+        ] {
+            let rt = env_runtime(dir.path(), &instance_url)?;
+            let out = run_cli(&args(&["oneuptime", "incident", "list", "--json"]), &rt).await;
+            assert_eq!(
+                (out.exit_code, out.stdout.as_str(), out.stderr.as_str()),
+                (CliExitCode::Success, "[]", ""),
+                "{instance_url}"
+            );
+        }
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/incident/get-list")
+                .await
+                .len(),
+            2
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn trailing_url_flag_with_equals_overrides_the_environment(
     ) -> Result<(), Box<dyn std::error::Error>> {

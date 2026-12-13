@@ -102,18 +102,37 @@ pub struct ApiClient {
     http: reqwest::Client,
 }
 
+/// Where requests to an instance go, as `ApiClient.ts` addresses them: the protocol and
+/// hostname `URL.fromString` reads from the instance URL, then each request's route. The
+/// scheme is matched in any case, `https://` when the URL names none; the hostname is
+/// everything up to the first `/`, `?` or `#`. A path, query or fragment the instance URL
+/// holds is no part of any request.
+pub fn instance_origin(instance_url: &str) -> String {
+    let (scheme, rest) = ["https://", "http://", "wss://", "ws://"]
+        .into_iter()
+        .find_map(|scheme| {
+            let head = instance_url.get(..scheme.len())?;
+            head.eq_ignore_ascii_case(scheme)
+                .then(|| (scheme, &instance_url[scheme.len()..]))
+        })
+        .unwrap_or(("https://", instance_url));
+    let hostname = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    format!("{scheme}{hostname}")
+}
+
 impl ApiClient {
-    /// Creates a new API client targeting `base_url` with `api_key`.
+    /// Creates a new API client for the instance at `base_url` with `api_key`: its requests
+    /// go to the instance's `instance_origin`.
     pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Result<Self, CliError> {
         let http = build_same_server_client(Duration::from_secs(60))?;
         Ok(Self {
-            base_url: base_url.into().trim_end_matches('/').to_string(),
+            base_url: instance_origin(&base_url.into()),
             api_key: api_key.into(),
             http,
         })
     }
 
-    /// Returns the base URL without trailing slash.
+    /// Returns the origin requests go to.
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
@@ -560,6 +579,30 @@ mod tests {
         let socket = tokio::net::TcpSocket::new_v4()?;
         socket.bind("127.0.0.1:0".parse()?)?;
         Ok((format!("http://{}", socket.local_addr()?), socket))
+    }
+
+    /// The address `URL.fromString(apiUrl)` gives `ApiClient.ts`: protocol and hostname.
+    #[test]
+    fn requests_go_to_the_instance_urls_protocol_and_hostname() {
+        let cases = [
+            ("https://oneuptime.com", "https://oneuptime.com"),
+            ("https://oneuptime.com/", "https://oneuptime.com"),
+            (
+                "https://example.com:8443/oneuptime/",
+                "https://example.com:8443",
+            ),
+            ("http://localhost/a/b?c=d#e", "http://localhost"),
+            ("HTTPS://Example.com/x", "https://Example.com"),
+            ("Http://host?next=/a/b", "http://host"),
+            ("http://host#frag/x", "http://host"),
+            ("oneuptime.example/sub", "https://oneuptime.example"),
+            ("wss://socket.example/x", "wss://socket.example"),
+            ("ws://socket.example", "ws://socket.example"),
+            ("htt", "https://htt"),
+        ];
+        for (instance_url, origin) in cases {
+            assert_eq!(instance_origin(instance_url), origin, "{instance_url}");
+        }
     }
 
     #[test]
