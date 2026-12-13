@@ -10,9 +10,9 @@ pub mod http_bridge;
 pub mod js;
 
 pub use crypto_host::{
-    compute_hash, compute_hash_bytes, compute_hmac, compute_hmac_bytes, generate_totp_code,
-    random_bytes, random_bytes_size_error, random_int, random_uuid, DefaultTotpProvider,
-    DigestEncoding, HashAlgorithm, TotpProvider, MAX_RANDOM_BYTES, MAX_RANDOM_INT_RANGE,
+    compute_hash_bytes, compute_hmac_bytes, generate_totp_code, random_bytes,
+    random_bytes_size_error, random_int, random_uuid, DefaultTotpProvider, HashAlgorithm,
+    TotpProvider, MAX_CRYPTO_INPUT_CHARS, MAX_RANDOM_BYTES, MAX_RANDOM_INT_RANGE,
 };
 pub use error::{sanitize_error_message, SandboxError, MAX_SCRIPT_ERROR_MESSAGE_LEN};
 pub use host::{
@@ -22,7 +22,7 @@ pub use host::{
 };
 pub use http_bridge::{
     resolve_effective_request_url, validate_and_strip_config, DnsLookup, HttpBridge,
-    HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, PinnedHttpBridge,
+    HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, HttpCallSize, PinnedHttpBridge,
     SanitizedAxiosConfig, TokioDnsLookup, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
     MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
 };
@@ -67,6 +67,11 @@ pub struct SandboxOptions {
     /// `oneuptime.getTotpCode(name)`. Without them `getTotpCode` fails, as in
     /// `VMRunner`, saying it works only in a monitor's script.
     pub totp_provider: Option<Arc<dyn TotpProvider>>,
+    /// The sentence the default bridge's refusal of a private network address
+    /// ends with, saying what can reach one (`VMRunner`'s
+    /// `privateNetworkHint`, decided by the caller; it starts with a space).
+    /// Empty, the refusal ends at "is not allowed."
+    pub private_network_hint: String,
 }
 
 impl Default for SandboxOptions {
@@ -80,6 +85,7 @@ impl Default for SandboxOptions {
             http_policy: SsrfPolicy::default(),
             http_bridge: None,
             totp_provider: None,
+            private_network_hint: String::new(),
         }
     }
 }
@@ -118,6 +124,12 @@ impl SandboxOptions {
 pub struct SandboxResult {
     /// Serialized JSON return value (`null` if undefined or on error).
     pub return_value: Value,
+    /// Whether the script returned a value JSON can write, `null` included:
+    /// `VMRunner`'s `returnValue` is `undefined` otherwise (no return,
+    /// `undefined`, a function), and a caller such as the Runner's JavaScript
+    /// step reports a return only when there is one.
+    #[serde(default)]
+    pub has_return_value: bool,
     /// Captured `console.log` messages (`VMRunner`'s caps: 1,000 messages,
     /// 500,000 characters, 1,000,000 UTF-8 bytes).
     pub log_messages: Vec<String>,
@@ -168,12 +180,18 @@ impl ScriptEngineDriver for BoundedJsDriver {
         options: SandboxOptions,
     ) -> Result<SandboxResult, SandboxError> {
         let timeout_ms = options.effective_timeout_ms()?;
+        let http_bridge = options.http_bridge.unwrap_or_else(|| {
+            Arc::new(
+                PinnedHttpBridge::new(options.http_policy.clone())
+                    .with_private_network_hint(options.private_network_hint),
+            )
+        });
         let host = Arc::new(HostRuntime::new(
             timeout_ms,
             options.fuel_limit,
             options.memory_limit_bytes,
             options.http_policy,
-            options.http_bridge,
+            Some(http_bridge),
             options.totp_provider,
         ));
         let exec_res = js::execute_js(code, &options.args, Arc::clone(&host)).await;
@@ -185,7 +203,8 @@ impl ScriptEngineDriver for BoundedJsDriver {
 
         match exec_res {
             Ok(return_value) => Ok(SandboxResult {
-                return_value,
+                has_return_value: return_value.is_some(),
+                return_value: return_value.unwrap_or(Value::Null),
                 log_messages,
                 captured_metrics,
                 script_error: None,
@@ -195,6 +214,7 @@ impl ScriptEngineDriver for BoundedJsDriver {
             }),
             Err(err) => Ok(SandboxResult {
                 return_value: Value::Null,
+                has_return_value: false,
                 log_messages,
                 captured_metrics,
                 script_error: Some(sanitize_error_message(&script_error_message(&err))),
@@ -243,6 +263,7 @@ impl SandboxRunner {
             Ok(result) => result,
             Err(err) => SandboxResult {
                 return_value: Value::Null,
+                has_return_value: false,
                 log_messages: Vec::new(),
                 captured_metrics: Vec::new(),
                 script_error: Some(sanitize_error_message(&script_error_message(&err))),

@@ -1,9 +1,10 @@
 //! `oneuptime.captureMetric`, `oneuptime.getTotpCode` and `crypto.randomBytes`
 //! behave as `VMRunner`'s.
 
+use async_trait::async_trait;
 use ou_sandbox::{
-    CapturedMetric, DefaultTotpProvider, SandboxError, SandboxOptions, SandboxResult,
-    SandboxRunner, TotpProvider,
+    CapturedMetric, DefaultTotpProvider, HttpBridge, HttpBridgeRequest, HttpBridgeResponse,
+    SandboxError, SandboxOptions, SandboxResult, SandboxRunner, TotpProvider,
 };
 use serde_json::{json, Map};
 use std::sync::Arc;
@@ -46,6 +47,74 @@ async fn capture_metric_ignores_what_vmrunner_ignores() {
             },
         ]
     );
+}
+
+/// VMRunner keeps a metric's attributes as `JSON.parse(JSON.stringify(...))`
+/// gives them back: nested values and all, functions left out.
+#[tokio::test]
+async fn capture_metric_keeps_attributes_as_json_gives_them_back() -> Result<(), serde_json::Error>
+{
+    let result = run(
+        "oneuptime.captureMetric('nested', 1, { a: null, b: true, c: 1.5, d: [1, { e: 'x' }], f: () => 1 });
+         return 'done';",
+        SandboxOptions::default(),
+    )
+    .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    let attributes: Map<String, serde_json::Value> =
+        serde_json::from_value(json!({ "a": null, "b": true, "c": 1.5, "d": [1, { "e": "x" }] }))?;
+    assert_eq!(
+        result.captured_metrics,
+        [CapturedMetric {
+            name: "nested".to_string(),
+            value: 1.0,
+            attributes: Some(attributes),
+        }]
+    );
+    Ok(())
+}
+
+/// A server answering with 256 KiB of zeros.
+#[derive(Debug)]
+struct Zeros;
+
+#[async_trait]
+impl HttpBridge for Zeros {
+    async fn execute(&self, _: HttpBridgeRequest) -> Result<HttpBridgeResponse, SandboxError> {
+        Ok(HttpBridgeResponse {
+            status: 200,
+            status_text: "OK".to_string(),
+            headers: Vec::new(),
+            body: vec![0; 256 * 1024],
+        })
+    }
+}
+
+/// Attributes are copied into JSON within the memory the run has left: a
+/// Uint8Array of response data becomes an object of a key per byte, which a
+/// run of 4 MiB has no room for, and the metric is not kept. VMRunner's
+/// isolate holds such a copy in its own heap, which is not counted so.
+#[tokio::test]
+async fn capture_metric_copies_attributes_within_the_memory_left() {
+    let result = run(
+        "const r = await axios.get('https://api.example.com/', { responseType: 'arraybuffer' });
+         oneuptime.captureMetric('bytes', 1, { data: r.data });
+         return 'kept';",
+        SandboxOptions {
+            http_bridge: Some(Arc::new(Zeros)),
+            memory_limit_bytes: 4 * 1024 * 1024,
+            ..SandboxOptions::default()
+        },
+    )
+    .await;
+    assert!(
+        result
+            .script_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("Script memory limit exceeded")),
+        "{result:?}"
+    );
+    assert_eq!(result.captured_metrics, []);
 }
 
 #[derive(Debug)]

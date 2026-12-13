@@ -14,6 +14,7 @@ chrono.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-jobs.workspace = true
+ou-wire.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true

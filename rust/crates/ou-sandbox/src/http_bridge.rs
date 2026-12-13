@@ -2,16 +2,20 @@
 //! matching `VMHttpBridge.ts` and ADR-004 invariants.
 
 use crate::error::SandboxError;
+use crate::js::eval::parse_int;
+use crate::js::value::JsValue;
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
+use ou_http_kit::{
+    classify_ip, is_forbidden_hostname, send_pinned_request, AddressTier, RetryConfig, SsrfPolicy,
+};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,7 +70,8 @@ pub struct HttpBridgeRequest {
     pub reject_unauthorized: bool,
 }
 
-/// Bounded HTTP response returned to sandboxed code.
+/// Bounded HTTP response returned to sandboxed code, as it came: the script's
+/// axios merges its headers and decodes its body as the request asks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpBridgeResponse {
@@ -74,12 +79,12 @@ pub struct HttpBridgeResponse {
     pub status: u16,
     /// HTTP status reason phrase.
     pub status_text: String,
-    /// Lowercase response headers.
-    pub headers: BTreeMap<String, String>,
-    /// Parsed JSON or UTF-8 string body.
-    pub data: Value,
-    /// Raw byte length counted against the execution's cumulative response budget.
-    pub raw_bytes: usize,
+    /// The header lines, a repeated header once per line: lowercase names,
+    /// and values read as Latin-1, as Node's http module reads them.
+    pub headers: Vec<(String, String)>,
+    /// The body's bytes, counted against the execution's cumulative
+    /// response budget.
+    pub body: Vec<u8>,
 }
 
 /// Host-side HTTP transport trait backing `axios` inside `ou-sandbox`.
@@ -104,9 +109,7 @@ pub struct TokioDnsLookup;
 #[async_trait]
 impl DnsLookup for TokioDnsLookup {
     async fn lookup(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, SandboxError> {
-        if let Ok(ip) = host.parse::<IpAddr>() {
-            return Ok(vec![ip]);
-        }
+        // An address in the name is answered without asking DNS.
         let addrs = tokio::net::lookup_host((host, port)).await.map_err(|e| {
             SandboxError::HttpError(format!("DNS resolution failed for {host}: {e}"))
         })?;
@@ -120,20 +123,105 @@ impl DnsLookup for TokioDnsLookup {
 pub struct PinnedHttpBridge {
     policy: SsrfPolicy,
     dns: Arc<dyn DnsLookup>,
+    private_network_hint: String,
 }
 
 impl PinnedHttpBridge {
     /// Creates a new SSRF-guarded DNS-pinned bridge using `policy` and system DNS.
     pub fn new(policy: SsrfPolicy) -> Self {
-        Self {
-            policy,
-            dns: Arc::new(TokioDnsLookup),
-        }
+        Self::with_dns(policy, Arc::new(TokioDnsLookup))
     }
 
     /// Creates a bridge with a custom `DnsLookup` (useful for deterministic testing).
     pub fn with_dns(policy: SsrfPolicy, dns: Arc<dyn DnsLookup>) -> Self {
-        Self { policy, dns }
+        Self {
+            policy,
+            dns,
+            private_network_hint: String::new(),
+        }
+    }
+
+    /// The sentence a refusal of a private network address ends with, saying
+    /// what can reach one (VMRunner's `privateNetworkHint`; it starts with a
+    /// space).
+    pub fn with_private_network_hint(mut self, hint: impl Into<String>) -> Self {
+        self.private_network_hint = hint.into();
+        self
+    }
+
+    /// Refuses `host` and what it resolves to as VMHttpBridge's guard does
+    /// (`SSRFProtection`, its target labelled "Request URL"): an address in
+    /// the URL, or a name that is always local, is refused in full; a refusal
+    /// DNS decided says only "could not be reached" when the policy keeps
+    /// DNS answers out of errors. Returns the addresses to pin.
+    async fn checked_target(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, SandboxError> {
+        let host_allowlisted = self.policy.allowlist.iter().any(|e| e.matches_host(host));
+        let literal = host.parse::<IpAddr>().ok();
+        if !host_allowlisted {
+            let tier = match literal {
+                _ if is_forbidden_hostname(host) => AddressTier::Forbidden,
+                Some(ip) => self.tier_of(ip),
+                None => AddressTier::Public,
+            };
+            if let Some(refusal) = self.refusal(tier, "points to") {
+                return Err(SandboxError::HttpError(refusal));
+            }
+        }
+        if let Some(ip) = literal {
+            return Ok(vec![ip]);
+        }
+        let resolved = match self.dns.lookup(host, port).await {
+            Ok(resolved) if !resolved.is_empty() => resolved,
+            _ => {
+                return Err(self.refused_by_dns(
+                    "Request URL hostname could not be resolved via DNS.".to_string(),
+                ))
+            }
+        };
+        if !host_allowlisted {
+            let refused = resolved
+                .iter()
+                .find_map(|ip| self.refusal(self.tier_of(*ip), "resolves to"));
+            if let Some(refusal) = refused {
+                return Err(self.refused_by_dns(refusal));
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// The tier of `ip`, which an allowlisted address is not refused by.
+    fn tier_of(&self, ip: IpAddr) -> AddressTier {
+        if self.policy.allowlist.iter().any(|e| e.matches_ip(ip)) {
+            AddressTier::Public
+        } else {
+            classify_ip(ip)
+        }
+    }
+
+    /// Why the target is refused, if its address's `tier` is: the URL
+    /// `points to` it, or `resolves to` it.
+    fn refusal(&self, tier: AddressTier, verb: &str) -> Option<String> {
+        match tier {
+            AddressTier::Public => None,
+            AddressTier::Private if self.policy.allow_private_networks => None,
+            AddressTier::Private => Some(format!(
+                "Request URL {verb} a private network address and is not allowed.{}",
+                self.private_network_hint
+            )),
+            AddressTier::Forbidden => Some(format!(
+                "Request URL {verb} a private, loopback, or link-local address and is not allowed."
+            )),
+        }
+    }
+
+    /// A refusal DNS decided: in full, or the one sentence that tells a name
+    /// that does not exist from one that is internal no better than not.
+    fn refused_by_dns(&self, detail: String) -> SandboxError {
+        if self.policy.opaque_errors {
+            SandboxError::HttpError("Request URL could not be reached.".to_string())
+        } else {
+            SandboxError::HttpError(detail)
+        }
     }
 }
 
@@ -143,17 +231,24 @@ impl HttpBridge for PinnedHttpBridge {
         &self,
         request: HttpBridgeRequest,
     ) -> Result<HttpBridgeResponse, SandboxError> {
-        let method = Method::from_bytes(request.method.as_bytes())
-            .map_err(|e| SandboxError::HttpError(format!("Invalid HTTP method: {e}")))?;
-        let parsed = Url::parse(&request.url)
-            .map_err(|e| SandboxError::HttpError(format!("Invalid request URL: {e}")))?;
+        // The URL in VMRunner's words, then its target, as VMHttpBridge
+        // checks them before axios sends anything; then the method, as
+        // Node's http module checks it.
+        let (_, parsed) = resolve_request_target("get", Some(&request.url), None)?;
+        // A URL `resolve_request_target` takes has a host.
         let host = parsed
             .host_str()
-            .ok_or_else(|| SandboxError::HttpError("Request URL missing host".to_string()))?
+            .unwrap_or_default()
             .trim_start_matches('[')
             .trim_end_matches(']');
         let port = parsed.port_or_known_default().unwrap_or(80);
-        let resolved_ips = self.dns.lookup(host, port).await?;
+        let resolved_ips = self.checked_target(host, port).await?;
+        let method = Method::from_bytes(request.method.as_bytes()).map_err(|_| {
+            SandboxError::HttpError(format!(
+                "Method must be a valid HTTP token [\"{}\"]",
+                request.method
+            ))
+        })?;
 
         let mut headers = HeaderMap::new();
         for (k, v) in &request.headers {
@@ -185,23 +280,20 @@ impl HttpBridge for PinnedHttpBridge {
         .await
         .map_err(|e| SandboxError::HttpError(e.to_string()))?;
 
-        let raw_bytes = resp.body.len();
-        let mut resp_headers = BTreeMap::new();
-        for (name, value) in &resp.headers {
-            if let Ok(text) = value.to_str() {
-                resp_headers.insert(name.as_str().to_ascii_lowercase(), text.to_string());
-            }
-        }
-
-        let data = serde_json::from_slice::<Value>(&resp.body)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&resp.body).into_owned()));
+        let headers = resp
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                let latin1 = value.as_bytes().iter().map(|&byte| char::from(byte));
+                (name.as_str().to_string(), latin1.collect())
+            })
+            .collect();
 
         Ok(HttpBridgeResponse {
             status: resp.status.as_u16(),
             status_text: resp.status.canonical_reason().unwrap_or("").to_string(),
-            headers: resp_headers,
-            data,
-            raw_bytes,
+            headers,
+            body: Vec::from(resp.body),
         })
     }
 }
@@ -213,6 +305,17 @@ pub fn resolve_effective_request_url(
     positional_url: Option<&str>,
     config: Option<&Map<String, Value>>,
 ) -> Result<String, SandboxError> {
+    resolve_request_target(method, positional_url, config).map(|(url, _)| url)
+}
+
+/// The URL an `axios` call asks for, as given and as parsed: refused, as
+/// `VMHttpBridge` and then `SSRFProtection` refuse it, unless it is an
+/// absolute http or https URL with a host that parses.
+pub(crate) fn resolve_request_target(
+    method: &str,
+    positional_url: Option<&str>,
+    config: Option<&Map<String, Value>>,
+) -> Result<(String, Url), SandboxError> {
     let base_url = config.and_then(|c| c.get("baseURL"));
     let requested_url = if method.eq_ignore_ascii_case("request") {
         config.and_then(|c| c.get("url")).and_then(Value::as_str)
@@ -235,7 +338,9 @@ pub fn resolve_effective_request_url(
             })?;
             match requested_url {
                 Some(rel) if !rel.is_empty() => {
-                    let b = base.trim_end_matches('/');
+                    // `baseUrl.replace(/\/?\/$/, "")`: one or two slashes.
+                    let b = base.strip_suffix('/').unwrap_or(base);
+                    let b = b.strip_suffix('/').unwrap_or(b);
                     let r = rel.trim_start_matches('/');
                     format!("{b}/{r}")
                 }
@@ -255,16 +360,88 @@ pub fn resolve_effective_request_url(
         ));
     }
 
-    // Validate URL syntax cleanly
-    let parsed = Url::parse(&effective).map_err(|_| {
-        SandboxError::HttpError("Request URL must be an absolute http or https URL.".to_string())
-    })?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+    // SSRFProtection's checks: an authority OneUptime's URL parser takes, a
+    // host, then a URL that parses.
+    let not_valid = || {
+        SandboxError::HttpError(
+            "Request URL is not a valid URL. Use the full address, such as https://example.com."
+                .to_string(),
+        )
+    };
+    let authority = effective[effective.find("//").map_or(0, |at| at + 2)..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.is_empty() {
         return Err(SandboxError::HttpError(
-            "Request URL must be an absolute http or https URL.".to_string(),
+            "Request URL must include a host.".to_string(),
         ));
     }
-    Ok(effective)
+    if !authority_is_valid(authority) {
+        return Err(not_valid());
+    }
+    let parsed = Url::parse(&effective).map_err(|_| not_valid())?;
+    Ok((effective, parsed))
+}
+
+/// Whether OneUptime's URL parser (`Hostname.isValid`) takes `authority`, an
+/// optional `userinfo@`, then a host and an optional port: a bracketed or
+/// bare IPv6 address, or names of letters, digits, `_` and inner `-`, each
+/// at most 63 long.
+fn authority_is_valid(authority: &str) -> bool {
+    let authority = authority.trim();
+    if authority.encode_utf16().count() > 512 {
+        return false;
+    }
+    let host_and_port = match authority.rfind('@') {
+        Some(at) => {
+            let user_info = &authority[..at];
+            if user_info
+                .chars()
+                .any(|c| matches!(c, '@' | '/' | '?' | '#' | '[' | ']') || c.is_whitespace())
+            {
+                return false;
+            }
+            &authority[at + 1..]
+        }
+        None => authority,
+    };
+    if let Some(bracketed) = host_and_port.strip_prefix('[') {
+        let Some((address, port)) = bracketed.split_once(']') else {
+            return false;
+        };
+        let port_is_valid = port.is_empty() || port.strip_prefix(':').is_some_and(is_port);
+        return port_is_valid
+            && address
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+            && address.parse::<Ipv6Addr>().is_ok();
+    }
+    if host_and_port.matches(':').count() > 1 {
+        return host_and_port.parse::<Ipv6Addr>().is_ok();
+    }
+    let (host, port) = host_and_port
+        .split_once(':')
+        .map_or((host_and_port, None), |(host, port)| (host, Some(port)));
+    if port.is_some_and(|port| !is_port(port)) {
+        return false;
+    }
+    let host = host.strip_suffix('.').unwrap_or(host);
+    !host.is_empty()
+        && host.split('.').all(|label| {
+            let bytes = label.as_bytes();
+            (1..=63).contains(&bytes.len())
+                && bytes
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+}
+
+/// One to five digits, as OneUptime's URL parser takes a port.
+fn is_port(port: &str) -> bool {
+    (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn is_axios_absolute_url(url: &str) -> bool {
@@ -282,17 +459,33 @@ fn is_axios_absolute_url(url: &str) -> bool {
     false
 }
 
-/// Validates and sanitizes an `axios` config JSON object: strips/rejects callback keys,
-/// checks `maxRedirects`, extracts headers, params, timeout, and TLS agent options.
+/// Validates and sanitizes an `axios` config JSON object, as `VMHttpBridge`
+/// takes one: it strips the keys that would hook or steer the request,
+/// extracts headers, params, timeout and TLS agent options, and reads
+/// `validateStatus` and the byte limits.
+///
+/// A script cannot hand a function across (the caller refuses one before
+/// this), so a callback key holds plain JSON here. `VMHttpBridge` passes such
+/// values to axios, where the shim's own reading of the response makes them
+/// no-ops; they are dropped. `maxRedirects` is whatever the script asks, but
+/// `VMHttpBridge` forces it to 0 and so does the transport here: a redirect
+/// is a response like any other, which `validateStatus` decides.
 pub fn validate_and_strip_config(
     raw: Option<&Map<String, Value>>,
-    reject_callbacks: bool,
 ) -> Result<SanitizedAxiosConfig, SandboxError> {
     let mut sanitized = SanitizedAxiosConfig {
         headers: BTreeMap::new(),
         query_params: Vec::new(),
         timeout_ms: None,
+        timeout_text: String::new(),
         reject_unauthorized: true,
+        accepts_every_status: false,
+        max_content_length: MAX_HTTP_RESPONSE_BYTES,
+        max_body_length: MAX_HTTP_REQUEST_BYTES,
+        response_type: None,
+        response_encoding: None,
+        forced_json_parsing: true,
+        silent_json_parsing: true,
         clean_config: Map::new(),
     };
     let Some(map) = raw else {
@@ -301,34 +494,33 @@ pub fn validate_and_strip_config(
 
     for (key, val) in map {
         if FORBIDDEN_CONFIG_KEYS.contains(&key.as_str()) {
-            if reject_callbacks
-                && matches!(
-                    key.as_str(),
-                    "adapter"
-                        | "transformRequest"
-                        | "transformResponse"
-                        | "validateStatus"
-                        | "paramsSerializer"
-                        | "onUploadProgress"
-                        | "onDownloadProgress"
-                )
-            {
-                return Err(SandboxError::HttpError(format!(
-                    "Callback option '{key}' is not permitted in sandbox HTTP requests."
-                )));
-            }
             continue;
         }
         sanitized.clean_config.insert(key.clone(), val.clone());
     }
 
-    if let Some(max_redir) = map.get("maxRedirects").and_then(Value::as_i64) {
-        if max_redir > 0 {
-            return Err(SandboxError::HttpError(
-                "HTTP redirects are disabled in sandbox requests (maxRedirects must be 0)."
-                    .to_string(),
+    // axios accepts every status when `validateStatus` is falsy. A truthy
+    // value that is no function is called all the same: V8's TypeError.
+    match map.get("validateStatus") {
+        None => {}
+        Some(value) if !json_is_truthy(value) => sanitized.accepts_every_status = true,
+        Some(_) => {
+            return Err(SandboxError::RuntimeError(
+                "TypeError: validateStatus is not a function".to_string(),
             ));
         }
+    }
+    sanitized.max_content_length =
+        effective_byte_limit(map.get("maxContentLength"), MAX_HTTP_RESPONSE_BYTES);
+    sanitized.max_body_length =
+        effective_byte_limit(map.get("maxBodyLength"), MAX_HTTP_REQUEST_BYTES);
+    let text_of = |key: &str| map.get(key).and_then(Value::as_str).map(str::to_string);
+    sanitized.response_type = text_of("responseType");
+    sanitized.response_encoding = text_of("responseEncoding");
+    if let Some(transitional) = map.get("transitional").and_then(Value::as_object) {
+        let flag = |key: &str| transitional.get(key).and_then(Value::as_bool);
+        sanitized.forced_json_parsing = flag("forcedJSONParsing").unwrap_or(true);
+        sanitized.silent_json_parsing = flag("silentJSONParsing").unwrap_or(true);
     }
 
     if let Some(hdrs) = map.get("headers").and_then(Value::as_object) {
@@ -347,21 +539,37 @@ pub fn validate_and_strip_config(
         }
     }
 
-    if let Some(t) = map.get("timeout").and_then(Value::as_u64) {
-        if t > 0 {
-            sanitized.timeout_ms = Some(t);
+    // axios reads a truthy `timeout` as `parseInt` of its text: one that is
+    // no number fails there, a negative one fails Node's `setTimeout`, and 0
+    // sets none.
+    if let Some(given) = map.get("timeout").filter(|given| json_is_truthy(given)) {
+        let text = JsValue::from_json(given).to_js_string();
+        let ms = parse_int(&text, Some(&JsValue::Number(10.0)));
+        if ms.is_nan() {
+            return Err(SandboxError::HttpError(
+                "error trying to parse `config.timeout` to int".to_string(),
+            ));
+        }
+        if ms < 0.0 {
+            return Err(SandboxError::HttpError(format!(
+                "The value of \"msecs\" is out of range. It must be a non-negative finite number. Received {}",
+                node_received(ms)
+            )));
+        }
+        if ms > 0.0 {
+            sanitized.timeout_ms = Some(ms as u64);
+            sanitized.timeout_text = text;
         }
     }
 
-    if let Some(agent) = map.get("httpsAgent").and_then(Value::as_object) {
-        let opts = agent
-            .get("options")
-            .and_then(Value::as_object)
-            .unwrap_or(agent);
-        if let Some(ru) = opts.get("rejectUnauthorized").and_then(Value::as_bool) {
-            sanitized.reject_unauthorized = ru;
-        }
-    }
+    // As VMHttpBridge reads it: only an agent `https.Agent` made says how TLS
+    // is checked, and only `rejectUnauthorized: false` turns checking off.
+    let agent_options = map
+        .get("httpsAgent")
+        .filter(|agent| agent.get("__agentType") == Some(&json!("__https_agent__")))
+        .and_then(|agent| agent.get("options"));
+    sanitized.reject_unauthorized =
+        agent_options.and_then(|options| options.get("rejectUnauthorized")) != Some(&json!(false));
 
     Ok(sanitized)
 }
@@ -375,6 +583,43 @@ fn value_to_header_string(val: &Value) -> Option<String> {
     }
 }
 
+/// A number as Node's range errors print it: an integer past 2^32 with its
+/// digits in threes (`addNumericSeparator`), any other as `String()` does.
+fn node_received(number: f64) -> String {
+    let text = JsValue::Number(number).to_js_string();
+    if number.fract() != 0.0 || number.abs() <= 4_294_967_296.0 {
+        return text;
+    }
+    let start = usize::from(text.starts_with('-'));
+    let mut end = text.len();
+    let mut groups = String::new();
+    while end >= start + 4 {
+        groups = format!("_{}{groups}", &text[end - 3..end]);
+        end -= 3;
+    }
+    format!("{}{groups}", &text[..end])
+}
+
+/// JavaScript's truthiness of a JSON value.
+pub(crate) fn json_is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// `VMHttpBridge.getEffectiveByteLimit`: a finite, non-negative number
+/// floored and held to `security_limit`; anything else is `security_limit`.
+fn effective_byte_limit(configured: Option<&Value>, security_limit: usize) -> usize {
+    match configured.and_then(Value::as_f64) {
+        Some(limit) if limit >= 0.0 => (limit.floor().min(security_limit as f64)) as usize,
+        _ => security_limit,
+    }
+}
+
 /// Sanitized subset of Axios configuration safe to hand to the host `HttpBridge`.
 #[derive(Debug, Clone)]
 pub struct SanitizedAxiosConfig {
@@ -384,10 +629,71 @@ pub struct SanitizedAxiosConfig {
     pub query_params: Vec<(String, String)>,
     /// Optional request timeout in milliseconds.
     pub timeout_ms: Option<u64>,
+    /// The timeout as the script gave it, as axios names it in its error.
+    pub timeout_text: String,
     /// Whether TLS certificate verification is enforced.
     pub reject_unauthorized: bool,
+    /// Whether every status resolves: `validateStatus` given as a falsy value
+    /// (`null`, `false`, `0`, `""`). Otherwise only a 2xx status does, as
+    /// axios's default `validateStatus` says, and any other rejects.
+    pub accepts_every_status: bool,
+    /// The response bytes the script allows (`maxContentLength`), at most
+    /// [`MAX_HTTP_RESPONSE_BYTES`].
+    pub max_content_length: usize,
+    /// The request body bytes the script allows (`maxBodyLength`), at most
+    /// [`MAX_HTTP_REQUEST_BYTES`].
+    pub max_body_length: usize,
+    /// `responseType`, when a string: 'arraybuffer' keeps the body's bytes,
+    /// 'json' or none reads its text as JSON, any other keeps the text.
+    pub response_type: Option<String>,
+    /// `responseEncoding`, when a string: how the body's bytes read as text.
+    pub response_encoding: Option<String>,
+    /// `transitional.forcedJSONParsing` (default true): with no
+    /// `responseType`, read the text as JSON when it is JSON.
+    pub forced_json_parsing: bool,
+    /// `transitional.silentJSONParsing` (default true): with `responseType`
+    /// 'json', keep text that is not JSON instead of rejecting.
+    pub silent_json_parsing: bool,
     /// Cleaned config map (stripped of forbidden keys).
     pub clean_config: Map<String, Value>,
+}
+
+impl SanitizedAxiosConfig {
+    /// Whether a response of `status` resolves; axios rejects any other.
+    pub fn accepts_status(&self, status: u16) -> bool {
+        self.accepts_every_status || (200..300).contains(&status)
+    }
+}
+
+/// One axios call of a script's, sized as VMRunner's shim hands it to the
+/// host: the URL as given, and the data and config as JSON, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpCallSize {
+    /// `post`, `put` or `patch`, which hand over their data and their config
+    /// apart.
+    WithBody {
+        /// The URL given.
+        url: usize,
+        /// The data, when it is truthy.
+        data: usize,
+        /// The config.
+        config: usize,
+    },
+    /// `request`, or axios called itself, whose config holds its URL and its
+    /// data.
+    Request {
+        /// The config.
+        config: usize,
+        /// The config without its data.
+        config_without_data: usize,
+    },
+    /// Any other call, whose config holds its data.
+    WithoutBody {
+        /// The URL given.
+        url: usize,
+        /// The config.
+        config: usize,
+    },
 }
 
 /// Per-execution monotonic HTTP resource budget tracker enforcing `VMHttpBridge.ts` limits.
@@ -436,62 +742,74 @@ impl HttpBudgetTracker {
         }
     }
 
-    /// Acquires an in-flight slot (enforcing `max_pending_requests`) and reserves
-    /// URL + body + config bytes monotonically against `max_request_bytes`.
+    /// Counts `call` against the run's limits as VMRunner does, and takes a
+    /// slot among the pending requests for it: its URL, data and config each
+    /// within theirs, every call of the run within `max_request_bytes`
+    /// together (a total never given back), then a free slot, then, for a
+    /// `request`, its config without its data within `max_config_bytes`.
     pub fn reserve_request(
         self: &Arc<Self>,
-        url_bytes: usize,
-        body_bytes: usize,
-        config_bytes: usize,
+        call: HttpCallSize,
     ) -> Result<InFlightHttpGuard, SandboxError> {
-        if url_bytes > self.max_url_bytes {
-            return Err(SandboxError::HttpError(
-                "HTTP request URL exceeded the allowed size.".to_string(),
-            ));
+        let refused = |message: &str| Err(SandboxError::HttpError(message.to_string()));
+        let (url, arg1, arg2) = match call {
+            HttpCallSize::WithBody { url, data, config } => (url, data, config),
+            HttpCallSize::Request { config, .. } => (0, config, 0),
+            HttpCallSize::WithoutBody { url, config } => (url, config, 0),
+        };
+        if url > self.max_url_bytes {
+            return refused("HTTP request URL exceeded the allowed size.");
         }
-        if body_bytes > self.max_request_bytes {
-            return Err(SandboxError::HttpError(
-                "HTTP request body exceeded the allowed size.".to_string(),
-            ));
-        }
-        if config_bytes > self.max_config_bytes {
-            return Err(SandboxError::HttpError(
-                "HTTP request config exceeded the allowed size.".to_string(),
-            ));
-        }
-
-        // Concurrency slot check (atomic compare-exchange loop).
-        loop {
-            let current = self.in_flight.load(Ordering::SeqCst);
-            if current >= self.max_pending_requests {
-                return Err(SandboxError::HttpError(
-                    "Too many pending HTTP requests".to_string(),
-                ));
+        let too_big = match call {
+            HttpCallSize::WithBody { data, .. } if data > self.max_request_bytes => {
+                Some("HTTP request body exceeded the allowed size.")
             }
-            if self
-                .in_flight
-                .compare_exchange(current, current + 1, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
+            HttpCallSize::WithBody { config, .. } | HttpCallSize::WithoutBody { config, .. }
+                if config > self.max_config_bytes =>
             {
-                break;
+                Some("HTTP request config exceeded the allowed size.")
             }
+            HttpCallSize::Request { config, .. }
+                if config > self.max_request_bytes.saturating_add(self.max_config_bytes) =>
+            {
+                Some("HTTP request data exceeded the allowed size.")
+            }
+            _ => None,
+        };
+        if let Some(message) = too_big {
+            return refused(message);
         }
 
+        let call_bytes = url.saturating_add(arg1).saturating_add(arg2);
+        {
+            let mut used = self.used_request_bytes.lock();
+            if used.saturating_add(call_bytes) > self.max_request_bytes {
+                return refused(
+                    "Sandbox HTTP requests exceeded the allowed cumulative request size.",
+                );
+            }
+            *used = used.saturating_add(call_bytes);
+        }
+
+        // A slot among the pending requests, if one is free.
+        self.in_flight
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                (current < self.max_pending_requests).then_some(current + 1)
+            })
+            .map_err(|_| SandboxError::HttpError("Too many pending HTTP requests".to_string()))?;
         let guard = InFlightHttpGuard {
             tracker: Arc::clone(self),
         };
 
-        let op_bytes = url_bytes
-            .saturating_add(body_bytes)
-            .saturating_add(config_bytes);
-        let mut used = self.used_request_bytes.lock();
-        if used.saturating_add(op_bytes) > self.max_request_bytes {
-            return Err(SandboxError::HttpError(
-                "Sandbox HTTP requests exceeded the allowed cumulative request size.".to_string(),
-            ));
+        match call {
+            HttpCallSize::Request {
+                config_without_data,
+                ..
+            } if config_without_data > self.max_config_bytes => {
+                refused("HTTP request config exceeded the allowed size.")
+            }
+            _ => Ok(guard),
         }
-        *used = used.saturating_add(op_bytes);
-        Ok(guard)
     }
 
     /// Returns the remaining response byte budget before issuing a call.

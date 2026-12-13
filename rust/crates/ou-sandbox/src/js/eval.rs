@@ -2,20 +2,26 @@
 //! memory budgets, recursion limits, and host capability bridges.
 
 use crate::crypto_host::{
-    compute_hash, compute_hmac, random_bytes, random_bytes_size_error, random_int, random_uuid,
-    DigestEncoding, HashAlgorithm, MAX_RANDOM_BYTES,
+    compute_hash_bytes, compute_hmac_bytes, random_bytes, random_bytes_size_error, random_int,
+    random_uuid, HashAlgorithm, MAX_CRYPTO_INPUT_CHARS, MAX_RANDOM_BYTES,
 };
 use crate::error::SandboxError;
 use crate::host::{HostRuntime, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::http_bridge::{
-    resolve_effective_request_url, validate_and_strip_config, HttpBridgeRequest,
+    json_is_truthy, resolve_request_target, validate_and_strip_config, HttpBridgeRequest,
+    HttpBridgeResponse, HttpCallSize,
 };
 use crate::js::ast::{
     ArrayItem, AssignOp, BinOp, BindingPattern, Expr, ObjEntry, Stmt, TemplatePart, UnaryOp,
 };
+use crate::js::axios;
 use crate::js::date;
-use crate::js::heap::Tracked;
-use crate::js::value::{check_nesting_at, Builtin, EnvFrame, JsFunction, JsValue, NativeHandle};
+use crate::js::heap::{Tracked, OBJECT_ENTRY_BYTES};
+use crate::js::json;
+use crate::js::value::{
+    check_nesting_at, string_to_number, Builtin, EnvFrame, HashInput, HashState, JsFunction,
+    JsValue, NativeHandle,
+};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
@@ -28,7 +34,6 @@ use std::mem::size_of;
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
-use url::Url;
 
 /// What `oneuptime.getTotpCode` fails with in a run given no TOTP provider
 /// (`VMRunner`'s `NO_TOTP_CODES_MESSAGE`).
@@ -178,7 +183,7 @@ impl Evaluator {
         EnvFrame::define(
             &env,
             "axios".to_string(),
-            JsValue::Native(NativeHandle::Axios),
+            JsValue::Native(NativeHandle::Axios(None)),
         )?;
         EnvFrame::define(
             &env,
@@ -224,11 +229,6 @@ impl Evaluator {
             &env,
             "Date".to_string(),
             JsValue::Native(NativeHandle::DateNs),
-        )?;
-        EnvFrame::define(
-            &env,
-            "Buffer".to_string(),
-            JsValue::Native(NativeHandle::BufferNs),
         )?;
         for (name, builtin) in Builtin::GLOBALS {
             EnvFrame::define(
@@ -308,6 +308,14 @@ impl Evaluator {
         Ok(())
     }
 
+    /// How long a timer asked to wait `ms` waits in VMRunner: a finite
+    /// number of milliseconds, at least none and at most the run's timeout.
+    fn timer_delay(&self, ms: Option<&JsValue>) -> Duration {
+        let ms = ms.map_or(0.0, JsValue::to_number);
+        let ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
+        Duration::from_millis((ms as u64).min(self.host.timeout_ms))
+    }
+
     async fn fire_due_timers(&self, depth: usize) -> Result<(), SandboxError> {
         loop {
             let due = {
@@ -342,12 +350,19 @@ impl Evaluator {
             self.host.check_budget(1)?;
 
             match stmt {
+                Stmt::Declarations(declarations) => {
+                    for declaration in declarations {
+                        self.exec_stmt(declaration, Arc::clone(&env), depth + 1)
+                            .await?;
+                    }
+                    Ok(ControlFlow::None)
+                }
                 Stmt::VarDecl { pattern, init } => {
                     let val = match init {
                         Some(expr) => self.eval_expr(expr, Arc::clone(&env), depth + 1).await?,
                         None => JsValue::Undefined,
                     };
-                    self.bind_pattern(pattern, val, &env)?;
+                    self.bind_pattern(pattern, val, init.as_ref(), &env)?;
                     Ok(ControlFlow::None)
                 }
                 Stmt::FnDecl { name, params, body } => {
@@ -475,10 +490,12 @@ impl Evaluator {
                             }
                         }
                     };
+                    // V8 names the item it takes apart `.for`.
+                    let item_name = Expr::Ident(".for".to_string());
                     for item in items {
                         self.host.check_budget(1)?;
                         let iter_env = EnvFrame::child(Arc::clone(&env));
-                        EnvFrame::define(&iter_env, binding.clone(), item)?;
+                        self.bind_pattern(binding, item, Some(&item_name), &iter_env)?;
                         match self.exec_stmt(body, iter_env, depth + 1).await? {
                             ControlFlow::None | ControlFlow::Continue => {}
                             ControlFlow::Break => break,
@@ -545,14 +562,13 @@ impl Evaluator {
                         };
                         if let Some(caught) = caught {
                             let catch_env = EnvFrame::child(Arc::clone(&env));
-                            let bound = match binding {
-                                Some(name) => EnvFrame::define(&catch_env, name.clone(), caught),
-                                None => Ok(()),
-                            };
-                            outcome = match bound {
-                                Ok(()) => self.exec_block(catch_body, catch_env, depth + 1).await,
-                                Err(error) => Err(error),
-                            };
+                            outcome = async {
+                                if let Some(name) = binding {
+                                    EnvFrame::define(&catch_env, name.clone(), caught)?;
+                                }
+                                self.exec_block(catch_body, catch_env, depth + 1).await
+                            }
+                            .await;
                         }
                     }
                     // A `finally` runs however its `try` and `catch` end,
@@ -609,36 +625,59 @@ impl Evaluator {
         Ok(ControlFlow::None)
     }
 
+    /// Binds `pattern` to `value`, which `source` gave, failing as V8 does
+    /// where the value cannot be taken apart.
     fn bind_pattern(
         &self,
         pattern: &BindingPattern,
         value: JsValue,
+        source: Option<&Expr>,
         env: &Arc<Mutex<EnvFrame>>,
     ) -> Result<(), SandboxError> {
         match pattern {
-            BindingPattern::Ident(name) => {
-                EnvFrame::define(env, name.clone(), value)?;
-                Ok(())
-            }
+            BindingPattern::Ident(name) => EnvFrame::define(env, name.clone(), value),
             BindingPattern::Object(pairs) => {
-                let map = match value {
-                    JsValue::Object(m) => m.into_inner(),
-                    _ => BTreeMap::new(),
-                };
+                if matches!(value, JsValue::Null | JsValue::Undefined) {
+                    // A pattern always has the initializer it takes apart:
+                    // the parser refuses one without.
+                    let named = source.map(source_text).unwrap_or_default();
+                    let kind = value.to_js_string();
+                    return Err(SandboxError::RuntimeError(match pairs.first() {
+                        Some((key, _)) => format!(
+                            "TypeError: Cannot destructure property '{key}' of '{named}' as it is {kind}."
+                        ),
+                        None => format!("TypeError: Cannot destructure '{named}' as it is {kind}."),
+                    }));
+                }
                 for (key, alias) in pairs {
-                    let val = map.get(key).cloned().unwrap_or(JsValue::Undefined);
+                    let val = self.get_index(&value, &JsValue::string(key.as_str()))?;
                     EnvFrame::define(env, alias.clone(), val)?;
                 }
                 Ok(())
             }
             BindingPattern::Array(names) => {
-                let arr = match value {
-                    JsValue::Array(a) => a.into_inner(),
-                    _ => Vec::new(),
+                let items: Vec<JsValue> = match value {
+                    JsValue::Array(items) => items.into_inner(),
+                    // Only as many characters as there are names are taken.
+                    JsValue::String(text) => text
+                        .chars()
+                        .take(names.len())
+                        .map(|c| JsValue::string(c.to_string()))
+                        .collect(),
+                    JsValue::Bytes(bytes) => bytes
+                        .iter()
+                        .take(names.len())
+                        .map(|byte| JsValue::Number(f64::from(*byte)))
+                        .collect(),
+                    other => return Err(not_destructurable(&other, source)),
                 };
-                for (idx, name) in names.iter().enumerate() {
-                    let val = arr.get(idx).cloned().unwrap_or(JsValue::Undefined);
-                    EnvFrame::define(env, name.clone(), val)?;
+                let mut items = items.into_iter();
+                for name in names {
+                    EnvFrame::define(
+                        env,
+                        name.clone(),
+                        items.next().unwrap_or(JsValue::Undefined),
+                    )?;
                 }
                 Ok(())
             }
@@ -679,6 +718,13 @@ impl Evaluator {
                         self.host.memory.ensure_room(out.len())?;
                     }
                     Ok(JsValue::string(out))
+                }
+                Expr::Sequence(exprs) => {
+                    let mut value = JsValue::Undefined;
+                    for expr in exprs {
+                        value = self.eval_expr(expr, Arc::clone(&env), depth + 1).await?;
+                    }
+                    Ok(value)
                 }
                 Expr::Ident(name) => EnvFrame::get(&env, name).ok_or_else(|| not_defined(name)),
                 Expr::Array(items) => {
@@ -892,7 +938,7 @@ impl Evaluator {
             BinOp::Mul => JsValue::Number(left.to_number() * right.to_number()),
             BinOp::Div => JsValue::Number(left.to_number() / right.to_number()),
             BinOp::Mod => JsValue::Number(left.to_number() % right.to_number()),
-            BinOp::Pow => JsValue::Number(left.to_number().powf(right.to_number())),
+            BinOp::Pow => JsValue::Number(js_pow(left.to_number(), right.to_number())),
             BinOp::StrictEq => JsValue::Bool(left.strict_eq(right)),
             BinOp::StrictNe => JsValue::Bool(!left.strict_eq(right)),
             BinOp::LooseEq => JsValue::Bool(left.loose_eq(right)),
@@ -1036,8 +1082,10 @@ impl Evaluator {
             return EnvFrame::set(env, root, next);
         }
         check_nesting_at(&next, keys.len())?;
+        // The root was read before anything is written within it, so it is
+        // bound.
         EnvFrame::with_binding(env, root, |value| self.write_within(value, keys, next))
-            .ok_or_else(|| not_defined(root))??;
+            .unwrap_or(Ok(()))?;
         self.host.memory.check()
     }
 
@@ -1076,7 +1124,7 @@ impl Evaluator {
                 }
                 items.edit(|items| match items.get_mut(index) {
                     Some(child) => self.write_within(child, rest, next),
-                    None => Err(cannot_set(&JsValue::Undefined, &rest[0])),
+                    None => Err(cannot_set(&JsValue::Undefined, rest.first().unwrap_or(key))),
                 })
             }
             JsValue::Null | JsValue::Undefined => Err(cannot_set(value, key)),
@@ -1168,18 +1216,7 @@ impl Evaluator {
                     Ok(JsValue::Undefined)
                 }
             }
-            JsValue::Native(NativeHandle::Math) => match prop {
-                "PI" => Ok(JsValue::Number(std::f64::consts::PI)),
-                "E" => Ok(JsValue::Number(std::f64::consts::E)),
-                _ => Ok(JsValue::Native(NativeHandle::NativeMethod {
-                    receiver: Box::new(NativeHandle::Math),
-                    method: prop.to_string(),
-                })),
-            },
-            JsValue::Native(handle) => Ok(JsValue::Native(NativeHandle::NativeMethod {
-                receiver: Box::new(handle.clone()),
-                method: prop.to_string(),
-            })),
+            JsValue::Native(handle) => Ok(native_member(handle, prop)),
             _ => Ok(JsValue::Undefined),
         }
     }
@@ -1191,39 +1228,32 @@ impl Evaluator {
                 obj.to_js_string(),
                 idx.to_js_string()
             ))),
-            JsValue::Array(items) => {
-                let n = idx.to_number();
-                if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
-                    Ok(items.get(n as usize).cloned().unwrap_or(JsValue::Undefined))
-                } else {
-                    self.get_property(obj, &idx.to_js_string())
-                }
-            }
-            JsValue::String(s) => {
-                let n = idx.to_number();
-                if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
-                    Ok(s.chars()
-                        .nth(n as usize)
-                        .map(|c| JsValue::string(c.to_string()))
-                        .unwrap_or(JsValue::Undefined))
-                } else {
-                    self.get_property(obj, &idx.to_js_string())
-                }
-            }
-            JsValue::Bytes(b) => {
-                let n = idx.to_number();
-                if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
-                    Ok(b.get(n as usize)
-                        .map(|byte| JsValue::Number(f64::from(*byte)))
-                        .unwrap_or(JsValue::Undefined))
-                } else {
-                    self.get_property(obj, &idx.to_js_string())
-                }
-            }
+            // An element is named by its index alone: `[1, 2][null]` is the
+            // property "null", none.
+            JsValue::Array(items) => match array_index(idx) {
+                Some(index) => Ok(items.get(index).cloned().unwrap_or(JsValue::Undefined)),
+                None => self.get_property(obj, &idx.to_js_string()),
+            },
+            JsValue::String(s) => match array_index(idx) {
+                Some(index) => Ok(s
+                    .chars()
+                    .nth(index)
+                    .map(|c| JsValue::string(c.to_string()))
+                    .unwrap_or(JsValue::Undefined)),
+                None => self.get_property(obj, &idx.to_js_string()),
+            },
+            JsValue::Bytes(b) => match array_index(idx) {
+                Some(index) => Ok(b
+                    .get(index)
+                    .map(|byte| JsValue::Number(f64::from(*byte)))
+                    .unwrap_or(JsValue::Undefined)),
+                None => self.get_property(obj, &idx.to_js_string()),
+            },
             JsValue::Object(map) => Ok(map
                 .get(&idx.to_js_string())
                 .cloned()
                 .unwrap_or(JsValue::Undefined)),
+            JsValue::Native(handle) => Ok(native_member(handle, &idx.to_js_string())),
             _ => Ok(JsValue::Undefined),
         }
     }
@@ -1321,12 +1351,30 @@ impl Evaluator {
     ) -> Result<JsValue, SandboxError> {
         match func {
             JsValue::Function(func) => self.call_user_fn(func, args, depth + 1).await,
-            JsValue::Native(NativeHandle::Axios) => self.call_axios("request", args).await,
+            // `axios(config)`, or `axios(url, config)`: the config with the url.
+            JsValue::Native(NativeHandle::Axios(defaults)) => {
+                let mut args = args.into_iter();
+                let config = match args.next() {
+                    Some(config @ (JsValue::Object(_) | JsValue::Array(_) | JsValue::Null)) => {
+                        config
+                    }
+                    url => {
+                        let mut config = match args.next() {
+                            Some(JsValue::Object(config)) => config.into_inner(),
+                            _ => BTreeMap::new(),
+                        };
+                        config.insert("url".to_string(), url.unwrap_or(JsValue::Undefined));
+                        JsValue::object(config)
+                    }
+                };
+                self.call_axios(defaults.as_deref(), "request", vec![config])
+                    .await
+            }
             JsValue::Native(NativeHandle::BuiltinFn(name)) => {
                 self.call_builtin_fn(*name, args, depth).await
             }
             JsValue::Native(NativeHandle::NativeMethod { receiver, method }) => {
-                self.call_native_method(receiver, method, args, callee)
+                self.call_native_method(receiver, method, args, depth, callee)
                     .await
             }
             _ => Err(callee.not_a_function()),
@@ -1337,22 +1385,24 @@ impl Evaluator {
     /// constructor.
     fn eval_new(&self, target: JsValue, args: Vec<JsValue>) -> Option<JsValue> {
         match target {
-            JsValue::Native(NativeHandle::NativeMethod { receiver, method })
-                if method == "Agent" =>
+            // `http.Agent` and `https.Agent`, the only member those have:
+            // VMRunner's marker object, with the options given or `{}`.
+            JsValue::Native(NativeHandle::NativeMethod { receiver, .. })
+                if matches!(*receiver, NativeHandle::HttpModule { .. }) =>
             {
-                let NativeHandle::HttpModule { is_https } = *receiver else {
-                    return None;
-                };
-                let tag = if is_https {
+                let tag = if matches!(*receiver, NativeHandle::HttpModule { is_https: true }) {
                     "__https_agent__"
                 } else {
                     "__http_agent__"
                 };
+                let options = args
+                    .into_iter()
+                    .next()
+                    .filter(JsValue::is_truthy)
+                    .unwrap_or_else(|| JsValue::object(BTreeMap::new()));
                 let mut obj = BTreeMap::new();
                 obj.insert("__agentType".to_string(), JsValue::string(tag.to_string()));
-                if let Some(opts) = args.into_iter().next() {
-                    obj.insert("options".to_string(), opts);
-                }
+                obj.insert("options".to_string(), options);
                 Some(JsValue::object(obj))
             }
             JsValue::Native(NativeHandle::BuiltinFn(Builtin::Error(name))) => {
@@ -1418,16 +1468,13 @@ impl Evaluator {
                         "TypeError: setTimeout callback must be a function".to_string(),
                     ));
                 };
-                let delay = args.next();
+                let delay = self.timer_delay(args.next().as_ref());
                 let args: Vec<JsValue> = args.collect();
-                let delay_ms = delay
-                    .as_ref()
-                    .map(JsValue::to_number)
-                    .filter(|n| n.is_finite() && *n > 0.0)
-                    .map(|n| n as u64)
-                    .unwrap_or(0);
-                let delay = Duration::from_millis(delay_ms);
-                let id = self.host.timers.register(delay)?;
+                // Past the cap VMRunner's timer is dropped: its callback never
+                // runs, and nothing is thrown.
+                let Ok(id) = self.host.timers.register(delay) else {
+                    return Ok(JsValue::Number(0.0));
+                };
                 self.pending_timers.lock().push(ScheduledTimer {
                     id,
                     fire_at: Instant::now() + delay,
@@ -1448,22 +1495,16 @@ impl Evaluator {
                 Ok(JsValue::Undefined)
             }
             Builtin::Sleep => {
-                let delay_ms = args
-                    .first()
-                    .map(JsValue::to_number)
-                    .filter(|n| n.is_finite() && *n > 0.0)
-                    .map(|n| n as u64)
-                    .unwrap_or(0);
-                let delay = Duration::from_millis(delay_ms);
+                self.host.begin_wait();
+                let delay = self.timer_delay(args.first());
                 let id = self.host.timers.register(delay)?;
-                let remaining = self.host.remaining_duration();
-                if delay > remaining {
+                // A sleep past the overall deadline ends the run when the
+                // deadline comes; nothing can happen before then.
+                if delay > self.host.remaining_duration() {
                     self.cancel_all_timers();
-                    return Err(SandboxError::Timeout {
-                        timeout_ms: self.host.timeout_ms,
-                    });
+                    return Err(self.host.overall_timeout());
                 }
-                if delay_ms > 0 {
+                if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
                 }
                 self.host.timers.finish(id);
@@ -1534,13 +1575,14 @@ impl Evaluator {
         match target {
             JsValue::Native(handle) => {
                 let callee = Callee::Method(object_expr, method);
-                self.call_native_method(&handle, method, args, callee).await
+                self.call_native_method(&handle, method, args, depth, callee)
+                    .await
             }
             JsValue::String(s) => {
                 self.call_string_method(&s, method, args, Callee::Method(object_expr, method))
             }
-            JsValue::Bytes(b) => {
-                self.call_bytes_method(&b, method, args, Callee::Method(object_expr, method))
+            JsValue::Bytes(_) => {
+                self.call_bytes_method(&target, method, Callee::Method(object_expr, method))
             }
             JsValue::Array(arr) => {
                 let mut items = arr.into_inner();
@@ -1585,6 +1627,7 @@ impl Evaluator {
         handle: &NativeHandle,
         method: &str,
         args: Vec<JsValue>,
+        depth: usize,
         callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
         match handle {
@@ -1618,15 +1661,21 @@ impl Evaluator {
                     }
                     let attrs = args
                         .get(2)
-                        .and_then(JsValue::to_json)
+                        .map(|attrs| attrs.to_json(&self.host.memory))
+                        .transpose()?
+                        .flatten()
                         .and_then(|v| match v {
                             Value::Object(map) => Some(map),
                             _ => None,
                         });
                     // The host keeps a metric's attributes until the run ends.
-                    let kept = attrs
-                        .as_ref()
-                        .map_or(0, |_| args.get(2).map_or(0, JsValue::estimated_bytes));
+                    let kept = attrs.as_ref().map_or(0, |attrs| {
+                        attrs.iter().fold(0, |total: usize, (key, value)| {
+                            total
+                                .saturating_add(OBJECT_ENTRY_BYTES + key.len())
+                                .saturating_add(json_footprint(value))
+                        })
+                    });
                     self.host.memory.allocate(kept)?;
                     if !self.host.record_metric(&name, val, attrs) {
                         self.host.memory.release(kept);
@@ -1648,120 +1697,98 @@ impl Evaluator {
                 }
                 _ => Err(callee.not_a_function()),
             },
-            NativeHandle::Axios => self.call_axios(method, args).await,
+            NativeHandle::Axios(defaults) if AXIOS_MEMBERS.contains(&method) => {
+                self.call_axios(defaults.as_deref(), method, args).await
+            }
             NativeHandle::Crypto => match method {
-                "createHash" => {
-                    let alg_str = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                    let algorithm = HashAlgorithm::parse(&alg_str)?;
-                    Ok(JsValue::Native(NativeHandle::Hasher {
-                        algorithm,
-                        buffer: Arc::new(Mutex::new(Vec::new())),
-                    }))
-                }
-                "createHmac" => {
-                    let alg_str = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                    let algorithm = HashAlgorithm::parse(&alg_str)?;
-                    let key = args.get(1).map(JsValue::to_raw_bytes).unwrap_or_default();
-                    Ok(JsValue::Native(NativeHandle::Hmac {
-                        algorithm,
+                // As in VMRunner's shim, nothing is checked until the digest
+                // is made.
+                "createHash" | "createHmac" => {
+                    let key = (method == "createHmac")
+                        .then(|| HashInput::of(args.get(1).unwrap_or(&JsValue::Undefined)));
+                    Ok(JsValue::Native(NativeHandle::Hash(Arc::new(HashState {
+                        algorithm: args.first().unwrap_or(&JsValue::Undefined).to_js_string(),
                         key,
-                        buffer: Arc::new(Mutex::new(Vec::new())),
-                    }))
+                        data: Mutex::new(HashInput::empty()),
+                    }))))
                 }
-                "randomBytes" => {
-                    let size = args.first().map_or(f64::NAN, JsValue::to_number);
-                    if size.fract() != 0.0 || !(0.0..=MAX_RANDOM_BYTES as f64).contains(&size) {
+                // The host reads the size as `Number(String(size))` when the
+                // bytes are made.
+                "randomBytes" => Ok(JsValue::Native(NativeHandle::RandomBytes(
+                    string_to_number(&args.first().unwrap_or(&JsValue::Undefined).to_js_string()),
+                ))),
+                "randomUUID" => Ok(JsValue::string(random_uuid())),
+                // VMRunner's shim: one argument is the maximum; the host
+                // reads each as `parseInt(String(arg))`.
+                "randomInt" => {
+                    let mut args = args.into_iter();
+                    let first = args.next().unwrap_or(JsValue::Undefined);
+                    let (min, max) = match args.next().unwrap_or(JsValue::Undefined) {
+                        JsValue::Undefined => (JsValue::Number(0.0), first),
+                        max => (first, max),
+                    };
+                    let min = safe_integer("min", parse_int(&min.to_js_string(), None))?;
+                    let max = safe_integer("max", parse_int(&max.to_js_string(), None))?;
+                    Ok(JsValue::Number(random_int(min, max)? as f64))
+                }
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::Hash(state) => match method {
+                // The shim keeps what `update` was last given.
+                "update" => {
+                    *state.data.lock() = HashInput::of(args.first().unwrap_or(&JsValue::Undefined));
+                    Ok(JsValue::Native(handle.clone()))
+                }
+                "digest" => {
+                    let digest =
+                        host_digest(&state.algorithm, state.key.as_ref(), &state.data.lock())?;
+                    Ok(digest_value(digest, args.first()))
+                }
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::RandomBytes(size) => match method {
+                // Hex whatever the encoding asked, as VMRunner's host makes it.
+                "toString" => {
+                    if size.fract() != 0.0 || !(0.0..=MAX_RANDOM_BYTES as f64).contains(size) {
                         return Err(random_bytes_size_error());
                     }
-                    let bytes = random_bytes(size as usize)?;
-                    self.host.memory.ensure_room(bytes.len())?;
-                    Ok(JsValue::bytes(bytes))
-                }
-                "randomUUID" => Ok(JsValue::string(random_uuid())),
-                "randomInt" => {
-                    let (min, max) = match (args.first(), args.get(1)) {
-                        (Some(first), Some(second)) => {
-                            (first.to_number() as i64, second.to_number() as i64)
-                        }
-                        (Some(first), None) => (0, first.to_number() as i64),
-                        _ => {
-                            return Err(SandboxError::RuntimeError(
-                                "crypto.randomInt requires at least one argument".to_string(),
-                            ));
-                        }
-                    };
-                    let val = random_int(min, max)?;
-                    Ok(JsValue::Number(val as f64))
-                }
-                _ => Err(callee.not_a_function()),
-            },
-            NativeHandle::Hasher { algorithm, buffer } => match method {
-                "update" => {
-                    let chunk = args.first().map(JsValue::to_raw_bytes).unwrap_or_default();
-                    self.host.memory.allocate(chunk.len())?;
-                    buffer.lock().extend_from_slice(&chunk);
-                    Ok(JsValue::Native(handle.clone()))
-                }
-                "digest" => {
-                    let enc_str = args
-                        .first()
-                        .map(JsValue::to_js_string)
-                        .unwrap_or_else(|| "hex".to_string());
-                    let enc = DigestEncoding::parse(&enc_str)?;
-                    let data = buffer.lock().clone();
-                    Ok(JsValue::string(compute_hash(*algorithm, &data, enc)))
-                }
-                _ => Err(callee.not_a_function()),
-            },
-            NativeHandle::Hmac {
-                algorithm,
-                key,
-                buffer,
-            } => match method {
-                "update" => {
-                    let chunk = args.first().map(JsValue::to_raw_bytes).unwrap_or_default();
-                    self.host.memory.allocate(chunk.len())?;
-                    buffer.lock().extend_from_slice(&chunk);
-                    Ok(JsValue::Native(handle.clone()))
-                }
-                "digest" => {
-                    let enc_str = args
-                        .first()
-                        .map(JsValue::to_js_string)
-                        .unwrap_or_else(|| "hex".to_string());
-                    let enc = DigestEncoding::parse(&enc_str)?;
-                    let data = buffer.lock().clone();
-                    Ok(JsValue::string(compute_hmac(*algorithm, key, &data, enc)?))
+                    let bytes = random_bytes(*size as usize)?;
+                    self.host
+                        .memory
+                        .ensure_room(bytes.len().saturating_mul(2))?;
+                    Ok(JsValue::string(hex::encode(bytes)))
                 }
                 _ => Err(callee.not_a_function()),
             },
             NativeHandle::Json => match method {
                 "stringify" => {
-                    let val = args.first().and_then(JsValue::to_json);
-                    let Some(jv) = val else {
-                        return Ok(JsValue::Undefined);
-                    };
-                    let pretty = args
-                        .get(2)
-                        .is_some_and(|v| !matches!(v, JsValue::Null | JsValue::Undefined));
-                    let s = if pretty {
-                        serde_json::to_string_pretty(&jv)
-                    } else {
-                        serde_json::to_string(&jv)
+                    // The text is held to the memory the run has left while it
+                    // is written: indentation can make it far larger than the
+                    // value it prints.
+                    let value = args.first().unwrap_or(&JsValue::Undefined);
+                    let gap = json::gap_of(args.get(2));
+                    let room = self.host.memory.room();
+                    let mut text = String::new();
+                    match json::stringify_into(&mut text, value, &gap, room) {
+                        Ok(true) => {
+                            text.shrink_to_fit();
+                            Ok(JsValue::string(text))
+                        }
+                        Ok(false) => Ok(JsValue::Undefined),
+                        Err(json::TooLong) => {
+                            drop(text);
+                            Err(self.host.memory.out_of_room(room.saturating_add(1)))
+                        }
                     }
-                    .map_err(|e| {
-                        SandboxError::RuntimeError(format!("JSON.stringify failed: {e}"))
-                    })?;
-                    self.host.memory.ensure_room(s.len())?;
-                    Ok(JsValue::string(s))
                 }
                 "parse" => {
-                    let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                    let jv: Value = serde_json::from_str(&raw)
-                        .map_err(|e| SandboxError::RuntimeError(format!("SyntaxError: {e}")))?;
-                    let out = JsValue::from_json(&jv);
-                    self.host.memory.check()?;
-                    Ok(out)
+                    // The text is read where it is held; `JSON.parse()`
+                    // reads "undefined".
+                    let parsed = match args.first().unwrap_or(&JsValue::Undefined) {
+                        JsValue::String(text) => json::parse(text, &self.host.memory),
+                        other => json::parse(&other.to_js_string(), &self.host.memory),
+                    };
+                    parsed.map_err(json::ParseError::into_sandbox_error)
                 }
                 _ => Err(callee.not_a_function()),
             },
@@ -1771,22 +1798,38 @@ impl Evaluator {
                     "abs" => n.abs(),
                     "floor" => n.floor(),
                     "ceil" => n.ceil(),
-                    "round" => n.round(),
+                    "round" => js_round(n),
                     "trunc" => n.trunc(),
                     "sqrt" => n.sqrt(),
-                    "pow" => n.powf(args.get(1).map(JsValue::to_number).unwrap_or(f64::NAN)),
+                    "pow" => js_pow(n, args.get(1).map_or(f64::NAN, JsValue::to_number)),
+                    // NaN wins, and -0 is less than +0.
                     "min" => args
                         .iter()
                         .map(JsValue::to_number)
-                        .fold(f64::INFINITY, f64::min),
-                    "max" => args
-                        .iter()
-                        .map(JsValue::to_number)
-                        .fold(f64::NEG_INFINITY, f64::max),
-                    "random" => {
-                        let r = random_int(0, 1_000_000).unwrap_or(0);
-                        (r as f64) / 1_000_000.0
+                        .fold(f64::INFINITY, |least, n| {
+                            if least.is_nan() || n.is_nan() {
+                                f64::NAN
+                            } else if n < least || (n == least && n.is_sign_negative()) {
+                                n
+                            } else {
+                                least
+                            }
+                        }),
+                    "max" => {
+                        args.iter()
+                            .map(JsValue::to_number)
+                            .fold(f64::NEG_INFINITY, |most, n| {
+                                if most.is_nan() || n.is_nan() {
+                                    f64::NAN
+                                } else if n > most || (n == most && most.is_sign_negative()) {
+                                    n
+                                } else {
+                                    most
+                                }
+                            })
                     }
+                    // 53 random bits, as V8's; this gave one of a million values.
+                    "random" => rand::random::<f64>(),
                     _ => {
                         return Err(callee.not_a_function());
                     }
@@ -1794,59 +1837,63 @@ impl Evaluator {
                 Ok(JsValue::Number(out))
             }
             NativeHandle::ObjectNs => match method {
-                "keys" => {
-                    let keys = match args.first() {
-                        Some(JsValue::Object(m)) => {
-                            m.keys().map(|k| JsValue::string(k.clone())).collect()
-                        }
-                        _ => Vec::new(),
-                    };
-                    Ok(JsValue::array(keys))
-                }
-                "values" => {
-                    let vals = match args.first() {
-                        Some(JsValue::Object(m)) => m.values().cloned().collect(),
-                        _ => Vec::new(),
-                    };
-                    Ok(JsValue::array(vals))
-                }
-                "entries" => {
-                    let entries = match args.first() {
-                        Some(JsValue::Object(m)) => m
-                            .iter()
-                            .map(|(k, v)| {
-                                JsValue::array(vec![JsValue::string(k.clone()), v.clone()])
-                            })
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    Ok(JsValue::array(entries))
+                "keys" | "values" | "entries" => {
+                    let entries = self.own_entries(args.first().unwrap_or(&JsValue::Undefined))?;
+                    let listed = entries
+                        .into_iter()
+                        .map(|(key, value)| match method {
+                            "keys" => JsValue::string(key),
+                            "values" => value,
+                            _ => JsValue::array(vec![JsValue::string(key), value]),
+                        })
+                        .collect();
+                    Ok(JsValue::array(listed))
                 }
                 "assign" => {
-                    let mut target = match args.first() {
-                        Some(JsValue::Object(m)) => (**m).clone(),
-                        _ => BTreeMap::new(),
+                    let mut args = args.into_iter();
+                    let mut target = match args.next().unwrap_or(JsValue::Undefined) {
+                        JsValue::Null | JsValue::Undefined => return Err(not_an_object()),
+                        JsValue::Object(map) => map.into_inner(),
+                        // What is no plain object keeps nothing a source has here.
+                        other => return Ok(other),
                     };
-                    for src in args.iter().skip(1) {
-                        if let JsValue::Object(m) = src {
-                            for (k, v) in m.iter() {
-                                target.insert(k.clone(), v.clone());
-                            }
+                    for source in args {
+                        if !matches!(source, JsValue::Null | JsValue::Undefined) {
+                            target.extend(self.own_entries(&source)?);
                         }
                     }
                     Ok(JsValue::object(target))
                 }
                 "fromEntries" => {
-                    let mut out = BTreeMap::new();
-                    if let Some(JsValue::Array(items)) = args.first() {
-                        for pair in items.iter() {
-                            if let JsValue::Array(kv) = pair {
-                                if let Some(k) = kv.first() {
-                                    let v = kv.get(1).cloned().unwrap_or(JsValue::Undefined);
-                                    out.insert(k.to_js_string(), v);
-                                }
-                            }
+                    let entries = match args.into_iter().next().unwrap_or(JsValue::Undefined) {
+                        JsValue::Null | JsValue::Undefined => {
+                            return Err(SandboxError::RuntimeError(
+                                "TypeError: undefined is not iterable".to_string(),
+                            ));
                         }
+                        source => {
+                            let unread = not_iterable_value(&source);
+                            self.iterated(source)?.ok_or(unread)?
+                        }
+                    };
+                    let mut out = BTreeMap::new();
+                    for entry in entries {
+                        if matches!(
+                            entry,
+                            JsValue::Null
+                                | JsValue::Undefined
+                                | JsValue::Bool(_)
+                                | JsValue::Number(_)
+                                | JsValue::String(_)
+                        ) {
+                            return Err(SandboxError::RuntimeError(format!(
+                                "TypeError: Iterator value {} is not an entry object",
+                                entry.to_js_string()
+                            )));
+                        }
+                        let key = self.get_index(&entry, &JsValue::Number(0.0))?;
+                        let value = self.get_index(&entry, &JsValue::Number(1.0))?;
+                        out.insert(key.to_js_string(), value);
                     }
                     Ok(JsValue::object(out))
                 }
@@ -1858,11 +1905,58 @@ impl Evaluator {
                     args.first(),
                     Some(JsValue::Array(_))
                 ))),
-                "from" => match args.first() {
-                    Some(JsValue::Array(a)) => Ok(JsValue::Array(a.clone())),
-                    Some(JsValue::String(s)) => Ok(JsValue::array(self.chars_of(s)?)),
-                    _ => Ok(JsValue::array(Vec::new())),
-                },
+                "from" => {
+                    let mut args = args.into_iter();
+                    let source = args.next().unwrap_or(JsValue::Undefined);
+                    // The map function is checked before the source is read.
+                    let map_fn = args.next().filter(|f| !matches!(f, JsValue::Undefined));
+                    if let Some(map_fn) = &map_fn {
+                        callback(Some(map_fn))?;
+                    }
+                    let mut items = match source {
+                        JsValue::Null | JsValue::Undefined => {
+                            return Err(not_iterable_value(&source));
+                        }
+                        // An object is read as array-like, by its length.
+                        JsValue::Object(map) => {
+                            let length = map.get("length").map_or(0.0, JsValue::to_number);
+                            let length = if length > 0.0 { length.floor() } else { 0.0 };
+                            if length > 4_294_967_295.0 {
+                                return Err(SandboxError::RuntimeError(
+                                    "RangeError: Invalid array length".to_string(),
+                                ));
+                            }
+                            let length = length as usize;
+                            self.host
+                                .memory
+                                .ensure_room(length.saturating_mul(size_of::<JsValue>()))?;
+                            (0..length)
+                                .map(|index| {
+                                    map.get(&index.to_string())
+                                        .cloned()
+                                        .unwrap_or(JsValue::Undefined)
+                                })
+                                .collect()
+                        }
+                        other => self.iterated(other)?.unwrap_or_default(),
+                    };
+                    match map_fn {
+                        Some(map_fn) => {
+                            let mut mutated = false;
+                            // Boxed: the map function may call back into here.
+                            Box::pin(self.call_array_method(
+                                &mut items,
+                                "map",
+                                vec![map_fn],
+                                &mut mutated,
+                                depth,
+                                callee,
+                            ))
+                            .await
+                        }
+                        None => Ok(JsValue::array(items)),
+                    }
+                }
                 _ => Err(callee.not_a_function()),
             },
             NativeHandle::PromiseNs => match method {
@@ -1887,50 +1981,38 @@ impl Evaluator {
                 "now" => Ok(JsValue::Number(Utc::now().timestamp_millis() as f64)),
                 _ => Err(callee.not_a_function()),
             },
-            NativeHandle::BufferNs => match method {
-                "from" => {
-                    let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                    let enc = args
-                        .get(1)
-                        .map(JsValue::to_js_string)
-                        .unwrap_or_else(|| "utf8".to_string());
-                    let bytes = match enc.to_ascii_lowercase().as_str() {
-                        "hex" => hex::decode(&raw)
-                            .map_err(|e| SandboxError::RuntimeError(format!("Invalid hex: {e}")))?,
-                        "base64" => STANDARD.decode(&raw).map_err(|e| {
-                            SandboxError::RuntimeError(format!("Invalid base64: {e}"))
-                        })?,
-                        "base64url" => URL_SAFE_NO_PAD.decode(&raw).map_err(|e| {
-                            SandboxError::RuntimeError(format!("Invalid base64url: {e}"))
-                        })?,
-                        _ => raw.into_bytes(),
-                    };
-                    self.host.memory.ensure_room(bytes.len())?;
-                    Ok(JsValue::bytes(bytes))
-                }
-                _ => Err(callee.not_a_function()),
-            },
             _ => Err(callee.not_a_function()),
         }
     }
 
     async fn call_axios(
         &self,
+        defaults: Option<&JsValue>,
         method_name: &str,
         args: Vec<JsValue>,
     ) -> Result<JsValue, SandboxError> {
-        let lower_method = method_name.to_ascii_lowercase();
-        let valid_methods = [
-            "get", "head", "options", "post", "put", "patch", "delete", "request",
-        ];
-        if !valid_methods.contains(&lower_method.as_str()) {
-            return Err(SandboxError::HttpError(format!(
-                "axios.{method_name} is not a supported HTTP method"
+        if method_name == "isAxiosError" {
+            // VMRunner's shim: `Boolean(payload && payload.isAxiosError === true)`.
+            return Ok(JsValue::Bool(matches!(
+                args.first(),
+                Some(JsValue::Object(map))
+                    if matches!(map.get("isAxiosError"), Some(JsValue::Bool(true)))
             )));
         }
+        if method_name == "create" {
+            // An instance whose defaults are these merged over this one's.
+            let given = args.first().filter(|given| given.is_truthy());
+            if let Some(path) = given.and_then(|given| given.function_path("defaults")) {
+                return Err(axios::function_refused(&path));
+            }
+            let merged = axios::merge_config(defaults, given);
+            return Ok(JsValue::Native(NativeHandle::Axios(merged.map(Arc::new))));
+        }
+        // One of the shim's request methods (`AXIOS_MEMBERS`).
+        let lower_method = method_name.to_ascii_lowercase();
 
         let has_body_arg = matches!(lower_method.as_str(), "post" | "put" | "patch");
-        let (positional_url, raw_body_val, raw_config_val) = if lower_method == "request" {
+        let (positional_url, raw_body_val, given_config) = if lower_method == "request" {
             (None, None, args.first())
         } else if has_body_arg {
             (
@@ -1941,98 +2023,154 @@ impl Evaluator {
         } else {
             (args.first().map(JsValue::to_js_string), None, args.get(1))
         };
+        let merged_config = axios::merge_config(defaults, given_config);
+        let raw_config_val = merged_config.as_ref();
 
-        // Reject function callbacks in body or config before serializing!
-        if raw_body_val.is_some_and(JsValue::contains_function)
-            || raw_config_val.is_some_and(JsValue::contains_function)
-        {
-            return Err(SandboxError::HttpError(
-                "Function callbacks are not permitted in sandbox HTTP requests.".to_string(),
-            ));
+        // VMRunner's shim refuses a function anywhere in the body, then in
+        // the config, naming where it found it.
+        let function_at = raw_body_val
+            .and_then(|body| body.function_path("data"))
+            .or_else(|| raw_config_val.and_then(|config| config.function_path("config")));
+        if let Some(path) = function_at {
+            return Err(axios::function_refused(&path));
         }
-
-        let config_json = raw_config_val.and_then(JsValue::to_json);
+        // Here VMRunner's shim hands the request to the host and waits: the
+        // data of post, put and patch, when it is truthy, and the config.
+        self.host.begin_wait();
+        let data_json = match raw_body_val.filter(|body| body.is_truthy()) {
+            Some(body) => body.to_json(&self.host.memory)?,
+            None => None,
+        };
+        let config_json = match raw_config_val {
+            Some(config) => config.to_json(&self.host.memory)?,
+            None => None,
+        };
         let config_map: Option<&Map<String, Value>> =
             config_json.as_ref().and_then(Value::as_object);
 
-        let sanitized = validate_and_strip_config(config_map, true)?;
-        let effective_url =
-            resolve_effective_request_url(&lower_method, positional_url.as_deref(), config_map)?;
+        // Counted against the run's limits before anything is read from it.
+        let url_bytes = positional_url.as_deref().map_or(0, str::len);
+        let config_bytes = config_json.as_ref().map_or(0, json_len);
+        let call = if has_body_arg {
+            HttpCallSize::WithBody {
+                url: url_bytes,
+                data: data_json.as_ref().map_or(0, json_len),
+                config: config_bytes,
+            }
+        } else if lower_method == "request" {
+            let mut without_data = config_map.cloned().unwrap_or_default();
+            without_data.remove("data");
+            HttpCallSize::Request {
+                config: config_bytes,
+                config_without_data: json_len(&Value::Object(without_data)),
+            }
+        } else {
+            HttpCallSize::WithoutBody {
+                url: url_bytes,
+                config: config_bytes,
+            }
+        };
+        let _in_flight_guard = self.host.http_budget.reserve_request(call)?;
+
+        let mut sanitized = validate_and_strip_config(config_map)?;
+        let (effective_url, mut target) =
+            resolve_request_target(&lower_method, positional_url.as_deref(), config_map)?;
+        let response_config =
+            axios::response_config(&lower_method, config_map, &target, &sanitized);
 
         let final_url = if sanitized.query_params.is_empty() {
             effective_url
         } else {
-            let mut u = Url::parse(&effective_url)
-                .map_err(|e| SandboxError::HttpError(format!("Invalid URL: {e}")))?;
-            {
-                let mut pairs = u.query_pairs_mut();
-                for (k, v) in &sanitized.query_params {
-                    pairs.append_pair(k, v);
-                }
-            }
-            u.into()
+            target
+                .query_pairs_mut()
+                .extend_pairs(&sanitized.query_params);
+            target.into()
         };
 
+        // axios's `(config.method || defaults.method || "get")`, which it
+        // lower-cases and Node's http module sends upper-cased; anything else
+        // truthy fails there as V8 words axios's call of `toLowerCase`.
         let effective_verb = if lower_method == "request" {
-            config_map
-                .and_then(|m| m.get("method"))
-                .and_then(Value::as_str)
-                .unwrap_or("GET")
-                .to_ascii_uppercase()
+            match config_map.and_then(|m| m.get("method")) {
+                Some(Value::String(method)) if !method.is_empty() => method.to_uppercase(),
+                Some(method) if json_is_truthy(method) => {
+                    return Err(SandboxError::HttpError(
+                        "(utils$1.getSafeProp(...) || utils$1.getSafeProp(...) || \"get\").toLowerCase is not a function"
+                            .to_string(),
+                    ));
+                }
+                _ => "GET".to_string(),
+            }
         } else {
             lower_method.to_ascii_uppercase()
         };
 
-        let body_value: Option<Value> = if lower_method == "request" {
-            config_map.and_then(|m| m.get("data")).cloned()
+        // The data of post, put and patch; any other call sends its config's.
+        let body_value: Option<Value> = if has_body_arg {
+            data_json
         } else {
-            raw_body_val.and_then(JsValue::to_json)
+            config_map.and_then(|m| m.get("data")).cloned()
         };
 
-        let mut headers = sanitized.headers;
-        let body_bytes: Option<Vec<u8>> = match body_value {
-            None | Some(Value::Null) => None,
+        // As VMRunner's axios sends it: nothing for falsy data, a string as
+        // it is, an object or an array as JSON, and a number or a boolean not
+        // at all. Post, put and patch say they send a form unless told
+        // otherwise.
+        let mut headers = std::mem::take(&mut sanitized.headers);
+        let has_content_type = |headers: &BTreeMap<String, String>| {
+            headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("content-type"))
+        };
+        let body_bytes: Option<Vec<u8>> = match body_value.filter(json_is_truthy) {
+            None => None,
             Some(Value::String(s)) => Some(s.into_bytes()),
+            Some(Value::Number(_) | Value::Bool(_)) => {
+                return Err(SandboxError::HttpError(
+                    "Data after transformation must be a string, an ArrayBuffer, a Buffer, or a Stream"
+                        .to_string(),
+                ));
+            }
             Some(other) => {
-                let bytes = serde_json::to_vec(&other).map_err(|e| {
-                    SandboxError::HttpError(format!("Body serialization failed: {e}"))
-                })?;
-                let has_ct = headers
-                    .keys()
-                    .any(|k| k.eq_ignore_ascii_case("content-type"));
-                if !has_ct {
+                if !has_content_type(&headers) {
                     headers.insert("content-type".to_string(), "application/json".to_string());
                 }
-                Some(bytes)
+                Some(other.to_string().into_bytes())
             }
         };
-
-        // Measure config bytes excluding `data` (as VMHttpBridge.ts does).
-        let config_bytes = if let Some(cfg) = config_map {
-            let mut cfg_no_body = cfg.clone();
-            cfg_no_body.remove("data");
-            serde_json::to_vec(&cfg_no_body)
-                .map(|b| b.len())
-                .unwrap_or(0)
-        } else {
-            0
-        };
-
-        let _in_flight_guard = self.host.http_budget.reserve_request(
-            final_url.len(),
-            body_bytes.as_ref().map_or(0, Vec::len),
-            config_bytes,
-        )?;
-
-        let remaining_ms = self.host.remaining_duration().as_millis() as u64;
-        if remaining_ms == 0 {
-            return Err(SandboxError::Timeout {
-                timeout_ms: self.host.timeout_ms,
-            });
+        if matches!(effective_verb.as_str(), "POST" | "PUT" | "PATCH")
+            && !has_content_type(&headers)
+        {
+            headers.insert(
+                "content-type".to_string(),
+                "application/x-www-form-urlencoded".to_string(),
+            );
         }
-        let req_timeout_ms = sanitized
-            .timeout_ms
-            .map_or(remaining_ms, |t| t.min(remaining_ms));
+
+        // axios refuses a body over `maxBodyLength` before it sends anything.
+        if body_bytes
+            .as_ref()
+            .is_some_and(|body| body.len() > sanitized.max_body_length)
+        {
+            return Err(SandboxError::HttpError(
+                "Request body larger than maxBodyLength limit".to_string(),
+            ));
+        }
+
+        // Past the run's deadline, the run itself ends where the request is
+        // awaited.
+        let remaining_ms = self.host.remaining_duration().as_millis() as u64;
+        // The script's own timeout is axios's, worded as axios words it; the
+        // bridge is held to what is left of the run.
+        let request_timeout = sanitized.timeout_ms.filter(|t| *t < remaining_ms);
+        let timeout_message = config_map
+            .and_then(|m| m.get("timeoutErrorMessage"))
+            .and_then(Value::as_str)
+            .filter(|message| !message.is_empty())
+            .map_or_else(
+                || format!("timeout of {}ms exceeded", sanitized.timeout_text),
+                str::to_string,
+            );
 
         let remaining_resp = self.host.http_budget.remaining_response_bytes();
         let req = HttpBridgeRequest {
@@ -2040,52 +2178,76 @@ impl Evaluator {
             url: final_url,
             headers,
             body: body_bytes,
-            timeout_ms: req_timeout_ms.max(1),
-            max_response_bytes: remaining_resp,
+            timeout_ms: remaining_ms.max(1),
+            max_response_bytes: remaining_resp.min(sanitized.max_content_length),
             reject_unauthorized: sanitized.reject_unauthorized,
         };
 
-        let resp = self.host.http_bridge.execute(req).await?;
-        self.host
-            .http_budget
-            .charge_response_bytes(resp.raw_bytes)?;
-        self.host.memory.ensure_room(resp.raw_bytes)?;
-
-        let mut hdr_obj = BTreeMap::new();
-        for (k, v) in resp.headers {
-            hdr_obj.insert(k, JsValue::string(v));
-        }
+        let HttpBridgeResponse {
+            status,
+            status_text,
+            headers,
+            body,
+        } = match request_timeout {
+            Some(ms) => tokio::time::timeout(
+                Duration::from_millis(ms),
+                self.host.http_bridge.execute(req),
+            )
+            .await
+            .map_err(|_| SandboxError::HttpError(timeout_message))??,
+            None => self.host.http_bridge.execute(req).await?,
+        };
+        self.host.http_budget.charge_response_bytes(body.len())?;
+        self.host.memory.ensure_room(body.len())?;
 
         let mut out = BTreeMap::new();
-        out.insert(
-            "status".to_string(),
-            JsValue::Number(f64::from(resp.status)),
-        );
-        out.insert("statusText".to_string(), JsValue::string(resp.status_text));
-        out.insert("headers".to_string(), JsValue::object(hdr_obj));
-        out.insert("data".to_string(), JsValue::from_json(&resp.data));
-        Ok(JsValue::object(out))
+        out.insert("status".to_string(), JsValue::Number(f64::from(status)));
+        out.insert("statusText".to_string(), JsValue::string(status_text));
+        out.insert("headers".to_string(), axios::header_object(&headers));
+        out.insert("config".to_string(), response_config.clone());
+        out.insert("request".to_string(), axios::opaque_request());
+        // The body is decoded before the status is judged: a body that cannot
+        // be read rejects first, as in VMRunner's shim.
+        match axios::response_data(body, &sanitized, &self.host.memory) {
+            Ok(data) => {
+                out.insert("data".to_string(), data);
+            }
+            Err(axios::DataError::Limit(error)) => return Err(error),
+            Err(axios::DataError::Refused {
+                name,
+                message,
+                code,
+                data,
+            }) => {
+                if let Some(data) = data {
+                    out.insert("data".to_string(), data);
+                }
+                let response = JsValue::object(out);
+                let error = axios::error(name, message, code, status, response_config, response);
+                return Err(self.throw_value(error));
+            }
+        }
+        let response = JsValue::object(out);
+        if sanitized.accepts_status(status) {
+            return Ok(response);
+        }
+        Err(self.throw_value(axios::status_error(status, response_config, response)))
     }
 
+    /// A method of the Uint8Array an `arraybuffer` response's data is in
+    /// VMRunner: `toString` lists its bytes, whatever it is asked.
     fn call_bytes_method(
         &self,
-        bytes: &[u8],
+        bytes: &JsValue,
         method: &str,
-        args: Vec<JsValue>,
         callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
-        match method {
-            "toString" => {
-                let enc = args
-                    .first()
-                    .map(JsValue::to_js_string)
-                    .unwrap_or_else(|| "utf8".to_string());
-                let encoded = JsValue::encode_bytes(bytes, &enc)?;
-                self.host.memory.ensure_room(encoded.len())?;
-                Ok(JsValue::string(encoded))
-            }
-            _ => Err(callee.not_a_function()),
+        if method != "toString" {
+            return Err(callee.not_a_function());
         }
+        let text = bytes.to_js_string();
+        self.host.memory.ensure_room(text.len())?;
+        Ok(JsValue::string(text))
     }
 
     /// The characters of `s` as one-character strings, once they fit in the
@@ -2108,6 +2270,31 @@ impl Evaluator {
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// The keys and values `Object.keys`, `Object.values` and
+    /// `Object.entries` list, and `Object.assign` copies: an object's
+    /// entries; an array's, a string's or a Uint8Array's elements by index;
+    /// nothing of any other value. Null and undefined are no objects.
+    fn own_entries(&self, value: &JsValue) -> Result<Vec<(String, JsValue)>, SandboxError> {
+        let count = match value {
+            JsValue::Null | JsValue::Undefined => return Err(not_an_object()),
+            JsValue::Object(map) => {
+                return Ok(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            }
+            JsValue::Array(items) => items.len(),
+            JsValue::String(text) => text.chars().count(),
+            JsValue::Bytes(bytes) => bytes.len(),
+            _ => return Ok(Vec::new()),
+        };
+        // Each element's index becomes a key of up to ten digits.
+        self.ensure_room_for_strings(count.saturating_mul(10), count.saturating_mul(2))?;
+        let elements = self.iterated(value.clone())?.unwrap_or_default();
+        Ok(elements
+            .into_iter()
+            .enumerate()
+            .map(|(index, element)| (index.to_string(), element))
+            .collect())
     }
 
     fn chars_of(&self, s: &str) -> Result<Vec<JsValue>, SandboxError> {
@@ -2211,18 +2398,19 @@ impl Evaluator {
                 JsValue::string(s.repeat(count))
             }
             "slice" | "substring" => {
-                let chars: Vec<char> = s.chars().collect();
-                let (start, end) = slice_bounds(chars.len(), &args, method == "slice");
+                // The bounds are found by walking the string, not by copying
+                // its characters out (four bytes each, untracked).
+                let (start, end) = slice_bounds(s.chars().count(), &args, method == "slice");
                 // `substring` takes its bounds either way round.
                 let (start, end) = if method == "substring" && start > end {
                     (end, start)
                 } else {
                     (start, end)
                 };
-                let out: String = if start < end {
-                    chars[start..end].iter().collect()
+                let out = if start < end {
+                    &s[byte_at(s, start)..byte_at(s, end)]
                 } else {
-                    String::new()
+                    ""
                 };
                 JsValue::string(out)
             }
@@ -2537,6 +2725,55 @@ fn is_catchable(error: &SandboxError) -> bool {
 
 /// The TypeError for `for (... of expr)` over what cannot be iterated, as
 /// V8 words it.
+/// V8's TypeError for taking apart as an array `value`, which `source` gave:
+/// named as written when it is a name or a literal, else by its type.
+fn not_destructurable(value: &JsValue, source: Option<&Expr>) -> SandboxError {
+    match source {
+        Some(expr)
+            if folded_number(expr).is_some()
+                || matches!(
+                    expr,
+                    Expr::Ident(_)
+                        | Expr::String(_)
+                        | Expr::Bool(_)
+                        | Expr::Null
+                        | Expr::Undefined
+                        | Expr::Object(_)
+                ) =>
+        {
+            SandboxError::RuntimeError(format!("TypeError: {} is not iterable", source_text(expr)))
+        }
+        _ => not_iterable_value(value),
+    }
+}
+
+/// V8's TypeError for making an object of null or undefined.
+fn not_an_object() -> SandboxError {
+    SandboxError::RuntimeError("TypeError: Cannot convert undefined or null to object".to_string())
+}
+
+/// V8's TypeError for iterating `value`, named by its type, when a built-in
+/// is given what cannot be iterated.
+fn not_iterable_value(value: &JsValue) -> SandboxError {
+    SandboxError::RuntimeError(format!(
+        "TypeError: {} is not iterable (cannot read property Symbol(Symbol.iterator))",
+        typed_text(value)
+    ))
+}
+
+/// How V8 names a value by its type in a TypeError: `number 5`,
+/// `object null`, `string "a"`; an object or function by its type alone.
+fn typed_text(value: &JsValue) -> String {
+    match value {
+        JsValue::Null => "object null".to_string(),
+        JsValue::Bool(_) | JsValue::Number(_) => {
+            format!("{} {}", value.type_of(), value.to_js_string())
+        }
+        JsValue::String(text) => format!("string \"{}\"", text.as_str()),
+        other => other.type_of().to_string(),
+    }
+}
+
 fn not_iterable(expr: &Expr) -> SandboxError {
     let message = match expr {
         Expr::Call { callee, .. } => format!(
@@ -2548,9 +2785,143 @@ fn not_iterable(expr: &Expr) -> SandboxError {
     SandboxError::RuntimeError(format!("TypeError: {message}"))
 }
 
+/// The digest VMRunner's host makes of `data` (`hostCrypto`), with `key` for
+/// an HMAC, checking what it is given in the host's order: its size limit,
+/// then the algorithm and the key and data as Node's crypto takes them.
+fn host_digest(
+    algorithm: &str,
+    key: Option<&HashInput>,
+    data: &HashInput,
+) -> Result<Vec<u8>, SandboxError> {
+    let kind = if key.is_some() {
+        "createHmac"
+    } else {
+        "createHash"
+    };
+    let too_long = |input: &HashInput| matches!(input, HashInput::Text(_, units) if *units > MAX_CRYPTO_INPUT_CHARS);
+    if key.is_some_and(too_long) || too_long(data) {
+        return Err(SandboxError::RuntimeError(format!(
+            "crypto.{kind} input exceeds maximum allowed size ({MAX_CRYPTO_INPUT_CHARS} characters)."
+        )));
+    }
+    let data_types = "Buffer, TypedArray, or DataView";
+    match key {
+        None => {
+            let algorithm = HashAlgorithm::parse(algorithm).map_err(|_| {
+                SandboxError::RuntimeError("Digest method not supported".to_string())
+            })?;
+            Ok(compute_hash_bytes(
+                algorithm,
+                taken(data, "data", data_types)?,
+            ))
+        }
+        Some(key) => {
+            let key = taken(
+                key,
+                "key",
+                "ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey",
+            )?;
+            let algorithm = HashAlgorithm::parse(algorithm).map_err(|_| {
+                SandboxError::RuntimeError(format!("TypeError: Invalid digest: {algorithm}"))
+            })?;
+            compute_hmac_bytes(algorithm, key, taken(data, "data", data_types)?)
+        }
+    }
+}
+
+/// The bytes of a hash's data or key, or Node's TypeError for an
+/// `argument` it refuses: it takes a string or one of `types`.
+fn taken<'a>(input: &'a HashInput, argument: &str, types: &str) -> Result<&'a [u8], SandboxError> {
+    match input {
+        HashInput::Text(bytes, _) => Ok(bytes),
+        HashInput::Refused(received) => Err(SandboxError::RuntimeError(format!(
+            "TypeError: The \"{argument}\" argument must be of type string or an instance of {types}. Received {received}"
+        ))),
+    }
+}
+
+/// A digest as Node's `digest(encoding)` writes it: a string in a Buffer
+/// encoding Node knows (in any case), the bytes themselves for any other;
+/// VMRunner's shim asks for hex when the encoding is falsy.
+fn digest_value(digest: Vec<u8>, encoding: Option<&JsValue>) -> JsValue {
+    let encoding = match encoding {
+        Some(encoding) if encoding.is_truthy() => encoding.to_js_string().to_ascii_lowercase(),
+        _ => "hex".to_string(),
+    };
+    let text = match encoding.as_str() {
+        "hex" => hex::encode(&digest),
+        "base64" => STANDARD.encode(&digest),
+        "base64url" => URL_SAFE_NO_PAD.encode(&digest),
+        "latin1" | "binary" => digest.iter().map(|&byte| char::from(byte)).collect(),
+        "ascii" => digest.iter().map(|&byte| char::from(byte & 0x7f)).collect(),
+        "utf8" | "utf-8" => String::from_utf8_lossy(&digest).into_owned(),
+        "ucs2" | "ucs-2" | "utf16le" | "utf-16le" => char::decode_utf16(
+            digest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair)),
+        )
+        .map(|unit| unit.unwrap_or('\u{fffd}'))
+        .collect(),
+        _ => return JsValue::bytes(digest),
+    };
+    JsValue::string(text)
+}
+
+/// `Math.round`: the nearest integer, a tie rounded up (`Math.round(-2.5)`
+/// is -2), and -0 for what rounds to zero from below.
+fn js_round(n: f64) -> f64 {
+    let floor = n.floor();
+    // Exact: a double's distance to its floor is a double.
+    let rounded = if n - floor >= 0.5 { floor + 1.0 } else { floor };
+    if rounded == 0.0 && n.is_sign_negative() {
+        -0.0
+    } else {
+        rounded
+    }
+}
+
+/// JavaScript's `base ** exponent`: C's `pow` but for a NaN exponent and for
+/// 1 or -1 to an infinite power, which are NaN.
+fn js_pow(base: f64, exponent: f64) -> f64 {
+    if exponent.is_nan() || (base.abs() == 1.0 && exponent.is_infinite()) {
+        f64::NAN
+    } else {
+        base.powf(exponent)
+    }
+}
+
+/// `number` as the integer Node's `crypto.randomInt` takes for `name`, or
+/// its TypeError (ERR_INVALID_ARG_TYPE) for what is no safe integer.
+fn safe_integer(name: &str, number: f64) -> Result<i64, SandboxError> {
+    if number.fract() == 0.0 && number.abs() <= 9_007_199_254_740_991.0 {
+        return Ok(number as i64);
+    }
+    Err(SandboxError::RuntimeError(format!(
+        "TypeError: The \"{name}\" argument must be a safe integer. Received type number ({})",
+        JsValue::Number(number).to_js_string()
+    )))
+}
+
 /// JavaScript's `parseInt(text, radix)`: the integer the longest run of
 /// digits after any sign reads as.
-fn parse_int(text: &str, radix: Option<&JsValue>) -> f64 {
+/// The bytes `value` takes as JSON, counted without writing it out.
+fn json_len(value: &Value) -> usize {
+    struct Counter(usize);
+    impl std::fmt::Write for Counter {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0 += text.len();
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    // Counting cannot fail.
+    let _ = std::fmt::Write::write_fmt(&mut counter, format_args!("{value}"));
+    counter.0
+}
+
+pub(crate) fn parse_int(text: &str, radix: Option<&JsValue>) -> f64 {
     let text = text.trim_start();
     let (sign, text) = match text.strip_prefix('-') {
         Some(rest) => (-1.0, rest),
@@ -2752,19 +3123,119 @@ fn cannot_set(target: &JsValue, key: &JsValue) -> SandboxError {
     ))
 }
 
-/// `key` as an index into an array, if it is one.
+/// `key` as an index into an array, if it is one: an integer from 0 to
+/// 2^32 - 2, as a number or as the string it prints as (any other key is
+/// the string it prints as). JavaScript's array indices stop there; a
+/// larger integer names an ordinary property.
 fn array_index(key: &JsValue) -> Option<usize> {
+    let canonical = |text: &str| {
+        text.parse::<u32>()
+            .ok()
+            .filter(|index| *index < u32::MAX && index.to_string() == text)
+            .map(|index| index as usize)
+    };
     match key {
         JsValue::Number(n) if *n >= 0.0 && n.fract() == 0.0 && *n < 4_294_967_295.0 => {
             Some(*n as usize)
         }
-        JsValue::String(text) => text
-            .parse::<usize>()
-            .ok()
-            .filter(|index| index.to_string() == text.as_str()),
-        _ => None,
+        JsValue::String(text) => canonical(text),
+        other => canonical(&other.to_js_string()),
     }
 }
+
+/// Bytes the host holds for `value`, kept as a metric's attribute.
+fn json_footprint(value: &Value) -> usize {
+    let own = size_of::<Value>();
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => own,
+        Value::String(text) => own.saturating_add(text.len()),
+        Value::Array(items) => items.iter().fold(own, |total, item| {
+            total.saturating_add(json_footprint(item))
+        }),
+        Value::Object(map) => map.iter().fold(own, |total, (key, item)| {
+            total
+                .saturating_add(OBJECT_ENTRY_BYTES + key.len())
+                .saturating_add(json_footprint(item))
+        }),
+    }
+}
+
+/// What a script reads as `handle[name]`: one of the built-in's methods, or
+/// a constant of `Math`; undefined for a name the built-in does not have, as
+/// in VMRunner, where `typeof Math.foo` is "undefined".
+fn native_member(handle: &NativeHandle, name: &str) -> JsValue {
+    let methods: &[&str] = match handle {
+        NativeHandle::Console => &["log"],
+        NativeHandle::OneUptime => &["captureMetric", "getTotpCode"],
+        NativeHandle::Axios(_) => &AXIOS_MEMBERS,
+        NativeHandle::Crypto => &[
+            "createHash",
+            "createHmac",
+            "randomBytes",
+            "randomUUID",
+            "randomInt",
+        ],
+        NativeHandle::Hash(_) => &["update", "digest"],
+        NativeHandle::RandomBytes(_) => &["toString"],
+        NativeHandle::HttpModule { .. } => &["Agent"],
+        NativeHandle::Json => &["parse", "stringify"],
+        NativeHandle::Math => {
+            let constant = match name {
+                "PI" => std::f64::consts::PI,
+                "E" => std::f64::consts::E,
+                "LN2" => std::f64::consts::LN_2,
+                "LN10" => std::f64::consts::LN_10,
+                "LOG2E" => std::f64::consts::LOG2_E,
+                "LOG10E" => std::f64::consts::LOG10_E,
+                "SQRT1_2" => std::f64::consts::FRAC_1_SQRT_2,
+                "SQRT2" => std::f64::consts::SQRT_2,
+                _ => f64::NAN,
+            };
+            if !constant.is_nan() {
+                return JsValue::Number(constant);
+            }
+            &[
+                "abs", "floor", "ceil", "round", "trunc", "sqrt", "pow", "min", "max", "random",
+            ]
+        }
+        NativeHandle::ObjectNs => &[
+            "keys",
+            "values",
+            "entries",
+            "assign",
+            "fromEntries",
+            "freeze",
+        ],
+        NativeHandle::ArrayNs => &["isArray", "from"],
+        NativeHandle::PromiseNs => &["all", "resolve", "reject"],
+        NativeHandle::DateNs => &["now"],
+        NativeHandle::Date(_) => &["getTime", "toISOString"],
+        NativeHandle::BuiltinFn(_) | NativeHandle::NativeMethod { .. } => &[],
+    };
+    if methods.contains(&name) {
+        JsValue::Native(NativeHandle::NativeMethod {
+            receiver: Box::new(handle.clone()),
+            method: name.to_string(),
+        })
+    } else {
+        JsValue::Undefined
+    }
+}
+
+/// The methods of VMRunner's `axios` and of the instances `axios.create`
+/// makes.
+const AXIOS_MEMBERS: [&str; 10] = [
+    "request",
+    "get",
+    "head",
+    "options",
+    "post",
+    "put",
+    "patch",
+    "delete",
+    "isAxiosError",
+    "create",
+];
 
 /// V8's RangeError for recursing too deep, which a script can catch.
 fn stack_exceeded() -> SandboxError {
@@ -2797,16 +3268,7 @@ impl Callee<'_> {
                 not_a_function(&format!("{}.{method}", source_text(object)))
             }
             Self::Value(callee) => not_a_function(&source_text(callee)),
-            Self::Callback(value) => not_a_function(&match value {
-                JsValue::Null => "object null".to_string(),
-                JsValue::Bool(_) | JsValue::Number(_) => {
-                    format!("{} {}", value.type_of(), value.to_js_string())
-                }
-                JsValue::String(text) => format!("string \"{}\"", text.as_str()),
-                // A method no built-in has is undefined in JavaScript.
-                JsValue::Native(NativeHandle::NativeMethod { .. }) => "undefined".to_string(),
-                other => other.type_of().to_string(),
-            }),
+            Self::Callback(value) => not_a_function(&typed_text(value)),
         }
     }
 }
@@ -2820,6 +3282,11 @@ fn not_a_function(callee: &str) -> SandboxError {
 /// function": names, property chains and literals as written, anything else
 /// as "(intermediate value)".
 fn source_text(expr: &Expr) -> String {
+    // V8 folds arithmetic on number literals as it parses: `(1 + 1)()` is
+    // "2 is not a function".
+    if let Some(number) = folded_number(expr) {
+        return JsValue::Number(number).to_js_string();
+    }
     match expr {
         Expr::Ident(name) => name.clone(),
         Expr::Member {
@@ -2829,12 +3296,74 @@ fn source_text(expr: &Expr) -> String {
             Expr::String(key) => format!("{}.{key}", source_text(object)),
             index => format!("{}[{}]", source_text(object), source_text(index)),
         },
-        Expr::Number(number) => JsValue::Number(*number).to_js_string(),
         Expr::String(text) => format!("\"{text}\""),
         Expr::Bool(value) => value.to_string(),
         Expr::Null => "null".to_string(),
         Expr::Undefined => "undefined".to_string(),
+        Expr::Call { callee, .. } => format!("{}(...)", source_text(callee)),
+        Expr::Object(entries) if entries.is_empty() => "{}".to_string(),
+        Expr::Object(_) => "{(intermediate value)}".to_string(),
+        // V8's CallPrinter: operations in parentheses, operands as written.
+        Expr::Binary { op, left, right } => {
+            let printed = format!(
+                "({} {} {})",
+                source_text(left),
+                op.text(),
+                source_text(right)
+            );
+            if op.negates() {
+                format!("(!{printed})")
+            } else {
+                printed
+            }
+        }
+        Expr::Unary { op, expr } => format!("({}{})", op.text(), source_text(expr)),
+        Expr::Sequence(exprs) => format!(
+            "({})",
+            exprs
+                .iter()
+                .map(source_text)
+                .collect::<Vec<_>>()
+                .join(" , ")
+        ),
+        Expr::Ternary { .. } => "(intermediate value)".repeat(3),
+        Expr::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(|item| match item {
+                    ArrayItem::Item(expr) => source_text(expr),
+                    ArrayItem::Spread(expr) => format!("(...{})", source_text(expr)),
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         _ => "(intermediate value)".to_string(),
+    }
+}
+
+/// The number V8's parser makes of `expr`, if it is arithmetic on number
+/// literals.
+fn folded_number(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Number(number) => Some(*number),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => folded_number(expr).map(|number| -number),
+        Expr::Binary { op, left, right } => {
+            let (left, right) = (folded_number(left)?, folded_number(right)?);
+            match op {
+                BinOp::Add => Some(left + right),
+                BinOp::Sub => Some(left - right),
+                BinOp::Mul => Some(left * right),
+                BinOp::Div => Some(left / right),
+                BinOp::Mod => Some(left % right),
+                BinOp::Pow => Some(js_pow(left, right)),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

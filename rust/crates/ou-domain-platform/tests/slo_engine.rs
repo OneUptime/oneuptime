@@ -4,7 +4,10 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use common::{api_key_headers, member_headers, send, send_json, user_headers, TestResult};
+use common::{
+    api_key_headers, bearer, master_api_key_headers, member_headers, outsider_headers,
+    project_api_key_headers, send, send_json, user_headers, TestResult,
+};
 use ou_domain_platform::slo::{
     calendar_month_window, compute_burn_rate, compute_counter_metric_sli, compute_error_budget,
     compute_event_sli, compute_histogram_metric_sli, compute_slo_policy_tier, compute_slo_status,
@@ -22,7 +25,7 @@ use ou_domain_platform::state::{
     SloErrorBudgetPolicyTierRecord, SloEventBucket, SloMetricKind, SloMetricQueryConfig,
     SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
 };
-use ou_domain_platform::{build_router, PlatformError};
+use ou_domain_platform::PlatformError;
 use serde_json::{json, Map};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -703,8 +706,15 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
             deployments_frozen_at: Some(now - Duration::hours(2)),
         })
         .await;
+    // The store lists a project's SLOs, and none of another's.
+    assert_eq!(state.store.list_slos(&project_id).await.len(), 2);
+    assert!(state
+        .store
+        .list_slos(&Uuid::new_v4().to_string())
+        .await
+        .is_empty());
 
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let auth = user_headers("user-1", &project_id);
     let apikey = api_key_headers(&project_id);
 
@@ -956,8 +966,7 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
         Some(3)
     );
 
-    let mut ro_headers = auth.clone();
-    ro_headers.push(("x-read-only", "true"));
+    let ro_headers = project_api_key_headers(&project_id, true);
     let ro_resp = send_json(
         &router,
         Method::POST,
@@ -1149,7 +1158,7 @@ async fn slo_edge_cases_metric_filters_release_options_and_error_paths() -> Test
 
     // HTTP error paths: missing SLO, bad UUID on monthly report, invalid year/months, default months, missing body IDs
     let state = Arc::new(PlatformDomainState::in_memory());
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let project_id = Uuid::new_v4().to_string();
     let missing_id = Uuid::new_v4().to_string();
     let auth = user_headers("u1", &project_id);
@@ -1286,42 +1295,34 @@ async fn slo_edge_cases_metric_filters_release_options_and_error_paths() -> Test
         );
     }
 
-    // Exercise lib.rs principal/auth edge cases: MasterApiKey, cookie/bearer session, x-real-ip, non-member, missing tenantid
+    // The master API key reads any project's report; a token that is not a
+    // session is refused; a session naming no project, or one it is not a
+    // member of, is refused.
+    let report = format!("/api/service-level-objective/{slo_id}/monthly-report");
+    let master = master_api_key_headers(&project_id);
     assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            &format!("/api/service-level-objective/{slo_id}/monthly-report"),
-            &[
-                ("masterapikey", "mk"),
-                ("tenantid", &project_id),
-                ("x-real-ip", "10.0.0.1")
-            ],
-            None,
-        )
-        .await?
-        .status,
+        send(&router, Method::GET, &report, &master, None)
+            .await?
+            .status,
         StatusCode::OK
+    );
+    let not_a_session = [
+        ("cookie", "user-token=abc"),
+        ("tenantid", project_id.as_str()),
+    ];
+    let refused = send(&router, Method::GET, &report, &not_a_session, None).await?;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        refused.json()?["message"],
+        "AccessToken is invalid or expired. Please refresh your token."
     );
     assert_eq!(
         send(
             &router,
             Method::GET,
-            &format!("/api/service-level-objective/{slo_id}/monthly-report"),
-            &[("cookie", "user-token=abc"), ("tenantid", &project_id)],
-            None,
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            &format!("/api/service-level-objective/{slo_id}/monthly-report"),
-            &[("x-user-id", "u1")],
-            None,
+            &report,
+            &[("authorization", bearer("u1"))],
+            None
         )
         .await?
         .status,
@@ -1331,12 +1332,8 @@ async fn slo_edge_cases_metric_filters_release_options_and_error_paths() -> Test
         send(
             &router,
             Method::GET,
-            &format!("/api/service-level-objective/{slo_id}/monthly-report"),
-            &[
-                ("x-user-id", "u1"),
-                ("tenantid", &project_id),
-                ("x-project-member", "false")
-            ],
+            &report,
+            &outsider_headers("slo-outsider", &project_id),
             None,
         )
         .await?
@@ -1545,7 +1542,7 @@ async fn a_monthly_report_reads_its_period_zone_and_months_as_node_does() -> Tes
     for slo in [asuncion, unknown_zone, padded_zone] {
         state.store.upsert_slo(slo).await;
     }
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let report =
         |id: &str, query: &str| format!("/api/service-level-objective/{id}/monthly-report{query}");
 
@@ -1643,7 +1640,7 @@ async fn a_monthly_report_lists_a_monitor_it_cannot_name_with_no_name() -> TestR
         .insert("monitor-named".to_string(), "Homepage".to_string());
     let slo_id = slo.id.clone();
     state.store.upsert_slo(slo).await;
-    let router = build_router(state);
+    let router = common::router(state);
     let report = send(
         &router,
         Method::GET,
@@ -1795,7 +1792,7 @@ async fn bulk_recommendations_read_their_slos_and_answer_each_as_node_does() -> 
     let slo = report_slo(&project_id, None);
     let slo_id = slo.id.clone();
     state.store.upsert_slo(slo).await;
-    let router = build_router(Arc::clone(&state));
+    let router = common::router(Arc::clone(&state));
     let auth = user_headers("slo-admin", &project_id);
     let rules = "/api/service-level-objective-burn-rate-rule/recommended-rules/bulk";
     let policy = "/api/service-level-objective-error-budget-policy-tier/recommended-policy/bulk";

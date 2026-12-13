@@ -2,13 +2,11 @@
 //! (`oneuptime.getTotpCode`) exposed into the sandbox.
 
 use crate::error::SandboxError;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use base64::Engine as _;
 use chrono::Utc;
 use data_encoding::BASE32_NOPAD;
 use hmac::{Hmac, Mac};
 use md5::Md5;
-use rand::RngCore;
+use rand::{Rng, RngCore};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::fmt::Debug;
@@ -17,6 +15,10 @@ use uuid::Uuid;
 /// Hard cap on a single `crypto.randomBytes(size)` request (`1,000,000`,
 /// `VMRunner`'s `MAX_SANDBOX_RANDOM_BYTES`).
 pub const MAX_RANDOM_BYTES: usize = 1_000_000;
+
+/// Longest data or key a hash or HMAC takes, in UTF-16 code units
+/// (`10 MiB`, `VMRunner`'s `MAX_SANDBOX_CRYPTO_INPUT_CHARS`).
+pub const MAX_CRYPTO_INPUT_CHARS: usize = 10 * 1024 * 1024;
 
 /// Maximum span supported by `crypto.randomInt(min, max)` (`2^48 - 1`, matching Node.js).
 pub const MAX_RANDOM_INT_RANGE: u64 = (1u64 << 48) - 1;
@@ -37,57 +39,25 @@ pub enum HashAlgorithm {
 }
 
 impl HashAlgorithm {
-    /// Parses a Node.js-compatible algorithm name (e.g. `"sha256"`, `"sha-256"`, `"md5"`).
+    /// Parses an algorithm by a name Node's crypto (OpenSSL) knows it by, in
+    /// any case: `"sha256"`, `"SHA-256"`, `"sha2-256"`, `"RSA-SHA256"`,
+    /// `"sha256WithRSAEncryption"`, `"md5"`, ... (not `"sha_256"`).
     pub fn parse(name: &str) -> Result<Self, SandboxError> {
-        let normalized: String = name
-            .trim()
-            .chars()
-            .filter(|c| *c != '-' && *c != '_')
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        match normalized.as_str() {
-            "sha256" => Ok(Self::Sha256),
-            "sha384" => Ok(Self::Sha384),
-            "sha512" => Ok(Self::Sha512),
-            "sha1" => Ok(Self::Sha1),
-            "md5" => Ok(Self::Md5),
+        match name.to_ascii_lowercase().as_str() {
+            "sha256" | "sha-256" | "sha2-256" | "rsa-sha256" | "sha256withrsaencryption" => {
+                Ok(Self::Sha256)
+            }
+            "sha384" | "sha-384" | "sha2-384" | "rsa-sha384" | "sha384withrsaencryption" => {
+                Ok(Self::Sha384)
+            }
+            "sha512" | "sha-512" | "sha2-512" | "rsa-sha512" | "sha512withrsaencryption" => {
+                Ok(Self::Sha512)
+            }
+            "sha1" | "sha-1" | "rsa-sha1" | "ssl3-sha1" | "sha1withrsaencryption" => Ok(Self::Sha1),
+            "md5" | "rsa-md5" | "ssl3-md5" | "md5withrsaencryption" => Ok(Self::Md5),
             _ => Err(SandboxError::RuntimeError(format!(
                 "Unsupported crypto algorithm: {name}"
             ))),
-        }
-    }
-}
-
-/// Supported digest encodings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DigestEncoding {
-    /// Lowercase hexadecimal string.
-    Hex,
-    /// Standard Base64 string.
-    Base64,
-    /// URL-safe unpadded Base64 string.
-    Base64Url,
-}
-
-impl DigestEncoding {
-    /// Parses a digest output encoding name.
-    pub fn parse(name: &str) -> Result<Self, SandboxError> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "hex" => Ok(Self::Hex),
-            "base64" => Ok(Self::Base64),
-            "base64url" => Ok(Self::Base64Url),
-            _ => Err(SandboxError::RuntimeError(format!(
-                "Unsupported digest encoding: {name}"
-            ))),
-        }
-    }
-
-    /// Encodes raw digest bytes into the selected representation.
-    pub fn encode(self, bytes: &[u8]) -> String {
-        match self {
-            Self::Hex => hex::encode(bytes),
-            Self::Base64 => STANDARD.encode(bytes),
-            Self::Base64Url => URL_SAFE_NO_PAD.encode(bytes),
         }
     }
 }
@@ -101,11 +71,6 @@ pub fn compute_hash_bytes(algorithm: HashAlgorithm, data: &[u8]) -> Vec<u8> {
         HashAlgorithm::Sha1 => Sha1::digest(data).to_vec(),
         HashAlgorithm::Md5 => Md5::digest(data).to_vec(),
     }
-}
-
-/// Computes an encoded hash digest of `data`.
-pub fn compute_hash(algorithm: HashAlgorithm, data: &[u8], encoding: DigestEncoding) -> String {
-    encoding.encode(&compute_hash_bytes(algorithm, data))
 }
 
 macro_rules! run_hmac {
@@ -135,16 +100,6 @@ pub fn compute_hmac_bytes(
         HashAlgorithm::Sha1 => run_hmac!(Sha1, key, data),
         HashAlgorithm::Md5 => run_hmac!(Md5, key, data),
     }
-}
-
-/// Computes an encoded HMAC digest.
-pub fn compute_hmac(
-    algorithm: HashAlgorithm,
-    key: &[u8],
-    data: &[u8],
-    encoding: DigestEncoding,
-) -> Result<String, SandboxError> {
-    Ok(encoding.encode(&compute_hmac_bytes(algorithm, key, data)?))
 }
 
 /// Generates `size` CSPRNG bytes, enforcing `size <= MAX_RANDOM_BYTES`.
@@ -196,29 +151,19 @@ pub fn random_int(min: i64, max: i64) -> Result<i64, SandboxError> {
     // so the range is always called "max - min".
     if min >= max {
         return Err(SandboxError::RuntimeError(format!(
-            "The value of \"max\" is out of range. It must be greater than the value of \"min\" ({min}). Received {}",
+            "RangeError: The value of \"max\" is out of range. It must be greater than the value of \"min\" ({min}). Received {}",
             node_received(i128::from(max))
         )));
     }
     let span = max.abs_diff(min);
     if span > MAX_RANDOM_INT_RANGE {
         return Err(SandboxError::RuntimeError(format!(
-            "The value of \"max - min\" is out of range. It must be <= {MAX_RANDOM_INT_RANGE}. Received {}",
+            "RangeError: The value of \"max - min\" is out of range. It must be <= {MAX_RANDOM_INT_RANGE}. Received {}",
             node_received(i128::from(span))
         )));
     }
-
-    // Unbiased rejection sampling over u64.
-    let limit = u64::MAX - (u64::MAX % span);
-    let mut buf = [0u8; 8];
-    loop {
-        rand::rngs::OsRng.fill_bytes(&mut buf);
-        let candidate = u64::from_le_bytes(buf);
-        if candidate < limit {
-            // `min + offset < max`, so this never wraps.
-            return Ok(min.wrapping_add_unsigned(candidate % span));
-        }
-    }
+    // Uniform over the range, from the operating system's generator.
+    Ok(rand::rngs::OsRng.gen_range(min..max))
 }
 
 /// Generates an RFC 6238 TOTP code (HMAC-SHA1) from a Base32-encoded secret.

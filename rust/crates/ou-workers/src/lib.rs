@@ -43,6 +43,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, EnvSource};
 use ou_jobs::{retry_backoff_for_attempt, ClaimedJob, EnqueueJob, NackOutcome, PgJobQueue};
+use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1467,10 +1468,24 @@ async fn handle_queue_size(
             StatusCode::OK,
             Json(json!(QueueSizeResponse { queue_size })),
         ),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.to_string() })),
-        ),
+        // Node passes the error to its last-resort handler, which logs it
+        // and answers that the server failed without saying how: the queue's
+        // error names the store behind it, and this route is open.
+        Err(err) => {
+            tracing::error!(error = %err, "The queue backlog could not be read for /metrics/queue-size.");
+            let answer = build_error_response(
+                ExceptionCode::ServerException,
+                "Server Error",
+                ErrorField::Error,
+                None,
+                None,
+                None,
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(Value::Object(answer.body)),
+            )
+        }
     }
 }
 

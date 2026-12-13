@@ -36,14 +36,10 @@ async fn for_in_and_for_of_go_over_what_javascript_goes_over() {
          for (const k in null) r.push(k);
          for (const k in 5) r.push(k);
          for (const k in {only: 1}) r.push(k);
-         for (const b of Buffer.from('ab')) r.push(b);
          return r;")
     .await;
     assert_eq!(result.script_error, None);
-    assert_eq!(
-        result.return_value,
-        json!(["0", "1", "0", "1", "only", 97, 98])
-    );
+    assert_eq!(result.return_value, json!(["0", "1", "0", "1", "only"]));
 
     for (code, message) in [
         (

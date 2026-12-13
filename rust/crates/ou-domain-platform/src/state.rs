@@ -3,9 +3,11 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::{find_table, operational_wildcard_for, DatabaseRequestType, RbacEngine};
 use ou_security::{
-    FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore, OnCallCalendarFeedRateLimit,
-    OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit, PublicDashboardRateLimitConfig,
+    ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
+    OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
+    PublicDashboardRateLimitConfig,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -33,7 +35,8 @@ pub enum CredentialKind {
     MasterApiKey,
 }
 
-/// Authenticated caller extracted from request headers for domain guards.
+/// Who is calling, as the caller layer (`crate::caller`) verified it from the
+/// request's credentials.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallerPrincipal {
@@ -41,34 +44,79 @@ pub struct CallerPrincipal {
     pub kind: CredentialKind,
     /// Authenticated user ID (present for human sessions).
     pub user_id: Option<String>,
-    /// Display name or email of the user.
+    /// The user's name. Node reads it from the user's record, which no store
+    /// here holds yet, so the caller layer leaves it `None`.
     pub user_name: Option<String>,
     /// Active project/tenant ID (`tenantid` header).
     pub project_id: Option<String>,
-    /// Granted project permissions (e.g., `ProjectOwner`, `ProjectAdmin`, `ReadSlo`).
+    /// Permissions an allow row grants in the project, on any of its records.
     pub permissions: HashSet<String>,
-    /// Whether this principal can read every record of the project (no label restriction).
-    pub reads_every_record_in_project: bool,
+    /// Permissions an allow row grants on every record of the project, not
+    /// narrowed to labels or to the caller's own records.
+    pub project_wide_permissions: HashSet<String>,
+    /// Permissions a block row takes away on every record of the project.
+    pub blocked_permissions: HashSet<String>,
+    /// Permissions a block row takes away on records with some labels.
+    pub label_blocked_permissions: HashSet<String>,
+    /// An instance master admin (their session, or the master API key), whom
+    /// Node lets do anything.
+    pub is_master_admin: bool,
     /// Whether the caller has project membership.
     pub is_project_member: bool,
-    /// Resource kinds the caller is permitted to create (for ToolImport).
-    pub creatable_resource_kinds: HashSet<String>,
     /// Optional read-only credential flag (e.g., read-only MCP token).
     pub is_read_only: bool,
 }
 
 impl CallerPrincipal {
-    /// Returns `true` if caller holds `ProjectOwner` or `ProjectAdmin`.
+    /// Returns `true` if caller holds `ProjectOwner` or `ProjectAdmin`, or is a master admin.
     pub fn is_owner_or_admin(&self) -> bool {
-        self.permissions.contains("ProjectOwner") || self.permissions.contains("ProjectAdmin")
+        self.is_master_admin
+            || self.permissions.contains("ProjectOwner")
+            || self.permissions.contains("ProjectAdmin")
     }
 
-    /// Returns `true` if caller holds any of `allowed` (or is owner/admin).
-    pub fn has_any_permission(&self, allowed: &[&str]) -> bool {
-        if self.is_owner_or_admin() || self.kind == CredentialKind::MasterApiKey {
+    /// Whether the caller may `op` records of `table_name` (Node's table-level
+    /// check, `ModelPermission`): a permission the table accepts for `op` (or
+    /// its operational wildcard), and none of those blocked on every record.
+    /// A master admin may do anything; a table this build does not know is
+    /// refused.
+    pub fn may(&self, table_name: &str, op: DatabaseRequestType) -> bool {
+        if self.is_master_admin {
             return true;
         }
-        allowed.iter().any(|p| self.permissions.contains(*p))
+        let Some(table) = find_table(table_name) else {
+            return false;
+        };
+        let accepted = RbacEngine::table_permissions(table, op);
+        let wildcard = operational_wildcard_for(table, op);
+        !accepted
+            .iter()
+            .any(|permission| self.blocked_permissions.contains(*permission))
+            && (accepted
+                .iter()
+                .any(|permission| self.permissions.contains(*permission))
+                || wildcard.is_some_and(|permission| self.permissions.contains(permission)))
+    }
+
+    /// Whether every record of `table_name` in the project is the caller's to
+    /// read (`DatabaseService.readsEveryRecordInProject`): a permission the
+    /// table accepts for reading reaches the whole project, and no block row
+    /// narrows it.
+    pub fn reads_every_record_of(&self, table_name: &str) -> bool {
+        if self.is_master_admin {
+            return true;
+        }
+        let Some(table) = find_table(table_name) else {
+            return false;
+        };
+        let accepted = table.read_permissions();
+        accepted
+            .iter()
+            .any(|permission| self.project_wide_permissions.contains(*permission))
+            && !accepted.iter().any(|permission| {
+                self.blocked_permissions.contains(*permission)
+                    || self.label_blocked_permissions.contains(*permission)
+            })
     }
 }
 
@@ -104,6 +152,9 @@ pub struct PlatformConfig {
     pub calendar_render_concurrency: usize,
     /// Retry-After seconds returned on kill switch or render cap.
     pub calendar_kill_switch_retry_after_secs: u64,
+    /// How the client's address is read (`TRUSTED_PROXY_HOPS`): from the
+    /// trusted, right-hand end of `X-Forwarded-For`.
+    pub client_ip: ClientIpResolver,
     /// Graceful shutdown flag (immediately fails `/status/ready` with 503).
     pub graceful_shutdown: AtomicBool,
     /// Process liveness error (causes `/status/live` to return 500 without hitting datastores).
@@ -127,6 +178,7 @@ impl Default for PlatformConfig {
             health_check_cache_ttl_ms: 5000,
             calendar_render_concurrency: 4,
             calendar_kill_switch_retry_after_secs: 3600,
+            client_ip: ClientIpResolver::default(),
             graceful_shutdown: AtomicBool::new(false),
             process_liveness_error: RwLock::new(None),
             now_override: RwLock::new(None),
@@ -1253,12 +1305,6 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     /// Looks up a follow-up record by `(record_type, record_id)`.
     async fn get_follow_up(&self, record_type: &str, record_id: &str)
         -> Option<FormFollowUpRecord>;
-    /// Lists follow-up records for a form and email.
-    async fn list_follow_ups_for_email(
-        &self,
-        form_id: &str,
-        email: &str,
-    ) -> Vec<FormFollowUpRecord>;
     /// Upserts a follow-up record.
     async fn upsert_follow_up(&self, record: FormFollowUpRecord);
 
@@ -1662,26 +1708,6 @@ impl PlatformStore for InMemoryPlatformStore {
             .read()
             .get(&(record_type.to_string(), record_id.to_string()))
             .cloned()
-    }
-
-    async fn list_follow_ups_for_email(
-        &self,
-        form_id: &str,
-        email: &str,
-    ) -> Vec<FormFollowUpRecord> {
-        let email_lc = email.trim().to_ascii_lowercase();
-        self.follow_ups
-            .read()
-            .values()
-            .filter(|r| {
-                r.form_id == form_id
-                    && (r.submitter_email.eq_ignore_ascii_case(&email_lc)
-                        || r.followers
-                            .values()
-                            .any(|e| e.eq_ignore_ascii_case(&email_lc)))
-            })
-            .cloned()
-            .collect()
     }
 
     async fn upsert_follow_up(&self, record: FormFollowUpRecord) {

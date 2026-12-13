@@ -337,7 +337,7 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
     let mut global_cfg = cfg.clone();
     global_cfg.is_global_runner = true;
     let global_exec = RunnerStepExecutor::new(global_cfg, "gk");
-    // Global runner refuses Bash steps & metadata fetches in JS with opaque error
+    // Global runner refuses Bash steps & metadata fetches in JS
     assert!(!global_exec.execute(&bash_job).await.success);
     let ssrf_js = ClaimedRunnerJob {
         script: "await axios.get('http://169.254.169.254/latest'); return 'reached';".to_string(),
@@ -346,9 +346,14 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
     let ssrf_js_res = global_exec.execute(&ssrf_js).await;
     assert!(!ssrf_js_res.success, "{ssrf_js_res:?}");
     assert_eq!(ssrf_js_res.output, "");
+    // Worded as Node's VMHttpBridge words it, its target labelled "Request URL".
+    // An IP literal keeps its detail even where a refusal DNS decided would be
+    // only "could not be reached.": it restates the URL and tells nothing more.
     assert_eq!(
         ssrf_js_res.error_message.as_deref(),
-        Some("Target could not be reached.")
+        Some(
+            "Request URL points to a private, loopback, or link-local address and is not allowed."
+        )
     );
 
     // 3. Kubectl strict argv execution with a fake kubectl script (never invokes shell!)

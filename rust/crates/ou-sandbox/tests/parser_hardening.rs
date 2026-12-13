@@ -150,10 +150,25 @@ async fn arrow_functions_are_still_told_from_parenthesised_expressions() {
 
     // Arrow parameters must be names, as in JavaScript.
     let bad = run("const f = (1) => 2;").await;
-    assert!(bad
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.starts_with("Expected identifier")));
+    assert_eq!(
+        bad.script_error.as_deref(),
+        Some("Invalid destructuring assignment target")
+    );
     let unclosed = run("const f = (a, b").await;
     assert!(unclosed.script_error.is_some());
+}
+
+/// A script of more than 200,000 tokens is refused before it is parsed, so
+/// the tokens a script can make the host hold stay bounded. VMRunner has no
+/// such limit; its isolate's memory bounds a script's source instead.
+#[tokio::test]
+async fn a_script_of_too_many_tokens_is_refused() {
+    let result = run(&"1;".repeat(100_001)).await;
+    assert_eq!(
+        result.script_error.as_deref(),
+        Some("Script exceeds maximum allowed token count")
+    );
+    let result = run(&format!("{}return 1;", "1;".repeat(99_990))).await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(result.return_value, json!(1));
 }

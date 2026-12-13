@@ -700,6 +700,13 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
         )
         .await?;
     assert_eq!(err_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    // Node's last-resort answer, which keeps the queue's error in the log.
+    let bytes = err_resp.into_body().collect().await?.to_bytes();
+    let answer: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(
+        answer,
+        serde_json::json!({ "error": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment." })
+    );
     queue_backend.set_fail_backlog_reads(false);
 
     // Verify InMemoryDomainExecutor cooperative deadline stop & executed_jobs log

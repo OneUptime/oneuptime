@@ -56,9 +56,11 @@ async fn string_methods_take_the_arguments_javascript_gives_them() {
          'abcdef'.slice(), 'abcdef'.substring(NaN, 2), 'abcdef'.slice(1, undefined),
          'abcdef'.substring(1, undefined), 'abcdef'.substring(5, -3), 'abcdef'.slice(2, NaN),
          'abcdef'.slice(-Infinity, Infinity), 'abcdef'.substring(Infinity, -Infinity),
-         'abcdef'.slice(1.7, 3.2), 'héllo'.slice(1, 2)];",
+         'abcdef'.slice(1.7, 3.2), 'héllo'.slice(1, 2), 'héllo wörld'.slice(-4),
+         'héllo wörld'.substring(1, 3), 'añb€c'.slice(1, -1), 'añb€c'.substring(4, 1), 'ü'.slice(1),
+         '€€€'.slice(1, 2)];",
         json!(["bc", "ef", "cdef", "", "bc", "abcdef", "bcd", "de", "abcdef", "ab", "bcdef", "bcdef",
-               "abcde", "", "abcdef", "abcdef", "bc", "é"]),
+               "abcde", "", "abcdef", "abcdef", "bc", "é", "örld", "él", "ñb€", "ñb€", "", "€"]),
     )
     .await;
     returns(
@@ -148,7 +150,6 @@ async fn array_methods_call_back_any_function_and_refuse_the_rest() {
         ("[1].map([])", "object is not a function"),
         ("[].forEach(3)", "number 3 is not a function"),
         ("[1].map(JSON)", "object is not a function"),
-        ("[1].map(Buffer.from('a'))", "object is not a function"),
         ("[1].map(JSON.foo)", "undefined is not a function"),
         (
             "[].reduce((a, b) => a)",

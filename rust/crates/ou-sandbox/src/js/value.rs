@@ -1,16 +1,19 @@
 //! Runtime value representation and ECMAScript coercions for `ou-sandbox`.
 
-use crate::crypto_host::HashAlgorithm;
 use crate::error::SandboxError;
+use crate::host::{MemoryTracker, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::js::ast::{Expr, Stmt};
 use crate::js::date;
-use crate::js::heap::{self, Tracked, BINDING_BYTES};
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use base64::Engine as _;
+use crate::js::heap::{self, Tracked, BINDING_BYTES, OBJECT_ENTRY_BYTES};
+use crate::js::json;
 use parking_lot::Mutex;
 use serde_json::{Map, Number, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// Bytes a Uint8Array's byte costs as an entry of the JSON object written
+/// for it: the entry, and its key of up to eight digits.
+const BYTE_ENTRY_BYTES: usize = OBJECT_ENTRY_BYTES + 8;
 
 /// Shared mutable lexical environment frame used by closures.
 #[derive(Debug, Default)]
@@ -145,11 +148,16 @@ fn check_nesting(value: &JsValue) -> Result<(), SandboxError> {
 /// would take it past [`MAX_VALUE_DEPTH`].
 pub fn check_nesting_at(value: &JsValue, depth: usize) -> Result<(), SandboxError> {
     if value.nesting_exceeds(MAX_VALUE_DEPTH.saturating_sub(depth)) {
-        return Err(SandboxError::RuntimeError(format!(
-            "RangeError: Value nesting exceeds the maximum depth ({MAX_VALUE_DEPTH})"
-        )));
+        return Err(nesting_too_deep());
     }
     Ok(())
+}
+
+/// The RangeError for a value nested deeper than [`MAX_VALUE_DEPTH`].
+pub fn nesting_too_deep() -> SandboxError {
+    SandboxError::RuntimeError(format!(
+        "RangeError: Value nesting exceeds the maximum depth ({MAX_VALUE_DEPTH})"
+    ))
 }
 
 /// JavaScript's `Number(text)`: decimal, `0x`/`0o`/`0b` integers,
@@ -193,6 +201,98 @@ pub fn string_to_number(text: &str) -> f64 {
     text.parse::<f64>().unwrap_or(f64::NAN)
 }
 
+/// JavaScript's `Number::toString(n)` (ECMA-262 `Number::toString`, radix
+/// 10): the shortest digits that read back as `n`, written out in full from
+/// 1e-7 up to 1e21 and in exponential notation (`1e+21`, `1.5e-7`) beyond.
+pub fn number_to_js_string(n: f64) -> String {
+    if n.is_nan() {
+        return "NaN".to_string();
+    }
+    if n == 0.0 {
+        // -0 too.
+        return "0".to_string();
+    }
+    if n.is_infinite() {
+        return if n > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
+    let sign = if n < 0.0 { "-" } else { "" };
+    // Rust's exponential form has the same shortest round-trip digits:
+    // "1.5e-7", "1e21".
+    let scientific = format!("{:e}", n.abs());
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .unwrap_or((scientific.as_str(), "0"));
+    let mut digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let exponent = exponent.parse::<i64>().unwrap_or(0);
+    // When the value lies exactly halfway between the two shortest
+    // candidates, JavaScript takes the one whose last digit is even; Rust
+    // may take the other: 1114584122027411.25 is "1114584122027411.2".
+    if let Some((exact, exact_exponent)) = exact_decimal(n.abs()) {
+        if exact_exponent == exponent && exact.len() == digits.len() + 1 && exact.ends_with('5') {
+            let below = &exact[..digits.len()];
+            let even = below
+                .bytes()
+                .last()
+                .is_some_and(|digit| (digit - b'0').is_multiple_of(2));
+            digits = if even {
+                below.to_string()
+            } else {
+                // The digit below is odd, so not 9: adding one carries nowhere.
+                let mut above = below.as_bytes().to_vec();
+                above.iter_mut().rev().take(1).for_each(|last| *last += 1);
+                String::from_utf8_lossy(&above).into_owned()
+            };
+        }
+    }
+    let k = digits.len() as i64;
+    // Where the decimal point falls after the first `point` digits.
+    let point = exponent + 1;
+    let written = if k <= point && point <= 21 {
+        format!("{digits}{}", "0".repeat((point - k) as usize))
+    } else if 0 < point && point <= 21 {
+        let (whole, fraction) = digits.split_at(point as usize);
+        format!("{whole}.{fraction}")
+    } else if -6 < point && point <= 0 {
+        format!("0.{}{digits}", "0".repeat((-point) as usize))
+    } else {
+        let exponent_sign = if point > 0 { '+' } else { '-' };
+        let exponent = (point - 1).abs();
+        match digits.split_at(1) {
+            (first, "") => format!("{first}e{exponent_sign}{exponent}"),
+            (first, rest) => format!("{first}.{rest}e{exponent_sign}{exponent}"),
+        }
+    };
+    format!("{sign}{written}")
+}
+
+/// The exact decimal value of a positive finite `n`, as its significant
+/// digits (no trailing zeros) and the exponent of the first, when they fit
+/// in 128 bits; `None` otherwise. Only a double whose exact value has 17 or
+/// 18 significant digits can lie halfway between two shortest forms, and
+/// every such double fits: `m · 2^q` with `q` between -20 and 74.
+fn exact_decimal(n: f64) -> Option<(String, i64)> {
+    let bits = n.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i64;
+    let fraction = bits & ((1 << 52) - 1);
+    let (mantissa, power) = if biased == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1 << 52), biased - 1075)
+    };
+    let (value, fraction_digits) = if power >= 0 {
+        // m < 2^53, so m · 2^74 still fits.
+        let shift = u32::try_from(power).ok().filter(|shift| *shift <= 74)?;
+        (u128::from(mantissa) << shift, 0)
+    } else {
+        // m · 2^-p is m · 5^p over 10^p, and m · 5^20 fits.
+        let places = u32::try_from(-power).ok().filter(|places| *places <= 20)?;
+        (u128::from(mantissa) * 5u128.pow(places), i64::from(places))
+    };
+    let all = value.to_string();
+    let exponent = all.len() as i64 - 1 - fraction_digits;
+    Some((all.trim_end_matches('0').to_string(), exponent))
+}
+
 /// The global functions scripts have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
@@ -223,6 +323,50 @@ pub enum Builtin {
     EncodeUriComponent,
     /// `decodeURIComponent(text)`
     DecodeUriComponent,
+}
+
+impl NativeHandle {
+    /// How `String()` prints this handle: a function of the engine's own as
+    /// V8 prints one, `Math` and `JSON` by their tags, and an object of
+    /// VMRunner's shim as any object. A function the shim defines prints its
+    /// source there, which the interpreter has not got.
+    fn printed(&self) -> String {
+        let native = |name: &str| format!("function {name}() {{ [native code] }}");
+        match self {
+            Self::Math => "[object Math]".to_string(),
+            Self::Json => "[object JSON]".to_string(),
+            Self::ObjectNs => native("Object"),
+            Self::ArrayNs => native("Array"),
+            Self::PromiseNs => native("Promise"),
+            Self::DateNs => native("Date"),
+            Self::BuiltinFn(Builtin::Error(name)) => native(name),
+            Self::BuiltinFn(Builtin::SetTimeout | Builtin::ClearTimeout | Builtin::Sleep) => {
+                "[Function]".to_string()
+            }
+            Self::BuiltinFn(builtin) => native(
+                Builtin::GLOBALS
+                    .iter()
+                    .find(|(_, global)| global == builtin)
+                    .map_or("", |(name, _)| name),
+            ),
+            Self::NativeMethod { receiver, method }
+                if matches!(
+                    **receiver,
+                    Self::Math
+                        | Self::Json
+                        | Self::ObjectNs
+                        | Self::ArrayNs
+                        | Self::PromiseNs
+                        | Self::DateNs
+                        | Self::Date(_)
+                ) =>
+            {
+                native(method)
+            }
+            Self::Axios(_) | Self::NativeMethod { .. } => "[Function]".to_string(),
+            _ => "[object Object]".to_string(),
+        }
+    }
 }
 
 impl Builtin {
@@ -268,26 +412,18 @@ pub enum NativeHandle {
     Console,
     /// `oneuptime` helper object.
     OneUptime,
-    /// `axios` callable object.
-    Axios,
+    /// `axios`, or an instance `axios.create` made, with the defaults it
+    /// merges into every request's config.
+    Axios(Option<Arc<JsValue>>),
     /// `crypto` helper object.
     Crypto,
-    /// Stateful `crypto.createHash` accumulator.
-    Hasher {
-        /// Selected hash algorithm.
-        algorithm: HashAlgorithm,
-        /// Accumulated bytes.
-        buffer: Arc<Mutex<Vec<u8>>>,
-    },
-    /// Stateful `crypto.createHmac` accumulator.
-    Hmac {
-        /// Selected HMAC algorithm.
-        algorithm: HashAlgorithm,
-        /// Secret key bytes.
-        key: Vec<u8>,
-        /// Accumulated bytes.
-        buffer: Arc<Mutex<Vec<u8>>>,
-    },
+    /// What `crypto.createHash` and `crypto.createHmac` return in VMRunner's
+    /// shim, shared by every copy of the handle.
+    Hash(Arc<HashState>),
+    /// What `crypto.randomBytes(size)` returns in VMRunner's shim: an object
+    /// whose `toString` checks `size` and makes that many random bytes, as
+    /// hex whatever the encoding asked.
+    RandomBytes(f64),
     /// `http` / `https` stub namespaces (`http.Agent`, `https.Agent`).
     HttpModule {
         /// `true` for `https`, `false` for `http`.
@@ -308,8 +444,6 @@ pub enum NativeHandle {
     /// A date `new Date(...)` made: its time value, milliseconds since 1970
     /// UTC, NaN if the date is invalid.
     Date(f64),
-    /// `Buffer` global namespace.
-    BufferNs,
     /// Built-in global function (e.g., `setTimeout`, `clearTimeout`, `sleep`, `parseInt`, etc.).
     BuiltinFn(Builtin),
     /// Bound method on a native namespace (e.g., `axios.get`, `console.log`, `crypto.createHash`).
@@ -319,6 +453,68 @@ pub enum NativeHandle {
         /// Method name.
         method: String,
     },
+}
+
+/// A hash or HMAC as VMRunner's shim keeps one: what it was given, all
+/// checked only when `digest` hands it to the host.
+#[derive(Debug)]
+pub struct HashState {
+    /// The algorithm's name, as given.
+    pub algorithm: String,
+    /// An HMAC's key, as given; `None` for a hash.
+    pub key: Option<HashInput>,
+    /// What `update` was last given (the shim keeps only that).
+    pub data: Mutex<HashInput>,
+}
+
+/// The data or key a hash or HMAC is given, as VMRunner's host crypto takes
+/// it: a string, or a buffer's bytes; Node's crypto refuses anything else.
+#[derive(Debug, Clone)]
+pub enum HashInput {
+    /// The text's UTF-8 (or the buffer's bytes) and its length in UTF-16
+    /// code units, which the host's size limit counts.
+    Text(Tracked<Vec<u8>>, usize),
+    /// A value Node's crypto refuses, as its TypeError says it received it.
+    Refused(String),
+}
+
+impl HashInput {
+    /// What `value` is as a hash's data or key.
+    pub fn of(value: &JsValue) -> Self {
+        match value {
+            JsValue::String(text) => Self::Text(
+                Tracked::new(text.as_bytes().to_vec()),
+                text.encode_utf16().count(),
+            ),
+            JsValue::Bytes(bytes) => Self::Text(Tracked::new(bytes.to_vec()), bytes.len()),
+            other => Self::Refused(received_type(other)),
+        }
+    }
+
+    /// The empty string, which the shim starts from.
+    pub fn empty() -> Self {
+        Self::Text(Tracked::new(Vec::new()), 0)
+    }
+}
+
+/// A value as Node's ERR_INVALID_ARG_TYPE describes what it received
+/// (`determineSpecificType`).
+pub fn received_type(value: &JsValue) -> String {
+    match value {
+        JsValue::Undefined => "undefined".to_string(),
+        JsValue::Null => "null".to_string(),
+        JsValue::Bool(flag) => format!("type boolean ({flag})"),
+        JsValue::Number(n) if *n == 0.0 && n.is_sign_negative() => "type number (-0)".to_string(),
+        JsValue::Number(n) => format!("type number ({})", number_to_js_string(*n)),
+        JsValue::Array(_) => "an instance of Array".to_string(),
+        JsValue::Native(NativeHandle::Date(_)) => "an instance of Date".to_string(),
+        // Strings and buffers are taken, never refused.
+        JsValue::String(_)
+        | JsValue::Bytes(_)
+        | JsValue::Object(_)
+        | JsValue::Function(_)
+        | JsValue::Native(_) => "an instance of Object".to_string(),
+    }
 }
 
 /// Dynamically typed ECMAScript value.
@@ -377,9 +573,13 @@ impl JsValue {
             Self::String(_) => "string",
             Self::Function(_) => "function",
             Self::Native(
-                NativeHandle::Axios
+                NativeHandle::Axios(_)
                 | NativeHandle::BuiltinFn(_)
-                | NativeHandle::NativeMethod { .. },
+                | NativeHandle::NativeMethod { .. }
+                | NativeHandle::ObjectNs
+                | NativeHandle::ArrayNs
+                | NativeHandle::DateNs
+                | NativeHandle::PromiseNs,
             ) => "function",
             Self::Native(_) => "object",
         }
@@ -426,23 +626,14 @@ impl JsValue {
             Self::Undefined => "undefined".to_string(),
             Self::Null => "null".to_string(),
             Self::Bool(b) => b.to_string(),
-            Self::Number(n) => {
-                if n.is_nan() {
-                    "NaN".to_string()
-                } else if n.is_infinite() {
-                    if n.is_sign_positive() {
-                        "Infinity".to_string()
-                    } else {
-                        "-Infinity".to_string()
-                    }
-                } else if n.fract() == 0.0 && n.abs() < 1e15 {
-                    format!("{}", *n as i64)
-                } else {
-                    n.to_string()
-                }
-            }
+            Self::Number(n) => number_to_js_string(*n),
             Self::String(s) => s.to_string(),
-            Self::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+            // A Uint8Array lists its bytes.
+            Self::Bytes(bytes) => bytes
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
             Self::Array(items) => items
                 .iter()
                 .map(|item| match item {
@@ -453,39 +644,35 @@ impl JsValue {
                 .join(","),
             Self::Object(_) => "[object Object]".to_string(),
             Self::Native(NativeHandle::Date(time)) => date::display_string(*time),
-            Self::Function(_) | Self::Native(_) => "[Function]".to_string(),
+            Self::Native(handle) => handle.printed(),
+            // VMRunner prints a function's source, which the interpreter
+            // does not keep.
+            Self::Function(_) => "[Function]".to_string(),
         }
     }
 
     /// Console log formatting (JSON-stringifies objects/arrays like `VMRunner.ts`).
+    /// The JSON is written no further than a console message keeps: VMRunner
+    /// cuts each message to 250,000 UTF-16 code units, which take at most
+    /// three UTF-8 bytes each.
     pub fn to_console_string(&self) -> String {
         match self {
-            Self::Array(_) | Self::Object(_) | Self::Native(NativeHandle::Date(_)) => self
-                .to_json()
-                .and_then(|v| serde_json::to_string(&v).ok())
-                .unwrap_or_else(|| self.to_js_string()),
+            Self::Array(_)
+            | Self::Object(_)
+            | Self::Bytes(_)
+            | Self::Native(NativeHandle::Date(_)) => {
+                let mut text = String::new();
+                // Cut short, the text is the start of the whole, as the message
+                // keeps it.
+                let _ = json::stringify_into(
+                    &mut text,
+                    self,
+                    "",
+                    MAX_LOG_MESSAGE_CHARACTERS.saturating_mul(3),
+                );
+                text
+            }
             other => other.to_js_string(),
-        }
-    }
-
-    /// Encodes `Bytes` or UTF-8 string bytes according to `"hex"`, `"base64"`, `"base64url"`, or `"utf8"`.
-    pub fn encode_bytes(bytes: &[u8], encoding: &str) -> Result<String, SandboxError> {
-        match encoding.trim().to_ascii_lowercase().as_str() {
-            "hex" => Ok(hex::encode(bytes)),
-            "base64" => Ok(STANDARD.encode(bytes)),
-            "base64url" => Ok(URL_SAFE_NO_PAD.encode(bytes)),
-            "utf8" | "utf-8" => Ok(String::from_utf8_lossy(bytes).into_owned()),
-            other => Err(SandboxError::RuntimeError(format!(
-                "Unsupported buffer encoding: {other}"
-            ))),
-        }
-    }
-
-    /// Extracts raw bytes for crypto operations.
-    pub fn to_raw_bytes(&self) -> Vec<u8> {
-        match self {
-            Self::Bytes(b) => b.to_vec(),
-            other => other.to_js_string().into_bytes(),
         }
     }
 
@@ -509,6 +696,14 @@ impl JsValue {
             (left, Self::Bool(b)) => left.loose_eq(&Self::Number(if *b { 1.0 } else { 0.0 })),
             (Self::Number(a), Self::String(_)) => *a == other.to_number(),
             (Self::String(_), Self::Number(b)) => self.to_number() == *b,
+            // An object against a number or a string is the primitive it
+            // makes, its string: `valueOf` gives none of these a primitive.
+            (Self::Number(_) | Self::String(_), object) if object.is_object() => {
+                self.loose_eq(&Self::string(object.to_js_string()))
+            }
+            (object, Self::Number(_) | Self::String(_)) if object.is_object() => {
+                Self::string(object.to_js_string()).loose_eq(other)
+            }
             _ => self.strict_eq(other),
         }
     }
@@ -527,32 +722,47 @@ impl JsValue {
         }
     }
 
-    /// Estimates the heap footprint of a value for memory budget accounting.
-    pub fn estimated_bytes(&self) -> usize {
-        match self {
-            Self::Undefined | Self::Null | Self::Bool(_) | Self::Number(_) => 16,
-            Self::String(s) => 24 + s.len(),
-            Self::Bytes(b) => 24 + b.len(),
-            Self::Array(items) => 24 + items.iter().map(Self::estimated_bytes).sum::<usize>(),
-            Self::Object(map) => {
-                48 + map
-                    .iter()
-                    .map(|(k, v)| 24 + k.len() + v.estimated_bytes())
-                    .sum::<usize>()
+    /// Where the first function this value holds sits, named as VMRunner's
+    /// `assertNoFunctions` names it from `path`: `path.key` in an object,
+    /// `path[i]` in an array. The value itself is not looked at.
+    pub fn function_path(&self, path: &str) -> Option<String> {
+        let at = |place: String, item: &JsValue| {
+            if item.is_function() {
+                Some(place)
+            } else {
+                item.function_path(&place)
             }
-            Self::Function(_) | Self::Native(_) => 64,
+        };
+        match self {
+            Self::Array(items) => items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.may_hold_a_function())
+                .find_map(|(index, item)| at(format!("{path}[{index}]"), item)),
+            Self::Object(map) => map
+                .iter()
+                .filter(|(_, item)| item.may_hold_a_function())
+                .find_map(|(key, item)| at(format!("{path}.{key}"), item)),
+            _ => None,
         }
     }
 
-    /// Returns `true` if the value or any nested field contains a JS function callback.
-    pub fn contains_function(&self) -> bool {
-        match self {
-            Self::Function(_)
-            | Self::Native(NativeHandle::BuiltinFn(_) | NativeHandle::NativeMethod { .. }) => true,
-            Self::Array(items) => items.iter().any(Self::contains_function),
-            Self::Object(map) => map.values().any(Self::contains_function),
-            _ => false,
-        }
+    /// Whether this value is an object to JavaScript: no primitive.
+    fn is_object(&self) -> bool {
+        !matches!(
+            self,
+            Self::Undefined | Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_)
+        )
+    }
+
+    /// Whether `typeof` this value is `"function"`.
+    fn is_function(&self) -> bool {
+        self.type_of() == "function"
+    }
+
+    /// Whether this value is a function or holds values that may be.
+    fn may_hold_a_function(&self) -> bool {
+        self.is_function() || matches!(self, Self::Array(_) | Self::Object(_))
     }
 
     /// Converts a `serde_json::Value` into a `JsValue`.
@@ -571,9 +781,12 @@ impl JsValue {
         }
     }
 
-    /// Converts a `JsValue` into a `serde_json::Value` (`None` for `Undefined`/functions).
-    pub fn to_json(&self) -> Option<Value> {
-        match self {
+    /// Converts a `JsValue` into a `serde_json::Value` (`None` for
+    /// `Undefined`/functions). A Uint8Array is an object of its bytes, as
+    /// JSON writes one: an entry for each byte, which must fit in `memory`
+    /// first.
+    pub fn to_json(&self, memory: &MemoryTracker) -> Result<Option<Value>, SandboxError> {
+        Ok(match self {
             // A date is written by its `toJSON`: its ISO string, or null.
             Self::Native(NativeHandle::Date(time)) => {
                 Some(date::iso_string(*time).map_or(Value::Null, Value::String))
@@ -584,7 +797,8 @@ impl JsValue {
             Self::Number(n) => {
                 if !n.is_finite() {
                     Some(Value::Null)
-                } else if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n <= (i64::MAX as f64) {
+                } else if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n < (i64::MAX as f64) {
+                    // `i64::MAX as f64` is 2^63, one past the last i64.
                     Some(Value::Number(Number::from(*n as i64)))
                 } else {
                     Number::from_f64(*n)
@@ -593,22 +807,32 @@ impl JsValue {
                 }
             }
             Self::String(s) => Some(Value::String(s.to_string())),
-            Self::Bytes(b) => Some(Value::String(STANDARD.encode(b.as_slice()))),
-            Self::Array(items) => Some(Value::Array(
-                items
-                    .iter()
-                    .map(|item| item.to_json().unwrap_or(Value::Null))
-                    .collect(),
-            )),
+            Self::Bytes(bytes) => {
+                memory.ensure_room(bytes.len().saturating_mul(BYTE_ENTRY_BYTES))?;
+                Some(Value::Object(
+                    bytes
+                        .iter()
+                        .enumerate()
+                        .map(|(index, byte)| (index.to_string(), Value::from(*byte)))
+                        .collect(),
+                ))
+            }
+            Self::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items.iter() {
+                    out.push(item.to_json(memory)?.unwrap_or(Value::Null));
+                }
+                Some(Value::Array(out))
+            }
             Self::Object(map) => {
                 let mut out = Map::new();
                 for (k, v) in map.iter() {
-                    if let Some(jv) = v.to_json() {
+                    if let Some(jv) = v.to_json(memory)? {
                         out.insert(k.clone(), jv);
                     }
                 }
                 Some(Value::Object(out))
             }
-        }
+        })
     }
 }

@@ -8,10 +8,18 @@ pub const MAX_SCRIPT_ERROR_MESSAGE_LEN: usize = 10_000;
 /// Errors raised during bounded sandbox execution or host-bridge invocation.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum SandboxError {
-    /// Execution exceeded the configured wall-clock deadline.
-    #[error("Script execution timed out after {timeout_ms}ms")]
+    /// The script worked past its timeout before it first waited on the
+    /// host (isolated-vm's timeout, in its words).
+    #[error("Script execution timed out.")]
     Timeout {
-        /// Effective wall-clock timeout in milliseconds.
+        /// Effective timeout in milliseconds.
+        timeout_ms: u64,
+    },
+    /// The run went on past its overall deadline, `DEADLINE_GRACE_MS` after
+    /// its timeout (`VMRunner`'s overall timer, in its words).
+    #[error("Script execution timed out")]
+    OverallTimeout {
+        /// Effective timeout in milliseconds.
         timeout_ms: u64,
     },
     /// Execution exhausted the instruction/step fuel budget.
@@ -42,19 +50,28 @@ pub enum SandboxError {
     InvalidConfiguration(String),
 }
 
-/// Sanitizes an error message crossing out of the sandbox by stripping ASCII control
-/// characters other than `\t`, `\n`, and `\r`, and truncating to `MAX_SCRIPT_ERROR_MESSAGE_LEN`.
+/// Sanitizes an error message crossing out of the sandbox as VMRunner's
+/// `sanitizeScriptError` does: ASCII control characters other than `\t`,
+/// `\n` and `\r` are dropped, and the rest is cut to
+/// `MAX_SCRIPT_ERROR_MESSAGE_LEN` UTF-16 code units. A character the cut goes
+/// through leaves VMRunner half of it, a lone surrogate, which is U+FFFD once
+/// written as UTF-8.
 pub fn sanitize_error_message(raw: &str) -> String {
     let mut sanitized = String::with_capacity(raw.len().min(MAX_SCRIPT_ERROR_MESSAGE_LEN));
-    let mut count = 0usize;
+    let mut units = 0usize;
     for ch in raw.chars() {
-        if count >= MAX_SCRIPT_ERROR_MESSAGE_LEN {
+        let code = ch as u32;
+        if !(code == 9 || code == 10 || code == 13 || (code >= 32 && code != 127)) {
+            continue;
+        }
+        units += ch.len_utf16();
+        if units > MAX_SCRIPT_ERROR_MESSAGE_LEN {
+            sanitized.push('\u{fffd}');
             break;
         }
-        let code = ch as u32;
-        if code == 9 || code == 10 || code == 13 || (code >= 32 && code != 127) {
-            sanitized.push(ch);
-            count += 1;
+        sanitized.push(ch);
+        if units == MAX_SCRIPT_ERROR_MESSAGE_LEN {
+            break;
         }
     }
     if sanitized.is_empty() {

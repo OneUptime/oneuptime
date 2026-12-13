@@ -15,6 +15,7 @@
 //! - RFC 5545 `.ics` Calendar Feeds, ShortLinks, ToolImport (11 sources, human-only),
 //!   and `StatusAPI` / `VersionAPI` (`ical_shortlink_import_ops`).
 
+pub mod caller;
 pub mod dashboards_integrations;
 pub mod ical_shortlink_import_ops;
 pub mod security_data;
@@ -25,10 +26,13 @@ pub mod status_pages_forms;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+pub use caller::{PlatformAuth, RequestHeaders};
+use ou_db_pg::DatabaseRequestType;
+use ou_security::{canonicalize_ip, get_embedded_ipv4};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::Value;
 use state::{CallerPrincipal, CredentialKind, PlatformDomainState};
-use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -76,6 +80,14 @@ pub enum PlatformError {
     /// HTTP 500 Internal Server Error.
     #[error("{0}")]
     Internal(String),
+    /// A credential refused as Node refuses it: its exception code and message.
+    #[error("{message}")]
+    Refused {
+        /// The exception Node answers with.
+        code: ExceptionCode,
+        /// Its message.
+        message: String,
+    },
     /// HTTP 503 Service Unavailable with optional `Retry-After` seconds.
     #[error("{message}")]
     ServiceUnavailable {
@@ -159,6 +171,7 @@ impl IntoResponse for PlatformError {
                 error_envelope(ExceptionCode::NotAuthorizedException, &message)
             }
             Self::Internal(message) => error_envelope(ExceptionCode::ServerException, &message),
+            Self::Refused { code, message } => error_envelope(code, &message),
         }
     }
 }
@@ -174,131 +187,77 @@ fn error_envelope(code: ExceptionCode, message: &str) -> Response {
 // Caller Principal Extraction & CommonAPI Guards
 // ============================================================================
 
-/// Extracts client IP from forwarded headers (`x-forwarded-for`, `x-real-ip`), defaulting to `"127.0.0.1"`.
-pub fn extract_client_ip(headers: &HeaderMap) -> String {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff
-            .split(',')
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return first.to_string();
-        }
-    }
-    if let Some(xri) = headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return xri.to_string();
-    }
-    "127.0.0.1".to_string()
-}
-
-fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-}
-
-/// Extracts an authenticated `CallerPrincipal` from request headers, or `None` if anonymous.
-pub fn extract_principal(headers: &HeaderMap) -> Option<CallerPrincipal> {
-    let has_master_key = header_str(headers, "masterapikey").is_some()
-        || header_str(headers, "x-master-api-key").is_some();
-    let has_api_key = header_str(headers, "apikey").is_some();
-    let user_id = header_str(headers, "x-user-id");
-    let has_bearer_or_cookie = header_str(headers, "authorization").is_some()
-        || header_str(headers, "cookie").is_some_and(|c| c.contains("user-token="));
-
-    let kind = if has_master_key {
-        CredentialKind::MasterApiKey
-    } else if has_api_key {
-        CredentialKind::ApiKey
-    } else if user_id.is_some() || has_bearer_or_cookie {
-        CredentialKind::HumanSession
-    } else {
-        return None;
-    };
-
-    let project_id = header_str(headers, "tenantid").or_else(|| header_str(headers, "projectid"));
-    let user_name = header_str(headers, "x-user-name");
-
-    let permissions: HashSet<String> = header_str(headers, "x-permissions")
-        .map(|csv| {
-            csv.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .collect()
+/// Whether `client_ip` passes an IP allowlist (`FormService.isClientIpAllowed`
+/// over `IP.isInWhitelist`): an empty list lets everyone in, and an address
+/// that cannot be told no one. Entries and the address are compared in
+/// their canonical spelling, an IPv4 host written as IPv6 as its IPv4
+/// address, and an IPv4 `network/prefix` entry takes the addresses in it.
+pub fn ip_allowlist_allows(entries: &[String], client_ip: Option<&str>) -> bool {
+    let entries: Vec<String> = entries
+        .iter()
+        .map(|entry| entry.trim())
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| match entry.parse::<IpAddr>() {
+            Ok(_) => canonicalize_ip(entry),
+            Err(_) => entry.to_string(),
         })
-        .unwrap_or_default();
-
-    let reads_every_record_in_project = header_str(headers, "x-reads-every-record")
-        .map(|v| !v.eq_ignore_ascii_case("false"))
-        .unwrap_or(true);
-
-    let is_project_member = header_str(headers, "x-project-member")
-        .map(|v| !v.eq_ignore_ascii_case("false"))
-        .unwrap_or(project_id.is_some());
-
-    let creatable_resource_kinds: HashSet<String> = match header_str(headers, "x-creatable-kinds") {
-        Some(raw) if raw.eq_ignore_ascii_case("none") => HashSet::new(),
-        Some(csv) => csv
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect(),
-        None => [
-            "team",
-            "onCallPolicy",
-            "onCallSchedule",
-            "escalationRule",
-            "monitor",
-            "statusPage",
-            "statusPageResource",
-            "statusPageSubscriber",
-        ]
-        .into_iter()
-        .map(ToString::to_string)
-        .collect(),
+        .collect();
+    if entries.is_empty() {
+        return true;
+    }
+    let Some(client_ip) = client_ip else {
+        return false;
     };
-
-    let is_read_only =
-        header_str(headers, "x-read-only").is_some_and(|v| v.eq_ignore_ascii_case("true"));
-
-    Some(CallerPrincipal {
-        kind,
-        user_id: if kind == CredentialKind::HumanSession {
-            user_id.or_else(|| Some("session-user".to_string()))
-        } else {
-            None
-        },
-        user_name,
-        project_id,
-        permissions,
-        reads_every_record_in_project,
-        is_project_member,
-        creatable_resource_kinds,
-        is_read_only,
-    })
+    let client_ip = match get_embedded_ipv4(client_ip) {
+        Some(ipv4) => ipv4.to_string(),
+        None => canonicalize_ip(client_ip),
+    };
+    entries
+        .iter()
+        .any(|entry| *entry == client_ip || in_ipv4_range(entry, &client_ip))
 }
 
-/// Requires any authenticated credential (HTTP 401 on anonymous).
-pub fn assert_credentials_present(headers: &HeaderMap) -> Result<CallerPrincipal, PlatformError> {
-    extract_principal(headers)
-        .ok_or_else(|| PlatformError::NotAuthenticated("Authentication is required.".to_string()))
+/// `IP.isInWhitelist`'s range check: an IPv4 `network/prefix` entry, its
+/// prefix read as `parseInt` reads it and from 0 to 32, takes the IPv4
+/// addresses in it. A `/0` takes only its own address, as Node's
+/// `1 << 32` leaves it.
+fn in_ipv4_range(entry: &str, client_ip: &str) -> bool {
+    let Some((network, prefix)) = entry.split_once('/') else {
+        return false;
+    };
+    let (Ok(network), Ok(address)) = (network.parse::<Ipv4Addr>(), client_ip.parse::<Ipv4Addr>())
+    else {
+        return false;
+    };
+    let digits: String = prefix
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let Some(prefix) = digits.parse::<u32>().ok().filter(|prefix| *prefix <= 32) else {
+        return false;
+    };
+    let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(u32::MAX);
+    u32::from(address) & mask == u32::from(network) & mask
+}
+
+/// The caller the caller layer verified, or `None` if anonymous (or refused).
+pub fn extract_principal(headers: &RequestHeaders) -> Option<CallerPrincipal> {
+    headers.principal()
+}
+
+/// Requires any authenticated credential (HTTP 401 on anonymous; a refused
+/// credential is answered with its refusal).
+pub fn assert_credentials_present(
+    headers: &RequestHeaders,
+) -> Result<CallerPrincipal, PlatformError> {
+    headers.require_principal()
 }
 
 /// Requires an interactive human user session + project membership (HTTP 401 on anonymous,
 /// **HTTP 422** on API keys or non-members, HTTP 400 on missing `tenantid`).
 pub fn assert_authenticated_project_member(
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
 ) -> Result<(CallerPrincipal, String, String), PlatformError> {
     let principal = assert_credentials_present(headers)?;
     // extract_principal names a user for a session, and for nothing else.
@@ -322,7 +281,7 @@ pub fn assert_authenticated_project_member(
 
 /// Requires either a project member session OR a project API key with `tenantid`.
 pub fn assert_authenticated_project_principal(
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
 ) -> Result<(CallerPrincipal, String), PlatformError> {
     let principal = assert_credentials_present(headers)?;
     let project_id = principal
@@ -347,18 +306,32 @@ pub fn assert_can_write(principal: &CallerPrincipal) -> Result<(), PlatformError
     Ok(())
 }
 
-/// Requires the caller to hold at least one permission in `allowed` (or be Owner/Admin/MasterApiKey).
-/// When the caller provided no explicit `x-permissions` header, defaults to permitted unless
-/// `x-permissions: none` or an unrelated permission set was explicitly passed.
-pub fn assert_permission(
+/// Whether a read of `table_name` in `project_id` made as the caller (Node's
+/// `findOneBy` with their props, behind `UserMiddleware.getUserMiddleware`)
+/// could find anything: they are a member of that project who may read the
+/// table. A refused credential is refused, as the middleware refuses it.
+pub fn caller_reads_in_project(
+    headers: &RequestHeaders,
+    project_id: &str,
+    table_name: &str,
+) -> Result<bool, PlatformError> {
+    Ok(headers.caller()?.is_some_and(|principal| {
+        principal.project_id.as_deref() == Some(project_id)
+            && principal.is_project_member
+            && principal.may(table_name, DatabaseRequestType::Read)
+    }))
+}
+
+/// Requires the caller to be allowed `op` on records of `table_name`
+/// (`CommonAPI.assertCanReadTable` and its kin), refused with `error_message`
+/// (HTTP 422) otherwise.
+pub fn assert_table_permission(
     principal: &CallerPrincipal,
-    allowed: &[&str],
+    table_name: &str,
+    op: DatabaseRequestType,
     error_message: &str,
 ) -> Result<(), PlatformError> {
-    if principal.permissions.is_empty() {
-        return Ok(());
-    }
-    if principal.has_any_permission(allowed) {
+    if principal.may(table_name, op) {
         return Ok(());
     }
     Err(PlatformError::NotAuthorized(error_message.to_string()))
@@ -371,7 +344,9 @@ pub fn assert_permission(
 /// Builds the complete `ou-domain-platform` Axum `Router` mounting all Wave 5,
 /// Wave 6, and Phase 5.9 routes under `/api`, root StatusPage/PublicDashboard
 /// RSS & `/llms.txt` routes, and `StatusAPI`/`VersionAPI` on both `/{appName}` and `/`.
-pub fn build_router(state: Arc<PlatformDomainState>) -> Router {
+///
+/// Every route tells its caller apart with `auth` (see [`caller`]).
+pub fn build_router(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> Router {
     let mut api_router = Router::new()
         .merge(slo::routes())
         .merge(status_pages_forms::api_routes())
@@ -397,5 +372,5 @@ pub fn build_router(state: Arc<PlatformDomainState>) -> Router {
         );
     }
 
-    root.with_state(state)
+    caller::with_callers(root, auth).with_state(state)
 }

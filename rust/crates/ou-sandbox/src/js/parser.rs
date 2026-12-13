@@ -6,7 +6,8 @@ use crate::js::ast::{
     UnaryOp,
 };
 use crate::js::eval::{invalid_assignment_target, place_of};
-use crate::js::lexer::{tokenize, TokenKind};
+use crate::js::lexer::{tokenize, TokenKind, Tokens};
+use crate::js::value::number_to_js_string;
 use std::sync::Arc;
 
 /// Maximum nesting depth the parser accepts. Every recursive step of the
@@ -19,9 +20,10 @@ pub const MAX_PARSE_DEPTH: usize = 256;
 
 /// Parses ECMAScript source text into a sequence of statements.
 pub fn parse_program(source: &str) -> Result<Vec<Stmt>, SandboxError> {
-    let tokens = tokenize(source)?;
+    let Tokens { kinds, line_breaks } = tokenize(source)?;
     let mut parser = Parser {
-        tokens,
+        tokens: kinds,
+        line_breaks,
         pos: 0,
         depth: 0,
         loops: 0,
@@ -40,20 +42,28 @@ pub fn parse_program(source: &str) -> Result<Vec<Stmt>, SandboxError> {
 /// Parses a template literal's `${...}` source at the nesting depth of the
 /// template it is in, so nested templates count towards `MAX_PARSE_DEPTH`.
 fn parse_expr_str(source: &str, depth: usize) -> Result<Expr, SandboxError> {
-    let tokens = tokenize(source)?;
+    let Tokens { kinds, line_breaks } = tokenize(source)?;
     let mut parser = Parser {
-        tokens,
+        tokens: kinds,
+        line_breaks,
         pos: 0,
         depth,
         loops: 0,
         switches: 0,
     };
     let expr = parser.parse_expr()?;
+    if !parser.at_eof() {
+        return Err(SandboxError::SyntaxError(
+            "Missing } in template expression".to_string(),
+        ));
+    }
     Ok(expr)
 }
 
 struct Parser {
     tokens: Vec<TokenKind>,
+    /// Whether a line ends before each token.
+    line_breaks: Vec<bool>,
     pos: usize,
     depth: usize,
     /// Loops around the statement being parsed, within its function.
@@ -77,11 +87,27 @@ impl Parser {
         matches!(self.peek(), TokenKind::Eof)
     }
 
+    /// Whether a line ends before the token at the cursor.
+    fn line_break_before(&self) -> bool {
+        self.line_breaks.get(self.pos).copied().unwrap_or(true)
+    }
+
+    /// Ends a statement: at its semicolon, or where JavaScript puts one in,
+    /// before a `}`, the end of the script or a token on a new line. Any
+    /// other token is one V8 did not expect.
+    fn end_statement(&mut self) -> Result<(), SandboxError> {
+        if self.eat(&TokenKind::Semi)
+            || matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof)
+            || self.line_break_before()
+        {
+            return Ok(());
+        }
+        Err(self.peek().unexpected())
+    }
+
     fn bump(&mut self) -> TokenKind {
         let tok = self.peek().clone();
-        if self.pos < self.tokens.len() {
-            self.pos += 1;
-        }
+        self.pos = (self.pos + 1).min(self.tokens.len());
         tok
     }
 
@@ -98,10 +124,7 @@ impl Parser {
         if self.eat(expected) {
             Ok(())
         } else {
-            Err(SandboxError::SyntaxError(format!(
-                "Expected {expected:?}, found {:?}",
-                self.peek()
-            )))
+            Err(self.peek().unexpected())
         }
     }
 
@@ -122,37 +145,20 @@ impl Parser {
     fn expect_ident(&mut self) -> Result<String, SandboxError> {
         match self.bump() {
             TokenKind::Ident(s) => Ok(s),
-            other => Err(SandboxError::SyntaxError(format!(
-                "Expected identifier, found {other:?}"
-            ))),
+            other => Err(other.unexpected()),
         }
     }
 
+    /// A property's name: a name, a string, a number as it prints, or any
+    /// reserved word.
     fn parse_property_name(&mut self) -> Result<String, SandboxError> {
         match self.bump() {
             TokenKind::Ident(s) | TokenKind::String(s) => Ok(s),
-            TokenKind::Number(n) => Ok(n.to_string()),
-            TokenKind::Default => Ok("default".to_string()),
-            TokenKind::In => Ok("in".to_string()),
-            TokenKind::Of => Ok("of".to_string()),
-            TokenKind::Return => Ok("return".to_string()),
-            TokenKind::Null => Ok("null".to_string()),
-            TokenKind::True => Ok("true".to_string()),
-            TokenKind::False => Ok("false".to_string()),
-            TokenKind::New => Ok("new".to_string()),
-            TokenKind::Async => Ok("async".to_string()),
-            TokenKind::Await => Ok("await".to_string()),
-            TokenKind::Catch => Ok("catch".to_string()),
-            TokenKind::Finally => Ok("finally".to_string()),
-            TokenKind::Throw => Ok("throw".to_string()),
-            TokenKind::Case => Ok("case".to_string()),
-            TokenKind::Switch => Ok("switch".to_string()),
-            TokenKind::TypeOf => Ok("typeof".to_string()),
-            TokenKind::Void => Ok("void".to_string()),
-            TokenKind::Undefined => Ok("undefined".to_string()),
-            other => Err(SandboxError::SyntaxError(format!(
-                "Expected property name, found {other:?}"
-            ))),
+            TokenKind::Number(n) => Ok(number_to_js_string(n)),
+            other => other
+                .keyword()
+                .map(str::to_string)
+                .ok_or_else(|| other.unexpected()),
         }
     }
 
@@ -177,23 +183,30 @@ impl Parser {
             TokenKind::For => self.parse_for(),
             TokenKind::Switch => self.parse_switch(),
             TokenKind::Try => self.parse_try(),
+            // `return` on a line of its own returns nothing.
             TokenKind::Return => {
                 self.bump();
                 let expr = if matches!(
                     self.peek(),
                     TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
-                ) {
+                ) || self.line_break_before()
+                {
                     None
                 } else {
                     Some(self.parse_expr()?)
                 };
-                self.eat(&TokenKind::Semi);
+                self.end_statement()?;
                 Ok(Stmt::Return(expr))
             }
             TokenKind::Throw => {
                 self.bump();
+                if self.line_break_before() {
+                    return Err(SandboxError::SyntaxError(
+                        "Illegal newline after throw".to_string(),
+                    ));
+                }
                 let expr = self.parse_expr()?;
-                self.eat(&TokenKind::Semi);
+                self.end_statement()?;
                 Ok(Stmt::Throw(expr))
             }
             // V8's messages, which it gives before running anything.
@@ -205,25 +218,63 @@ impl Parser {
             )),
             TokenKind::Break => {
                 self.bump();
-                self.eat(&TokenKind::Semi);
+                self.end_statement()?;
                 Ok(Stmt::Break)
             }
             TokenKind::Continue => {
                 self.bump();
-                self.eat(&TokenKind::Semi);
+                self.end_statement()?;
                 Ok(Stmt::Continue)
             }
             _ => {
                 let expr = self.parse_expr()?;
-                self.eat(&TokenKind::Semi);
+                self.end_statement()?;
                 Ok(Stmt::Expr(expr))
             }
         }
     }
 
-    fn parse_var_decl(&mut self, eat_semi: bool) -> Result<Stmt, SandboxError> {
-        self.bump(); // const / let / var
-        let pattern = match self.peek() {
+    /// `const`, `let` or `var` and its declarations, ended as a statement is
+    /// unless a `for` loop's head holds it (`end`).
+    fn parse_var_decl(&mut self, end: bool) -> Result<Stmt, SandboxError> {
+        let constant = self.bump() == TokenKind::Const;
+        let mut declarations = Vec::new();
+        loop {
+            let pattern = self.parse_binding_pattern()?;
+            let init = if self.eat(&TokenKind::Eq) {
+                Some(self.parse_assignment()?)
+            } else if !matches!(pattern, BindingPattern::Ident(_)) {
+                return Err(SandboxError::SyntaxError(
+                    "Missing initializer in destructuring declaration".to_string(),
+                ));
+            } else if constant {
+                return Err(SandboxError::SyntaxError(
+                    "Missing initializer in const declaration".to_string(),
+                ));
+            } else {
+                None
+            };
+            declarations.push(Stmt::VarDecl { pattern, init });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        if end {
+            self.end_statement()?;
+        }
+        Ok(match declarations.pop() {
+            Some(only) if declarations.is_empty() => only,
+            last => {
+                declarations.extend(last);
+                Stmt::Declarations(declarations)
+            }
+        })
+    }
+
+    /// What a declaration binds: a name, `{ key: name, ... }` or
+    /// `[name, ...]`.
+    fn parse_binding_pattern(&mut self) -> Result<BindingPattern, SandboxError> {
+        Ok(match self.peek() {
             TokenKind::LBrace => {
                 self.bump();
                 let mut pairs = Vec::new();
@@ -255,25 +306,32 @@ impl Parser {
                 BindingPattern::Array(names)
             }
             _ => BindingPattern::Ident(self.expect_ident()?),
-        };
-        let init = if self.eat(&TokenKind::Eq) {
-            Some(self.parse_expr()?)
-        } else {
-            None
-        };
-        if eat_semi {
-            self.eat(&TokenKind::Semi);
-        }
-        Ok(Stmt::VarDecl { pattern, init })
+        })
     }
 
-    fn parse_params(&mut self) -> Result<Vec<(String, Option<Expr>)>, SandboxError> {
+    /// A function's parameters; an arrow function's (`arrow`) are refused as
+    /// V8 refuses a literal among them.
+    fn parse_params(&mut self, arrow: bool) -> Result<Vec<(String, Option<Expr>)>, SandboxError> {
         self.expect(&TokenKind::LParen)?;
         let mut params = Vec::new();
         while !matches!(self.peek(), TokenKind::RParen | TokenKind::Eof) {
-            let name = self.expect_ident()?;
+            let name = match self.bump() {
+                TokenKind::Ident(name) => name,
+                TokenKind::Number(_)
+                | TokenKind::String(_)
+                | TokenKind::True
+                | TokenKind::False
+                | TokenKind::Null
+                    if arrow =>
+                {
+                    return Err(SandboxError::SyntaxError(
+                        "Invalid destructuring assignment target".to_string(),
+                    ));
+                }
+                other => return Err(other.unexpected()),
+            };
             let default = if self.eat(&TokenKind::Eq) {
-                Some(self.parse_expr()?)
+                Some(self.parse_assignment()?)
             } else {
                 None
             };
@@ -288,8 +346,13 @@ impl Parser {
 
     fn parse_fn_decl(&mut self) -> Result<Stmt, SandboxError> {
         self.expect(&TokenKind::Function)?;
+        if self.peek() == &TokenKind::LParen {
+            return Err(SandboxError::SyntaxError(
+                "Function statements require a function name".to_string(),
+            ));
+        }
         let name = self.expect_ident()?;
-        let params = self.parse_params()?;
+        let params = self.parse_params(false)?;
         let body = self.parse_function_body(Self::parse_block)?;
         Ok(Stmt::FnDecl {
             name,
@@ -361,29 +424,43 @@ impl Parser {
         Ok(Stmt::While { cond, body })
     }
 
+    /// The rest of `for (const <binding> of/in target) body`, from `of` or
+    /// `in` on.
+    fn parse_for_iteration(&mut self, binding: BindingPattern) -> Result<Stmt, SandboxError> {
+        let is_of = matches!(self.bump(), TokenKind::Of);
+        let target = if is_of {
+            self.parse_assignment()?
+        } else {
+            self.parse_expr()?
+        };
+        self.expect(&TokenKind::RParen)?;
+        let body = Box::new(self.parse_loop_body()?);
+        Ok(Stmt::ForIter {
+            binding,
+            is_of,
+            target,
+            body,
+        })
+    }
+
     fn parse_for(&mut self) -> Result<Stmt, SandboxError> {
         self.expect(&TokenKind::For)?;
         self.expect(&TokenKind::LParen)?;
 
-        // Detect `for (const/let/var x of/in target)`
+        // `for (const/let/var <name or pattern> of/in target)`; anything else
+        // is read again as the start of a three-part loop.
         if matches!(
             self.peek(),
             TokenKind::Const | TokenKind::Let | TokenKind::Var
-        ) && matches!(self.peek_at(1), TokenKind::Ident(_))
-            && matches!(self.peek_at(2), TokenKind::Of | TokenKind::In)
-        {
+        ) {
+            let start = self.pos;
             self.bump();
-            let binding = self.expect_ident()?;
-            let is_of = matches!(self.bump(), TokenKind::Of);
-            let target = self.parse_expr()?;
-            self.expect(&TokenKind::RParen)?;
-            let body = Box::new(self.parse_loop_body()?);
-            return Ok(Stmt::ForIter {
-                binding,
-                is_of,
-                target,
-                body,
-            });
+            let binding = self.parse_binding_pattern().ok();
+            let iterates = matches!(self.peek(), TokenKind::Of | TokenKind::In);
+            if let (Some(binding), true) = (binding, iterates) {
+                return self.parse_for_iteration(binding);
+            }
+            self.pos = start;
         }
 
         let init = if self.eat(&TokenKind::Semi) {
@@ -443,10 +520,7 @@ impl Parser {
                 self.expect(&TokenKind::Colon)?;
                 None
             } else {
-                return Err(SandboxError::SyntaxError(format!(
-                    "Expected case or default in switch, found {:?}",
-                    self.peek()
-                )));
+                return Err(self.peek().unexpected());
             };
             let mut body = Vec::new();
             while !matches!(
@@ -496,8 +570,17 @@ impl Parser {
         })
     }
 
+    /// An expression, commas and all: `a, b` is `b`, once `a` is done.
     fn parse_expr(&mut self) -> Result<Expr, SandboxError> {
-        self.parse_assignment()
+        let first = self.parse_assignment()?;
+        if self.peek() != &TokenKind::Comma {
+            return Ok(first);
+        }
+        let mut exprs = vec![first];
+        while self.eat(&TokenKind::Comma) {
+            exprs.push(self.parse_assignment()?);
+        }
+        Ok(Expr::Sequence(exprs))
     }
 
     fn parse_assignment(&mut self) -> Result<Expr, SandboxError> {
@@ -558,7 +641,7 @@ impl Parser {
 
         // Parenthesized params arrow: `(a, b = 1) => ...`
         if matches!(self.peek(), TokenKind::LParen) && self.paren_opens_arrow_params() {
-            let params = self.parse_params()?;
+            let params = self.parse_params(true)?;
             self.expect(&TokenKind::Arrow)?;
             let body = self.parse_function_body(Self::parse_arrow_body)?;
             return Ok(Some(Expr::Function {
@@ -821,7 +904,8 @@ impl Parser {
                         optional: false,
                     };
                 }
-                TokenKind::PlusPlus | TokenKind::MinusMinus => {
+                // `a` then `++b` on the next line are two statements.
+                TokenKind::PlusPlus | TokenKind::MinusMinus if !self.line_break_before() => {
                     if place_of(&expr).is_none() {
                         return Err(SandboxError::SyntaxError(
                             "Invalid left-hand side expression in postfix operation".to_string(),
@@ -853,7 +937,11 @@ impl Parser {
                 break;
             }
         }
-        self.expect(&TokenKind::RParen)?;
+        if !self.eat(&TokenKind::RParen) {
+            return Err(SandboxError::SyntaxError(
+                "missing ) after argument list".to_string(),
+            ));
+        }
         Ok(args)
     }
 
@@ -924,7 +1012,7 @@ impl Parser {
                 if matches!(self.peek(), TokenKind::Ident(_)) {
                     self.bump();
                 }
-                let params = self.parse_params()?;
+                let params = self.parse_params(false)?;
                 let body = self.parse_function_body(Self::parse_block)?;
                 Ok(Expr::Function {
                     params: Arc::new(params),
@@ -935,16 +1023,14 @@ impl Parser {
                 if matches!(self.peek(), TokenKind::Ident(_)) {
                     self.bump();
                 }
-                let params = self.parse_params()?;
+                let params = self.parse_params(false)?;
                 let body = self.parse_function_body(Self::parse_block)?;
                 Ok(Expr::Function {
                     params: Arc::new(params),
                     body: Arc::new(body),
                 })
             }
-            other => Err(SandboxError::SyntaxError(format!(
-                "Unexpected token {other:?}"
-            ))),
+            other => Err(other.unexpected()),
         }
     }
 }

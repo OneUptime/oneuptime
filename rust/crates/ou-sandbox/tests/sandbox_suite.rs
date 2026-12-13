@@ -3,17 +3,17 @@
 use async_trait::async_trait;
 use axum::{
     extract::Query,
-    http::{header, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{
-    compute_hash, compute_hmac, generate_totp_code, random_bytes, random_int, random_uuid,
-    resolve_effective_request_url, sanitize_error_message, validate_and_strip_config,
-    BoundedJsDriver, DefaultTotpProvider, DigestEncoding, DnsLookup, HashAlgorithm, HttpBridge,
-    HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, PinnedHttpBridge, SandboxError,
+    compute_hash_bytes, compute_hmac_bytes, generate_totp_code, random_bytes, random_int,
+    random_uuid, resolve_effective_request_url, sanitize_error_message, validate_and_strip_config,
+    BoundedJsDriver, DefaultTotpProvider, DnsLookup, HashAlgorithm, HttpBridge, HttpBridgeRequest,
+    HttpBridgeResponse, HttpBudgetTracker, HttpCallSize, PinnedHttpBridge, SandboxError,
     SandboxOptions, SandboxResult, SandboxRunner, ScriptEngineDriver, TotpProvider,
     MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
     MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_LOG_BYTES, MAX_LOG_MESSAGES,
@@ -21,7 +21,7 @@ use ou_sandbox::{
     MAX_SCRIPT_ERROR_MESSAGE_LEN, MIN_MEMORY_LIMIT_BYTES,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -49,19 +49,20 @@ impl HttpBridge for MockHttpBridge {
         if let Some(ref msg) = self.fail_with {
             return Err(SandboxError::HttpError(msg.clone()));
         }
-        let body_str = "X".repeat(self.response_bytes);
+        // A JSON echo of the request, padded to the response's size.
+        let body = json!({
+            "url": req.url,
+            "len": self.response_bytes,
+            "rejectUnauthorized": req.reject_unauthorized,
+            "headers": req.headers,
+            "bodyLen": req.body.as_ref().map_or(0, Vec::len),
+            "pad": "X".repeat(self.response_bytes),
+        });
         Ok(HttpBridgeResponse {
             status: self.status,
             status_text: "OK".to_string(),
-            headers: BTreeMap::from([("x-echo-method".to_string(), req.method)]),
-            data: json!({
-                "url": req.url,
-                "len": body_str.len(),
-                "rejectUnauthorized": req.reject_unauthorized,
-                "headers": req.headers,
-                "bodyLen": req.body.as_ref().map_or(0, Vec::len),
-            }),
-            raw_bytes: self.response_bytes,
+            headers: vec![("x-echo-method".to_string(), req.method)],
+            body: body.to_string().into_bytes(),
         })
     }
 }
@@ -100,6 +101,7 @@ impl ScriptEngineDriver for FakeWasmDriver {
         }
         Ok(SandboxResult {
             return_value: json!({ "driver": "quickjs-wasm-stub", "len": code.len() }),
+            has_return_value: true,
             log_messages: vec![],
             captured_metrics: vec![],
             script_error: None,
@@ -193,8 +195,6 @@ async fn js_language_features_closures_control_flow_and_builtins() {
         const parsedJson = JSON.parse(JSON.stringify({ ok: true, hex: 0x10, sci: 1.5e2 }));
         const objEntries = Object.fromEntries(Object.entries({ k1: "v1" }));
         const objAssigned = Object.assign({ x: 1 }, { y: 2 });
-        const bufHex = Buffer.from("hello", "utf8").toString("hex");
-        const bufRound = Buffer.from(bufHex, "hex").toString("utf8");
         const encodedUri = encodeURIComponent("a b+c/d");
         const decodedUri = decodeURIComponent(encodedUri);
         const dateObj = new Date("2026-01-01T00:00:00Z");
@@ -250,7 +250,6 @@ async fn js_language_features_closures_control_flow_and_builtins() {
             objKeys: Object.keys(objAssigned),
             objVals: Object.values(objAssigned),
             objEntries,
-            bufRound,
             encodedUri,
             decodedUri,
             parseIntHex: parseInt("0xff"),
@@ -302,7 +301,6 @@ async fn js_language_features_closures_control_flow_and_builtins() {
     assert_eq!(res.return_value["hasEight"], json!(true));
     assert_eq!(res.return_value["allPos"], json!(true));
     assert_eq!(res.return_value["eachAcc"], json!(18));
-    assert_eq!(res.return_value["bufRound"], json!("hello"));
     assert_eq!(res.return_value["decodedUri"], json!("a b+c/d"));
     assert_eq!(res.return_value["parseIntHex"], json!(255));
     assert_eq!(res.return_value["typeofMissing"], json!("undefined"));
@@ -412,7 +410,8 @@ async fn sandbox_enforces_timeout_fuel_memory_and_stack_overflow_limits() {
         .as_deref()
         .is_some_and(|e| e.contains("fuel limit")));
 
-    // 2. Wall-clock timeout on sleeping script
+    // 2. A sleep waits at most the timeout, and waiting is not working, so
+    // the script goes on (as in VMRunner).
     let timeout_opts = SandboxOptions {
         script_timeout_ms: 40,
         ..SandboxOptions::default()
@@ -420,10 +419,8 @@ async fn sandbox_enforces_timeout_fuel_memory_and_stack_overflow_limits() {
     let timeout_res = runner
         .run_code("await sleep(500); return 'late';", timeout_opts)
         .await;
-    assert!(timeout_res
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.contains("timed out")));
+    assert_eq!(timeout_res.script_error, None);
+    assert_eq!(timeout_res.return_value, json!("late"));
 
     // 3. Memory budget limit exceeded on huge allocation
     let mem_opts = SandboxOptions {
@@ -535,29 +532,26 @@ async fn sandbox_crypto_helpers_and_rfc6238_totp() -> Result<(), Box<dyn std::er
 
     // Direct crypto helpers
     assert_eq!(
-        compute_hash(HashAlgorithm::Sha256, b"hello", DigestEncoding::Hex),
+        hex::encode(compute_hash_bytes(HashAlgorithm::Sha256, b"hello")),
         "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
     );
     assert_eq!(
-        compute_hash(HashAlgorithm::Md5, b"hello", DigestEncoding::Hex),
+        hex::encode(compute_hash_bytes(HashAlgorithm::Md5, b"hello")),
         "5d41402abc4b2a76b9719d911017c592"
     );
+    assert_eq!(compute_hash_bytes(HashAlgorithm::Sha1, b"hello").len(), 20);
     assert_eq!(
-        compute_hash(HashAlgorithm::Sha1, b"hello", DigestEncoding::Hex).len(),
-        40
+        compute_hash_bytes(HashAlgorithm::Sha384, b"hello").len(),
+        48
     );
     assert_eq!(
-        compute_hash(HashAlgorithm::Sha384, b"hello", DigestEncoding::Base64).len(),
+        compute_hash_bytes(HashAlgorithm::Sha512, b"hello").len(),
         64
-    );
-    assert!(
-        !compute_hash(HashAlgorithm::Sha512, b"hello", DigestEncoding::Base64Url).contains('=')
     );
     assert!(HashAlgorithm::parse("unknown-alg").is_err());
-    assert!(DigestEncoding::parse("ascii").is_err());
     assert_eq!(
-        compute_hmac(HashAlgorithm::Sha256, b"key", b"data", DigestEncoding::Hex)?.len(),
-        64
+        compute_hmac_bytes(HashAlgorithm::Sha256, b"key", b"data")?.len(),
+        32
     );
     assert_eq!(random_bytes(16)?.len(), 16);
     assert!(random_bytes(MAX_RANDOM_BYTES + 1).is_err());
@@ -604,11 +598,13 @@ async fn sandbox_crypto_helpers_and_rfc6238_totp() -> Result<(), Box<dyn std::er
         )
         .await;
     assert_eq!(res.script_error, None);
+    // VMRunner's shim hashes only what `update` was last given ("lo"), and
+    // its random bytes have no length, only `toString`.
     assert_eq!(
         res.return_value["h"],
-        json!("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+        json!("9294ab38039f60d2ec53822fb46b52c663af7ea478f4d17bf43da44ede5e166c")
     );
-    assert_eq!(res.return_value["rbLen"], json!(32));
+    assert_eq!(res.return_value.get("rbLen"), None);
     assert_eq!(res.return_value["rbHexLen"], json!(64));
     assert_eq!(res.return_value["uuidLen"], json!(36));
     assert_eq!(res.return_value["ri1Ok"], json!(true));
@@ -618,7 +614,7 @@ async fn sandbox_crypto_helpers_and_rfc6238_totp() -> Result<(), Box<dyn std::er
     // Reject crypto.randomBytes > 1,000,000 inside JS (VMRunner's limit)
     let big_rb = runner
         .run_code(
-            "return crypto.randomBytes(1000001);",
+            "return crypto.randomBytes(1000001).toString('hex');",
             SandboxOptions::default(),
         )
         .await;
@@ -666,6 +662,19 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
                 )
                     .into_response()
             }),
+        )
+        .route(
+            "/cookies",
+            get(|| async {
+                let mut headers = HeaderMap::new();
+                headers.append(header::SET_COOKIE, HeaderValue::from_static("a=1; Path=/"));
+                headers.append(header::SET_COOKIE, HeaderValue::from_static("b=2; Path=/"));
+                // A byte past ASCII, which Node's http module reads as Latin-1.
+                if let Ok(latin1) = HeaderValue::from_bytes(b"caf\xe9") {
+                    headers.insert("x-latin", latin1);
+                }
+                (headers, "ok")
+            }),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
@@ -693,8 +702,14 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
                     headers: {{ "x-custom": "abc" }},
                     httpsAgent: agent
                 }});
-                const r2 = await axios.get("http://sandbox.pinned.test:{port}/redirect");
-                return {{ s1: r1.status, echo: r1.data.echo, tag: r1.data.query.tag, s2: r2.status }};
+                const r2 = await axios.get("http://sandbox.pinned.test:{port}/redirect", {{
+                    validateStatus: null
+                }});
+                const r3 = await axios.get("http://sandbox.pinned.test:{port}/cookies");
+                return {{
+                    s1: r1.status, echo: r1.data.echo, tag: r1.data.query.tag, s2: r2.status,
+                    cookies: r3.headers["set-cookie"], latin1: r3.headers["x-latin"], text: r3.data,
+                }};
                 "#
             ),
             SandboxOptions {
@@ -707,8 +722,16 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
     assert_eq!(ok_res.return_value["s1"], json!(200));
     assert_eq!(ok_res.return_value["echo"], json!({ "hi": 1 }));
     assert_eq!(ok_res.return_value["tag"], json!("v1"));
-    // Redirects are NEVER followed (302 returned directly)
+    // Redirects are NEVER followed: the 302 itself is the response, which
+    // only resolves because `validateStatus: null` accepts every status.
     assert_eq!(ok_res.return_value["s2"], json!(302));
+    // Every cookie line, and header bytes as Latin-1, as Node's http module reads them.
+    assert_eq!(
+        ok_res.return_value["cookies"],
+        json!(["a=1; Path=/", "b=2; Path=/"])
+    );
+    assert_eq!(ok_res.return_value["latin1"], json!("café"));
+    assert_eq!(ok_res.return_value["text"], json!("ok"));
 
     // 2. Strict SSRF policy blocks loopback, metadata IMDS, private RFC1918, and file://
     let strict_bridge: Arc<dyn HttpBridge> = Arc::new(PinnedHttpBridge::with_dns(
@@ -738,7 +761,7 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
         );
     }
 
-    // 3. Reject function callbacks & maxRedirects > 0
+    // 3. Reject function callbacks; `maxRedirects` is forced to 0, not refused
     let cb_res = runner
         .run_code(
             r#"return await axios.get("https://example.com/", { validateStatus: (s) => s < 500 });"#,
@@ -755,7 +778,7 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
     assert!(cb_res
         .script_error
         .as_deref()
-        .is_some_and(|e| e.contains("callbacks")));
+        .is_some_and(|e| e.contains("Found a function at \"config.validateStatus\"")));
 
     let redir_cfg = runner
         .run_code(
@@ -770,30 +793,37 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
             },
         )
         .await;
-    assert!(redir_cfg
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.contains("redirects are disabled")));
+    assert_eq!(redir_cfg.script_error, None, "{redir_cfg:?}");
+    assert_eq!(redir_cfg.return_value["status"], json!(200));
 
     // 4. URL > 16 KiB, Config > 256 KiB, cumulative request > 10 MiB, cumulative response > 10 MiB, > 100 concurrent
     let tracker = Arc::new(HttpBudgetTracker::default());
+    let get = |url: usize, config: usize| HttpCallSize::WithoutBody { url, config };
     assert!(tracker
-        .reserve_request(MAX_HTTP_URL_BYTES + 1, 0, 0)
+        .reserve_request(get(MAX_HTTP_URL_BYTES + 1, 0))
         .is_err());
     assert!(tracker
-        .reserve_request(100, 0, MAX_HTTP_CONFIG_BYTES + 1)
+        .reserve_request(HttpCallSize::WithBody {
+            url: 100,
+            data: 0,
+            config: MAX_HTTP_CONFIG_BYTES + 1
+        })
         .is_err());
     assert!(tracker
-        .reserve_request(100, MAX_HTTP_REQUEST_BYTES + 1, 0)
+        .reserve_request(HttpCallSize::WithBody {
+            url: 100,
+            data: MAX_HTTP_REQUEST_BYTES + 1,
+            config: 0
+        })
         .is_err());
 
     // 100 concurrent in-flight cap
     let mut guards = Vec::new();
     for _ in 0..MAX_PENDING_HTTP_REQUESTS {
-        guards.push(tracker.reserve_request(16, 0, 0)?);
+        guards.push(tracker.reserve_request(get(16, 0))?);
     }
     assert_eq!(tracker.active_requests(), MAX_PENDING_HTTP_REQUESTS);
-    assert!(tracker.reserve_request(16, 0, 0).is_err());
+    assert!(tracker.reserve_request(get(16, 0)).is_err());
     drop(guards);
     assert_eq!(tracker.active_requests(), 0);
 
@@ -834,10 +864,10 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
         resolve_effective_request_url("get", Some("/items"), Some(&cfg))?,
         "https://base.example/v1/items"
     );
+    // A callback key can only hold plain JSON here, which is dropped.
     let mut bad_cfg = Map::new();
     bad_cfg.insert("transformRequest".to_string(), json!("fn"));
-    assert!(validate_and_strip_config(Some(&bad_cfg), true).is_err());
-    let stripped = validate_and_strip_config(Some(&bad_cfg), false)?;
+    let stripped = validate_and_strip_config(Some(&bad_cfg))?;
     assert!(!stripped.clean_config.contains_key("transformRequest"));
     assert_eq!(MAX_HTTP_RESPONSE_BYTES, 10 * 1024 * 1024);
 
@@ -867,7 +897,7 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
     assert_eq!(timer_res.return_value["fired"], json!(["t1"]));
     assert_eq!(timer_res.return_value["id1Ok"], json!(true));
 
-    // Exceeding 100 concurrent timers fails cleanly
+    // Timers past VMRunner's cap are dropped without a word.
     let too_many_timers = runner
         .run_code(
             &format!(
@@ -882,10 +912,8 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
             SandboxOptions::default(),
         )
         .await;
-    assert!(too_many_timers
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.contains("Too many concurrent timers")));
+    assert_eq!(too_many_timers.script_error, None);
+    assert_eq!(too_many_timers.return_value, json!("ok"));
 
     // A setTimeout still pending when the script returns never fires, and
     // the result does not wait for it (as in VMRunner).
