@@ -86,12 +86,16 @@ pub async fn record_migrated_version(pool: &PgPool, version: &str) -> bool {
         if !is_newer(Some(version), recorded.as_deref()) {
             return Ok(false);
         }
+        // The guard compares the column as query_recorded read it - trimmed,
+        // with a blank read as none - so a stored value padded with
+        // whitespace or a blank one is still replaced, as MigratedVersion.record
+        // does (#13976). COALESCE keeps the comparison NULL-free.
         sqlx::query(
-            "UPDATE \"GlobalConfig\" SET \"lastMigratedVersion\" = $1 WHERE \"_id\" = $2 AND \"lastMigratedVersion\" IS NOT DISTINCT FROM $3",
+            "UPDATE \"GlobalConfig\" SET \"lastMigratedVersion\" = $1 WHERE \"_id\" = $2 AND TRIM(COALESCE(\"lastMigratedVersion\", '')) IS NOT DISTINCT FROM $3",
         )
         .bind(version)
         .bind(Uuid::nil())
-        .bind(recorded)
+        .bind(recorded.as_deref().unwrap_or(""))
         .execute(pool)
         .await
         .map(|done| done.rows_affected() > 0)
@@ -142,15 +146,21 @@ mod tests {
         // Never an older version, or none, over a newer one.
         assert!(!record_migrated_version(&pool, "18.7.0").await);
         assert!(!record_migrated_version(&pool, "unknown").await);
-        // As the Node release compares it: trimmed, so a padded value stays.
-        assert!(!record_migrated_version(&pool, "18.9.0").await);
-        sqlx::query("UPDATE \"GlobalConfig\" SET \"lastMigratedVersion\" = '18.8.0'")
-            .execute(&pool)
-            .await?;
+        // A padded stored value is read trimmed, and replaced like any
+        // other (#13976).
         assert!(record_migrated_version(&pool, "18.9.0").await);
         assert_eq!(
             read_migrated_version(&pool).await.as_deref(),
             Some("18.9.0")
+        );
+        // A blank one too: it reads as none, and the write still goes through.
+        sqlx::query("UPDATE \"GlobalConfig\" SET \"lastMigratedVersion\" = ''")
+            .execute(&pool)
+            .await?;
+        assert!(record_migrated_version(&pool, "18.10.0").await);
+        assert_eq!(
+            read_migrated_version(&pool).await.as_deref(),
+            Some("18.10.0")
         );
 
         // Any other failure: logged, and none.

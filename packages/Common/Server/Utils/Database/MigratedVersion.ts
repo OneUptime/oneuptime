@@ -413,9 +413,15 @@ export default class MigratedVersion {
         return;
       }
 
+      /*
+       * The guard compares the column as queryRecorded read it - trimmed,
+       * with a blank read as none. Comparing the raw column would never
+       * match a stored value padded with whitespace (" 18.8.0 ") or a blank
+       * one (""), and the version would silently stay unrecorded (#13976).
+       */
       await dataSource.query(
-        `UPDATE "GlobalConfig" SET "lastMigratedVersion" = $1 WHERE "_id" = $2 AND "lastMigratedVersion" IS NOT DISTINCT FROM $3`,
-        [version, GLOBAL_CONFIG_ID, recorded],
+        `UPDATE "GlobalConfig" SET "lastMigratedVersion" = $1 WHERE "_id" = $2 AND TRIM(COALESCE("lastMigratedVersion", '')) IS NOT DISTINCT FROM $3`,
+        [version, GLOBAL_CONFIG_ID, recorded ?? ""],
       );
     } catch (error) {
       logger.warn(

@@ -680,7 +680,7 @@ describe("recording the version whose migrations completed", () => {
 
     expect(updates()).toEqual([
       {
-        sql: `UPDATE "GlobalConfig" SET "lastMigratedVersion" = $1 WHERE "_id" = $2 AND "lastMigratedVersion" IS NOT DISTINCT FROM $3`,
+        sql: `UPDATE "GlobalConfig" SET "lastMigratedVersion" = $1 WHERE "_id" = $2 AND TRIM(COALESCE("lastMigratedVersion", '')) IS NOT DISTINCT FROM $3`,
         parameters: ["18.3.0", ZERO_ID, "17.1.0"],
       },
     ]);
@@ -691,8 +691,29 @@ describe("recording the version whose migrations completed", () => {
 
     await MigratedVersion.record(dataSource, "18.3.0");
 
-    expect(updates()[0]!.parameters).toEqual(["18.3.0", ZERO_ID, null]);
+    expect(updates()[0]!.parameters).toEqual(["18.3.0", ZERO_ID, ""]);
   });
+
+  test.each([
+    [" 17.1.0 ", "17.1.0"],
+    ["", null],
+    ["   ", null],
+  ])(
+    "a stored value padded or blank (%j) is replaced like any other: read as %j",
+    async (stored: string, read: string | null) => {
+      recorded = stored;
+
+      await MigratedVersion.record(dataSource, "18.3.0");
+
+      const update: Query | undefined = updates()[0];
+      expect(update?.sql).toBe(
+        `UPDATE "GlobalConfig" SET "lastMigratedVersion" = $1 WHERE "_id" = $2 AND TRIM(COALESCE("lastMigratedVersion", '')) IS NOT DISTINCT FROM $3`,
+      );
+      // The guard compares the trimmed column against the value as it was
+      // read, with a blank read as none: it matches what the row carries.
+      expect(update?.parameters).toEqual(["18.3.0", ZERO_ID, read ?? ""]);
+    },
+  );
 
   test.each([["18.3.0"], ["enterprise-18.3.0"], ["18.4.0"], ["19.0.0"]])(
     "%j recorded already is left as it is: an older version finishing later changes nothing",
