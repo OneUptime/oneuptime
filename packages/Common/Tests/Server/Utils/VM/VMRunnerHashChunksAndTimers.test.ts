@@ -94,6 +94,27 @@ describe("a sandbox script's hash", () => {
     ]);
   });
 
+  test("takes the bytes of a digest in no encoding Node knows, as chunks and as a key", async () => {
+    const result: ReturnResult = await run(`
+      const raw = crypto.createHash('sha256').update('a').digest('xyz');
+      return [
+        crypto.createHash('sha256').update(raw).update(raw).digest('hex'),
+        crypto.createHmac('sha256', raw).update('a').digest('hex'),
+      ];
+    `);
+    const raw: Buffer = crypto.createHash("sha256").update("a").digest();
+
+    expect(result.scriptError).toBeUndefined();
+    expect(result.returnValue).toEqual([
+      crypto.createHash("sha256").update(raw).update(raw).digest("hex"),
+      crypto.createHmac("sha256", raw).update("a").digest("hex"),
+    ]);
+    expect(result.returnValue).toEqual([
+      "251a262291b87cb3c93a6ed71865da1f2c090c3d0196661a8f4a705b65836f71",
+      "46be8be6d8c269e5f0a86cbef9c3cac1e989fcbaa40139347568d11602f1cf37",
+    ]);
+  });
+
   test("can be digested again, and fed more after a digest", async () => {
     const result: ReturnResult = await run(`
       const hash = crypto.createHash('sha256').update('a');

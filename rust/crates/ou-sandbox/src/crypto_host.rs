@@ -321,6 +321,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_hasher_is_debugged_without_its_state() -> Result<(), SandboxError> {
+        // An HMAC's state is derived from its key: none of it is printed.
+        assert_eq!(
+            format!("{:?}", Hasher::hash(HashAlgorithm::Sha256)),
+            "Hasher"
+        );
+        assert_eq!(
+            format!("{:?}", Hasher::hmac(HashAlgorithm::Sha256, b"secret")?),
+            "Hasher"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_refused_hmac_key_is_reported_as_a_runtime_error() {
         assert_eq!(
             hmac_key_refused(hmac::digest::InvalidLength),

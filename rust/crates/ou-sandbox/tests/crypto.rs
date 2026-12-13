@@ -254,6 +254,7 @@ async fn a_hash_takes_every_chunk_it_is_given_as_vmrunners_host_does() {
     let result = run(
         "const t = (f) => { try { return f(); } catch (e) { return 'E: ' + e.name + ': ' + e.message; } };
          const big = 'x'.repeat(6 * 1024 * 1024);
+         const raw = crypto.createHash('sha256').update('a').digest('xyz');
          const twice = crypto.createHash('sha256').update('a');
          const first = twice.digest('hex');
          twice.update('b');
@@ -268,6 +269,9 @@ async fn a_hash_takes_every_chunk_it_is_given_as_vmrunners_host_does() {
              t(() => crypto.createHmac('sha256', 5).update(12).digest('hex')),
              first,
              twice.digest('hex'),
+             // The bytes of a digest in no encoding Node knows, as chunks.
+             t(() => crypto.createHash('sha256').update(raw).update(raw).digest('hex')),
+             t(() => crypto.createHmac('sha256', raw).update('a').digest('hex')),
          ];",
     )
     .await;
@@ -289,6 +293,8 @@ async fn a_hash_takes_every_chunk_it_is_given_as_vmrunners_host_does() {
             "E: TypeError: The \"key\" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received type number (5)",
             "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
             "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603",
+            "251a262291b87cb3c93a6ed71865da1f2c090c3d0196661a8f4a705b65836f71",
+            "46be8be6d8c269e5f0a86cbef9c3cac1e989fcbaa40139347568d11602f1cf37",
         ])
     );
 }
