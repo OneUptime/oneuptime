@@ -11,8 +11,11 @@
 
 use std::collections::HashMap;
 use std::error::Error as StdError;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -661,6 +664,9 @@ struct Client<'a> {
     next_id: u64,
     session_id: Option<String>,
     handshake: Option<Handshake>,
+    /// Whether the sign-in is asking its token URL for a token, which the
+    /// session's and the call's deadlines let run to its own end.
+    signing_in: Arc<AtomicBool>,
 }
 
 /// Runs `request` against the Streamable HTTP server `target`, signing in
@@ -696,6 +702,7 @@ pub(crate) async fn run(
         next_id: 1,
         session_id: None,
         handshake: None,
+        signing_in: Arc::default(),
     };
     let outcome = client.operate(request).await;
     client.close().await;
@@ -789,7 +796,10 @@ impl Client<'_> {
     ) -> Result<Vec<(String, String)>, McpError> {
         let mut headers = self.headers.clone();
         if let Some(sign_in) = &self.sign_in {
-            let token = sign_in.access_token(&self.egress, self.timeout).await?;
+            let token = {
+                let _asking = SigningIn::start(&self.signing_in);
+                sign_in.access_token(&self.egress, self.timeout).await?
+            };
             if !self.secrets.contains(&token) {
                 self.secrets.push(token.clone());
             }
@@ -843,10 +853,12 @@ impl Client<'_> {
     async fn connect(&mut self, request: &ProxyRequest) -> Result<Handshake, McpError> {
         self.session_id = None;
         let id = self.take_id();
-        let started = tokio::time::timeout(self.timeout, self.start_session(request, id)).await;
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        let signing_in = Arc::clone(&self.signing_in);
+        let started = until(deadline, &signing_in, self.start_session(request, id)).await;
         let handshake = match started {
-            Ok(started) => started.map_err(|error| self.described(error))?,
-            Err(_) => return Err(timed_out()),
+            Some(started) => started.map_err(|error| self.described(error))?,
+            None => return Err(timed_out()),
         };
         self.handshake = Some(handshake.clone());
         Ok(handshake)
@@ -974,11 +986,12 @@ impl Client<'_> {
     /// Node's `requestOnce`, within the call's timeout.
     async fn request_once(&mut self, method: &str, params: &JsJson) -> Result<JsJson, Failure> {
         let id = self.take_id();
-        let timeout = self.timeout;
-        match tokio::time::timeout(timeout, self.exchange(id, method, params)).await {
-            Ok(Err(Failure::Mcp(error))) => Err(Failure::Mcp(self.described(error))),
-            Ok(outcome) => outcome,
-            Err(_) => Err(Failure::Mcp(timed_out())),
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        let signing_in = Arc::clone(&self.signing_in);
+        match until(deadline, &signing_in, self.exchange(id, method, params)).await {
+            Some(Err(Failure::Mcp(error))) => Err(Failure::Mcp(self.described(error))),
+            Some(outcome) => outcome,
+            None => Err(Failure::Mcp(timed_out())),
         }
     }
 
@@ -1228,6 +1241,46 @@ impl Client<'_> {
         };
         let _ = tokio::time::timeout(CLOSE_TIMEOUT, ending).await;
     }
+}
+
+/// A token request under way, until dropped (`Client::signing_in`).
+struct SigningIn<'a>(&'a AtomicBool);
+
+impl<'a> SigningIn<'a> {
+    fn start(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for SigningIn<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// What `work` comes to by `deadline`, or `None`, as Node's session and
+/// request timers abort a request: they abort the request's own signal, not
+/// the sign-in's token request (`signing_in`), which has a timeout of its
+/// own. So past the deadline, a token request under way runs to its own
+/// end, and its failure is the one described.
+async fn until<T>(
+    deadline: tokio::time::Instant,
+    signing_in: &AtomicBool,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    let mut passed = std::pin::pin!(tokio::time::sleep_until(deadline));
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(done) = work.as_mut().poll(cx) {
+            return Poll::Ready(Some(done));
+        }
+        if passed.as_mut().poll(cx).is_pending() || signing_in.load(Ordering::SeqCst) {
+            return Poll::Pending;
+        }
+        Poll::Ready(None)
+    })
+    .await
 }
 
 /// The failure of a request the server did not answer in time.
