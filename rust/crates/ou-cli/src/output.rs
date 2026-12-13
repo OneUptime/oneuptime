@@ -1,7 +1,6 @@
 //! Output formatting (`json`, `yaml`, `table`, `wide`, `-q/--quiet`) and ANSI color control
 //! matching `packages/CLI/Core/OutputFormatter.ts` (`#13728`).
 
-use ou_config::EnvSource;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -19,16 +18,15 @@ pub enum OutputFormat {
 }
 
 impl OutputFormat {
-    /// Parses `-o/--output` value (`json`, `table`, `wide`, `yaml`, `yml`).
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "json" => Ok(Self::Json),
-            "table" => Ok(Self::Table),
-            "wide" => Ok(Self::Wide),
-            "yaml" | "yml" => Ok(Self::Yaml),
-            other => Err(format!(
-                "Invalid output format \"{other}\". Valid formats: json, table, wide, yaml."
-            )),
+    /// The format `-o, --output <format>` names: exactly one of its choices, as commander
+    /// takes them (`yml`, `JSON` or ` json` are none).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "json" => Some(Self::Json),
+            "table" => Some(Self::Table),
+            "wide" => Some(Self::Wide),
+            "yaml" => Some(Self::Yaml),
+            _ => None,
         }
     }
 }
@@ -51,35 +49,34 @@ pub struct DisplayOptions {
 }
 
 impl DisplayOptions {
-    /// Resolves display options from raw flags, TTY status, and environment (`NO_COLOR`).
+    /// Resolves display options from the root options commander read (`crate::commandline`),
+    /// TTY status, and whether output is painted, which `crate::color::color_enabled` decides
+    /// from the whole command line: `--json` wins, then `-o`, then table on a terminal and
+    /// JSON in a pipe (`resolveOutputFormat`).
     pub fn resolve(
-        output_flag: Option<&str>,
+        output: Option<OutputFormat>,
         json_flag: bool,
         quiet: bool,
-        no_color_flag: bool,
+        use_color: bool,
         stdout_is_tty: bool,
-        env: &EnvSource,
-    ) -> Result<Self, String> {
-        let explicit_output = output_flag.is_some();
+    ) -> Self {
         let format = if json_flag {
             OutputFormat::Json
-        } else if let Some(raw) = output_flag {
-            OutputFormat::parse(raw)?
+        } else if let Some(format) = output {
+            format
         } else if stdout_is_tty {
             OutputFormat::Table
         } else {
             OutputFormat::Json
         };
-        let env_no_color = env.get("NO_COLOR").is_some();
-        let use_color = stdout_is_tty && !no_color_flag && !env_no_color;
-        Ok(Self {
+        Self {
             format,
             explicit_json: json_flag,
-            explicit_output,
+            explicit_output: output.is_some(),
             quiet,
             use_color,
             stdout_is_tty,
-        })
+        }
     }
 
     /// True when the user explicitly asked for JSON (`--json` or `-o json`).
@@ -504,48 +501,50 @@ mod tests {
 
     #[test]
     fn display_options_resolution() -> Result<(), Box<dyn std::error::Error>> {
-        let empty = EnvSource::new();
-        // TTY defaults to table, color on
-        let d1 = DisplayOptions::resolve(None, false, false, false, true, &empty)?;
+        // TTY defaults to table
+        let d1 = DisplayOptions::resolve(None, false, false, true, true);
         assert_eq!(d1.format, OutputFormat::Table);
         assert!(d1.use_color);
         assert!(!d1.is_json_requested());
         assert!(!d1.is_structured_requested());
 
-        // Piped defaults to JSON, color off
-        let d2 = DisplayOptions::resolve(None, false, false, false, false, &empty)?;
+        // Piped defaults to JSON
+        let d2 = DisplayOptions::resolve(None, false, false, false, false);
         assert_eq!(d2.format, OutputFormat::Json);
         assert!(!d2.use_color);
         assert!(!d2.is_json_requested());
 
         // --json beats -o table
-        let d3 = DisplayOptions::resolve(Some("table"), true, false, false, true, &empty)?;
+        let d3 = DisplayOptions::resolve(Some(OutputFormat::Table), true, false, false, true);
         assert_eq!(d3.format, OutputFormat::Json);
         assert!(d3.is_json_requested());
         assert!(d3.is_structured_requested());
 
         // -o yaml is structured, not json
-        let d4 = DisplayOptions::resolve(Some("yaml"), false, false, true, true, &empty)?;
+        let d4 = DisplayOptions::resolve(Some(OutputFormat::Yaml), false, false, false, true);
         assert_eq!(d4.format, OutputFormat::Yaml);
         assert!(!d4.use_color);
         assert!(!d4.is_json_requested());
         assert!(d4.is_structured_requested());
 
-        // NO_COLOR disables color even when empty string
-        let no_color_env = EnvSource::from_pairs([("NO_COLOR", "")]);
-        let d5 = DisplayOptions::resolve(Some("wide"), false, false, false, true, &no_color_env)?;
+        let d5 = DisplayOptions::resolve(Some(OutputFormat::Wide), false, false, false, true);
         assert_eq!(d5.format, OutputFormat::Wide);
-        assert!(!d5.use_color);
 
-        assert!(OutputFormat::parse("xml").is_err());
-        assert_eq!(OutputFormat::parse("yml")?, OutputFormat::Yaml);
+        // Exactly the choices of `-o`.
+        assert_eq!(OutputFormat::parse("json"), Some(OutputFormat::Json));
+        assert_eq!(OutputFormat::parse("table"), Some(OutputFormat::Table));
+        for refused in ["xml", "yml", "JSON", " json", "=json"] {
+            assert_eq!(OutputFormat::parse(refused), None, "{refused}");
+        }
         Ok(())
     }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    fn display(format: &str) -> Result<DisplayOptions, String> {
-        DisplayOptions::resolve(Some(format), false, false, true, true, &EnvSource::new())
+    fn display(format: &str) -> Result<DisplayOptions, &'static str> {
+        OutputFormat::parse(format)
+            .map(|format| DisplayOptions::resolve(Some(format), false, false, false, true))
+            .ok_or("no such format")
     }
 
     fn incident_row() -> Value {
@@ -672,7 +671,7 @@ mod tests {
 
     #[test]
     fn quiet_prints_one_identifier_per_item_like_output_formatter_ts() -> TestResult {
-        let quiet = DisplayOptions::resolve(None, false, true, true, true, &EnvSource::new())?;
+        let quiet = DisplayOptions::resolve(None, false, true, false, true);
         let items = json!([
             null,
             "",

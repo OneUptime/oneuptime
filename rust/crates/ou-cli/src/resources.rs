@@ -3,6 +3,7 @@
 //! matching `packages/CLI` (`#13728`).
 
 use crate::client::ApiClient;
+use crate::commander::{Given, Parsed};
 use crate::error::CliError;
 use ou_schema_ir::{
     ChColumnDescriptor, ChTableDescriptor, PgColumnDescriptor, PgRelationDescriptor,
@@ -48,14 +49,24 @@ impl ActionSpecKind {
         }
     }
 
-    /// Friendly ID prefix (`INC-`, `ALT-`, `IE-`, `AE-`, `SM-`).
-    pub fn friendly_prefix(self) -> &'static str {
-        match self {
-            Self::Incident => "INC",
-            Self::Alert => "ALT",
-            Self::IncidentEpisode => "IE",
-            Self::AlertEpisode => "AE",
-            Self::ScheduledMaintenance => "SM",
+    /// The columns a friendly ID is read from, and an example of one, as
+    /// `FRIENDLY_ID_COLUMNS` in `packages/CLI/Commands/ActionCommands.ts` names them.
+    pub fn friendly_id_columns(self) -> FriendlyIdColumns {
+        let (with_prefix_column, number_column, example) = match self {
+            Self::Incident => ("incidentNumberWithPrefix", "incidentNumber", "INC-18"),
+            Self::Alert => ("alertNumberWithPrefix", "alertNumber", "ALT-12"),
+            Self::IncidentEpisode => ("episodeNumberWithPrefix", "episodeNumber", "IE-4"),
+            Self::AlertEpisode => ("episodeNumberWithPrefix", "episodeNumber", "AE-7"),
+            Self::ScheduledMaintenance => (
+                "scheduledMaintenanceNumberWithPrefix",
+                "scheduledMaintenanceNumber",
+                "SM-5",
+            ),
+        };
+        FriendlyIdColumns {
+            with_prefix_column,
+            number_column,
+            example,
         }
     }
 
@@ -321,35 +332,54 @@ pub fn default_select_for(resource: &ResourceDescriptor) -> Value {
     )
 }
 
-/// Builds an explicit `select` object from `--fields a,b,rel.name`, validating column names
-/// and always including `_id` for database models.
+/// The select `--fields` asks for, as `generateSelectFromFields` in
+/// `packages/CLI/Utils/SelectFieldGenerator.ts` builds it: `_id`, then each field named. An
+/// analytics field is named whole; a database field by what comes before its first dot, a
+/// relation's records then read with their ID and the field after that dot, or their name.
 pub fn build_explicit_select(
     resource: &ResourceDescriptor,
     fields_csv: &str,
 ) -> Result<Value, CliError> {
-    let mut select = Map::new();
-    if resource.model_type == ResourceModelType::Database {
-        select.insert("_id".to_string(), Value::Bool(true));
+    let names: Vec<&str> = fields_csv
+        .split(',')
+        .map(ou_config::js::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    if names.is_empty() {
+        return Err(CliError::new(format!(
+            "--fields takes field names separated by commas. `oneuptime {} fields` lists them.",
+            resource.name
+        )));
     }
+    let unknown_field = |field: &str| {
+        CliError::new(format!(
+            "The {name} resource has no field \"{field}\". `oneuptime {name} fields` lists them.",
+            name = resource.name
+        ))
+    };
+    let mut select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
     let valid_cols = all_column_names(resource);
+    if resource.model_type == ResourceModelType::Analytics {
+        for name in names {
+            if !valid_cols.contains(name) {
+                return Err(unknown_field(name));
+            }
+            select.insert(name.to_string(), Value::Bool(true));
+        }
+        return Ok(Value::Object(select));
+    }
     let relations: BTreeMap<&str, &PgRelationDescriptor> = resource
         .pg_table
         .into_iter()
         .flat_map(PgTableDescriptor::relations)
         .map(|r| (r.property_name, r))
         .collect();
-    // What each relation named is read with, `_id` always among it.
     let mut related: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
-
-    for raw in fields_csv
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let (field, nested) = match raw.split_once('.') {
-            Some((field, nested)) => (field, Some(nested)),
-            None => (raw, None),
-        };
+    for name in names {
+        // `const [field, nested] = name.split(".")`: what follows a second dot is not read.
+        let mut parts = name.split('.');
+        let field = parts.next().unwrap_or_default();
+        let nested = parts.next();
         if let Some(relation) = relations.get(field) {
             // A relation's records come with their ID and name, or with the field a dot names.
             let shown = nested.or_else(|| relation_name_column(relation));
@@ -357,21 +387,17 @@ pub fn build_explicit_select(
                 .entry(field)
                 .or_insert_with(|| Map::from_iter([("_id".to_string(), Value::Bool(true))]))
                 .extend(shown.map(|column| (column.to_string(), Value::Bool(true))));
-        } else if valid_cols.contains(field) || field == "_id" {
+        } else if valid_cols.contains(field) {
             // A dot after a column that is no relation names nothing more to read.
             select.insert(field.to_string(), Value::Bool(true));
         } else {
-            return Err(CliError::new(format!(
-                "Unknown field \"{raw}\" on resource \"{}\". Run `oneuptime {} fields`.",
-                resource.name, resource.name
-            )));
+            return Err(unknown_field(field));
         }
     }
-
     select.extend(
         related
             .into_iter()
-            .map(|(field, shown)| (field.to_string(), Value::Object(shown))),
+            .map(|(field, columns)| (field.to_string(), Value::Object(columns))),
     );
     Ok(Value::Object(select))
 }
@@ -651,15 +677,16 @@ pub fn build_custom_role_delete_choices(
     }
 }
 
-/// Resolves a user's email address to their user ID among the project's team members and
-/// invitees, as `findPersonIdByEmail` in `packages/CLI/Utils/People.ts` does: the server is asked
-/// for the members with that address (`POST /api/team-member/get-list`, oldest first, at most
-/// 100), and the first whose address matches exactly, in any case, gives its user ID.
-pub async fn resolve_user_id_by_email(
+/// The user ID of the member or invitee of the key's project with this address, or `None`
+/// when nobody in the project has it, as `findPersonIdByEmail` in
+/// `packages/CLI/Utils/People.ts` finds it: the members with that address
+/// (`POST /api/team-member/get-list`, oldest first, at most 100), and the first whose
+/// address matches exactly, in any case. A refusal says what the key needs.
+pub async fn find_person_id_by_email(
     client: &ApiClient,
     email: &str,
 ) -> Result<Option<String>, CliError> {
-    let needle = email.trim().to_lowercase();
+    let needle = normalize_person_email(email);
     let resp = client
         .list(
             "/team-member",
@@ -669,7 +696,13 @@ pub async fn resolve_user_id_by_email(
             100,
             json!({ "createdAt": "ASC" }),
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            CliError::new(format!(
+                "The CLI finds {email} among this project's members and invitees, and could not: {} It reads them as the project's team members, so the key needs a permission that may read those, such as Project Member, Project Admin or Read Teams. Or name the person by user ID instead.",
+                error.message
+            ))
+        })?;
     let rows = match &resp.body {
         Value::Array(rows) => rows.as_slice(),
         body => body
@@ -679,18 +712,22 @@ pub async fn resolve_user_id_by_email(
     };
     Ok(rows.iter().find_map(|member| {
         let user = member.get("user");
-        let matches = api_string(user.and_then(|u| u.get("email")))
-            .trim()
-            .to_lowercase()
-            == needle;
-        let id = [
+        if normalize_person_email(api_string(user.and_then(|u| u.get("email")))) != needle {
+            return None;
+        }
+        [
             api_string(member.get("userId")),
             api_string(user.and_then(|u| u.get("_id"))),
         ]
         .into_iter()
-        .find(|id| !id.is_empty());
-        id.filter(|_| matches).map(str::to_string)
+        .find(|id| !id.is_empty())
+        .map(str::to_string)
     }))
+}
+
+/// `normalizePersonEmail`: trimmed, in lower case.
+pub fn normalize_person_email(email: &str) -> String {
+    ou_config::js::trim(email).to_lowercase()
 }
 
 /// A string the API may wrap: `"x"`, `{"_type": …, "value": "x"}` or `{"_id": "x"}`
@@ -707,118 +744,236 @@ fn api_string(value: Option<&Value>) -> &str {
     }
 }
 
-/// Parses a friendly ID (`INC-18`, `ALT-12`, `IE-4`, `AE-7`, `SM-5`, `#18`, `18`) into its
-/// numeric sequence number if it is not already a UUID.
-pub fn parse_friendly_number(spec: ActionSpecKind, input: &str) -> Option<u64> {
-    let trimmed = input.trim();
-    if uuid::Uuid::parse_str(trimmed).is_ok() {
+/// The columns of a record's friendly ID: `INC-18` in one, `18` in the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FriendlyIdColumns {
+    pub with_prefix_column: &'static str,
+    pub number_column: &'static str,
+    pub example: &'static str,
+}
+
+/// Whether `id` is a UUID as `ObjectID.isValidUUID` reads one: 8-4-4-4-12 hex digits, of
+/// either case.
+pub fn is_valid_uuid(id: &str) -> bool {
+    let groups: Vec<&str> = id.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The query `resolveRecordId` finds a record by its trimmed friendly ID with: `INC-18`
+/// (`/^[A-Za-z][A-Za-z0-9]*-\d+$/`) by the prefixed column, upper-cased; `18` or `#18` by
+/// the number column, when above 0. `None` for anything else.
+pub fn friendly_id_query(columns: FriendlyIdColumns, trimmed: &str) -> Option<Value> {
+    let all_digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let is_prefixed = trimmed.split_once('-').is_some_and(|(prefix, number)| {
+        prefix.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && prefix.bytes().all(|b| b.is_ascii_alphanumeric())
+            && all_digits(number)
+    });
+    if is_prefixed {
+        return Some(json!({ columns.with_prefix_column: trimmed.to_ascii_uppercase() }));
+    }
+    let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if !all_digits(digits) {
         return None;
     }
-    if let Some(rest) = trimmed.strip_prefix('#') {
-        return rest.parse::<u64>().ok();
-    }
-    if let Ok(n) = trimmed.parse::<u64>() {
-        return Some(n);
-    }
-    let upper = trimmed.to_ascii_uppercase();
-    let prefix = format!("{}-", spec.friendly_prefix());
-    upper
-        .strip_prefix(&prefix)
-        .and_then(|rest| rest.parse::<u64>().ok())
+    // `Number.parseInt`: past what a u64 holds, the nearest double, and past that, Infinity.
+    let number = match digits.parse::<u64>() {
+        Ok(number) => Value::from(number),
+        Err(_) => digits
+            .parse::<f64>()
+            .ok()
+            .filter(|number| number.is_finite())
+            .map(Value::from)?,
+    };
+    (number.as_f64() > Some(0.0)).then(|| json!({ columns.number_column: number }))
 }
 
-/// Parsed dynamic field flags and `--*-email` companion flags.
+/// Parsed dynamic field flags.
 #[derive(Debug, Default, Clone)]
 pub struct ParsedFieldFlags {
-    /// Standard coerced column values keyed by database column name.
+    /// Coerced column values keyed by database column name, and the people the person
+    /// flags name by address, under their companion's name (`userEmail`, `ownerUserEmails`).
     pub fields: BTreeMap<String, Value>,
-    /// Email companion values keyed by flag name (without leading `--`).
-    pub email_fields: BTreeMap<String, String>,
 }
 
-/// Parses `--key value` / `--key=value` dynamic field flags from trailing arguments on
-/// `<resource> create` and `<resource> update`.
+/// A column that names a person, or people, by user ID, which a create or an update may name
+/// by email address instead, as `getCliFieldFlags`'s `person` in
+/// `packages/Common/Utils/DeveloperDocs/CliCommands.ts` describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonField {
+    /// The column: `userId`, `ownerUsers`.
+    pub column_name: &'static str,
+    /// Its flag: `--user-id`, `--owner-users`.
+    pub flag: String,
+    /// The companion naming them by address, in `--data`: `userEmail`, `ownerUserEmails`.
+    pub email_column_name: String,
+    /// The companion's flag: `--user-email`, `--owner-user-emails`.
+    pub email_flag: String,
+    /// Whether the column names a set of people.
+    pub is_list: bool,
+    /// Whether someone nobody in the project has the address of is invited by it.
+    pub invites_by_email: bool,
+}
+
+/// The model whose records are people (`PERSON_TABLE_NAME`).
+const PERSON_TABLE_NAME: &str = "User";
+
+/// The person columns whose companion invites rather than finds (`INVITED_BY_EMAIL`).
+const INVITED_BY_EMAIL: &[(&str, &str)] = &[("TeamMember", "userId")];
+
+/// `getPersonEmailColumnName`: `userId` -> `userEmail`, `ownerUsers` -> `ownerUserEmails`.
+pub fn person_email_column_name(column_name: &str, is_list: bool) -> String {
+    let (suffix, replacement, otherwise) = if is_list {
+        ("Users", "UserEmails", "Emails")
+    } else {
+        ("Id", "Email", "Email")
+    };
+    match column_name.strip_suffix(suffix) {
+        Some(stem) if !stem.is_empty() => format!("{stem}{replacement}"),
+        _ => format!("{column_name}{otherwise}"),
+    }
+}
+
+/// `isCliFieldFlagAllowed`: no flag the CLI uses itself, and none Commander reads as a
+/// negation.
+fn is_field_flag_allowed(kebab: &str) -> bool {
+    !CLI_RESERVED_FLAGS.contains(&kebab) && !kebab.starts_with("no-")
+}
+
+/// The columns of a resource that name people: one by a relation to a User whose column has
+/// a flag, or a set of them by a many-to-many relation to Users; each with the companion that
+/// names them by email address, when its flag is one a field may take.
+pub fn person_fields(resource: &ResourceDescriptor) -> Vec<PersonField> {
+    let Some(pg) = resource.pg_table else {
+        return Vec::new();
+    };
+    pg.relations()
+        .iter()
+        .filter(|relation| relation.target_table == PERSON_TABLE_NAME)
+        .filter_map(|relation| {
+            let is_list = relation.relation_type == "many-to-many";
+            let (column_name, flag) = if is_list {
+                let kebab = to_kebab_case(relation.property_name);
+                (relation.property_name, format!("--{kebab}"))
+            } else {
+                let column = pg.find_column(relation.join_column?)?;
+                (column.name, field_flag_name(column)?)
+            };
+            let email_column_name = person_email_column_name(column_name, is_list);
+            Some(PersonField {
+                column_name,
+                flag,
+                email_flag: format!("--{}", to_kebab_case(&email_column_name)),
+                email_column_name,
+                is_list,
+                invites_by_email: INVITED_BY_EMAIL.contains(&(pg.table_name, column_name)),
+            })
+        })
+        // Only flags a field may take: the person's, and its companion's.
+        .filter(|person| {
+            [&person.flag, &person.email_flag]
+                .iter()
+                .all(|flag| is_field_flag_allowed(&flag[2..]))
+        })
+        .collect()
+}
+
+/// The fields a create's or an update's field flags give, as `readFieldFlags` reads what
+/// commander read: each column's value coerced from its text (a flag given without the
+/// value it may leave out is `true`); each person's email address trimmed, or addresses
+/// split at commas, trimmed, and the empty ones left out, under the person's companion
+/// column.
 pub fn parse_dynamic_field_flags(
     resource: &ResourceDescriptor,
-    raw_args: &[String],
+    parsed: &Parsed,
 ) -> Result<ParsedFieldFlags, CliError> {
-    let Some(pg) = resource.pg_table else {
-        if raw_args.is_empty() {
-            return Ok(ParsedFieldFlags::default());
-        }
-        return Err(CliError::new(
-            "Dynamic field flags are only supported for database resources.",
-        ));
-    };
-
-    let mut flag_to_col: BTreeMap<String, &PgColumnDescriptor> = BTreeMap::new();
-    for col in pg.columns() {
-        if let Some(flag) = field_flag_name(col) {
-            flag_to_col.insert(flag, col);
-        }
-    }
-
     let mut fields = BTreeMap::new();
-    let mut email_fields = BTreeMap::new();
-    let mut i = 0;
-    while i < raw_args.len() {
-        let token = &raw_args[i];
-        if !token.starts_with("--") {
-            return Err(CliError::new(format!("Unexpected argument \"{token}\".")));
-        }
-        let (flag_name, inline_val) = match token.split_once('=') {
-            Some((k, v)) => (k.to_string(), Some(v.to_string())),
-            None => (token.clone(), None),
-        };
-        let bare = flag_name.trim_start_matches("--");
-        if bare.ends_with("-email") {
-            let val = match inline_val {
-                Some(v) => v,
-                None => {
-                    i += 1;
-                    raw_args
-                        .get(i)
-                        .cloned()
-                        .ok_or_else(|| CliError::new(format!("Missing value for {flag_name}.")))?
-                }
-            };
-            email_fields.insert(bare.to_string(), val);
-            i += 1;
+    let Some(pg) = resource.pg_table else {
+        return Ok(ParsedFieldFlags { fields });
+    };
+    for col in pg.columns() {
+        let Some(given) = field_flag_name(col).and_then(|flag| parsed.given(&flag)) else {
             continue;
-        }
-        let Some(col) = flag_to_col.get(&flag_name).copied() else {
-            return Err(CliError::new(format!(
-                "Unknown option \"{flag_name}\" for resource \"{}\". Run `oneuptime {} fields`.",
-                resource.name, resource.name
-            )));
+        };
+        let raw_val = match given {
+            Given::Text(value) => value.as_str(),
+            _ => "true",
         };
         let col_type = col.column_type.unwrap_or(col.sql_type);
-        let raw_val = if let Some(v) = inline_val {
-            v
-        } else if col_type == "Boolean" {
-            match raw_args.get(i + 1) {
-                Some(next) if !next.starts_with('-') => {
-                    i += 1;
-                    next.clone()
-                }
-                _ => "true".to_string(),
-            }
-        } else {
-            i += 1;
-            raw_args
-                .get(i)
-                .cloned()
-                .ok_or_else(|| CliError::new(format!("Missing value for {flag_name}.")))?
-        };
-        let coerced = coerce_field_value(col_type, &raw_val)?;
-        fields.insert(col.name.to_string(), coerced);
-        i += 1;
+        fields.insert(col.name.to_string(), coerce_field_value(col_type, raw_val)?);
     }
+    for person in person_fields(resource) {
+        let Some(val) = parsed.text(&person.email_flag) else {
+            continue;
+        };
+        let given = if person.is_list {
+            Value::Array(
+                val.split(',')
+                    .map(ou_config::js::trim)
+                    .filter(|email| !email.is_empty())
+                    .map(|email| Value::String(email.to_string()))
+                    .collect(),
+            )
+        } else {
+            Value::String(ou_config::js::trim(val).to_string())
+        };
+        fields.insert(person.email_column_name.clone(), given);
+    }
+    Ok(ParsedFieldFlags { fields })
+}
 
-    Ok(ParsedFieldFlags {
-        fields,
-        email_fields,
-    })
+/// A create's or an update's field flags as commander's options write them, with what each
+/// takes as `getValueName` in `CliCommands.ts` names it: `--title <text>`,
+/// `--is-private [true|false]` (a value it may leave out), `--severity-id <id>`; and each
+/// person's companion, `--user-email <email>` or `--owner-user-emails <emails>`.
+pub fn field_flag_options(resource: &ResourceDescriptor) -> Vec<String> {
+    let Some(pg) = resource.pg_table else {
+        return Vec::new();
+    };
+    let joins: BTreeSet<&str> = pg
+        .relations()
+        .iter()
+        .filter_map(|relation| relation.join_column)
+        .collect();
+    let columns = pg.columns().iter().filter_map(|column| {
+        let flag = field_flag_name(column)?;
+        let value_name = match column.column_type.unwrap_or(column.sql_type) {
+            "Boolean" => "[true|false]",
+            "Number"
+            | "Positive Number"
+            | "Small Positive Number"
+            | "Big Positive Number"
+            | "Small Number"
+            | "Big Number" => "<number>",
+            "Date" => "<date>",
+            // An entity array's `<ids>` and an array's `<values>` are a many-to-many
+            // relation's, which no flag here sets.
+            "JSON" | "Monitor Steps" => "<json>",
+            "Object ID" => "<id>",
+            _ if joins.contains(column.name) => "<id>",
+            "Color" => "<color>",
+            "Email" => "<email>",
+            "Short URL" | "URL" => "<url>",
+            "Phone" => "<phone>",
+            "Domain" => "<domain>",
+            "Permission" => "<permission>",
+            _ => "<text>",
+        };
+        Some(format!("{flag} {value_name}"))
+    });
+    let people = person_fields(resource).into_iter().map(|person| {
+        let value_name = if person.is_list {
+            "<emails>"
+        } else {
+            "<email>"
+        };
+        format!("{} {value_name}", person.email_flag)
+    });
+    columns.chain(people).collect()
 }
 
 fn has_api_key_perm(perms: &[&str]) -> bool {
@@ -896,6 +1051,7 @@ pub fn to_kebab_case(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commander::{read_command, CommandSpec, OptionSpec, Reading};
     use std::cell::RefCell;
     use std::future::{IntoFuture, Ready};
     use std::rc::Rc;
@@ -934,28 +1090,89 @@ mod tests {
         let widget = tableless();
         assert_eq!(default_select_for(&widget), json!({}));
         assert!(describe_fields(&widget).is_empty());
-        assert_eq!(
-            build_explicit_select(&widget, "_id")?,
-            json!({ "_id": true })
-        );
-        let err = build_explicit_select(&widget, "name")
-            .err()
-            .ok_or("a resource without columns has no name field")?;
-        assert_eq!(
-            err.message,
-            "Unknown field \"name\" on resource \"widget\". Run `oneuptime widget fields`."
-        );
+        // As `generateSelectFromFields` reads a model it cannot find: with no columns at all.
+        for field in ["_id", "name"] {
+            let err = build_explicit_select(&widget, field)
+                .err()
+                .ok_or("a resource without columns has no fields")?;
+            assert_eq!(
+                err.message,
+                format!(
+                    "The widget resource has no field \"{field}\". `oneuptime widget fields` lists them."
+                )
+            );
+        }
         Ok(())
     }
 
     #[test]
     fn analytics_explicit_select_names_only_the_chosen_columns() -> TestResult {
         let logs = resource("logs")?;
-        assert_eq!(
-            build_explicit_select(&logs, "body, time")?,
-            json!({ "body": true, "time": true })
-        );
-        assert!(build_explicit_select(&logs, "nope").is_err());
+        for (fields, select) in [
+            (
+                "body, time",
+                json!({ "_id": true, "body": true, "time": true }),
+            ),
+            ("_id", json!({ "_id": true })),
+        ] {
+            assert_eq!(build_explicit_select(&logs, fields)?, select, "{fields}");
+        }
+        // An analytics field is named whole: a dot is part of its name.
+        for field in ["nope", "attributes.x"] {
+            let err = build_explicit_select(&logs, field)
+                .err()
+                .ok_or("logs have no such field")?;
+            assert_eq!(
+                err.message,
+                format!(
+                    "The logs resource has no field \"{field}\". `oneuptime logs fields` lists them."
+                )
+            );
+        }
+        Ok(())
+    }
+
+    /// Selects `generateSelectFromFields` built for these `--fields` of an incident.
+    #[test]
+    fn explicit_selects_are_the_ones_node_builds() -> TestResult {
+        let incident = resource("incident")?;
+        let cases = [
+            (
+                "title, currentIncidentState, currentIncidentState.color.x, labels",
+                json!({
+                    "_id": true,
+                    "title": true,
+                    "currentIncidentState": { "_id": true, "name": true, "color": true },
+                    "labels": { "_id": true, "name": true }
+                }),
+            ),
+            ("_id,title.x", json!({ "_id": true, "title": true })),
+            ("title,,title", json!({ "_id": true, "title": true })),
+            (
+                "monitors.name,monitors",
+                json!({ "_id": true, "monitors": { "_id": true, "name": true } }),
+            ),
+            (
+                "createdByUser.email,createdByUser",
+                json!({ "_id": true, "createdByUser": { "_id": true, "email": true, "name": true } }),
+            ),
+        ];
+        for (fields, select) in cases {
+            assert_eq!(
+                build_explicit_select(&incident, fields)?,
+                select,
+                "{fields}"
+            );
+        }
+        for fields in ["", " , ", ",\u{a0},"] {
+            let err = build_explicit_select(&incident, fields)
+                .err()
+                .ok_or("no field is named")?;
+            assert_eq!(
+                err.message,
+                "--fields takes field names separated by commas. `oneuptime incident fields` lists them."
+            );
+        }
         Ok(())
     }
 
@@ -1023,9 +1240,46 @@ mod tests {
             .ok_or("nope is no field of an incident")?;
         assert_eq!(
             err.message,
-            "Unknown field \"nope.name\" on resource \"incident\". Run `oneuptime incident fields`."
+            "The incident resource has no field \"nope\". `oneuptime incident fields` lists them."
         );
         Ok(())
+    }
+
+    /// The queries `resolveRecordId` built for these IDs (trimmed), and the IDs it refused.
+    #[test]
+    fn friendly_ids_are_read_as_node_reads_them() {
+        let columns = ActionSpecKind::Alert.friendly_id_columns();
+        for (id, query) in [
+            ("ALT-12", Some(json!({ "alertNumberWithPrefix": "ALT-12" }))),
+            (
+                "alt-012",
+                Some(json!({ "alertNumberWithPrefix": "ALT-012" })),
+            ),
+            ("x9-1", Some(json!({ "alertNumberWithPrefix": "X9-1" }))),
+            ("#12", Some(json!({ "alertNumber": 12 }))),
+            ("0012", Some(json!({ "alertNumber": 12 }))),
+            ("-18", None),
+            ("9-1", None),
+            ("A-", None),
+            ("A-1-2", None),
+            ("#", None),
+            ("##1", None),
+            ("#0", None),
+            ("1.5", None),
+            ("", None),
+        ] {
+            assert_eq!(friendly_id_query(columns, id), query, "{id}");
+        }
+        for (id, is_uuid) in [
+            ("6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11", true),
+            ("6F1C2A40-3B1E-4C55-9A0B-3E2F8D7C1A11", true),
+            ("6f1c2a403b1e4c559a0b3e2f8d7c1a11", false),
+            ("{6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11}", false),
+            ("6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a1g", false),
+            ("6f1c2a40-3b1e-4c55-9a0b3-e2f8d7c1a11", false),
+        ] {
+            assert_eq!(is_valid_uuid(id), is_uuid, "{id}");
+        }
     }
 
     type AskedSelects = Rc<RefCell<Vec<Value>>>;
@@ -1238,7 +1492,7 @@ mod tests {
         ] }))
         .await?;
         assert_eq!(
-            resolve_user_id_by_email(&client, "  Ada@Example.com ").await?,
+            find_person_id_by_email(&client, "  Ada@Example.com ").await?,
             Some("u-1".to_string())
         );
         assert_eq!(
@@ -1269,7 +1523,7 @@ mod tests {
         ]))
         .await?;
         assert_eq!(
-            resolve_user_id_by_email(&client, "ada@example.com").await?,
+            find_person_id_by_email(&client, "ada@example.com").await?,
             Some("u-2".to_string())
         );
         server.abort();
@@ -1280,60 +1534,210 @@ mod tests {
     async fn person_lookup_without_rows_finds_nobody() -> TestResult {
         let (client, _, server) = team_member_server(json!({ "count": 0 })).await?;
         assert_eq!(
-            resolve_user_id_by_email(&client, "ada@example.com").await?,
+            find_person_id_by_email(&client, "ada@example.com").await?,
             None
         );
         server.abort();
         Ok(())
     }
 
+    /// What a create's field flags give, read as commander reads them; or its refusal.
+    fn read_field_flags(
+        resource: &ResourceDescriptor,
+        words: &[&str],
+    ) -> Result<ParsedFieldFlags, Box<dyn std::error::Error>> {
+        let spec = field_flag_options(resource).iter().fold(
+            CommandSpec::new(&[], &["--data <json>", "--file <path>"]),
+            |spec, flags| spec.with(OptionSpec::new(flags)),
+        );
+        let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+        match read_command(&[], &words, &spec, &[]) {
+            Reading::Runs(parsed) => Ok(parse_dynamic_field_flags(resource, &parsed)?),
+            refused => Err(format!("{refused:?}").into()),
+        }
+    }
+
+    /// `fixtures/node_field_flag_options.json`: field flags of the Node CLI's create
+    /// commands as commander's options write them (`addFieldFlags`), with what each takes,
+    /// a few of each kind, as `[table, flags]`. The ones a many-to-many relation gives
+    /// (`--labels <ids>`) are left out: this CLI has none.
+    const NODE_FIELD_FLAG_OPTIONS_JSON: &str =
+        include_str!("../fixtures/node_field_flag_options.json");
+
+    #[test]
+    fn field_flags_take_what_node_names_their_values() -> TestResult {
+        let catalog = build_resource_catalog();
+        let rows: Vec<(String, String)> = serde_json::from_str(NODE_FIELD_FLAG_OPTIONS_JSON)?;
+        let given: Vec<(String, String)> = rows
+            .iter()
+            .filter(|(table, flags)| {
+                catalog
+                    .iter()
+                    .find(|resource| resource.pg_table.map(|pg| pg.table_name) == Some(table))
+                    .map(field_flag_options)
+                    .unwrap_or_default()
+                    .contains(flags)
+            })
+            .cloned()
+            .collect();
+        assert_eq!(given, rows);
+        // Every column a flag sets is named as Node names its value.
+        let named: BTreeSet<String> = catalog
+            .iter()
+            .flat_map(field_flag_options)
+            .filter_map(|flags| Some(flags.split_once(' ')?.1.to_string()))
+            .collect();
+        assert_eq!(
+            named,
+            BTreeSet::from_iter(
+                [
+                    "<color>",
+                    "<date>",
+                    "<domain>",
+                    "<email>",
+                    "<emails>",
+                    "<id>",
+                    "<json>",
+                    "<number>",
+                    "<permission>",
+                    "<phone>",
+                    "<text>",
+                    "<url>",
+                    "[true|false]",
+                ]
+                .map(String::from)
+            )
+        );
+        Ok(())
+    }
+
     #[test]
     fn analytics_resources_take_no_field_flags() -> TestResult {
         let logs = resource("logs")?;
-        assert!(parse_dynamic_field_flags(&logs, &[])?.fields.is_empty());
-        let err = parse_dynamic_field_flags(&logs, &["--body".into(), "x".into()])
+        assert!(field_flag_options(&logs).is_empty());
+        assert!(person_fields(&logs).is_empty());
+        assert!(read_field_flags(&logs, &[])?.fields.is_empty());
+        let err = read_field_flags(&logs, &["--body", "x"])
             .err()
             .ok_or("logs take no field flags")?;
         assert_eq!(
-            err.message,
-            "Dynamic field flags are only supported for database resources."
+            err.to_string(),
+            "Refused(\"error: unknown option '--body'\")"
         );
         Ok(())
     }
 
     #[test]
     fn email_flags_take_their_value_inline_or_next() -> TestResult {
-        let incident = resource("incident")?;
-        let parsed =
-            parse_dynamic_field_flags(&incident, &["--owner-user-email=ada@example.com".into()])?;
+        let team_member = resource("team-member")?;
+        for argv in [
+            vec!["--user-email=ada@example.com"],
+            vec!["--user-email", " ada@example.com\u{feff}"],
+        ] {
+            let parsed = read_field_flags(&team_member, &argv)?;
+            assert_eq!(
+                parsed.fields.get("userEmail"),
+                Some(&json!("ada@example.com"))
+            );
+        }
+        // A list's addresses are split at commas, trimmed, and the empty ones left out.
+        let rule = resource("incident-owner-rule")?;
+        let parsed = read_field_flags(&rule, &["--owner-user-emails", " a@x.com, ,B@x.com,"])?;
         assert_eq!(
-            parsed
-                .email_fields
-                .get("owner-user-email")
-                .map(String::as_str),
-            Some("ada@example.com")
+            parsed.fields.get("ownerUserEmails"),
+            Some(&json!(["a@x.com", "B@x.com"]))
         );
-        let err = parse_dynamic_field_flags(&incident, &["--owner-user-email".into()])
+        let err = read_field_flags(&team_member, &["--user-email"])
             .err()
             .ok_or("the address is missing")?;
-        assert_eq!(err.message, "Missing value for --owner-user-email.");
+        assert_eq!(
+            err.to_string(),
+            "Refused(\"error: option '--user-email <email>' argument missing\")"
+        );
+        // Only a column that names a person has a companion: an incident has none.
+        let err = read_field_flags(&resource("incident")?, &["--user-email=a@x.com"])
+            .err()
+            .ok_or("an incident names no one by email")?;
+        assert_eq!(
+            err.to_string(),
+            "Refused(\"error: unknown option '--user-email=a@x.com'\")"
+        );
+        Ok(())
+    }
+
+    /// `fixtures/node_person_flags.json` holds, for every person flag the Node CLI's
+    /// `getCliFieldFlags` gives a resource (over `getCliResources`), its table, column, flag,
+    /// companion column and flag, whether it names a set of people, and whether it invites.
+    const NODE_PERSON_FLAGS_JSON: &str = include_str!("../fixtures/node_person_flags.json");
+
+    type PersonRow = (String, String, String, String, String, bool, bool);
+
+    #[test]
+    fn person_fields_are_the_ones_node_gives() -> TestResult {
+        let rows: Vec<PersonRow> = serde_json::from_str(NODE_PERSON_FLAGS_JSON)?;
+        let mut node: BTreeMap<String, Vec<PersonRow>> = BTreeMap::new();
+        for row in rows {
+            node.entry(row.0.clone()).or_default().push(row);
+        }
+        let mut rust: BTreeMap<String, Vec<PersonRow>> = BTreeMap::new();
+        for resource in build_resource_catalog() {
+            let Some(pg) = resource.pg_table else {
+                continue;
+            };
+            for person in person_fields(&resource) {
+                rust.entry(pg.table_name.to_string()).or_default().push((
+                    pg.table_name.to_string(),
+                    person.column_name.to_string(),
+                    person.flag,
+                    person.email_column_name,
+                    person.email_flag,
+                    person.is_list,
+                    person.invites_by_email,
+                ));
+            }
+        }
+        // Node gives a data security issue no field flags at all, as the API cannot create
+        // one (`getTerraformAttributes`); the Rust CLI flags what a create or an update may
+        // write, so it names the person assigned to one by email too.
+        let extra = rust.remove("DataSecurityIssue").unwrap_or_default();
+        assert_eq!(
+            extra.iter().map(|row| row.1.as_str()).collect::<Vec<_>>(),
+            ["assignedToUserId"]
+        );
+        assert_eq!(rust, node);
         Ok(())
     }
 
     #[test]
+    fn person_email_columns_are_named_as_node_names_them() {
+        for (column, is_list, companion) in [
+            ("userId", false, "userEmail"),
+            ("overrideUserId", false, "overrideUserEmail"),
+            ("Id", false, "IdEmail"),
+            ("owner", false, "ownerEmail"),
+            ("ownerUsers", true, "ownerUserEmails"),
+            ("Users", true, "UsersEmails"),
+            ("watchers", true, "watchersEmails"),
+        ] {
+            assert_eq!(
+                person_email_column_name(column, is_list),
+                companion,
+                "{column}"
+            );
+        }
+    }
+
+    #[test]
     fn boolean_flags_take_an_explicit_value_or_mean_true() -> TestResult {
-        let args: Vec<String> = [
+        let words = [
             "--is-private",
             "false",
             "--enable-reminders",
             "--title",
             "T",
             "--pause-monitoring",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        let parsed = parse_dynamic_field_flags(&resource("incident")?, &args)?;
+        ];
+        let parsed = read_field_flags(&resource("incident")?, &words)?;
         assert_eq!(parsed.fields.get("isPrivate"), Some(&json!(false)));
         assert_eq!(parsed.fields.get("enableReminders"), Some(&json!(true)));
         assert_eq!(parsed.fields.get("title"), Some(&json!("T")));
@@ -1480,25 +1884,6 @@ mod tests {
             }))
         );
 
-        // Friendly numbers
-        assert_eq!(
-            parse_friendly_number(ActionSpecKind::Incident, "INC-18"),
-            Some(18)
-        );
-        assert_eq!(
-            parse_friendly_number(ActionSpecKind::Alert, "alt-42"),
-            Some(42)
-        );
-        assert_eq!(
-            parse_friendly_number(ActionSpecKind::Incident, "#9"),
-            Some(9)
-        );
-        assert_eq!(
-            parse_friendly_number(ActionSpecKind::Incident, "7"),
-            Some(7)
-        );
-        assert_eq!(parse_friendly_number(ActionSpecKind::Incident, uid), None);
-
         // Auto-strip column extraction
         assert_eq!(
             extract_disallowed_select_column(
@@ -1517,7 +1902,7 @@ mod tests {
             ActionSpecKind::ScheduledMaintenance,
         ] {
             assert!(!spec.action_names().is_empty());
-            assert!(!spec.friendly_prefix().is_empty());
+            assert!(!spec.friendly_id_columns().example.is_empty());
             assert!(!spec.parent_id_field().is_empty());
             assert!(!spec.state_id_field().0.is_empty());
             assert!(!spec.related_api_paths().0.is_empty());
@@ -1526,27 +1911,17 @@ mod tests {
         // Dynamic field flags parsing (inline =, boolean bare flag, email companion, errors)
         let catalog = build_resource_catalog();
         let inc = find_resource(&catalog, "incident").ok_or("missing incident")?;
-        let parsed = parse_dynamic_field_flags(
-            inc,
-            &[
-                "--title=Test".into(),
-                "--user-email".into(),
-                "a@b.com".into(),
-            ],
-        )?;
+        let parsed = read_field_flags(inc, &["--title=Test"])?;
         assert_eq!(parsed.fields.get("title"), Some(&json!("Test")));
-        assert_eq!(
-            parsed.email_fields.get("user-email").map(String::as_str),
-            Some("a@b.com")
-        );
-        assert!(parse_dynamic_field_flags(inc, &["positional".into()]).is_err());
-        assert!(parse_dynamic_field_flags(inc, &["--no-such-flag".into(), "x".into()]).is_err());
-        assert!(parse_dynamic_field_flags(inc, &["--title".into()]).is_err());
+        // An operand is no field: commander lets it by.
+        assert!(read_field_flags(inc, &["positional"])?.fields.is_empty());
+        assert!(read_field_flags(inc, &["--no-such-flag", "x"]).is_err());
+        assert!(read_field_flags(inc, &["--title"]).is_err());
         let analytics = catalog
             .iter()
             .find(|r| r.model_type == ResourceModelType::Analytics)
             .ok_or("missing analytics")?;
-        assert!(parse_dynamic_field_flags(analytics, &["--x".into(), "1".into()]).is_err());
+        assert!(read_field_flags(analytics, &["--x", "1"]).is_err());
         Ok(())
     }
 

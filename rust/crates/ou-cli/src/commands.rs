@@ -4,6 +4,12 @@
 //! subcommands (`#13728`).
 
 use crate::client::{AdminDoctorHealthResponse, ApiClient};
+use crate::color::color_enabled;
+use crate::commander::{
+    read_command, read_group, split_operands, CommandSpec, Given, GroupReading, OptionSpec, Parsed,
+    Reading,
+};
+use crate::commandline::read_root_options;
 use crate::config::{
     mask_api_key, validate_instance_url, CliContext, ConfigManager, CredentialFlags,
 };
@@ -15,17 +21,19 @@ use crate::error::{is_json_requested, CliError, CliExitCode, ErrorContext};
 use crate::output::{format_json, format_value, render_grid, DisplayOptions, OutputFormat};
 use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
-    default_select_for, describe_fields, find_resource, parse_dynamic_field_flags,
-    parse_friendly_number, read_with_auto_strip, resolve_user_id_by_email, ActionSpecKind,
-    ResourceDescriptor, ResourceModelType,
+    default_select_for, describe_fields, field_flag_options, find_person_id_by_email,
+    friendly_id_query, is_valid_uuid, normalize_person_email, parse_dynamic_field_flags,
+    person_fields, read_with_auto_strip, ActionSpecKind, FriendlyIdColumns, ResourceDescriptor,
+    ResourceModelType,
 };
 use crate::telemetry::{
     build_change_event, dsym_upload_retry_wait_seconds, evaluate_server_health_verdict,
     generate_completion_script, normalize_log_severity, parse_key_value_attributes, parse_since,
     trim_dbt_manifest, trim_dbt_run_results, DSYM_UPLOAD_MAX_ATTEMPTS,
 };
+use crate::v8_json::json_parse_error;
 use chrono::Utc;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use ou_config::EnvSource;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -72,6 +80,8 @@ pub struct CliRuntime {
     pub config: ConfigManager,
     /// Whether stdout is an interactive TTY.
     pub stdout_is_tty: bool,
+    /// Whether stderr is an interactive TTY (`process.stderr.isTTY`).
+    pub stderr_is_tty: bool,
     /// Optional piped stdin text (for `--api-key-stdin` or interactive confirmations).
     pub stdin_data: Option<String>,
     /// CLI version string (defaults to workspace package version).
@@ -90,6 +100,7 @@ impl CliRuntime {
             env,
             config,
             stdout_is_tty,
+            stderr_is_tty: false,
             stdin_data: None,
             cli_version: env!("CARGO_PKG_VERSION").to_string(),
             retry_wait_unit: Duration::from_secs(1),
@@ -114,8 +125,7 @@ pub struct CliOutput {
 #[command(
     name = "oneuptime",
     version,
-    about = "OneUptime CLI - Manage your OneUptime resources from the command line",
-    allow_external_subcommands = true
+    about = "OneUptime CLI - Manage your OneUptime resources from the command line"
 )]
 pub struct RootCli {
     /// API key (overrides config/env).
@@ -211,9 +221,6 @@ pub enum RootSubcommand {
     },
     /// Print CLI version and configured endpoint (Phase 0 compatibility alias).
     Info,
-    /// Dynamic API resource command (e.g. `incident list`, `monitor create`, ...).
-    #[command(external_subcommand)]
-    Resource(Vec<String>),
 }
 
 /// Arguments for `oneuptime login`.
@@ -377,13 +384,13 @@ pub enum DbtSubcommand {
     Upload {
         /// dbt target directory (default `target`).
         #[arg(long = "target-path", default_value = "target")]
-        target_path: PathBuf,
+        target_path: String,
         /// Explicit path to `manifest.json`.
         #[arg(long)]
-        manifest: Option<PathBuf>,
+        manifest: Option<String>,
         /// Explicit path to `run_results.json`.
         #[arg(long = "run-results")]
-        run_results: Option<PathBuf>,
+        run_results: Option<String>,
         /// Optional dbt project name override.
         #[arg(long)]
         project: Option<String>,
@@ -488,65 +495,94 @@ pub enum CloudCostSubcommand {
 /// Executes a full CLI invocation and returns captured stdout, stderr, and exit code.
 pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
     let raw_json_err = is_json_requested(args);
-    let parsed = match RootCli::try_parse_from(args) {
-        Ok(cli) => cli,
-        Err(e) => {
-            use clap::error::ErrorKind;
-            if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
-                return CliOutput {
-                    stdout: e.to_string(),
-                    stderr: String::new(),
-                    exit_code: CliExitCode::Success,
-                };
-            }
-            let cli_err = CliError::new(e.to_string().trim().to_string());
-            // `isColorDisabled`: NO_COLOR, or --no-color anywhere on the command line, which
-            // holds even when the command line itself could not be read.
-            let use_color = runtime.stdout_is_tty
-                && runtime.env.get("NO_COLOR").is_none()
-                && !args.iter().any(|arg| arg == "--no-color");
+    // Read from the whole command line, as Node reads `process.argv`: it holds even when the
+    // command line itself could not be read.
+    let use_color = color_enabled(args, &runtime.env, runtime.stdout_is_tty);
+    // The root program's options, wherever they stand: commander refuses a bad one before
+    // anything else, in its own words, on standard error alone.
+    let line = match read_root_options(args) {
+        Ok(line) => line,
+        Err(message) => {
             return CliOutput {
                 stdout: String::new(),
-                stderr: cli_err.format_stderr(raw_json_err, use_color),
-                exit_code: cli_err.exit_code(),
+                stderr: message,
+                exit_code: CliExitCode::GeneralError,
+            }
+        }
+    };
+    if line.options.version {
+        return CliOutput {
+            stdout: runtime.cli_version.clone(),
+            stderr: String::new(),
+            exit_code: CliExitCode::Success,
+        };
+    }
+    let catalog = build_resource_catalog();
+    let command = match walk_command_line(&line.rest, &catalog) {
+        Walked::Printed(text, exit_code) => {
+            let (stdout, stderr) = if exit_code == CliExitCode::Success {
+                (text, String::new())
+            } else {
+                (String::new(), text)
             };
+            return CliOutput {
+                stdout,
+                stderr,
+                exit_code,
+            };
+        }
+        Walked::Resource(resource, subcommand, parsed) => {
+            Command::Resource(resource, subcommand, parsed)
+        }
+        Walked::Clap(words) => {
+            let command_args: Vec<String> = args.iter().take(1).cloned().chain(words).collect();
+            match RootCli::try_parse_from(&command_args) {
+                Ok(cli) => Command::Own(Box::new(cli.command)),
+                Err(e) => {
+                    let cli_err = CliError::new(e.to_string().trim().to_string());
+                    return CliOutput {
+                        stdout: String::new(),
+                        stderr: cli_err.format_stderr(raw_json_err, use_color),
+                        exit_code: cli_err.exit_code(),
+                    };
+                }
+            }
         }
     };
 
-    let display = match DisplayOptions::resolve(
-        parsed.output.as_deref(),
-        parsed.json,
-        parsed.quiet,
-        parsed.no_color,
+    let options = line.options;
+    let display = DisplayOptions::resolve(
+        options.output,
+        options.json,
+        options.quiet,
+        use_color,
         runtime.stdout_is_tty,
-        &runtime.env,
-    ) {
-        Ok(d) => d,
-        Err(msg) => {
-            let err = CliError::new(msg);
-            return CliOutput {
-                stdout: String::new(),
-                stderr: err.format_stderr(raw_json_err, false),
-                exit_code: err.exit_code(),
-            };
-        }
-    };
+    );
 
     let cred_flags = CredentialFlags {
-        api_key: parsed.api_key.clone(),
-        url: parsed.url.clone(),
-        context: parsed.context.clone(),
+        api_key: options.api_key,
+        url: options.url,
+        context: options.context,
     };
 
     let mut stderr_lines: Vec<String> = Vec::new();
-    let result = dispatch(
-        parsed.command,
-        &cred_flags,
-        display,
-        runtime,
-        &mut stderr_lines,
-    )
-    .await;
+    let result = match command {
+        Command::Own(command) => {
+            dispatch(*command, &cred_flags, display, runtime, &mut stderr_lines).await
+        }
+        Command::Resource(resource, subcommand, parsed) => {
+            cmd_dynamic_resource(
+                resource,
+                &subcommand,
+                &parsed,
+                &cred_flags,
+                display,
+                runtime,
+                &mut stderr_lines,
+            )
+            .await
+        }
+    };
 
     match result {
         Ok((stdout, exit_code)) => CliOutput {
@@ -565,6 +601,450 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
                 exit_code: err.exit_code(),
             }
         }
+    }
+}
+
+/// The root program's long flags, which commander offers as guesses at an unknown option at
+/// every level.
+const ROOT_LONG_FLAGS: &[&str] = &[
+    "--version",
+    "--api-key",
+    "--url",
+    "--context",
+    "--output",
+    "--json",
+    "--quiet",
+    "--no-color",
+    "--help",
+];
+
+/// `createOutputOption` and `createJsonOption`, which every command that prints takes.
+const OUTPUT_OPTIONS: [&str; 2] = ["-o, --output <format>", "--json"];
+
+/// A command that runs, with its arguments and options, and those every printing command has.
+fn runs(args: &[&str], options: &[&str]) -> CommandSpec {
+    CommandSpec::new(args, &[options, &OUTPUT_OPTIONS[..]].concat())
+}
+
+/// One of the Node CLI's own commands, as `Program.ts` and its commands register it: one that
+/// runs, or one of subcommands.
+enum CommandTree {
+    Runs(CommandSpec),
+    Of(Vec<(&'static str, CommandSpec)>),
+}
+
+/// The Node CLI's own commands, in the order `Program.ts` registers them, before its
+/// resources.
+fn own_commands() -> Vec<(&'static str, CommandTree)> {
+    vec![
+        (
+            "login",
+            CommandTree::Runs(runs(
+                &["[api-key]", "[instance-url]"],
+                &["--context-name <name>", "--api-key-stdin", "--skip-verify"],
+            )),
+        ),
+        (
+            "context",
+            CommandTree::Of(vec![
+                ("list", runs(&[], &[])),
+                ("use", runs(&["<name>"], &[])),
+                ("current", runs(&[], &[])),
+                ("delete", runs(&["<name>"], &[])),
+            ]),
+        ),
+        ("version", CommandTree::Runs(runs(&[], &[]))),
+        ("whoami", CommandTree::Runs(runs(&[], &["--check"]))),
+        (
+            "resources",
+            CommandTree::Runs(runs(&[], &["--type <type>", "--search <term>"])),
+        ),
+        (
+            "doctor",
+            CommandTree::Runs(runs(
+                &[],
+                &[
+                    "--compose [folder]",
+                    "--kubernetes",
+                    "-n, --namespace <namespace>",
+                    "-r, --release <release>",
+                    "--kube-context <context>",
+                    "--component <component>",
+                    "--all",
+                    "--logs",
+                    "--since <duration>",
+                    "--reference <reference>",
+                    "--fix",
+                    "--yes",
+                    "--bundle",
+                ],
+            )),
+        ),
+        (
+            "logs",
+            CommandTree::Runs(runs(
+                &[],
+                &[
+                    "--service <name>",
+                    "--severity <level>",
+                    "--since <duration>",
+                    "--search <text>",
+                    "--limit <n>",
+                    "-f, --follow",
+                    "--interval <seconds>",
+                ],
+            )),
+        ),
+        ("completion", CommandTree::Runs(runs(&["<shell>"], &[]))),
+        (
+            "deploy",
+            CommandTree::Runs(runs(
+                &[],
+                &[
+                    "--service <name>",
+                    "--service-version <version>",
+                    "--previous-version <version>",
+                    "--commit <sha>",
+                    "--repository <url>",
+                    "--branch <name>",
+                    "--pull-request <number>",
+                    "--environment <name>",
+                    "--title <title>",
+                    "--description <text>",
+                    "--type <type>",
+                    "--time <time>",
+                    "--attribute <key=value...>",
+                    "--ingestion-key <key>",
+                ],
+            )),
+        ),
+        (
+            "dbt",
+            CommandTree::Of(vec![(
+                "upload",
+                runs(
+                    &[],
+                    &[
+                        "--target-path <dir>",
+                        "--manifest <file>",
+                        "--run-results <file>",
+                        "--project <name>",
+                        "--ingestion-key <key>",
+                    ],
+                ),
+            )]),
+        ),
+        (
+            "dsym",
+            CommandTree::Of(vec![(
+                "upload",
+                runs(&["<paths...>"], &["--app <name>", "--ingestion-key <key>"]),
+            )]),
+        ),
+        (
+            "data-checks",
+            CommandTree::Of(vec![(
+                "apply",
+                runs(&["<file>"], &["--dry-run", "--prune"]),
+            )]),
+        ),
+    ]
+}
+
+/// Commander's guesses at an unknown option: the command's long flags, each parent's
+/// (`--help`, for a command of subcommands), and the root program's.
+fn guesses(mut longs: Vec<String>, parents_of_subcommands: usize) -> Vec<String> {
+    longs.extend(std::iter::repeat_n(
+        "--help".to_string(),
+        parents_of_subcommands,
+    ));
+    longs.extend(ROOT_LONG_FLAGS.iter().map(|flag| flag.to_string()));
+    longs
+}
+
+/// What to run, once commander's walk of the command line lets it run.
+enum Command<'a> {
+    /// One of the CLI's own commands, as clap read it.
+    Own(Box<RootSubcommand>),
+    /// A resource's command, with what commander read for it.
+    Resource(&'a ResourceDescriptor, String, Parsed),
+}
+
+/// Where commander's walk of a command line ends.
+enum Walked<'a> {
+    /// Printed as it is: help asked for, on standard output, exit 0; or commander's
+    /// refusal, or the help of a command left without the subcommand it needs, on standard
+    /// error, exit 1.
+    Printed(String, CliExitCode),
+    /// A resource's command, with what commander read for it.
+    Resource(&'a ResourceDescriptor, String, Parsed),
+    /// One of the CLI's own commands, for clap to read from these words: what commander
+    /// read, each option once and with its value joined to it (`--since=-1h`), then `--`
+    /// and the arguments the command takes, so that clap takes what commander took.
+    Clap(Vec<String>),
+}
+
+fn help_on_error(text: String) -> Walked<'static> {
+    Walked::Printed(text, CliExitCode::GeneralError)
+}
+
+fn help_asked(text: String) -> Walked<'static> {
+    Walked::Printed(text, CliExitCode::Success)
+}
+
+/// The help clap writes for the program, or for the command at `path`.
+fn clap_help(path: &[&str]) -> String {
+    let mut root = RootCli::command();
+    root.build();
+    let command = path.iter().fold(&root, |command, name| {
+        command.find_subcommand(name).unwrap_or(command)
+    });
+    command
+        .clone()
+        .render_help()
+        .to_string()
+        .trim_end()
+        .to_string()
+}
+
+/// A resource's subcommands, in the order the API's requests go, and its usage line, which
+/// stands for its help.
+fn resource_subcommands(resource: &ResourceDescriptor) -> Vec<String> {
+    let mut subcommands = resource.operations.clone();
+    subcommands.push("fields".to_string());
+    subcommands.extend(resource.actions.clone());
+    if resource.name == "cloud-cost" {
+        subcommands.extend(["breakdown".to_string(), "export".to_string()]);
+    }
+    subcommands
+}
+
+fn resource_usage(resource: &ResourceDescriptor) -> String {
+    format!(
+        "{}: oneuptime {} <{}>",
+        resource.plural_name,
+        resource.name,
+        resource_subcommands(resource).join("|")
+    )
+}
+
+/// Walks the command line, the root program's options taken out, as commander walks it
+/// down its commands: each command of subcommands sends it on, shows its help, or refuses
+/// it; the command that runs reads its options and arguments, or refuses them.
+fn walk_command_line<'a>(rest: &[String], catalog: &'a [ResourceDescriptor]) -> Walked<'a> {
+    // `info`, which only this CLI has, is clap's alone.
+    if rest.first().is_some_and(|name| name == "info") {
+        return Walked::Clap(rest.to_vec());
+    }
+    let (operands, unknown) = split_operands(rest);
+    let mut own = own_commands();
+    let names: Vec<String> = own
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .chain(catalog.iter().map(|resource| resource.name.clone()))
+        .collect();
+    let index = match read_group(&operands, &unknown, &names, &guesses(Vec::new(), 0)) {
+        GroupReading::Subcommand(index) => index,
+        GroupReading::Help => {
+            // `help <command>`: that command's help; for a command there is none of, the
+            // program's, on standard error.
+            let named = operands.get(1).filter(|_| operands[0] == "help");
+            return match named.map(|name| names.iter().position(|known| known == name)) {
+                None => help_asked(clap_help(&[])),
+                Some(None) => help_on_error(clap_help(&[])),
+                Some(Some(index)) if index < own.len() => help_asked(clap_help(&[&names[index]])),
+                Some(Some(index)) => help_asked(resource_usage(&catalog[index - own.len()])),
+            };
+        }
+        GroupReading::HelpOnError => return help_on_error(clap_help(&[])),
+        GroupReading::Refused(words) => return help_on_error(words),
+    };
+    let operands = &operands[1..];
+    if index < own.len() {
+        let (name, tree) = own.swap_remove(index);
+        return walk_own_command(name, tree, operands, &unknown);
+    }
+    let resource = &catalog[index - own.len()];
+    let subcommands = resource_subcommands(resource);
+    let subcommand = match read_group(operands, &unknown, &subcommands, &guesses(Vec::new(), 1)) {
+        GroupReading::Subcommand(index) => subcommands[index].as_str(),
+        GroupReading::Help => return help_asked(resource_usage(resource)),
+        GroupReading::HelpOnError => return help_on_error(resource_usage(resource)),
+        GroupReading::Refused(words) => return help_on_error(words),
+    };
+    let spec = resource_command(resource, subcommand);
+    match read_command(
+        &operands[1..],
+        &unknown,
+        &spec,
+        &guesses(spec.long_flags(), 1),
+    ) {
+        Reading::Runs(parsed) if matches!(subcommand, "breakdown" | "export") => {
+            Walked::Clap(clap_words(&["cloud-cost", subcommand], &spec, &parsed))
+        }
+        Reading::Runs(parsed) => Walked::Resource(resource, subcommand.to_string(), parsed),
+        Reading::Help => help_asked(resource_usage(resource)),
+        Reading::Refused(words) => help_on_error(words),
+    }
+}
+
+/// The walk on through one of the CLI's own commands.
+fn walk_own_command(
+    name: &str,
+    tree: CommandTree,
+    operands: &[String],
+    unknown: &[String],
+) -> Walked<'static> {
+    let (path, spec, operands, parents) = match tree {
+        CommandTree::Runs(spec) => (vec![name], spec, operands, 0),
+        CommandTree::Of(mut subcommands) => {
+            let names: Vec<String> = subcommands
+                .iter()
+                .map(|(name, _)| name.to_string())
+                .collect();
+            let index = match read_group(operands, unknown, &names, &guesses(Vec::new(), 1)) {
+                GroupReading::Subcommand(index) => index,
+                GroupReading::Help => return help_asked(clap_help(&[name])),
+                GroupReading::HelpOnError => return help_on_error(clap_help(&[name])),
+                GroupReading::Refused(words) => return help_on_error(words),
+            };
+            let (sub, spec) = subcommands.swap_remove(index);
+            (vec![name, sub], spec, &operands[1..], 1)
+        }
+    };
+    match read_command(
+        operands,
+        unknown,
+        &spec,
+        &guesses(spec.long_flags(), parents),
+    ) {
+        Reading::Runs(parsed) => Walked::Clap(clap_words(&path, &spec, &parsed)),
+        Reading::Help => help_asked(clap_help(&path)),
+        Reading::Refused(words) => help_on_error(words),
+    }
+}
+
+/// What commander read, in words clap takes the same way: the command's path; each option
+/// given, once, its value joined to its long flag; then `--` and the operands the command
+/// has arguments for (commander lets more by, and clap would refuse them).
+fn clap_words(path: &[&str], spec: &CommandSpec, parsed: &Parsed) -> Vec<String> {
+    let mut words: Vec<String> = path.iter().map(|name| name.to_string()).collect();
+    for flags in spec.options.iter().map(|option| option.flags.as_str()) {
+        let Some(flag) = flags.split([' ', ',']).find(|part| part.starts_with("--")) else {
+            continue;
+        };
+        match parsed.given(flag) {
+            None => {}
+            Some(Given::Flag) => words.push(flag.to_string()),
+            Some(Given::Text(value)) => words.push(format!("{flag}={value}")),
+            Some(Given::Texts(values)) => {
+                words.extend(values.iter().map(|value| format!("{flag}={value}")))
+            }
+        }
+    }
+    words.push("--".to_string());
+    let variadic = spec.args.last().is_some_and(|arg| arg.variadic());
+    let taken = if variadic {
+        parsed.operands.len()
+    } else {
+        spec.args.len()
+    };
+    words.extend(parsed.operands.iter().take(taken).cloned());
+    words
+}
+
+/// The cloud-cost periods `CloudCostCommands.ts` offers.
+const CLOUD_COST_PERIODS: [&str; 4] = ["this-month", "last-month", "last-week", "last-30-days"];
+
+/// A resource's command, as `ResourceCommands.ts`, `ActionCommands.ts` and
+/// `CloudCostCommands.ts` register it: one of the resource's subcommands.
+fn resource_command(resource: &ResourceDescriptor, name: &str) -> CommandSpec {
+    let is_database = resource.model_type == ResourceModelType::Database;
+    match name {
+        "list" => {
+            let spec = runs(
+                &[],
+                &[
+                    "--query <json>",
+                    "--limit <n>",
+                    "--skip <n>",
+                    "--sort <json>",
+                    "--fields <names>",
+                ],
+            );
+            if is_database {
+                spec.with(OptionSpec::new("--all").conflicts(&["--limit", "--skip"]))
+            } else {
+                spec
+            }
+        }
+        "get" => runs(&["<id>"], &["--fields <names>"]),
+        "create" | "update" => {
+            let args: &[&str] = if name == "update" { &["<id>"] } else { &[] };
+            field_flag_options(resource).iter().fold(
+                runs(args, &["--data <json>", "--file <path>"]),
+                |spec, flags| spec.with(OptionSpec::new(flags)),
+            )
+        }
+        "delete" => {
+            let mut options = vec!["--force", "-y, --yes"];
+            if resource.pg_table.map(|table| table.table_name) == Some("CustomRole") {
+                options.extend([
+                    "--workflows-run-as <value>",
+                    "--workflows-run-as-custom-role-id <id>",
+                ]);
+            }
+            runs(&["<id>"], &options)
+        }
+        "count" => runs(&[], &["--query <json>"]),
+        "count-by-group" => {
+            runs(&[], &["--query <json>"]).with(OptionSpec::new("--group-by <fields>").mandatory())
+        }
+        "fields" => runs(&[], &[]),
+        "add-note" => {
+            let public = resource
+                .action_spec
+                .is_some_and(ActionSpecKind::supports_public_note);
+            runs(&["<id>"], if public { &["--public"] } else { &[] })
+                .with(OptionSpec::new("--note <markdown>").mandatory())
+        }
+        "breakdown" => runs(
+            &[],
+            &[
+                "--tag-key <key>",
+                "--view <id>",
+                "--start-date <date>",
+                "--end-date <date>",
+                "--account <id...>",
+                "--currency <code>",
+                "--no-compare",
+                "--csv",
+            ],
+        )
+        .with(OptionSpec::new("--by <dimension>").choices(&[
+            "service",
+            "region",
+            "account",
+            "resource",
+            "environment",
+            "app",
+            "tag",
+            "group",
+        ]))
+        .with(OptionSpec::new("--period <period>").choices(&CLOUD_COST_PERIODS))
+        .with(OptionSpec::new("--basis <basis>").choices(&["billed", "amortized", "net"])),
+        "export" => runs(
+            &[],
+            &[
+                "--start-date <date>",
+                "--end-date <date>",
+                "--account <id...>",
+                "--file <path>",
+            ],
+        )
+        .with(OptionSpec::new("--period <period>").choices(&CLOUD_COST_PERIODS)),
+        // acknowledge, resolve, start and end
+        _ => runs(&["<id>"], &[]),
     }
 }
 
@@ -623,12 +1103,13 @@ async fn dispatch(
         RootSubcommand::CloudCost { action } => {
             cmd_cloud_cost(action, cred_flags, display, runtime).await
         }
-        RootSubcommand::Resource(tokens) => {
-            cmd_dynamic_resource(&tokens, cred_flags, display, runtime, stderr_lines).await
-        }
     }
 }
 
+/// `oneuptime login`, as `ConfigCommands.ts` runs it without a terminal to prompt on: the
+/// instance URL from the argument, `--url` or `ONEUPTIME_URL`; the key from standard input,
+/// the argument, `--api-key` or `ONEUPTIME_API_KEY`, the first one given, trimmed; checked
+/// against the instance unless `--skip-verify`; saved and made current.
 async fn cmd_login(
     args: LoginArgs,
     cred_flags: &CredentialFlags,
@@ -636,52 +1117,63 @@ async fn cmd_login(
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let raw_url = args
-        .positional_url
-        .as_deref()
-        .or(cred_flags.url.as_deref())
-        .map(ToOwned::to_owned)
-        .or_else(|| runtime.env.get_non_empty("ONEUPTIME_URL"))
-        .unwrap_or_else(|| "https://oneuptime.com".to_string());
-    let api_url = validate_instance_url(&raw_url).map_err(CliError::new)?;
-
-    let passed_key_in_argv = args.positional_api_key.is_some() || cred_flags.api_key.is_some();
-    let api_key = if args.api_key_stdin {
-        runtime
-            .stdin_data
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .ok_or_else(|| CliError::new("No API key provided on stdin."))?
-    } else if let Some(k) = args
-        .positional_api_key
-        .as_deref()
-        .or(cred_flags.api_key.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        k.to_string()
-    } else if let Some(k) = runtime.env.get_non_empty("ONEUPTIME_API_KEY") {
-        k
-    } else {
+    // `instanceUrlArg || globalUrl || process.env["ONEUPTIME_URL"] || ""`: an empty one is
+    // none, and the one taken is trimmed.
+    let resolved_url = [
+        args.positional_url.as_deref(),
+        cred_flags.url.as_deref(),
+        runtime.env.get("ONEUPTIME_URL"),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|url| !url.is_empty())
+    .map(ou_config::js::trim)
+    .unwrap_or_default();
+    if resolved_url.is_empty() {
         return Err(CliError::new(
-            "API key is required. Pass --api-key-stdin, set ONEUPTIME_API_KEY, or pass an API key.",
+            "Instance URL is required. Pass --url <url>, set ONEUPTIME_URL, or run `oneuptime login` interactively.",
         ));
-    };
+    }
+    let api_url = validate_instance_url(resolved_url).map_err(CliError::new)?;
 
-    if passed_key_in_argv && runtime.stdout_is_tty && !display.is_structured_requested() {
-        stderr_lines.push(
-            "Warning: Passing API key on the command line may expose it in shell history. Prefer --api-key-stdin or ONEUPTIME_API_KEY."
-                .to_string(),
-        );
+    // The first key given is taken, trimmed, even when nothing is left of it.
+    let (api_key, passed_key_in_argv) = if args.api_key_stdin {
+        let stdin = runtime.stdin_data.as_deref().unwrap_or_default();
+        (ou_config::js::trim(stdin).to_string(), false)
+    } else if let Some(key) = [
+        args.positional_api_key.as_deref(),
+        cred_flags.api_key.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|key| !key.is_empty())
+    {
+        (ou_config::js::trim(key).to_string(), true)
+    } else {
+        let key = runtime.env.get("ONEUPTIME_API_KEY").unwrap_or_default();
+        (ou_config::js::trim(key).to_string(), false)
+    };
+    if api_key.is_empty() {
+        return Err(CliError::new(
+            "API key is required. Run `oneuptime login` interactively, pass --api-key-stdin, or set ONEUPTIME_API_KEY.",
+        ));
+    }
+
+    if passed_key_in_argv && !display.is_structured_requested() && runtime.stderr_is_tty {
+        stderr_lines.push(crate::color::warning(
+            "Passing an API key as a command argument can expose it in shell history or process listings. Prefer interactive `oneuptime login`, `--api-key-stdin`, or ONEUPTIME_API_KEY.",
+            display.use_color,
+        ));
     }
 
     let mut verified = false;
-    let mut project: Option<Value> = None;
+    let mut project: Option<(String, String)> = None;
     if !args.skip_verify {
         let client = ApiClient::new(&api_url, &api_key)?;
-        project = client.read_key_project().await?;
+        project = client
+            .read_key_project()
+            .await?
+            .map(|row| key_project(&row));
         verified = true;
     }
 
@@ -698,26 +1190,67 @@ async fn cmd_login(
         .set_current_context(&args.context_name)
         .map_err(CliError::new)?;
 
-    let mut payload = json!({
-        "name": args.context_name,
-        "apiUrl": api_url,
-        "isCurrent": true,
-        "verified": verified,
-    });
-    if let Some(p) = project {
-        payload["project"] = p;
-    }
-
     if display.is_structured_requested() {
-        Ok((format_value(&payload, display), CliExitCode::Success))
-    } else {
-        Ok((
-            format!(
-                "Logged in to {api_url} (context \"{}\").",
-                args.context_name
-            ),
-            CliExitCode::Success,
-        ))
+        let mut payload = json!({
+            "name": args.context_name,
+            "apiUrl": api_url,
+            "isCurrent": true,
+            "verified": verified,
+        });
+        if let Some((id, name)) = &project {
+            payload["project"] = json!({ "_id": id, "name": name });
+        }
+        return Ok((format_value(&payload, display), CliExitCode::Success));
+    }
+    let mut lines = vec![crate::color::success(
+        &format!(
+            "Logged in successfully. Context \"{}\" is now active.",
+            args.context_name
+        ),
+        display.use_color,
+    )];
+    // Without a terminal to prompt on, the details follow only a project the key read.
+    if let (true, Some((id, name))) = (verified, &project) {
+        lines.push(format!("Context: {}", args.context_name));
+        lines.push(format!("Host:    {api_url}"));
+        lines.push(if name.is_empty() {
+            format!("Project: {id}")
+        } else {
+            format!("Project: {name} ({id})")
+        });
+    }
+    Ok((lines.join("\n"), CliExitCode::Success))
+}
+
+/// `readKeyProject`'s project from the first row it read: its `_id`, as text or the `value`
+/// it wraps, and `String(first.name || "")`.
+fn key_project(row: &Value) -> (String, String) {
+    let id = match row.get("_id") {
+        Some(Value::String(id)) => id.clone(),
+        other => js_string_or_empty(other.and_then(|id| id.get("value"))),
+    };
+    (id, js_string_or_empty(row.get("name")))
+}
+
+/// `String(value || "")`: nothing for a missing or falsy value, else `js_string`.
+fn js_string_or_empty(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => String::new(),
+        Some(Value::Number(number)) if number.as_f64() == Some(0.0) => String::new(),
+        Some(other) => js_string(other),
+    }
+}
+
+/// `String(value)` for a JSON value: an array's items joined with `,`, a missing one as
+/// nothing, and any object as `[object Object]`.
+fn js_string(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items.iter().map(js_string).collect::<Vec<_>>().join(","),
+        Value::Object(_) => "[object Object]".to_string(),
     }
 }
 
@@ -1486,6 +2019,9 @@ async fn cmd_deploy(
     Ok((msg, CliExitCode::Success))
 }
 
+/// `oneuptime dbt upload`, as `DbtCommands.ts` runs it: the instance and the ingestion key
+/// first, then the artifacts, each read as `readDbtArtifact` reads it, then the upload and the
+/// summary of what OneUptime matched and recorded.
 async fn cmd_dbt(
     action: DbtSubcommand,
     cred_flags: &CredentialFlags,
@@ -1500,34 +2036,24 @@ async fn cmd_dbt(
         ingestion_key,
     } = action;
 
-    let read_artifact =
-        |explicit: Option<&PathBuf>, default_name: &str| -> Result<Option<Value>, CliError> {
-            if let Some(p) = explicit {
-                let raw = fs::read_to_string(p)
-                    .map_err(|e| CliError::new(format!("Failed reading {}: {e}", p.display())))?;
-                let val = serde_json::from_str(&raw)
-                    .map_err(|e| CliError::new(format!("Invalid JSON in {}: {e}", p.display())))?;
-                return Ok(Some(val));
-            }
-            let default_path = target_path.join(default_name);
-            if !default_path.exists() {
-                return Ok(None);
-            }
-            let raw = fs::read_to_string(&default_path).map_err(|e| {
-                CliError::new(format!("Failed reading {}: {e}", default_path.display()))
-            })?;
-            let val = serde_json::from_str(&raw).map_err(|e| {
-                CliError::new(format!("Invalid JSON in {}: {e}", default_path.display()))
-            })?;
-            Ok(Some(val))
-        };
+    let base_url = runtime
+        .config
+        .resolve_instance_url(cred_flags, &runtime.env)
+        .map_err(CliError::new)?;
+    let key = ConfigManager::resolve_ingestion_key(ingestion_key.as_deref(), &runtime.env)
+        .map_err(CliError::new)?;
 
-    let manifest_val = read_artifact(manifest.as_ref(), "manifest.json")?;
-    let run_results_val = read_artifact(run_results.as_ref(), "run_results.json")?;
+    // `options.targetPath || "target"`, and a named file only when its name is not empty.
+    let target_path = Some(target_path)
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| "target".to_string());
+    let named = |path: Option<String>| path.filter(|path| !path.is_empty());
+    let manifest_val = read_dbt_artifact(&target_path, named(manifest), "manifest.json")?;
+    let run_results_val = read_dbt_artifact(&target_path, named(run_results), "run_results.json")?;
     if manifest_val.is_none() && run_results_val.is_none() {
-        return Err(CliError::new(
-            "Neither manifest.json nor run_results.json was found. Pass --manifest, --run-results, or --target-path.",
-        ));
+        return Err(CliError::new(format!(
+            "There are no dbt artifacts in {target_path}: run dbt build first, or name them with --manifest and --run-results."
+        )));
     }
 
     let mut payload = Map::new();
@@ -1537,16 +2063,13 @@ async fn cmd_dbt(
     if let Some(r) = run_results_val {
         payload.insert("run_results".to_string(), trim_dbt_run_results(&r));
     }
-    if let Some(ref proj) = project {
-        payload.insert("project".to_string(), Value::String(proj.clone()));
+    let project = project
+        .as_deref()
+        .map(ou_config::js::trim)
+        .unwrap_or_default();
+    if !project.is_empty() {
+        payload.insert("project".to_string(), Value::String(project.to_string()));
     }
-
-    let base_url = runtime
-        .config
-        .resolve_instance_url(cred_flags, &runtime.env)
-        .map_err(CliError::new)?;
-    let key = ConfigManager::resolve_ingestion_key(ingestion_key.as_deref(), &runtime.env)
-        .map_err(CliError::new)?;
 
     let resp = ApiClient::post_ingest(
         &base_url,
@@ -1559,16 +2082,199 @@ async fn cmd_dbt(
     if display.is_json_requested() {
         return Ok((format_json(&resp.body), CliExitCode::Success));
     }
-    let proj_name = resp
-        .body
-        .get("projectName")
-        .and_then(Value::as_str)
-        .or(project.as_deref())
-        .unwrap_or("dbt");
     Ok((
-        format!("Uploaded dbt project {proj_name}."),
+        crate::color::success(&describe_dbt_upload(&resp.body), display.use_color),
         CliExitCode::Success,
     ))
+}
+
+/// `readDbtArtifact`: the file named by its flag, else `default_name` in the target folder
+/// (`path.join`), which may be missing. What is read must be a JSON object.
+fn read_dbt_artifact(
+    target_path: &str,
+    named: Option<String>,
+    default_name: &str,
+) -> Result<Option<Value>, CliError> {
+    let is_named = named.is_some();
+    let file_path = named.unwrap_or_else(|| node_path_join(target_path, default_name));
+    if !std::path::Path::new(&file_path).exists() {
+        if is_named {
+            return Err(CliError::new(format!("There is no file at {file_path}.")));
+        }
+        return Ok(None);
+    }
+    fs::read(&file_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_str::<Value>(&String::from_utf8_lossy(&bytes)).ok())
+        .filter(Value::is_object)
+        .map(Some)
+        .ok_or_else(|| CliError::new(format!("{file_path} is not a JSON file dbt wrote.")))
+}
+
+/// Node's `path.join(dir, file)` on POSIX: the parts joined with `/`, then normalized: empty
+/// and `.` segments dropped, `..` taking the segment before it away.
+fn node_path_join(dir: &str, file: &str) -> String {
+    let joined = format!("{dir}/{file}");
+    let absolute = joined.starts_with('/');
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in joined.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." if segments.last().is_some_and(|last| *last != "..") => {
+                segments.pop();
+            }
+            ".." if absolute => {}
+            other => segments.push(other),
+        }
+    }
+    let path = segments.join("/");
+    if absolute {
+        format!("/{path}")
+    } else {
+        path
+    }
+}
+
+/// `describeDbtUpload`: what OneUptime matched and recorded, as its summary says.
+fn describe_dbt_upload(summary: &Value) -> String {
+    let count = |key: &str| js_number_or_zero(summary.get(key));
+    let mut parts = Vec::new();
+    if count("tables") > 0.0 {
+        parts.push(format!(
+            "{} of {} models, seeds, snapshots and sources matched watched tables",
+            js_number_text(count("matchedTables")),
+            js_number_text(count("tables"))
+        ));
+    }
+    if count("tests") > 0.0 {
+        parts.push(format!(
+            "{} of {} tests are on them",
+            js_number_text(count("matchedTests")),
+            js_number_text(count("tests"))
+        ));
+    }
+    if count("testResults") > 0.0 {
+        parts.push(format!(
+            "{} test results recorded",
+            js_number_text(count("testResults"))
+        ));
+    }
+    if let Some(run) = summary.get("run").filter(|run| js_truthy(run)) {
+        parts.push(
+            if run == "FAIL" {
+                "the build is recorded as failed"
+            } else {
+                "the build is recorded"
+            }
+            .to_string(),
+        );
+    }
+    let project = match summary.get("projectName").filter(|name| js_truthy(name)) {
+        Some(name) => js_string(name),
+        None => "the project".to_string(),
+    };
+    if parts.is_empty() {
+        format!("Uploaded dbt project {project}.")
+    } else {
+        format!("Uploaded dbt project {project}: {}.", parts.join(", "))
+    }
+}
+
+/// Whether JavaScript reads a JSON value as true: all but `null`, `false`, `0` and `""`.
+fn js_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// `Number(value || 0)`: a number as it is, `true` as 1, text (and an array, as its text) as
+/// `Number` reads it, and an object as not a number.
+fn js_number_or_zero(value: Option<&Value>) -> f64 {
+    match value.filter(|value| js_truthy(value)) {
+        None => 0.0,
+        Some(Value::Number(number)) => number.as_f64().unwrap_or(f64::NAN),
+        Some(Value::Bool(_)) => 1.0,
+        Some(Value::Object(_)) => f64::NAN,
+        Some(text_or_list) => js_text_to_number(&js_string(text_or_list)),
+    }
+}
+
+/// `Number(text)`: nothing but white space is 0; `0x`, `0o` and `0b` numbers unsigned;
+/// `Infinity` and decimal numbers with a sign; anything else not a number.
+fn js_text_to_number(text: &str) -> f64 {
+    let text = ou_config::js::trim(text);
+    if text.is_empty() {
+        return 0.0;
+    }
+    let radixes = [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ];
+    if let Some((digits, radix)) = radixes
+        .into_iter()
+        .find_map(|(prefix, radix)| Some((text.strip_prefix(prefix)?, radix)))
+    {
+        return match digits
+            .chars()
+            .map(|ch| ch.to_digit(radix))
+            .collect::<Option<Vec<u32>>>()
+        {
+            Some(values) if !values.is_empty() => values.into_iter().fold(0.0, |number, digit| {
+                number * f64::from(radix) + f64::from(digit)
+            }),
+            _ => f64::NAN,
+        };
+    }
+    match text.strip_prefix(['+', '-']).unwrap_or(text) {
+        "Infinity" if text.starts_with('-') => f64::NEG_INFINITY,
+        "Infinity" => f64::INFINITY,
+        unsigned
+            if unsigned
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b".eE+-".contains(&b)) =>
+        {
+            text.parse().unwrap_or(f64::NAN)
+        }
+        _ => f64::NAN,
+    }
+}
+
+/// A number as JavaScript writes it in a template: whole numbers without a fraction, and
+/// `NaN`, `Infinity` and exponents with their sign as JavaScript spells them.
+fn js_number_text(number: f64) -> String {
+    if number.is_nan() {
+        return "NaN".to_string();
+    }
+    if number.is_infinite() {
+        return if number > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .to_string();
+    }
+    if number == 0.0 {
+        return "0".to_string();
+    }
+    let magnitude = number.abs();
+    if !(1e-6..1e21).contains(&magnitude) {
+        let text = format!("{number:e}");
+        return match text.split_once('e') {
+            Some((mantissa, exponent)) if !exponent.starts_with('-') => {
+                format!("{mantissa}e+{exponent}")
+            }
+            _ => text,
+        };
+    }
+    format!("{number}")
 }
 
 async fn cmd_dsym(
@@ -1855,168 +2561,58 @@ async fn cmd_cloud_cost(
     }
 }
 
+/// Runs a resource's command, with what commander read for it.
 async fn cmd_dynamic_resource(
-    raw_tokens: &[String],
+    resource: &ResourceDescriptor,
+    subcmd: &str,
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let (tokens, effective_creds, effective_display) =
-        extract_trailing_global_flags(raw_tokens, cred_flags, display, runtime)?;
-    let cred_flags = &effective_creds;
-    let display = effective_display;
-
-    let Some(resource_name) = tokens.first() else {
-        return Err(CliError::new("Missing command."));
-    };
-    let catalog = build_resource_catalog();
-    let resource = find_resource(&catalog, resource_name).ok_or_else(|| {
-        CliError::new(format!(
-            "Unknown command \"{resource_name}\". Run `oneuptime resources` to see all available resources."
-        ))
-    })?;
-
-    let Some(subcmd) = tokens.get(1).map(String::as_str) else {
-        let mut all_subs = resource.operations.clone();
-        all_subs.push("fields".to_string());
-        all_subs.extend(resource.actions.clone());
-        return Ok((
-            format!(
-                "{}: oneuptime {} <{}>",
-                resource.plural_name,
-                resource.name,
-                all_subs.join("|")
-            ),
-            CliExitCode::Success,
-        ));
-    };
-
-    let rest = &tokens[2..];
-    let result = match subcmd {
-        "fields" => return cmd_resource_fields(resource, display),
-        "list" => {
-            cmd_resource_list(resource, rest, cred_flags, display, runtime, stderr_lines).await
-        }
-        "get" => cmd_resource_get(resource, rest, cred_flags, display, runtime, stderr_lines).await,
-        "create" => {
-            cmd_resource_create(resource, rest, cred_flags, display, runtime, stderr_lines).await
-        }
-        "update" => {
-            cmd_resource_update(resource, rest, cred_flags, display, runtime, stderr_lines).await
-        }
-        "delete" => cmd_resource_delete(resource, rest, cred_flags, display, runtime).await,
-        "count" => cmd_resource_count(resource, rest, cred_flags, display, runtime).await,
-        "count-by-group" => {
-            cmd_resource_count_by_group(resource, rest, cred_flags, display, runtime, stderr_lines)
-                .await
-        }
-        "acknowledge" | "resolve" | "start" | "end" | "add-note" => {
-            cmd_resource_action(resource, subcmd, rest, cred_flags, display, runtime).await
-        }
-        other => {
-            return Err(CliError::new(format!(
-                "Unknown subcommand \"{other}\" for resource \"{}\".",
-                resource.name
-            )))
-        }
-    };
     // Each operation and action reports its errors as the resource's: `operation` is its
     // name, as Node's `CliOperation` and `CliAction` name them.
-    result.map_err(|error| error.in_command(&resource.name, subcmd))
-}
-
-fn extract_trailing_global_flags(
-    raw_tokens: &[String],
-    base_creds: &CredentialFlags,
-    base_display: DisplayOptions,
-    runtime: &CliRuntime,
-) -> Result<(Vec<String>, CredentialFlags, DisplayOptions), CliError> {
-    let mut kept = Vec::with_capacity(raw_tokens.len());
-    let mut creds = base_creds.clone();
-    let mut output_flag: Option<String> = if base_display.explicit_output {
-        Some(match base_display.format {
-            OutputFormat::Json => "json".to_string(),
-            OutputFormat::Table => "table".to_string(),
-            OutputFormat::Wide => "wide".to_string(),
-            OutputFormat::Yaml => "yaml".to_string(),
-        })
-    } else {
-        None
-    };
-    let mut json_flag = base_display.explicit_json;
-    let mut quiet = base_display.quiet;
-    let mut no_color = !base_display.use_color && runtime.stdout_is_tty;
-
-    let mut i = 0;
-    while i < raw_tokens.len() {
-        let tok = raw_tokens[i].as_str();
-        if tok == "--json" {
-            json_flag = true;
-        } else if tok == "-q" || tok == "--quiet" {
-            quiet = true;
-        } else if tok == "--no-color" {
-            no_color = true;
-        } else if tok == "-o" || tok == "--output" {
-            i += 1;
-            output_flag = Some(
-                raw_tokens
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --output."))?
-                    .clone(),
-            );
-        } else if let Some(val) = tok
-            .strip_prefix("--output=")
-            .or_else(|| tok.strip_prefix("-o="))
-        {
-            output_flag = Some(val.to_string());
-        } else if tok == "--api-key" {
-            i += 1;
-            creds.api_key = Some(
-                raw_tokens
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --api-key."))?
-                    .clone(),
-            );
-        } else if let Some(val) = tok.strip_prefix("--api-key=") {
-            creds.api_key = Some(val.to_string());
-        } else if tok == "--url" {
-            i += 1;
-            creds.url = Some(
-                raw_tokens
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --url."))?
-                    .clone(),
-            );
-        } else if let Some(val) = tok.strip_prefix("--url=") {
-            creds.url = Some(val.to_string());
-        } else if tok == "--context" {
-            i += 1;
-            creds.context = Some(
-                raw_tokens
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --context."))?
-                    .clone(),
-            );
-        } else if let Some(val) = tok.strip_prefix("--context=") {
-            creds.context = Some(val.to_string());
-        } else {
-            kept.push(tok.to_string());
-        }
-        i += 1;
+    let in_command = |error: CliError| error.in_command(&resource.name, subcmd);
+    // The actions: acknowledge, resolve, start, end and add-note.
+    let action = resource
+        .action_spec
+        .filter(|spec| spec.action_names().contains(&subcmd));
+    if let Some(spec) = action {
+        return cmd_resource_action(resource, spec, subcmd, parsed, cred_flags, display, runtime)
+            .await
+            .map_err(in_command);
     }
-
-    let resolved_display = DisplayOptions::resolve(
-        output_flag.as_deref(),
-        json_flag,
-        quiet,
-        no_color,
-        runtime.stdout_is_tty,
-        &runtime.env,
-    )
-    .map_err(CliError::new)?;
-
-    Ok((kept, creds, resolved_display))
+    let result = match subcmd {
+        "list" => {
+            cmd_resource_list(resource, parsed, cred_flags, display, runtime, stderr_lines).await
+        }
+        "get" => {
+            cmd_resource_get(resource, parsed, cred_flags, display, runtime, stderr_lines).await
+        }
+        "create" => {
+            cmd_resource_create(resource, parsed, cred_flags, display, runtime, stderr_lines).await
+        }
+        "update" => {
+            cmd_resource_update(resource, parsed, cred_flags, display, runtime, stderr_lines).await
+        }
+        "delete" => cmd_resource_delete(resource, parsed, cred_flags, display, runtime).await,
+        "count" => cmd_resource_count(resource, parsed, cred_flags, display, runtime).await,
+        "count-by-group" => {
+            cmd_resource_count_by_group(
+                resource,
+                parsed,
+                cred_flags,
+                display,
+                runtime,
+                stderr_lines,
+            )
+            .await
+        }
+        // `fields`, the one subcommand left.
+        _ => return cmd_resource_fields(resource, display),
+    };
+    result.map_err(in_command)
 }
 
 fn cmd_resource_fields(
@@ -2072,92 +2668,30 @@ fn cmd_resource_fields(
 
 async fn cmd_resource_list(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let mut query = json!({});
-    let mut sort = json!({});
-    let mut limit: u64 = 10;
-    let mut skip: u64 = 0;
-    let mut has_limit = false;
-    let mut has_skip = false;
-    let mut fetch_all = false;
-    let mut fields: Option<String> = None;
-
-    let mut i = 0;
-    while i < rest.len() {
-        match rest[i].as_str() {
-            "--query" => {
-                i += 1;
-                let raw = rest
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --query."))?;
-                query = serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?;
-            }
-            "--sort" => {
-                i += 1;
-                let raw = rest
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --sort."))?;
-                sort = serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?;
-            }
-            "--limit" => {
-                i += 1;
-                let raw = rest
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --limit."))?;
-                limit = parse_non_negative_int("--limit", raw)?;
-                has_limit = true;
-            }
-            "--skip" => {
-                i += 1;
-                let raw = rest
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --skip."))?;
-                skip = parse_non_negative_int("--skip", raw)?;
-                has_skip = true;
-            }
-            "--fields" => {
-                i += 1;
-                fields = Some(
-                    rest.get(i)
-                        .ok_or_else(|| CliError::new("Missing value for --fields."))?
-                        .clone(),
-                );
-            }
-            "--all" => fetch_all = true,
-            other => {
-                return Err(CliError::new(format!(
-                    "Unknown option \"{other}\" for list."
-                )))
-            }
-        }
-        i += 1;
-    }
-
-    if fetch_all && (has_limit || has_skip) {
-        return Err(CliError::new(
-            "--all cannot be combined with --limit or --skip.",
-        ));
-    }
-    if fetch_all && resource.model_type == ResourceModelType::Analytics {
-        return Err(CliError::new(
-            "--all is only supported on database resources.",
-        ));
-    }
-
-    let (select, explicit) = match fields.as_deref() {
-        Some(csv) => (build_explicit_select(resource, csv)?, true),
-        None => (default_select_for(resource), false),
-    };
-
+    // In Node's order: the credentials, the select, --query and --sort, and, for a page,
+    // --skip and --limit.
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    let (select, explicit) = select_for(resource, parsed.text("--fields"))?;
+    let query = json_option(parsed, "--query")?;
+    let sort = json_option(parsed, "--sort")?;
+    let fetch_all = parsed.has("--all");
+    let (skip, limit) = if fetch_all {
+        (json!(0), json!(0))
+    } else {
+        (
+            parse_count("--skip", parsed.text("--skip").unwrap_or("0"))?,
+            parse_count("--limit", parsed.text("--limit").unwrap_or("10"))?,
+        )
+    };
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
 
     if fetch_all {
@@ -2213,6 +2747,7 @@ async fn cmd_resource_list(
         let p = api_path.clone();
         let q = query.clone();
         let s = sort.clone();
+        let (skip, limit) = (skip.clone(), limit.clone());
         async move { c.list(&p, q, sel, skip, limit, s).await.map(|r| r.body) }
     })
     .await?;
@@ -2228,42 +2763,18 @@ async fn cmd_resource_list(
 
 async fn cmd_resource_get(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let mut id: Option<String> = None;
-    let mut fields: Option<String> = None;
-    let mut i = 0;
-    while i < rest.len() {
-        if rest[i] == "--fields" {
-            i += 1;
-            fields = Some(
-                rest.get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --fields."))?
-                    .clone(),
-            );
-        } else if id.is_none() {
-            id = Some(rest[i].clone());
-        } else {
-            return Err(CliError::new(format!(
-                "Unexpected argument \"{}\".",
-                rest[i]
-            )));
-        }
-        i += 1;
-    }
-    let record_id = id.ok_or_else(|| CliError::new("Missing required <id> argument."))?;
-    let (select, explicit) = match fields.as_deref() {
-        Some(csv) => (build_explicit_select(resource, csv)?, true),
-        None => (default_select_for(resource), false),
-    };
+    let record_id = parsed.operands[0].clone();
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    let (select, explicit) = select_for(resource, parsed.text("--fields"))?;
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
     let api_path = resource.api_path.clone();
     let rid = record_id.clone();
@@ -2299,56 +2810,25 @@ fn invalid_json_argument(raw: &str) -> CliError {
 
 async fn cmd_resource_create(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let WritePayload {
-        mut data,
-        email_flags,
-    } = parse_write_payload(resource, rest)?;
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    let data = parse_write_payload(resource, parsed)?;
+    if data.is_empty() {
+        return Err(CliError::new(format!(
+            "Give the new {}'s fields: with their flags (`oneuptime {} create --help` lists them), or as JSON with --data or --file.",
+            resource.singular_name, resource.name
+        )));
+    }
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
-
-    let mut misc = Map::new();
-    for (flag, email) in email_flags {
-        let base_col = flag.trim_end_matches("-email");
-        let target_col = if base_col == "user" {
-            "userId".to_string()
-        } else {
-            format!("{}Id", kebab_to_camel(base_col))
-        };
-        if data.contains_key(&target_col) {
-            return Err(CliError::new(format!(
-                "Cannot specify both {target_col} and --{flag}."
-            )));
-        }
-        match resolve_user_id_by_email(&client, &email).await? {
-            Some(uid) => {
-                data.insert(target_col, Value::String(uid));
-            }
-            None if resource.api_path == "/team-member" && target_col == "userId" => {
-                misc.insert("email".to_string(), Value::String(email));
-            }
-            None => {
-                return Err(CliError::api(
-                    404,
-                    format!("No project team member found with email \"{email}\"."),
-                ));
-            }
-        }
-    }
-
-    if data.is_empty() && misc.is_empty() {
-        return Err(CliError::new(
-            "No fields provided. Pass --data, --file, or field flags.",
-        ));
-    }
+    let (data, misc) = resolve_people(&client, resource, data).await?;
 
     let resp = client
         .create(
@@ -2376,53 +2856,27 @@ async fn cmd_resource_create(
 
 async fn cmd_resource_update(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let Some(id) = rest.first().filter(|a| !a.starts_with('-')).cloned() else {
-        return Err(CliError::new("Missing required <id> argument for update."));
-    };
-    let WritePayload {
-        mut data,
-        email_flags,
-    } = parse_write_payload(resource, &rest[1..])?;
+    let id = parsed.operands[0].clone();
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
-
-    for (flag, email) in email_flags {
-        let base_col = flag.trim_end_matches("-email");
-        let target_col = if base_col == "user" {
-            "userId".to_string()
-        } else {
-            format!("{}Id", kebab_to_camel(base_col))
-        };
-        if data.contains_key(&target_col) {
-            return Err(CliError::new(format!(
-                "Cannot specify both {target_col} and --{flag}."
-            )));
-        }
-        let uid = resolve_user_id_by_email(&client, &email)
-            .await?
-            .ok_or_else(|| {
-                CliError::api(
-                    404,
-                    format!("No project team member found with email \"{email}\"."),
-                )
-            })?;
-        data.insert(target_col, Value::String(uid));
-    }
-
+    let data = parse_write_payload(resource, parsed)?;
     if data.is_empty() {
-        return Err(CliError::new(
-            "No fields provided. Pass --data, --file, or field flags.",
-        ));
+        return Err(CliError::new(format!(
+            "Give the fields to change: with their flags (`oneuptime {} update --help` lists them), or as JSON with --data or --file.",
+            resource.name
+        )));
     }
+    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    // An update sends no invitation: what it would invite by is left out.
+    let (data, _) = resolve_people(&client, resource, data).await?;
 
     let resp = client
         .update(&resource.api_path, &id, Value::Object(data))
@@ -2447,46 +2901,17 @@ async fn cmd_resource_update(
 
 async fn cmd_resource_delete(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
-    let mut id: Option<String> = None;
-    let mut force = false;
-    let mut workflows_run_as: Option<String> = None;
-    let mut custom_role_id: Option<String> = None;
-
-    let mut i = 0;
-    while i < rest.len() {
-        match rest[i].as_str() {
-            "--force" | "-y" | "--yes" => force = true,
-            "--workflows-run-as" => {
-                i += 1;
-                workflows_run_as = rest.get(i).cloned();
-            }
-            "--workflows-run-as-custom-role-id" => {
-                i += 1;
-                custom_role_id = rest.get(i).cloned();
-            }
-            tok if !tok.starts_with('-') && id.is_none() => id = Some(tok.to_string()),
-            other => {
-                return Err(CliError::new(format!(
-                    "Unknown option \"{other}\" for delete."
-                )));
-            }
-        }
-        i += 1;
-    }
-
-    let record_id =
-        id.ok_or_else(|| CliError::new("Missing required <id> argument for delete."))?;
+    let record_id = parsed.operands[0].clone();
+    let force = parsed.has("--force") || parsed.has("--yes");
+    let workflows_run_as = parsed.text("--workflows-run-as");
+    let custom_role_id = parsed.text("--workflows-run-as-custom-role-id");
     let misc = if resource.api_path == "/custom-role" {
-        build_custom_role_delete_choices(
-            &record_id,
-            workflows_run_as.as_deref(),
-            custom_role_id.as_deref(),
-        )?
+        build_custom_role_delete_choices(&record_id, workflows_run_as, custom_role_id)?
     } else {
         None
     };
@@ -2564,32 +2989,16 @@ async fn cmd_resource_delete(
 
 async fn cmd_resource_count(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
-    let mut query = json!({});
-    let mut i = 0;
-    while i < rest.len() {
-        if rest[i] == "--query" {
-            i += 1;
-            let raw = rest
-                .get(i)
-                .ok_or_else(|| CliError::new("Missing value for --query."))?;
-            query = serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?;
-        } else {
-            return Err(CliError::new(format!(
-                "Unknown option \"{}\" for count.",
-                rest[i]
-            )));
-        }
-        i += 1;
-    }
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    let query = json_option(parsed, "--query")?;
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
     let resp = client.count(&resource.api_path, query).await?;
     let val = resp.body.get("count").cloned().unwrap_or(resp.body);
@@ -2598,38 +3007,13 @@ async fn cmd_resource_count(
 
 async fn cmd_resource_count_by_group(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let mut query = json!({});
-    let mut group_by_csv: Option<String> = None;
-    let mut i = 0;
-    while i < rest.len() {
-        match rest[i].as_str() {
-            "--group-by" => {
-                i += 1;
-                group_by_csv = rest.get(i).cloned();
-            }
-            "--query" => {
-                i += 1;
-                let raw = rest
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --query."))?;
-                query = serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?;
-            }
-            other => {
-                return Err(CliError::new(format!(
-                    "Unknown option \"{other}\" for count-by-group."
-                )));
-            }
-        }
-        i += 1;
-    }
-
-    let csv = group_by_csv.ok_or_else(|| CliError::new("--group-by is required."))?;
+    let csv = parsed.text("--group-by").unwrap_or_default();
     let mut fields = Vec::new();
     let mut seen = BTreeSet::new();
     for f in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -2653,6 +3037,7 @@ async fn cmd_resource_count_by_group(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    let query = json_option(parsed, "--query")?;
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
     let resp = client
         .count_by_group(&resource.api_path, query, Value::Object(group_by))
@@ -2678,62 +3063,22 @@ async fn cmd_resource_count_by_group(
 
 async fn cmd_resource_action(
     resource: &ResourceDescriptor,
+    spec: ActionSpecKind,
     action: &str,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
-    let spec = resource.action_spec.ok_or_else(|| {
-        CliError::new(format!(
-            "Action \"{action}\" is not supported on resource \"{}\".",
-            resource.name
-        ))
-    })?;
-    if !spec.action_names().contains(&action) {
-        return Err(CliError::new(format!(
-            "Action \"{action}\" is not supported on resource \"{}\".",
-            resource.name
-        )));
-    }
-
-    let Some(raw_id) = rest.first().filter(|s| !s.starts_with('-')).cloned() else {
-        return Err(CliError::new(format!(
-            "Missing required <id> for {action}."
-        )));
-    };
-
-    // Validate add-note flags up front before touching the network.
-    let mut parsed_note: Option<(String, bool)> = None;
-    if action == "add-note" {
-        let mut note: Option<String> = None;
-        let mut is_public = false;
-        let mut i = 1;
-        while i < rest.len() {
-            match rest[i].as_str() {
-                "--note" => {
-                    i += 1;
-                    note = rest.get(i).cloned();
-                }
-                "--public" => {
-                    if !spec.supports_public_note() {
-                        return Err(CliError::new(format!(
-                            "--public is not supported on {} add-note.",
-                            resource.name
-                        )));
-                    }
-                    is_public = true;
-                }
-                other => return Err(CliError::new(format!("Unknown option \"{other}\"."))),
-            }
-            i += 1;
+    let raw_id = parsed.operands[0].clone();
+    // `add-note`: the note as given, which is more than blanks.
+    let parsed_note = match parsed.text("--note") {
+        Some(note) if ou_config::js::trim(note).is_empty() => {
+            return Err(CliError::new("--note needs the note's text."));
         }
-        let body_md = note
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| CliError::new("--note is required and cannot be blank."))?;
-        parsed_note = Some((body_md, is_public));
-    }
+        Some(note) => Some((note.to_string(), parsed.has("--public"))),
+        None => None,
+    };
 
     let creds = runtime
         .config
@@ -2741,9 +3086,8 @@ async fn cmd_resource_action(
         .map_err(CliError::new)?;
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
 
-    // Resolve friendly ID (e.g. INC-18) -> UUID
-    let (record_id, current_state_id) =
-        resolve_action_target(&client, resource, spec, &raw_id).await?;
+    let record_id =
+        resolve_record_id(&client, resource, spec.friendly_id_columns(), &raw_id).await?;
     let (state_path, timeline_path, internal_note_path, public_note_path) =
         spec.related_api_paths();
 
@@ -2789,6 +3133,20 @@ async fn cmd_resource_action(
     }
 
     // State transition: acknowledge / resolve / start / end
+    let (current_state_col, _) = spec.state_id_field();
+    let record = client
+        .read(
+            &resource.api_path,
+            &record_id,
+            json!({ "_id": true, current_state_col: true }),
+        )
+        .await?;
+    let current_state_id = record
+        .body
+        .get(current_state_col)
+        .and_then(|v| v.get("value").or(Some(v)))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
     let states_resp = client
         .list(
             state_path,
@@ -2894,172 +3252,295 @@ async fn cmd_resource_action(
     Ok((summary, CliExitCode::Success))
 }
 
-async fn resolve_action_target(
+/// `resolveRecordId` in `packages/CLI/Commands/ActionCommands.ts`: a UUID as it is; a
+/// friendly ID (`INC-18`, `#18`, `18`) by the one record it finds; else Node's refusal.
+/// Node runs it only for actions, whose resources all have friendly IDs: its refusal of a
+/// resource without them (`"x" is not an ID.`) is never given.
+async fn resolve_record_id(
     client: &ApiClient,
     resource: &ResourceDescriptor,
-    spec: ActionSpecKind,
-    raw_id: &str,
-) -> Result<(String, Option<String>), CliError> {
-    let (current_state_col, _) = spec.state_id_field();
-    if let Some(num) = parse_friendly_number(spec, raw_id) {
-        let number_col = match spec {
-            ActionSpecKind::Incident => "incidentNumber",
-            ActionSpecKind::Alert => "alertNumber",
-            ActionSpecKind::IncidentEpisode => "episodeNumber",
-            ActionSpecKind::AlertEpisode => "episodeNumber",
-            ActionSpecKind::ScheduledMaintenance => "scheduledMaintenanceNumber",
-        };
-        let resp = client
-            .list(
-                &resource.api_path,
-                json!({ number_col: num }),
-                json!({ "_id": true, current_state_col: true }),
-                0,
-                1,
-                json!({}),
-            )
-            .await?;
-        let row = resp
-            .body
-            .get("data")
-            .and_then(Value::as_array)
-            .and_then(|a| a.first())
-            .ok_or_else(|| {
-                CliError::api(
-                    404,
-                    format!("{} {raw_id} not found.", resource.singular_name),
-                )
-            })?;
-        let id = row
-            .get("_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let state_id = row
-            .get(current_state_col)
-            .and_then(|v| v.get("value").or(Some(v)))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
-        return Ok((id, state_id));
+    columns: FriendlyIdColumns,
+    id: &str,
+) -> Result<String, CliError> {
+    let trimmed = ou_config::js::trim(id);
+    if is_valid_uuid(trimmed) {
+        return Ok(trimmed.to_string());
     }
-
-    let resp = client
-        .read(
+    let name = &resource.name;
+    let query = friendly_id_query(columns, trimmed).ok_or_else(|| {
+        CliError::new(format!(
+            "\"{id}\" is not a valid ID. Pass a UUID (like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11) or friendly ID (like {}): `oneuptime {name} list` shows them.",
+            columns.example
+        ))
+    })?;
+    let found = client
+        .list(
             &resource.api_path,
-            raw_id,
-            json!({ "_id": true, current_state_col: true }),
+            query,
+            json!({ "_id": true }),
+            0,
+            1,
+            json!({}),
         )
         .await?;
-    let state_id = resp
-        .body
-        .get(current_state_col)
-        .and_then(|v| v.get("value").or(Some(v)))
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    Ok((raw_id.to_string(), state_id))
+    let matched_id = rows_of(&found.body)
+        .first()
+        .map(|row| id_of(row.get("_id")))
+        .unwrap_or_default();
+    if matched_id.is_empty() {
+        return Err(CliError::new(format!(
+            "No {} found with ID \"{trimmed}\". Run `oneuptime {name} list` to see available records.",
+            resource.singular_name
+        )));
+    }
+    Ok(matched_id)
 }
 
-struct WritePayload {
-    data: Map<String, Value>,
-    email_flags: std::collections::BTreeMap<String, String>,
+/// `rowsOf` in `ActionCommands.ts`: a list's rows, whether the answer is them or holds them
+/// as `data`.
+fn rows_of(answer: &Value) -> &[Value] {
+    match answer {
+        Value::Array(rows) => rows,
+        _ => answer
+            .get("data")
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice),
+    }
+}
+
+/// `idOf` in `ActionCommands.ts`: an ID as text, or the `value` or `_id` text it wraps.
+fn id_of(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(id)) => id.clone(),
+        Some(Value::Object(wrapped)) => ["value", "_id"]
+            .iter()
+            .find_map(|key| wrapped.get(*key).and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_string(),
+        _ => String::new(),
+    }
 }
 
 fn parse_write_payload(
     resource: &ResourceDescriptor,
-    rest: &[String],
-) -> Result<WritePayload, CliError> {
+    parsed: &Parsed,
+) -> Result<Map<String, Value>, CliError> {
     let mut base = Map::new();
-    let mut dynamic_tokens = Vec::new();
-    let mut data_arg: Option<String> = None;
-    let mut file_arg: Option<String> = None;
+    let file_arg = parsed.text("--file").map(str::to_string);
+    let data_arg = parsed.text("--data").map(str::to_string);
 
-    let mut i = 0;
-    while i < rest.len() {
-        match rest[i].as_str() {
-            "--data" => {
-                i += 1;
-                data_arg = Some(
-                    rest.get(i)
-                        .ok_or_else(|| CliError::new("Missing value for --data."))?
-                        .clone(),
-                );
-            }
-            "--file" => {
-                i += 1;
-                file_arg = Some(
-                    rest.get(i)
-                        .ok_or_else(|| CliError::new("Missing value for --file."))?
-                        .clone(),
-                );
-            }
-            other => dynamic_tokens.push(other.to_string()),
+    // `readDataOptions`: --file wins, and --data is then not read; an empty one is none.
+    // Whatever `JSON.parse` gives is spread into the fields as JavaScript spreads it.
+    let given = match (
+        file_arg.filter(|path| !path.is_empty()),
+        data_arg.filter(|data| !data.is_empty()),
+    ) {
+        (Some(path), _) => read_json_file(&path)?,
+        (None, Some(raw_data)) => {
+            serde_json::from_str(&raw_data).map_err(|_| invalid_json_argument(&raw_data))?
         }
-        i += 1;
-    }
+        (None, None) => Value::Null,
+    };
+    spread_into(&mut base, given);
 
-    if let Some(raw_data) = data_arg {
-        let parsed: Value =
-            serde_json::from_str(&raw_data).map_err(|_| invalid_json_argument(&raw_data))?;
-        let obj = parsed
-            .as_object()
-            .ok_or_else(|| CliError::new("--data must be a JSON object."))?;
-        for (k, v) in obj {
-            base.insert(k.clone(), v.clone());
-        }
-    }
-    if let Some(path) = file_arg {
-        let raw = fs::read_to_string(&path)
-            .map_err(|e| CliError::new(format!("Failed reading --file {path}: {e}")))?;
-        let parsed: Value = serde_json::from_str(&raw)
-            .map_err(|e| CliError::new(format!("{path} is not valid JSON: {e}")))?;
-        let obj = parsed
-            .as_object()
-            .ok_or_else(|| CliError::new("--file must contain a JSON object."))?;
-        for (k, v) in obj {
-            base.insert(k.clone(), v.clone());
-        }
-    }
-
-    let parsed_dyn = parse_dynamic_field_flags(resource, &dynamic_tokens)?;
+    let parsed_dyn = parse_dynamic_field_flags(resource, parsed)?;
     for (k, v) in parsed_dyn.fields {
         base.insert(k, v);
     }
-    Ok(WritePayload {
-        data: base,
-        email_flags: parsed_dyn.email_fields,
+    Ok(base)
+}
+
+/// `resolvePeople` in `packages/CLI/Utils/People.ts`: the fields with every person named by
+/// address named by ID instead, the companions (`userEmail`, `ownerUserEmails`) taken out;
+/// and, for a team member nobody in the project has the address of, the address to invite,
+/// as the create's `miscDataProps`.
+async fn resolve_people(
+    client: &ApiClient,
+    resource: &ResourceDescriptor,
+    mut data: Map<String, Value>,
+) -> Result<(Map<String, Value>, Map<String, Value>), CliError> {
+    let mut misc = Map::new();
+    for person in person_fields(resource) {
+        let Some(given) = data.remove(&person.email_column_name) else {
+            continue;
+        };
+        if data.contains_key(person.column_name) {
+            return Err(CliError::new(format!(
+                "Give {} or {}, not both: each names the same {}.",
+                person.flag,
+                person.email_flag,
+                if person.is_list { "people" } else { "person" }
+            )));
+        }
+        let given = match given {
+            Value::Array(items) => items,
+            one => vec![one],
+        };
+        let emails: Vec<String> = given
+            .iter()
+            .map(|value| ou_config::js::trim(&js_to_string(value)).to_string())
+            .filter(|email| !email.is_empty())
+            .collect();
+        if !person.is_list {
+            let Some(email) = emails.first() else {
+                return Err(CliError::new(format!(
+                    "{} needs an email address.",
+                    person.email_flag
+                )));
+            };
+            match find_person_id_by_email(client, email).await? {
+                Some(id) => {
+                    data.insert(person.column_name.to_string(), Value::String(id));
+                }
+                None if person.invites_by_email => {
+                    misc.insert(
+                        "email".to_string(),
+                        Value::String(normalize_person_email(email)),
+                    );
+                }
+                None => return Err(not_in_project_error(email)),
+            }
+            continue;
+        }
+        let mut ids = Vec::new();
+        for email in &emails {
+            let id = find_person_id_by_email(client, email)
+                .await?
+                .ok_or_else(|| not_in_project_error(email))?;
+            ids.push(json!({ "_id": id }));
+        }
+        data.insert(person.column_name.to_string(), Value::Array(ids));
+    }
+    Ok((data, misc))
+}
+
+/// `notInProjectError` in `People.ts`.
+fn not_in_project_error(email: &str) -> CliError {
+    CliError::new(format!(
+        "No one in this project, or invited to it, has the email address {email}. Invite them with `oneuptime team-member create --team-id <team-id> --user-email {email}`, or, if they changed their address in OneUptime, use the new one."
+    ))
+}
+
+/// `String(value)`: `null` as `null`, and everything else as `js_string` writes it.
+fn js_to_string(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Number(number) => js_number_text(number.as_f64().unwrap_or_default()),
+        other => js_string(other),
+    }
+}
+
+/// `JSON.parse(fs.readFileSync(path, "utf-8"))`, failing as it fails in Node: with the
+/// file system's error, or the parser's.
+fn read_json_file(path: &str) -> Result<Value, CliError> {
+    let bytes = fs::read(path).map_err(|error| CliError::new(node_read_error(path, &error)))?;
+    let text = String::from_utf8_lossy(&bytes);
+    serde_json::from_str(&text).map_err(|error| {
+        // A text V8 reads that serde does not: a string with half a surrogate pair.
+        CliError::new(json_parse_error(&text).unwrap_or_else(|| error.to_string()))
     })
 }
 
-fn parse_non_negative_int(flag: &str, raw: &str) -> Result<u64, CliError> {
-    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(CliError::new(format!(
-            "Invalid {flag} value \"{raw}\". Must be a non-negative integer."
-        )));
-    }
-    raw.parse::<u64>()
-        .map_err(|_| CliError::new(format!("Invalid {flag} value \"{raw}\".")))
+/// Errors Node's `fs.readFileSync` throws, by the kind of error the system gave: its code,
+/// its words, and the call and path when Node names them.
+const NODE_READ_ERRORS: &[(std::io::ErrorKind, &str)] = &[
+    (
+        std::io::ErrorKind::NotFound,
+        "ENOENT: no such file or directory, open '{}'",
+    ),
+    (
+        std::io::ErrorKind::PermissionDenied,
+        "EACCES: permission denied, open '{}'",
+    ),
+    (
+        std::io::ErrorKind::IsADirectory,
+        "EISDIR: illegal operation on a directory, read",
+    ),
+    (
+        std::io::ErrorKind::NotADirectory,
+        "ENOTDIR: not a directory, open '{}'",
+    ),
+    (
+        std::io::ErrorKind::InvalidFilename,
+        "ENAMETOOLONG: name too long, open '{}'",
+    ),
+];
+
+/// The message Node's `fs.readFileSync(path)` throws for `error`; the system's own words
+/// for an error it seldom meets.
+fn node_read_error(path: &str, error: &std::io::Error) -> String {
+    NODE_READ_ERRORS
+        .iter()
+        .find(|(kind, _)| *kind == error.kind())
+        .map_or_else(
+            || error.to_string(),
+            |(_, message)| message.replace("{}", path),
+        )
 }
 
-fn kebab_to_camel(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut upper_next = false;
-    for ch in s.chars() {
-        if ch == '-' {
-            upper_next = true;
-        } else if upper_next {
-            out.push(ch.to_ascii_uppercase());
-            upper_next = false;
-        } else {
-            out.push(ch);
-        }
+/// `{ ...value }` into `fields`: an object's fields, an array's items under their indexes, a
+/// text's characters under theirs, and nothing of a number, a boolean or `null`.
+fn spread_into(fields: &mut Map<String, Value>, value: Value) {
+    match value {
+        Value::Object(object) => fields.extend(object),
+        Value::Array(items) => fields.extend(
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| (index.to_string(), item)),
+        ),
+        Value::String(text) => fields.extend(
+            text.chars()
+                .enumerate()
+                .map(|(index, ch)| (index.to_string(), Value::String(ch.to_string()))),
+        ),
+        _ => {}
     }
-    out
+}
+
+/// `--limit` and `--skip`, as `parseCount` reads them: a whole number, as written (blanks
+/// around it aside), sent as `parseInt` gives it.
+fn parse_count(flag: &str, raw: &str) -> Result<Value, CliError> {
+    let digits = ou_config::js::trim(raw);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(CliError::new(format!(
+            "{flag} takes a whole number, such as 10, and \"{raw}\" is not one."
+        )));
+    }
+    // Past what a u64 holds, `parseInt`'s double: digits only, so it always reads as one.
+    Ok(digits
+        .parse::<u64>()
+        .map(Value::from)
+        .unwrap_or_else(|_| json!(digits.parse::<f64>().unwrap_or_default())))
+}
+
+/// `selectFor`: the fields `--fields` names, or, when it names none, the resource's default.
+fn select_for(
+    resource: &ResourceDescriptor,
+    fields: Option<&str>,
+) -> Result<(Value, bool), CliError> {
+    // `if (fields)`: an empty --fields asks for every field.
+    match fields.filter(|csv| !csv.is_empty()) {
+        Some(csv) => Ok((build_explicit_select(resource, csv)?, true)),
+        None => Ok((default_select_for(resource), false)),
+    }
+}
+
+/// `--query` or `--sort`, as Node reads and sends one: JSON, when given and not empty, and
+/// `{}` in place of none, or of what JavaScript holds false (`0`, `null`, `false`, `""`).
+fn json_option(parsed: &Parsed, flag: &str) -> Result<Value, CliError> {
+    let given = match parsed.text(flag).filter(|raw| !raw.is_empty()) {
+        Some(raw) => serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?,
+        None => Value::Null,
+    };
+    Ok(if js_truthy(&given) { given } else { json!({}) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dsym::fixtures::{MachO, APP_UUID, FRAMEWORK_UUID};
+    use crate::resources::find_resource;
     use crate::telemetry::MAX_DSYM_FILES_PER_UPLOAD;
     use axum::{
         body::Bytes,
@@ -3231,6 +3712,7 @@ mod tests {
             ]),
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: false,
+            stderr_is_tty: false,
             stdin_data: Some("live-api-key-123456\n".into()),
             cli_version: "18.7.0".into(),
             retry_wait_unit: Duration::ZERO,
@@ -3595,6 +4077,7 @@ mod tests {
             ]),
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: true,
+            stderr_is_tty: false,
             stdin_data: Some("y\n".into()),
             cli_version: "18.6.0".into(), // intentional mismatch vs 18.7.0 server
             retry_wait_unit: Duration::ZERO,
@@ -3608,10 +4091,6 @@ mod tests {
         assert_eq!(ver_plain.stdout, "18.6.0");
         let bad_fmt = run_cli(&args(&["oneuptime", "-o", "xml", "version"]), &rt).await;
         assert_eq!(bad_fmt.exit_code, CliExitCode::GeneralError);
-        let bad_flag = run_cli(&args(&["oneuptime", "--definitely-unknown", "--json"]), &rt).await;
-        assert_eq!(bad_flag.exit_code, CliExitCode::GeneralError);
-        assert!(bad_flag.stderr.contains("\"error\""));
-
         // Empty contexts in plain, quiet, json, yaml
         assert_eq!(
             run_cli(&args(&["oneuptime", "context", "list", "-o", "table"]), &rt)
@@ -3645,6 +4124,8 @@ mod tests {
             .contains("Not logged in"));
 
         // Login with positional argv key on TTY warns on stderr, skip-verify works
+        let mut tty_rt = rt.clone();
+        tty_rt.stderr_is_tty = true;
         let login_tty = run_cli(
             &args(&[
                 "oneuptime",
@@ -3653,18 +4134,20 @@ mod tests {
                 &base_url,
                 "--skip-verify",
             ]),
-            &rt,
+            &tty_rt,
         )
         .await;
         assert_eq!(login_tty.exit_code, CliExitCode::Success);
-        assert!(login_tty.stderr.contains("Warning: Passing API key"));
+        assert!(login_tty
+            .stderr
+            .starts_with("Passing an API key as a command argument"));
 
         // Login missing key error + empty stdin error
         let mut no_stdin_rt = rt.clone();
         no_stdin_rt.stdin_data = None;
         assert_eq!(
             run_cli(
-                &args(&["oneuptime", "login", "--api-key-stdin"]),
+                &args(&["oneuptime", "login", "--api-key-stdin", "--url", &base_url]),
                 &no_stdin_rt
             )
             .await
@@ -3672,9 +4155,12 @@ mod tests {
             CliExitCode::AuthError
         );
         assert_eq!(
-            run_cli(&args(&["oneuptime", "login"]), &no_stdin_rt)
-                .await
-                .exit_code,
+            run_cli(
+                &args(&["oneuptime", "login", "--url", &base_url]),
+                &no_stdin_rt
+            )
+            .await
+            .exit_code,
             CliExitCode::AuthError
         );
 
@@ -4000,10 +4486,10 @@ mod tests {
         // fields table, list --query/--sort/--skip/conflict, create --data/--file, update -q,
         // count --query, count-by-group errors & json, trailing global flags, TTY confirm y delete,
         // alert add-note --public refusal
-        assert!(run_cli(&args(&["oneuptime", "incident"]), &rt)
-            .await
-            .stdout
-            .contains("oneuptime incident <"));
+        // A resource alone: its help, on standard error, exit 1, as commander shows it.
+        let bare = run_cli(&args(&["oneuptime", "incident"]), &rt).await;
+        assert_eq!(bare.exit_code, CliExitCode::GeneralError);
+        assert!(bare.stderr.contains("oneuptime incident <"));
         assert_eq!(
             run_cli(&args(&["oneuptime", "not-a-resource", "list"]), &rt)
                 .await
@@ -4059,7 +4545,7 @@ mod tests {
                 "--api-key=pos-key-123456",
                 "--context=default",
                 "--no-color",
-                "-o=json",
+                "-ojson",
             ]),
             &rt,
         )
@@ -4338,6 +4824,7 @@ mod tests {
             ]),
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: false,
+            stderr_is_tty: false,
             stdin_data: None,
             cli_version: "18.7.0".into(),
             retry_wait_unit: Duration::ZERO,
@@ -4362,48 +4849,24 @@ mod tests {
         let res_ok = run_cli(&args(&["oneuptime", "incident", "resolve", uid]), &rt).await;
         assert!(res_ok.stdout.contains("Updated Incident"));
 
-        // Update with --user-email resolution + conflict check + unknown email 404
-        let upd_email = run_cli(
-            &args(&[
-                "oneuptime",
-                "team-member",
-                "update",
-                uid,
-                "--user-email",
-                "alice@acme.io",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(upd_email.exit_code, CliExitCode::Success);
-        let upd_conflict = run_cli(
-            &args(&[
-                "oneuptime",
-                "team-member",
-                "update",
-                uid,
-                "--data",
-                r#"{"userId":"22222222-2222-4222-8222-222222222222"}"#,
-                "--user-email",
-                "alice@acme.io",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(upd_conflict.exit_code, CliExitCode::GeneralError);
-        let upd_missing = run_cli(
-            &args(&[
-                "oneuptime",
-                "team-member",
-                "update",
-                uid,
-                "--user-email",
-                "nobody@acme.io",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(upd_missing.exit_code, CliExitCode::NotFound);
+        // An update names a team member's person by address in --data (Node has no
+        // --user-email on an update, where userId cannot change): found, given twice, and
+        // not found, which on an update invites nobody and so changes nothing.
+        for (data, exit_code) in [
+            (r#"{"userEmail":"alice@acme.io"}"#, CliExitCode::Success),
+            (
+                r#"{"userId":"22222222-2222-4222-8222-222222222222","userEmail":"alice@acme.io"}"#,
+                CliExitCode::GeneralError,
+            ),
+            (r#"{"userEmail":"nobody@acme.io"}"#, CliExitCode::Success),
+        ] {
+            let out = run_cli(
+                &args(&["oneuptime", "team-member", "update", uid, "--data", data]),
+                &rt,
+            )
+            .await;
+            assert_eq!(out.exit_code, exit_code, "{data}: {}", out.stderr);
+        }
 
         // custom-role delete refusal emits workflows-run-as hint
         let del_hint = run_cli(
@@ -4663,6 +5126,7 @@ mod tests {
             ]),
             config: ConfigManager::from_home(home),
             stdout_is_tty: false,
+            stderr_is_tty: false,
             stdin_data: None,
             cli_version: "18.7.0".to_string(),
             retry_wait_unit: Duration::ZERO,
@@ -4706,65 +5170,8 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
         let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        // What Node printed for each (`fixtures/node_commander_errors.json` holds the rest).
         let cases: &[(&[&str], &str)] = &[
-            (&["--", "--json"], "Missing command."),
-            (
-                &["incident", "list", "--query"],
-                "Missing value for --query.",
-            ),
-            (&["incident", "list", "--sort"], "Missing value for --sort."),
-            (
-                &["incident", "list", "--limit"],
-                "Missing value for --limit.",
-            ),
-            (&["incident", "list", "--skip"], "Missing value for --skip."),
-            (
-                &["incident", "list", "--fields"],
-                "Missing value for --fields.",
-            ),
-            (
-                &["incident", "list", "--bogus"],
-                "Unknown option \"--bogus\" for list.",
-            ),
-            (
-                &["incident", "list", "--limit", "99999999999999999999"],
-                "Invalid --limit value \"99999999999999999999\".",
-            ),
-            (
-                &["span", "list", "--all"],
-                "--all is only supported on database resources.",
-            ),
-            (&["incident", "list", "-o"], "Missing value for --output."),
-            (
-                &["incident", "list", "--api-key"],
-                "Missing value for --api-key.",
-            ),
-            (&["incident", "list", "--url"], "Missing value for --url."),
-            (
-                &["incident", "list", "--context"],
-                "Missing value for --context.",
-            ),
-            (
-                &["incident", "get", "--fields"],
-                "Missing value for --fields.",
-            ),
-            (
-                &["incident", "get", "i1", "i2"],
-                "Unexpected argument \"i2\".",
-            ),
-            (&["incident", "get"], "Missing required <id> argument."),
-            (
-                &["incident", "create", "--data"],
-                "Missing value for --data.",
-            ),
-            (
-                &["incident", "create", "--file"],
-                "Missing value for --file.",
-            ),
-            (
-                &["incident", "create", "--data", "[1]"],
-                "--data must be a JSON object.",
-            ),
             (
                 &[
                     "on-call-duty-policy-user-override",
@@ -4774,74 +5181,276 @@ mod tests {
                     "--override-user-email",
                     "ada@example.com",
                 ],
-                "Cannot specify both overrideUserId and --override-user-email.",
-            ),
-            (
-                &["incident", "update", "--title", "Disk full"],
-                "Missing required <id> argument for update.",
+                "Error: Give --override-user-id or --override-user-email, not both: each names the same person.",
             ),
             (
                 &["incident", "update", "i1"],
-                "No fields provided. Pass --data, --file, or field flags.",
-            ),
-            (
-                &["incident", "delete", "i1", "--bogus"],
-                "Unknown option \"--bogus\" for delete.",
-            ),
-            (
-                &["incident", "delete", "--force"],
-                "Missing required <id> argument for delete.",
-            ),
-            (
-                &["incident", "count", "--query"],
-                "Missing value for --query.",
-            ),
-            (
-                &["incident", "count", "--bogus"],
-                "Unknown option \"--bogus\" for count.",
-            ),
-            (
-                &["incident", "count-by-group", "--query"],
-                "Missing value for --query.",
-            ),
-            (
-                &["incident", "count-by-group", "--bogus"],
-                "Unknown option \"--bogus\" for count-by-group.",
-            ),
-            (
-                &["monitor", "acknowledge", "m1"],
-                "Action \"acknowledge\" is not supported on resource \"monitor\".",
-            ),
-            (
-                &["incident", "start", "i1"],
-                "Action \"start\" is not supported on resource \"incident\".",
-            ),
-            (
-                &["incident", "acknowledge"],
-                "Missing required <id> for acknowledge.",
-            ),
-            (
-                &["incident", "add-note", "i1", "--bogus"],
-                "Unknown option \"--bogus\".",
-            ),
-            (
-                &["incident", "add-note", "i1", "--note", "   "],
-                "--note is required and cannot be blank.",
-            ),
-            (
-                &["alert", "add-note", "a1", "--note", "Paged", "--public"],
-                "--public is not supported on alert add-note.",
+                "Error: Give the fields to change: with their flags (`oneuptime incident update --help` lists them), or as JSON with --data or --file.",
             ),
         ];
-        for (tokens, message) in cases {
-            assert_fails(
-                &rt,
-                tokens,
-                CliExitCode::GeneralError,
-                &format!("Error: {message}"),
-            )
-            .await;
+        for (tokens, stderr) in cases {
+            assert_fails(&rt, tokens, CliExitCode::GeneralError, stderr).await;
         }
+        Ok(())
+    }
+
+    /// `fixtures/node_commander_errors.json`: command lines the Node CLI refuses before it
+    /// sends anything, each with the exit code and standard error it gave: commander's
+    /// refusals, and its commands' own of what they were given. Made by running the Node
+    /// CLI's `buildProgram()` over each, with `exitOverride`, `NO_COLOR=1`, and an API key and
+    /// instance URL in the environment.
+    const NODE_COMMANDER_ERRORS_JSON: &str = include_str!("../fixtures/node_commander_errors.json");
+
+    #[tokio::test]
+    async fn command_lines_are_refused_in_the_words_node_refuses_them_with(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        let refusals: Vec<Value> = serde_json::from_str(NODE_COMMANDER_ERRORS_JSON)?;
+        assert_eq!(refusals.len(), 83);
+        for refusal in &refusals {
+            let words: Vec<String> = serde_json::from_value(refusal["args"].clone())?;
+            let mut argv = vec!["oneuptime".to_string()];
+            argv.extend(words.iter().cloned());
+            let out = run_cli(&argv, &rt).await;
+            assert_eq!(
+                (
+                    Some(out.exit_code as u64),
+                    out.stdout.as_str(),
+                    Some(out.stderr.as_str())
+                ),
+                (refusal["exitCode"].as_u64(), "", refusal["stderr"].as_str()),
+                "oneuptime {}",
+                words.join(" ")
+            );
+        }
+        Ok(())
+    }
+
+    /// What commander lets by, Node's commands take as they find it: operands past a
+    /// command's arguments; every word after a `--`, as an operand; an option's last value.
+    #[tokio::test]
+    async fn command_lines_commander_lets_by_run_as_node_runs_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                "/api/incident/get-list",
+                vec![Reply::ok(json!({ "data": [] }))],
+            ),
+            (
+                Method::POST,
+                "/api/incident/i1/get-item",
+                vec![Reply::ok(json!({ "_id": "i1" }))],
+            ),
+            (
+                Method::POST,
+                "/api/cloud-cost/get-list",
+                vec![Reply::ok(json!({ "data": [] }))],
+            ),
+        ])
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+        for argv in [
+            vec!["incident", "get", "i1", "i2"],
+            vec!["incident", "list", "--", "--limit", "5"],
+            vec!["--", "incident", "list", "--limit", "5"],
+            vec!["incident", "list", "--limit", "99999999999999999999"],
+            vec!["incident", "list", "--limit", " 7 ", "--skip=2"],
+            vec!["incident", "list", "--limit", "5", "--limit", "7"],
+            vec!["incident", "list", "--query", "0", "--sort", "null"],
+            vec!["incident", "list", "--query", "", "--fields", ""],
+            // Node's cloud-cost is a resource, with `breakdown` and `export` besides.
+            vec!["cloud-cost", "list"],
+            // An option of the root program's, wherever it stands before a `--`.
+            vec!["incident", "list", "--skip", "1", "-q"],
+        ] {
+            let mut words = vec!["oneuptime"];
+            words.extend(argv.iter().copied());
+            let out = run_cli(&args(&words), &rt).await;
+            assert_eq!(
+                (out.exit_code, out.stderr.as_str()),
+                (CliExitCode::Success, ""),
+                "{argv:?}"
+            );
+        }
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/incident/i1/get-item")
+                .await
+                .len(),
+            1
+        );
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/cloud-cost/get-list")
+                .await
+                .len(),
+            1
+        );
+        let pages: Vec<Value> = fake
+            .bodies(Method::POST, "/api/incident/get-list")
+            .await
+            .iter()
+            .map(|body| json!([body["query"], body["sort"], body["skip"], body["limit"]]))
+            .collect();
+        assert_eq!(
+            pages,
+            vec![
+                json!([{}, {}, 0, 10]),
+                json!([{}, {}, 0, 10]),
+                json!([{}, {}, 0, 1e20]),
+                json!([{}, {}, 2, 7]),
+                json!([{}, {}, 0, 7]),
+                json!([{}, {}, 0, 10]),
+                json!([{}, {}, 0, 10]),
+                json!([{}, {}, 1, 10]),
+            ]
+        );
+        Ok(())
+    }
+
+    /// Help asked for is printed on standard output, exit 0, before anything is refused; a
+    /// command left without the subcommand it needs prints its help on standard error, exit 1.
+    #[tokio::test]
+    async fn help_is_shown_where_commander_shows_it() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        let usage = "Incidents: oneuptime incident <list|";
+        for (argv, shows, exit_code) in [
+            (vec!["--help"], "Usage: oneuptime", CliExitCode::Success),
+            (vec!["help"], "Usage: oneuptime", CliExitCode::Success),
+            (
+                vec!["help", "context"],
+                "Usage: oneuptime context",
+                CliExitCode::Success,
+            ),
+            (vec!["help", "incident"], usage, CliExitCode::Success),
+            (vec!["incident", "--help"], usage, CliExitCode::Success),
+            (
+                vec!["incident", "--bogus", "--help"],
+                usage,
+                CliExitCode::Success,
+            ),
+            (vec!["incident", "help"], usage, CliExitCode::Success),
+            (
+                vec!["incident", "list", "--bogus", "-h"],
+                usage,
+                CliExitCode::Success,
+            ),
+            (
+                vec!["context", "--help"],
+                "Usage: oneuptime context",
+                CliExitCode::Success,
+            ),
+            (
+                vec!["context", "use", "--help"],
+                "Usage: oneuptime context use",
+                CliExitCode::Success,
+            ),
+            (
+                vec!["whoami", "--bogus", "--help"],
+                "Usage: oneuptime whoami",
+                CliExitCode::Success,
+            ),
+            (vec![], "Usage: oneuptime", CliExitCode::GeneralError),
+            (
+                vec!["help", "xyzzy"],
+                "Usage: oneuptime",
+                CliExitCode::GeneralError,
+            ),
+            (
+                vec!["context"],
+                "Usage: oneuptime context",
+                CliExitCode::GeneralError,
+            ),
+            (vec!["incident"], usage, CliExitCode::GeneralError),
+        ] {
+            let mut words = vec!["oneuptime"];
+            words.extend(argv.iter().copied());
+            let out = run_cli(&args(&words), &rt).await;
+            let shown = if exit_code == CliExitCode::Success {
+                (&out.stdout, &out.stderr)
+            } else {
+                (&out.stderr, &out.stdout)
+            };
+            assert_eq!(out.exit_code, exit_code, "{argv:?}");
+            assert!(shown.0.contains(shows), "{argv:?}: {shown:?}");
+            assert_eq!(shown.1, "", "{argv:?}");
+        }
+        Ok(())
+    }
+
+    /// The CLI's own commands are read by clap from what commander read: each option once,
+    /// its value joined to its flag, then `--` and only the operands the command takes.
+    #[tokio::test]
+    async fn clap_reads_the_cli_own_commands_as_commander_read_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let read = |argv: &[&str], path: &[&str], spec: &CommandSpec| -> Vec<String> {
+            let words: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+            let (operands, unknown) = split_operands(&words);
+            match read_command(&operands, &unknown, spec, &[]) {
+                Reading::Runs(parsed) => clap_words(path, spec, &parsed),
+                other => vec![format!("{other:?}")],
+            }
+        };
+        let deploy = runs(&[], &["--attribute <key=value...>", "--since <duration>"]);
+        assert_eq!(
+            read(
+                &[
+                    "--attribute",
+                    "a=1",
+                    "b=2",
+                    "--since",
+                    "-1h",
+                    "--attribute",
+                    "c=3"
+                ],
+                &["deploy"],
+                &deploy
+            ),
+            [
+                "deploy",
+                "--attribute=a=1",
+                "--attribute=b=2",
+                "--attribute=c=3",
+                "--since=-1h",
+                "--"
+            ]
+        );
+        let login = runs(&["[api-key]", "[instance-url]"], &["--skip-verify"]);
+        assert_eq!(
+            read(&["k", "u", "extra", "--skip-verify"], &["login"], &login),
+            ["login", "--skip-verify", "--", "k", "u"]
+        );
+        let upload = runs(&["<paths...>"], &[]);
+        assert_eq!(
+            read(&["a", "b", "c"], &["dsym", "upload"], &upload),
+            ["dsym", "upload", "--", "a", "b", "c"]
+        );
+        let short_only = CommandSpec::new(&[], &["-x"]);
+        assert_eq!(read(&["-x"], &["x"], &short_only), ["x", "--"]);
+        assert_eq!(
+            read(&["--bogus"], &["x"], &short_only),
+            ["Refused(\"error: unknown option '--bogus'\")"]
+        );
+
+        // `version` takes no argument, and lets one by.
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        let out = run_cli(&args(&["oneuptime", "version", "extra"]), &rt).await;
+        assert_eq!(
+            (out.exit_code, out.stdout.as_str()),
+            (CliExitCode::Success, "18.7.0")
+        );
+        // `info`, which only this CLI has, is clap's alone.
+        let out = run_cli(&args(&["oneuptime", "info", "extra"]), &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::GeneralError);
+        assert!(
+            out.stderr
+                .starts_with("Error: error: unexpected argument 'extra' found"),
+            "{:?}",
+            out.stderr
+        );
         Ok(())
     }
 
@@ -4857,7 +5466,17 @@ mod tests {
             (&["incident", "list", "--query", "{"], "{"),
             (&["incident", "list", "--sort", "asc"], "asc"),
             (&["incident", "count", "--query", "{"], "{"),
-            (&["incident", "count-by-group", "--query", "{"], "{"),
+            (
+                &[
+                    "incident",
+                    "count-by-group",
+                    "--group-by",
+                    "title",
+                    "--query",
+                    "{",
+                ],
+                "{",
+            ),
             (
                 &["incident", "create", "--data", "{\"title\":"],
                 "{\"title\":",
@@ -4881,70 +5500,597 @@ mod tests {
             &rt,
         )
         .await;
-        assert_eq!(out.exit_code, CliExitCode::GeneralError);
-        assert!(
-            out.stderr
-                .starts_with("Error: Cargo.toml is not valid JSON: "),
-            "{}",
-            out.stderr
+        assert_eq!(
+            (out.exit_code, out.stderr.as_str()),
+            (
+                CliExitCode::GeneralError,
+                "Error: Unexpected token 'p', \"[package]\nn\"... is not valid JSON"
+            )
         );
-        assert!(!out.stderr.contains('\n'), "{}", out.stderr);
         Ok(())
     }
 
     /// `isColorDisabled` reads --no-color anywhere on the command line, so a command line that
     /// cannot be read is printed without colour when it asks for none.
     #[tokio::test]
-    async fn a_command_line_that_cannot_be_read_honours_no_color(
+    async fn a_command_line_that_cannot_be_read_is_refused_in_commanders_plain_words(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
-        let rt = CliRuntime {
+        let mut rt = CliRuntime {
             stdout_is_tty: true,
             ..env_runtime(dir.path(), UNREACHABLE_URL)?
         };
-        let colored = run_cli(&args(&["oneuptime", "--definitely-unknown"]), &rt).await;
-        assert_eq!(colored.exit_code, CliExitCode::GeneralError);
-        assert!(
-            colored.stderr.starts_with("\x1b[31mError: "),
-            "{:?}",
-            colored.stderr
-        );
+        rt.env.set("TERM", "xterm-256color");
+        // Commander prints its refusal itself: never in colour, nor as JSON.
+        for argv in [
+            vec!["oneuptime", "--definitely-unknown"],
+            vec!["oneuptime", "--definitely-unknown", "--no-color"],
+            vec!["oneuptime", "--definitely-unknown", "--json"],
+        ] {
+            let out = run_cli(&args(&argv), &rt).await;
+            assert_eq!(
+                (out.exit_code, out.stderr.as_str()),
+                (
+                    CliExitCode::GeneralError,
+                    "error: unknown option '--definitely-unknown'"
+                ),
+                "{argv:?}"
+            );
+        }
+        Ok(())
+    }
 
-        let plain = run_cli(
-            &args(&["oneuptime", "--no-color", "--definitely-unknown"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(plain.exit_code, CliExitCode::GeneralError);
-        assert!(plain.stderr.starts_with("Error: "), "{:?}", plain.stderr);
-        assert!(!plain.stderr.contains('\x1b'), "{:?}", plain.stderr);
+    /// An error is painted as chalk paints it: only when supports-color finds a level above 0
+    /// for standard output, from `TERM`, `FORCE_COLOR` and the terminal, and nothing turns
+    /// colour off: `NO_COLOR`, or `--no-color`.
+    #[tokio::test]
+    async fn errors_are_painted_only_when_supports_color_would_paint_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let painted = "\x1b[31mError: Context \"nope\" does not exist.\x1b[39m\n\x1b[33m`oneuptime context list` shows the saved contexts.\x1b[39m";
+        let plain = "Error: Context \"nope\" does not exist.\n`oneuptime context list` shows the saved contexts.";
+        type Case<'a> = (&'a [(&'a str, &'a str)], bool, &'a [&'a str], &'a str);
+        let cases: &[Case] = &[
+            // A terminal, but no TERM that says it paints: supports-color gives level 0.
+            (&[], true, &[], plain),
+            (&[("TERM", "xterm-256color")], true, &[], painted),
+            (&[("TERM", "dumb")], true, &[], plain),
+            // Not a terminal: painted only when forced.
+            (&[("TERM", "xterm-256color")], false, &[], plain),
+            (&[("FORCE_COLOR", "1")], false, &[], painted),
+            (&[("FORCE_COLOR", "0"), ("TERM", "xterm")], true, &[], plain),
+            // NO_COLOR, even empty, and --no-color win over everything else.
+            (&[("TERM", "xterm"), ("NO_COLOR", "")], true, &[], plain),
+            (&[("FORCE_COLOR", "3")], false, &["--no-color"], plain),
+        ];
+        for (pairs, is_tty, extra, expected) in cases {
+            let mut rt = CliRuntime {
+                stdout_is_tty: *is_tty,
+                ..env_runtime(dir.path(), UNREACHABLE_URL)?
+            };
+            for (name, value) in pairs.iter() {
+                rt.env.set(*name, *value);
+            }
+            let mut argv = vec!["oneuptime", "context", "use", "nope"];
+            argv.extend_from_slice(extra);
+            let out = run_cli(&args(&argv), &rt).await;
+            assert_eq!(
+                (out.exit_code, out.stderr.as_str()),
+                (CliExitCode::GeneralError, *expected),
+                "{pairs:?} tty={is_tty} {extra:?}"
+            );
+        }
         Ok(())
     }
 
     #[tokio::test]
-    async fn create_file_must_exist_and_hold_a_json_object(
+    async fn create_and_update_read_file_and_data_as_node_reads_them(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                "/api/incident",
+                vec![Reply::ok(json!({ "_id": "i1" }))],
+            ),
+            (Method::PUT, "/api/incident/i1/", vec![Reply::ok(json!({}))]),
+        ])
+        .await?;
         let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
-        assert_fails(
-            &rt,
-            &["incident", "create", "--file", "no-such-incident.json"],
-            CliExitCode::GeneralError,
-            "Error: Failed reading --file no-such-incident.json: No such file or directory (os error 2)",
-        )
-        .await;
+        let rt = env_runtime(dir.path(), &base_url)?;
+        let file = |name: &str, text: &str| -> Result<String, Box<dyn std::error::Error>> {
+            let path = dir.path().join(name);
+            fs::write(&path, text)?;
+            Ok(path
+                .to_str()
+                .ok_or("temp dir path is not UTF-8")?
+                .to_string())
+        };
+        let broken = file("broken.json", "{\"title\": x}")?;
+        let lone_half = file("half.json", "{\"title\": \"\\ud83d\"}")?;
+        let as_file = file("file.json", "{\"title\": \"From the file\"}")?;
+        let list = file("list.json", "[{\"title\": \"First\"}, 7]")?;
+        let folder = dir
+            .path()
+            .to_str()
+            .ok_or("temp dir path is not UTF-8")?
+            .to_string();
+        let not_a_folder = format!("{as_file}/x.json");
+        let too_long = "n".repeat(300);
 
-        let array_file = dir.path().join("array.json");
-        fs::write(&array_file, "[{\"title\":\"Disk full\"}]")?;
-        let array = array_file.to_str().ok_or("temp dir path is not UTF-8")?;
+        // Node's file system and JSON.parse errors, as Node throws them.
+        let cases: Vec<(Vec<&str>, String)> = vec![
+            (
+                vec!["create", "--file", "no-such-incident.json"],
+                "Error: ENOENT: no such file or directory, open 'no-such-incident.json'".into(),
+            ),
+            (
+                vec!["create", "--file", &folder],
+                "Error: EISDIR: illegal operation on a directory, read".into(),
+            ),
+            (
+                vec!["update", "i1", "--file", &not_a_folder],
+                format!("Error: ENOTDIR: not a directory, open '{not_a_folder}'"),
+            ),
+            (
+                vec!["create", "--file", &too_long],
+                format!("Error: ENAMETOOLONG: name too long, open '{too_long}'"),
+            ),
+            (
+                vec!["create", "--file", &broken, "--data", "{\"title\":\"x\"}"],
+                "Error: Unexpected token 'x', \"{\"title\": x}\" is not valid JSON".into(),
+            ),
+            (
+                vec!["create", "--file", &lone_half],
+                "Error: unexpected end of hex escape at line 1 column 18".into(),
+            ),
+            // Nothing to send: --data that spreads to nothing, or empty flags.
+            (
+                vec!["create", "--data", "5"],
+                "Error: Give the new Incident's fields: with their flags (`oneuptime incident create --help` lists them), or as JSON with --data or --file.".into(),
+            ),
+            (
+                vec!["update", "i1", "--data", "null", "--file", ""],
+                "Error: Give the fields to change: with their flags (`oneuptime incident update --help` lists them), or as JSON with --data or --file.".into(),
+            ),
+        ];
+        for (tokens, stderr) in &cases {
+            let mut argv = vec!["incident"];
+            argv.extend(tokens.iter().copied());
+            assert_fails(&rt, &argv, CliExitCode::GeneralError, stderr).await;
+        }
+
+        // --file wins, and --data is not even read; an array or a text is spread by index.
+        for (flags, sent) in [
+            (
+                vec!["--file", as_file.as_str(), "--data", "not json"],
+                json!({ "title": "From the file" }),
+            ),
+            (
+                vec!["--file", list.as_str()],
+                json!({ "0": { "title": "First" }, "1": 7 }),
+            ),
+            (
+                vec!["--data", "\"ab\"", "--title", "T"],
+                json!({ "0": "a", "1": "b", "title": "T" }),
+            ),
+        ] {
+            let mut argv = vec!["oneuptime", "incident", "create"];
+            argv.extend(flags.iter().copied());
+            let out = run_cli(&args(&argv), &rt).await;
+            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+            let bodies = fake.bodies(Method::POST, "/api/incident").await;
+            assert_eq!(bodies.last().map(|body| &body["data"]), Some(&sent));
+        }
+        assert_eq!(node_read_error("x", &std::io::Error::other("boom")), "boom");
+        Ok(())
+    }
+
+    /// `selectFor` reads an empty --fields as none: get and list then ask for every field.
+    #[tokio::test]
+    async fn an_empty_fields_flag_asks_for_every_field() -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                "/api/incident/i1/get-item",
+                vec![Reply::ok(json!({ "_id": "i1" }))],
+            ),
+            (
+                Method::POST,
+                "/api/incident/get-list",
+                vec![Reply::ok(json!({ "data": [] }))],
+            ),
+        ])
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+        let catalog = build_resource_catalog();
+        let incident =
+            find_resource(&catalog, "incident").ok_or("the catalog has an incident resource")?;
+        for (argv, path) in [
+            (
+                vec!["incident", "get", "i1", "--fields", ""],
+                "/api/incident/i1/get-item",
+            ),
+            (
+                vec!["incident", "list", "--fields", ""],
+                "/api/incident/get-list",
+            ),
+        ] {
+            let mut full = vec!["oneuptime"];
+            full.extend(argv);
+            let out = run_cli(&args(&full), &rt).await;
+            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+            let bodies = fake.bodies(Method::POST, path).await;
+            assert_eq!(
+                bodies.first().map(|body| &body["select"]),
+                Some(&default_select_for(incident))
+            );
+        }
         assert_fails(
             &rt,
-            &["incident", "create", "--file", array],
+            &["incident", "get", "i1", "--fields", " , "],
             CliExitCode::GeneralError,
-            "Error: --file must contain a JSON object.",
+            "Error: --fields takes field names separated by commas. `oneuptime incident fields` lists them.",
         )
         .await;
         Ok(())
+    }
+
+    /// People named by email address on a create, as Node's `resolvePeople` resolved them
+    /// (with its lookups answered the same way): found, invited, given twice, missing, not
+    /// in the project, a list, and a lookup the key may not make.
+    #[tokio::test]
+    async fn people_named_by_email_are_resolved_as_node_resolves_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let found = |id: &str, email: &str| {
+            Reply::ok(json!({ "data": [{ "userId": id, "user": { "email": email } }] }))
+        };
+        let nobody = || Reply::ok(json!({ "data": [] }));
+        let (base_url, fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                "/api/team-member/get-list",
+                vec![
+                    found("u-ada", "ADA@example.com"),
+                    nobody(),
+                    nobody(),
+                    found("u-a", "a@x.com"),
+                    found("u-b", "b@x.com"),
+                    nobody(),
+                    Reply::status(
+                        StatusCode::FORBIDDEN,
+                        json!({ "message": "You do not have permission to read TeamMember." }),
+                    ),
+                    nobody(),
+                ],
+            ),
+            (
+                Method::POST,
+                "/api/team-member",
+                vec![Reply::ok(json!({ "_id": "tm" }))],
+            ),
+            (
+                Method::POST,
+                "/api/incident-owner-rule",
+                vec![Reply::ok(json!({ "_id": "r" }))],
+            ),
+        ])
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+        let team = r#"{"teamId":"T"}"#;
+        // A command line, and what it fails with, if it fails.
+        type Run<'a> = (Vec<&'a str>, Option<(&'a str, CliExitCode)>);
+        let sent: Vec<Run> = vec![
+            (vec!["team-member", "create", "--data", team, "--user-email", " Ada@Example.com "], None),
+            (vec!["team-member", "create", "--data", team, "--user-email", "Eve@Example.com"], None),
+            (
+                vec!["team-member", "create", "--data", team, "--user-email", "  "],
+                Some(("Error: --user-email needs an email address.\n", CliExitCode::GeneralError)),
+            ),
+            (
+                vec!["team-member", "create", "--data", r#"{"teamId":"T","userEmail":[""," b@x.com"]}"#],
+                None,
+            ),
+            (
+                vec!["team-member", "create", "--data", r#"{"teamId":"T","userId":"U"}"#, "--user-email", "a@x.com"],
+                Some((
+                    "Error: Give --user-id or --user-email, not both: each names the same person.\n",
+                    CliExitCode::GeneralError,
+                )),
+            ),
+            (
+                vec!["incident-owner-rule", "create", "--data", r#"{"name":"R"}"#, "--owner-user-emails", "a@x.com, B@x.com"],
+                None,
+            ),
+            (
+                vec!["incident-owner-rule", "create", "--data", r#"{"name":"R","ownerUserEmails":"c@x.com"}"#],
+                Some((
+                    "Error: No one in this project, or invited to it, has the email address c@x.com. Invite them with `oneuptime team-member create --team-id <team-id> --user-email c@x.com`, or, if they changed their address in OneUptime, use the new one.\n",
+                    CliExitCode::GeneralError,
+                )),
+            ),
+            (
+                vec!["incident-owner-rule", "create", "--data", r#"{"name":"R","ownerUserEmails":[]}"#],
+                None,
+            ),
+            (
+                vec!["incident-owner-rule", "create", "--data", r#"{"ownerUsers":[],"ownerUserEmails":["a@x.com"]}"#],
+                Some((
+                    "Error: Give --owner-users or --owner-user-emails, not both: each names the same people.\n",
+                    CliExitCode::GeneralError,
+                )),
+            ),
+            (
+                vec!["team-member", "create", "--data", team, "--user-email", "ada@example.com"],
+                Some((
+                    "The CLI finds ada@example.com among this project's members and invitees, and could not: API error (403): You do not have permission to read TeamMember. It reads them as the project's team members, so the key needs a permission that may read those, such as Project Member, Project Admin or Read Teams. Or name the person by user ID instead.\n",
+                    CliExitCode::GeneralError,
+                )),
+            ),
+            (vec!["team-member", "create", "--data", r#"{"teamId":"T","userEmail":5}"#], None),
+        ];
+        for (tokens, refusal) in sent {
+            let mut argv = vec!["oneuptime"];
+            argv.extend(tokens.iter().copied());
+            let out = run_cli(&args(&argv), &rt).await;
+            match refusal {
+                Some((stderr, exit_code)) => assert_eq!(
+                    (out.exit_code, format!("{}\n", out.stderr)),
+                    (exit_code, stderr.to_string()),
+                    "{tokens:?}"
+                ),
+                None => assert_eq!(
+                    out.exit_code,
+                    CliExitCode::Success,
+                    "{tokens:?}: {}",
+                    out.stderr
+                ),
+            }
+        }
+
+        let lookups: Vec<Value> = fake
+            .bodies(Method::POST, "/api/team-member/get-list")
+            .await
+            .iter()
+            .map(|body| body["query"]["user"]["email"].clone())
+            .collect();
+        assert_eq!(
+            lookups,
+            [
+                "ada@example.com",
+                "eve@example.com",
+                "b@x.com",
+                "a@x.com",
+                "b@x.com",
+                "c@x.com",
+                "ada@example.com",
+                "5"
+            ]
+        );
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/team-member").await,
+            [
+                json!({ "data": { "teamId": "T", "userId": "u-ada" } }),
+                json!({ "data": { "teamId": "T" }, "miscDataProps": { "email": "eve@example.com" } }),
+                json!({ "data": { "teamId": "T" }, "miscDataProps": { "email": "b@x.com" } }),
+                json!({ "data": { "teamId": "T" }, "miscDataProps": { "email": "5" } }),
+            ]
+        );
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/incident-owner-rule").await,
+            [
+                json!({ "data": { "name": "R", "ownerUsers": [{ "_id": "u-a" }, { "_id": "u-b" }] } }),
+                json!({ "data": { "name": "R", "ownerUsers": [] } }),
+            ]
+        );
+        assert_eq!(js_to_string(&Value::Null), "null");
+        assert_eq!(js_to_string(&json!(1e21)), "1e+21");
+        Ok(())
+    }
+
+    /// `oneuptime login` without a terminal to prompt on, as `ConfigCommands.ts` runs it: its
+    /// refusals, the warning about a key on the command line (on a terminal's standard error
+    /// alone), and what it prints once the key reads its project, or cannot (422).
+    #[tokio::test]
+    async fn login_follows_the_node_login_flow() -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![(
+            Method::POST,
+            "/api/project/get-list",
+            vec![
+                Reply::ok(json!({ "data": [{ "_id": "p1", "name": "Acme" }] })),
+                Reply::ok(json!({ "data": [{ "_id": { "_type": "ObjectID", "value": "p2" } }] })),
+                Reply::status(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({ "message": "You do not have permission to read Project." }),
+                ),
+                Reply::ok(json!({ "data": [{ "_id": "p4", "name": "Acme" }] })),
+            ],
+        )])
+        .await?;
+        let dir = tempdir()?;
+        let mut rt = env_runtime(dir.path(), "")?;
+        rt.env = EnvSource::from_pairs([(
+            "HOME",
+            dir.path().to_str().ok_or("temp dir path is not UTF-8")?,
+        )]);
+        let key_required = "Authentication error: API key is required. Run `oneuptime login` interactively, pass --api-key-stdin, or set ONEUPTIME_API_KEY.\nFind the key in Project Settings → Advanced → API Keys by how it ends, and check its Expires date there. A key is shown only once: if you no longer have it, reset it there. Then run `oneuptime login` again, or set ONEUPTIME_API_KEY.";
+        let cases: &[(&[&str], CliExitCode, &str)] = &[
+            (
+                &["login", "--skip-verify"],
+                CliExitCode::GeneralError,
+                "Error: Instance URL is required. Pass --url <url>, set ONEUPTIME_URL, or run `oneuptime login` interactively.",
+            ),
+            (
+                &["login", "key1234567890", "ftp://x", "--skip-verify"],
+                CliExitCode::GeneralError,
+                "Error: Invalid instance URL \"ftp://x\". Include http:// or https:// (for example, https://oneuptime.com).",
+            ),
+            (
+                &["login", "key1234567890", "https://bad host/x", "--skip-verify"],
+                CliExitCode::GeneralError,
+                "Error: Hostname bad host is not in valid format.",
+            ),
+            // A key given is taken, even when trimming leaves nothing of it.
+            (
+                &["login", "  ", "https://oneuptime.example", "--skip-verify"],
+                CliExitCode::AuthError,
+                key_required,
+            ),
+            (
+                &["login", "--api-key-stdin", "--url", " https://oneuptime.example "],
+                CliExitCode::AuthError,
+                key_required,
+            ),
+        ];
+        for (tokens, exit_code, stderr) in cases {
+            assert_fails(&rt, tokens, *exit_code, stderr).await;
+        }
+        let blank_stdin = CliRuntime {
+            stdin_data: Some(" \n".into()),
+            ..rt.clone()
+        };
+        assert_fails(
+            &blank_stdin,
+            &[
+                "login",
+                "--api-key-stdin",
+                "--url",
+                "https://oneuptime.example",
+            ],
+            CliExitCode::AuthError,
+            key_required,
+        )
+        .await;
+        assert!(!rt.config.path().exists());
+
+        // On a terminal: the warning in yellow on standard error, the success in green, then
+        // what the key read.
+        let tty = CliRuntime {
+            stdout_is_tty: true,
+            stderr_is_tty: true,
+            env: EnvSource::from_pairs([
+                (
+                    "HOME",
+                    dir.path().to_str().ok_or("temp dir path is not UTF-8")?,
+                ),
+                ("TERM", "xterm-256color"),
+            ]),
+            ..rt.clone()
+        };
+        let url = format!("{base_url}//");
+        let out = run_cli(&args(&["oneuptime", "login", " key-1 ", &url]), &tty).await;
+        assert_eq!(
+            (out.exit_code, out.stdout.as_str(), out.stderr.as_str()),
+            (
+                CliExitCode::Success,
+                format!("\x1b[32mLogged in successfully. Context \"default\" is now active.\x1b[39m\nContext: default\nHost:    {base_url}\nProject: Acme (p1)").as_str(),
+                "\x1b[33mPassing an API key as a command argument can expose it in shell history or process listings. Prefer interactive `oneuptime login`, `--api-key-stdin`, or ONEUPTIME_API_KEY.\x1b[39m",
+            )
+        );
+        let saved = rt.config.load();
+        let context = saved.contexts.get("default").ok_or("not saved")?;
+        assert_eq!(
+            (context.api_url.as_str(), context.api_key.as_str()),
+            (base_url.as_str(), "key-1")
+        );
+
+        // In a pipe: no warning; a project without a name is its ID.
+        let out = run_cli(
+            &args(&[
+                "oneuptime",
+                "login",
+                "--api-key",
+                "key-2",
+                "--url",
+                &base_url,
+                "--context-name",
+                "two",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(
+            (out.stdout.as_str(), out.stderr.as_str()),
+            (format!("Logged in successfully. Context \"two\" is now active.\nContext: two\nHost:    {base_url}\nProject: p2").as_str(), "")
+        );
+        // A key that may not read its project still signs in, and says no more.
+        let out = run_cli(&args(&["oneuptime", "login", "key-3", &base_url]), &rt).await;
+        assert_eq!(
+            (out.stdout.as_str(), out.stderr.as_str()),
+            (
+                "Logged in successfully. Context \"default\" is now active.",
+                ""
+            )
+        );
+        // As JSON, with the project it read, and no warning even on a terminal.
+        let out = run_cli(
+            &args(&["oneuptime", "login", "key-4", &base_url, "--json"]),
+            &tty,
+        )
+        .await;
+        assert_eq!(out.stderr, "");
+        assert_eq!(
+            serde_json::from_str::<Value>(&out.stdout)?,
+            json!({
+                "name": "default",
+                "apiUrl": base_url,
+                "isCurrent": true,
+                "verified": true,
+                "project": { "_id": "p4", "name": "Acme" },
+            })
+        );
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/project/get-list")
+                .await
+                .len(),
+            4
+        );
+        // Unverified: no project.
+        let out = run_cli(
+            &args(&[
+                "oneuptime",
+                "login",
+                "key-5",
+                &base_url,
+                "--skip-verify",
+                "--json",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&out.stdout)?,
+            json!({ "name": "default", "apiUrl": base_url, "isCurrent": true, "verified": false })
+        );
+        Ok(())
+    }
+
+    /// `readKeyProject`'s `String(first.name || "")` and `_id` as text or the value it wraps.
+    #[test]
+    fn key_project_reads_ids_and_names_as_javascript_writes_them() {
+        let cases = [
+            (json!({ "_id": "a", "name": "Acme" }), ("a", "Acme")),
+            (json!({ "_id": { "value": "b" }, "name": 0 }), ("b", "")),
+            (json!({ "name": false }), ("", "")),
+            (
+                json!({ "_id": { "value": 7 }, "name": 12.5 }),
+                ("7", "12.5"),
+            ),
+            (json!({ "_id": null, "name": true }), ("", "true")),
+            (
+                json!({ "_id": "c", "name": [null, 0, false, "x", { "a": 1 }, [1, 2]] }),
+                ("c", ",0,false,x,[object Object],1,2"),
+            ),
+            (json!({ "_id": "d", "name": {} }), ("d", "[object Object]")),
+        ];
+        for (row, (id, name)) in cases {
+            assert_eq!(
+                key_project(&row),
+                (id.to_string(), name.to_string()),
+                "{row}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -4967,7 +6113,7 @@ mod tests {
         assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
         assert_eq!(
             out.stdout,
-            "Logged in to http://127.0.0.1:9 (context \"ci\")."
+            "Logged in successfully. Context \"ci\" is now active."
         );
         assert_eq!(out.stderr, "");
 
@@ -5431,77 +6577,145 @@ mod tests {
     async fn dbt_upload_reports_unreadable_artifacts() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
         let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        let path_of = |name: &str| -> Result<String, Box<dyn std::error::Error>> {
+            Ok(dir
+                .path()
+                .join(name)
+                .to_str()
+                .ok_or("temp dir path is not UTF-8")?
+                .to_string())
+        };
+        fs::create_dir_all(dir.path().join("folder").join("manifest.json"))?;
+        fs::create_dir_all(dir.path().join("empty"))?;
+        fs::write(dir.path().join("broken.json"), "{\"nodes\":")?;
+        fs::write(dir.path().join("list.json"), "[]")?;
+        let folder = path_of("folder")?;
+        let empty = path_of("empty")?;
+        let broken = path_of("broken.json")?;
+        let list = path_of("list.json")?;
+        let folder_dot = format!("{folder}/./");
+        let cases: Vec<(Vec<&str>, String)> = vec![
+            // A named file that is not there; one that is not a JSON object.
+            (
+                vec!["--manifest", "no-such-manifest.json"],
+                "Error: There is no file at no-such-manifest.json.".to_string(),
+            ),
+            (
+                vec!["--run-results", &broken],
+                format!("Error: {broken} is not a JSON file dbt wrote."),
+            ),
+            (
+                vec!["--manifest", &list],
+                format!("Error: {list} is not a JSON file dbt wrote."),
+            ),
+            // A manifest.json in the target folder that cannot be read; the path as
+            // `path.join` writes it.
+            (
+                vec!["--target-path", &folder_dot],
+                format!("Error: {folder}/manifest.json is not a JSON file dbt wrote."),
+            ),
+            // An empty target folder is `target` (here, as in Node's run, none there).
+            (
+                vec!["--target-path="],
+                "Error: There are no dbt artifacts in target: run dbt build first, or name them with --manifest and --run-results.".to_string(),
+            ),
+            // Neither artifact: an empty name is none.
+            (
+                vec!["--target-path", &empty, "--manifest", ""],
+                format!("Error: There are no dbt artifacts in {empty}: run dbt build first, or name them with --manifest and --run-results."),
+            ),
+        ];
+        for (flags, stderr) in &cases {
+            let mut tokens = vec!["dbt", "upload"];
+            tokens.extend(flags.iter().copied());
+            assert_fails(&rt, &tokens, CliExitCode::GeneralError, stderr).await;
+        }
 
-        // An explicit --manifest that does not exist, or is not JSON.
+        // The instance and the key come first.
+        let no_key = CliRuntime {
+            env: EnvSource::from_pairs([("ONEUPTIME_URL", "https://oneuptime.example")]),
+            ..rt.clone()
+        };
         assert_fails(
-            &rt,
+            &no_key,
             &["dbt", "upload", "--manifest", "no-such-manifest.json"],
             CliExitCode::GeneralError,
-            "Error: Failed reading no-such-manifest.json: No such file or directory (os error 2)",
+            "Error: No telemetry ingestion key found. Pass --ingestion-key or set ONEUPTIME_TELEMETRY_INGESTION_KEY; create one under Project Settings → Telemetry & APM → Ingestion Keys.",
         )
         .await;
-        let explicit = run_cli(
-            &args(&["oneuptime", "dbt", "upload", "--manifest", "Cargo.toml"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(explicit.exit_code, CliExitCode::GeneralError);
-        assert!(
-            explicit
-                .stderr
-                .starts_with("Error: Invalid JSON in Cargo.toml: "),
-            "{}",
-            explicit.stderr
-        );
-
-        // A manifest.json under --target-path that cannot be read, or is not JSON.
-        let unreadable = dir.path().join("unreadable");
-        fs::create_dir_all(unreadable.join("manifest.json"))?;
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "dbt",
-                "upload",
-                "--target-path",
-                unreadable.to_str().ok_or("temp dir path is not UTF-8")?,
-            ]),
-            &rt,
-        )
-        .await;
-        assert_ne!(out.exit_code, CliExitCode::Success);
-        assert!(
-            out.stderr.contains(&format!(
-                "Failed reading {}: ",
-                unreadable.join("manifest.json").display()
-            )),
-            "{}",
-            out.stderr
-        );
-
-        let invalid = dir.path().join("invalid");
-        fs::create_dir_all(&invalid)?;
-        fs::write(invalid.join("manifest.json"), "{\"nodes\":")?;
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "dbt",
-                "upload",
-                "--target-path",
-                invalid.to_str().ok_or("temp dir path is not UTF-8")?,
-            ]),
-            &rt,
-        )
-        .await;
-        assert_ne!(out.exit_code, CliExitCode::Success);
-        assert!(
-            out.stderr.contains(&format!(
-                "Invalid JSON in {}: ",
-                invalid.join("manifest.json").display()
-            )),
-            "{}",
-            out.stderr
-        );
         Ok(())
+    }
+
+    /// `describeDbtUpload`'s cases from `DbtCommands.test.ts`, and the summary's numbers and
+    /// names as JavaScript reads them.
+    #[test]
+    fn dbt_upload_summaries_say_what_oneuptime_matched_and_recorded() {
+        let cases = [
+            (
+                json!({
+                    "projectName": "jaffle_shop",
+                    "tables": 15,
+                    "matchedTables": 12,
+                    "tests": 34,
+                    "matchedTests": 30,
+                    "testResults": 30,
+                    "run": "FAIL",
+                }),
+                "Uploaded dbt project jaffle_shop: 12 of 15 models, seeds, snapshots and sources matched watched tables, 30 of 34 tests are on them, 30 test results recorded, the build is recorded as failed.",
+            ),
+            (
+                json!({ "projectName": "jaffle_shop", "tables": 0 }),
+                "Uploaded dbt project jaffle_shop.",
+            ),
+            (
+                json!({ "tables": "3", "tests": true, "run": "SUCCESS", "projectName": "" }),
+                "Uploaded dbt project the project: 0 of 3 models, seeds, snapshots and sources matched watched tables, 0 of 1 tests are on them, the build is recorded.",
+            ),
+            (
+                json!({ "testResults": 2.5, "run": 0, "projectName": 7 }),
+                "Uploaded dbt project 7: 2.5 test results recorded.",
+            ),
+            (
+                json!({ "tables": " -Infinity ", "tests": "Infinity", "matchedTests": "0x1", "testResults": [1] }),
+                "Uploaded dbt project the project: 1 of Infinity tests are on them, 1 test results recorded.",
+            ),
+            (
+                json!({ "tables": 1e21, "matchedTables": 1.5e-7, "tests": "+12", "matchedTests": " ", "testResults": "1e3" }),
+                "Uploaded dbt project the project: 1.5e-7 of 1e+21 models, seeds, snapshots and sources matched watched tables, 0 of 12 tests are on them, 1000 test results recorded.",
+            ),
+            (
+                json!({ "tests": 2, "matchedTests": "0b11", "testResults": "0o7", "tables": "-0x1" }),
+                "Uploaded dbt project the project: 3 of 2 tests are on them, 7 test results recorded.",
+            ),
+            (
+                json!({ "tests": "1_000", "testResults": ".5", "tables": "5." }),
+                "Uploaded dbt project the project: 0 of 5 models, seeds, snapshots and sources matched watched tables, 0.5 test results recorded.",
+            ),
+            (
+                json!({ "testResults": [2] }),
+                "Uploaded dbt project the project: 2 test results recorded.",
+            ),
+            (json!({ "testResults": [] }), "Uploaded dbt project the project."),
+            (json!({ "projectName": [] }), "Uploaded dbt project ."),
+            (json!({ "projectName": ["a", null, 1] }), "Uploaded dbt project a,,1."),
+            (json!(null), "Uploaded dbt project the project."),
+        ];
+        for (summary, sentence) in cases {
+            assert_eq!(describe_dbt_upload(&summary), sentence, "{summary}");
+        }
+        assert_eq!(js_number_text(-2.0), "-2");
+        assert_eq!(js_number_text(f64::NAN), "NaN");
+        assert_eq!(js_number_text(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(
+            js_number_or_zero(Some(&json!({ "a": 1 }))).to_string(),
+            "NaN"
+        );
+        assert_eq!(js_number_or_zero(Some(&json!("1x"))).to_string(), "NaN");
+        assert_eq!(js_number_or_zero(Some(&json!("0x"))).to_string(), "NaN");
+        assert_eq!(js_number_or_zero(Some(&json!("--1"))).to_string(), "NaN");
+        assert_eq!(node_path_join("/a/../../b", "c.json"), "/b/c.json");
+        assert_eq!(node_path_join("../x/..//y", "c.json"), "../y/c.json");
+        assert_eq!(node_path_join("..", "c.json"), "../c.json");
     }
 
     #[tokio::test]
@@ -5539,10 +6753,35 @@ mod tests {
         .await;
         assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
         assert_eq!(out.stdout, "Uploaded dbt project shop.");
+
+        // A project named with spaces around it is sent trimmed; one of spaces is not sent.
+        for (flag, sent) in [(" shop ", Some("shop")), ("  ", None)] {
+            let out = run_cli(
+                &args(&[
+                    "oneuptime",
+                    "dbt",
+                    "upload",
+                    "--target-path",
+                    target.to_str().ok_or("temp dir path is not UTF-8")?,
+                    "--project",
+                    flag,
+                ]),
+                &rt,
+            )
+            .await;
+            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+            let bodies = fake
+                .bodies(Method::POST, "/telemetry/dbt/v1/artifacts")
+                .await;
+            assert_eq!(
+                bodies.last().and_then(|body| body.get("project")),
+                sent.map(|name| json!(name)).as_ref()
+            );
+        }
         let bodies = fake
             .bodies(Method::POST, "/telemetry/dbt/v1/artifacts")
             .await;
-        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies.len(), 3);
         assert_eq!(
             bodies[0]["run_results"]["results"],
             json!([{ "unique_id": "model.shop.orders", "status": "success" }])
@@ -6100,6 +7339,112 @@ mod tests {
         Ok(())
     }
 
+    /// `-o` takes exactly one of its choices, read as commander reads it wherever it stands:
+    /// `-o=json` is the value `=json`. A refusal is commander's own, on standard error alone,
+    /// never as JSON nor painted, exit 1; and no request is sent.
+    #[tokio::test]
+    async fn output_takes_only_its_choices_in_commanders_words(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![(
+            Method::POST,
+            "/api/incident/get-list",
+            vec![Reply::ok(json!({ "data": [wide_incident_row()] }))],
+        )])
+        .await?;
+        let dir = tempdir()?;
+        let mut rt = CliRuntime {
+            stdout_is_tty: true,
+            ..env_runtime(dir.path(), &base_url)?
+        };
+        rt.env.set("TERM", "xterm-256color");
+        let invalid = |value: &str| {
+            format!("error: option '-o, --output <format>' argument '{value}' is invalid. Allowed choices are json, table, wide, yaml.")
+        };
+        let cases: Vec<(&[&str], String)> = vec![
+            (&["-o=json", "version"], invalid("=json")),
+            (&["--json", "incident", "list", "-o=json"], invalid("=json")),
+            (&["incident", "list", "-o", "yml"], invalid("yml")),
+            (
+                &["incident", "list", "--output=JSON", "--json"],
+                invalid("JSON"),
+            ),
+            (
+                &["incident", "list", "-o"],
+                "error: option '-o, --output <format>' argument missing".to_string(),
+            ),
+            (
+                &["incident", "list", "--api-key"],
+                "error: option '--api-key <key>' argument missing".to_string(),
+            ),
+            (
+                &["incident", "list", "--url"],
+                "error: option '--url <url>' argument missing".to_string(),
+            ),
+            (
+                &["incident", "list", "--context"],
+                "error: option '--context <name>' argument missing".to_string(),
+            ),
+        ];
+        for (tokens, stderr) in &cases {
+            assert_fails(&rt, tokens, CliExitCode::GeneralError, stderr).await;
+        }
+        assert!(fake
+            .bodies(Method::POST, "/api/incident/get-list")
+            .await
+            .is_empty());
+
+        // `-ojson` after the resource is JSON; `-V` prints the version alone.
+        let out = run_cli(&args(&["oneuptime", "incident", "list", "-ojson"]), &rt).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&out.stdout)?,
+            json!([wide_incident_row()])
+        );
+        let version = run_cli(&args(&["oneuptime", "-V", "-o", "nope"]), &rt).await;
+        assert_eq!(
+            (
+                version.exit_code,
+                version.stdout.as_str(),
+                version.stderr.as_str()
+            ),
+            (CliExitCode::Success, "18.7.0", "")
+        );
+        Ok(())
+    }
+
+    /// Node's ApiClient sends each request to the instance URL's protocol and hostname and
+    /// the request's route: a path, query or fragment in the instance URL, or a scheme in
+    /// capitals, changes nothing.
+    #[tokio::test]
+    async fn requests_leave_out_the_instance_urls_path() -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![(
+            Method::POST,
+            "/api/incident/get-list",
+            vec![Reply::ok(json!({ "data": [] }))],
+        )])
+        .await?;
+        let dir = tempdir()?;
+        let host = base_url.trim_start_matches("http://");
+        for instance_url in [
+            format!("{base_url}/oneuptime/"),
+            format!("HTTP://{host}/dashboard?tab=1#top"),
+        ] {
+            let rt = env_runtime(dir.path(), &instance_url)?;
+            let out = run_cli(&args(&["oneuptime", "incident", "list", "--json"]), &rt).await;
+            assert_eq!(
+                (out.exit_code, out.stdout.as_str(), out.stderr.as_str()),
+                (CliExitCode::Success, "[]", ""),
+                "{instance_url}"
+            );
+        }
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/incident/get-list")
+                .await
+                .len(),
+            2
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn trailing_url_flag_with_equals_overrides_the_environment(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -6369,8 +7714,8 @@ mod tests {
                 "--override-user-email",
                 "eve@example.com",
             ],
-            CliExitCode::NotFound,
-            "Not found: API error (404): No project team member found with email \"eve@example.com\".\n`oneuptime on-call-duty-policy-user-override list` shows the ones this key may read.",
+            CliExitCode::GeneralError,
+            "Error: No one in this project, or invited to it, has the email address eve@example.com. Invite them with `oneuptime team-member create --team-id <team-id> --user-email eve@example.com`, or, if they changed their address in OneUptime, use the new one.",
         )
         .await;
         assert_eq!(
@@ -6796,7 +8141,8 @@ mod tests {
             fake.bodies(Method::POST, "/api/incident-internal-note")
                 .await,
             [
-                json!({ "data": { "incidentId": INCIDENT_ID, "note": "Rolled back" } }),
+                // Node sends the note as given.
+                json!({ "data": { "incidentId": INCIDENT_ID, "note": "  Rolled back  " } }),
                 json!({ "data": { "incidentId": INCIDENT_ID, "note": "Paged" } }),
             ]
         );
@@ -6844,27 +8190,134 @@ mod tests {
         Ok(())
     }
 
+    /// `resolveRecordId`'s refusals, the queries it sends, the answers it reads an ID from,
+    /// and a UUID taken as it is: the results Node's own resolveRecordId gave.
     #[tokio::test]
-    async fn unknown_friendly_id_is_not_found() -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![(
-            Method::POST,
-            "/api/incident/get-list",
-            vec![Reply::ok(json!({ "data": [] }))],
-        )])
+    async fn friendly_ids_are_resolved_and_refused_as_node_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let none = || Reply::ok(json!({ "data": [] }));
+        let (base_url, fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                "/api/incident/get-list",
+                vec![
+                    none(),
+                    none(),
+                    none(),
+                    none(),
+                    Reply::ok(json!([{ "_id": { "_type": "ObjectID", "value": "w1" } }])),
+                    Reply::ok(json!({ "data": [{ "_id": { "_id": "w2" } }] })),
+                    Reply::ok(json!({ "data": [{ "_id": 5 }] })),
+                    Reply::ok(json!({ "data": {} })),
+                ],
+            ),
+            (
+                Method::POST,
+                "/api/incident-internal-note",
+                vec![Reply::ok(json!({ "_id": "n1" }))],
+            ),
+        ])
         .await?;
         let dir = tempdir()?;
         let rt = env_runtime(dir.path(), &base_url)?;
+        let not_found = |id: &str| {
+            format!(
+                "Error: No Incident found with ID \"{id}\". Run `oneuptime incident list` to see available records."
+            )
+        };
+        let not_valid = |id: &str| {
+            format!(
+                "Error: \"{id}\" is not a valid ID. Pass a UUID (like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11) or friendly ID (like INC-18): `oneuptime incident list` shows them."
+            )
+        };
+        let huge = "9".repeat(400);
+        let mut refusals = vec![
+            ("INC-99", not_found("INC-99")),
+            (" inc-99 ", not_found("inc-99")),
+            ("#007", not_found("#007")),
+            ("18446744073709551616", not_found("18446744073709551616")),
+        ];
+        for id in [
+            "#0",
+            "0",
+            "INC_18",
+            " x ",
+            "A-1-2",
+            &huge,
+            "\u{ff11}\u{ff18}",
+        ] {
+            refusals.push((id, not_valid(id)));
+        }
+        for (id, stderr) in &refusals {
+            assert_fails(
+                &rt,
+                &["incident", "acknowledge", id],
+                CliExitCode::GeneralError,
+                stderr,
+            )
+            .await;
+        }
+        let lookups = fake.bodies(Method::POST, "/api/incident/get-list").await;
+        assert_eq!(
+            lookups.first(),
+            Some(&json!({
+                "query": { "incidentNumberWithPrefix": "INC-99" },
+                "select": { "_id": true },
+                "skip": 0,
+                "limit": 1,
+                "sort": {}
+            }))
+        );
+        let queries: Vec<&Value> = lookups.iter().map(|body| &body["query"]).collect();
+        assert_eq!(
+            queries,
+            [
+                &json!({ "incidentNumberWithPrefix": "INC-99" }),
+                &json!({ "incidentNumberWithPrefix": "INC-99" }),
+                &json!({ "incidentNumber": 7 }),
+                &json!({ "incidentNumber": 18_446_744_073_709_552_000.0 }),
+            ]
+        );
 
-        assert_fails(
-            &rt,
-            &["incident", "acknowledge", "INC-99"],
-            CliExitCode::NotFound,
-            "Not found: API error (404): Incident INC-99 not found.\n`oneuptime incident list` shows the ones this key may read.",
-        )
-        .await;
-        let bodies = fake.bodies(Method::POST, "/api/incident/get-list").await;
-        assert_eq!(bodies.len(), 1);
-        assert_eq!(bodies[0]["query"], json!({ "incidentNumber": 99 }));
+        // add-note takes friendly IDs too; the ID is read from a list or its `data`, as text
+        // or wrapped, and an answer without one finds nothing.
+        fn note(id: &str) -> Vec<&str> {
+            vec!["incident", "add-note", id, "--note", "Seen"]
+        }
+        for _ in 0..2 {
+            let mut argv = vec!["oneuptime"];
+            argv.extend(note("#5"));
+            let out = run_cli(&args(&argv), &rt).await;
+            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+        }
+        for _ in 0..2 {
+            assert_fails(
+                &rt,
+                &note("#5"),
+                CliExitCode::GeneralError,
+                &not_found("#5"),
+            )
+            .await;
+        }
+        let uuid = "6F1C2A40-3B1E-4C55-9A0B-3E2F8D7C1A11";
+        let padded = format!("{uuid} ");
+        let mut argv = vec!["oneuptime"];
+        argv.extend(note(&padded));
+        let out = run_cli(&args(&argv), &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+        let noted: Vec<Value> = fake
+            .bodies(Method::POST, "/api/incident-internal-note")
+            .await
+            .iter()
+            .map(|body| body["data"]["incidentId"].clone())
+            .collect();
+        assert_eq!(noted, [json!("w1"), json!("w2"), json!(uuid)]);
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/incident/get-list")
+                .await
+                .len(),
+            8
+        );
         Ok(())
     }
 
@@ -6875,8 +8328,13 @@ mod tests {
             (
                 Method::POST,
                 "/api/scheduled-maintenance/get-list",
+                vec![Reply::ok(json!({ "data": [{ "_id": "sm1" }] }))],
+            ),
+            (
+                Method::POST,
+                "/api/scheduled-maintenance/sm1/get-item",
                 vec![Reply::ok(json!({
-                    "data": [{ "_id": "sm1", "currentScheduledMaintenanceStateId": "st-scheduled" }]
+                    "_id": "sm1", "currentScheduledMaintenanceStateId": "st-scheduled"
                 }))],
             ),
             (
@@ -6925,8 +8383,8 @@ mod tests {
         assert_eq!(
             queries,
             [
-                json!({ "scheduledMaintenanceNumber": 5 }),
-                json!({ "scheduledMaintenanceNumber": 5 }),
+                json!({ "scheduledMaintenanceNumberWithPrefix": "SM-5" }),
+                json!({ "scheduledMaintenanceNumberWithPrefix": "SM-5" }),
             ]
         );
         assert_eq!(
@@ -6941,7 +8399,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn friendly_ids_look_up_each_kind_by_its_number_column(
+    async fn friendly_ids_look_up_each_kind_by_its_prefixed_column(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let alert_states = Reply::ok(json!({
             "data": [
@@ -6954,15 +8412,25 @@ mod tests {
             (
                 Method::POST,
                 "/api/alert/get-list",
-                vec![Reply::ok(json!({ "data": [{ "_id": "a1", "currentAlertStateId": "as-new" }] }))],
+                vec![Reply::ok(json!({ "data": [{ "_id": "a1" }] }))],
+            ),
+            (
+                Method::POST,
+                "/api/alert/a1/get-item",
+                vec![Reply::ok(json!({ "_id": "a1", "currentAlertStateId": "as-new" }))],
             ),
             (Method::POST, "/api/alert-state/get-list", vec![alert_states]),
             (Method::POST, "/api/alert-state-timeline", vec![Reply::ok(json!({}))]),
             (
                 Method::POST,
                 "/api/incident-episode/get-list",
+                vec![Reply::ok(json!({ "data": [{ "_id": "ie1" }] }))],
+            ),
+            (
+                Method::POST,
+                "/api/incident-episode/ie1/get-item",
                 vec![Reply::ok(json!({
-                    "data": [{ "_id": "ie1", "currentIncidentStateId": { "_type": "ObjectID", "value": "is-new" } }]
+                    "_id": "ie1", "currentIncidentStateId": { "_type": "ObjectID", "value": "is-new" }
                 }))],
             ),
             (
@@ -6983,7 +8451,12 @@ mod tests {
             (
                 Method::POST,
                 "/api/alert-episode/get-list",
-                vec![Reply::ok(json!({ "data": [{ "_id": "ae1", "currentAlertStateId": "as-ack" }] }))],
+                vec![Reply::ok(json!({ "data": [{ "_id": "ae1" }] }))],
+            ),
+            (
+                Method::POST,
+                "/api/alert-episode/ae1/get-item",
+                vec![Reply::ok(json!({ "_id": "ae1", "currentAlertStateId": "as-ack" }))],
             ),
             (
                 Method::POST,
@@ -7022,12 +8495,18 @@ mod tests {
         }
 
         for (path, query) in [
-            ("/api/alert/get-list", json!({ "alertNumber": 3 })),
+            (
+                "/api/alert/get-list",
+                json!({ "alertNumberWithPrefix": "ALT-3" }),
+            ),
             (
                 "/api/incident-episode/get-list",
-                json!({ "episodeNumber": 4 }),
+                json!({ "episodeNumberWithPrefix": "IE-4" }),
             ),
-            ("/api/alert-episode/get-list", json!({ "episodeNumber": 7 })),
+            (
+                "/api/alert-episode/get-list",
+                json!({ "episodeNumberWithPrefix": "AE-7" }),
+            ),
         ] {
             let bodies = fake.bodies(Method::POST, path).await;
             assert_eq!(bodies.len(), 1, "{path}");

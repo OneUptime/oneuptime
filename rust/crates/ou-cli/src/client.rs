@@ -102,18 +102,37 @@ pub struct ApiClient {
     http: reqwest::Client,
 }
 
+/// Where requests to an instance go, as `ApiClient.ts` addresses them: the protocol and
+/// hostname `URL.fromString` reads from the instance URL, then each request's route. The
+/// scheme is matched in any case, `https://` when the URL names none; the hostname is
+/// everything up to the first `/`, `?` or `#`. A path, query or fragment the instance URL
+/// holds is no part of any request.
+pub fn instance_origin(instance_url: &str) -> String {
+    let (scheme, rest) = ["https://", "http://", "wss://", "ws://"]
+        .into_iter()
+        .find_map(|scheme| {
+            let head = instance_url.get(..scheme.len())?;
+            head.eq_ignore_ascii_case(scheme)
+                .then(|| (scheme, &instance_url[scheme.len()..]))
+        })
+        .unwrap_or(("https://", instance_url));
+    let hostname = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    format!("{scheme}{hostname}")
+}
+
 impl ApiClient {
-    /// Creates a new API client targeting `base_url` with `api_key`.
+    /// Creates a new API client for the instance at `base_url` with `api_key`: its requests
+    /// go to the instance's `instance_origin`.
     pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Result<Self, CliError> {
         let http = build_same_server_client(Duration::from_secs(60))?;
         Ok(Self {
-            base_url: base_url.into().trim_end_matches('/').to_string(),
+            base_url: instance_origin(&base_url.into()),
             api_key: api_key.into(),
             http,
         })
     }
 
-    /// Returns the base URL without trailing slash.
+    /// Returns the origin requests go to.
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
@@ -233,8 +252,8 @@ impl ApiClient {
         api_path: &str,
         query: Value,
         select: Value,
-        skip: u64,
-        limit: u64,
+        skip: impl Into<Value>,
+        limit: impl Into<Value>,
         sort: Value,
     ) -> Result<ApiResponse, CliError> {
         self.send_json(
@@ -243,8 +262,8 @@ impl ApiClient {
             Some(json!({
                 "query": query,
                 "select": select,
-                "skip": skip,
-                "limit": limit,
+                "skip": skip.into(),
+                "limit": limit.into(),
                 "sort": sort,
             })),
             self.api_headers("application/json")?,
@@ -474,22 +493,50 @@ fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 fn extract_error_message(raw: &str) -> String {
-    if let Ok(val) = serde_json::from_str::<Value>(raw) {
-        if let Some(msg) = val
-            .get("error")
-            .and_then(Value::as_str)
-            .or_else(|| val.get("message").and_then(Value::as_str))
-        {
-            if !msg.trim().is_empty() {
-                return msg.to_string();
-            }
-        }
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let message = stated_message(raw);
+    if message.is_empty() {
         "Unknown error".to_string()
     } else {
-        trimmed.to_string()
+        message
+    }
+}
+
+/// `HTTPErrorResponse.message` (`Common/Types/API/HTTPErrorResponse.ts`) for an answer's body,
+/// as Node's API util reads it: JSON when it parses, else the text as it came. Of an object,
+/// the first of `data`, `message` and `error` that says something; a JSON text is itself;
+/// anything else says nothing.
+fn stated_message(raw: &str) -> String {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Object(body)) => ["data", "message", "error"]
+            .into_iter()
+            .map(|key| coerce_to_message(body.get(key)))
+            .find(|message| !message.is_empty())
+            .unwrap_or_default(),
+        Ok(Value::String(text)) => text,
+        Ok(_) => String::new(),
+        Err(_) => raw.to_string(),
+    }
+}
+
+/// `HTTPErrorResponse.coerceToMessage`: text as it is; of an object or an array, the text of
+/// its `message` (else `error`) when there is some, else its JSON; a number or a boolean as
+/// `String` writes it.
+fn coerce_to_message(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(nested @ (Value::Object(_) | Value::Array(_))) => {
+            // `value.message ?? value.error`
+            let inner = match nested.get("message") {
+                None | Some(Value::Null) => nested.get("error"),
+                message => message,
+            };
+            match inner {
+                Some(Value::String(text)) if !text.is_empty() => text.clone(),
+                _ => nested.to_string(),
+            }
+        }
+        Some(other) => other.to_string(),
     }
 }
 
@@ -560,6 +607,57 @@ mod tests {
         let socket = tokio::net::TcpSocket::new_v4()?;
         socket.bind("127.0.0.1:0".parse()?)?;
         Ok((format!("http://{}", socket.local_addr()?), socket))
+    }
+
+    /// The address `URL.fromString(apiUrl)` gives `ApiClient.ts`: protocol and hostname.
+    /// `API error (…)`'s message, as `HTTPErrorResponse.message` reads each body.
+    #[test]
+    fn error_messages_are_read_as_http_error_response_reads_them() {
+        let cases = [
+            (r#"{"error":"E","message":"M"}"#, "M"),
+            (r#"{"data":"D","message":"M","error":"E"}"#, "D"),
+            (r#"{"message":"","error":"E"}"#, "E"),
+            (r#"{"message":null,"error":{"message":"nested"}}"#, "nested"),
+            (r#"{"error":{"message":null,"error":"inner"}}"#, "inner"),
+            (r#"{"error":{"code":42}}"#, r#"{"code":42}"#),
+            (r#"{"error":{"message":""}}"#, r#"{"message":""}"#),
+            (r#"{"error":[]}"#, "[]"),
+            (r#"{"message":42}"#, "42"),
+            (r#"{"message":false}"#, "false"),
+            (r#"{"message":" "}"#, " "),
+            (r#"{"other":"x"}"#, "Unknown error"),
+            (r#""quoted""#, "quoted"),
+            ("[1]", "Unknown error"),
+            ("null", "Unknown error"),
+            ("", "Unknown error"),
+            ("<html>Bad Gateway</html>\n", "<html>Bad Gateway</html>\n"),
+        ];
+        for (body, message) in cases {
+            assert_eq!(extract_error_message(body), message, "{body}");
+        }
+    }
+
+    #[test]
+    fn requests_go_to_the_instance_urls_protocol_and_hostname() {
+        let cases = [
+            ("https://oneuptime.com", "https://oneuptime.com"),
+            ("https://oneuptime.com/", "https://oneuptime.com"),
+            (
+                "https://example.com:8443/oneuptime/",
+                "https://example.com:8443",
+            ),
+            ("http://localhost/a/b?c=d#e", "http://localhost"),
+            ("HTTPS://Example.com/x", "https://Example.com"),
+            ("Http://host?next=/a/b", "http://host"),
+            ("http://host#frag/x", "http://host"),
+            ("oneuptime.example/sub", "https://oneuptime.example"),
+            ("wss://socket.example/x", "wss://socket.example"),
+            ("ws://socket.example", "ws://socket.example"),
+            ("htt", "https://htt"),
+        ];
+        for (instance_url, origin) in cases {
+            assert_eq!(instance_origin(instance_url), origin, "{instance_url}");
+        }
     }
 
     #[test]
@@ -875,32 +973,6 @@ mod tests {
         assert_eq!(silent.retry_after, None);
         server.abort();
         Ok(())
-    }
-
-    #[test]
-    fn error_message_prefers_error_then_message_field() {
-        assert_eq!(
-            extract_error_message(r#"{"error":"Invalid API Key","message":"ignored"}"#),
-            "Invalid API Key"
-        );
-        assert_eq!(
-            extract_error_message(r#"{"message":"Rate limited"}"#),
-            "Rate limited"
-        );
-    }
-
-    #[test]
-    fn error_message_falls_back_to_the_trimmed_raw_body() {
-        assert_eq!(
-            extract_error_message(r#"{"error":"  "}"#),
-            r#"{"error":"  "}"#
-        );
-        assert_eq!(
-            extract_error_message(r#"{"detail":"no such field"}"#),
-            r#"{"detail":"no such field"}"#
-        );
-        assert_eq!(extract_error_message("  Bad Gateway \n"), "Bad Gateway");
-        assert_eq!(extract_error_message(" \n "), "Unknown error");
     }
 
     #[test]

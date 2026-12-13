@@ -22,11 +22,14 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let stdout_is_tty = std::io::stdout().is_terminal();
     let mut runtime = CliRuntime::from_process(env, stdout_is_tty);
-    if !std::io::stdin().is_terminal() && args.iter().any(|a| a == "--api-key-stdin") {
-        let mut buf = String::new();
-        if std::io::stdin().read_to_string(&mut buf).is_ok() {
-            runtime.stdin_data = Some(buf);
-        }
+    runtime.stderr_is_tty = std::io::stderr().is_terminal();
+    if args.iter().any(|a| a == "--api-key-stdin") {
+        // `readStdinTrimmed`: all of standard input, to its end, read as UTF-8 with U+FFFD for
+        // what is not, as a stream set to the utf8 encoding reads it.
+        // A read that fails keeps what came before the failure.
+        let mut bytes = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut bytes);
+        runtime.stdin_data = Some(String::from_utf8_lossy(&bytes).into_owned());
     }
     let output = run_oneuptime_cli_with_runtime(&args, &runtime).await;
     if !output.stdout.is_empty() {

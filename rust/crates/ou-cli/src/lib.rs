@@ -5,6 +5,9 @@
 //! output formats, and preserves exact exit codes (`0`/`1`/`2`/`3`).
 
 pub mod client;
+pub mod color;
+pub mod commander;
+pub mod commandline;
 pub mod commands;
 pub mod config;
 pub mod dsym;
@@ -12,6 +15,7 @@ pub mod error;
 pub mod output;
 pub mod resources;
 pub mod telemetry;
+pub mod v8_json;
 
 pub use commands::{run_cli, CliOutput, CliRuntime};
 pub use error::{CliError, CliExitCode};
