@@ -2,9 +2,12 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::{
-    ndjson, owner_headers, send_json, send_json_with_headers, MockClickHouse, TEST_TENANT_ID,
+    inlined_statement, ndjson, owner_headers, send_json, send_json_with_headers,
+    server_admin_headers, MockClickHouse, TEST_TENANT_ID,
 };
-use ou_analytics_api::base_api::{escape_csv_field, rows_to_csv, CLOUD_COST_FOCUS_VERSION};
+use ou_analytics_api::base_api::{
+    escape_csv_field, rows_to_csv, AUDIT_LOG_NOT_SERVED, CLOUD_COST_FOCUS_VERSION,
+};
 use ou_schema_ir::ch_tables;
 use serde_json::{json, Value};
 
@@ -48,18 +51,25 @@ async fn all_15_crud_analytics_models_mounted_and_working() -> Result<(), Box<dy
     })
     .await?;
     let router = mock.router()?;
-    let hdrs = owner_headers();
+    let owner = owner_headers();
+    let admin = server_admin_headers();
 
     let crud_paths: Vec<&str> = ch_tables().iter().filter_map(|t| t.crud_api_path).collect();
     assert_eq!(crud_paths.len(), 15);
 
     for path in &crud_paths {
+        // The audit log is served to server admins (audit_log_entries_are_served_to_server_admins_only_yet).
+        let hdrs: &[(&str, &str)] = if *path == "/audit-log" {
+            &admin
+        } else {
+            &owner
+        };
         // POST {path}/get-list with limit=1 (mock returns 2 rows -> hasMore: true!)
         let (st, body) = send_json(
             &router,
             Method::POST,
             &format!("{path}/get-list?limit=1&skip=0"),
-            &hdrs,
+            hdrs,
             Some(json!({"query": {}, "select": {"_id": true}})),
         )
         .await?;
@@ -73,7 +83,7 @@ async fn all_15_crud_analytics_models_mounted_and_working() -> Result<(), Box<dy
             &router,
             Method::POST,
             &format!("{path}/count"),
-            &hdrs,
+            hdrs,
             Some(json!({"query": {}})),
         )
         .await?;
@@ -86,7 +96,7 @@ async fn all_15_crud_analytics_models_mounted_and_working() -> Result<(), Box<dy
             &router,
             Method::GET,
             &format!("{path}/row-1/get-item"),
-            &hdrs,
+            hdrs,
             None,
         )
         .await?;
@@ -274,7 +284,7 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
         &router,
         Method::POST,
         "/audit-log/aggregate",
-        &hdrs,
+        &server_admin_headers(),
         Some(audit_agg_payload.clone()),
     )
     .await?;
@@ -283,7 +293,7 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
         &router,
         Method::POST,
         "/audit-log/aggregate",
-        &hdrs,
+        &server_admin_headers(),
         Some(audit_agg_payload),
     )
     .await?;
@@ -896,7 +906,7 @@ async fn audit_log_and_cloud_cost_reads_take_what_their_rows_and_bodies_hold(
             &router,
             Method::GET,
             &format!("/audit-log/{id}/related-record-names"),
-            &hdrs,
+            &server_admin_headers(),
             None,
         )
         .await?;
@@ -1085,12 +1095,12 @@ async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn st
     let router = mock.router()?;
     let hdrs = owner_headers();
 
-    // 1. AuditLog related-record-names: 200, bad UUID -> 400, missing -> 404
+    // 1. AuditLog related-record-names, for a server admin: 200, bad UUID -> 400, missing -> 404
     let (st_al, body_al) = send_json(
         &router,
         Method::GET,
         "/audit-log/33333333-3333-3333-3333-333333333333/related-record-names",
-        &hdrs,
+        &server_admin_headers(),
         None,
     )
     .await?;
@@ -1105,7 +1115,7 @@ async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn st
         &router,
         Method::GET,
         "/audit-log/not-a-uuid/related-record-names",
-        &hdrs,
+        &server_admin_headers(),
         None,
     )
     .await?;
@@ -1115,7 +1125,7 @@ async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn st
         &router,
         Method::GET,
         "/audit-log/44444444-4444-4444-4444-444444444444/related-record-names",
-        &hdrs,
+        &server_admin_headers(),
         None,
     )
     .await?;
@@ -1481,5 +1491,231 @@ async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn st
         assert_eq!(st, StatusCode::OK);
     }
 
+    Ok(())
+}
+
+/// A list, count or aggregate of exception occurrences reads those that
+/// repeat none, as Node's `ExceptionInstanceService` reads them. One that
+/// asks by `duplicateOf` reads the repeats it names, and an occurrence read
+/// by its `_id` is read whether it repeats another or not.
+#[tokio::test]
+async fn exception_occurrences_are_counted_once_as_node_counts_them(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const OCCURRENCE: &str = "33333333-3333-3333-3333-333333333333";
+    const FIRST: &str = "44444444-4444-4444-4444-444444444444";
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("SELECT count()") {
+            return (200, ndjson(&[json!({"count": "1"})]));
+        }
+        (
+            200,
+            ndjson(&[json!({"_id": OCCURRENCE, "value": 1, "time": "2026-05-01 10:00:00"})]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let sent = || inlined_statement(&mock.last_request().unwrap_or_default());
+    let aggregate = |query: Value| {
+        json!({"aggregateBy": {
+            "query": query,
+            "startTimestamp": "2026-05-01T10:00:00Z",
+            "endTimestamp": "2026-05-01T11:00:00Z",
+            "aggregationType": "Count",
+            "aggregateColumnName": "_id",
+            "aggregationTimestampColumnName": "time"
+        }})
+    };
+
+    for (path, body) in [
+        (
+            "/exceptions/get-list",
+            json!({"query": {"message": "boom"}}),
+        ),
+        ("/exceptions/count", json!({"query": {"message": "boom"}})),
+        (
+            "/exceptions/aggregate",
+            aggregate(json!({"message": "boom"})),
+        ),
+    ] {
+        let (status, answer) = send_json(&router, Method::POST, path, &hdrs, Some(body)).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        assert!(sent().contains("duplicateOf = ''"), "{path}: {}", sent());
+    }
+
+    // The repeats of one occurrence, asked for by name.
+    for (path, body) in [
+        (
+            "/exceptions/get-list",
+            json!({"query": {"duplicateOf": FIRST}}),
+        ),
+        (
+            "/exceptions/count",
+            json!({"query": {"duplicateOf": FIRST}}),
+        ),
+        (
+            "/exceptions/aggregate",
+            aggregate(json!({"duplicateOf": FIRST})),
+        ),
+    ] {
+        let (status, answer) = send_json(&router, Method::POST, path, &hdrs, Some(body)).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        let statement = sent();
+        assert!(
+            statement.contains(&format!("duplicateOf = '{FIRST}'")),
+            "{path}: {statement}"
+        );
+        assert!(
+            !statement.contains("duplicateOf = ''"),
+            "{path}: {statement}"
+        );
+    }
+
+    // An occurrence read by its id, as an item or in a list.
+    let (status, answer) = send_json(
+        &router,
+        Method::GET,
+        &format!("/exceptions/{OCCURRENCE}/get-item"),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(!sent().contains("duplicateOf = "), "{}", sent());
+    let (status, answer) = send_json(
+        &router,
+        Method::POST,
+        "/exceptions/get-list",
+        &hdrs,
+        Some(json!({"query": {"_id": OCCURRENCE}})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(!sent().contains("duplicateOf = "), "{}", sent());
+
+    // Every other model is read as it was.
+    let (status, answer) = send_json(
+        &router,
+        Method::POST,
+        "/logs/get-list",
+        &hdrs,
+        Some(json!({"query": {}})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(!sent().contains("duplicateOf = "), "{}", sent());
+    Ok(())
+}
+
+/// Node holds every read of the audit log to its reader's own read of each
+/// entry's record (`AuditLogService`), which this server does not work out
+/// yet: the entries are served to OneUptime itself and server admins, who
+/// read every entry as it was recorded, and a project member who may read
+/// the audit log is told they are not served here yet, after Node's own
+/// refusals and before anything is read.
+#[tokio::test]
+async fn audit_log_entries_are_served_to_server_admins_only_yet(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const ENTRY: &str = "33333333-3333-3333-3333-333333333333";
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("SELECT count()") {
+            return (200, ndjson(&[json!({"count": "1"})]));
+        }
+        (
+            200,
+            ndjson(&[json!({
+                "_id": ENTRY,
+                "resourceType": "Monitor",
+                "resourceId": "44444444-4444-4444-4444-444444444444",
+                "resourceName": "Prod API",
+                "value": 1,
+                "createdAt": "2026-05-01 10:00:00"
+            })]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let aggregate = json!({"aggregateBy": {
+        "query": {},
+        "startTimestamp": "2026-05-01T10:00:00Z",
+        "endTimestamp": "2026-05-01T11:00:00Z",
+        "aggregationType": "Count",
+        "aggregateColumnName": "_id",
+        "aggregationTimestampColumnName": "createdAt"
+    }});
+    let reads = [
+        (
+            Method::POST,
+            "/audit-log/get-list".to_string(),
+            Some(json!({"query": {}})),
+        ),
+        (
+            Method::POST,
+            "/audit-log/count".to_string(),
+            Some(json!({"query": {}})),
+        ),
+        (
+            Method::POST,
+            "/audit-log/aggregate".to_string(),
+            Some(aggregate),
+        ),
+        (Method::GET, "/audit-log/get-list".to_string(), None),
+        (Method::GET, format!("/audit-log/{ENTRY}/get-item"), None),
+        (
+            Method::POST,
+            format!("/audit-log/{ENTRY}/get-item"),
+            Some(json!({})),
+        ),
+        (
+            Method::GET,
+            format!("/audit-log/{ENTRY}/related-record-names"),
+            None,
+        ),
+    ];
+    let auditor = [
+        ("tenantid", TEST_TENANT_ID),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ReadAuditLog"),
+    ];
+    let member = [
+        ("tenantid", TEST_TENANT_ID),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ReadLog"),
+    ];
+    let root = [("tenantid", TEST_TENANT_ID), ("x-ou-is-root", "1")];
+
+    for (method, path, body) in &reads {
+        for readers in [&owner_headers()[..], &auditor[..]] {
+            let (status, answer) =
+                send_json(&router, method.clone(), path, readers, body.clone()).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
+            let answer: Value = serde_json::from_str(&answer)?;
+            // In "error", as Node's routes hand what they throw to its error handler.
+            assert_eq!(answer["error"], json!(AUDIT_LOG_NOT_SERVED), "{path}");
+        }
+        assert_eq!(mock.request_count(), 0, "{path}");
+
+        // Node's refusals come first.
+        let (status, answer) = send_json(
+            &router,
+            method.clone(),
+            path,
+            &[("tenantid", TEST_TENANT_ID)],
+            body.clone(),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {answer}");
+        let (status, answer) =
+            send_json(&router, method.clone(), path, &member, body.clone()).await?;
+        assert_ne!(status, StatusCode::OK, "{path}: {answer}");
+        assert!(!answer.contains(AUDIT_LOG_NOT_SERVED), "{path}: {answer}");
+
+        for readers in [&server_admin_headers()[..], &root[..]] {
+            let (status, answer) =
+                send_json(&router, method.clone(), path, readers, body.clone()).await?;
+            assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        }
+        mock.requests.lock().clear();
+    }
     Ok(())
 }

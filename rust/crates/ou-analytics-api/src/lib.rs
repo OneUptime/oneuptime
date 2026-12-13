@@ -5,8 +5,8 @@
 //!   `LlmConversationPrivacy` enforcement, and `SnappedWindowCache` backed by `ou-cache`.
 //! - `base_api`: Generic `BaseAnalyticsAPI` Axum router factory for all 15 CRUD
 //!   ClickHouse models plus `AuditLog` and `CloudCost` subclass extensions.
-//! - `telemetry_api`: Complete `/telemetry/*`, `/receiving-gaps`, and
-//!   `/network-traffic/*` Axum routers.
+//! - `telemetry_api`: Complete `/telemetry/*` and `/network-traffic/*` Axum
+//!   routers.
 //! - `promql_loki`: Recursive-descent PromQL (`/prometheus/api/v1/*`) and LogQL
 //!   (`/loki/loki/api/v1/*`) query engines and Axum routers.
 
@@ -171,7 +171,7 @@ impl AnalyticsApiError {
 
 /// Builds the complete Axum router combining:
 /// - `BaseAnalyticsAPI` (all 15 CRUD analytics models + `AuditLog` & `CloudCost` extensions)
-/// - `TelemetryAPI` (all `/telemetry/*`, `/receiving-gaps`, and `/network-traffic/*` routes)
+/// - `TelemetryAPI` (all `/telemetry/*` and `/network-traffic/*` routes)
 /// - `PromQL` (`/prometheus/api/v1/*`) & `LogQL` (`/loki/loki/api/v1/*`) routers
 pub fn analytics_router(state: Arc<AnalyticsApiState>) -> Router {
     Router::new()

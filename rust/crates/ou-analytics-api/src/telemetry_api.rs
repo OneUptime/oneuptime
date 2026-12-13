@@ -1,7 +1,6 @@
-//! The `TelemetryAPI` routes under `/telemetry/*`, `/receiving-gaps`, and
-//! `/network-traffic/*`, with tenant/RBAC/`@OwnedThrough` scoping,
-//! `AttributeFilterStatement`, `AttributeKeyPrefilter`, and parameterized
-//! ClickHouse SQL execution.
+//! The `TelemetryAPI` routes under `/telemetry/*` and `/network-traffic/*`,
+//! with tenant/RBAC/`@OwnedThrough` scoping, `AttributeFilterStatement`,
+//! `AttributeKeyPrefilter`, and parameterized ClickHouse SQL execution.
 //!
 //! This is a partial port of Node's `TelemetryAPI.ts`. The paths are Node's,
 //! and so are the refusals of a caller who names no project or lacks the
@@ -118,8 +117,10 @@ const SIG_NET_USAGE: SignalSpec = SignalSpec {
     has_retention: false,
 };
 
-/// Builds the complete `TelemetryAPI` Axum router (all `/telemetry/*`,
-/// `/receiving-gaps`, and `/network-traffic/*` endpoints).
+/// Builds the complete `TelemetryAPI` Axum router (all `/telemetry/*` and
+/// `/network-traffic/*` endpoints). `/telemetry/service-dependency-timeseries`,
+/// `/telemetry/service-operational-status` and `/receiving-gaps` are Node's
+/// BaseAPI routes, not `TelemetryAPI`'s: `ou_domain_platform` answers them.
 pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
     Router::new()
         // Attributes & Hashed Address Search
@@ -127,10 +128,6 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
         .route(
             "/telemetry/logs/get-attribute-values",
             post(logs_get_attribute_values),
-        )
-        .route(
-            "/telemetry/logs/hashed-address-search",
-            post(logs_hashed_address_search),
         )
         .route(
             "/telemetry/metrics/get-attributes",
@@ -149,20 +146,12 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
             post(traces_get_attribute_values),
         )
         .route(
-            "/telemetry/traces/hashed-address-search",
-            post(traces_hashed_address_search),
-        )
-        .route(
             "/telemetry/exceptions/get-attributes",
             post(exceptions_get_attributes),
         )
         .route(
             "/telemetry/exceptions/get-attribute-values",
             post(exceptions_get_attribute_values),
-        )
-        .route(
-            "/telemetry/exceptions/hashed-address-search",
-            post(exceptions_hashed_address_search),
         )
         .route(
             "/telemetry/security-events/get-attributes",
@@ -318,20 +307,8 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
             post(rum_replay_heartbeat),
         )
         .route(
-            "/telemetry/rum/session-replay/views",
-            post(rum_replay_views),
-        )
-        .route(
-            "/telemetry/rum/session-replay/for-exception",
-            post(rum_replay_for_exception),
-        )
-        .route(
             "/telemetry/rum/session-replay/ingest-status",
             post(rum_replay_ingest_status),
-        )
-        .route(
-            "/telemetry/rum/session-replay/target",
-            post(rum_replay_target),
         )
         // RUM Product Analytics
         .route(
@@ -375,16 +352,7 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
             "/telemetry/rum/product-analytics/retention",
             post(rum_pa_retention),
         )
-        // Topology, Receiving Gaps & Network Traffic
-        .route(
-            "/telemetry/service-dependency-timeseries",
-            post(service_dependency_timeseries),
-        )
-        .route(
-            "/telemetry/service-operational-status",
-            post(service_operational_status),
-        )
-        .route("/receiving-gaps", post(receiving_gaps))
+        // Network Traffic
         .route("/network-traffic/summary", post(network_traffic_summary))
         .route(
             "/network-traffic/find-address",
@@ -407,7 +375,6 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
 
 struct ScopedSignalRequest {
     project_id: String,
-    scope: TelemetryReadScope,
     service_filter: TelemetryServiceFilter,
     body: Map<String, Value>,
     start: DateTime<Utc>,
@@ -447,7 +414,6 @@ async fn prepare_signal_request(
 
     Ok(ScopedSignalRequest {
         project_id,
-        scope,
         service_filter,
         body,
         start,
@@ -573,6 +539,17 @@ fn append_common_where(
     Ok(())
 }
 
+/// One crash, counted once: a chart, a facet, a count or a list of exception
+/// occurrences reads those that repeat none, as Node's
+/// `ExceptionAggregationService` and `ExceptionInstanceService` read them
+/// (`EXCEPTION_ORIGINALS_SQL`). The attribute keys and values read every
+/// occurrence, as Node's `TelemetryAttributeService` does.
+fn append_originals_only(stmt: &mut Statement, sig: SignalSpec) {
+    if sig.table == SIG_EXCEPTION.table {
+        stmt.push_sql(" AND duplicateOf = ''");
+    }
+}
+
 fn compute_bucket_secs(start: DateTime<Utc>, end: DateTime<Utc>, requested: Option<u64>) -> u64 {
     if let Some(s) = requested.filter(|&v| v > 0) {
         return s.clamp(1, 30 * 86_400);
@@ -653,45 +630,6 @@ async fn run_signal_attribute_values(
     Ok((StatusCode::OK, Json(json!({ "values": values }))).into_response())
 }
 
-async fn run_hashed_address_search(
-    state: Arc<AnalyticsApiState>,
-    headers: RequestCaller,
-    raw_body: Value,
-    sig: SignalSpec,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&headers, raw_body, sig).await?;
-    let address = req
-        .body
-        .get("address")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("address is required".into()))?
-        .to_string();
-
-    let mut stmt = Statement::from_sql("SELECT DISTINCT token FROM ");
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".SecurityAddressVaultV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id);
-    stmt.push_sql(" AND address IN ");
-    stmt.push_hex_set_param(&[address]);
-    stmt.push_sql(" LIMIT 50");
-
-    let rows = state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::suggestion())
-        .await?;
-    let tokens: Vec<String> = rows
-        .iter()
-        .filter_map(|r| {
-            r.get("token")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        })
-        .collect();
-    Ok((StatusCode::OK, Json(json!({ "tokens": tokens }))).into_response())
-}
-
 async fn run_signal_histogram(
     state: Arc<AnalyticsApiState>,
     headers: RequestCaller,
@@ -720,6 +658,7 @@ async fn run_signal_histogram(
     stmt.push_sql(".");
     stmt.push_identifier(sig.table);
     append_common_where(&mut stmt, sig, &req)?;
+    append_originals_only(&mut stmt, sig);
     if group_col.is_some() {
         stmt.push_sql(" GROUP BY bucket, series ORDER BY bucket ASC LIMIT 10000");
     } else {
@@ -783,6 +722,7 @@ async fn run_signal_facets(
         stmt.push_sql(".");
         stmt.push_identifier(sig.table);
         append_common_where(&mut stmt, sig, &req)?;
+        append_originals_only(&mut stmt, sig);
         if !is_column {
             stmt.push_sql(" AND ");
             stmt.append(&rows_with_attribute(key));
@@ -883,6 +823,7 @@ async fn run_monitor_preview(
     stmt.push_sql(".");
     stmt.push_identifier(sig.table);
     append_common_where(&mut stmt, sig, &req)?;
+    append_originals_only(&mut stmt, sig);
 
     let rows = state
         .client
@@ -909,6 +850,7 @@ async fn run_session_count(
     stmt.push_sql(".");
     stmt.push_identifier(sig.table);
     append_common_where(&mut stmt, sig, &req)?;
+    append_originals_only(&mut stmt, sig);
     stmt.push_sql(" AND ");
     stmt.append(&rows_with_attribute("session.id"));
 
@@ -942,13 +884,6 @@ async fn logs_get_attribute_values(
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attribute_values(st, h, b, SIG_LOG).await
 }
-async fn logs_hashed_address_search(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    run_hashed_address_search(st, h, b, SIG_LOG).await
-}
 async fn metrics_get_attributes(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
@@ -977,13 +912,6 @@ async fn traces_get_attribute_values(
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attribute_values(st, h, b, SIG_TRACE).await
 }
-async fn traces_hashed_address_search(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    run_hashed_address_search(st, h, b, SIG_TRACE).await
-}
 async fn exceptions_get_attributes(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
@@ -997,13 +925,6 @@ async fn exceptions_get_attribute_values(
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attribute_values(st, h, b, SIG_EXCEPTION).await
-}
-async fn exceptions_hashed_address_search(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    run_hashed_address_search(st, h, b, SIG_EXCEPTION).await
 }
 async fn security_events_get_attributes(
     State(st): State<Arc<AnalyticsApiState>>,
@@ -1632,6 +1553,7 @@ async fn exceptions_monitor_preview_list(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ExceptionItemV3");
     append_common_where(&mut stmt, SIG_EXCEPTION, &req)?;
+    append_originals_only(&mut stmt, SIG_EXCEPTION);
     stmt.push_sql(" GROUP BY fingerprint ORDER BY count DESC LIMIT 100");
     let rows = st
         .client
@@ -2129,61 +2051,6 @@ async fn rum_replay_heartbeat(
     Ok((StatusCode::OK, Json(beat)).into_response())
 }
 
-async fn rum_replay_views(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
-    let session_id = req
-        .body
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let mut stmt = Statement::from_sql("SELECT _id, startTime, name, attributes FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".SpanItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id);
-    stmt.push_sql(" AND attributes['session.id'] = ");
-    stmt.push_text_param(&session_id, ParamOptions::plain());
-    stmt.push_sql(" AND retentionDate >= now() ORDER BY startTime ASC LIMIT 500");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "views": rows }))).into_response())
-}
-
-async fn rum_replay_for_exception(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
-    let fingerprint = req
-        .body
-        .get("fingerprint")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let mut stmt =
-        Statement::from_sql("SELECT DISTINCT attributes['session.id'] AS sessionId FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ExceptionItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id);
-    if !fingerprint.is_empty() {
-        stmt.push_sql(" AND fingerprint = ");
-        stmt.push_text_param(&fingerprint, ParamOptions::plain());
-    }
-    stmt.push_sql(" AND mapContains(attributes, 'session.id') AND retentionDate >= now() LIMIT 50");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "sessions": rows }))).into_response())
-}
-
 async fn rum_replay_ingest_status(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
@@ -2205,35 +2072,6 @@ async fn rum_replay_ingest_status(
         .cloned()
         .unwrap_or_else(|| json!({ "sessionCount": 0 }));
     Ok((StatusCode::OK, Json(status)).into_response())
-}
-
-async fn rum_replay_target(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_RUM_SESSION).await?;
-    let trace_id = req
-        .body
-        .get("traceId")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let mut stmt = Statement::from_sql("SELECT sessionId, startTime FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id);
-    if !trace_id.is_empty() {
-        stmt.push_sql(" AND sessionId = ");
-        stmt.push_text_param(&trace_id, ParamOptions::plain());
-    }
-    stmt.push_sql(" AND retentionDate >= now() ORDER BY startTime DESC LIMIT 1");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    let target = rows.into_iter().next().unwrap_or(Value::Null);
-    Ok((StatusCode::OK, Json(json!({ "target": target }))).into_response())
 }
 
 // ============================================================================
@@ -2465,136 +2303,6 @@ async fn rum_pa_retention(
 // ============================================================================
 // Service Topology, Telemetry Health & Network Flows Endpoints
 // ============================================================================
-
-async fn service_dependency_timeseries(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
-    let caller_id = req
-        .body
-        .get("callerServiceId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("callerServiceId is required".into()))?
-        .to_string();
-    let callee_id = req
-        .body
-        .get("calleeServiceId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("calleeServiceId is required".into()))?
-        .to_string();
-    if !req.scope.is_readable(&caller_id) || !req.scope.is_readable(&callee_id) {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to inspect one or both services on this dependency edge."
-                .into(),
-        ));
-    }
-    let bucket_secs = compute_bucket_secs(
-        req.start,
-        req.end,
-        req.body.get("bucketSeconds").and_then(Value::as_u64),
-    );
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT toStartOfInterval(child.startTime, INTERVAL {bucket_secs} SECOND) AS bucket, \
-        count() AS callCount, countIf(child.statusCode = 2) AS errorCount, \
-        avg(child.durationUnixNano) AS avgDurationNs FROM "
-    ));
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".SpanItemV3 AS child INNER JOIN ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".SpanItemV3 AS parent ON child.traceId = parent.traceId AND child.parentSpanId = parent.spanId WHERE parent.projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id.clone());
-    stmt.push_sql(" AND child.projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id);
-    stmt.push_sql(" AND parent.primaryEntityId = ");
-    stmt.push_param(ChParamType::String, caller_id);
-    stmt.push_sql(" AND child.primaryEntityId = ");
-    stmt.push_param(ChParamType::String, callee_id);
-    stmt.push_sql(" AND child.startTime >= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.start));
-    stmt.push_sql(" AND child.startTime <= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(req.end));
-    stmt.push_sql(" GROUP BY bucket ORDER BY bucket ASC LIMIT 500");
-
-    let rows = st
-        .client
-        .query_statement_json_values(
-            &stmt,
-            &QuerySettings::interactive().with_bound_scan_memory(true),
-        )
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "series": rows, "bucketSeconds": bucket_secs })),
-    )
-        .into_response())
-}
-
-async fn service_operational_status(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
-    let service_ids = extract_opt_string_vec(&req.body, "serviceIds").unwrap_or_default();
-    let allowed = if service_ids.is_empty() {
-        Vec::new()
-    } else {
-        req.scope.filter_readable_ids(&service_ids)
-    };
-    let mut stmt = Statement::from_sql(
-        "SELECT primaryEntityId AS serviceId, count() AS spanCount, countIf(statusCode = 2) AS errorCount FROM ",
-    );
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".SpanItemV3");
-    append_common_where(&mut stmt, SIG_TRACE, &req)?;
-    if !allowed.is_empty() {
-        stmt.push_sql(" AND primaryEntityId IN ");
-        stmt.push_text_array_param(&allowed, ParamOptions::plain());
-    }
-    stmt.push_sql(" GROUP BY serviceId LIMIT 10000");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "services": rows }))).into_response())
-}
-
-async fn receiving_gaps(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_METRIC).await?;
-    if req.end <= req.start {
-        return Err(AnalyticsApiError::BadData(
-            "endsAt must be after startsAt.".into(),
-        ));
-    }
-    if (req.end - req.start) > ChronoDuration::days(400) {
-        return Err(AnalyticsApiError::BadData(
-            "Receiving gaps window cannot exceed 400 days.".into(),
-        ));
-    }
-    let mut stmt =
-        Statement::from_sql("SELECT toStartOfMinute(time) AS minute, count() AS pointCount FROM ");
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".MetricItemV3");
-    append_common_where(&mut stmt, SIG_METRIC, &req)?;
-    stmt.push_sql(" GROUP BY minute ORDER BY minute ASC LIMIT 10000");
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "gaps": [], "activeMinutes": rows.len() })),
-    )
-        .into_response())
-}
 
 async fn network_traffic_summary(
     State(st): State<Arc<AnalyticsApiState>>,

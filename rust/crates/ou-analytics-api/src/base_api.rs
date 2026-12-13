@@ -187,6 +187,7 @@ async fn handle_get_list(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    reads_original_occurrences(table, &mut query);
     let select = parse_bool_key_list(body_obj.and_then(|o| o.get("select")));
     let group_by = parse_bool_key_list(body_obj.and_then(|o| o.get("groupBy")));
     let sort = parse_sort_terms(body_obj.and_then(|o| o.get("sort")))?;
@@ -203,6 +204,7 @@ async fn handle_get_list(
         &mut query,
         &checked_cols,
     )?;
+    audit_log_read_served(&caller, table)?;
 
     let overfetch_limit = limit.saturating_add(1);
     let gen = StatementGenerator::new(table, state.client.database());
@@ -266,6 +268,7 @@ async fn handle_aggregate(
     if req.limit > LIMIT_PER_PROJECT {
         req.limit = LIMIT_PER_PROJECT;
     }
+    reads_original_occurrences(table, &mut req.query);
 
     let raw_query_snapshot = req.query.clone();
 
@@ -285,6 +288,7 @@ async fn handle_aggregate(
         &mut req.query,
         &checked_cols,
     )?;
+    audit_log_read_served(&caller, table)?;
 
     // AuditLogV2 answers are reader-specific and never shared across readers in cache
     let shares_cache = table.table_name != "AuditLogV2";
@@ -417,6 +421,7 @@ async fn handle_count(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    reads_original_occurrences(table, &mut query);
     let group_by = parse_bool_key_list(body_obj.and_then(|o| o.get("groupBy")));
     let exact = body_obj
         .and_then(|o| o.get("exact"))
@@ -432,6 +437,7 @@ async fn handle_count(
         &mut query,
         &checked_cols,
     )?;
+    audit_log_read_served(&caller, table)?;
 
     let count_req = CountRequest {
         query,
@@ -506,6 +512,7 @@ async fn handle_get_item(
         &mut query,
         &checked_cols,
     )?;
+    audit_log_read_served(&caller, table)?;
 
     let gen = StatementGenerator::new(table, state.client.database());
     let compiled = gen.to_find_statement(&FindRequest {
@@ -762,6 +769,7 @@ async fn handle_audit_log_related_record_names(
     let mut query = Map::new();
     query.insert("_id".to_string(), Value::String(id.clone()));
     authorize_and_scope_query(&caller, table, OperationKind::Read, &mut query, &[])?;
+    audit_log_read_served(&caller, table)?;
 
     let gen = StatementGenerator::new(table, state.client.database());
     let compiled = gen.to_find_statement(&FindRequest {
@@ -1044,6 +1052,41 @@ pub(crate) fn schema_table(name: &str) -> Result<&'static ChTableDescriptor, Ana
     find_ch_table(name).ok_or(AnalyticsApiError::Internal(format!(
         "{name} missing from Schema-IR"
     )))
+}
+
+/// What a project member who may read the audit log is told on this server.
+pub const AUDIT_LOG_NOT_SERVED: &str =
+    "Audit log entries are not served by this OneUptime server yet.";
+
+/// Node answers every read of the audit log held to its reader's own read of
+/// each entry's record (`AuditLogService`, `AuditLogReadAccess`), which this
+/// server does not work out yet. So it serves the entries only to OneUptime
+/// itself and server admins, who read every entry as it was recorded, as
+/// Node's do. Asked after Node's own refusals, so a caller Node refuses
+/// hears Node's refusal.
+fn audit_log_read_served(
+    caller: &CallerContext,
+    table: &ChTableDescriptor,
+) -> Result<(), AnalyticsApiError> {
+    if table.table_name == "AuditLogV2" && !(caller.is_root || caller.is_master_admin) {
+        return Err(AnalyticsApiError::BadData(AUDIT_LOG_NOT_SERVED.to_string()));
+    }
+    Ok(())
+}
+
+/// One crash, counted once: a list, count or aggregate of exception
+/// occurrences reads those that repeat none, as Node's
+/// `ExceptionInstanceService` reads them (`readsOriginalOccurrences`). A query
+/// reads repeats only by asking: by `duplicateOf`, or by an occurrence's `_id`.
+/// Put in before the query's columns are checked, as Node's hooks run before
+/// its read check.
+fn reads_original_occurrences(table: &ChTableDescriptor, query: &mut Map<String, Value>) {
+    if table.table_name == "ExceptionItemV3"
+        && !query.contains_key("duplicateOf")
+        && !query.contains_key("_id")
+    {
+        query.insert("duplicateOf".to_string(), Value::String(String::new()));
+    }
 }
 
 fn compile_table_aggregate(

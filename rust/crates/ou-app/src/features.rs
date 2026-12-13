@@ -675,7 +675,7 @@ const INCIDENTS_ROUTER: &str = "ou_domain_incidents::build_router (incidents, al
 const PLATFORM_ROUTER: &str = "ou_domain_platform::build_api_router (status pages, dashboards, forms, workspaces, security and data; under /api, the feeds left to the frontends) on PgPlatformStore, its rate limits in Valkey, telling callers apart with the shared PgAuthResolver";
 
 /// The analytics API's name in the report.
-const ANALYTICS_ROUTER: &str = "ou_analytics_api::analytics_router (the ClickHouse models' API, /api/telemetry, PromQL, LogQL) on ClickHouse, telling callers apart with the shared PgAuthResolver";
+const ANALYTICS_ROUTER: &str = "ou_analytics_api::analytics_router (the ClickHouse models' API, telemetry, PromQL and LogQL; under /api) on ClickHouse, telling callers apart with the shared PgAuthResolver";
 
 fn base_api(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::BaseApi);
@@ -834,7 +834,9 @@ fn ai(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolv
 }
 
 /// The ClickHouse models' API, its aggregates cached in Valkey as Node
-/// caches them in Redis (`SnappedWindowCache`).
+/// caches them in Redis (`SnappedWindowCache`). Under /api, where Node's
+/// BaseAPI mounts TelemetryAPI, the analytics models, PrometheusAPI and
+/// LokiAPI.
 fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolver>) {
     let feature_set = Some(FeatureSet::BaseApi);
     let Some(valkey) = context.datastores.cache.clone() else {
@@ -852,7 +854,7 @@ fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn Aut
     builder.mount(
         feature_set,
         ANALYTICS_ROUTER,
-        analytics_router(Arc::new(state)),
+        Router::new().nest("/api", analytics_router(Arc::new(state))),
     );
 }
 
