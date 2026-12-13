@@ -8,6 +8,7 @@
 //! hands it to each `PgService` through `PgServiceConfig::hooks`.
 
 use crate::metadata::find_table;
+use crate::project_references::ProjectReferenceWrite;
 use crate::props::{DbError, InteractionProps};
 use crate::query::extract_uuid;
 use crate::service::{ListChanges, MovedRow, PgHooks, PgRow, PgService};
@@ -577,6 +578,41 @@ pub trait ModelHooks: Send + Sync {
         _props: &InteractionProps,
     ) -> Result<(), DbError> {
         Ok(())
+    }
+
+    /// Node's `ProjectReferencesService.checkCreateBeforeReferences`: on a table whose Node
+    /// service checks the records its writes name (`project_references`), what the service
+    /// checks of a create before that check, which runs before `on_before_create`. Run, as the
+    /// check is, unless the props say `ignore_hooks`.
+    async fn check_create_before_references(
+        &self,
+        _ctx: HookContext<'_>,
+        _create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Node's `ProjectReferencesService.checkUpdateBeforeReferences`: as
+    /// `check_create_before_references`, for an update, once it is held to the rows the caller
+    /// may write; before `on_before_update`.
+    async fn check_update_before_references(
+        &self,
+        _ctx: HookContext<'_>,
+        _update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Node's `getRelationsCheckedByService`: the relations these hooks hold to the project
+    /// themselves on `write`, which the reference check then leaves to them - only those Node's
+    /// service checks itself too (`ProjectReferenceTable::checked_by_service`).
+    fn relations_checked_by_service(&self, _write: ProjectReferenceWrite<'_>) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// Node's `getListsCheckedByService`: as `relations_checked_by_service`, for lists.
+    fn lists_checked_by_service(&self, _write: ProjectReferenceWrite<'_>) -> Vec<&'static str> {
+        Vec::new()
     }
 }
 

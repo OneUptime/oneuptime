@@ -8,4 +8,17 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
 ou-db-pg.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The PostgreSQL tests use the fixtures, which only the feature builds.
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-schema-ir.workspace = true
+ou-testkit.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+uuid.workspace = true

@@ -1858,6 +1858,11 @@ async fn service_error_hooks_m2m_errors_hashing_plaintext_decrypt_and_replica(
         ..PgServiceConfig::default()
     };
     let mut service = PgService::new(executor.clone(), cfg);
+    // The labels the incidents link to, the project's own: an incident names no other.
+    for label in [L1, L2] {
+        let row = json!({"_id": label, "projectId": P1, "name": label});
+        executor.seed_row("Label", row.as_object().cloned().ok_or("o")?);
+    }
 
     let hooks = Arc::new(ConflictAndErrorHooks {
         inject_label_conflict: true,
@@ -2016,6 +2021,11 @@ async fn service_in_memory_filters_owned_by_linked_to_m2m_m2o_wildcards_and_sort
     let team_tbl = find_table("Team").ok_or("Team")?;
     let sp_group = find_table("StatusPageGroup").ok_or("StatusPageGroup")?;
     let root = InteractionProps::root();
+    // The labels the incidents link to, the project's own: an incident names no other.
+    for label in [L1, L2] {
+        let row = json!({"_id": label, "projectId": P1, "name": label});
+        executor.seed_row("Label", row.as_object().cloned().ok_or("o")?);
+    }
 
     // Seed IncidentSeverity + two Incidents with different severities, labels, owners, booleans, nulls
     let sev1 = service

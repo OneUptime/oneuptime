@@ -361,12 +361,15 @@ async fn a_write_postgres_refuses_leaves_nothing_behind() -> TestResult {
     let root = InteractionProps::root();
     let count_all = || service.count_by(services, Map::new(), None, &root, false);
 
-    // A link to a label that is not there: the row is not written either.
+    // A link to a label that is not there: the row is not written either. Written past the
+    // hooks, as the check of the records a write names refuses the label before PostgreSQL.
+    let mut past_hooks = InteractionProps::root();
+    past_hooks.ignore_hooks = true;
     let missing = service
         .create(
             services,
             object(json!({"projectId": PROJECT, "name": "Search", "labels": [NO_LABEL]}))?,
-            &root,
+            &past_hooks,
             vec![],
         )
         .await
@@ -429,7 +432,7 @@ async fn a_write_postgres_refuses_leaves_nothing_behind() -> TestResult {
             id,
             object(json!({"description": "Ranks results"}))?,
             Some(list_change(&[NO_LABEL], &[BLUE])?),
-            &root,
+            &past_hooks,
         )
         .await
         .err()
