@@ -2612,6 +2612,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-model-hooks"
+version = "18.7.0"
+dependencies = [
+ "ou-db-pg",
+]
+
+[[package]]
 name = "ou-notifications"
 version = "18.7.0"
 dependencies = [
