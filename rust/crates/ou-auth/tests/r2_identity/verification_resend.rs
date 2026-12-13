@@ -269,6 +269,7 @@ async fn an_expired_link_asks_for_another_once_a_minute() -> TestResult {
     let app = App::cloud()?;
     let ada = unverified(&app, "ada@example.com").await?;
     let expired = link(&app, &ada, Utc::now() - Duration::days(2)).await?;
+    let asked = Utc::now();
     assert_eq!(
         resend(&app, with_link(&expired)).await?,
         reply(true, false, 60)
@@ -281,12 +282,9 @@ async fn an_expired_link_asks_for_another_once_a_minute() -> TestResult {
     let fresh = mailed.rsplit('/').next().unwrap_or_default();
     let fresh = app.store.find_email_verification_token(fresh).await?;
     assert_eq!(fresh.map(|link| link.user_id), Some(ada.clone()));
-    // The email just sent is waited for, by the next request and the one
-    // after it.
-    assert_eq!(
-        resend(&app, with_link(&expired)).await?,
-        reply(false, false, 60)
-    );
+    // The email just sent is waited for.
+    let answer = resend(&app, with_link(&expired)).await?;
+    assert_waits(answer, asked, 60);
     assert_eq!(app.outbox().await?.len(), 1);
     Ok(())
 }
@@ -295,13 +293,22 @@ async fn an_email_sent_twenty_seconds_ago_is_waited_for() -> TestResult {
     let app = App::cloud()?;
     let ada = unverified(&app, "ada@example.com").await?;
     let expired = link(&app, &ada, Utc::now() - Duration::days(2)).await?;
-    link(&app, &ada, Utc::now() - Duration::seconds(20)).await?;
-    assert_eq!(
-        resend(&app, with_link(&expired)).await?,
-        reply(false, false, 40)
-    );
+    let now = Utc::now();
+    link(&app, &ada, now - Duration::seconds(20)).await?;
+    let answer = resend(&app, with_link(&expired)).await?;
+    assert_waits(answer, now, 40);
     assert!(app.outbox().await?.is_empty());
     Ok(())
+}
+
+/// A wait of `at_most` seconds from `since`, less the time the clock moved
+/// on while a loaded database kept the history.
+fn assert_waits((status, answer): (StatusCode, Value), since: DateTime<Utc>, at_most: i64) {
+    let moved_on = (Utc::now() - since).num_seconds() + 1;
+    let waits = answer["retryAfterSeconds"].as_i64().unwrap_or_default();
+    assert!((at_most - moved_on..=at_most).contains(&waits), "{answer}");
+    let (_, expected) = reply(false, false, waits);
+    assert_eq!((status, answer), (StatusCode::OK, expected));
 }
 
 async fn an_account_is_sent_five_emails_an_hour() -> TestResult {
@@ -314,10 +321,8 @@ async fn an_account_is_sent_five_emails_an_hour() -> TestResult {
     // The link asking was the fifth: none were sent after it, but the
     // account waits until the first of the five is an hour old.
     let fifth = link(&app, &ada, now - Duration::minutes(30)).await?;
-    assert_eq!(
-        resend(&app, with_link(&fifth)).await?,
-        reply(false, false, 600)
-    );
+    let answer = resend(&app, with_link(&fifth)).await?;
+    assert_waits(answer, now, 600);
     assert!(app.outbox().await?.is_empty());
     Ok(())
 }
@@ -352,13 +357,19 @@ async fn two_requests_at_once_send_one_email() -> TestResult {
     let app = App::cloud()?;
     let ada = unverified(&app, "ada@example.com").await?;
     let expired = link(&app, &ada, Utc::now() - Duration::days(2)).await?;
+    let asked = Utc::now();
     let (first, second) = tokio::join!(
         resend(&app, with_link(&expired)),
         resend(&app, with_link(&expired))
     );
-    let mut replies = [first?, second?];
-    replies.sort_by_key(|(_, answer)| answer["emailSent"].as_bool());
-    assert_eq!(replies, [reply(false, false, 60), reply(true, false, 60)]);
+    let [waited, sent] = {
+        let mut replies = [first?, second?];
+        replies.sort_by_key(|(_, answer)| answer["emailSent"].as_bool());
+        replies
+    };
+    assert_eq!(sent, reply(true, false, 60));
+    // Told to wait by the fence, or by the email it finds already sent.
+    assert_waits(waited, asked, 60);
     assert_eq!(app.outbox().await?.len(), 1);
     Ok(())
 }
