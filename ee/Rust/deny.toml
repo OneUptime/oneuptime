@@ -48,6 +48,11 @@ crate = "ou-ee"
 expression = "LicenseRef-OneUptime-Enterprise"
 license-files = [{ path = "../../LICENSE", hash = 0x8dfa2719 }]
 
+[[licenses.clarify]]
+crate = "oneuptime-enterprise"
+expression = "LicenseRef-OneUptime-Enterprise"
+license-files = [{ path = "../../LICENSE", hash = 0x8dfa2719 }]
+
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"

@@ -11,6 +11,8 @@ on:
       - "rust/**"
       # The Enterprise Edition's Rust workspace, built from rust/crates.
       - "ee/Rust/**"
+      # The check that ee/Rust/Cargo.lock follows rust/'s (ee-lint).
+      - "Scripts/GHA/check_ee_rust_lock.sh"
       - "Scripts/RustCodegen/**"
       - "Clickhouse/config.d/cluster.xml"
       # The SDK's models are `oneuptime generate ts-sdk`'s output, checked below.
@@ -366,6 +368,13 @@ jobs:
           mv ee "$RUNNER_TEMP/ee"
           (cd rust && cargo metadata --format-version 1 --locked > /dev/null)
           mv "$RUNNER_TEMP/ee" ee
+
+      # ee/Rust builds rust/'s crates by path, so a dependency a rust/ crate
+      # gains is ee/Rust's too: a change to rust/Cargo.lock updates
+      # ee/Rust/Cargo.lock with it, at rust/'s versions. Before the steps
+      # below, which would otherwise quietly rewrite a stale lock.
+      - name: ee/Rust/Cargo.lock is current
+        run: bash Scripts/GHA/check_ee_rust_lock.sh
 
       # The workspace's own crates. With --all, cargo fmt would check the
       # crates of rust/ it depends on too, which the lint job checks.
