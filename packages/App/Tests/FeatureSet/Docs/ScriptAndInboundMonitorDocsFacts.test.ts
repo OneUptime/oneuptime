@@ -787,11 +787,13 @@ describe("Custom Code Monitor", () => {
     }
 
     expect(page).toContain(
-      "`createHash` and `createHmac` (call `update()` once, then `digest()`), `randomBytes`, `randomInt` and `randomUUID`.",
+      "`createHash` and `createHmac` (call `update()` with each chunk, then `digest()`), `randomBytes`, `randomInt` and `randomUUID`.",
     );
 
-    // update() keeps the last data it was given, so it is called once.
-    expect(vmRunner).toContain("update(d) { this._data = d; return this; },");
+    // update() keeps every chunk it is given, hashed in turn by digest() (#13983).
+    expect(vmRunner).toContain(
+      "update(d) { this._data.push(d); return this; },",
+    );
 
     for (const timer of ["setTimeout", "clearTimeout", "sleep"]) {
       expect(vmRunner).toContain(`            ${timer}: {`);
