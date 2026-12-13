@@ -13,7 +13,7 @@
 
 [workspace]
 resolver = "2"
-members = ["ou-ee"]
+members = ["ou-ee", "oneuptime-enterprise"]
 
 [workspace.package]
 # rust/Cargo.toml's, so the Enterprise crates ship as one release with the
@@ -58,7 +58,11 @@ tracing = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
+# This workspace's crates.
+ou-ee = { path = "ou-ee" }
+
 # The Community Edition's crates, from rust/crates (Apache-2.0).
+oneuptime = { path = "../../rust/bins/oneuptime" }
 ou-app = { path = "../../rust/crates/ou-app" }
 ou-auth = { path = "../../rust/crates/ou-auth" }
 ou-base-api = { path = "../../rust/crates/ou-base-api" }
