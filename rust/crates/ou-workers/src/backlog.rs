@@ -1,0 +1,203 @@
+//! THE WORKERS' BACKLOG FOR THE AUTOSCALER, as Node's
+//! `AppQueueService.getQueueBacklogSize` counts it for `/metrics/queue-size`:
+//! the jobs waiting or delayed on the queues this process works, never one a
+//! worker holds, and none on the queues that insert into ClickHouse in bulk
+//! (Telemetry, SessionReplay and AuditLogWrite) while ClickHouse pushes back.
+//! More workers cannot store those faster then, and each would add inserts to
+//! the ClickHouse refusing them.
+//!
+//! Whether ClickHouse pushes back is a key in Valkey, as Node's
+//! `TelemetryInsertBackpressure` keeps it: whoever inserts telemetry sets it
+//! for two minutes when ClickHouse refuses an insert for overload, or is out
+//! of reach, twice in a row, and every process that scales on those queues
+//! reads it.
+
+use std::fmt;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use ou_cache::CacheBackend;
+
+use crate::queues::QueueName;
+use crate::{QueueBacklogProvider, WorkerError, WorkerQueueBackend};
+
+/// The key that says ClickHouse pushes back on the telemetry's inserts
+/// (`TELEMETRY_INSERT_BACKPRESSURE_KEY`).
+pub const TELEMETRY_INSERT_BACKPRESSURE_KEY: &str =
+    "oneuptime:telemetry:clickhouse-insert-backpressure";
+
+/// Whether ClickHouse pushes back on the telemetry's inserts, as
+/// `TelemetryInsertBackpressure.isActive` asks: the key is there. A cache
+/// that does not answer says no, as Node's does without a connection.
+pub async fn is_clickhouse_pushing_back(cache: &dyn CacheBackend) -> bool {
+    // Node asks EXISTS; the key holds a string, which GET reads the same.
+    matches!(
+        cache.get(TELEMETRY_INSERT_BACKPRESSURE_KEY).await,
+        Ok(Some(_))
+    )
+}
+
+/// The backlog of `queues` in `backend`, leaving out the queues that insert
+/// into ClickHouse while `cache` says ClickHouse pushes back. The key is read
+/// only when one of `queues` inserts into ClickHouse, and not at all without
+/// a cache.
+pub async fn backlog_of(
+    backend: &dyn WorkerQueueBackend,
+    queues: &[QueueName],
+    cache: Option<&dyn CacheBackend>,
+) -> Result<u64, WorkerError> {
+    let inserts_into_clickhouse = queues
+        .iter()
+        .any(|queue| queue.is_clickhouse_insert_queue());
+    let pushing_back = match cache {
+        Some(cache) if inserts_into_clickhouse => is_clickhouse_pushing_back(cache).await,
+        _ => false,
+    };
+    let mut total = 0_u64;
+    for &queue in queues {
+        if pushing_back && queue.is_clickhouse_insert_queue() {
+            continue;
+        }
+        total = total.saturating_add(backend.backlog_size(queue).await?);
+    }
+    Ok(total)
+}
+
+/// The backlog `/worker/metrics/queue-size` and `/metrics/queue-size`
+/// answer with: that of the queues this process works, on `backend`, as
+/// [`backlog_of`] counts it.
+pub struct WorkerQueueBacklog {
+    backend: Arc<dyn WorkerQueueBackend>,
+    queues: Vec<QueueName>,
+    cache: Option<Arc<dyn CacheBackend>>,
+}
+
+impl WorkerQueueBacklog {
+    /// The backlog of `queues` on `backend`; `cache` is Valkey, where the
+    /// key is, or `None` when there is none.
+    pub fn new(
+        backend: Arc<dyn WorkerQueueBackend>,
+        queues: Vec<QueueName>,
+        cache: Option<Arc<dyn CacheBackend>>,
+    ) -> Self {
+        Self {
+            backend,
+            queues,
+            cache,
+        }
+    }
+}
+
+impl fmt::Debug for WorkerQueueBacklog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkerQueueBacklog")
+            .field("queues", &self.queues)
+            .field("has_cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+#[async_trait]
+impl QueueBacklogProvider for WorkerQueueBacklog {
+    async fn backlog_size(&self) -> Result<u64, WorkerError> {
+        backlog_of(self.backend.as_ref(), &self.queues, self.cache.as_deref()).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::InMemoryQueueBackend;
+    use ou_cache::{CacheError, LocalCacheBackend};
+    use ou_jobs::EnqueueJob;
+    use parking_lot::Mutex;
+    use serde_json::json;
+    use std::time::Duration;
+
+    /// A cache that counts its reads: the key is there, or it does not answer.
+    #[derive(Default)]
+    struct CountedCache {
+        reads: Mutex<usize>,
+        fails: bool,
+    }
+
+    #[async_trait]
+    impl CacheBackend for CountedCache {
+        async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+            *self.reads.lock() += 1;
+            if self.fails {
+                Err(CacheError::Backend("no answer".to_string()))
+            } else {
+                Ok(Some("1765584000000".to_string()))
+            }
+        }
+
+        async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), CacheError> {
+            Ok(())
+        }
+
+        async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_queues_that_insert_into_clickhouse_wait_while_it_pushes_back(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let backend = Arc::new(InMemoryQueueBackend::new());
+        for queue in ["Telemetry", "SessionReplay", "AuditLogWrite", "Worker"] {
+            let _ = backend.enqueue(&EnqueueJob::new(queue, json!({}))).await?;
+        }
+        let every = [
+            QueueName::Telemetry,
+            QueueName::SessionReplay,
+            QueueName::AuditLogWrite,
+            QueueName::Worker,
+        ];
+        let cache = LocalCacheBackend::new(10);
+        assert_eq!(backlog_of(backend.as_ref(), &every, Some(&cache)).await?, 4);
+        cache
+            .set(
+                TELEMETRY_INSERT_BACKPRESSURE_KEY,
+                "1765584000000".to_string(),
+                Duration::from_secs(120),
+            )
+            .await?;
+        assert!(is_clickhouse_pushing_back(&cache).await);
+        assert_eq!(backlog_of(backend.as_ref(), &every, Some(&cache)).await?, 1);
+        assert_eq!(backlog_of(backend.as_ref(), &every, None).await?, 4);
+
+        // Read only by a process that works a queue inserting into ClickHouse.
+        let counted = CountedCache::default();
+        assert_eq!(
+            backlog_of(backend.as_ref(), &[QueueName::Worker], Some(&counted)).await?,
+            1
+        );
+        assert_eq!(*counted.reads.lock(), 0);
+        assert_eq!(
+            backlog_of(backend.as_ref(), &every, Some(&counted)).await?,
+            1
+        );
+        assert_eq!(*counted.reads.lock(), 1);
+
+        // A cache that does not answer: ClickHouse is not known to push back.
+        let silent = CountedCache {
+            fails: true,
+            ..CountedCache::default()
+        };
+        assert!(!is_clickhouse_pushing_back(&silent).await);
+        assert_eq!(
+            backlog_of(backend.as_ref(), &every, Some(&silent)).await?,
+            4
+        );
+
+        let served = WorkerQueueBacklog::new(
+            Arc::clone(&backend) as Arc<dyn WorkerQueueBackend>,
+            every.to_vec(),
+            Some(Arc::new(cache) as Arc<dyn CacheBackend>),
+        );
+        assert!(format!("{served:?}").contains("has_cache: true"));
+        assert_eq!(served.backlog_size().await?, 1);
+        Ok(())
+    }
+}

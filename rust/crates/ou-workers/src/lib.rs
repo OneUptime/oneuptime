@@ -5,6 +5,7 @@
 //! Built natively on PostgreSQL (`ou-jobs`) and `ou-cache` with zero BullMQ or
 //! Redis queue code and zero `unsafe` blocks.
 
+pub mod backlog;
 pub mod catalog;
 pub mod cron;
 pub mod driver;
@@ -24,6 +25,9 @@ pub mod executors {
     pub mod user_on_call_log;
 }
 
+pub use crate::backlog::{
+    backlog_of, is_clickhouse_pushing_back, WorkerQueueBacklog, TELEMETRY_INSERT_BACKPRESSURE_KEY,
+};
 pub use crate::driver::{DriverSettings, StalledJob, WorkerRunReport};
 pub use crate::executors::support::ExecutorDeps;
 pub use crate::process_registry::PgProcessRegistry;
@@ -1211,7 +1215,6 @@ pub struct WorkerRuntime {
     owner_dispatcher: Arc<OwnerNotificationDispatcher>,
     basic_cron: Arc<BasicCronRegistry>,
     boot: Arc<BootCoordinator>,
-    clickhouse_backpressure: Arc<AtomicBool>,
     unported: Mutex<Vec<UnportedJob>>,
     also_worked: Mutex<Vec<QueueName>>,
 }
@@ -1250,7 +1253,6 @@ impl WorkerRuntime {
             owner_dispatcher,
             basic_cron: Arc::new(BasicCronRegistry::new()),
             boot: Arc::new(BootCoordinator::new()),
-            clickhouse_backpressure: Arc::new(AtomicBool::new(false)),
             unported: Mutex::new(Vec::new()),
             also_worked: Mutex::new(Vec::new()),
         }
@@ -1316,11 +1318,6 @@ impl WorkerRuntime {
     /// Boot/migration gate coordinator.
     pub fn boot_coordinator(&self) -> &Arc<BootCoordinator> {
         &self.boot
-    }
-
-    /// Toggles ClickHouse insert backpressure (excludes ClickHouse insert queues from KEDA backlog).
-    pub fn set_clickhouse_backpressure(&self, active: bool) {
-        self.clickhouse_backpressure.store(active, Ordering::SeqCst);
     }
 
     /// Registers the complete job catalog (351 core + 21 EE when `ee_enabled`, or 19 Community
@@ -1791,18 +1788,15 @@ impl WorkerRuntime {
     }
 
     /// Computes combined waiting + delayed queue backlog across the queues worked by this process
-    /// (excluding active/running jobs, and excluding ClickHouse insert queues when ClickHouse
-    /// backpressure is active).
+    /// (excluding active/running jobs, and excluding the queues that insert into ClickHouse while
+    /// the runtime's cache says ClickHouse pushes back: [`backlog_of`]).
     pub async fn queue_backlog_size(&self) -> Result<u64, WorkerError> {
-        let ch_pushing_back = self.clickhouse_backpressure.load(Ordering::SeqCst);
-        let mut total = 0u64;
-        for &queue in &self.config.worker_queues.queues {
-            if ch_pushing_back && queue.is_clickhouse_insert_queue() {
-                continue;
-            }
-            total = total.saturating_add(self.queue_backend.backlog_size(queue).await?);
-        }
-        Ok(total)
+        backlog_of(
+            self.queue_backend.as_ref(),
+            &self.config.worker_queues.queues,
+            Some(self.cache.as_ref()),
+        )
+        .await
     }
 
     /// Builds an Axum [`Router`] exposing the KEDA queue-size endpoints backed by this runtime.
