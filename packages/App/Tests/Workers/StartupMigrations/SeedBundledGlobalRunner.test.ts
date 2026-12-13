@@ -5,6 +5,7 @@ import RunnerService, {
 } from "Common/Server/Services/RunnerService";
 import ComponentKeyWrite from "Common/Server/Utils/ComponentKeyWrite";
 import logger from "Common/Server/Utils/Logger";
+import { redactLogString } from "Common/Server/Utils/LogRedaction";
 import ObjectID from "Common/Types/ObjectID";
 import {
   BUNDLED_GLOBAL_RUNNER_DESCRIPTION,
@@ -234,6 +235,26 @@ describe("the key set", () => {
       props: { isRoot: true },
     });
     expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  test("the key-changed line is logged so redaction keeps every word", async () => {
+    findSpy.mockResolvedValue(existingRow({ key: "the-key-it-had-before" }));
+
+    await migrate();
+
+    const line: string = infoSpy.mock.calls
+      .map((args: Array<unknown>): string => String(args[0]))
+      .find((message: string): boolean => {
+        return message.includes("connects with the new key");
+      })!;
+    expect(line).toBeDefined();
+
+    /*
+     * Nothing in the line may sit behind a `KEY: word` colon for the log
+     * redaction to read as a credential's value (#13975): the whole
+     * sentence survives redactLogString, every word of it.
+     */
+    expect(redactLogString(line)).toBe(line);
   });
 
   test("leaves a name and description a master admin gave it", async () => {
