@@ -22,6 +22,7 @@ pub mod principal;
 pub mod private_records;
 pub mod record_events;
 pub mod redaction;
+pub mod run_as;
 pub mod run_queue;
 mod sleep;
 pub mod template;
