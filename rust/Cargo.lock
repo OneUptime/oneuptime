@@ -3105,6 +3105,7 @@ dependencies = [
  "bytes",
  "chrono",
  "flate2",
+ "futures",
  "hex",
  "hmac",
  "http",
@@ -3129,6 +3130,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

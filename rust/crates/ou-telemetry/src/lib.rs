@@ -12,7 +12,9 @@ pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;
 pub mod pipelines;
+pub mod scrub_rules;
 pub mod service_resolution;
+pub mod telemetry_config;
 pub mod ttl_cache;
 pub mod wal_writer;
 

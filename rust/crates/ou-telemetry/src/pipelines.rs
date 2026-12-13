@@ -712,17 +712,26 @@ pub enum ScrubActionType {
     Hash,
 }
 
-/// Which fields of a log or span a rule inspects.
+/// Which fields of a log or span a rule inspects: a log rule's body,
+/// attributes or both (`LogScrubField`); a trace rule's name, attributes,
+/// events or all (`TraceScrubField`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ScrubFieldsTarget {
-    /// Both body/name/events and attributes.
+    /// A log's body and attributes; for a span, as [`Self::All`].
     #[default]
     Both,
-    /// Body / span name / events only.
+    /// A log's body; for a span, as [`Self::Name`].
     Body,
-    /// Attributes only.
+    /// The attributes: a log's, or a span's own and its links'.
     Attributes,
+    /// A span's name.
+    Name,
+    /// A span's events' attributes.
+    Events,
+    /// Every text a span stores: its name, its status message, its own, its
+    /// links' and its events' attributes, and its events' names.
+    All,
 }
 
 /// Configured log or trace scrub rule.
@@ -859,8 +868,77 @@ pub struct CompiledScrubRule {
     pub rule: ScrubRule,
     /// Linear-time `regex-automata` matcher (`None` for `NamedKeys`).
     pub regex: Option<Regex>,
-    /// Lowercased named attribute key set.
-    pub key_set: HashSet<String>,
+    /// The attributes the rule names: those a Named Attributes rule hides,
+    /// or the only ones a pattern rule reads (none: it reads every one).
+    pub keys: ScrubRuleKeyMatcher,
+}
+
+/// A rule's keys, compiled once for every attribute a record holds
+/// (`ScrubRuleKeyMatcher`): a key names an attribute exactly, or by a
+/// dotted prefix (`user` names `user.email` and `user[].email`), compared as
+/// [`compared_scrub_rule_key`] compares them.
+#[derive(Debug, Clone, Default)]
+pub struct ScrubRuleKeyMatcher {
+    keys: Vec<String>,
+    exact: HashSet<String>,
+}
+
+impl ScrubRuleKeyMatcher {
+    /// The matcher of `keys`, as a rule saved them.
+    pub fn new(keys: &[String]) -> Self {
+        let keys: Vec<String> = keys
+            .iter()
+            .map(|key| compared_scrub_rule_key(key))
+            .filter(|key| !key.is_empty())
+            .collect();
+        Self {
+            exact: keys.iter().cloned().collect(),
+            keys,
+        }
+    }
+
+    /// Whether the rule names no attribute.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// Whether the rule names the attribute `attribute_key`.
+    pub fn matches(&self, attribute_key: &str) -> bool {
+        if self.keys.is_empty() {
+            return false;
+        }
+        let key = compared_scrub_rule_key(attribute_key);
+        self.exact.contains(&key)
+            || self.keys.iter().any(|named| {
+                key.strip_prefix(named.as_str())
+                    .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
+            })
+    }
+}
+
+/// A key as a rule compares it (`toComparedScrubRuleKey`): trimmed, its
+/// numbered parts folded as Data Security names a place
+/// (`gen_ai.prompt.3.content` is `gen_ai.prompt[].content`), in lower case.
+pub fn compared_scrub_rule_key(key: &str) -> String {
+    let mut folded = String::new();
+    for part in trim_js(key).split('.') {
+        if !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()) {
+            folded.push_str("[]");
+        } else {
+            if !folded.is_empty() {
+                folded.push('.');
+            }
+            folded.push_str(part);
+        }
+    }
+    folded.to_lowercase()
+}
+
+/// `String.prototype.trim`: the white space and line terminators JavaScript
+/// trims, which are Rust's white space but the next-line control, and the
+/// byte order mark.
+pub fn trim_js(text: &str) -> &str {
+    text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
 
 struct BuiltInScrubRegexes {
@@ -906,20 +984,19 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
     let builtins = builtin_scrub_regexes();
     let mut out = Vec::with_capacity(rules.len());
     for rule in rules {
-        let key_set: HashSet<String> = rule
-            .attribute_keys
-            .iter()
-            .map(|k| k.trim().to_ascii_lowercase())
-            .filter(|k| !k.is_empty())
-            .collect();
+        // A Sensitive Attribute Keys rule reads every key: it names none.
+        let keys = match rule.pattern_type {
+            ScrubPatternType::SensitiveKeys => ScrubRuleKeyMatcher::default(),
+            _ => ScrubRuleKeyMatcher::new(&rule.attribute_keys),
+        };
 
         let regex = match rule.pattern_type {
             ScrubPatternType::NamedKeys => {
-                if !key_set.is_empty() {
+                if !keys.is_empty() {
                     out.push(CompiledScrubRule {
                         rule,
                         regex: None,
-                        key_set,
+                        keys,
                     });
                 }
                 continue;
@@ -948,11 +1025,7 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
             }
         };
 
-        out.push(CompiledScrubRule {
-            rule,
-            regex,
-            key_set,
-        });
+        out.push(CompiledScrubRule { rule, regex, keys });
     }
     out
 }
@@ -1287,7 +1360,7 @@ impl LogScrubRuleService {
                     let changed_n: u64 = if compiled.rule.pattern_type
                         == ScrubPatternType::NamedKeys
                     {
-                        if compiled.key_set.contains(&k.to_ascii_lowercase()) && !v.is_empty() {
+                        if compiled.keys.matches(k) && !v.is_empty() {
                             *v = apply_scrub_action(
                                 v,
                                 &compiled.rule,
@@ -1316,9 +1389,7 @@ impl LogScrubRuleService {
                             0
                         }
                     } else {
-                        if !compiled.key_set.is_empty()
-                            && !compiled.key_set.contains(&k.to_ascii_lowercase())
-                        {
+                        if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
                             continue;
                         }
                         let (scrubbed, n) = scrub_string_with_rule(
@@ -1405,41 +1476,52 @@ impl TraceScrubRuleService {
                     continue;
                 }
             }
-            let is_key_targeted = matches!(
+            let reads = SpanFieldsRead::of(&compiled.rule);
+            // A key-targeted rule reads keys, never free text.
+            let reads_text = !matches!(
                 compiled.rule.pattern_type,
                 ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
             );
+            let mut scrub_text = |text: &mut String, sidecars: &mut ScrubSidecars| {
+                let (scrubbed, n) = scrub_string_with_rule(
+                    text,
+                    compiled,
+                    &span.project_id,
+                    encryption_secret,
+                    &now_str,
+                    sidecars,
+                );
+                if n > 0 {
+                    *text = scrubbed;
+                    record_value_count(&mut counts, &compiled.rule.id, n);
+                }
+            };
 
             // Span name
-            if !is_key_targeted
-                && matches!(
-                    compiled.rule.fields_to_scrub,
-                    ScrubFieldsTarget::Both | ScrubFieldsTarget::Body
-                )
-            {
+            if reads.name && reads_text {
                 if let Some(name) = span.name.as_mut() {
-                    let (scrubbed, n) = scrub_string_with_rule(
-                        name,
-                        compiled,
-                        &span.project_id,
-                        encryption_secret,
-                        &now_str,
-                        sidecars,
-                    );
-                    if n > 0 {
-                        *name = scrubbed;
-                        record_value_count(&mut counts, &compiled.rule.id, n);
+                    scrub_text(name, sidecars);
+                }
+            }
+
+            // The status message: free text a span sets on itself, which only All reaches.
+            if reads.all && reads_text {
+                if let Some(message) = span.status_message.as_mut().filter(|m| !m.is_empty()) {
+                    scrub_text(message, sidecars);
+                }
+            }
+
+            // Event names: only All reaches them.
+            if reads.all && reads_text {
+                for ev in &mut span.events {
+                    if let Some(serde_json::Value::String(name)) = ev.get_mut("name") {
+                        scrub_text(name, sidecars);
                     }
                 }
             }
 
             // Span attributes
-            if is_key_targeted
-                || matches!(
-                    compiled.rule.fields_to_scrub,
-                    ScrubFieldsTarget::Both | ScrubFieldsTarget::Attributes
-                )
-            {
+            if reads.attributes {
                 for (k, v) in &mut span.attributes {
                     let before = v.clone();
                     let n = scrub_kv_value(
@@ -1467,57 +1549,43 @@ impl TraceScrubRuleService {
                         }
                     }
                 }
+            }
 
-                // Event attributes (e.g. exception.message / exception.stacktrace)
-                for ev in &mut span.events {
-                    if let Some(attrs_obj) = ev
-                        .get_mut("attributes")
-                        .and_then(serde_json::Value::as_object_mut)
-                    {
-                        for (k, val) in attrs_obj.iter_mut() {
-                            if let Some(s) = val.as_str() {
-                                let mut owned = s.to_string();
-                                let n = scrub_kv_value(
-                                    k,
-                                    &mut owned,
-                                    compiled,
-                                    &span.project_id,
-                                    encryption_secret,
-                                    &now_str,
-                                    sidecars,
-                                );
-                                if n > 0 {
-                                    *val = serde_json::Value::String(owned);
-                                    record_value_count(&mut counts, &compiled.rule.id, n);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Link attributes
-                for link in &mut span.links {
-                    if let Some(attrs_obj) = link
-                        .get_mut("attributes")
-                        .and_then(serde_json::Value::as_object_mut)
-                    {
-                        for (k, val) in attrs_obj.iter_mut() {
-                            if let Some(s) = val.as_str() {
-                                let mut owned = s.to_string();
-                                let n = scrub_kv_value(
-                                    k,
-                                    &mut owned,
-                                    compiled,
-                                    &span.project_id,
-                                    encryption_secret,
-                                    &now_str,
-                                    sidecars,
-                                );
-                                if n > 0 {
-                                    *val = serde_json::Value::String(owned);
-                                    record_value_count(&mut counts, &compiled.rule.id, n);
-                                }
-                            }
+            // A link's attributes are the span's, about the span it points at.
+            let mut maps: Vec<&mut serde_json::Map<String, serde_json::Value>> = Vec::new();
+            if reads.attributes {
+                maps.extend(
+                    span.links
+                        .iter_mut()
+                        .filter_map(|link| link.get_mut("attributes"))
+                        .filter_map(serde_json::Value::as_object_mut),
+                );
+            }
+            // Event attributes (e.g. exception.message / exception.stacktrace)
+            if reads.events {
+                maps.extend(
+                    span.events
+                        .iter_mut()
+                        .filter_map(|ev| ev.get_mut("attributes"))
+                        .filter_map(serde_json::Value::as_object_mut),
+                );
+            }
+            for attrs_obj in maps {
+                for (k, val) in attrs_obj.iter_mut() {
+                    if let Some(s) = val.as_str() {
+                        let mut owned = s.to_string();
+                        let n = scrub_kv_value(
+                            k,
+                            &mut owned,
+                            compiled,
+                            &span.project_id,
+                            encryption_secret,
+                            &now_str,
+                            sidecars,
+                        );
+                        if n > 0 {
+                            *val = serde_json::Value::String(owned);
+                            record_value_count(&mut counts, &compiled.rule.id, n);
                         }
                     }
                 }
@@ -1536,6 +1604,37 @@ impl TraceScrubRuleService {
     }
 }
 
+/// What of a span a rule reads, as Node's `TraceScrubEngine` reads it: a
+/// Sensitive Attribute Keys rule everything, a Named Attributes rule saved
+/// for the name everything (it reads no name), any other rule what it was
+/// saved for; a log rule's scope reads as the trace scope it stands for.
+#[derive(Debug, Clone, Copy)]
+struct SpanFieldsRead {
+    all: bool,
+    name: bool,
+    attributes: bool,
+    events: bool,
+}
+
+impl SpanFieldsRead {
+    fn of(rule: &ScrubRule) -> Self {
+        let fields = match (rule.pattern_type, rule.fields_to_scrub) {
+            (ScrubPatternType::SensitiveKeys, _)
+            | (ScrubPatternType::NamedKeys, ScrubFieldsTarget::Name | ScrubFieldsTarget::Body) => {
+                ScrubFieldsTarget::All
+            }
+            (_, fields) => fields,
+        };
+        let all = matches!(fields, ScrubFieldsTarget::All | ScrubFieldsTarget::Both);
+        Self {
+            all,
+            name: all || matches!(fields, ScrubFieldsTarget::Name | ScrubFieldsTarget::Body),
+            attributes: all || fields == ScrubFieldsTarget::Attributes,
+            events: all || fields == ScrubFieldsTarget::Events,
+        }
+    }
+}
+
 fn scrub_kv_value(
     k: &str,
     v: &mut String,
@@ -1550,7 +1649,7 @@ fn scrub_kv_value(
     }
     match compiled.rule.pattern_type {
         ScrubPatternType::NamedKeys => {
-            if compiled.key_set.contains(&k.to_ascii_lowercase()) {
+            if compiled.keys.matches(k) {
                 *v = apply_scrub_action(v, &compiled.rule, project_id, secret, now_str, sidecars);
                 1
             } else {
@@ -1566,7 +1665,7 @@ fn scrub_kv_value(
             }
         }
         _ => {
-            if !compiled.key_set.is_empty() && !compiled.key_set.contains(&k.to_ascii_lowercase()) {
+            if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
                 return 0;
             }
             let (scrubbed, n) =

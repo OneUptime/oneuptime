@@ -20,6 +20,8 @@ use ou_telemetry::pipelines::{
     TraceDropFilterService, TracePipeline, TracePipelineProcessor, TracePipelineService,
     TraceScrubRuleService, SCRUB_REDACTED_TEXT,
 };
+use ou_telemetry::pipelines::{compared_scrub_rule_key, ScrubRuleKeyMatcher};
+use ou_telemetry::scrub_rules::read_scrub_rule_keys;
 use serde_json::json;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -2829,4 +2831,220 @@ fn custom_scrub_patterns_that_match_empty_text_scrub_as_nodes_do() {
         custom_scrub("x*", "é").as_deref(),
         Some("[REDACTED]é[REDACTED]")
     );
+}
+
+/// What Node's own code makes of a scrub rule's saved keys
+/// (`readScrubRuleKeys`, `toComparedScrubRuleKey`, `ScrubRuleKeyMatcher`),
+/// printed by ts-node.
+const NODE_SCRUB_RULE_KEYS: &str = include_str!("fixtures/node_scrub_rule_keys.json");
+
+#[test]
+fn a_rules_keys_are_read_and_name_attributes_as_nodes_do() -> TestResult {
+    let node: serde_json::Value = serde_json::from_str(NODE_SCRUB_RULE_KEYS)?;
+    for case in node["readScrubRuleKeys"].as_array().ok_or("cases")? {
+        let saved = match &case["saved"] {
+            serde_json::Value::Null => None,
+            saved => Some(saved),
+        };
+        assert_eq!(
+            json!(read_scrub_rule_keys(saved)),
+            case["keys"],
+            "{}",
+            case["saved"]
+        );
+    }
+    for case in node["toComparedScrubRuleKey"].as_array().ok_or("cases")? {
+        let key = case["key"].as_str().ok_or("a key")?;
+        assert_eq!(
+            json!(compared_scrub_rule_key(key)),
+            case["compared"],
+            "{key}"
+        );
+    }
+    for case in node["matches"].as_array().ok_or("cases")? {
+        let keys: Vec<String> = serde_json::from_value(case["keys"].clone())?;
+        let attribute = case["attribute"].as_str().ok_or("an attribute")?;
+        let matcher = ScrubRuleKeyMatcher::new(&keys);
+        assert_eq!(
+            json!(matcher.matches(attribute)),
+            case["matches"],
+            "{keys:?} {attribute}"
+        );
+        assert_eq!(
+            matcher.is_empty(),
+            keys.iter().all(|key| key.trim().is_empty())
+        );
+    }
+
+    // A Named Attributes rule hides what its keys name, by a dotted prefix too.
+    let rules = compile_scrub_rules(vec![ScrubRule {
+        id: "named".into(),
+        name: "named".into(),
+        pattern_type: ScrubPatternType::NamedKeys,
+        custom_regex: None,
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: ScrubFieldsTarget::Both,
+        service_id: None,
+        attribute_keys: vec!["User".into()],
+        sort_order: 1,
+    }]);
+    let mut log = make_log(
+        "body",
+        "INFO",
+        9,
+        &[
+            ("user.email", "a@b.com"),
+            ("user.0.name", "Ann"),
+            ("username", "ann"),
+        ],
+    );
+    let mut sc = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sc);
+    assert_eq!(
+        log.attributes.get("user.email").map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+    assert_eq!(
+        log.attributes.get("user.0.name").map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+    assert_eq!(
+        log.attributes.get("username").map(String::as_str),
+        Some("ann")
+    );
+    Ok(())
+}
+
+/// A span holding an email address in every text a rule can read.
+fn span_with_an_address_everywhere() -> SpanItemV3 {
+    let mut span = make_span(
+        "mail a@b.com",
+        "SPAN_KIND_SERVER",
+        &[("user.email", "a@b.com"), ("note", "c@d.com")],
+    );
+    span.status_message = Some("failed for a@b.com".into());
+    span.events = vec![
+        json!({
+            "name": "sent to a@b.com",
+            "attributes": { "user.email": "a@b.com", "count": 1 }
+        }),
+        // An event of no name has none to scrub.
+        json!({ "attributes": { "count": 2 } }),
+    ];
+    span.links = vec![json!({ "attributes": { "user.email": "a@b.com" } })];
+    span
+}
+
+/// Where a span still holds its address after `rule` ran.
+fn left_after(pattern_type: ScrubPatternType, fields: ScrubFieldsTarget) -> Vec<&'static str> {
+    let rules = compile_scrub_rules(vec![ScrubRule {
+        id: "r".into(),
+        name: "r".into(),
+        pattern_type,
+        custom_regex: None,
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: fields,
+        service_id: None,
+        attribute_keys: match pattern_type {
+            ScrubPatternType::NamedKeys => vec!["user".into()],
+            _ => Vec::new(),
+        },
+        sort_order: 1,
+    }]);
+    let mut span = span_with_an_address_everywhere();
+    let mut sc = ScrubSidecars::default();
+    TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sc);
+    let has = |text: Option<&str>| text.is_some_and(|text| text.contains("a@b.com"));
+    let mut left = Vec::new();
+    if has(span.name.as_deref()) {
+        left.push("name");
+    }
+    if has(span.status_message.as_deref()) {
+        left.push("status");
+    }
+    if has(span.attributes.get("user.email").map(String::as_str)) {
+        left.push("attributes");
+    }
+    if has(span.links[0]["attributes"]["user.email"].as_str()) {
+        left.push("links");
+    }
+    if has(span.events[0]["name"].as_str()) {
+        left.push("event name");
+    }
+    if has(span.events[0]["attributes"]["user.email"].as_str()) {
+        left.push("events");
+    }
+    left
+}
+
+#[test]
+fn a_trace_rule_reads_what_its_scope_says_as_nodes_trace_engine_does() {
+    use ScrubFieldsTarget::{All, Attributes, Body, Both, Events, Name};
+    use ScrubPatternType::{Email, NamedKeys, SensitiveKeys};
+    let everywhere = vec![
+        "name",
+        "status",
+        "attributes",
+        "links",
+        "event name",
+        "events",
+    ];
+    // All: every text a span stores; the log scope Both reads as All.
+    assert!(left_after(Email, All).is_empty());
+    assert!(left_after(Email, Both).is_empty());
+    // Name: the span's name alone; the log scope Body reads as Name.
+    for name_only in [Name, Body] {
+        assert_eq!(
+            left_after(Email, name_only),
+            ["status", "attributes", "links", "event name", "events"]
+        );
+    }
+    // Attributes: the span's own and its links', not its events'.
+    assert_eq!(
+        left_after(Email, Attributes),
+        ["name", "status", "event name", "events"]
+    );
+    // Events: its events' attributes, not their names.
+    assert_eq!(
+        left_after(Email, Events),
+        ["name", "status", "attributes", "links", "event name"]
+    );
+    // A Named Attributes rule reads the attributes its scope names; saved
+    // for the name, which it cannot read, every one.
+    assert_eq!(
+        left_after(NamedKeys, Events),
+        ["name", "status", "attributes", "links", "event name"]
+    );
+    assert_eq!(
+        left_after(NamedKeys, Name),
+        ["name", "status", "event name"]
+    );
+    assert_eq!(left_after(SensitiveKeys, Name), everywhere);
+
+    // A Sensitive Attribute Keys rule reads every attribute, whatever its scope.
+    let rules = compile_scrub_rules(vec![ScrubRule {
+        id: "s".into(),
+        name: "s".into(),
+        pattern_type: SensitiveKeys,
+        custom_regex: None,
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: Name,
+        service_id: None,
+        attribute_keys: vec!["ignored".into()],
+        sort_order: 1,
+    }]);
+    let mut span = make_span("op", "SPAN_KIND_SERVER", &[("password", "hunter2")]);
+    span.events = vec![json!({ "name": "e", "attributes": { "password": "hunter2" } })];
+    span.links = vec![json!({ "attributes": { "password": "hunter2" } })];
+    let mut sc = ScrubSidecars::default();
+    TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sc);
+    assert_eq!(
+        span.attributes.get("password").map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+    assert_eq!(
+        span.events[0]["attributes"]["password"],
+        SCRUB_REDACTED_TEXT
+    );
+    assert_eq!(span.links[0]["attributes"]["password"], SCRUB_REDACTED_TEXT);
 }

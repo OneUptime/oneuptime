@@ -1,0 +1,316 @@
+{
+  "readScrubRuleKeys": [
+    {
+      "saved": [
+        "user",
+        " User ",
+        "user",
+        "gen_ai.prompt.0.content",
+        "gen_ai.prompt.7.content",
+        "",
+        "   ",
+        "a\tb",
+        5,
+        null,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+        "request.headers"
+      ],
+      "keys": [
+        "user",
+        "gen_ai.prompt.0.content",
+        "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+        "request.headers"
+      ]
+    },
+    {
+      "saved": "customer_name, card\nemail ,  ,\r\nphone",
+      "keys": [
+        "customer_name",
+        "card",
+        "email",
+        "phone"
+      ]
+    },
+    {
+      "saved": {
+        "not": "keys"
+      },
+      "keys": []
+    },
+    {
+      "saved": null,
+      "keys": []
+    },
+    {
+      "saved": [
+        "k0",
+        "k1",
+        "k2",
+        "k3",
+        "k4",
+        "k5",
+        "k6",
+        "k7",
+        "k8",
+        "k9",
+        "k10",
+        "k11",
+        "k12",
+        "k13",
+        "k14",
+        "k15",
+        "k16",
+        "k17",
+        "k18",
+        "k19",
+        "k20",
+        "k21",
+        "k22",
+        "k23",
+        "k24",
+        "k25",
+        "k26",
+        "k27",
+        "k28",
+        "k29",
+        "k30",
+        "k31",
+        "k32",
+        "k33",
+        "k34",
+        "k35",
+        "k36",
+        "k37",
+        "k38",
+        "k39",
+        "k40",
+        "k41",
+        "k42",
+        "k43",
+        "k44",
+        "k45",
+        "k46",
+        "k47",
+        "k48",
+        "k49",
+        "k50",
+        "k51",
+        "k52",
+        "k53",
+        "k54",
+        "k55",
+        "k56",
+        "k57",
+        "k58",
+        "k59"
+      ],
+      "keys": [
+        "k0",
+        "k1",
+        "k2",
+        "k3",
+        "k4",
+        "k5",
+        "k6",
+        "k7",
+        "k8",
+        "k9",
+        "k10",
+        "k11",
+        "k12",
+        "k13",
+        "k14",
+        "k15",
+        "k16",
+        "k17",
+        "k18",
+        "k19",
+        "k20",
+        "k21",
+        "k22",
+        "k23",
+        "k24",
+        "k25",
+        "k26",
+        "k27",
+        "k28",
+        "k29",
+        "k30",
+        "k31",
+        "k32",
+        "k33",
+        "k34",
+        "k35",
+        "k36",
+        "k37",
+        "k38",
+        "k39",
+        "k40",
+        "k41",
+        "k42",
+        "k43",
+        "k44",
+        "k45",
+        "k46",
+        "k47",
+        "k48",
+        "k49"
+      ]
+    },
+    {
+      "saved": [
+        "﻿bom﻿",
+        "nel",
+        " nbsp　",
+        "Straße",
+        "ÉCOLE.Name"
+      ],
+      "keys": [
+        "bom",
+        "nel",
+        "nbsp",
+        "Straße",
+        "ÉCOLE.Name"
+      ]
+    },
+    {
+      "saved": "😀😀😀",
+      "keys": [
+        "😀😀😀"
+      ]
+    }
+  ],
+  "toComparedScrubRuleKey": [
+    {
+      "key": "user.email",
+      "compared": "user.email"
+    },
+    {
+      "key": " User.Email ",
+      "compared": "user.email"
+    },
+    {
+      "key": "gen_ai.prompt.3.content",
+      "compared": "gen_ai.prompt[].content"
+    },
+    {
+      "key": "0.a",
+      "compared": "[].a"
+    },
+    {
+      "key": ".a",
+      "compared": "a"
+    },
+    {
+      "key": "a..b",
+      "compared": "a..b"
+    },
+    {
+      "key": "a.0",
+      "compared": "a[]"
+    },
+    {
+      "key": "a.01.b",
+      "compared": "a[].b"
+    },
+    {
+      "key": "user[0].email",
+      "compared": "user[0].email"
+    },
+    {
+      "key": "ÉCOLE.Name",
+      "compared": "école.name"
+    },
+    {
+      "key": "nel",
+      "compared": "nel"
+    }
+  ],
+  "matches": [
+    {
+      "keys": [
+        "user"
+      ],
+      "attribute": "user.email",
+      "matches": true
+    },
+    {
+      "keys": [
+        "user"
+      ],
+      "attribute": "User.Email",
+      "matches": true
+    },
+    {
+      "keys": [
+        "user"
+      ],
+      "attribute": "username",
+      "matches": false
+    },
+    {
+      "keys": [
+        "user"
+      ],
+      "attribute": "user[0].email",
+      "matches": true
+    },
+    {
+      "keys": [
+        "user"
+      ],
+      "attribute": "user.0.email",
+      "matches": true
+    },
+    {
+      "keys": [
+        "gen_ai.prompt[].content"
+      ],
+      "attribute": "gen_ai.prompt.3.content",
+      "matches": true
+    },
+    {
+      "keys": [
+        "gen_ai.prompt"
+      ],
+      "attribute": "gen_ai.prompt.3.content",
+      "matches": true
+    },
+    {
+      "keys": [
+        "a.b"
+      ],
+      "attribute": "a.bc",
+      "matches": false
+    },
+    {
+      "keys": [
+        " Request.Headers "
+      ],
+      "attribute": "request.headers.authorization",
+      "matches": true
+    },
+    {
+      "keys": [],
+      "attribute": "anything",
+      "matches": false
+    },
+    {
+      "keys": [
+        "",
+        "  "
+      ],
+      "attribute": "anything",
+      "matches": false
+    },
+    {
+      "keys": [
+        "card",
+        "user.email"
+      ],
+      "attribute": "user.email.verified",
+      "matches": true
+    }
+  ]
+}
