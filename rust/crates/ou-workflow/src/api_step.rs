@@ -1859,10 +1859,12 @@ mod tests {
         }
         assert_eq!(actual, expected);
 
-        // A retry the workflow's time cannot wait for is not made.
+        // A retry the workflow's time cannot wait for is not made. Ten seconds
+        // are ample for the request itself, however loaded the machine, and
+        // too few for the longest wait the step takes before a retry.
         let mut harness = StepHarness::new();
-        harness.remaining_ms = 20;
-        let args = json!({ "url": format!("{base}/flaky/g?fail=1&status=429"), "retry-count": 1, "retry-delay-ms": 50 });
+        harness.remaining_ms = 10_000;
+        let args = json!({ "url": format!("{base}/flaky/g?fail=1&status=429"), "retry-count": 1, "retry-delay-ms": MAX_RETRY_DELAY_MS });
         let (port, values) = seen(run(&mut harness, "api-get", args).await?);
         assert_eq!((port.as_str(), &values["error"]), ("error", &json!("busy")));
         assert_eq!(harness.logs.len(), 1);
