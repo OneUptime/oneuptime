@@ -11,6 +11,7 @@
 //! where Node writes the environment: each request fills it in, as Node's
 //! `renderFrontendIndexPage` does.
 
+pub mod admin;
 pub mod env;
 pub mod files;
 
@@ -26,6 +27,7 @@ use ou_frontend_host::spa::{is_frontend_static_file_path, should_skip_dashboard_
 use ou_security::http_guards::StatusPageContentSecurityPolicy;
 use sqlx::PgPool;
 
+use self::admin::AdminPageAccess;
 use self::env::FrontendEnvironment;
 use ou_frontend_host::spa::FRONTEND_ENVIRONMENT_CACHE_CONTROL;
 
@@ -258,14 +260,17 @@ pub struct FrontendHost {
     settings: FrontendSettings,
     environment: FrontendEnvironment,
     first_account: FirstAccount,
+    admin: AdminPageAccess,
 }
 
 impl FrontendHost {
-    /// The frontends under `settings.app_root`, their pages read once.
+    /// The frontends under `settings.app_root`, their pages read once; the
+    /// Admin Dashboard's refused to whom `admin` refuses it.
     pub fn new(
         settings: FrontendSettings,
         environment: FrontendEnvironment,
         first_account: FirstAccount,
+        admin: AdminPageAccess,
     ) -> Self {
         let feature_sets = settings.app_root.join("FeatureSet");
         let read = |frontend: Frontend| Site::read(frontend, &feature_sets.join(frontend.folder()));
@@ -281,6 +286,7 @@ impl FrontendHost {
             settings,
             environment,
             first_account,
+            admin,
         }
     }
 
@@ -330,7 +336,7 @@ impl FrontendHost {
         if should_skip_dashboard_fallback_route(path) {
             return None;
         }
-        self.page(&self.dashboard, uri).await
+        self.page(&self.dashboard, uri, request).await
     }
 
     /// Every frontend's site, the Dashboard's last.
@@ -363,7 +369,7 @@ impl FrontendHost {
         if frontend.primary_host_only() && !primary {
             return None;
         }
-        self.page(site, uri).await
+        self.page(site, uri, request).await
     }
 
     /// `env.js` (Node's `sendFrontendEnvironmentResponse`).
@@ -377,13 +383,18 @@ impl FrontendHost {
     }
 
     /// A frontend's page (Node's `renderFrontendIndexPage`).
-    async fn page(&self, site: &Site, uri: &Uri) -> Option<Response> {
+    async fn page(&self, site: &Site, uri: &Uri, request: &HeaderMap) -> Option<Response> {
         let path = uri.path();
         if site.frontend == Frontend::Accounts
             && is_sign_in_page_path(path)
             && self.first_account.is_waiting().await
         {
             return Some(register_first_account(uri));
+        }
+        if site.frontend == Frontend::AdminDashboard {
+            if let Some(refusal) = self.admin.refusal(request).await {
+                return Some(refusal);
+            }
         }
         // Node's fallback status page: no page's own setting is known, and a
         // preview address is never indexed (isSearchEngineIndexingAllowed).

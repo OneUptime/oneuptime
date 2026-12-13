@@ -25,6 +25,7 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::pg_store::PgIdentityStore;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{AppConfig, EnvSource, FeatureSet};
 use ou_frontend_host::api_reference::ApiReferenceEngine;
@@ -42,10 +43,11 @@ use crate::assets::VendorAssets;
 use crate::boot::BootStep;
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
+use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings};
 use crate::ingress::CertificateReader;
-use crate::{http, keys, AppFiles};
+use crate::{http, identity, keys, probes, AppFiles};
 
 /// What the feature sets are built from.
 #[derive(Debug)]
@@ -532,10 +534,13 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
             && env.parse_switch("GOOGLE_TAG_MANAGER_ENABLED", true, false, &mut warnings),
     };
     let postgres = context.datastores.postgres.clone();
+    let auth = identity::auth_config(context.config, env, context.signing_key);
+    let sessions = Arc::new(PgIdentityStore::new(postgres.clone(), &auth));
     let host = FrontendHost::new(
         settings,
         FrontendEnvironment::new(env, context.env_names, postgres.clone()),
         FirstAccount::new(postgres, billing_enabled),
+        AdminPageAccess::new(sessions, context.signing_key.clone()),
     );
     for frontend in host.missing_pages().iter().map(|missing| missing.folder()) {
         tracing::error!(frontend, "{}", PAGE_NOT_IN_IMAGE);
@@ -553,10 +558,6 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
         (
             "custom domains' pages (status pages, public dashboards and forms on their own hosts)",
             "the same FrontendDomainResolver",
-        ),
-        (
-            "the Admin Dashboard page's master-admin check (ensureMasterAdminPageAccess)",
-            "a session reader on ou-auth's PostgreSQL IdentityStore (#13896)",
         ),
     ] {
         builder.lacks(Some(FeatureSet::Frontend), router, lacks);
@@ -670,12 +671,22 @@ fn workers(context: &Context<'_>, builder: &mut Builder) {
     );
     builder.lacks(
         Some(FeatureSet::Workers),
-        "ou_workers::WorkerRuntime (the queue workers and cron jobs)",
-        "PostgreSQL domain job executors: only InMemoryDomainExecutor exists",
+        "ou_workers::WorkerRuntime with register_executors (the queue workers and cron jobs; scheduled maintenance and on-call log recovery run on Node's tables, #14059)",
+        "a loop that works each queue (process_next_job) and a scheduler that enqueues each cron job when it falls due, neither of which ou-workers has; a PostgreSQL ProcessRegistry and ScheduledJobRunRecorder (only in-memory ones exist); and a default executor that leaves the jobs not ported yet on the queue (InMemoryDomainExecutor reports each one done)",
     );
 }
 
-fn telemetry(_: &Context<'_>, builder: &mut Builder) {
+fn telemetry(context: &Context<'_>, builder: &mut Builder) {
+    builder.mount(
+        Some(FeatureSet::Telemetry),
+        "ou_ingest::probe_ingest::router (/probe-ingest, /ingestor and the root: probes register, stay alive and take their monitors from Node's tables)",
+        probes::router(context.env, context.datastores, context.database),
+    );
+    builder.lacks(
+        Some(FeatureSet::Telemetry),
+        "the probes' results: their ProbeIngest jobs wait on the PostgreSQL job queue",
+        "the probe-ingest job's consumer (ou-monitor's PgMonitorEvaluator) and a worker runtime that runs it",
+    );
     builder.lacks(
         Some(FeatureSet::Telemetry),
         "ou_telemetry::otlp_http::build_otlp_http_router and the OTLP gRPC service (/otlp)",
@@ -683,8 +694,8 @@ fn telemetry(_: &Context<'_>, builder: &mut Builder) {
     );
     builder.lacks(
         Some(FeatureSet::Telemetry),
-        "ou_ingest's routers (probe, monitor, server-monitor and incoming-request ingest, session replay, source maps, compatible ingest)",
-        "a PostgreSQL TelemetryKeyStore (only InMemoryTelemetryKeyStore exists); their states keep probes and monitors in memory",
+        "ou_ingest's other routers (monitor, server-monitor and incoming-request ingest, session replay, source maps, compatible ingest)",
+        "a PostgreSQL TelemetryKeyStore: only InMemoryTelemetryKeyStore exists",
     );
 }
 

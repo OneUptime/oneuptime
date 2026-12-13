@@ -80,8 +80,6 @@ async fn datastores_that_do_not_answer_are_reported() -> TestResult {
 async fn valkey_command(url: &str, command: &[&str]) -> TestResult<String> {
     let url = Url::parse(url)?;
     let host = url.host_str().unwrap_or_default().to_string();
-    let mut stream =
-        tokio::net::TcpStream::connect((host.as_str(), url.port().unwrap_or(6379))).await?;
     let mut message = Vec::new();
     let mut send = |words: &[&str]| {
         message.extend(format!("*{}\r\n", words.len()).as_bytes());
@@ -94,10 +92,17 @@ async fn valkey_command(url: &str, command: &[&str]) -> TestResult<String> {
     }
     send(&["SELECT", "13"]);
     send(command);
-    stream.write_all(&message).await?;
-    let mut answer = vec![0_u8; 512];
-    let read = tokio::time::timeout(LIMIT, stream.read(&mut answer)).await??;
-    Ok(String::from_utf8_lossy(&answer[..read]).to_string())
+    // Connecting, sending and reading the answer are bounded together: a
+    // Valkey that takes the connection and never answers fails the test.
+    let exchange = async {
+        let address = (host.as_str(), url.port().unwrap_or(6379));
+        let mut stream = tokio::net::TcpStream::connect(address).await?;
+        stream.write_all(&message).await?;
+        let mut answer = vec![0_u8; 512];
+        let read = stream.read(&mut answer).await?;
+        Ok::<_, std::io::Error>(String::from_utf8_lossy(&answer[..read]).to_string())
+    };
+    Ok(tokio::time::timeout(LIMIT, exchange).await??)
 }
 
 #[tokio::test]

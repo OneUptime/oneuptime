@@ -506,7 +506,7 @@ pub trait FrontendDomainResolver: Send + Sync + fmt::Debug {
 /// The access token a request carries, where Node's
 /// `getAccessTokenFromExpressRequest` looks: the `user-token` cookie, then
 /// an `Authorization: Bearer` header.
-fn request_access_token(headers: &HeaderMap) -> Option<&str> {
+pub fn request_access_token(headers: &HeaderMap) -> Option<&str> {
     let from_cookie = headers
         .get_all(header::COOKIE)
         .iter()

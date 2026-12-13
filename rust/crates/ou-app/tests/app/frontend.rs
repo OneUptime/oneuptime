@@ -13,7 +13,9 @@ use ou_app::frontend::{
 use ou_config::EnvSource;
 use sqlx::PgPool;
 
-use crate::support::{image, insert_unchecked, unreachable_pool, write, TestResult, PLACEHOLDER};
+use crate::support::{
+    admin_access, image, insert_unchecked, unreachable_pool, write, TestResult, PLACEHOLDER,
+};
 
 #[test]
 fn the_pages_and_frontends_are_named_as_node_names_them() {
@@ -168,7 +170,8 @@ fn host(root: &Path, pool: PgPool, billing: bool) -> FrontendHost {
             &["HOST".to_string()],
             pool.clone(),
         ),
-        FirstAccount::new(pool, billing),
+        FirstAccount::new(pool.clone(), billing),
+        admin_access(pool),
     )
 }
 

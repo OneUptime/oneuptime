@@ -2,6 +2,7 @@
 //! test datastores (`OU_TEST_PG_URL`, `OU_TEST_VALKEY_URL`,
 //! `OU_TEST_CLICKHOUSE_URL`), each test skipping when they are not set.
 
+mod admin;
 mod boot;
 mod compose;
 mod database;
@@ -14,4 +15,5 @@ mod http;
 mod identity;
 mod ingress;
 mod keys;
+mod probes;
 mod support;

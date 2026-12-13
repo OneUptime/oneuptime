@@ -1,0 +1,74 @@
+//! The probes' API (Node's `Telemetry/API/ProbeIngest`), at `/probe-ingest`,
+//! `/ingestor` and the root: probes register, stay alive and take their
+//! monitors and monitor tests from Node's tables, through ou-monitor's
+//! `PgProbeStore` on the app's shared `PgService`. What they send back is
+//! queued on the PostgreSQL job queue (`ou_jobs`); network flows and syslog
+//! lines go straight into ClickHouse, one insert a request, as Node inserts
+//! them.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::Router;
+use ou_config::EnvSource;
+use ou_db_ch::{ClickHouseClient, ClickHouseError, IngestBuffer, WalRecord};
+use ou_ingest::auth::PgJobEnqueuer;
+use ou_ingest::probe_ingest::{self, ProbeIngestState};
+use ou_monitor::probe_store::PgProbeStore;
+use ou_security::ClientIpResolver;
+
+use crate::database::AppDatabase;
+use crate::datastores::Datastores;
+
+/// Writes each batch into ClickHouse as it comes, as Node's services insert
+/// rows: nothing is held between requests, so nothing is lost on a restart
+/// or differs between replicas.
+#[derive(Debug, Clone)]
+pub struct ClickHouseInserts {
+    client: ClickHouseClient,
+}
+
+impl ClickHouseInserts {
+    /// Inserts through `client`.
+    pub fn new(client: ClickHouseClient) -> Self {
+        Self { client }
+    }
+}
+
+#[async_trait]
+impl IngestBuffer for ClickHouseInserts {
+    async fn append(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
+        let (table, rows) = (&record.table, &record.payload);
+        self.client.insert_json_each_row_bytes(table, rows).await
+    }
+
+    /// Nothing waits: each batch is inserted as it is appended.
+    async fn read_pending(&self) -> Result<Vec<WalRecord>, ClickHouseError> {
+        Ok(Vec::new())
+    }
+
+    fn buffered_bytes(&self) -> u64 {
+        0
+    }
+}
+
+/// The probes' routes on `datastores`, through `database`'s shared service,
+/// set up from `env` as Node's are: `REGISTER_PROBE_KEY` for global probes,
+/// `INBOUND_EMAIL_DOMAIN` and `INBOUND_EMAIL_WEBHOOK_SECRET` for the inbound
+/// email webhook, and `TRUSTED_PROXY_HOPS` for whom a wrong key is counted.
+pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) -> Router {
+    let config = database.config();
+    let (secret, previous) = (config.encryption_secret, config.previous_encryption_secret);
+    let postgres = datastores.postgres.clone();
+    let store = PgProbeStore::new(postgres.clone(), database.service(), secret, previous);
+    let mut state = ProbeIngestState::new(
+        Arc::new(PgJobEnqueuer::new(postgres)),
+        Arc::new(ClickHouseInserts::new(datastores.clickhouse.clone())),
+    )
+    .with_probe_store(store);
+    state.client_ip = ClientIpResolver::from_env(env);
+    state.set_register_probe_key(env.get_non_empty("REGISTER_PROBE_KEY"));
+    let domain = env.get_non_empty("INBOUND_EMAIL_DOMAIN");
+    state.set_inbound_email(domain, env.get_non_empty("INBOUND_EMAIL_WEBHOOK_SECRET"));
+    probe_ingest::router(state)
+}
