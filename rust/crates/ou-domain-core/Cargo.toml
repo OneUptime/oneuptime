@@ -41,4 +41,5 @@ fred.workspace = true
 http-body-util.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

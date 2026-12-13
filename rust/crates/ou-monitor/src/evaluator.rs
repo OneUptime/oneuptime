@@ -121,6 +121,7 @@ impl MonitorStatusWriter for CoreStatusWriter {
                 is_monitoring_off: false,
                 starts_at_ms: change.starts_at.timestamp_millis(),
                 state_change_log: None,
+                ..RecordMonitorStatusInput::default()
             },
         )
         .await;
