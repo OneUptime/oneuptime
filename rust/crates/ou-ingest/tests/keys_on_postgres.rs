@@ -281,7 +281,8 @@ fn routes_and_oidc(
         key_store: store.clone(),
         ..state
     };
-    let replay = SessionReplayState::new(
+    // The replay routes' own rows are not read here: their keys are.
+    let (replay, ..) = SessionReplayState::in_memory(
         store.clone(),
         SessionReplayChunkStorage::new(
             BlobStore::from_config(&BlobBackendConfig::Memory)?,

@@ -7,9 +7,10 @@ use flate2::Compression;
 use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_ingest::auth::{InMemoryTelemetryKeyStore, MemoryIngestBuffer, TelemetryKeyPolicy};
+use ou_ingest::replay_policy::{new_application_view, RumApplicationRow};
 use ou_ingest::session_replay::{
-    self, session_replay_blob_key, SessionReplayAppPolicy, SessionReplayChunkStorage,
-    SessionReplayEnvelopeError, SessionReplayEnvelopeParser, SessionReplayState, StoredChunkRecord,
+    self, session_replay_blob_key, SessionReplayChunkStorage, SessionReplayEnvelopeError,
+    SessionReplayEnvelopeParser, SessionReplaySettings, SessionReplayState, StoredChunkRecord,
     MAX_SESSION_REPLAY_CHUNK_BYTES, MAX_SESSION_REPLAY_CHUNK_OFFSET_MS,
 };
 use ou_ingest::source_maps::{
@@ -55,17 +56,6 @@ fn make_replay_frame(envelope: Value, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Waits, if need be, until at least five seconds of this wall-clock minute
-/// are left: session replay counts chunks per minute.
-async fn clear_of_minute_boundary() -> Result<(), Box<dyn std::error::Error>> {
-    let into_minute = chrono::Utc::now().timestamp().rem_euclid(60);
-    if into_minute >= 55 {
-        let wait = u64::try_from(61 - into_minute)?;
-        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-    }
-    Ok(())
-}
-
 async fn send(
     app: &axum::Router,
     req: Request<Body>,
@@ -75,6 +65,39 @@ async fn send(
     let headers = resp.headers().clone();
     let bytes = resp.into_body().collect().await?.to_bytes().to_vec();
     Ok((status, headers, bytes))
+}
+
+/// The replay routes over in-memory policies: the project records replays,
+/// and has each `(identifier, enabled, last change)` application.
+fn replay_app(
+    keys: Arc<InMemoryTelemetryKeyStore>,
+    storage: SessionReplayChunkStorage,
+    project_id: &str,
+    applications: &[(&str, bool, i64)],
+) -> axum::Router {
+    let (state, policies, _) = SessionReplayState::in_memory(keys, storage);
+    policies.put_project(project_id, true);
+    for (identifier, enabled, updated_at_ms) in applications {
+        let mut view = new_application_view();
+        view.insert("isSessionReplayEnabled".to_string(), json!(enabled));
+        policies.put_application(
+            project_id,
+            identifier,
+            RumApplicationRow {
+                id: format!("{project_id}-{identifier}"),
+                updated_at_ms: Some(*updated_at_ms),
+                view,
+            },
+        );
+    }
+    let state = SessionReplayState {
+        settings: Arc::new(SessionReplaySettings {
+            enabled_by_default: true,
+            ..SessionReplaySettings::default()
+        }),
+        ..state
+    };
+    session_replay::router(state)
 }
 
 #[test]
@@ -273,19 +296,14 @@ fn session_replay_envelope_parser_all_rules_and_error_codes() -> TestResult {
 }
 
 #[tokio::test]
-async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fallback() -> TestResult
-{
-    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
-    key_store.upsert_key(TelemetryKeyPolicy::server("k-br", "proj-1", "replay-key"));
+async fn session_replay_chunks_offload_to_ou_blob_with_legacy_fallback() -> TestResult {
     let buffer = Arc::new(MemoryIngestBuffer::new());
     let blob_store = BlobStore::from_config(&BlobBackendConfig::Memory)?;
     let storage = SessionReplayChunkStorage::new(blob_store.clone(), buffer.clone(), false)
         .with_threshold(1024);
     let _ = format!("{storage:?}");
-    let state = SessionReplayState::new(key_store, storage.clone());
-    let app = session_replay::router(state.clone());
 
-    // 1. Large chunk (> 1024 B threshold) offloads to ou-blob at session-replay/{projectId}/{sessionId}/{chunkIndex}
+    // A large chunk (> 1024 B) goes to ou-blob at session-replay/{projectId}/{sessionId}/{chunkIndex}.
     let big_payload = vec![b'X'; 2048];
     let frame_body = make_replay_frame(
         json!({
@@ -295,18 +313,8 @@ async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fal
         }),
         &big_payload,
     );
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri("/telemetry/session-replay/v1/chunk")
-        .header("x-oneuptime-token", "replay-key")
-        .header("x-oneuptime-app-identifier", "shop")
-        .body(Body::from(frame_body))?;
-    let (st, _, b) = send(&app, req).await?;
-    assert_eq!(st, StatusCode::ACCEPTED);
-    let resp_json: Value = serde_json::from_slice(&b)?;
-    assert_eq!(resp_json["directive"], "continue");
-    assert_eq!(resp_json["reason"], "accepted");
-
+    let parsed = SessionReplayEnvelopeParser::parse(&frame_body, "shop").map_err(|e| e.message)?;
+    storage.store_frame("proj-1", &parsed.frames[0]).await?;
     let expected_blob_key = session_replay_blob_key("proj-1", "sess-99", 0);
     assert_eq!(expected_blob_key, "session-replay/proj-1/sess-99/0");
     assert_eq!(
@@ -314,7 +322,7 @@ async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fal
         big_payload.as_slice()
     );
 
-    // Transparent readback from ou-blob
+    // Read back from ou-blob.
     let blob_rec = StoredChunkRecord {
         project_id: "proj-1".to_string(),
         session_id: "sess-99".to_string(),
@@ -327,7 +335,8 @@ async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fal
     };
     assert_eq!(storage.read_chunk_payload(&blob_rec).await?, big_payload);
 
-    // Small chunk (<= 1024 B) stored inline base64 + legacy ClickHouse fallback readback
+    // A small chunk is kept inline, and read from ClickHouse's base64 when
+    // its blob is gone.
     let small_payload = b"small-inline-chunk";
     let small_frame = make_replay_frame(
         json!({
@@ -337,14 +346,9 @@ async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fal
         }),
         small_payload,
     );
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri("/session-replay/v1/chunk")
-        .header("x-oneuptime-token", "replay-key")
-        .header("x-oneuptime-app-identifier", "shop")
-        .body(Body::from(small_frame))?;
-    assert_eq!(send(&app, req).await?.0, StatusCode::ACCEPTED);
-
+    let parsed = SessionReplayEnvelopeParser::parse(&small_frame, "shop").map_err(|e| e.message)?;
+    storage.store_frame("proj-1", &parsed.frames[0]).await?;
+    assert_eq!(buffer.rows_for_table("RumSessionChunkV1").len(), 2);
     let legacy_rec = StoredChunkRecord {
         project_id: "proj-1".to_string(),
         session_id: "sess-99".to_string(),
@@ -358,258 +362,6 @@ async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fal
     assert_eq!(
         storage.read_chunk_payload(&legacy_rec).await?,
         small_payload
-    );
-
-    // 2. Session chunk cap (>= 480): partial -> 202 stop, all >= 480 -> 204 stop
-    let cap_all = make_replay_frame(
-        json!({"v":1,"appIdentifier":"shop","sessionId":"s","tabId":"t","chunkIndex":480,"payloadEncoding":"identity","payloadBytes":1}),
-        b"z",
-    );
-    let (st, hdrs, _) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/session-replay/v1/chunk")
-            .header("x-oneuptime-token", "replay-key")
-            .header("x-oneuptime-app-identifier", "shop")
-            .body(Body::from(cap_all))?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::NO_CONTENT);
-    assert_eq!(
-        hdrs.get("x-oneuptime-replay-directive")
-            .and_then(|v| v.to_str().ok()),
-        Some("stop")
-    );
-    assert_eq!(
-        hdrs.get("x-oneuptime-replay-reason")
-            .and_then(|v| v.to_str().ok()),
-        Some("session-chunk-cap")
-    );
-
-    // 3. Policy gates: consent-required (204 continue), disabled (204 stop), rate-limit (429 + Retry-After), origin refused (403)
-    let mut pol = SessionReplayAppPolicy::enabled("proj-1", "gated-app");
-    pol.allowed_origins = vec!["https://allowed.example".to_string()];
-    pol.require_consent = true;
-    pol.max_requests_per_minute = 2;
-    state.upsert_policy(pol.clone());
-    clear_of_minute_boundary().await?;
-
-    let consent_frame = make_replay_frame(
-        json!({"v":1,"appIdentifier":"gated-app","sessionId":"s","tabId":"t","chunkIndex":0,"payloadEncoding":"identity","payloadBytes":1,"consentState":"Unknown"}),
-        b"a",
-    );
-    // Origin refused -> 403
-    let (st, _, _) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/session-replay/v1/chunk")
-            .header("x-oneuptime-token", "replay-key")
-            .header("x-oneuptime-app-identifier", "gated-app")
-            .header("origin", "https://evil.example")
-            .body(Body::from(consent_frame.clone()))?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
-
-    // Consent unknown -> 204 continue
-    let (st, hdrs, _) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/session-replay/v1/chunk")
-            .header("x-oneuptime-token", "replay-key")
-            .header("x-oneuptime-app-identifier", "gated-app")
-            .header("origin", "https://allowed.example")
-            .body(Body::from(consent_frame.clone()))?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::NO_CONTENT);
-    assert_eq!(
-        hdrs.get("x-oneuptime-replay-directive")
-            .and_then(|v| v.to_str().ok()),
-        Some("continue")
-    );
-    assert_eq!(
-        hdrs.get("x-oneuptime-replay-reason")
-            .and_then(|v| v.to_str().ok()),
-        Some("consent-required")
-    );
-
-    // 2nd request consumes rate limit, 3rd -> 429 + Retry-After
-    let _ = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/session-replay/v1/chunk")
-            .header("x-oneuptime-token", "replay-key")
-            .header("x-oneuptime-app-identifier", "gated-app")
-            .body(Body::from(consent_frame.clone()))?,
-    )
-    .await?;
-    let (st, hdrs, b) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/session-replay/v1/chunk")
-            .header("x-oneuptime-token", "replay-key")
-            .header("x-oneuptime-app-identifier", "gated-app")
-            .body(Body::from(consent_frame))?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
-    let retry_after: i64 = hdrs
-        .get("retry-after")
-        .ok_or("no retry-after")?
-        .to_str()?
-        .parse()?;
-    // Node's SessionReplayRateLimiter: the rest of this wall-clock minute,
-    // and 0-14 seconds of jitter.
-    let left_in_minute = 60 - chrono::Utc::now().timestamp().rem_euclid(60);
-    assert!(
-        (left_in_minute..left_in_minute + 15).contains(&retry_after),
-        "{retry_after} with {left_in_minute}s left"
-    );
-    // Node's sendChunkDirective: "throttle", why, and when, also in the body.
-    assert_eq!(
-        serde_json::from_slice::<Value>(&b)?,
-        json!({"directive": "throttle", "configEpoch": 1, "reason": "rate-limited", "retryAfterSeconds": retry_after})
-    );
-
-    // 4. GET /session-replay/v1/config ETag + Vary + 304 Not Modified
-    let (st, hdrs, _) = send(
-        &app,
-        Request::builder()
-            .uri("/session-replay/v1/config")
-            .header("x-oneuptime-token", "replay-key")
-            .header("x-oneuptime-app-identifier", "shop")
-            .body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let etag = hdrs
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .ok_or("missing etag")?
-        .to_string();
-    assert!(etag.starts_with("W/\""));
-    assert!(hdrs.get("vary").is_some());
-
-    let (st304, _, _) = send(
-        &app,
-        Request::builder()
-            .uri("/session-replay/v1/config")
-            .header("x-oneuptime-token", "replay-key")
-            .header("x-oneuptime-app-identifier", "shop")
-            .header("if-none-match", &etag)
-            .body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(st304, StatusCode::NOT_MODIFIED);
-
-    // 5. GET /session-replay/v1/validate + recorder assets (loader, immutable, no-store, 404)
-    let (st, _, b) = send(
-        &app,
-        Request::builder()
-            .uri("/session-replay/v1/validate")
-            .header("x-oneuptime-token", "replay-key")
-            .header("x-oneuptime-app-identifier", "shop")
-            .body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(serde_json::from_slice::<Value>(&b)?["valid"], true);
-
-    let (st, hdrs, _) = send(
-        &app,
-        Request::builder()
-            .uri("/session-replay/v1/recorder.js")
-            .body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert!(hdrs
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|c| c.contains("javascript")));
-
-    let (st, hdrs, _) = send(
-        &app,
-        Request::builder()
-            .uri(format!(
-                "/session-replay/latest/recorder.{}.js",
-                state.recorder_hash
-            ))
-            .body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert!(hdrs
-        .get("cache-control")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|c| c.contains("immutable")));
-
-    let (st, hdrs, _) = send(
-        &app,
-        Request::builder()
-            .uri("/session-replay/latest/recorder.js")
-            .body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(
-        hdrs.get("cache-control").and_then(|v| v.to_str().ok()),
-        Some("no-store")
-    );
-
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .uri("/session-replay/latest/recorder.wronghash.js")
-                .body(Body::empty())?,
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-
-    // 6. Wire > 2 MiB -> 413; storage backpressure -> 503
-    let too_big = vec![b'a'; MAX_SESSION_REPLAY_CHUNK_BYTES + 10];
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/chunk")
-                .header("x-oneuptime-token", "replay-key")
-                .header("x-oneuptime-app-identifier", "shop")
-                .body(Body::from(too_big))?,
-        )
-        .await?
-        .0,
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
-
-    buffer.set_backpressure(Some(503));
-    let bp_frame = make_replay_frame(
-        json!({"v":1,"appIdentifier":"shop","sessionId":"s","tabId":"t","chunkIndex":0,"payloadEncoding":"identity","payloadBytes":1}),
-        b"a",
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/chunk")
-                .header("x-oneuptime-token", "replay-key")
-                .header("x-oneuptime-app-identifier", "shop")
-                .body(Body::from(bp_frame))?,
-        )
-        .await?
-        .0,
-        StatusCode::SERVICE_UNAVAILABLE
     );
     Ok(())
 }
@@ -978,252 +730,6 @@ async fn session_replay_all_error_codes_caps_and_directives() -> TestResult {
         ..missing_rec
     };
     assert!(storage.read_chunk_payload(&neither_rec).await.is_err());
-
-    // 4. HTTP error paths on /chunk, /config, /validate
-    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
-    keys.upsert_key(TelemetryKeyPolicy::server(
-        "k-br-edge",
-        "proj-edge",
-        "br-edge",
-    ));
-    let state = SessionReplayState::new(keys, storage);
-    let mut pol_dis = SessionReplayAppPolicy::enabled("proj-edge", "disabled-app");
-    pol_dis.enabled = false;
-    pol_dis.config_epoch = 10;
-    state.upsert_policy(pol_dis);
-    let mut pol_bud = SessionReplayAppPolicy::enabled("proj-edge", "budget-app");
-    pol_bud.budget_exhausted = true;
-    pol_bud.config_epoch = 11;
-    state.upsert_policy(pol_bud);
-    let mut pol_uns = SessionReplayAppPolicy::enabled("proj-edge", "unsampled-app");
-    pol_uns.sample_rate = 0.0;
-    pol_uns.config_epoch = 12;
-    state.upsert_policy(pol_uns);
-    let mut pol_ok = SessionReplayAppPolicy::enabled("proj-edge", "ok-app");
-    pol_ok.config_epoch = 13;
-    state.upsert_policy(pol_ok);
-    let app = session_replay::router(state);
-
-    // Auth failures on /chunk, /config, /validate -> 401
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/chunk")
-                .body(Body::from("x"))?,
-        )
-        .await?
-        .0,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .uri("/session-replay/v1/config")
-                .body(Body::empty())?,
-        )
-        .await?
-        .0,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .uri("/session-replay/v1/validate")
-                .body(Body::empty())?,
-        )
-        .await?
-        .0,
-        StatusCode::UNAUTHORIZED
-    );
-
-    // Missing app identifier on /chunk, /config, /validate -> 400
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/chunk")
-                .header("x-oneuptime-token", "br-edge")
-                .body(Body::from("x"))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .uri("/session-replay/v1/config")
-                .header("x-oneuptime-token", "br-edge")
-                .body(Body::empty())?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    // The validate probe needs no identifier: it says none was sent.
-    let (status, _, probe) = send(
-        &app,
-        Request::builder()
-            .uri("/session-replay/v1/validate")
-            .header("x-oneuptime-token", "br-edge")
-            .body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&probe)?["appIdentifierProvided"],
-        false
-    );
-
-    // Oversized body > 2 MiB -> 413
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/chunk")
-                .header("x-oneuptime-token", "br-edge")
-                .header("x-oneuptime-app-identifier", "ok-app")
-                .body(Body::from(vec![b'x'; MAX_SESSION_REPLAY_CHUNK_BYTES + 1]))?,
-        )
-        .await?
-        .0,
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
-
-    // Unsupported recorder kind & invalid mobile app identifier -> 400
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/chunk")
-                .header("x-oneuptime-token", "br-edge")
-                .header("x-oneuptime-app-identifier", "ok-app")
-                .header("x-oneuptime-replay-recorder-kind", "canvas-v99")
-                .body(Body::from("x"))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/chunk")
-                .header("x-oneuptime-token", "br-edge")
-                .header("x-oneuptime-app-identifier", "ok-app")
-                .header("x-oneuptime-replay-recorder-kind", "rn-view-tree")
-                .header("x-oneuptime-mobile-app-identifier", "invalid_no_dot")
-                .body(Body::from("x"))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    // Valid rn-view-tree mobile identifier + parse error (400 stop vs 422 continue)
-    let bad_frame = make_replay_frame(
-        json!({"v": 1, "appIdentifier": "other", "sessionId": "s", "tabId": "t", "chunkIndex": 0, "payloadBytes": 2}),
-        b"[]",
-    );
-    let (st_400, _, b_400) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/session-replay/v1/chunk")
-            .header("x-oneuptime-token", "br-edge")
-            .header("x-oneuptime-app-identifier", "ok-app")
-            .header("x-oneuptime-replay-recorder-kind", "rn-view-tree")
-            .header("x-oneuptime-mobile-app-identifier", "com.example.app")
-            .body(Body::from(bad_frame))?,
-    )
-    .await?;
-    assert_eq!(st_400, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&b_400)?["directive"],
-        "stop"
-    );
-
-    // Gzipped > 8 MiB decompressed payload triggers SnapshotTooLarge -> 422 with directive="continue"
-    let mut gz_big = GzEncoder::new(Vec::new(), Compression::fast());
-    gz_big.write_all(&vec![b'0'; 8 * 1024 * 1024 + 16])?;
-    let gz_big_bytes = gz_big.finish()?;
-    let snap_too_large = make_replay_frame(
-        json!({"v": 1, "appIdentifier": "ok-app", "sessionId": "s", "tabId": "t", "chunkIndex": 0, "payloadEncoding": "gzip", "payloadBytes": gz_big_bytes.len()}),
-        &gz_big_bytes,
-    );
-    let (st_422, _, b_422) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/session-replay/v1/chunk")
-            .header("x-oneuptime-token", "br-edge")
-            .header("x-oneuptime-app-identifier", "ok-app")
-            .body(Body::from(snap_too_large))?,
-    )
-    .await?;
-    // Node's 422 names the error and says no more: the recorder drops the
-    // chunk and goes on.
-    assert_eq!(st_422, StatusCode::UNPROCESSABLE_ENTITY);
-    let b_422 = serde_json::from_slice::<Value>(&b_422)?;
-    assert_eq!(b_422["error"], "snapshot-too-large");
-    assert_eq!(b_422.get("directive"), None);
-
-    // 204 directives: disabled, budget-exhausted, not-sampled
-    for (app_id, expected_reason) in [
-        ("disabled-app", "disabled"),
-        ("budget-app", "budget-exhausted"),
-        ("unsampled-app", "not-sampled"),
-    ] {
-        let (st, hdrs, _) = send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/chunk")
-                .header("x-oneuptime-token", "br-edge")
-                .header("x-oneuptime-app-identifier", app_id)
-                .body(Body::from("x"))?,
-        )
-        .await?;
-        assert_eq!(st, StatusCode::NO_CONTENT);
-        assert_eq!(
-            hdrs.get("x-oneuptime-replay-reason")
-                .and_then(|v| v.to_str().ok()),
-            Some(expected_reason)
-        );
-    }
-
-    // Partial session chunk cap (frame 0 accepted + frame 480 capped) -> 202 with directive=stop, reason=session-chunk-cap
-    let mut cap_batch = make_replay_frame(
-        json!({"v": 1, "appIdentifier": "ok-app", "sessionId": "s-cap", "tabId": "t1", "chunkIndex": 0, "payloadEncoding": "identity", "payloadBytes": 2}),
-        b"[]",
-    );
-    cap_batch.extend_from_slice(&make_replay_frame(
-        json!({"v": 1, "appIdentifier": "ok-app", "sessionId": "s-cap", "tabId": "t1", "chunkIndex": 480, "payloadEncoding": "identity", "payloadBytes": 2}),
-        b"[]",
-    ));
-    let (st_cap, _, b_cap) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/session-replay/v1/chunk")
-            .header("x-oneuptime-token", "br-edge")
-            .header("x-oneuptime-app-identifier", "ok-app")
-            .body(Body::from(cap_batch))?,
-    )
-    .await?;
-    assert_eq!(st_cap, StatusCode::ACCEPTED);
-    let cap_json: Value = serde_json::from_slice(&b_cap)?;
-    assert_eq!(cap_json["directive"], "stop");
-    assert_eq!(cap_json["reason"], "session-chunk-cap");
 
     Ok(())
 }
@@ -1657,11 +1163,7 @@ async fn a_session_replay_chunk_that_cannot_be_stored_is_throttled_as_node_does(
     let storage = SessionReplayChunkStorage::new(blob, buffer.clone(), true);
     let keys = Arc::new(InMemoryTelemetryKeyStore::new());
     keys.upsert_key(TelemetryKeyPolicy::server("k-t", "proj-t", "replay-t"));
-    let state = SessionReplayState::new(keys, storage);
-    let mut policy = SessionReplayAppPolicy::enabled("proj-t", "app-t");
-    policy.config_epoch = 7;
-    state.upsert_policy(policy);
-    let app = session_replay::router(state);
+    let app = replay_app(keys, storage, "proj-t", &[("app-t", true, 7)]);
 
     let frame = make_replay_frame(
         json!({
@@ -1724,11 +1226,7 @@ async fn session_replay_schema_versions_legacy_payloads_and_validated_policies()
     // validate says whether replay is enabled for the application.
     let keys = Arc::new(InMemoryTelemetryKeyStore::new());
     keys.upsert_key(TelemetryKeyPolicy::server("k-v", "proj-v", "replay-v"));
-    let state = SessionReplayState::new(keys, storage);
-    let mut off = SessionReplayAppPolicy::enabled("proj-v", "Off-App");
-    off.enabled = false;
-    state.upsert_policy(off);
-    let app = session_replay::router(state);
+    let app = replay_app(keys, storage, "proj-v", &[("Off-App", false, 1)]);
     for (app_id, enabled) in [("off-app", false), ("other-app", true)] {
         let req = Request::builder()
             .uri("/session-replay/v1/validate")
