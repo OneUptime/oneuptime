@@ -26,17 +26,20 @@ use crate::account_mail::{
 use crate::after_answer::AfterAnswer;
 use crate::attempt_limits::{count_attempt, AttemptLimits};
 use crate::crypto_tokens::{
-    build_dashboard_private_user_cookies, build_form_private_user_cookies, build_global_sso_cookie,
-    build_project_sso_cookie, build_status_page_session_cookies, build_user_logout_cookies,
-    build_user_session_cookies, cookie_names, generate_backup_codes, generate_opaque_token,
-    generate_totp_secret, hash_backup_code, parse_cookie_header, totp_otp_url, verify_totp_code,
-    BuiltCookie, CredentialGuard, DashboardPrivateUserSessionClaims, DecodeOptions,
-    FormPrivateUserSessionClaims, JsonWebToken, JsonWebTokenPurpose,
-    MasterAdminTwoFactorRequirement, PasswordHash, ResellerClaims, SessionSignOutClaims,
-    SsoSignInClaims, StatusPageSessionClaims, StatusPageSignOutClaims, TwoFactorRequirementAccount,
-    UserSessionClaims, UserSessionCookieInput, DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS,
-    SIGN_IN_AUTHENTICATOR_APP_NAME, SSO_SIGN_IN_LIFETIME_SECONDS,
+    build_all_cookies_removal, build_dashboard_private_user_cookies,
+    build_dashboard_private_user_removal, build_form_private_user_cookies,
+    build_form_private_user_removal, build_global_sso_cookie, build_project_sso_cookie,
+    build_status_page_session_cookies, build_status_page_session_removal,
+    build_user_logout_cookies, build_user_session_cookies, cookie_names, generate_backup_codes,
+    generate_opaque_token, generate_totp_secret, hash_backup_code, parse_cookie_header,
+    totp_otp_url, verify_totp_code, BuiltCookie, CredentialGuard,
+    DashboardPrivateUserSessionClaims, DecodeOptions, FormPrivateUserSessionClaims, JsonWebToken,
+    JsonWebTokenPurpose, MasterAdminTwoFactorRequirement, PasswordHash, ResellerClaims,
+    SessionSignOutClaims, SsoSignInClaims, StatusPageSessionClaims, StatusPageSignOutClaims,
+    TwoFactorRequirementAccount, UserSessionClaims, UserSessionCookieInput,
+    DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS, SIGN_IN_AUTHENTICATOR_APP_NAME,
 };
+use crate::first_admin;
 use crate::invitation_sso_sign_in;
 use crate::message_page;
 use crate::oidc::{
@@ -46,8 +49,8 @@ use crate::oidc::{
     MobileSsoExchangeRequest, MobileSsoHandOff, MobileSsoHandOffRequest, MobileSsoSignIn,
     OidcAuthParameters, OidcEmailVerificationGate, OidcHttpFetcher, OidcScope,
     OidcStateCookiePayload, ProviderSignInAccountCheck, ProviderSignInDecision,
-    MOBILE_SSO_HAND_OFF_EXPIRED_ERROR, MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE,
-    OIDC_STATE_COOKIE_TTL_SECONDS,
+    MOBILE_SSO_HAND_OFF_EXPIRED_ERROR, MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE, OIDC_RESPONSE_REFUSAL,
+    OIDC_STATE_COOKIE_TTL_SECONDS, SSO_REQUIRED_SIGN_IN_MESSAGE,
 };
 use crate::passkeys::{
     assert_passkey_origin, build_passkey_login_cookie, challenge_keys,
@@ -76,6 +79,11 @@ use crate::saml::{
     SAML_SIGN_OUT_NOT_SET_UP_TITLE, SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE,
     SAML_SIGN_OUT_REQUEST_REFUSED_TITLE, SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER,
     SAML_STATUS_SUCCESS,
+};
+use crate::session_length::{
+    access_token_lifetime_in_seconds, decide_renewal, sso_sign_in_lifetime_in_seconds,
+    NoSessionLengths, Renewal, RenewalReport, SessionEndReason, SessionFacts, SessionLengthSource,
+    SessionLengths, REPORTS_ACTIVITY_WHILE_IN_USE_FIELD,
 };
 use crate::verification_resend::{
     evaluate, resend_reply, verify_resend_token, ResendDecision,
@@ -130,6 +138,10 @@ pub struct IdentityAppState {
     /// `IdentityRateLimit`): by default Node's limits, counted in this
     /// process ([`AttemptLimits::default`]).
     pub attempt_limits: Arc<AttemptLimits>,
+    /// Where the server's session lengths come from: none until one is set
+    /// with [`IdentityAppState::with_session_lengths`], as in Node's
+    /// Community Edition.
+    pub session_length_source: Arc<dyn SessionLengthSource>,
 }
 
 impl IdentityAppState {
@@ -150,6 +162,7 @@ impl IdentityAppState {
             mailer: Arc::new(UndeliveredAccountMailer),
             after_answer: AfterAnswer::default(),
             attempt_limits: Arc::new(AttemptLimits::default()),
+            session_length_source: Arc::new(NoSessionLengths),
         })
     }
 
@@ -163,6 +176,22 @@ impl IdentityAppState {
     pub fn with_attempt_limits(mut self, limits: AttemptLimits) -> Self {
         self.attempt_limits = Arc::new(limits);
         self
+    }
+
+    /// The same state, holding sessions to the lengths `source` sets (the
+    /// Enterprise Edition's `getUserSessionLengths`).
+    pub fn with_session_lengths(mut self, source: Arc<dyn SessionLengthSource>) -> Self {
+        self.session_length_source = source;
+        self
+    }
+
+    /// The server's session lengths as Node takes them
+    /// (`EnterpriseEdition.getUserSessionLengths`): each value out of its
+    /// range unset, and none when nothing is left set. An error when they
+    /// cannot be read: a session is never let last longer than it may.
+    pub async fn session_lengths(&self) -> Result<Option<SessionLengths>, AuthError> {
+        let lengths = self.session_length_source.user_session_lengths().await?;
+        Ok(lengths.and_then(SessionLengths::limits))
     }
 }
 
@@ -840,12 +869,10 @@ async fn link_account_that_may_sign_in(
     let settings = state.store.get_global_settings().await?;
     let user = find_sign_in_link_account(state, token).await?;
     if user.is_blocked {
-        return Err(AuthError::BadData("Account is blocked.".to_string()));
+        return Err(AuthError::BadData(USER_BLOCKED_MESSAGE.to_string()));
     }
     if settings.is_sso_required && !user.is_master_admin {
-        return Err(AuthError::SsoRequired(
-            "This server requires single sign-on.".to_string(),
-        ));
+        return Err(AuthError::BadData(SSO_REQUIRED_SIGN_IN_MESSAGE.to_string()));
     }
     Ok(user)
 }
@@ -971,13 +998,13 @@ async fn verify_password_credentials(
         user = state.store.upsert_user(user).await?;
     }
 
+    // `ExceptionMessages.UserBlocked`, then `SsoRequiredSignIn`: each a
+    // `BadDataException`, told only to whoever proved the account.
     if user.is_blocked {
-        return Err(AuthError::BadData("Account is blocked.".to_string()));
+        return Err(AuthError::BadData(USER_BLOCKED_MESSAGE.to_string()));
     }
     if settings.is_sso_required && !user.is_master_admin {
-        return Err(AuthError::SsoRequired(
-            "This server requires single sign-on.".to_string(),
-        ));
+        return Err(AuthError::BadData(SSO_REQUIRED_SIGN_IN_MESSAGE.to_string()));
     }
     if !user.is_email_verified {
         send_verification_email(state, &user).await?;
@@ -1264,16 +1291,26 @@ async fn handle_login_with_magic_link(
 /// takes say nothing about whether the address has an account. A server
 /// that does not prove addresses signs a new account in at once, and so
 /// cannot avoid refusing a taken address as taken.
+///
+/// A self-hosted server's first account becomes its admin, and only with
+/// the server's setup token in `miscDataProps.setupToken` (#12837): with it,
+/// even while sign-up is turned off (`isFirstAdminSignUp`).
 async fn handle_signup(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let settings = state.store.get_global_settings().await?;
-    if settings.disable_signup {
-        return Err(AuthError::BadData(
-            "Sign up is disabled on this OneUptime server.".to_string(),
-        ));
+    let setup_token = first_admin::read_setup_token(&body["miscDataProps"]);
+    let is_first =
+        !state.config.is_billing_enabled && state.store.is_awaiting_first_account().await?;
+    let expected_token = settings.first_account_setup_token.as_deref();
+    let is_creating_first_admin = is_first
+        && setup_token
+            .zip(expected_token)
+            .is_some_and(|(given, expected)| first_admin::setup_token_matches(expected, given));
+    if settings.disable_signup && !is_creating_first_admin {
+        return Err(AuthError::BadData(SIGN_UP_TURNED_OFF_MESSAGE.to_string()));
     }
     let data = payload_data(&body);
     let email = request_fields::email(data, "email")?;
@@ -1282,13 +1319,6 @@ async fn handle_signup(
         CredentialGuard::assert_present(typed_text(data, "name", TextType::Name), "Name", None)?;
     if !is_valid_email(email) {
         return Err(AuthError::BadData("Invalid email address.".to_string()));
-    }
-    let is_first = state.store.count_users().await? == 0;
-    if is_first && settings.first_account_setup_token.is_some() {
-        return Err(AuthError::BadData(
-            "Use the server setup link (/first-account) to create the first admin account."
-                .to_string(),
-        ));
     }
     let account = NewAccount {
         email: email.to_ascii_lowercase(),
@@ -1313,10 +1343,18 @@ async fn handle_signup(
             "User with this email already exists.".to_string(),
         ));
     }
+    // `createUserOnSignup`: the first account only with the setup token.
+    if let Some(expected) = expected_token.filter(|_| account.is_first) {
+        first_admin::assert_setup_token(expected, setup_token)?;
+    }
     assert_fits_an_account(data, ColumnRefusal::AtCreate)?;
     let user = create_account(&state, &account, true).await?;
     sign_up_answer(&state, &user, &headers).await
 }
+
+/// What a sign-up is refused with while sign-up is turned off
+/// (`SIGN_UP_TURNED_OFF_MESSAGE`).
+const SIGN_UP_TURNED_OFF_MESSAGE: &str = "Sign up is turned off on this OneUptime server. If you were invited, use the link in your invitation email. Otherwise, ask your server's admin to turn it on.";
 
 /// The account columns a sign-up's form may fill that hold text of a bounded
 /// length, in the account table's order, with the name Node's refusal gives
@@ -1483,57 +1521,23 @@ async fn mint_email_link(
     Ok(token)
 }
 
-async fn handle_first_account(
-    State(state): State<Arc<IdentityAppState>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
-    if state.store.count_users().await? > 0 {
-        return Err(AuthError::BadData(
-            "First account has already been created.".to_string(),
-        ));
-    }
-    let settings = state.store.get_global_settings().await?;
-    let data = payload_data(&body);
-    if let Some(expected_token) = settings.first_account_setup_token.as_deref() {
-        let presented = CredentialGuard::assert_present(
-            field_str(data, "setupToken").or_else(|| field_str(data, "token")),
-            "Setup Token",
-            None,
-        )?;
-        if !bool::from(presented.as_bytes().ct_eq(expected_token.as_bytes())) {
-            return Err(AuthError::BadData("Invalid setup token.".to_string()));
-        }
-    }
-    let email = request_fields::email(data, "email")?;
-    let password = request_fields::password(data, "password")?;
-    let name =
-        CredentialGuard::assert_present(typed_text(data, "name", TextType::Name), "Name", None)?;
-    let salt = PasswordHash::generate_salt();
-    let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
-    let user = state
-        .store
-        .upsert_user(UserRecord {
-            id: Uuid::new_v4().to_string(),
-            email: email.to_ascii_lowercase(),
-            name: name.to_string(),
-            timezone: None,
-            clock_format: None,
-            profile_pic_id: None,
-            password_hash: hash,
-            password_salt: Some(salt),
-            is_password_generated: false,
-            is_email_verified: true,
-            is_blocked: false,
-            is_master_admin: true,
-            enable_two_factor_auth: false,
-            reset_password_token: None,
-            reset_password_expires_at: None,
-            magic_link_token: None,
-            magic_link_expires_at: None,
-        })
-        .await?;
-    finish_login_response(&state, &user, &headers).await
+/// Node's `/first-account`: whether the server awaits its first account
+/// (`isWaitingForFirstAccount`), for the Accounts page to offer the first
+/// admin's sign-up. Never on OneUptime's cloud; when it cannot tell, it
+/// says no, and the usual sign-in page shows. The account itself is made
+/// by `/signup`, with the server's setup token.
+async fn handle_first_account(State(state): State<Arc<IdentityAppState>>) -> Response {
+    let is_awaiting = !state.config.is_billing_enabled
+        && state
+            .store
+            .is_awaiting_first_account()
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "Could not tell whether this server has an account yet; showing the usual sign-in page.");
+                false
+            });
+    let answer = Json(json!({ "isAwaitingFirstAccount": is_awaiting }));
+    ([(http::header::CACHE_CONTROL, "no-store")], answer).into_response()
 }
 
 async fn handle_sign_up_invitation(
@@ -1930,42 +1934,93 @@ async fn handle_resend_verification_email(
     Ok(reply(true, false, cooldown))
 }
 
+/// Node's `/refresh-token`: the refresh token from its cookie, or else the
+/// body's `refreshToken` (the mobile app's). Every refusal takes away every
+/// cookie the request sent (`CookieUtil.removeAllCookies`) and ends the
+/// session it names when there is one, for Node's reason. A session the
+/// server's lengths have ended is ended where its person was last active,
+/// and refused in Node's words for why (`SessionEndedException`); its
+/// renewal keeps when its person was last active, as the refresh reports
+/// it, and gives an access token that lives no longer than the session.
 async fn handle_refresh_token(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Result<Response, AuthError> {
+    let body = body.map(|Json(body)| body).unwrap_or(Value::Null);
+    let cookie_header = headers.get(http::header::COOKIE);
+    let cookie_header = cookie_header.and_then(|v| v.to_str().ok());
+    let removed = build_all_cookies_removal(cookie_header, state.config.protocol);
+    let refuse = |error: AuthError| Ok(attach_cookies(error.into_response(), &removed));
     let cookies = request_cookies(&headers);
-    let body_token = body
-        .as_ref()
-        .and_then(|Json(b)| field_str(payload_data(b), "refreshToken").map(ToString::to_string));
-    // The cookie first, as Node reads it; the mobile app sends the body.
-    let refresh_token = cookies
-        .get(cookie_names::USER_REFRESH_TOKEN)
-        .cloned()
-        .or(body_token)
-        .ok_or_else(|| {
-            AuthError::NotAuthenticated("You are signed out. Please sign in again.".to_string())
-        })?;
+    let cookie_token = cookies.get(cookie_names::USER_REFRESH_TOKEN);
+    let body_token = body["refreshToken"].as_str();
+    let refresh_token = cookie_token.map(String::as_str).filter(|t| !t.is_empty());
+    let Some(refresh_token) = refresh_token.or(body_token).filter(|t| !t.is_empty()) else {
+        let signed_out = "You are signed out. Please sign in again.";
+        return refuse(AuthError::NotAuthenticated(signed_out.to_string()));
+    };
 
-    let session = state
-        .store
-        .rotate_session_refresh_token(&refresh_token)
+    let store = &state.store;
+    let Some(session) = store
+        .find_live_session_by_refresh_token(refresh_token)
         .await?
-        .ok_or_else(|| {
-            AuthError::NotAuthenticated("Session expired. Please sign in again.".to_string())
-        })?;
-    let user = state
-        .store
-        .find_user_by_id(&session.user_id)
-        .await?
-        .ok_or_else(|| AuthError::NotAuthenticated("Account no longer exists.".to_string()))?;
+    else {
+        return refuse(ended_session_refusal(&state, refresh_token).await?);
+    };
+    let expired = || AuthError::NotAuthenticated(SESSION_EXPIRED_MESSAGE.to_string());
+    if session.refresh_token_expires_at <= Utc::now() {
+        store
+            .end_session(&session.id, "Refresh token expired", None)
+            .await?;
+        return refuse(expired());
+    }
+    let Some(user) = store.find_user_by_id(&session.user_id).await? else {
+        store
+            .end_session(&session.id, "User not found", None)
+            .await?;
+        let gone = "Account no longer exists.";
+        return refuse(AuthError::NotAuthenticated(gone.to_string()));
+    };
     if user.is_blocked {
-        return Err(AuthError::NotAuthenticated(
-            USER_BLOCKED_MESSAGE.to_string(),
-        ));
+        store.end_session(&session.id, "User blocked", None).await?;
+        let blocked = USER_BLOCKED_MESSAGE.to_string();
+        return refuse(AuthError::NotAuthenticated(blocked));
     }
 
+    let lengths = state.session_lengths().await?;
+    let now = Utc::now();
+    let facts = SessionFacts::of(&session);
+    let report = RenewalReport::read(&body);
+    let last_active_at = match decide_renewal(&facts, lengths.as_ref(), &report, now) {
+        Renewal::Ended {
+            reason,
+            last_active_at,
+        } => {
+            let revoked_reason = reason.revoked_reason();
+            let ended_at = Some(last_active_at);
+            store
+                .end_session(&session.id, revoked_reason, ended_at)
+                .await?;
+            return refuse(AuthError::NotAuthenticated(reason.message().to_string()));
+        }
+        Renewal::Renewed { last_active_at } => last_active_at,
+    };
+    let renewal = SessionRenewal {
+        last_active_at,
+        reports_activity_while_in_use: body[REPORTS_ACTIVITY_WHILE_IN_USE_FIELD] == true,
+        user_agent: headers
+            .get(http::header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .map(ToString::to_string),
+    };
+    let Some(session) = store.renew_session(&session.id, &renewal).await? else {
+        return refuse(ended_session_refusal(&state, refresh_token).await?);
+    };
+
+    let renewed = SessionFacts::of(&session);
+    let access_token_ttl = access_token_lifetime_in_seconds(&renewed, lengths.as_ref(), now);
     let access_token = JsonWebToken::sign_user_login_token(
         &state.config.token_signing_key,
         &UserSessionClaims {
@@ -1979,7 +2034,7 @@ async fn handle_refresh_token(
             signed_in_at: Some(session.created_at.timestamp_millis()),
             last_active_at: Some(session.last_active_at.timestamp_millis()),
         },
-        DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS,
+        access_token_ttl,
         None,
     )?;
     let refresh_ttl = (session.refresh_token_expires_at - Utc::now())
@@ -2002,7 +2057,7 @@ async fn handle_refresh_token(
         is_master_admin: user.is_master_admin,
         profile_pic_id: user.profile_pic_id.as_deref(),
         access_token: &access_token,
-        access_token_ttl_seconds: DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS,
+        access_token_ttl_seconds: access_token_ttl,
         refresh_token: &session.refresh_token,
         refresh_token_ttl_seconds: refresh_ttl,
         sign_out_token: &sign_out_token,
@@ -2014,6 +2069,25 @@ async fn handle_refresh_token(
         &out_cookies,
     ))
 }
+
+/// What Node's refresh says when `refresh_token` names no live session
+/// (`refuseEndedSession`): why the server's lengths ended it when they did
+/// (`getSessionLengthEndReason`), or that it has expired.
+async fn ended_session_refusal(
+    state: &IdentityAppState,
+    refresh_token: &str,
+) -> Result<AuthError, AuthError> {
+    let revoked_reason = state.store.session_end_reason(refresh_token).await?;
+    let reason = revoked_reason
+        .as_deref()
+        .and_then(SessionEndReason::from_revoked_reason);
+    let message = reason.map_or(SESSION_EXPIRED_MESSAGE, SessionEndReason::message);
+    Ok(AuthError::NotAuthenticated(message.to_string()))
+}
+
+/// What a refresh of a session that has ended is told
+/// (`"Session expired. Please sign in again."`).
+const SESSION_EXPIRED_MESSAGE: &str = "Session expired. Please sign in again.";
 
 async fn handle_logout(
     State(state): State<Arc<IdentityAppState>>,
@@ -2411,6 +2485,8 @@ async fn handle_passkey_login(
         .await?
         .filter(|u| u.is_email_verified && !u.is_blocked)
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
+    // Before a mobile sign-in is handed its code.
+    assert_non_sso_sign_in_allowed(&state, &user).await?;
 
     if let Some(mobile_ctx) = MobilePasskeyLogin::consume_challenge_context(
         state.challenges.as_ref(),
@@ -2435,6 +2511,20 @@ async fn handle_passkey_login(
     Ok(json_with_cookies(StatusCode::OK, answer, &cookies))
 }
 
+/// `SsoRequiredSignIn.assertNonSsoSignInAllowed`: while the server requires
+/// single sign-on, only a master admin signs in without it - whose sign-in
+/// does not read the rule at all. Asked once the account is proved, so only
+/// its holder is told why.
+async fn assert_non_sso_sign_in_allowed(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<(), AuthError> {
+    if user.is_master_admin || !state.store.get_global_settings().await?.is_sso_required {
+        return Ok(());
+    }
+    Err(AuthError::BadData(SSO_REQUIRED_SIGN_IN_MESSAGE.to_string()))
+}
+
 async fn handle_mobile_passkey_exchange(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
@@ -2449,6 +2539,8 @@ async fn handle_mobile_passkey_exchange(
         .await?
         .filter(|u| u.is_email_verified && !u.is_blocked)
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
+    // Or the server may have come to require SSO since.
+    assert_non_sso_sign_in_allowed(&state, &user).await?;
     // The app keeps the tokens: no cookies are set (`setCookie: false`).
     let (session, access_token, _) = issue_user_session(&state, &user, true, &headers).await?;
     let answer = passkey_answer(&user, &session, &access_token);
@@ -2612,14 +2704,16 @@ async fn handle_google_sign_in(
     State(state): State<Arc<IdentityAppState>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
-    let cfg =
-        state.config.google_sign_in.as_ref().ok_or_else(|| {
-            AuthError::BadData("Sign in with Google is not available.".to_string())
-        })?;
+    let Some(cfg) = state.config.google_sign_in.as_ref() else {
+        return Ok(provider_not_offered(&GOOGLE));
+    };
+    if let Some(refusal) = provider_sso_refusal(&state, &GOOGLE).await {
+        return Ok(refusal);
+    }
     let params = OidcAuthParameters::generate();
     let is_again = query.get("signInAgain").map(String::as_str) == Some("true");
     let auth_url = GoogleSignIn::build_authorization_url(cfg, &params, is_again)?;
-    let state_cookie = build_provider_state_cookie(&state, "google", &params)?;
+    let state_cookie = build_provider_state_cookie(&state, &GOOGLE, &params)?;
     Ok(redirect_with_cookies(&auth_url, &[state_cookie]))
 }
 
@@ -2627,45 +2721,33 @@ async fn handle_google_callback(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-) -> Result<Response, AuthError> {
-    let cfg =
-        state.config.google_sign_in.as_ref().ok_or_else(|| {
-            AuthError::BadData("Sign in with Google is not available.".to_string())
-        })?;
-    let stored = read_and_verify_provider_state(&state, &headers, "google", &query)?;
-    let claims = exchange_provider_code_for_claims(
-        &state,
-        &GOOGLE,
-        &cfg.client_id,
-        &cfg.client_secret,
-        &cfg.redirect_uri,
-        query.get("code").map(String::as_str).unwrap_or(""),
-        &stored.code_verifier,
-        &stored.nonce,
-    )
-    .await?;
-    let identity = GoogleSignIn::read_identity(&claims, &stored.nonce)?;
-    finish_social_provider_sign_in(
-        &state,
-        "Google",
-        &identity.email,
-        identity.name.as_deref(),
-        &headers,
-    )
-    .await
+) -> Response {
+    let client = state
+        .config
+        .google_sign_in
+        .as_ref()
+        .map(|cfg| ProviderClient {
+            client_id: &cfg.client_id,
+            client_secret: &cfg.client_secret,
+            redirect_uri: &cfg.redirect_uri,
+        });
+    provider_callback(&state, &headers, &query, &GOOGLE, client).await
 }
 
 async fn handle_microsoft_sign_in(
     State(state): State<Arc<IdentityAppState>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
-    let cfg = state.config.microsoft_sign_in.as_ref().ok_or_else(|| {
-        AuthError::BadData("Sign in with Microsoft is not available.".to_string())
-    })?;
+    let Some(cfg) = state.config.microsoft_sign_in.as_ref() else {
+        return Ok(provider_not_offered(&MICROSOFT));
+    };
+    if let Some(refusal) = provider_sso_refusal(&state, &MICROSOFT).await {
+        return Ok(refusal);
+    }
     let params = OidcAuthParameters::generate();
     let is_again = query.get("signInAgain").map(String::as_str) == Some("true");
     let auth_url = MicrosoftSignIn::build_authorization_url(cfg, &params, is_again)?;
-    let state_cookie = build_provider_state_cookie(&state, "microsoft", &params)?;
+    let state_cookie = build_provider_state_cookie(&state, &MICROSOFT, &params)?;
     Ok(redirect_with_cookies(&auth_url, &[state_cookie]))
 }
 
@@ -2673,36 +2755,178 @@ async fn handle_microsoft_callback(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-) -> Result<Response, AuthError> {
-    let cfg = state.config.microsoft_sign_in.as_ref().ok_or_else(|| {
-        AuthError::BadData("Sign in with Microsoft is not available.".to_string())
-    })?;
-    let stored = read_and_verify_provider_state(&state, &headers, "microsoft", &query)?;
-    let claims = exchange_provider_code_for_claims(
-        &state,
-        &MICROSOFT,
-        &cfg.client_id,
-        &cfg.client_secret,
-        &cfg.redirect_uri,
-        query.get("code").map(String::as_str).unwrap_or(""),
-        &stored.code_verifier,
-        &stored.nonce,
-    )
-    .await?;
-    let identity = MicrosoftSignIn::read_identity(&claims, &stored.nonce)?;
-    finish_social_provider_sign_in(
-        &state,
-        "Microsoft",
-        &identity.email,
-        identity.name.as_deref(),
-        &headers,
-    )
-    .await
+) -> Response {
+    let client = state
+        .config
+        .microsoft_sign_in
+        .as_ref()
+        .map(|cfg| ProviderClient {
+            client_id: &cfg.client_id,
+            client_secret: &cfg.client_secret,
+            redirect_uri: &cfg.redirect_uri,
+        });
+    provider_callback(&state, &headers, &query, &MICROSOFT, client).await
 }
+
+/// How this server signs in with a provider: its client, as configured.
+struct ProviderClient<'a> {
+    client_id: &'a str,
+    client_secret: &'a str,
+    redirect_uri: &'a str,
+}
+
+/// The cookie the sign-in page writes a sign-up's attribution into as a
+/// provider's button is pressed, under the path every provider's sign-in
+/// sits under; the callback spends it (`SignInAttributionCookieName`).
+const SIGN_IN_ATTRIBUTION_COOKIE: &str = "oneuptime-sign-in-attribution";
+const SIGN_IN_ATTRIBUTION_COOKIE_PATH: &str = "/identity";
+
+/// Node's `renderNotOffered`: the page for a provider this server has no
+/// app for.
+fn provider_not_offered(provider: &SocialProvider) -> Response {
+    let name = provider.name;
+    message_page::response(
+        &format!("Sign in with {name} is not available."),
+        &format!("This OneUptime server does not offer Sign in with {name}. Please sign in with your email and password."),
+    )
+}
+
+/// Node's `refuseWhileSsoIsRequired`: a provider's sign-in is not single
+/// sign-on, so while the server requires SSO it signs nobody in, nor when
+/// that cannot be read. The page to answer, or none to go on.
+async fn provider_sso_refusal(
+    state: &IdentityAppState,
+    provider: &SocialProvider,
+) -> Option<Response> {
+    let name = provider.name;
+    match state.store.get_global_settings().await {
+        Ok(settings) if !settings.is_sso_required => None,
+        Ok(_) => Some(message_page::response(
+            "Sign in with SSO instead.",
+            SSO_REQUIRED_SIGN_IN_MESSAGE,
+        )),
+        Err(error) => {
+            tracing::error!(%error, provider = name, "Whether SSO is required could not be read.");
+            Some(message_page::response(
+                &format!("We could not sign you in with {name}."),
+                "Something went wrong. Please try again in a moment.",
+            ))
+        }
+    }
+}
+
+/// Where Google or Microsoft sends a sign-in back (`ProviderSignIn`'s
+/// callback). Whatever stops it is shown on Node's message page, in Node's
+/// words, rather than answered as data: the visitor's browser is what lands
+/// here. Once the server offers the provider, every answer takes the
+/// sign-in's state cookie and the sign-up's attribution cookie away.
+async fn provider_callback(
+    state: &IdentityAppState,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    provider: &SocialProvider,
+    client: Option<ProviderClient<'_>>,
+) -> Response {
+    let Some(client) = client else {
+        return provider_not_offered(provider);
+    };
+    let answer = provider_callback_answer(state, headers, query, provider, &client);
+    let protocol = state.config.protocol;
+    let spent = [
+        BuiltCookie::removal(
+            provider.state_cookie_name(),
+            provider.state_cookie_path(),
+            protocol,
+            false,
+        ),
+        BuiltCookie::removal(
+            SIGN_IN_ATTRIBUTION_COOKIE,
+            SIGN_IN_ATTRIBUTION_COOKIE_PATH,
+            protocol,
+            false,
+        ),
+    ];
+    attach_cookies(answer.await, &spent)
+}
+
+/// The callback's answer for a provider this server offers, in Node's
+/// order: SSO, a sign-in the visitor cancelled, one whose state is not
+/// this browser's, the provider's answer, then the account. What went
+/// wrong with the provider is logged; the visitor is told the provider's
+/// own words for what they can act on, and "please try again" otherwise.
+async fn provider_callback_answer(
+    state: &IdentityAppState,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    provider: &SocialProvider,
+    client: &ProviderClient<'_>,
+) -> Response {
+    let name = provider.name;
+    // Turned on while this sign-in was at the provider: it finishes nowhere.
+    if let Some(refusal) = provider_sso_refusal(state, provider).await {
+        return refusal;
+    }
+    if query.contains_key("error") {
+        return message_page::response(
+            "Sign in was cancelled.",
+            &format!("{name} did not sign you in. Please try again, or sign in with your email and password."),
+        );
+    }
+    let stored = read_provider_state(state, headers, provider, query);
+    let Some((stored, code)) = stored.zip(query.get("code")) else {
+        return message_page::response(
+            "Your sign-in expired.",
+            &format!("Please start signing in with {name} again."),
+        );
+    };
+    let identity = async {
+        let claims =
+            exchange_provider_code_for_claims(state, provider, client, code, &stored).await?;
+        (provider.read_identity)(&claims, &stored.nonce)
+    }
+    .await;
+    let (email, person) = match identity {
+        Ok(identity) => identity,
+        Err(error) => {
+            tracing::error!(%error, provider = name, "A provider sign-in failed.");
+            // `GoogleSignInError.userMessage`, and its default.
+            let shown = error.to_string();
+            let message = if PROVIDER_SIGN_IN_USER_MESSAGES.contains(&shown.as_str()) {
+                shown
+            } else {
+                format!("We could not sign you in with {name}. Please try again, or sign in with your email and password.")
+            };
+            return message_page::response(
+                &format!("We could not sign you in with {name}."),
+                &message,
+            );
+        }
+    };
+    finish_social_provider_sign_in(state, provider, &email, person.as_deref(), headers)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, provider = name, "A provider sign-in failed.");
+            message_page::response(
+                &format!("We could not sign you in with {name}."),
+                "Something went wrong. Please try again, or sign in with your email and password.",
+            )
+        })
+}
+
+/// What Google and Microsoft sign-ins tell a visitor about their own
+/// account, rather than "please try again" (`GoogleSignInError` and
+/// `MicrosoftSignInError`'s `userMessage`s).
+const PROVIDER_SIGN_IN_USER_MESSAGES: [&str; 5] = [
+    "Your Google account did not share an email address with OneUptime. Please sign in with your email and password.",
+    "Google has not verified your Google account's email address, so OneUptime cannot sign you in with it. Please sign in with your email and password.",
+    "Your Google account uses an email address from another provider, which Google cannot confirm is still yours, so OneUptime cannot sign you in with it. Please sign in with your email and password.",
+    "Your Microsoft account did not share an email address with OneUptime. Please sign in with your email and password.",
+    "Your organization's Microsoft account does not confirm this email address, so OneUptime cannot sign you in with it. Please sign in with your email and password.",
+];
 
 fn build_provider_state_cookie(
     state: &IdentityAppState,
-    provider_path: &str,
+    provider: &SocialProvider,
     params: &OidcAuthParameters,
 ) -> Result<BuiltCookie, AuthError> {
     let payload = OidcStateCookiePayload {
@@ -2716,93 +2940,111 @@ fn build_provider_state_cookie(
     let key = &state.config.token_signing_key;
     let claims = crate::crypto_tokens::to_claim_map(&payload)?;
     let signed = JsonWebToken::sign_json_payload(key, claims, OIDC_STATE_COOKIE_TTL_SECONDS, None)?;
-    Ok(BuiltCookie::new(
-        format!("oneuptime-{provider_path}-sign-in"),
-        signed,
-        state.config.protocol,
+    Ok(
+        BuiltCookie::new(provider.state_cookie_name(), signed, state.config.protocol)
+            .http_only(true)
+            .path(provider.state_cookie_path())
+            .max_age(OIDC_STATE_COOKIE_TTL_SECONDS),
     )
-    .http_only(true)
-    .path(format!("/identity/{provider_path}"))
-    .max_age(OIDC_STATE_COOKIE_TTL_SECONDS))
 }
 
-fn read_and_verify_provider_state(
+/// The state of the sign-in this browser started with `provider`, when its
+/// cookie is this server's and live, and names the state the provider sent
+/// back.
+fn read_provider_state(
     state: &IdentityAppState,
     headers: &HeaderMap,
-    provider_path: &str,
+    provider: &SocialProvider,
     query: &HashMap<String, String>,
-) -> Result<OidcStateCookiePayload, AuthError> {
+) -> Option<OidcStateCookiePayload> {
     let cookies = request_cookies(headers);
-    let raw = cookies
-        .get(&format!("oneuptime-{provider_path}-sign-in"))
-        .ok_or_else(|| AuthError::BadData("Your sign-in expired.".to_string()))?;
-    let stored = verify_oidc_state_cookie(&state.config.token_signing_key, raw, None)?;
-    let q_state = query
-        .get("state")
-        .ok_or_else(|| AuthError::BadData("Missing state parameter.".to_string()))?;
-    if !bool::from(stored.state.as_bytes().ct_eq(q_state.as_bytes())) {
-        return Err(AuthError::BadData("State mismatch.".to_string()));
-    }
-    Ok(stored)
+    let raw = cookies.get(&provider.state_cookie_name())?;
+    let stored = verify_oidc_state_cookie(&state.config.token_signing_key, raw, None).ok()?;
+    let sent = query.get("state")?;
+    bool::from(stored.state.as_bytes().ct_eq(sent.as_bytes())).then_some(stored)
 }
 
 /// Where Continue with Google or Sign in with Microsoft trades its code,
 /// and whose ID tokens it takes.
 struct SocialProvider {
-    /// The provider's name, as its refusals give it.
+    /// The provider's name, as its pages give it.
     name: &'static str,
+    /// Its part of every address and of its state cookie's name, and what
+    /// the Dashboard's mark of a sign-up with it names it
+    /// (`SignedUpWithGoogle`, `SignedUpWithMicrosoft`).
+    path: &'static str,
     token_url: &'static str,
     jwks_url: &'static str,
     /// The issuers its ID tokens name; none for Microsoft, whose every
     /// tenant is its own (`MicrosoftSignIn::read_identity` checks it).
     issuers: &'static [&'static str],
+    /// The address and name a verified ID token of its signs in, read by
+    /// its own rules, for the sign-in whose nonce is given.
+    read_identity: ReadProviderIdentity,
+}
+
+type ReadProviderIdentity =
+    fn(&serde_json::Map<String, Value>, &str) -> Result<(String, Option<String>), AuthError>;
+
+impl SocialProvider {
+    /// The cookie that holds a sign-in's state while the visitor is at the
+    /// provider.
+    fn state_cookie_name(&self) -> String {
+        format!("oneuptime-{}-sign-in", self.path)
+    }
+
+    /// Where that cookie is sent: the provider's own routes.
+    fn state_cookie_path(&self) -> String {
+        format!("/identity/{}", self.path)
+    }
 }
 
 const GOOGLE: SocialProvider = SocialProvider {
     name: "Google",
+    path: "google",
     token_url: "https://oauth2.googleapis.com/token",
     jwks_url: "https://www.googleapis.com/oauth2/v3/certs",
     issuers: crate::oidc::GOOGLE_ISSUERS,
+    read_identity: |claims, nonce| {
+        GoogleSignIn::read_identity(claims, nonce).map(|identity| (identity.email, identity.name))
+    },
 };
 
 const MICROSOFT: SocialProvider = SocialProvider {
     name: "Microsoft",
+    path: "microsoft",
     token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
     jwks_url: "https://login.microsoftonline.com/common/discovery/v2.0/keys",
     issuers: &[],
+    read_identity: |claims, nonce| {
+        MicrosoftSignIn::read_identity(claims, nonce)
+            .map(|identity| (identity.email, identity.name))
+    },
 };
 
-/// The verified claims of the ID token `provider` trades `code` for. The
-/// token is read as Node's `RemoteJwtVerifier` reads it: signed with RS256,
-/// by the key it names ([`crate::oidc::provider_signing_keys`]).
-#[allow(clippy::too_many_arguments)]
+/// The verified claims of the ID token `provider` trades `code` for, for
+/// the sign-in `stored` holds the state of. The token is read as Node's
+/// `RemoteJwtVerifier` reads it: signed with RS256, by the key it names
+/// ([`crate::oidc::provider_signing_keys`]).
 async fn exchange_provider_code_for_claims(
     state: &IdentityAppState,
     provider: &SocialProvider,
-    client_id: &str,
-    client_secret: &str,
-    redirect_uri: &str,
+    client: &ProviderClient<'_>,
     code: &str,
-    code_verifier: &str,
-    expected_nonce: &str,
+    stored: &OidcStateCookiePayload,
 ) -> Result<serde_json::Map<String, Value>, AuthError> {
     let SocialProvider {
         token_url,
         jwks_url,
         ..
     } = provider;
-    if code.is_empty() {
-        return Err(AuthError::BadData(
-            "Missing authorization code.".to_string(),
-        ));
-    }
     let body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("client_id", client_id)
-        .append_pair("client_secret", client_secret)
+        .append_pair("client_id", client.client_id)
+        .append_pair("client_secret", client.client_secret)
         .append_pair("grant_type", "authorization_code")
         .append_pair("code", code)
-        .append_pair("redirect_uri", redirect_uri)
-        .append_pair("code_verifier", code_verifier)
+        .append_pair("redirect_uri", client.redirect_uri)
+        .append_pair("code_verifier", &stored.code_verifier)
         .finish();
     let mut hdrs = HeaderMap::new();
     hdrs.insert(
@@ -2839,8 +3081,8 @@ async fn exchange_provider_code_for_claims(
         &crate::oidc::IdTokenValidation {
             allowed_algs: &["RS256".to_string()],
             expected_issuers: provider.issuers,
-            expected_audience: client_id,
-            expected_nonce: Some(expected_nonce),
+            expected_audience: client.client_id,
+            expected_nonce: Some(&stored.nonce),
             clock_tolerance_seconds: crate::oidc::ID_TOKEN_CLOCK_TOLERANCE_SECONDS,
             now: None,
         },
@@ -2849,15 +3091,17 @@ async fn exchange_provider_code_for_claims(
 
 async fn finish_social_provider_sign_in(
     state: &IdentityAppState,
-    provider_name: &str,
+    provider: &SocialProvider,
     email: &str,
     name: Option<&str>,
     headers: &HeaderMap,
 ) -> Result<Response, AuthError> {
+    let provider_name = provider.name;
     let settings = state.store.get_global_settings().await?;
     let existing = state.store.find_user_by_email(email).await?;
+    // `mayProviderSignInCreateAccount`: never the server's first account.
     let awaiting_first =
-        state.store.count_users().await? == 0 && settings.first_account_setup_token.is_some();
+        !state.config.is_billing_enabled && state.store.is_awaiting_first_account().await?;
 
     let decision = evaluate_provider_sign_in_gate(
         provider_name,
@@ -2875,10 +3119,19 @@ async fn finish_social_provider_sign_in(
     );
 
     if let ProviderSignInDecision::Refuse { title, message } = decision {
-        return Err(AuthError::Forbidden(format!("{title} {message}")));
+        // The gate's "Email not verified.": that account is sent its link
+        // again, as Node's findOrCreateUser sends it.
+        let is_unverified = |u: &UserRecord| {
+            !u.is_blocked && !u.enable_two_factor_auth && !u.is_master_admin && !u.is_email_verified
+        };
+        if let Some(unverified) = existing.filter(is_unverified) {
+            send_verification_email(state, &unverified).await?;
+        }
+        return Ok(message_page::response(&title, &message));
     }
     // Past the gate, an address with an account signs in as it
     // (SignInExisting) and one with none gets one (CreateAndSignIn).
+    let is_new_account = existing.is_none();
     let user = match existing {
         Some(existing) => existing,
         None => {
@@ -2915,7 +3168,13 @@ async fn finish_social_provider_sign_in(
 
     let (_session, _access_token, cookies) =
         issue_user_session(state, &user, true, headers).await?;
-    Ok(redirect_with_cookies("/dashboard", &cookies))
+    // A sign-up, which the Dashboard reports (`SignedUpWithQueryParam`).
+    let to = if is_new_account {
+        format!("/dashboard?signed_up_with={}", provider.path)
+    } else {
+        "/dashboard".to_string()
+    };
+    Ok(redirect_with_cookies(&to, &cookies))
 }
 
 // ============================================================================
@@ -3941,7 +4200,8 @@ async fn finish_oidc_callback_common(
         &provider.email_claim,
         None,
     )
-    .await?;
+    .await
+    .map_err(oidc_exchange_refusal)?;
     // The token names its discovery document's issuer; OIDC.ts holds it to
     // the one the provider's administrator configured too, as written.
     if outcome.issuer != provider.issuer_url {
@@ -3962,6 +4222,25 @@ async fn finish_oidc_callback_common(
     }
 
     Ok((outcome, stored))
+}
+
+/// What a visitor is told of an OIDC exchange that failed: OIDCUtil's own
+/// refusals about the answer, in its words, and anything openid-client
+/// refuses - discovery, the token endpoint, the ID token - as Node tells
+/// it, with the detail logged rather than shown.
+fn oidc_exchange_refusal(error: AuthError) -> AuthError {
+    match error {
+        AuthError::BadData(message) if message.starts_with(OIDC_RESPONSE_REFUSAL) => {
+            AuthError::BadData(message)
+        }
+        error => {
+            tracing::error!(%error, "OIDC token exchange or validation failed.");
+            AuthError::BadData(
+                "OIDC token exchange or validation failed. Please contact your administrator."
+                    .to_string(),
+            )
+        }
+    }
 }
 
 async fn handle_project_oidc_sp_login(
@@ -4432,6 +4711,8 @@ async fn complete_project_sso_login(
     user = state.store.find_user_by_id(&user.id).await?.unwrap_or(user);
     let (session, access_token, mut cookies) =
         issue_user_session(state, &user, false, headers).await?;
+    // As long as the server's lengths let an SSO sign-in last.
+    let sso_lifetime = sso_sign_in_lifetime_in_seconds(state.session_lengths().await?.as_ref());
     let sso_token = JsonWebToken::sign_sso_token(
         &state.config.token_signing_key,
         &SsoSignInClaims {
@@ -4444,7 +4725,7 @@ async fn complete_project_sso_login(
             sso_provider_id: Some(provider_id.to_string()),
             sso_provider_type: Some(provider_type.to_string()),
         },
-        None,
+        Some(sso_lifetime),
         None,
     )?;
 
@@ -4482,7 +4763,7 @@ async fn complete_project_sso_login(
     cookies.push(build_project_sso_cookie(
         project_id,
         &sso_token,
-        SSO_SIGN_IN_LIFETIME_SECONDS,
+        sso_lifetime,
         state.config.protocol,
     ));
     Ok(redirect_with_cookies(
@@ -4585,6 +4866,8 @@ async fn complete_global_sso_login(
 
     let (session, access_token, mut cookies) =
         issue_user_session(state, &user, true, headers).await?;
+    // As long as the server's lengths let an SSO sign-in last.
+    let sso_lifetime = sso_sign_in_lifetime_in_seconds(state.session_lengths().await?.as_ref());
     let global_sso_token = JsonWebToken::sign_sso_token(
         &state.config.token_signing_key,
         &SsoSignInClaims {
@@ -4597,7 +4880,7 @@ async fn complete_global_sso_login(
             sso_provider_id: Some(provider_id.to_string()),
             sso_provider_type: Some(provider_type.to_string()),
         },
-        None,
+        Some(sso_lifetime),
         None,
     )?;
 
@@ -4634,7 +4917,7 @@ async fn complete_global_sso_login(
     }
     cookies.push(build_global_sso_cookie(
         &global_sso_token,
-        SSO_SIGN_IN_LIFETIME_SECONDS,
+        sso_lifetime,
         state.config.protocol,
     ));
     Ok(redirect_with_cookies("/dashboard", &cookies))
@@ -4709,6 +4992,7 @@ async fn issue_private_sso_login_code_redirect(
                     id: Uuid::new_v4().to_string(),
                     kind,
                     resource_id: resource_id.to_string(),
+                    project_id: res.project_id.clone(),
                     email: email.to_ascii_lowercase(),
                     password_hash: String::new(),
                     password_salt: None,
@@ -4832,14 +5116,18 @@ async fn private_login_common(
             "That email and password do not match.".to_string(),
         ));
     }
-    issue_private_session_response(state, kind, resource_id, &user).await
+    issue_private_session_response(state, kind, resource_id, &user, true).await
 }
 
+/// Signs `user` in to `kind`'s `resource_id`: a new session, its cookies,
+/// and the answer Node's route gives ([`private_user_answer`]), carrying
+/// the access token when `answers_token` (a status page's password sign-in).
 async fn issue_private_session_response(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
     user: &PrivateUserRecord,
+    answers_token: bool,
 ) -> Result<Response, AuthError> {
     let session = state
         .store
@@ -4848,15 +5136,38 @@ async fn issue_private_session_response(
     let refresh_ttl = (session.expires_at - Utc::now()).num_seconds().max(60);
     let (access_token, cookies) =
         build_private_tokens_and_cookies(state, kind, resource_id, user, &session, refresh_ttl)?;
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({
-            "token": access_token,
-            "refreshToken": session.refresh_token,
-            "sessionId": session.id,
-        }),
-        &cookies,
-    ))
+    let token = answers_token.then_some(access_token.as_str());
+    let answer = private_user_answer(kind, user, token);
+    Ok(json_with_cookies(StatusCode::OK, answer, &cookies))
+}
+
+/// What a private sign-in answers, as Node's routes answer it: a status
+/// page's private user (`StatusPagePrivateUser`'s `_id`, `email`,
+/// `statusPageId` and `projectId`, as `BaseModel.toJSON` writes them), with
+/// `token` in `_miscData` when there is one; a dashboard's or a form's
+/// address alone. The tokens themselves travel in the cookies.
+fn private_user_answer(
+    kind: PrivateResourceKind,
+    user: &PrivateUserRecord,
+    token: Option<&str>,
+) -> Value {
+    match kind {
+        PrivateResourceKind::StatusPage => {
+            let mut answer = json!({
+                "_id": user.id,
+                "email": typed("Email", &user.email),
+                "statusPageId": typed("ObjectID", &user.resource_id),
+                "projectId": typed("ObjectID", &user.project_id),
+            });
+            if let Some(token) = token {
+                answer["_miscData"] = json!({ "token": token });
+            }
+            answer
+        }
+        PrivateResourceKind::Dashboard | PrivateResourceKind::Form => {
+            json!({ "email": user.email })
+        }
+    }
 }
 
 fn build_private_tokens_and_cookies(
@@ -4968,14 +5279,24 @@ fn build_private_tokens_and_cookies(
     }
 }
 
+/// Node's private refresh routes (`/refresh-token/:statuspageid` and the
+/// dashboard's and form's `/private-user/refresh-token/:id`): the refresh
+/// token from the page's own cookie only. Each refusal ends the session it
+/// names where Node's does, for Node's reason, takes the page's session
+/// cookies away, and answers 401 in Node's words for that page; a status
+/// page's visitor who has entered its master password is answered `{}`.
 async fn private_refresh_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
     headers: &HeaderMap,
-    body: Option<&Value>,
 ) -> Result<Response, AuthError> {
     let cookies = request_cookies(headers);
+    let words = PrivateRefreshWords::of(kind);
+    let refuse = |message: &str| {
+        let refusal = private_refresh_refusal(state, kind, resource_id, &cookies, message);
+        Ok(refusal)
+    };
     let cookie_name = match kind {
         PrivateResourceKind::StatusPage => {
             cookie_names::status_page_refresh_token_cookie(resource_id)
@@ -4987,29 +5308,142 @@ async fn private_refresh_common(
             cookie_names::form_private_user_refresh_token_cookie(resource_id)
         }
     };
-    let rt = body
-        .and_then(|b| field_str(payload_data(b), "refreshToken").map(ToString::to_string))
-        .or_else(|| cookies.get(&cookie_name).cloned())
-        .ok_or_else(|| AuthError::NotAuthenticated("Signed out.".to_string()))?;
-    let session = state
-        .store
-        .rotate_private_session_refresh(kind, resource_id, &rt)
-        .await?
-        .ok_or_else(|| AuthError::NotAuthenticated("Session expired.".to_string()))?;
-    let user = state
-        .store
-        .find_private_user_by_id(&session.user_id)
-        .await?
-        .ok_or_else(|| AuthError::NotAuthenticated("Private user not found.".to_string()))?;
+    let Some(token) = cookies.get(&cookie_name).filter(|t| !t.is_empty()) else {
+        return refuse(words.signed_out);
+    };
+    let store = &state.store;
+    let now = Utc::now();
+    // A status page finds a session that has expired, to end it; a
+    // dashboard or form looks only for one that has not.
+    let found = store.find_live_private_session(kind, token).await?;
+    let is_status_page = kind == PrivateResourceKind::StatusPage;
+    let Some(session) = found.filter(|s| is_status_page || s.expires_at > now) else {
+        return refuse(words.expired);
+    };
+    let end = |reason: &'static str| store.end_private_session(kind, &session.id, reason);
+    if session.resource_id != resource_id {
+        end(words.mismatch_reason).await?;
+        return refuse(words.expired);
+    }
+    if session.expires_at <= now {
+        end("Refresh token expired").await?;
+        return refuse(words.expired);
+    }
+    let user = store
+        .find_private_user_by_id(kind, &session.user_id)
+        .await?;
+    // A dashboard's or form's visitor must still be its own.
+    let user = user.filter(|u| is_status_page || u.resource_id == resource_id);
+    let Some(user) = user else {
+        end(words.user_gone_reason).await?;
+        return refuse(words.user_gone);
+    };
+    let Some(session) = store.renew_private_session(kind, &session.id).await? else {
+        return refuse(words.expired);
+    };
     let refresh_ttl = (session.expires_at - Utc::now()).num_seconds().max(60);
     let (acc, out_cookies) =
         build_private_tokens_and_cookies(state, kind, resource_id, &user, &session, refresh_ttl)?;
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({ "token": acc, "refreshToken": session.refresh_token }),
-        &out_cookies,
-    ))
+    let answer = private_user_answer(kind, &user, Some(&acc));
+    Ok(json_with_cookies(StatusCode::OK, answer, &out_cookies))
 }
+
+/// What Node's private refresh routes say, and the reasons they end a
+/// session for, for each kind of page.
+#[derive(Debug, Clone, Copy)]
+struct PrivateRefreshWords {
+    /// No refresh token was sent.
+    signed_out: &'static str,
+    /// The session has ended, or another page's was sent.
+    expired: &'static str,
+    /// Why a session sent to another page's route is ended.
+    mismatch_reason: &'static str,
+    /// Why a session whose visitor is gone is ended.
+    user_gone_reason: &'static str,
+    /// What a session whose visitor is gone is told.
+    user_gone: &'static str,
+}
+
+impl PrivateRefreshWords {
+    fn of(kind: PrivateResourceKind) -> Self {
+        // `DASHBOARD_SESSION_EXPIRED_MESSAGE`, `FORM_SESSION_EXPIRED_MESSAGE`.
+        let ended = "Your session has ended. Sign in again.";
+        match kind {
+            PrivateResourceKind::StatusPage => Self {
+                signed_out: "You are signed out. Please sign in again.",
+                expired: SESSION_EXPIRED_MESSAGE,
+                mismatch_reason: "Status page mismatch",
+                user_gone_reason: "User not found",
+                user_gone: "Account no longer exists.",
+            },
+            PrivateResourceKind::Dashboard => Self {
+                signed_out: "You are signed out. Sign in to view this dashboard.",
+                expired: ended,
+                mismatch_reason: "Dashboard mismatch",
+                user_gone_reason: "Private user removed",
+                user_gone: ended,
+            },
+            PrivateResourceKind::Form => Self {
+                signed_out: "You are signed out. Sign in to open this form.",
+                expired: ended,
+                mismatch_reason: "Form mismatch",
+                user_gone_reason: "Private user removed",
+                user_gone: ended,
+            },
+        }
+    }
+}
+
+/// A private refresh refused with `message` (`endRefresh`): the page's
+/// session cookies taken away, and 401 - or, for a status page whose master
+/// password the visitor has entered, `{}` (`respondWithMasterPasswordAccess`).
+fn private_refresh_refusal(
+    state: &IdentityAppState,
+    kind: PrivateResourceKind,
+    resource_id: &str,
+    cookies: &BTreeMap<String, String>,
+    message: &str,
+) -> Response {
+    let protocol = state.config.protocol;
+    let removed = match kind {
+        PrivateResourceKind::StatusPage => build_status_page_session_removal(resource_id, protocol),
+        PrivateResourceKind::Dashboard => {
+            build_dashboard_private_user_removal(resource_id, protocol)
+        }
+        PrivateResourceKind::Form => build_form_private_user_removal(resource_id, protocol),
+    };
+    let is_status_page = kind == PrivateResourceKind::StatusPage;
+    if is_status_page && has_master_password_access(state, resource_id, cookies) {
+        return json_with_cookies(StatusCode::OK, json!({}), &removed);
+    }
+    let refusal = AuthError::NotAuthenticated(message.to_string());
+    attach_cookies(refusal.into_response(), &removed)
+}
+
+/// Whether a visitor has entered status page `status_page_id`'s master
+/// password (`hasValidMasterPasswordSession`): its cookie holds a signed
+/// payload for that page, of the master password's type.
+fn has_master_password_access(
+    state: &IdentityAppState,
+    status_page_id: &str,
+    cookies: &BTreeMap<String, String>,
+) -> bool {
+    let cookie = cookies.get(&cookie_names::status_page_master_password_cookie(
+        status_page_id,
+    ));
+    let key = &state.config.token_signing_key;
+    let payload = cookie.and_then(|token| {
+        JsonWebToken::decode_json_payload(key, token, DecodeOptions::default()).ok()
+    });
+    payload.is_some_and(|payload| {
+        payload.get("statusPageId").and_then(Value::as_str) == Some(status_page_id)
+            && payload.get("type").and_then(Value::as_str) == Some(MASTER_PASSWORD_COOKIE_TYPE)
+    })
+}
+
+/// What a status page's master password cookie says it is
+/// (`MASTER_PASSWORD_COOKIE_IDENTIFIER`).
+const MASTER_PASSWORD_COOKIE_TYPE: &str = "status-page-master-password";
 
 async fn private_logout_common(
     state: &IdentityAppState,
@@ -5187,10 +5621,10 @@ async fn private_exchange_code_common(
         })?;
     let user = state
         .store
-        .find_private_user_by_id(&user_id)
+        .find_private_user_by_id(kind, &user_id)
         .await?
         .ok_or_else(|| AuthError::NotFound("Private user not found.".to_string()))?;
-    issue_private_session_response(state, kind, resource_id, &user).await
+    issue_private_session_response(state, kind, resource_id, &user, false).await
 }
 
 async fn private_sign_in_methods_common(
@@ -5238,16 +5672,8 @@ async fn handle_sp_refresh(
     State(state): State<Arc<IdentityAppState>>,
     Path(sp_id): Path<String>,
     headers: HeaderMap,
-    body: Option<Json<Value>>,
 ) -> Result<Response, AuthError> {
-    private_refresh_common(
-        &state,
-        PrivateResourceKind::StatusPage,
-        &sp_id,
-        &headers,
-        body.as_ref().map(|Json(v)| v),
-    )
-    .await
+    private_refresh_common(&state, PrivateResourceKind::StatusPage, &sp_id, &headers).await
 }
 
 async fn handle_sp_forgot_password(
@@ -5351,7 +5777,7 @@ async fn handle_sp_login_magic_link(
         .consume_private_user_magic_link(kind, &sp_id, &token_hash, Utc::now())
         .await?
         .ok_or_else(invalid)?;
-    issue_private_session_response(&state, kind, &sp_id, &user).await
+    issue_private_session_response(&state, kind, &sp_id, &user, false).await
 }
 
 async fn handle_sp_exchange_code(
@@ -5395,16 +5821,8 @@ async fn handle_dash_refresh(
     State(state): State<Arc<IdentityAppState>>,
     Path(dash_id): Path<String>,
     headers: HeaderMap,
-    body: Option<Json<Value>>,
 ) -> Result<Response, AuthError> {
-    private_refresh_common(
-        &state,
-        PrivateResourceKind::Dashboard,
-        &dash_id,
-        &headers,
-        body.as_ref().map(|Json(v)| v),
-    )
-    .await
+    private_refresh_common(&state, PrivateResourceKind::Dashboard, &dash_id, &headers).await
 }
 
 async fn handle_dash_forgot_password(
@@ -5478,16 +5896,8 @@ async fn handle_form_refresh(
     State(state): State<Arc<IdentityAppState>>,
     Path(form_id): Path<String>,
     headers: HeaderMap,
-    body: Option<Json<Value>>,
 ) -> Result<Response, AuthError> {
-    private_refresh_common(
-        &state,
-        PrivateResourceKind::Form,
-        &form_id,
-        &headers,
-        body.as_ref().map(|Json(v)| v),
-    )
-    .await
+    private_refresh_common(&state, PrivateResourceKind::Form, &form_id, &headers).await
 }
 
 async fn handle_form_forgot_password(

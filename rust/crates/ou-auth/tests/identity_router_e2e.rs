@@ -23,6 +23,7 @@ use ou_auth::account_mail::InMemoryAccountMailer;
 use ou_auth::crypto_tokens::{
     generate_totp_code, generate_totp_secret, parse_cookie_header, totp_otp_url, PasswordHash,
 };
+use ou_auth::first_admin;
 use ou_auth::oidc::{
     GoogleSignInConfig, Jwk, JwkSet, MicrosoftSignInConfig, OidcDiscoveryDocument, OidcHttpFetcher,
     OidcHttpResponse, MICROSOFT_CONSUMER_TENANT_ID,
@@ -512,32 +513,53 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         ..Default::default()
     });
 
-    // 1. Signup blocked while awaiting first account; /first-account creates master admin
-    let (st, _, _) = app
-        .post_json(
-            "/api/identity/signup",
-            json!({"email":"admin@example.com","password":"Password123!","name":"Admin"}),
-            &[],
-        )
+    // 1. The first account signs up with the server's setup token alone
+    // (#12837); /first-account only says the server awaits it.
+    let admin = json!({"email":"admin@example.com","password":"Password123!","name":"Admin"});
+    let sign_up = |misc: Value| json!({ "data": admin, "miscDataProps": misc });
+    let (st, _, awaiting) = app
+        .post_json("/api/identity/first-account", json!({}), &[])
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(awaiting, json!({ "isAwaitingFirstAccount": true }));
+    for (misc, refusal) in [
+        (json!({}), first_admin::SETUP_TOKEN_MISSING_MESSAGE),
+        (
+            json!({"setupToken": "wrong"}),
+            first_admin::SETUP_TOKEN_WRONG_MESSAGE,
+        ),
+    ] {
+        let (st, _, body) = app
+            .post_json("/api/identity/signup", sign_up(misc), &[])
+            .await?;
+        assert_eq!(
+            (st, &body["message"]),
+            (StatusCode::BAD_REQUEST, &json!(refusal))
+        );
+    }
 
-    // Wrong setup token refused
-    let (st, _, _) = app
-        .post_json(
-            "/api/identity/first-account",
-            json!({"setupToken":"wrong","email":"admin@example.com","password":"Password123!","name":"Admin"}),
-            &[],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-
-    // Correct setup token creates master admin; because require_two_factor_for_master_admins = true,
-    // immediately demands 2FA enrolment!
+    // The setup token makes the master admin; because
+    // require_two_factor_for_master_admins = true, its sign-in demands 2FA
+    // enrolment.
     let (st, _, body) = app
         .post_json(
-            "/api/identity/first-account",
-            json!({"setupToken":"setup-secret-1","email":"admin@example.com","password":"Password123!","name":"Admin"}),
+            "/api/identity/signup",
+            sign_up(json!({"setupToken": " setup-secret-1 "})),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["isMasterAdmin"], true);
+    assert_eq!(body["_miscData"]["twoFactorAuthRequired"], true);
+    let (st, _, awaiting) = app
+        .post_json("/api/identity/first-account", json!({}), &[])
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(awaiting, json!({ "isAwaitingFirstAccount": false }));
+    let (st, _, body) = app
+        .post_json(
+            "/login",
+            json!({"email":"admin@example.com","password":"Password123!"}),
             &[],
         )
         .await?;
@@ -1203,6 +1225,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         app.store.seed_private_resource(PrivateResourceConfig {
             kind,
             resource_id: res_id.clone(),
+            project_id: res_id.clone(),
             require_sign_in: true,
             allow_password_sign_in: true,
             public_url: pub_url.to_string(),
@@ -1473,7 +1496,12 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
             .post_json(&exch_uri, json!({"loginCode": code}), &[])
             .await?;
         assert_eq!(st, StatusCode::OK);
-        assert!(exch_body["token"].is_string());
+        // A status page answers its private user; a dashboard or a form
+        // the address alone.
+        let answered = exch_body["email"]
+            .as_str()
+            .or_else(|| exch_body["email"]["value"].as_str());
+        assert_eq!(answered, Some(email), "{exch_body}");
     }
 
     // 4. Hosted Project SSO Confirmation GET & POST flow
@@ -1622,6 +1650,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         app.store.seed_private_resource(PrivateResourceConfig {
             kind,
             resource_id: res_id.clone(),
+            project_id: res_id.clone(),
             require_sign_in: true,
             allow_password_sign_in: true,
             public_url: url.to_string(),
@@ -1890,6 +1919,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
                 id: Uuid::new_v4().to_string(),
                 kind,
                 resource_id: res_id.clone(),
+                project_id: res_id.clone(),
                 email: email.to_string(),
                 password_hash: pw_hash.clone(),
                 password_salt: Some(salt.clone()),
@@ -1910,16 +1940,17 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let sp_rt = sp_login["refreshToken"].as_str().ok_or("sp rt")?;
+    assert!(sp_login["_miscData"]["token"].is_string(), "{sp_login}");
     let sp_cookies = cookie_header_from_set_cookies(&sp_hdrs);
-    let (st, _, _) = app
+    let (st, _, sp_renewed) = app
         .post_json(
             &format!("/status-page/refresh-token/{sp_id}"),
-            json!({"refreshToken": sp_rt}),
-            &[],
+            json!({}),
+            &[("cookie", &sp_cookies)],
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
+    assert!(sp_renewed["_miscData"]["token"].is_string(), "{sp_renewed}");
     let (st, _, _) = app
         .post_json(
             &format!("/status-page/logout/{sp_id}"),
@@ -1999,15 +2030,16 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             .await?;
         assert_eq!(st, StatusCode::OK);
         let cookies = cookie_header_from_set_cookies(&hdrs);
-        let rt = login["refreshToken"].as_str().ok_or("rt")?;
-        let (st, _, _) = app
+        assert_eq!(login, json!({ "email": email }));
+        let (st, _, renewed) = app
             .post_json(
                 &format!("{prefix}/refresh-token/{res_id}"),
-                json!({"refreshToken": rt}),
-                &[],
+                json!({}),
+                &[("cookie", &cookies)],
             )
             .await?;
         assert_eq!(st, StatusCode::OK);
+        assert_eq!(renewed, json!({ "email": email }));
         let (st, _, _) = app
             .post_json(
                 &format!("{prefix}/logout/{res_id}"),
@@ -2070,7 +2102,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         .await?;
     assert_eq!(st, StatusCode::OK);
 
-    // Duplicate signup & /first-account rejected
+    // Duplicate signup refused; the server no longer awaits its first account
     let (st, _, _) = app
         .post_json(
             "/api/identity/signup",
@@ -2079,14 +2111,15 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         )
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _, _) = app
+    let (st, _, awaiting) = app
         .post_json(
             "/api/identity/first-account",
             json!({"email":"x@example.com","password":"P1!","name":"X"}),
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(awaiting, json!({ "isAwaitingFirstAccount": false }));
 
     // Legacy SHA-256 user upgrades transparently on login
     let legacy_salt = PasswordHash::generate_salt();
@@ -2141,7 +2174,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         .await?;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
 
-    // Server requires SSO + signup disabled: regular user refused with 406, signup refused with 400
+    // Server requires SSO + signup disabled: regular user refused, as signup is (400)
     app.store.set_global_settings(GlobalAuthSettings {
         is_sso_required: true,
         disable_signup: true,
@@ -2154,7 +2187,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _, _) = app
         .post_json(
             "/api/identity/signup",
@@ -2282,6 +2315,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
     app.store.seed_private_resource(PrivateResourceConfig {
         kind: PrivateResourceKind::Dashboard,
         resource_id: no_signin_id.clone(),
+        project_id: no_signin_id.clone(),
         require_sign_in: false,
         allow_password_sign_in: true,
         public_url: "https://d.example.com".to_string(),
@@ -2291,6 +2325,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
     app.store.seed_private_resource(PrivateResourceConfig {
         kind: PrivateResourceKind::Dashboard,
         resource_id: sso_only_id.clone(),
+        project_id: sso_only_id.clone(),
         require_sign_in: true,
         allow_password_sign_in: false,
         public_url: "https://d.example.com".to_string(),
@@ -2496,27 +2531,26 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         first_account_setup_token: Some("setup-secret".to_string()),
         ..GlobalAuthSettings::default()
     });
+    let root = json!({"email":"root@example.com","password":"Password1!","name":"Root"});
     let (st, _, _) = app
         .post_json(
-            "/api/identity/first-account",
-            json!({"email":"root@example.com","password":"Password1!","name":"Root","token":"wrong"}),
+            "/api/identity/signup",
+            json!({"data": root, "miscDataProps": {"setupToken": "wrong"}}),
             &[],
         )
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, hdrs, body) = app
         .post_json(
-            "/api/identity/first-account",
-            json!({"email":"root@example.com","password":"Password1!","name":"Root","setupToken":"setup-secret"}),
+            "/api/identity/signup",
+            json!({"data": root, "miscDataProps": {"setupToken": "setup-secret"}}),
             &[("user-agent", "OneUptime-Test-UA/1.0")],
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["isMasterAdmin"], true);
     let root_cookies = cookie_header_from_set_cookies(&hdrs);
-    let root_token = body["_miscData"]["accessToken"]
-        .as_str()
-        .ok_or("root tok")?
-        .to_string();
+    let root_token = set_cookie(&hdrs, "user-token")?;
 
     // Authenticate via user-token cookie instead of Authorization header
     let (st, _, _) = app
@@ -2693,7 +2727,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(magic, json!({"magicLinkToken": ML_OK}), &[])
         .await?;
-    assert_eq!(st, StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     app.store.set_global_settings(GlobalAuthSettings::default());
     let (st, _, _) = app
         .post_json(magic, json!({"magicLinkToken": ML_OK}), &[])
@@ -3101,11 +3135,18 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     assert_eq!(st, StatusCode::OK);
     assert!(pk_done["_miscData"]["accessToken"].is_string(), "{pk_done}");
 
-    // 5. Provider Sign-In error & existing-user / refused branches
-    let (st, _, _) = app
+    // 5. Provider Sign-In error & existing-user / refused branches: each
+    // shown on Node's page, titled as Node's is.
+    let page_titled = |answer: (StatusCode, HeaderMap, Vec<u8>), title: &str| {
+        let page = String::from_utf8_lossy(&answer.2).into_owned();
+        answer.0 == StatusCode::OK && page.contains(&format!("<title> {title} </title>"))
+    };
+    let expired = "Your sign-in expired.";
+    let not_signed_in = "We could not sign you in with Google.";
+    let answer = app
         .get_req("/api/identity/google/callback?code=c&state=s", &[])
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST); // missing cookie
+    assert!(page_titled(answer, expired)); // missing cookie
     let (st, g_hdrs, _) = app.get_req("/api/identity/google/sign-in", &[]).await?;
     assert_eq!(st, StatusCode::SEE_OTHER);
     let g_cookie = cookie_header_from_set_cookies(&g_hdrs);
@@ -3126,47 +3167,47 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .map(|(_, v)| v.into_owned())
         .ok_or("n")?;
 
-    let (st, _, _) = app
+    let answer = app
         .get_req(
             "/api/identity/google/callback?code=c",
             &[("cookie", &g_cookie)],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST); // missing state
-    let (st, _, _) = app
+    assert!(page_titled(answer, expired)); // missing state
+    let answer = app
         .get_req(
             "/api/identity/google/callback?code=c&state=wrong",
             &[("cookie", &g_cookie)],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST); // mismatch state
-    let (st, _, _) = app
+    assert!(page_titled(answer, expired)); // mismatch state
+    let answer = app
         .get_req(
             &format!("/api/identity/google/callback?state={g_state}"),
             &[("cookie", &g_cookie)],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST); // missing code
+    assert!(page_titled(answer, expired)); // missing code
 
     // Bad token JSON, missing id_token, bad JWKS, then valid token for blocked user (403) & existing user (303)
     app.fetcher
         .set("https://oauth2.googleapis.com/token", 200, b"{bad".to_vec());
-    let (st, _, _) = app
+    let answer = app
         .get_req(
             &format!("/api/identity/google/callback?code=c&state={g_state}"),
             &[("cookie", &g_cookie)],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(page_titled(answer, not_signed_in));
     app.fetcher
         .set("https://oauth2.googleapis.com/token", 200, b"{}".to_vec());
-    let (st, _, _) = app
+    let answer = app
         .get_req(
             &format!("/api/identity/google/callback?code=c&state={g_state}"),
             &[("cookie", &g_cookie)],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(page_titled(answer, not_signed_in));
 
     let g_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
     let g_blocked_tok = sign_rs256_id_token(
@@ -3193,25 +3234,25 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         200,
         b"{bad".to_vec(),
     );
-    let (st, _, _) = app
+    let answer = app
         .get_req(
             &format!("/api/identity/google/callback?code=c&state={g_state}"),
             &[("cookie", &g_cookie)],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST); // bad JWKS
+    assert!(page_titled(answer, not_signed_in)); // bad JWKS
     app.fetcher.set(
         "https://www.googleapis.com/oauth2/v3/certs",
         200,
         serde_json::to_vec(&rs256_jwks(&g_kp, "gk"))?,
     );
-    let (st, _, _) = app
+    let answer = app
         .get_req(
             &format!("/api/identity/google/callback?code=c&state={g_state}"),
             &[("cookie", &g_cookie)],
         )
         .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN); // blocked existing user refused!
+    assert!(page_titled(answer, "Account blocked.")); // blocked existing user refused!
 
     // Existing normal user signs in cleanly via Google
     let g_ok_tok = sign_rs256_id_token(
@@ -3761,6 +3802,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     app.store.seed_private_resource(PrivateResourceConfig {
         kind: PrivateResourceKind::StatusPage,
         resource_id: sp_priv_id.clone(),
+        project_id: sp_priv_id.clone(),
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: "https://sp-priv.example.com".into(),
@@ -3774,6 +3816,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             id: Uuid::new_v4().to_string(),
             kind: PrivateResourceKind::StatusPage,
             resource_id: sp_priv_id.clone(),
+            project_id: sp_priv_id.clone(),
             email: "pv@example.com".into(),
             password_hash: p_hash,
             password_salt: Some(p_salt),

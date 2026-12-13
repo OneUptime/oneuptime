@@ -53,6 +53,7 @@ async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> Te
     app.store.seed_private_resource(PrivateResourceConfig {
         kind: PrivateResourceKind::StatusPage,
         resource_id: sp_id.to_string(),
+        project_id: sp_id.to_string(),
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: "https://status.example.com".to_string(),

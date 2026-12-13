@@ -46,6 +46,7 @@ async fn seed(
     app.store.seed_private_resource(PrivateResourceConfig {
         kind,
         resource_id: resource_id.to_string(),
+        project_id: resource_id.to_string(),
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: public_url.to_string(),
@@ -57,6 +58,7 @@ async fn seed(
         id: uuid::Uuid::new_v4().to_string(),
         kind,
         resource_id: resource_id.to_string(),
+        project_id: resource_id.to_string(),
         email: ADA.to_string(),
         password_hash: PasswordHash::hash(&password(), &salt, SECRET)?,
         password_salt: Some(salt),
@@ -315,7 +317,15 @@ async fn a_status_page_sign_in_link_is_kept_as_its_hash_and_works_once() -> Test
     );
     let (status, answer) = sign_in_with_link(&app, STATUS_PAGE, json!(token)).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert!(answer["token"].is_string(), "{answer}");
+    // Node answers the private user it signed in, its tokens in cookies.
+    let object_id = |id: &str| json!({ "_type": "ObjectID", "value": id });
+    let private_user = json!({
+        "_id": user.id,
+        "projectId": object_id(STATUS_PAGE),
+        "statusPageId": object_id(STATUS_PAGE),
+        "email": { "_type": "Email", "value": ADA },
+    });
+    assert_eq!(answer, private_user);
     assert_eq!(
         sign_in_with_link(&app, STATUS_PAGE, json!(token)).await?,
         refused
@@ -358,6 +368,7 @@ async fn a_status_page_offers_sign_in_links_only_when_turned_on() -> TestResult 
         |require_sign_in, allow_password_sign_in, allow_magic_link_sign_in| PrivateResourceConfig {
             kind,
             resource_id: STATUS_PAGE.to_string(),
+            project_id: STATUS_PAGE.to_string(),
             require_sign_in,
             allow_password_sign_in,
             public_url: STATUS_PAGE_URL.to_string(),

@@ -147,6 +147,7 @@ fn nothing_secret_is_printed() {
                 id: "private-1".to_string(),
                 kind: PrivateResourceKind::StatusPage,
                 resource_id: "page-1".to_string(),
+                project_id: "page-1".to_string(),
                 email: "reader@example.com".to_string(),
                 password_hash: secret(),
                 password_salt: Some(secret()),

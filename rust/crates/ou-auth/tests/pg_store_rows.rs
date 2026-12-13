@@ -15,7 +15,7 @@ use chrono::{Duration, Utc};
 use ou_auth::account_links::hash_link_token;
 use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::pg_store::PgIdentityStore;
-use ou_auth::router::{EmailVerificationTokenRecord, IdentityStore, UserRecord};
+use ou_auth::router::{EmailVerificationTokenRecord, IdentityStore, SessionRenewal, UserRecord};
 use ou_auth::{AuthConfig, HttpProtocol};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -136,17 +136,33 @@ async fn rows_node_writes_are_read_by_rust() -> TestResult {
         .await?;
     assert_eq!(by_reset.map(|user| user.id).as_deref(), Some(ADA));
 
-    let renewed = store
-        .rotate_session_refresh_token(REFRESH_TOKEN)
+    let live = store
+        .find_live_session_by_refresh_token(REFRESH_TOKEN)
         .await?
-        .ok_or("Node's session does not renew with Node's token")?;
+        .ok_or("Node's session is not found by Node's token")?;
+    let last_active_at = Utc::now() - Duration::minutes(3);
+    let renewal = SessionRenewal {
+        last_active_at,
+        reports_activity_while_in_use: true,
+        user_agent: Some("Probe Browser".to_string()),
+    };
+    let renewed = store
+        .renew_session(&live.id, &renewal)
+        .await?
+        .ok_or("Node's session does not renew")?;
     assert_eq!(
         (renewed.id.as_str(), renewed.user_id.as_str()),
         (SESSION, ADA)
     );
     assert!(renewed.is_global_login && !renewed.is_revoked);
+    assert_eq!(
+        renewed.last_active_at.timestamp_micros(),
+        last_active_at.timestamp_micros()
+    );
+    assert_eq!(renewed.user_agent.as_deref(), Some("Probe Browser"));
     // Renewed as `renewSessionWithNewRefreshToken` renews: a new token,
-    // kept hashed, live for thirty days from now, by TypeORM's update.
+    // kept hashed, live for thirty days from now, by TypeORM's update,
+    // with whether its page reports activity kept in its `additionalInfo`.
     let row = sqlx::query(
         r#"SELECT "refreshToken", "refreshTokenExpiresAt", "version", "additionalInfo"
            FROM "UserSession" WHERE "_id" = $1"#,
@@ -167,11 +183,15 @@ async fn rows_node_writes_are_read_by_rust() -> TestResult {
     let info: Value = row.try_get("additionalInfo")?;
     assert_eq!(
         info,
-        json!({ "isGlobalLogin": true, "signInMethod": "Password" })
+        json!({
+            "isGlobalLogin": true,
+            "signInMethod": "Password",
+            "reportsActivityWhileInUse": true,
+        })
     );
     // The token Node handed out is spent.
     assert!(store
-        .rotate_session_refresh_token(REFRESH_TOKEN)
+        .find_live_session_by_refresh_token(REFRESH_TOKEN)
         .await?
         .is_none());
 

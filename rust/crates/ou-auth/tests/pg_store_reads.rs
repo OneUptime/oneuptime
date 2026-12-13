@@ -1,10 +1,13 @@
 //! What the PostgreSQL store reads as Node reads it beyond a row's own
 //! columns (#13896) - the address a page is linked at, the server's
-//! sign-in settings, a session's provider sign-out - and the IDs Node's
-//! tables cannot hold, which it refuses to write.
+//! sign-in settings, a session's provider sign-out, a login code Node's
+//! sign-in left - and the IDs Node's tables cannot hold, which it refuses
+//! to write.
 
 use ou_auth::pg_store::PgIdentityStore;
-use ou_auth::router::{IdentityStore, PrivateResourceConfig, PrivateResourceKind, UserRecord};
+use ou_auth::router::{
+    IdentityStore, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord, UserRecord,
+};
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_testkit::or_skip;
 use serde_json::json;
@@ -24,6 +27,7 @@ fn page(kind: PrivateResourceKind, id: &str) -> PrivateResourceConfig {
     PrivateResourceConfig {
         kind,
         resource_id: id.to_string(),
+        project_id: id.to_string(),
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: String::new(),
@@ -200,6 +204,88 @@ async fn an_oidc_sign_out_record_is_no_saml_sign_in() -> TestResult {
         .await?
         .ok_or("no session")?;
     assert!(read.saml_sign_in.is_none());
+    Ok(())
+}
+
+/// A session Node's private sign-in keeps as a one-time login code
+/// (`additionalInfo` marked with its kind's `LOGIN_CODE_PURPOSE_KEY`) is no
+/// session to renew (`isLoginCodeSession`); another kind's mark is not its.
+#[tokio::test]
+async fn a_login_code_node_left_is_no_session_to_renew() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let marks = [
+        (
+            PrivateResourceKind::StatusPage,
+            "StatusPagePrivateUserSession",
+            "oneuptimeStatusPageSessionPurpose",
+        ),
+        (
+            PrivateResourceKind::Dashboard,
+            "DashboardPrivateUserSession",
+            "oneuptimePrivateUserSessionPurpose",
+        ),
+        (
+            PrivateResourceKind::Form,
+            "FormPrivateUserSession",
+            "oneuptimePrivateUserSessionPurpose",
+        ),
+    ];
+    for (kind, sessions, key) in marks {
+        let resource = Uuid::new_v4().to_string();
+        store.seed_private_resource(&page(kind, &resource)).await?;
+        let visitor = store
+            .upsert_private_user(PrivateUserRecord {
+                id: Uuid::new_v4().to_string(),
+                kind,
+                resource_id: resource.clone(),
+                project_id: resource.clone(),
+                email: "ada@example.com".to_string(),
+                password_hash: String::new(),
+                password_salt: None,
+                reset_password_token: None,
+                reset_password_expires_at: None,
+                magic_link_token: None,
+                magic_link_expires_at: None,
+            })
+            .await?;
+        let mark = |session: &str, key: &str| {
+            let sql = format!(r#"UPDATE "{sessions}" SET "additionalInfo" = $2 WHERE "_id" = $1"#);
+            let session = Uuid::parse_str(session);
+            let info = json!({ key: "login-code" });
+            let pool = pool.clone();
+            async move {
+                sqlx::query(&sql)
+                    .bind(session?)
+                    .bind(info)
+                    .execute(&pool)
+                    .await?;
+                Ok::<_, Box<dyn std::error::Error>>(())
+            }
+        };
+        let code = store
+            .create_private_session(kind, &resource, &visitor.id)
+            .await?;
+        mark(&code.id, key).await?;
+        let found = store
+            .find_live_private_session(kind, &code.refresh_token)
+            .await?;
+        assert!(found.is_none(), "{kind:?}");
+
+        let other_key = if key == marks[0].2 {
+            marks[1].2
+        } else {
+            marks[0].2
+        };
+        let session = store
+            .create_private_session(kind, &resource, &visitor.id)
+            .await?;
+        mark(&session.id, other_key).await?;
+        let found = store
+            .find_live_private_session(kind, &session.refresh_token)
+            .await?;
+        assert_eq!(found.map(|found| found.id), Some(session.id), "{kind:?}");
+    }
     Ok(())
 }
 

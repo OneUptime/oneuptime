@@ -146,6 +146,18 @@ struct BackupCodeRecord {
     used_at: Option<DateTime<Utc>>,
 }
 
+/// When a session signed in, when its person was last active, and when its
+/// refresh token expires: what tests of sessions that have lasted move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionTimes {
+    /// When it signed in (`createdAt`).
+    pub signed_in_at: DateTime<Utc>,
+    /// When its person was last active (`lastActiveAt`).
+    pub last_active_at: DateTime<Utc>,
+    /// When its refresh token expires (`refreshTokenExpiresAt`).
+    pub refresh_token_expires_at: DateTime<Utc>,
+}
+
 /// Active user session record (`UserSession`).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct UserSessionRecord {
@@ -409,6 +421,8 @@ pub struct PrivateResourceConfig {
     pub kind: PrivateResourceKind,
     /// Resource UUID.
     pub resource_id: String,
+    /// The project it belongs to (`projectId`).
+    pub project_id: String,
     /// Whether this resource requires sign-in.
     pub require_sign_in: bool,
     /// Whether password sign-in is allowed (false => SSO only).
@@ -433,6 +447,8 @@ pub struct PrivateUserRecord {
     pub kind: PrivateResourceKind,
     /// Owning resource UUID.
     pub resource_id: String,
+    /// The project it belongs to: its resource's (`projectId`).
+    pub project_id: String,
     /// Lowercase email address.
     pub email: String,
     /// Password hash (`scrypt$...`).
@@ -458,6 +474,7 @@ impl std::fmt::Debug for PrivateUserRecord {
             .field("id", &self.id)
             .field("kind", &self.kind)
             .field("resource_id", &self.resource_id)
+            .field("project_id", &self.project_id)
             .field("email", &self.email)
             .finish_non_exhaustive()
     }
@@ -501,8 +518,10 @@ impl std::fmt::Debug for PrivateSessionRecord {
 pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Reads global authentication settings (returns `Err` on simulated/real outage -> fail-closed!).
     async fn get_global_settings(&self) -> Result<GlobalAuthSettings, AuthError>;
-    /// Counts total registered users (for self-hosted first-account detection).
-    async fn count_users(&self) -> Result<usize, AuthError>;
+    /// Whether the server awaits its first account: it has neither an
+    /// account nor a project (`UserService.isAwaitingFirstAccount`), so the
+    /// next account to sign up becomes its admin.
+    async fn is_awaiting_first_account(&self) -> Result<bool, AuthError>;
     /// Finds a user by case-insensitive email.
     async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, AuthError>;
     /// Finds a user by UUID.
@@ -540,11 +559,31 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         session_id: &str,
     ) -> Result<Option<UserSessionRecord>, AuthError>;
-    /// Finds an active session by refresh token and atomically rotates its refresh token.
-    async fn rotate_session_refresh_token(
+    /// The live session `refresh_token` names, expired or not
+    /// (`UserSessionService.findActiveSessionByRefreshToken`).
+    async fn find_live_session_by_refresh_token(
         &self,
         refresh_token: &str,
     ) -> Result<Option<UserSessionRecord>, AuthError>;
+    /// Renews live session `session_id` as `renewal` says
+    /// (`renewSessionWithNewRefreshToken`): a new refresh token, live for 30
+    /// days from now. `None` when the session is no longer live.
+    async fn renew_session(
+        &self,
+        session_id: &str,
+        renewal: &SessionRenewal,
+    ) -> Result<Option<UserSessionRecord>, AuthError>;
+    /// Ends session `session_id` for `reason`, its person last active at
+    /// `last_active_at` when that is known (`revokeSessionById`).
+    async fn end_session(
+        &self,
+        session_id: &str,
+        reason: &str,
+        last_active_at: Option<DateTime<Utc>>,
+    ) -> Result<(), AuthError>;
+    /// Why the ended session `refresh_token` named was ended: its
+    /// `revokedReason` (`getSessionLengthEndReason`).
+    async fn session_end_reason(&self, refresh_token: &str) -> Result<Option<String>, AuthError>;
     /// Lists non-revoked sessions for `user_id`.
     async fn list_user_sessions(&self, user_id: &str) -> Result<Vec<UserSessionRecord>, AuthError>;
     /// Ends a live session (if owned by `user_id`, or whoever's it is when
@@ -720,6 +759,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<Option<PrivateUserRecord>, AuthError>;
     async fn find_private_user_by_id(
         &self,
+        kind: PrivateResourceKind,
         user_id: &str,
     ) -> Result<Option<PrivateUserRecord>, AuthError>;
     /// The private user of `kind`'s `resource_id` whose reset link's token
@@ -751,13 +791,41 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         resource_id: &str,
         user_id: &str,
     ) -> Result<PrivateSessionRecord, AuthError>;
-    async fn rotate_private_session_refresh(
+    /// The live private session of `kind` that `refresh_token` names,
+    /// expired or not (`findActiveSessionByRefreshToken`).
+    async fn find_live_private_session(
         &self,
         kind: PrivateResourceKind,
-        resource_id: &str,
         refresh_token: &str,
     ) -> Result<Option<PrivateSessionRecord>, AuthError>;
+    /// Renews live private session `session_id` of `kind`: a new refresh
+    /// token, live for 30 days from now. `None` when it is no longer live.
+    async fn renew_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+    ) -> Result<Option<PrivateSessionRecord>, AuthError>;
+    /// Ends private session `session_id` of `kind` for `reason`
+    /// (`revokeSessionById`).
+    async fn end_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+        reason: &str,
+    ) -> Result<(), AuthError>;
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError>;
+}
+
+/// What renewing a session writes with its new refresh token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRenewal {
+    /// When its person was last active, as the renewal decided.
+    pub last_active_at: DateTime<Utc>,
+    /// Whether its page reports activity while it is in use
+    /// (`reportsActivityWhileInUse`, kept in its `additionalInfo`).
+    pub reports_activity_while_in_use: bool,
+    /// The user agent that renewed it, when it named one.
+    pub user_agent: Option<String>,
 }
 
 // ============================================================================
@@ -769,6 +837,8 @@ struct MemState {
     settings: GlobalAuthSettings,
     users: HashMap<String, UserRecord>,
     sessions: HashMap<String, UserSessionRecord>,
+    /// Why each ended session was ended (`revokedReason`).
+    session_end_reasons: HashMap<String, String>,
     webauthn: Vec<StoredWebAuthnCredential>,
     totp_authenticators: Vec<TotpAuthenticatorRecord>,
     backup_codes: Vec<BackupCodeRecord>,
@@ -885,8 +955,13 @@ impl InMemoryIdentityStore {
 
     /// Seeds a StatusPage, Dashboard, or Form private-access resource.
     pub fn seed_private_resource(&self, cfg: PrivateResourceConfig) {
-        self.inner
-            .write()
+        let mut inner = self.inner.write();
+        // Its project is one of the server's.
+        inner
+            .project_teams
+            .entry(cfg.project_id.clone())
+            .or_default();
+        inner
             .private_resources
             .insert((cfg.kind, cfg.resource_id.clone()), cfg);
     }
@@ -928,6 +1003,29 @@ impl InMemoryIdentityStore {
             s.reauthenticated_at = Some(Utc::now());
         }
     }
+
+    /// Moves session `session_id`'s times to `times` (for tests of
+    /// sessions that have lasted).
+    pub fn set_session_times(&self, session_id: &str, times: &SessionTimes) {
+        let mut inner = self.inner.write();
+        inner
+            .sessions
+            .entry(session_id.to_string())
+            .and_modify(|s| {
+                s.created_at = times.signed_in_at;
+                s.last_active_at = times.last_active_at;
+                s.refresh_token_expires_at = times.refresh_token_expires_at;
+            });
+    }
+
+    /// Moves private session `session_id`'s expiry to `expires_at`.
+    pub fn set_private_session_expiry(&self, session_id: &str, expires_at: DateTime<Utc>) {
+        let mut inner = self.inner.write();
+        inner
+            .private_sessions
+            .entry(session_id.to_string())
+            .and_modify(|s| s.expires_at = expires_at);
+    }
 }
 
 #[async_trait]
@@ -942,8 +1040,13 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(cfg)
     }
 
-    async fn count_users(&self) -> Result<usize, AuthError> {
-        Ok(self.inner.read().users.len())
+    async fn is_awaiting_first_account(&self) -> Result<bool, AuthError> {
+        let inner = self.inner.read();
+        if inner.is_account_store_down {
+            let refusal = "The accounts could not be counted.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        Ok(inner.users.is_empty() && inner.project_teams.is_empty())
     }
 
     async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, AuthError> {
@@ -1063,30 +1166,59 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(self.inner.read().sessions.get(session_id).cloned())
     }
 
-    async fn rotate_session_refresh_token(
+    async fn find_live_session_by_refresh_token(
         &self,
         refresh_token: &str,
     ) -> Result<Option<UserSessionRecord>, AuthError> {
-        let mut guard = self.inner.write();
-        let now = Utc::now();
-        let found_id = guard
+        let inner = self.inner.read();
+        let live = inner
             .sessions
             .values()
-            .find(|s| {
-                !s.is_revoked
-                    && s.refresh_token == refresh_token
-                    && s.refresh_token_expires_at > now
-            })
-            .map(|s| s.id.clone());
-        let Some(id) = found_id else {
-            return Ok(None);
-        };
-        if let Some(sess) = guard.sessions.get_mut(&id) {
-            sess.refresh_token = generate_opaque_token();
-            sess.last_active_at = now;
-            return Ok(Some(sess.clone()));
+            .find(|s| !s.is_revoked && s.refresh_token == refresh_token);
+        Ok(live.cloned())
+    }
+
+    async fn renew_session(
+        &self,
+        session_id: &str,
+        renewal: &SessionRenewal,
+    ) -> Result<Option<UserSessionRecord>, AuthError> {
+        let mut inner = self.inner.write();
+        let live = inner.sessions.get_mut(session_id).filter(|s| !s.is_revoked);
+        Ok(live.map(|session| {
+            session.refresh_token = generate_opaque_token();
+            session.refresh_token_expires_at = Utc::now() + ChronoDuration::days(30);
+            session.last_active_at = renewal.last_active_at;
+            if let Some(user_agent) = &renewal.user_agent {
+                session.user_agent = Some(user_agent.clone());
+            }
+            session.clone()
+        }))
+    }
+
+    async fn end_session(
+        &self,
+        session_id: &str,
+        reason: &str,
+        last_active_at: Option<DateTime<Utc>>,
+    ) -> Result<(), AuthError> {
+        let mut inner = self.inner.write();
+        if let Some(session) = inner.sessions.get_mut(session_id) {
+            session.is_revoked = true;
+            session.last_active_at = last_active_at.unwrap_or(session.last_active_at);
+            let reasons = &mut inner.session_end_reasons;
+            reasons.insert(session_id.to_string(), reason.to_string());
         }
-        Ok(None)
+        Ok(())
+    }
+
+    async fn session_end_reason(&self, refresh_token: &str) -> Result<Option<String>, AuthError> {
+        let inner = self.inner.read();
+        let ended = inner
+            .sessions
+            .values()
+            .find(|s| s.is_revoked && s.refresh_token == refresh_token);
+        Ok(ended.and_then(|s| inner.session_end_reasons.get(&s.id).cloned()))
     }
 
     async fn list_user_sessions(&self, user_id: &str) -> Result<Vec<UserSessionRecord>, AuthError> {
@@ -1574,9 +1706,12 @@ impl IdentityStore for InMemoryIdentityStore {
 
     async fn find_private_user_by_id(
         &self,
+        kind: PrivateResourceKind,
         user_id: &str,
     ) -> Result<Option<PrivateUserRecord>, AuthError> {
-        Ok(self.inner.read().private_users.get(user_id).cloned())
+        let inner = self.inner.read();
+        let user = inner.private_users.get(user_id).filter(|u| u.kind == kind);
+        Ok(user.cloned())
     }
 
     async fn find_private_user_by_reset_token(
@@ -1653,33 +1788,48 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(rec)
     }
 
-    async fn rotate_private_session_refresh(
+    async fn find_live_private_session(
         &self,
         kind: PrivateResourceKind,
-        resource_id: &str,
         refresh_token: &str,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
-        let mut guard = self.inner.write();
-        let now = Utc::now();
-        let found_id = guard
+        let inner = self.inner.read();
+        let live = inner
             .private_sessions
             .values()
-            .find(|s| {
-                s.kind == kind
-                    && s.resource_id == resource_id
-                    && !s.is_revoked
-                    && s.refresh_token == refresh_token
-                    && s.expires_at > now
-            })
-            .map(|s| s.id.clone());
-        let Some(id) = found_id else {
-            return Ok(None);
-        };
-        if let Some(sess) = guard.private_sessions.get_mut(&id) {
-            sess.refresh_token = generate_opaque_token();
-            return Ok(Some(sess.clone()));
+            .find(|s| s.kind == kind && !s.is_revoked && s.refresh_token == refresh_token);
+        Ok(live.cloned())
+    }
+
+    async fn renew_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+    ) -> Result<Option<PrivateSessionRecord>, AuthError> {
+        let mut inner = self.inner.write();
+        let live = inner
+            .private_sessions
+            .get_mut(session_id)
+            .filter(|s| s.kind == kind && !s.is_revoked);
+        Ok(live.map(|session| {
+            session.refresh_token = generate_opaque_token();
+            session.expires_at = Utc::now() + ChronoDuration::days(30);
+            session.clone()
+        }))
+    }
+
+    async fn end_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+        _reason: &str,
+    ) -> Result<(), AuthError> {
+        let mut inner = self.inner.write();
+        let session = inner.private_sessions.get_mut(session_id);
+        if let Some(session) = session.filter(|s| s.kind == kind) {
+            session.is_revoked = true;
         }
-        Ok(None)
+        Ok(())
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {

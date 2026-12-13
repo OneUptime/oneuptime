@@ -9,6 +9,7 @@ pub mod account_mail;
 pub mod after_answer;
 pub mod attempt_limits;
 pub mod crypto_tokens;
+pub mod first_admin;
 pub mod invitation_sso_sign_in;
 pub mod message_page;
 pub mod oidc;
@@ -19,6 +20,7 @@ pub mod reauthentication;
 pub mod request_fields;
 pub mod router;
 pub mod saml;
+pub mod session_length;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -152,9 +154,6 @@ pub enum AuthError {
     /// HTTP 404 Not Found.
     #[error("{0}")]
     NotFound(String),
-    /// HTTP 406 SSO Authorization Required.
-    #[error("{0}")]
-    SsoRequired(String),
     /// HTTP 409 Conflict.
     #[error("{0}")]
     Conflict(String),
@@ -180,7 +179,6 @@ impl AuthError {
             Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
             Self::NotFound(_) => ExceptionCode::NotFoundException,
-            Self::SsoRequired(_) => ExceptionCode::SsoAuthorizationException,
             Self::Conflict(_) => ExceptionCode::ConflictException,
             Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
             Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
@@ -277,10 +275,6 @@ mod tests {
                 StatusCode::FORBIDDEN,
             ),
             (AuthError::NotFound("nf".to_string()), StatusCode::NOT_FOUND),
-            (
-                AuthError::SsoRequired("sso".to_string()),
-                StatusCode::NOT_ACCEPTABLE,
-            ),
             (
                 AuthError::Conflict("conf".to_string()),
                 StatusCode::CONFLICT,

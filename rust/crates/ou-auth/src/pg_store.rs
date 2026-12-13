@@ -27,7 +27,7 @@ use crate::saml::{filter_project_teams, GlobalSsoAttachment, SsoTeamMembershipOu
 use crate::store::{
     EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord,
     OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind, PrivateSessionRecord,
-    PrivateUserRecord, ResellerRecord, SamlProviderConfig, SamlSessionSignIn,
+    PrivateUserRecord, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
     TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
 };
 use crate::{AuthConfig, AuthError, HttpProtocol};
@@ -676,6 +676,9 @@ struct PrivateTables {
     session_user: &'static str,
     /// Its users sign in with emailed links (`magicLinkToken`): status pages only.
     has_magic_links: bool,
+    /// Where a session's `additionalInfo` marks it as a sign-in's one-time
+    /// login code rather than a session (`LOGIN_CODE_PURPOSE_KEY`).
+    login_code_key: &'static str,
 }
 
 fn private_tables(kind: PrivateResourceKind) -> PrivateTables {
@@ -687,6 +690,7 @@ fn private_tables(kind: PrivateResourceKind) -> PrivateTables {
             sessions: "StatusPagePrivateUserSession",
             session_user: "statusPagePrivateUserId",
             has_magic_links: true,
+            login_code_key: "oneuptimeStatusPageSessionPurpose",
         },
         PrivateResourceKind::Dashboard => PrivateTables {
             resource: "Dashboard",
@@ -695,6 +699,7 @@ fn private_tables(kind: PrivateResourceKind) -> PrivateTables {
             sessions: "DashboardPrivateUserSession",
             session_user: "dashboardPrivateUserId",
             has_magic_links: false,
+            login_code_key: "oneuptimePrivateUserSessionPurpose",
         },
         PrivateResourceKind::Form => PrivateTables {
             resource: "Form",
@@ -703,6 +708,7 @@ fn private_tables(kind: PrivateResourceKind) -> PrivateTables {
             sessions: "FormPrivateUserSession",
             session_user: "formPrivateUserId",
             has_magic_links: false,
+            login_code_key: "oneuptimePrivateUserSessionPurpose",
         },
     }
 }
@@ -721,7 +727,7 @@ impl PrivateTables {
             r#"NULL::varchar AS "magicLinkToken", NULL::timestamptz AS "magicLinkExpires""#
         };
         format!(
-            r#""_id", "{}" AS "resourceId", "email", "password", "passwordSalt",
+            r#""_id", "{}" AS "resourceId", "projectId", "email", "password", "passwordSalt",
                "resetPasswordToken", "resetPasswordExpires", {magic}"#,
             self.owner
         )
@@ -736,6 +742,7 @@ fn private_user_of(
         id: row.try_get::<Uuid, _>("_id")?.to_string(),
         kind,
         resource_id: row.try_get::<Uuid, _>("resourceId")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
         email: text(row, "email")?,
         password_hash: text(row, "password")?,
         password_salt: row.try_get("passwordSalt")?,
@@ -879,13 +886,16 @@ impl IdentityStore for PgIdentityStore {
         })
     }
 
-    async fn count_users(&self) -> Result<usize, AuthError> {
-        let count: i64 =
-            sqlx::query_scalar(r#"SELECT count(*) FROM "User" WHERE "deletedAt" IS NULL"#)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(failed)?;
-        Ok(usize::try_from(count).unwrap_or(0))
+    async fn is_awaiting_first_account(&self) -> Result<bool, AuthError> {
+        // No account, and no project either: a server whose accounts were
+        // emptied out from under its projects is not a new one.
+        sqlx::query_scalar(
+            r#"SELECT NOT EXISTS (SELECT 1 FROM "User" WHERE "deletedAt" IS NULL)
+               AND NOT EXISTS (SELECT 1 FROM "Project" WHERE "deletedAt" IS NULL)"#,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
     }
 
     async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, AuthError> {
@@ -1048,30 +1058,88 @@ impl IdentityStore for PgIdentityStore {
             .map_err(failed)
     }
 
-    async fn rotate_session_refresh_token(
+    async fn find_live_session_by_refresh_token(
         &self,
         refresh_token: &str,
     ) -> Result<Option<UserSessionRecord>, AuthError> {
+        let sql = format!(
+            r#"SELECT {SESSION_COLUMNS} FROM "UserSession" WHERE "refreshToken" = $1
+               AND "isRevoked" = false AND "deletedAt" IS NULL LIMIT 1"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(self.hash(refresh_token))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.map(|row| self.session_of(&row, refresh_token.to_string()))
+            .transpose()
+            .map_err(failed)
+    }
+
+    async fn renew_session(
+        &self,
+        session_id: &str,
+        renewal: &SessionRenewal,
+    ) -> Result<Option<UserSessionRecord>, AuthError> {
         // `renewSessionWithNewRefreshToken`: a new token, live for the idle
-        // window from now, in one conditional update.
+        // window from now, with the activity the renewal decided, in one
+        // conditional update.
         let renewed = Uuid::new_v4().to_string();
         let sql = format!(
             r#"UPDATE "UserSession" SET "refreshToken" = $1, "refreshTokenExpiresAt" = $2,
-               "lastActiveAt" = now(), "updatedAt" = now(), "version" = "version" + 1
-               WHERE "refreshToken" = $3 AND "isRevoked" = false
-               AND "refreshTokenExpiresAt" > now() AND "deletedAt" IS NULL
+               "lastActiveAt" = $3, "userAgent" = COALESCE($4, "userAgent"),
+               "additionalInfo" = COALESCE("additionalInfo", '{{}}'::jsonb)
+                   || jsonb_build_object('reportsActivityWhileInUse', $5::boolean),
+               "updatedAt" = now(), "version" = "version" + 1
+               WHERE "_id" = $6::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING {SESSION_COLUMNS}"#
         );
         let row = sqlx::query(&sql)
             .bind(self.hash(&renewed))
             .bind(Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS))
-            .bind(self.hash(refresh_token))
+            .bind(renewal.last_active_at)
+            .bind(&renewal.user_agent)
+            .bind(renewal.reports_activity_while_in_use)
+            .bind(session_id)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
         row.map(|row| self.session_of(&row, renewed))
             .transpose()
             .map_err(failed)
+    }
+
+    async fn end_session(
+        &self,
+        session_id: &str,
+        reason: &str,
+        last_active_at: Option<DateTime<Utc>>,
+    ) -> Result<(), AuthError> {
+        sqlx::query(
+            r#"UPDATE "UserSession" SET "isRevoked" = true, "revokedAt" = now(),
+               "revokedReason" = $2, "lastActiveAt" = COALESCE($3, "lastActiveAt"),
+               "updatedAt" = now(), "version" = "version" + 1
+               WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+        )
+        .bind(session_id)
+        .bind(reason)
+        .bind(last_active_at)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn session_end_reason(&self, refresh_token: &str) -> Result<Option<String>, AuthError> {
+        let reason: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "revokedReason" FROM "UserSession" WHERE "refreshToken" = $1
+               AND "isRevoked" = true AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(self.hash(refresh_token))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(reason.flatten())
     }
 
     async fn list_user_sessions(&self, user_id: &str) -> Result<Vec<UserSessionRecord>, AuthError> {
@@ -1809,22 +1877,23 @@ impl IdentityStore for PgIdentityStore {
         };
         let sql = match kind {
             PrivateResourceKind::StatusPage => {
-                r#"SELECT NOT "isPublicStatusPage" AS "requireSignIn", "requireSsoForLogin",
+                r#"SELECT "projectId", NOT "isPublicStatusPage" AS "requireSignIn", "requireSsoForLogin",
                    "enableMagicLinkLogin", COALESCE(NULLIF("pageTitle", ''), "name") AS "name",
                    NULL::uuid AS "shareKey"
                    FROM "StatusPage" WHERE "_id" = $1 AND "isArchived" = false
                    AND "deletedAt" IS NULL"#
             }
             PrivateResourceKind::Dashboard => {
-                r#"SELECT (NOT "isPublicDashboard" OR "requireSignIn") AS "requireSignIn",
+                r#"SELECT "projectId", (NOT "isPublicDashboard" OR "requireSignIn") AS "requireSignIn",
                    "requireSsoForLogin", false AS "enableMagicLinkLogin", "name",
                    NULL::uuid AS "shareKey"
                    FROM "Dashboard" WHERE "_id" = $1 AND "isArchived" = false
                    AND "deletedAt" IS NULL"#
             }
             PrivateResourceKind::Form => {
-                r#"SELECT "requireSignIn", "requireSsoForLogin", false AS "enableMagicLinkLogin",
-                   "name", "shareKey" FROM "Form" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+                r#"SELECT "projectId", "requireSignIn", "requireSsoForLogin",
+                   false AS "enableMagicLinkLogin", "name", "shareKey" FROM "Form"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             }
         };
         let Some(row) = sqlx::query(sql)
@@ -1835,6 +1904,7 @@ impl IdentityStore for PgIdentityStore {
         else {
             return Ok(None);
         };
+        let project: Uuid = row.try_get("projectId").map_err(failed)?;
         let read = || -> Result<(bool, bool, bool, String, Option<Uuid>), sqlx::Error> {
             Ok((
                 flag(&row, "requireSignIn")?,
@@ -1878,6 +1948,7 @@ impl IdentityStore for PgIdentityStore {
         Ok(Some(PrivateResourceConfig {
             kind,
             resource_id: id.to_string(),
+            project_id: project.to_string(),
             require_sign_in,
             allow_password_sign_in: !sso_only,
             allow_magic_link_sign_in: magic_links,
@@ -1915,28 +1986,26 @@ impl IdentityStore for PgIdentityStore {
 
     async fn find_private_user_by_id(
         &self,
+        kind: PrivateResourceKind,
         user_id: &str,
     ) -> Result<Option<PrivateUserRecord>, AuthError> {
         let Some(id) = id_of(user_id) else {
             return Ok(None);
         };
-        for kind in PRIVATE_KINDS {
-            let tables = private_tables(kind);
-            let sql = format!(
-                r#"SELECT {} FROM "{}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                tables.user_columns(),
-                tables.users
-            );
-            if let Some(row) = sqlx::query(&sql)
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(failed)?
-            {
-                return private_user_of(kind, &row).map(Some).map_err(failed);
-            }
-        }
-        Ok(None)
+        let tables = private_tables(kind);
+        let sql = format!(
+            r#"SELECT {} FROM "{}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            tables.user_columns(),
+            tables.users
+        );
+        let row = sqlx::query(&sql)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.map(|row| private_user_of(kind, &row))
+            .transpose()
+            .map_err(failed)
     }
 
     async fn find_private_user_by_reset_token(
@@ -2036,7 +2105,8 @@ impl IdentityStore for PgIdentityStore {
                "password" = EXCLUDED."password", "passwordSalt" = EXCLUDED."passwordSalt",
                "resetPasswordToken" = EXCLUDED."resetPasswordToken",
                "resetPasswordExpires" = EXCLUDED."resetPasswordExpires"{extra_updates},
-               "version" = "{users}"."version" + 1, "updatedAt" = now()"#,
+               "version" = "{users}"."version" + 1, "updatedAt" = now()
+               RETURNING "projectId""#,
             users = tables.users,
             owner = tables.owner,
             resource = tables.resource,
@@ -2053,13 +2123,17 @@ impl IdentityStore for PgIdentityStore {
             .bind(user.magic_link_expires_at)
             .bind(!user.password_hash.is_empty())
             .bind(SYSTEM_ACTOR)
-            .execute(&self.pool)
+            .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
-        if done.rows_affected() == 0 {
+        let Some(project) = done else {
             return Err(AuthError::NotFound("Resource not found.".to_string()));
-        }
-        Ok(user)
+        };
+        let project: Uuid = project.try_get("projectId").map_err(failed)?;
+        Ok(PrivateUserRecord {
+            project_id: project.to_string(),
+            ..user
+        })
     }
 
     async fn create_private_session(
@@ -2102,22 +2176,46 @@ impl IdentityStore for PgIdentityStore {
         private_session_of(kind, &row, refresh_token).map_err(failed)
     }
 
-    async fn rotate_private_session_refresh(
+    async fn find_live_private_session(
         &self,
         kind: PrivateResourceKind,
-        resource_id: &str,
         refresh_token: &str,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
-        let Some(resource) = id_of(resource_id) else {
-            return Ok(None);
-        };
+        // A login code Node's sign-in left is not a session to renew
+        // (`isLoginCodeSession`).
+        let tables = private_tables(kind);
+        let sql = format!(
+            r#"SELECT "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
+               "refreshTokenExpiresAt", "isRevoked" FROM "{sessions}"
+               WHERE "refreshToken" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL
+               AND ("additionalInfo" ->> '{login_code_key}') IS DISTINCT FROM 'login-code'
+               LIMIT 1"#,
+            sessions = tables.sessions,
+            owner = tables.owner,
+            session_user = tables.session_user,
+            login_code_key = tables.login_code_key,
+        );
+        let row = sqlx::query(&sql)
+            .bind(self.hash(refresh_token))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        row.map(|row| private_session_of(kind, &row, refresh_token.to_string()))
+            .transpose()
+            .map_err(failed)
+    }
+
+    async fn renew_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+    ) -> Result<Option<PrivateSessionRecord>, AuthError> {
         let tables = private_tables(kind);
         let renewed = Uuid::new_v4().to_string();
         let sql = format!(
             r#"UPDATE "{sessions}" SET "refreshToken" = $1, "refreshTokenExpiresAt" = $2,
                "lastActiveAt" = now(), "updatedAt" = now(), "version" = "version" + 1
-               WHERE "{owner}" = $3 AND "refreshToken" = $4 AND "isRevoked" = false
-               AND "refreshTokenExpiresAt" > now() AND "deletedAt" IS NULL
+               WHERE "_id" = $3::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
                "refreshTokenExpiresAt", "isRevoked""#,
             sessions = tables.sessions,
@@ -2127,14 +2225,34 @@ impl IdentityStore for PgIdentityStore {
         let row = sqlx::query(&sql)
             .bind(self.hash(&renewed))
             .bind(Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS))
-            .bind(resource)
-            .bind(self.hash(refresh_token))
+            .bind(session_id)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
         row.map(|row| private_session_of(kind, &row, renewed))
             .transpose()
             .map_err(failed)
+    }
+
+    async fn end_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+        reason: &str,
+    ) -> Result<(), AuthError> {
+        let sql = format!(
+            r#"UPDATE "{}" SET "isRevoked" = true, "revokedAt" = now(), "revokedReason" = $2,
+               "updatedAt" = now(), "version" = "version" + 1
+               WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+            private_tables(kind).sessions
+        );
+        sqlx::query(&sql)
+            .bind(session_id)
+            .bind(reason)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(())
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {

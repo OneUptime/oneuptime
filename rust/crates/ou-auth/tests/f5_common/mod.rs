@@ -158,6 +158,7 @@ pub fn private_user(
         id: Uuid::new_v4().to_string(),
         kind,
         resource_id: resource_id.to_string(),
+        project_id: resource_id.to_string(),
         email: email.to_string(),
         password_hash: PasswordHash::hash(password, &salt, SECRET)?,
         password_salt: Some(salt),
