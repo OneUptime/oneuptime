@@ -1,0 +1,40 @@
+[package]
+name = "ou-ingress"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The ingress's certificate sidecar (oneuptime-ingress): copies the TLS certificates nginx serves, from the app or from PostgreSQL, and answers the container's status checks, as packages/Nginx's Node sidecar does"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures.workspace = true
+ou-admin.workspace = true
+ou-config.workspace = true
+ou-http-kit.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+rustix.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+x509-parser.workspace = true
+
+[dev-dependencies]
+# Certificates for the tests are made when they run: no key is committed.
+rcgen.workspace = true
+tempfile.workspace = true
+ou-crypto.workspace = true
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
+# The commands' timeouts are checked on a clock the tests move.
+tokio = { workspace = true, features = ["test-util"] }
+url.workspace = true

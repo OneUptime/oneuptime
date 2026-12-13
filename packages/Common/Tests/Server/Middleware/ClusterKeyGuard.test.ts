@@ -99,6 +99,8 @@ const RUST_CLUSTER_KEY_MODULE: string =
 // Every Rust product file allowed to present the cluster key through RUST_CLUSTER_KEY_MODULE.
 const RUST_CLUSTER_KEY_PRESENTERS: Array<string> = [
   "rust/crates/ou-home/src/reseller.rs",
+  // The ingress asks the app for its TLS certificates (CertificateFetch.js's port, #12140).
+  "rust/crates/ou-ingress/src/from_app.rs",
 ];
 const RUNNER_REGISTRATION: string =
   "packages/Runner/Services/RegisterRunner.ts";

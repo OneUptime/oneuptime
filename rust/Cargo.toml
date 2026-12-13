@@ -46,12 +46,14 @@ members = [
     "crates/ou-testkit",
     "crates/ou-setup",
     "crates/ou-admin",
+    "crates/ou-ingress",
     "crates/ou-app",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
     "bins/oneuptime-agent",
     "bins/oneuptime-cli",
+    "bins/oneuptime-ingress",
 ]
 
 [workspace.package]
@@ -108,6 +110,9 @@ regex-automata = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-pki-types = "1"
+# The ingress's sidecar: whether it runs as root (to give a private key to nginx's
+# workers) and whether nginx's master process runs (oneuptime-ingress).
+rustix = { version = "1", features = ["process"] }
 scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -130,9 +135,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
+# Your own certificate for HOST, read as the ingress serves it (oneuptime-ingress).
+x509-parser = "0.18"
 webpki-roots = "0.26"
 yrs = "0.28"
 
+ou-admin = { version = "18.7.0", path = "crates/ou-admin" }
 ou-agent = { version = "18.7.0", path = "crates/ou-agent" }
 ou-auth = { version = "18.7.0", path = "crates/ou-auth" }
 ou-base-api = { version = "18.7.0", path = "crates/ou-base-api" }
@@ -148,6 +156,7 @@ ou-db-pg = { version = "18.7.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.7.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.7.0", path = "crates/ou-http-kit" }
 ou-i18n = { version = "18.7.0", path = "crates/ou-i18n" }
+ou-ingress = { version = "18.7.0", path = "crates/ou-ingress" }
 ou-jobs = { version = "18.7.0", path = "crates/ou-jobs" }
 ou-markdown = { version = "18.7.0", path = "crates/ou-markdown" }
 ou-mcp = { version = "18.7.0", path = "crates/ou-mcp" }
