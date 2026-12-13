@@ -277,6 +277,23 @@ pub fn set_config_value(contents: &str, key: &str, value: &str) -> String {
     }
 }
 
+/// How `value` is written after `KEY=` so that WithConfig.sh, which npm
+/// start reads config.env with, and Docker Compose, which reads it as its
+/// `.env`, both read `value`: as it is where neither changes it, else in
+/// single quotes, inside which Compose expands nothing. Compose expands `$`,
+/// ends an unquoted value at ` #`, and reads a quoted one up to its closing
+/// quote. `None` when no writing reads alike: WithConfig.sh drops the spaces
+/// at a value's ends, and a value that needs quotes cannot hold a `'`.
+pub fn written_alike(value: &str) -> Option<String> {
+    if value != value.trim() || value.contains(['\n', '\r']) {
+        return None;
+    }
+    if !value.contains('$') && !value.contains(" #") && !value.starts_with(['\'', '"']) {
+        return Some(value.to_string());
+    }
+    (!value.contains('\'') && !value.ends_with('\\')).then(|| format!("'{value}'"))
+}
+
 /// The installer's `current_value`: the last line setting `key` (spaces
 /// allowed around it), its value without quotes or white space.
 pub fn installer_current_value(contents: &str, key: &str) -> String {

@@ -27,7 +27,7 @@ pub mod verify;
 /// `oneuptime init`, `doctor`, `backup` and `restore`.
 #[derive(Debug, clap::Subcommand)]
 pub enum OpsCommand {
-    /// Write config.env for a Docker Compose install, as the installer and npm start write it.
+    /// Write config.env for a Docker Compose install, as the installer and npm start write it, and link .env to it for docker compose.
     Init(init::InitArgs),
     /// Check this Docker Compose install, as `npm run doctor` does.
     Doctor(doctor::DoctorArgs),
