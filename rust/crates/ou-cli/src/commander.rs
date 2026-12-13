@@ -298,7 +298,6 @@ pub fn read_command(
     let mut left: Vec<String> = Vec::new();
     let mut variadic: Option<&OptionSpec> = None;
     let mut args: VecDeque<String> = unknown.iter().cloned().collect();
-    let find = |flag: &str| spec.options.iter().find(|option| option.is(flag));
     while let Some(arg) = args.pop_front() {
         if arg == "--" {
             if left.is_empty() {
@@ -309,76 +308,25 @@ pub fn read_command(
             }
             break;
         }
-        // A variadic option's values run up to the next option.
-        if let Some(option) = variadic.filter(|_| !is_option_like(&arg)) {
-            if let Err(words) = give(&mut parsed, option, Some(arg)) {
-                return Reading::Refused(words);
-            }
-            continue;
-        }
-        variadic = None;
-        let found = if is_option_like(&arg) {
-            find(&arg)
-        } else {
-            None
-        };
-        if let Some(option) = found {
-            let value = match option.takes {
-                Takes::Value | Takes::Values => match args.pop_front() {
-                    Some(value) => Some(value),
-                    None => {
-                        return Reading::Refused(format!(
-                            "error: option '{}' argument missing",
-                            option.flags
-                        ))
-                    }
-                },
-                Takes::OptionalValue if args.front().is_some_and(|next| !is_option_like(next)) => {
-                    args.pop_front()
-                }
-                Takes::OptionalValue | Takes::Nothing => None,
-            };
-            if let Err(words) = give(&mut parsed, option, value) {
-                return Reading::Refused(words);
-            }
-            variadic = (option.takes == Takes::Values).then_some(option);
-            continue;
-        }
-        // `-ojson`, `-yf`: a short flag, then its value or more short flags.
-        let mut chars = arg.chars();
-        if arg.len() > 2 && chars.next() == Some('-') && chars.next() != Some('-') {
-            let short_length = arg.len() - chars.as_str().len();
-            if let Some(option) = find(&arg[..short_length]) {
-                let joined = arg[short_length..].to_string();
-                let value = if option.takes == Takes::Nothing {
-                    args.push_front(format!("-{joined}"));
-                    None
+        let (option, value) = match read_option(spec, variadic, arg, &mut args) {
+            Word::Option(option, value) => (option, value),
+            // Not an option of this command: an operand, until a word that may be an option
+            // the command does not know; then everything after it.
+            Word::Other(arg) => {
+                variadic = None;
+                if left.is_empty() && !is_option_like(&arg) {
+                    parsed.operands.push(arg);
                 } else {
-                    Some(joined)
-                };
-                if let Err(words) = give(&mut parsed, option, value) {
-                    return Reading::Refused(words);
+                    left.push(arg);
                 }
                 continue;
             }
+            Word::Refused(refusal) => return Reading::Refused(refusal),
+        };
+        if let Err(refusal) = give(&mut parsed, option, value) {
+            return Reading::Refused(refusal);
         }
-        // `--limit=5`: a value after `=`, for an option that takes one.
-        let inline = arg
-            .split_once('=')
-            .filter(|(flag, _)| flag.starts_with("--") && flag.len() > 2)
-            .and_then(|(flag, value)| Some((find(flag)?, value.to_string())))
-            .filter(|(option, _)| option.takes != Takes::Nothing);
-        if let Some((option, value)) = inline {
-            if let Err(words) = give(&mut parsed, option, Some(value)) {
-                return Reading::Refused(words);
-            }
-            continue;
-        }
-        if left.is_empty() && !is_option_like(&arg) {
-            parsed.operands.push(arg);
-        } else {
-            left.push(arg);
-        }
+        variadic = (option.takes == Takes::Values).then_some(option);
     }
     if left.iter().any(|arg| is_help_flag(arg)) {
         return Reading::Help;
@@ -424,6 +372,69 @@ pub fn read_command(
         return Reading::Refused(format!("error: missing required argument '{}'", arg.name));
     }
     Reading::Runs(parsed)
+}
+
+/// What `parseOptions` makes of one word.
+enum Word<'a> {
+    /// An option of the command, with its value, if it takes one.
+    Option(&'a OptionSpec, Option<String>),
+    /// None of the command's options.
+    Other(String),
+    /// An option whose value is missing, refused in these words.
+    Refused(String),
+}
+
+/// Reads one word as `parseOptions` does: a value of the variadic option before it; an option
+/// of the command, which takes the next word as its value, whatever it is (or, if it may go
+/// without one, a word that is no option); a short flag with its value or more short flags
+/// joined to it (`-ojson`, `-yf`, whose `-f` is put back to read next); a long flag with its
+/// value after `=` (`--limit=5`); else no option of the command.
+fn read_option<'a>(
+    spec: &'a CommandSpec,
+    variadic: Option<&'a OptionSpec>,
+    arg: String,
+    args: &mut VecDeque<String>,
+) -> Word<'a> {
+    let find = |flag: &str| spec.options.iter().find(|option| option.is(flag));
+    if let Some(option) = variadic.filter(|_| !is_option_like(&arg)) {
+        return Word::Option(option, Some(arg));
+    }
+    if let Some(option) = find(&arg).filter(|_| is_option_like(&arg)) {
+        return match option.takes {
+            Takes::Value | Takes::Values => match args.pop_front() {
+                Some(value) => Word::Option(option, Some(value)),
+                None => Word::Refused(format!("error: option '{}' argument missing", option.flags)),
+            },
+            Takes::OptionalValue => {
+                if args.front().is_some_and(|next| !is_option_like(next)) {
+                    Word::Option(option, args.pop_front())
+                } else {
+                    Word::Option(option, None)
+                }
+            }
+            Takes::Nothing => Word::Option(option, None),
+        };
+    }
+    let mut chars = arg.chars();
+    let combined = arg.len() > 2 && chars.next() == Some('-') && chars.next() != Some('-');
+    let short = &arg[..arg.len() - chars.as_str().len()];
+    if let Some(option) = find(short).filter(|_| combined) {
+        let joined = chars.as_str().to_string();
+        if option.takes == Takes::Nothing {
+            args.push_front(format!("-{joined}"));
+            return Word::Option(option, None);
+        }
+        return Word::Option(option, Some(joined));
+    }
+    let inline = arg
+        .split_once('=')
+        .filter(|(flag, _)| flag.starts_with("--") && flag.len() > 2)
+        .and_then(|(flag, value)| Some((find(flag)?, value.to_string())))
+        .filter(|(option, _)| option.takes != Takes::Nothing);
+    match inline {
+        Some((option, value)) => Word::Option(option, Some(value)),
+        None => Word::Other(arg),
+    }
 }
 
 /// Gives `option` its value, as commander's option listener does: a value its choices leave
@@ -555,5 +566,130 @@ pub fn suggest_similar(word: &str, candidates: &[String]) -> String {
         [] => String::new(),
         [one] => format!("\n(Did you mean {one}?)"),
         many => format!("\n(Did you mean one of {}?)", many.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| word.to_string()).collect()
+    }
+
+    /// What commander's own `suggestSimilar` gave for each word among its candidates.
+    #[test]
+    fn guesses_are_the_ones_commander_makes() {
+        for (word, candidates, guess) in [
+            (
+                "--lmit",
+                &["--limit", "--list", "--help"][..],
+                "\n(Did you mean --limit?)",
+            ),
+            (
+                "lst",
+                &["list", "last", "lost", "get"][..],
+                "\n(Did you mean one of last, list, lost?)",
+            ),
+            (
+                "--jsn",
+                &["--json", "--js", "--jsonl"][..],
+                "\n(Did you mean one of --js, --json?)",
+            ),
+            (
+                "ab",
+                &["abc", "abd", "a", "b"][..],
+                "\n(Did you mean one of abc, abd?)",
+            ),
+            (
+                "incidnt",
+                &["incident", "incident", "incidents"][..],
+                "\n(Did you mean incident?)",
+            ),
+            ("xyzzy", &["list", "get"][..], ""),
+        ] {
+            assert_eq!(suggest_similar(word, &strings(candidates)), guess, "{word}");
+        }
+    }
+
+    /// What commander 12.1 itself read for each command line, given a command with these
+    /// options and an `<id>` argument.
+    #[test]
+    fn options_are_read_as_commander_reads_them() {
+        let spec = CommandSpec::new(
+            &["<id>"],
+            &[
+                "-n, --namespace <namespace>",
+                "-y, --yes",
+                "--account <id...>",
+                "--compose [folder]",
+            ],
+        )
+        .with(OptionSpec::new("--by <dimension>").choices(&["service", "region"]));
+        let runs = |operands: &[&str], given: &[(&str, Given)]| {
+            Reading::Runs(Parsed {
+                operands: strings(operands),
+                given: given
+                    .iter()
+                    .map(|(flag, value)| (flag.to_string(), value.clone()))
+                    .collect(),
+            })
+        };
+        let text = |value: &str| Given::Text(value.to_string());
+        let cases = [
+            (
+                &["i1", "-nprod", "-yy"][..],
+                runs(&["i1"], &[("--namespace", text("prod")), ("--yes", Given::Flag)]),
+            ),
+            (
+                &["i1", "--account", "a", "b", "--account", "c", "--yes"],
+                runs(
+                    &["i1"],
+                    &[
+                        ("--account", Given::Texts(strings(&["a", "b", "c"]))),
+                        ("--yes", Given::Flag),
+                    ],
+                ),
+            ),
+            (
+                &["--yes", "--", "--x", "i1"],
+                runs(&["--x", "i1"], &[("--yes", Given::Flag)]),
+            ),
+            (
+                &["--by=x"],
+                Reading::Refused(
+                    "error: option '--by <dimension>' argument 'x' is invalid. Allowed choices are service, region."
+                        .to_string(),
+                ),
+            ),
+            (
+                &["--by=region", "i1", "i2"],
+                runs(&["i1", "i2"], &[("--by", text("region"))]),
+            ),
+            (
+                &["--compose", "--yes", "i1"],
+                runs(&["i1"], &[("--compose", Given::Flag), ("--yes", Given::Flag)]),
+            ),
+            (
+                &["--compose", "dir", "i1"],
+                runs(&["i1"], &[("--compose", text("dir"))]),
+            ),
+            (
+                &["i1", "--namespace=-x", "-n", "--", "--yes"],
+                runs(&["i1"], &[("--namespace", text("--")), ("--yes", Given::Flag)]),
+            ),
+            (&["i1", "--bogus", "--", "--help"], Reading::Help),
+            (
+                &["-yz", "i1"],
+                Reading::Refused("error: unknown option '-z'".to_string()),
+            ),
+        ];
+        for (words, reading) in cases {
+            assert_eq!(
+                read_command(&[], &strings(words), &spec, &[]),
+                reading,
+                "{words:?}"
+            );
+        }
     }
 }

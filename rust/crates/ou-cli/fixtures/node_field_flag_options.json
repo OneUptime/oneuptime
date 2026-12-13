@@ -1,0 +1,190 @@
+[
+ [
+  "Label",
+  "--color <color>"
+ ],
+ [
+  "SecurityCasePriority",
+  "--color <color>"
+ ],
+ [
+  "SecurityCaseStatus",
+  "--color <color>"
+ ],
+ [
+  "DataStoreFeed",
+  "--display-color <color>"
+ ],
+ [
+  "ApiKey",
+  "--expires-at <date>"
+ ],
+ [
+  "DetectionRuleException",
+  "--starts-at <date>"
+ ],
+ [
+  "DetectionRuleException",
+  "--ends-at <date>"
+ ],
+ [
+  "DetectionRuleException",
+  "--expires-at <date>"
+ ],
+ [
+  "Domain",
+  "--domain <domain>"
+ ],
+ [
+  "TeamMember",
+  "--user-email <email>"
+ ],
+ [
+  "SecurityCase",
+  "--assigned-to-user-email <email>"
+ ],
+ [
+  "SecurityCaseTask",
+  "--assigned-to-user-email <email>"
+ ],
+ [
+  "DataStoreFeed",
+  "--user-email <email>"
+ ],
+ [
+  "SecurityHunt",
+  "--notify-user-emails <emails>"
+ ],
+ [
+  "DataStoreOwnerRule",
+  "--owner-user-emails <emails>"
+ ],
+ [
+  "DataAssetOwnerRule",
+  "--owner-user-emails <emails>"
+ ],
+ [
+  "DataPipelineOwnerRule",
+  "--owner-user-emails <emails>"
+ ],
+ [
+  "Probe",
+  "--icon-file-id <id>"
+ ],
+ [
+  "Project",
+  "--security-case-ai-hold-below-priority-id <id>"
+ ],
+ [
+  "TeamMember",
+  "--team-id <id>"
+ ],
+ [
+  "TeamMember",
+  "--user-id <id>"
+ ],
+ [
+  "Team",
+  "--custom-fields <json>"
+ ],
+ [
+  "TeamComplianceSetting",
+  "--options <json>"
+ ],
+ [
+  "TeamComplianceSetting",
+  "--notification-channels <json>"
+ ],
+ [
+  "LogSavedView",
+  "--query <json>"
+ ],
+ [
+  "Project",
+  "--incident-numbers-start-at <number>"
+ ],
+ [
+  "Project",
+  "--incident-episode-numbers-start-at <number>"
+ ],
+ [
+  "Project",
+  "--alert-numbers-start-at <number>"
+ ],
+ [
+  "Project",
+  "--alert-episode-numbers-start-at <number>"
+ ],
+ [
+  "TeamPermission",
+  "--permission <permission>"
+ ],
+ [
+  "CustomRolePermission",
+  "--permission <permission>"
+ ],
+ [
+  "ApiKeyPermission",
+  "--permission <permission>"
+ ],
+ [
+  "IncomingCallLogItem",
+  "--user-phone-number <phone>"
+ ],
+ [
+  "StatusPageSubscriber",
+  "--subscriber-phone <phone>"
+ ],
+ [
+  "ProjectCallSMSConfig",
+  "--twilio-primary-phone-number <phone>"
+ ],
+ [
+  "Probe",
+  "--key <text>"
+ ],
+ [
+  "Probe",
+  "--name <text>"
+ ],
+ [
+  "Probe",
+  "--description <text>"
+ ],
+ [
+  "Probe",
+  "--probe-version <text>"
+ ],
+ [
+  "SecurityCasePullRequest",
+  "--pull-request-url <url>"
+ ],
+ [
+  "DataSecurityIssuePullRequest",
+  "--pull-request-url <url>"
+ ],
+ [
+  "ProjectSMTPConfig",
+  "--token-url <url>"
+ ],
+ [
+  "FormSSO",
+  "--sign-on-url <url>"
+ ],
+ [
+  "Probe",
+  "--should-auto-enable-probe-on-new-monitors [true|false]"
+ ],
+ [
+  "Project",
+  "--is-feature-flag-monitor-groups-enabled [true|false]"
+ ],
+ [
+  "Project",
+  "--enable-automatic-incident-investigation [true|false]"
+ ],
+ [
+  "Project",
+  "--enable-automatic-alert-investigation [true|false]"
+ ]
+]

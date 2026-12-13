@@ -373,6 +373,10 @@ mod tests {
             ("-1.5E-3", None),
             ("{\"x\":[1,{\"y\":nul}]}", Some("Unexpected token '}', \"{\"x\":[1,{\"y\":nul}]}\" is not valid JSON")),
             ("\"€€€€€€€€€€€€€€€€€€€€€€€€\" x", Some("Unexpected non-whitespace character after JSON at position 27 (line 1 column 28)")),
+            ("tr\"", Some("Unexpected string in JSON at position 2 (line 1 column 3)")),
+            ("{\"aaaaaaaaaaaaaaaaaaaa\": x, \"bbbbbbbbbbbbbbbbbbbb\": 1}", Some("Unexpected token 'x', ...\"aaaaaaa\": x, \"bbbbbb\"... is not valid JSON")),
+            ("{\r\n\"a\": 1,\r\n\"b\" 2}", Some("Expected ':' after property name in JSON at position 16 (line 3 column 5)")),
+            ("[1,\r\n2,\r\n\r\nx]", Some("Unexpected token 'x', \"[1,\r\n2,\r\n\r\nx]\" is not valid JSON")),
         ];
         for (text, message) in cases {
             assert_eq!(json_parse_error(text).as_deref(), message, "{text:?}");

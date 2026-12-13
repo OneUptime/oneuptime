@@ -374,6 +374,7 @@ pub fn build_explicit_select(
         .flat_map(PgTableDescriptor::relations)
         .map(|r| (r.property_name, r))
         .collect();
+    let mut related: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
     for name in names {
         // `const [field, nested] = name.split(".")`: what follows a second dot is not read.
         let mut parts = name.split('.');
@@ -382,12 +383,10 @@ pub fn build_explicit_select(
         if let Some(relation) = relations.get(field) {
             // A relation's records come with their ID and name, or with the field a dot names.
             let shown = nested.or_else(|| relation_name_column(relation));
-            let related = select
+            related
                 .entry(field)
-                .or_insert_with(|| json!({ "_id": true }));
-            if let Value::Object(related) = related {
-                related.extend(shown.map(|column| (column.to_string(), Value::Bool(true))));
-            }
+                .or_insert_with(|| Map::from_iter([("_id".to_string(), Value::Bool(true))]))
+                .extend(shown.map(|column| (column.to_string(), Value::Bool(true))));
         } else if valid_cols.contains(field) {
             // A dot after a column that is no relation names nothing more to read.
             select.insert(field.to_string(), Value::Bool(true));
@@ -395,6 +394,11 @@ pub fn build_explicit_select(
             return Err(unknown_field(field));
         }
     }
+    select.extend(
+        related
+            .into_iter()
+            .map(|(field, columns)| (field.to_string(), Value::Object(columns))),
+    );
     Ok(Value::Object(select))
 }
 
@@ -854,25 +858,26 @@ pub fn person_fields(resource: &ResourceDescriptor) -> Vec<PersonField> {
             let is_list = relation.relation_type == "many-to-many";
             let (column_name, flag) = if is_list {
                 let kebab = to_kebab_case(relation.property_name);
-                is_field_flag_allowed(&kebab)
-                    .then(|| (relation.property_name, format!("--{kebab}")))?
+                (relation.property_name, format!("--{kebab}"))
             } else {
                 let column = pg.find_column(relation.join_column?)?;
                 (column.name, field_flag_name(column)?)
             };
             let email_column_name = person_email_column_name(column_name, is_list);
-            let email_kebab = to_kebab_case(&email_column_name);
-            if !is_field_flag_allowed(&email_kebab) {
-                return None;
-            }
             Some(PersonField {
                 column_name,
                 flag,
-                email_flag: format!("--{email_kebab}"),
+                email_flag: format!("--{}", to_kebab_case(&email_column_name)),
                 email_column_name,
                 is_list,
                 invites_by_email: INVITED_BY_EMAIL.contains(&(pg.table_name, column_name)),
             })
+        })
+        // Only flags a field may take: the person's, and its companion's.
+        .filter(|person| {
+            [&person.flag, &person.email_flag]
+                .iter()
+                .all(|flag| is_field_flag_allowed(&flag[2..]))
         })
         .collect()
 }
@@ -945,8 +950,8 @@ pub fn field_flag_options(resource: &ResourceDescriptor) -> Vec<String> {
             | "Small Number"
             | "Big Number" => "<number>",
             "Date" => "<date>",
-            "Entity Array" => "<ids>",
-            "Array" => "<values>",
+            // An entity array's `<ids>` and an array's `<values>` are a many-to-many
+            // relation's, which no flag here sets.
             "JSON" | "Monitor Steps" => "<json>",
             "Object ID" => "<id>",
             _ if joins.contains(column.name) => "<id>",
@@ -1552,10 +1557,65 @@ mod tests {
         }
     }
 
+    /// `fixtures/node_field_flag_options.json`: field flags of the Node CLI's create
+    /// commands as commander's options write them (`addFieldFlags`), with what each takes,
+    /// a few of each kind, as `[table, flags]`. The ones a many-to-many relation gives
+    /// (`--labels <ids>`) are left out: this CLI has none.
+    const NODE_FIELD_FLAG_OPTIONS_JSON: &str =
+        include_str!("../fixtures/node_field_flag_options.json");
+
+    #[test]
+    fn field_flags_take_what_node_names_their_values() -> TestResult {
+        let catalog = build_resource_catalog();
+        let rows: Vec<(String, String)> = serde_json::from_str(NODE_FIELD_FLAG_OPTIONS_JSON)?;
+        let given: Vec<(String, String)> = rows
+            .iter()
+            .filter(|(table, flags)| {
+                catalog
+                    .iter()
+                    .find(|resource| resource.pg_table.map(|pg| pg.table_name) == Some(table))
+                    .map(field_flag_options)
+                    .unwrap_or_default()
+                    .contains(flags)
+            })
+            .cloned()
+            .collect();
+        assert_eq!(given, rows);
+        // Every column a flag sets is named as Node names its value.
+        let named: BTreeSet<String> = catalog
+            .iter()
+            .flat_map(field_flag_options)
+            .filter_map(|flags| Some(flags.split_once(' ')?.1.to_string()))
+            .collect();
+        assert_eq!(
+            named,
+            BTreeSet::from_iter(
+                [
+                    "<color>",
+                    "<date>",
+                    "<domain>",
+                    "<email>",
+                    "<emails>",
+                    "<id>",
+                    "<json>",
+                    "<number>",
+                    "<permission>",
+                    "<phone>",
+                    "<text>",
+                    "<url>",
+                    "[true|false]",
+                ]
+                .map(String::from)
+            )
+        );
+        Ok(())
+    }
+
     #[test]
     fn analytics_resources_take_no_field_flags() -> TestResult {
         let logs = resource("logs")?;
         assert!(field_flag_options(&logs).is_empty());
+        assert!(person_fields(&logs).is_empty());
         assert!(read_field_flags(&logs, &[])?.fields.is_empty());
         let err = read_field_flags(&logs, &["--body", "x"])
             .err()
@@ -1669,17 +1729,15 @@ mod tests {
 
     #[test]
     fn boolean_flags_take_an_explicit_value_or_mean_true() -> TestResult {
-        let parsed = read_field_flags(
-            &resource("incident")?,
-            &[
-                "--is-private",
-                "false",
-                "--enable-reminders",
-                "--title",
-                "T",
-                "--pause-monitoring",
-            ],
-        )?;
+        let words = [
+            "--is-private",
+            "false",
+            "--enable-reminders",
+            "--title",
+            "T",
+            "--pause-monitoring",
+        ];
+        let parsed = read_field_flags(&resource("incident")?, &words)?;
         assert_eq!(parsed.fields.get("isPrivate"), Some(&json!(false)));
         assert_eq!(parsed.fields.get("enableReminders"), Some(&json!(true)));
         assert_eq!(parsed.fields.get("title"), Some(&json!("T")));

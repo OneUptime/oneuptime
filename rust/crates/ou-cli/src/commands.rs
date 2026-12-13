@@ -22,9 +22,9 @@ use crate::output::{format_json, format_value, render_grid, DisplayOptions, Outp
 use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
     default_select_for, describe_fields, field_flag_options, find_person_id_by_email,
-    find_resource, friendly_id_query, is_valid_uuid, normalize_person_email,
-    parse_dynamic_field_flags, person_fields, read_with_auto_strip, ActionSpecKind,
-    FriendlyIdColumns, ResourceDescriptor, ResourceModelType,
+    friendly_id_query, is_valid_uuid, normalize_person_email, parse_dynamic_field_flags,
+    person_fields, read_with_auto_strip, ActionSpecKind, FriendlyIdColumns, ResourceDescriptor,
+    ResourceModelType,
 };
 use crate::telemetry::{
     build_change_event, dsym_upload_retry_wait_seconds, evaluate_server_health_verdict,
@@ -796,12 +796,9 @@ fn help_asked(text: String) -> Walked<'static> {
 fn clap_help(path: &[&str]) -> String {
     let mut root = RootCli::command();
     root.build();
-    let mut command = &root;
-    for name in path {
-        if let Some(subcommand) = command.find_subcommand(name) {
-            command = subcommand;
-        }
-    }
+    let command = path.iter().fold(&root, |command, name| {
+        command.find_subcommand(name).unwrap_or(command)
+    });
     command
         .clone()
         .render_help()
@@ -849,16 +846,14 @@ fn walk_command_line<'a>(rest: &[String], catalog: &'a [ResourceDescriptor]) -> 
     let index = match read_group(&operands, &unknown, &names, &guesses(Vec::new(), 0)) {
         GroupReading::Subcommand(index) => index,
         GroupReading::Help => {
-            // `help <command>`: that command's help.
-            let named: Vec<&str> = operands
-                .get(1)
-                .filter(|_| operands[0] == "help")
-                .map(String::as_str)
-                .into_iter()
-                .collect();
-            return match named.first().and_then(|name| find_resource(catalog, name)) {
-                Some(resource) => help_asked(resource_usage(resource)),
-                None => help_asked(clap_help(&named)),
+            // `help <command>`: that command's help; for a command there is none of, the
+            // program's, on standard error.
+            let named = operands.get(1).filter(|_| operands[0] == "help");
+            return match named.map(|name| names.iter().position(|known| known == name)) {
+                None => help_asked(clap_help(&[])),
+                Some(None) => help_on_error(clap_help(&[])),
+                Some(Some(index)) if index < own.len() => help_asked(clap_help(&[&names[index]])),
+                Some(Some(index)) => help_asked(resource_usage(&catalog[index - own.len()])),
             };
         }
         GroupReading::HelpOnError => return help_on_error(clap_help(&[])),
@@ -2576,8 +2571,19 @@ async fn cmd_dynamic_resource(
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
+    // Each operation and action reports its errors as the resource's: `operation` is its
+    // name, as Node's `CliOperation` and `CliAction` name them.
+    let in_command = |error: CliError| error.in_command(&resource.name, subcmd);
+    // The actions: acknowledge, resolve, start, end and add-note.
+    let action = resource
+        .action_spec
+        .filter(|spec| spec.action_names().contains(&subcmd));
+    if let Some(spec) = action {
+        return cmd_resource_action(resource, spec, subcmd, parsed, cred_flags, display, runtime)
+            .await
+            .map_err(in_command);
+    }
     let result = match subcmd {
-        "fields" => return cmd_resource_fields(resource, display),
         "list" => {
             cmd_resource_list(resource, parsed, cred_flags, display, runtime, stderr_lines).await
         }
@@ -2603,12 +2609,10 @@ async fn cmd_dynamic_resource(
             )
             .await
         }
-        // The actions: acknowledge, resolve, start, end and add-note.
-        _ => cmd_resource_action(resource, subcmd, parsed, cred_flags, display, runtime).await,
+        // `fields`, the one subcommand left.
+        _ => return cmd_resource_fields(resource, display),
     };
-    // Each operation and action reports its errors as the resource's: `operation` is its
-    // name, as Node's `CliOperation` and `CliAction` name them.
-    result.map_err(|error| error.in_command(&resource.name, subcmd))
+    result.map_err(in_command)
 }
 
 fn cmd_resource_fields(
@@ -3059,14 +3063,13 @@ async fn cmd_resource_count_by_group(
 
 async fn cmd_resource_action(
     resource: &ResourceDescriptor,
+    spec: ActionSpecKind,
     action: &str,
     parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
-    // The walk runs only the actions a resource's spec has.
-    let spec = resource.action_spec.ok_or_else(|| CliError::new(action))?;
     let raw_id = parsed.operands[0].clone();
     // `add-note`: the note as given, which is more than blanks.
     let parsed_note = match parsed.text("--note") {
@@ -3084,7 +3087,7 @@ async fn cmd_resource_action(
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
 
     let record_id =
-        resolve_record_id(&client, resource, Some(spec.friendly_id_columns()), &raw_id).await?;
+        resolve_record_id(&client, resource, spec.friendly_id_columns(), &raw_id).await?;
     let (state_path, timeline_path, internal_note_path, public_note_path) =
         spec.related_api_paths();
 
@@ -3251,10 +3254,12 @@ async fn cmd_resource_action(
 
 /// `resolveRecordId` in `packages/CLI/Commands/ActionCommands.ts`: a UUID as it is; a
 /// friendly ID (`INC-18`, `#18`, `18`) by the one record it finds; else Node's refusal.
+/// Node runs it only for actions, whose resources all have friendly IDs: its refusal of a
+/// resource without them (`"x" is not an ID.`) is never given.
 async fn resolve_record_id(
     client: &ApiClient,
     resource: &ResourceDescriptor,
-    columns: Option<FriendlyIdColumns>,
+    columns: FriendlyIdColumns,
     id: &str,
 ) -> Result<String, CliError> {
     let trimmed = ou_config::js::trim(id);
@@ -3262,11 +3267,6 @@ async fn resolve_record_id(
         return Ok(trimmed.to_string());
     }
     let name = &resource.name;
-    let Some(columns) = columns else {
-        return Err(CliError::new(format!(
-            "\"{id}\" is not an ID. IDs look like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11: `oneuptime {name} list` shows them."
-        )));
-    };
     let query = friendly_id_query(columns, trimmed).ok_or_else(|| {
         CliError::new(format!(
             "\"{id}\" is not a valid ID. Pass a UUID (like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11) or friendly ID (like {}): `oneuptime {name} list` shows them.",
@@ -3425,9 +3425,7 @@ fn not_in_project_error(email: &str) -> CliError {
 fn js_to_string(value: &Value) -> String {
     match value {
         Value::Null => "null".to_string(),
-        Value::Number(number) => number
-            .as_f64()
-            .map_or_else(|| number.to_string(), js_number_text),
+        Value::Number(number) => js_number_text(number.as_f64().unwrap_or_default()),
         other => js_string(other),
     }
 }
@@ -3535,19 +3533,14 @@ fn json_option(parsed: &Parsed, flag: &str) -> Result<Value, CliError> {
         Some(raw) => serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?,
         None => Value::Null,
     };
-    let falsy = match &given {
-        Value::Null | Value::Bool(false) => true,
-        Value::Number(number) => number.as_f64() == Some(0.0),
-        Value::String(text) => text.is_empty(),
-        _ => false,
-    };
-    Ok(if falsy { json!({}) } else { given })
+    Ok(if js_truthy(&given) { given } else { json!({}) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dsym::fixtures::{MachO, APP_UUID, FRAMEWORK_UUID};
+    use crate::resources::find_resource;
     use crate::telemetry::MAX_DSYM_FILES_PER_UPLOAD;
     use axum::{
         body::Bytes,
@@ -5361,6 +5354,11 @@ mod tests {
             ),
             (vec![], "Usage: oneuptime", CliExitCode::GeneralError),
             (
+                vec!["help", "xyzzy"],
+                "Usage: oneuptime",
+                CliExitCode::GeneralError,
+            ),
+            (
                 vec!["context"],
                 "Usage: oneuptime context",
                 CliExitCode::GeneralError,
@@ -6616,6 +6614,11 @@ mod tests {
                 vec!["--target-path", &folder_dot],
                 format!("Error: {folder}/manifest.json is not a JSON file dbt wrote."),
             ),
+            // An empty target folder is `target` (here, as in Node's run, none there).
+            (
+                vec!["--target-path="],
+                "Error: There are no dbt artifacts in target: run dbt build first, or name them with --manifest and --run-results.".to_string(),
+            ),
             // Neither artifact: an empty name is none.
             (
                 vec!["--target-path", &empty, "--manifest", ""],
@@ -6701,6 +6704,7 @@ mod tests {
             assert_eq!(describe_dbt_upload(&summary), sentence, "{summary}");
         }
         assert_eq!(js_number_text(-2.0), "-2");
+        assert_eq!(js_number_text(f64::NAN), "NaN");
         assert_eq!(js_number_text(f64::NEG_INFINITY), "-Infinity");
         assert_eq!(
             js_number_or_zero(Some(&json!({ "a": 1 }))).to_string(),
