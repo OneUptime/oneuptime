@@ -145,6 +145,7 @@ import OnCallPoliciesExecutedEntry, {
   OnCallPoliciesExecutedRecord,
 } from "../Utils/OnCall/OnCallPoliciesExecutedEntry";
 import PagingLeftToJob from "../Utils/RecordCreatedFollowUp/PagingLeftToJob";
+import PagingRetriedHere from "../Utils/RecordCreatedFollowUp/PagingRetriedHere";
 import OnCallRulesPagingOfCreate from "../Utils/RecordCreatedFollowUp/OnCallRulesPagingOfCreate";
 import StartingStageUtil, {
   StartingStage,
@@ -970,6 +971,13 @@ export class Service extends ProjectReferencesService<Model> {
     let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
 
     /*
+     * The paging step's hand-over values when it failed here, kept for the
+     * RunHere branch: without a job it runs again before the rest
+     * (PagingRetriedHere, #13628).
+     */
+    let pagingLeftHere: JSONObject | null = null;
+
+    /*
      * For an episode a grouping rule opened, its rule inputs (title,
      * description, severity, labels, privacy and policies) are read back
      * once under its membership lock before its rules match (#13653), so
@@ -1319,12 +1327,10 @@ export class Service extends ProjectReferencesService<Model> {
             logAttributes,
           );
 
-          followUp.leaveToJob(
-            EpisodeCreatedStep.Paging,
-            didOnCallRulesRun
-              ? PagingLeftToJob.toJSON(onCallRulesPaging)
-              : PagingLeftToJob.withOnCallRulesToRun(),
-          );
+          pagingLeftHere = didOnCallRulesRun
+            ? PagingLeftToJob.toJSON(onCallRulesPaging)
+            : PagingLeftToJob.withOnCallRulesToRun();
+          followUp.leaveToJob(EpisodeCreatedStep.Paging, pagingLeftHere);
         }
       })
       .then(async () => {
@@ -1374,6 +1380,28 @@ export class Service extends ProjectReferencesService<Model> {
           });
           return;
         }
+
+        /*
+         * No job to leave a failed paging step to: it runs again here,
+         * before the rest (#13628).
+         */
+        await PagingRetriedHere.run({
+          left: pagingLeftHere,
+          name: EpisodeCreatedStep.Paging,
+          logAttributes: logAttributes,
+          attempt: (
+            left: JSONObject,
+            retrySteps: CreatedFollowUpSteps,
+          ): Promise<void> => {
+            return this.pageLeftOfCreate({
+              createdItem: createdItem,
+              startingStage: startingStage,
+              pagingLeft: left,
+              steps: retrySteps,
+              logAttributes: logAttributes,
+            });
+          },
+        });
 
         await this.followUpCreated({
           createdItem: createdItem,
@@ -1650,40 +1678,13 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (pagingLeft) {
       await steps.runLeft(EpisodeCreatedStep.Paging, async () => {
-        const onCallRulesPaging: OnCallRulesPaging =
-          PagingLeftToJob.needsOnCallRules(pagingLeft)
-            ? await OnCallRulesPagingOfCreate.getForTakeOver({
-                steps: steps,
-                record: createdItem,
-                workOut: async (): Promise<OnCallRulesPaging> => {
-                  try {
-                    return (
-                      (await IncidentEpisodeOnCallRuleEngineService.applyRulesToEpisode(
-                        createdItem,
-                      )) || getNoOnCallRulesPaging()
-                    );
-                  } catch (error) {
-                    logger.error(
-                      `Apply incident episode on-call rules failed in IncidentEpisodeService.runCreatedFollowUpJob: ${error}`,
-                      logAttributes,
-                    );
-
-                    return getNoOnCallRulesPaging();
-                  }
-                },
-              })
-            : PagingLeftToJob.fromJSON(pagingLeft);
-
-        await OnCallPageTiming.runAsRecordIsCreated(
-          { recordCreatedAt: createdItem.createdAt },
-          (): Promise<void> => {
-            return this.executeEpisodeOnCallDutyPoliciesAsync(
-              createdItem,
-              startingStage,
-              onCallRulesPaging,
-            );
-          },
-        );
+        await this.pageLeftOfCreate({
+          createdItem: createdItem,
+          startingStage: startingStage,
+          pagingLeft: pagingLeft,
+          steps: steps,
+          logAttributes: logAttributes,
+        });
       });
     }
 
@@ -1694,6 +1695,58 @@ export class Service extends ProjectReferencesService<Model> {
       steps: steps,
       opensChannels: opensChannels,
     });
+  }
+
+  /*
+   * A new incident episode's paging step that failed where it was made, run with
+   * what its on-call rules paged there - or working them out once first
+   * (OnCallRulesPagingOfCreate.getForTakeOver) when it failed before they
+   * could run (PagingLeftToJob, #13653): by its follow-up job, or - without
+   * a job - again where it was made (PagingRetriedHere, #13628). Only what
+   * has not run is paged, and only the entries its feed lacks are written.
+   * Throws when it fails again.
+   */
+  private async pageLeftOfCreate(data: {
+    createdItem: Model;
+    startingStage: StartingStage;
+    pagingLeft: JSONObject;
+    steps: CreatedFollowUpSteps;
+    logAttributes: LogAttributes;
+  }): Promise<void> {
+    const onCallRulesPaging: OnCallRulesPaging =
+      PagingLeftToJob.needsOnCallRules(data.pagingLeft)
+        ? await OnCallRulesPagingOfCreate.getForTakeOver({
+            steps: data.steps,
+            record: data.createdItem,
+            workOut: async (): Promise<OnCallRulesPaging> => {
+              try {
+                return (
+                  (await IncidentEpisodeOnCallRuleEngineService.applyRulesToEpisode(
+                    data.createdItem,
+                  )) || getNoOnCallRulesPaging()
+                );
+              } catch (error) {
+                logger.error(
+                  `Apply incident episode on-call rules failed in IncidentEpisodeService.runCreatedFollowUpJob: ${error}`,
+                  data.logAttributes,
+                );
+
+                return getNoOnCallRulesPaging();
+              }
+            },
+          })
+        : PagingLeftToJob.fromJSON(data.pagingLeft);
+
+    await OnCallPageTiming.runAsRecordIsCreated(
+      { recordCreatedAt: data.createdItem.createdAt },
+      (): Promise<void> => {
+        return this.executeEpisodeOnCallDutyPoliciesAsync(
+          data.createdItem,
+          data.startingStage,
+          onCallRulesPaging,
+        );
+      },
+    );
   }
 
   /*
