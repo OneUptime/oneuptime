@@ -7,6 +7,14 @@ license.workspace = true
 [lints]
 workspace = true
 
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "oneuptime"
+path = "src/main.rs"
+doc = false
+
 [dependencies]
 axum.workspace = true
 clap.workspace = true
