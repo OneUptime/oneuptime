@@ -2,6 +2,7 @@
 //! reseller inquiry API, books content API, sitemaps, RSS feeds, AI discovery,
 //! `.well-known/*`, static assets, legacy redirects, and 404/500 pages (`#13771`, `#13772`, `#13773`).
 
+use crate::accept::accept_header;
 use crate::assets::{
     apply_public_cors_headers, build_product_icon_sprite, content_type_for_path,
     find_tailwind_stylesheet, generate_microsoft_identity_association, generate_nostr_well_known,
@@ -19,10 +20,12 @@ use crate::blog::{
 use crate::books::BookStore;
 use crate::catalog::{home_catalog, parse_raw_json, rewrite_json_origin, HomeCatalog};
 use crate::github_stats::GitHubStatsStore;
+use crate::js;
 use crate::redirects::{legacy_redirect_target, redirect_preserving_query, EXPLICIT_REDIRECTS};
 use crate::reseller::{ResellerInquiryService, RESELLER_INQUIRY_PATH};
+use crate::routing::{ExpressRoutes, MarkdownCopy};
 use crate::seo_feeds::FeedCache;
-use crate::templates::{TemplateEngine, TemplateError};
+use crate::templates::{encode_uri, TemplateEngine, TemplateError};
 use axum::body::Bytes;
 use axum::extract::{
     ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request as AxumRequest, State,
@@ -30,14 +33,16 @@ use axum::extract::{
 use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, MethodRouter};
 use axum::{Json, Router};
 use ou_runtime::{build_runtime_router, RuntimeState};
+use percent_encoding::percent_decode_str;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use tower::ServiceExt as _;
 
 /// Default number of trusted reverse proxies appending to `X-Forwarded-For` (`TRUSTED_PROXY_HOPS`).
 pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
@@ -423,109 +428,168 @@ const LEGAL_SECTIONS: &[&str] = &[
     "deprecation-policy",
 ];
 
-/// Builds the complete `ou-home` Axum router wrapped with `ou-runtime` health/metrics probes.
-pub fn build_home_router(state: Arc<HomeState>, runtime_state: RuntimeState) -> Router {
-    let mut r = Router::new()
-        // --- Shared Vendor, Brand & Mermaid Browser Assets (`/oneuptime-assets/*`) ---
-        .route("/oneuptime-assets", get(handle_vendor_assets_missing))
-        .route("/oneuptime-assets/{*rest}", get(handle_vendor_assets))
-        // --- Blog API routes (`API/BlogAPI.ts`) ---
-        .route("/blog", get(handle_blog_list))
-        .route("/blog/rss.xml", get(handle_blog_main_rss))
-        .route("/blog/post/{file}", get(handle_blog_post_redirect))
-        .route("/blog/post/{file}/view", get(handle_blog_post_view))
-        .route("/blog/post/{file}/markdown", get(handle_blog_post_markdown))
-        .route(
-            "/blog/post/{file}/validation-summary",
-            get(handle_blog_validation_summary),
-        )
-        .route(
-            "/blog/post/{post_name}/{file_name}",
-            get(handle_blog_post_asset),
-        )
-        .route("/blog/tag/{*rest}", get(handle_blog_tag_wildcard))
-        // --- AI discovery & machine-readable data ---
-        .route("/llms.txt", get(handle_llms_txt))
-        .route("/llms-full.txt", get(handle_llms_full_txt))
-        .route("/.well-known/mcp.json", get(handle_well_known_mcp))
-        .route("/.well-known/nostr.json", get(handle_well_known_nostr))
-        .route(
-            "/.well-known/microsoft-identity-association.json",
-            get(handle_well_known_ms),
-        )
-        .route(
-            "/.well-known/microsoft-identity-association",
-            get(handle_well_known_ms),
-        )
-        .route("/data/pricing.json", get(handle_data_pricing))
-        .route("/data/products.json", get(handle_data_products))
-        .route("/data/reviews.json", get(handle_data_reviews))
-        .route("/data/claims.json", get(handle_data_claims))
-        .route("/data/compare.json", get(handle_data_compare_index))
-        .route("/data/compare/{product}", get(handle_data_compare_product))
-        // --- Core pages ---
-        .route("/", get(handle_index))
-        .route("/support", get(handle_support))
-        .route("/books", get(handle_books))
-        .route("/books/{slug}/content.json", get(handle_book_content))
-        .route("/oss-friends", get(handle_oss_friends))
-        .route("/pricing", get(handle_pricing))
-        .route("/enterprise/demo", get(handle_demo))
-        .route("/resellers", get(handle_resellers))
-        .route(
-            RESELLER_INQUIRY_PATH,
-            post(handle_reseller_inquiry_post)
-                .layer(DefaultBodyLimit::max(RESELLER_INQUIRY_MAX_BODY_BYTES)),
-        )
-        .route("/about", get(handle_about))
-        .route("/trust", get(handle_trust))
-        // --- Installer files ---
-        .route(
-            "/infrastructure-agent/install.sh",
-            get(handle_infra_agent_install_redirect),
-        )
-        .route("/install.sh", get(handle_install_sh))
-        .route("/compose.quickstart.yml", get(handle_compose_quickstart))
-        .route(
-            "/compose.quickstart.seccomp.json",
-            get(handle_compose_seccomp),
-        )
-        // --- Data-backed product & tool pages ---
-        .route("/product/databases", get(handle_product_databases))
-        .route("/product/queues", get(handle_product_queues))
-        .route("/product/app-platforms", get(handle_product_app_platforms))
-        .route("/product/cloud", get(handle_product_cloud))
-        .route("/tool/mcp-server", get(handle_tool_mcp_server))
-        .route("/tool/cli", get(handle_tool_cli))
-        // --- Enterprise & Air-Gapped ---
-        .route("/enterprise/overview", get(handle_enterprise_overview))
-        .route(
-            "/enterprise/self-hosted",
-            get(handle_enterprise_self_hosted),
-        )
-        .route("/enterprise/air-gapped", get(handle_enterprise_air_gapped))
-        .route(
+/// The home router's routes, each also added to the routes Express would match a request
+/// to (`routing.rs`), in the order Node's server registers them.
+struct HomeRoutes {
+    router: Router<Arc<HomeState>>,
+    express: ExpressRoutes,
+}
+
+impl HomeRoutes {
+    fn get(mut self, path: &str, method_router: MethodRouter<Arc<HomeState>>) -> Self {
+        self.express.add(Method::GET, path);
+        self.router = self.router.route(path, method_router);
+        self
+    }
+
+    fn post(mut self, path: &str, method_router: MethodRouter<Arc<HomeState>>) -> Self {
+        self.express.add(Method::POST, path);
+        self.router = self.router.route(path, method_router);
+        self
+    }
+
+    /// A route of Node's that another answers here, as it answers: `handle_fallback` for a
+    /// parameter inside a segment, which axum does not take, or a wildcard beside which
+    /// axum takes no parameter.
+    fn answered_elsewhere(mut self, path: &str) -> Self {
+        self.express.add(Method::GET, path);
+        self
+    }
+
+    /// The air-gapped topics' pages: a route of Node's for each, one with a parameter here.
+    fn air_gapped_topics(mut self, catalog: &HomeCatalog) -> Self {
+        for topic in catalog.air_gapped.topics.keys() {
+            self.express
+                .add(Method::GET, &format!("/enterprise/air-gapped/{topic}"));
+        }
+        self.router = self.router.route(
             "/enterprise/air-gapped/{topic}",
             get(handle_enterprise_air_gapped_topic),
-        )
-        // --- Compare & Integrations ---
-        .route("/compare", get(handle_compare_index))
-        .route("/compare/{product}", get(handle_compare_product))
-        .route("/integrations", get(handle_integrations_index))
-        .route(
-            "/integrations/opentelemetry/{framework}",
-            get(handle_otel_guide),
-        )
-        // --- Sitemaps, IndexNow, Robots ---
-        .route("/sitemap.xml", get(handle_sitemap_index))
-        .route("/sitemap-pages.xml", get(handle_sitemap_pages))
-        .route("/sitemap-compare.xml", get(handle_sitemap_compare))
-        .route(
-            "/sitemap-integrations.xml",
-            get(handle_sitemap_integrations),
-        )
-        .route(INDEXNOW_KEY_PATH, get(handle_indexnow_key))
-        .route("/robots.txt", get(handle_robots_txt));
+        );
+        self
+    }
+
+    /// Node's route for the pages' Markdown copies, which `markdown_copy_middleware`
+    /// answers here.
+    fn markdown_copies(mut self) -> Self {
+        self.express.add_markdown_copies();
+        self
+    }
+}
+
+/// Builds the complete `ou-home` Axum router wrapped with `ou-runtime` health/metrics probes.
+///
+/// Routes are added in the order Node's server registers them (Common's StartServer, then
+/// `API/BlogAPI.ts`, then `Routes.ts`), which is the order Express tries them in.
+pub fn build_home_router(state: Arc<HomeState>, runtime_state: RuntimeState) -> Router {
+    let mut r = HomeRoutes {
+        router: Router::new(),
+        express: ExpressRoutes::default(),
+    }
+    // --- Shared Vendor, Brand & Mermaid Browser Assets (`/oneuptime-assets/*`) ---
+    .get("/oneuptime-assets", get(handle_vendor_assets_missing))
+    .get("/oneuptime-assets/{*rest}", get(handle_vendor_assets))
+    // --- Blog API routes (`API/BlogAPI.ts`) ---
+    .get("/blog/post/{file}", get(handle_blog_post_redirect))
+    .get("/blog/post/{file}/view", get(handle_blog_post_view))
+    .get(
+        "/blog/post/{file}/validation-summary",
+        get(handle_blog_validation_summary),
+    )
+    .get("/blog/post/{file}/markdown", get(handle_blog_post_markdown))
+    .get(
+        "/blog/post/{post_name}/{file_name}",
+        get(handle_blog_post_asset),
+    )
+    .answered_elsewhere("/blog/tag/{tag_slug}/rss.xml")
+    .answered_elsewhere("/blog/tag/{tag_slug}")
+    .get("/blog/tag/{*rest}", get(handle_blog_tag_wildcard))
+    .get("/blog", get(handle_blog_list))
+    // --- AI discovery & machine-readable data ---
+    .get("/llms.txt", get(handle_llms_txt))
+    .get("/llms-full.txt", get(handle_llms_full_txt))
+    .get("/.well-known/mcp.json", get(handle_well_known_mcp))
+    .get("/.well-known/nostr.json", get(handle_well_known_nostr))
+    .get(
+        "/.well-known/microsoft-identity-association.json",
+        get(handle_well_known_ms),
+    )
+    .get(
+        "/.well-known/microsoft-identity-association",
+        get(handle_well_known_ms),
+    )
+    .get("/data/pricing.json", get(handle_data_pricing))
+    .get("/data/products.json", get(handle_data_products))
+    .get("/data/reviews.json", get(handle_data_reviews))
+    .get("/data/claims.json", get(handle_data_claims))
+    .get("/data/compare.json", get(handle_data_compare_index))
+    .get("/data/compare/{product}", get(handle_data_compare_product))
+    .markdown_copies()
+    // --- Core pages ---
+    .get("/", get(handle_index))
+    // --- Installer files ---
+    .get(
+        "/infrastructure-agent/install.sh",
+        get(handle_infra_agent_install_redirect),
+    )
+    .get("/install.sh", get(handle_install_sh))
+    .get("/compose.quickstart.yml", get(handle_compose_quickstart))
+    .get(
+        "/compose.quickstart.seccomp.json",
+        get(handle_compose_seccomp),
+    )
+    .get("/support", get(handle_support))
+    .get("/books", get(handle_books))
+    .get("/books/{slug}/content.json", get(handle_book_content))
+    .get("/oss-friends", get(handle_oss_friends))
+    .get("/pricing", get(handle_pricing))
+    .get("/enterprise/demo", get(handle_demo))
+    .get("/resellers", get(handle_resellers))
+    .post(
+        RESELLER_INQUIRY_PATH,
+        post(handle_reseller_inquiry_post)
+            .layer(DefaultBodyLimit::max(RESELLER_INQUIRY_MAX_BODY_BYTES))
+            // Node has no GET route here: a GET is a page it does not have.
+            .get(handle_fallback),
+    )
+    .get("/about", get(handle_about))
+    .get("/trust", get(handle_trust))
+    // --- Data-backed product & tool pages ---
+    .get("/product/databases", get(handle_product_databases))
+    .get("/product/queues", get(handle_product_queues))
+    .get("/product/app-platforms", get(handle_product_app_platforms))
+    .get("/product/cloud", get(handle_product_cloud))
+    .get("/tool/mcp-server", get(handle_tool_mcp_server))
+    .get("/tool/cli", get(handle_tool_cli))
+    // --- Enterprise & Air-Gapped ---
+    .get("/enterprise/overview", get(handle_enterprise_overview))
+    .get(
+        "/enterprise/self-hosted",
+        get(handle_enterprise_self_hosted),
+    )
+    .get("/enterprise/air-gapped", get(handle_enterprise_air_gapped))
+    .air_gapped_topics(state.catalog)
+    // --- Compare & Integrations ---
+    .get("/compare", get(handle_compare_index))
+    .get("/compare/{product}", get(handle_compare_product))
+    .get("/integrations", get(handle_integrations_index))
+    .get(
+        "/integrations/opentelemetry/{framework}",
+        get(handle_otel_guide),
+    )
+    // --- Sitemaps, Blog RSS, IndexNow, Robots ---
+    .get("/sitemap.xml", get(handle_sitemap_index))
+    .get("/sitemap-pages.xml", get(handle_sitemap_pages))
+    .get("/sitemap-compare.xml", get(handle_sitemap_compare))
+    .get(
+        "/sitemap-integrations.xml",
+        get(handle_sitemap_integrations),
+    )
+    .answered_elsewhere("/sitemap-tags-{page}.xml")
+    .answered_elsewhere("/sitemap-blog-{page}.xml")
+    .get("/blog/rss.xml", get(handle_blog_main_rss))
+    .get(INDEXNOW_KEY_PATH, get(handle_indexnow_key))
+    .get("/robots.txt", get(handle_robots_txt));
 
     // Simple product, solution, and industry pages
     for &(route_path, tmpl) in SIMPLE_PRODUCT_ROUTES
@@ -533,7 +597,7 @@ pub fn build_home_router(state: Arc<HomeState>, runtime_state: RuntimeState) -> 
         .chain(SOLUTION_ROUTES.iter())
         .chain(INDUSTRY_ROUTES.iter())
     {
-        r = r.route(
+        r = r.get(
             route_path,
             get(move |State(st): State<Arc<HomeState>>| async move {
                 st.render_page(tmpl, route_path, Map::new())
@@ -544,7 +608,7 @@ pub fn build_home_router(state: Arc<HomeState>, runtime_state: RuntimeState) -> 
     // All 29 legal document pages
     for &section in LEGAL_SECTIONS {
         let route_path = format!("/legal/{section}");
-        r = r.route(
+        r = r.get(
             &route_path,
             get(move |State(st): State<Arc<HomeState>>| async move {
                 let mut extra = Map::new();
@@ -561,7 +625,7 @@ pub fn build_home_router(state: Arc<HomeState>, runtime_state: RuntimeState) -> 
 
     // All 29 explicit 301 short-path redirects
     for &(from, to) in EXPLICIT_REDIRECTS {
-        r = r.route(
+        r = r.get(
             from,
             get(move |uri: Uri| async move {
                 redirect_preserving_query(&uri, to, StatusCode::MOVED_PERMANENTLY)
@@ -569,16 +633,30 @@ pub fn build_home_router(state: Arc<HomeState>, runtime_state: RuntimeState) -> 
         );
     }
 
-    // Fallback handles dynamic `/*.md`, `/css/tailwind.<hash>.css`, `/img/product-icons.<hash>.svg`,
-    // `/sitemap-blog-<n>.xml`, `/sitemap-tags-<n>.xml` (410), static files, legacy 301s, and 404.
-    let home_router = r
+    // Fallback handles `/css/tailwind.<hash>.css`, `/img/product-icons.<hash>.svg`,
+    // `/sitemap-blog-<n>.xml`, `/sitemap-tags-<n>.xml` (410), static files, legacy 301s, and 404;
+    // `markdown_copy_middleware` the pages' Markdown copies (`/*.md`).
+    let HomeRoutes { router, express } = r;
+    let home_router = router
         .fallback(handle_fallback)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            markdown_copy_middleware,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_headers_middleware,
         ))
         .with_state(state);
-    build_runtime_router(runtime_state, home_router)
+    // Each request reaches the route Express would have given it (`routing.rs`), whatever
+    // the case of its path and with or without one trailing slash.
+    let express = Arc::new(express);
+    let app =
+        Router::new().fallback_service(home_router.map_request(move |mut request: AxumRequest| {
+            express.rewrite(&mut request);
+            request
+        }));
+    build_runtime_router(runtime_state, app)
 }
 
 /// Normalizes a `Host` header or configured `HOST` into a lower-case hostname without port or trailing dot.
@@ -1048,9 +1126,6 @@ async fn handle_enterprise_air_gapped_topic(
     State(st): State<Arc<HomeState>>,
     AxumPath(topic): AxumPath<String>,
 ) -> Response {
-    if let Some(stem) = topic.strip_suffix(".md") {
-        return serve_markdown_variant(&st, &format!("/enterprise/air-gapped/{stem}"));
-    }
     let Some(raw_content) = st.catalog.air_gapped.topics.get(&topic) else {
         return st.render_not_found();
     };
@@ -1079,9 +1154,6 @@ async fn handle_compare_product(
     State(st): State<Arc<HomeState>>,
     AxumPath(slug): AxumPath<String>,
 ) -> Response {
-    if let Some(stem) = slug.strip_suffix(".md") {
-        return serve_markdown_variant(&st, &format!("/compare/{stem}"));
-    }
     let Some(raw_locals) = st.catalog.compare_page_locals.get(&slug) else {
         return st.render_not_found();
     };
@@ -1122,9 +1194,6 @@ async fn handle_otel_guide(
     State(st): State<Arc<HomeState>>,
     AxumPath(framework): AxumPath<String>,
 ) -> Response {
-    if let Some(stem) = framework.strip_suffix(".md") {
-        return serve_markdown_variant(&st, &format!("/integrations/opentelemetry/{stem}"));
-    }
     let Some(raw_guide) = st.catalog.integrations.guide_pages.get(&framework) else {
         return st.render_not_found();
     };
@@ -1150,14 +1219,14 @@ async fn handle_otel_guide(
 // ============================================================================
 
 async fn handle_llms_txt(State(st): State<Arc<HomeState>>) -> Response {
-    let posts = st.blog.recent_blog_links();
-    let txt = st.catalog.llms_txt(&st.config.home_url, &posts);
+    let topics = st.blog.posts_by_topic();
+    let txt = st.catalog.llms_txt(&st.config.home_url, &topics);
     ai_text_response(txt, "text/plain; charset=utf-8")
 }
 
 async fn handle_llms_full_txt(State(st): State<Arc<HomeState>>) -> Response {
-    let posts = st.blog.recent_blog_links();
-    let txt = st.catalog.llms_full_txt(&st.config.home_url, &posts);
+    let topics = st.blog.posts_by_topic();
+    let txt = st.catalog.llms_full_txt(&st.config.home_url, &topics);
     ai_text_response(txt, "text/plain; charset=utf-8")
 }
 
@@ -1333,8 +1402,7 @@ async fn handle_blog_post_view(
     let Some(post) = st.blog.get_blog_post(&file) else {
         return st.render_not_found();
     };
-    let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
-    if client_prefers_markdown(accept) {
+    if client_prefers_markdown(accept_header(&headers).as_deref()) {
         return blog_post_markdown_response(&post, "private, max-age=600", true);
     }
     let related = st.blog.related_posts(&file);
@@ -1378,17 +1446,16 @@ fn blog_post_markdown_response(
     vary_accept: bool,
 ) -> Response {
     let md = render_blog_post_markdown(post);
-    // A post address that cannot be a header value (a control character) gets no Link.
-    let canonical_link =
-        HeaderValue::from_str(&format!("<{}>; rel=\"canonical\"", post.blog_url)).ok();
+    // As BlogAPI.ts writes it, through encodeURI: every character a header can carry.
+    let canonical_link = format!("<{}>; rel=\"canonical\"", encode_uri(&post.blog_url));
     (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
             (header::CACHE_CONTROL, cache_control),
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+            (header::LINK, canonical_link.as_str()),
         ],
-        canonical_link.map(|link| [(header::LINK, link)]),
         vary_accept.then_some([(header::VARY, "Accept")]),
         md,
     )
@@ -1459,16 +1526,17 @@ async fn handle_blog_list(State(st): State<Arc<HomeState>>, uri: Uri) -> Respons
     st.render_page("Blog/List.html.j2", "/blog", extra)
 }
 
+/// A tag's feed or page: Node's `/blog/tag/:tagSlug/rss.xml`, `/blog/tag/:tagSlug` and
+/// `/blog/tag/*` (the old links of a tag with a slash in it), which all come here once a
+/// request is written as its route (`routing.rs`) and each answers as this does.
 async fn handle_blog_tag_wildcard(
     State(st): State<Arc<HomeState>>,
     AxumPath(rest): AxumPath<String>,
     uri: Uri,
 ) -> Response {
-    let trimmed = rest.trim_start_matches('/');
-    if let Some(tag_part) = trimmed.strip_suffix("/rss.xml") {
-        serve_tag_feed(&st, tag_part, &uri)
-    } else {
-        serve_tag_page(&st, trimmed, &uri)
+    match rest.strip_suffix("/rss.xml") {
+        Some(tag) => serve_tag_feed(&st, tag, &uri),
+        None => serve_tag_page(&st, &rest, &uri),
     }
 }
 
@@ -1544,7 +1612,7 @@ fn serve_tag_page(st: &HomeState, text: &str, uri: &Uri) -> Response {
 }
 
 // ============================================================================
-// Fallback Handler: dynamic assets, sitemaps, `/*.md`, static, legacy 301, 404
+// Fallback Handler: dynamic assets, sitemaps, static, legacy 301, 404
 // ============================================================================
 
 async fn handle_fallback(
@@ -1572,47 +1640,36 @@ async fn handle_fallback(
     }
 
     // 3. Retired `/sitemap-tags-<n>.xml` -> 410 Gone
-    if let Some(rest) = path.strip_prefix("/sitemap-tags-") {
-        if rest.ends_with(".xml") {
-            return (
-                StatusCode::GONE,
-                [
-                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                    (header::HeaderName::from_static("x-robots-tag"), "noindex"),
-                ],
-                "This sitemap has been retired.",
-            )
-                .into_response();
+    if sitemap_page(path, "/sitemap-tags-").is_some() {
+        return (
+            StatusCode::GONE,
+            [
+                (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                (header::HeaderName::from_static("x-robots-tag"), "noindex"),
+            ],
+            "This sitemap has been retired.",
+        )
+            .into_response();
+    }
+
+    // 4. Paginated `/sitemap-blog-<n>.xml`: the page as Node's `parseInt` read it.
+    if let Some(page) = sitemap_page(path, "/sitemap-blog-") {
+        let page = js::parse_int(&percent_decode_str(page).decode_utf8_lossy());
+        if page.is_nan() || page < 1.0 {
+            return (StatusCode::NOT_FOUND, Html("Invalid sitemap page")).into_response();
         }
+        // `as` saturates: a page past the last has no sitemap.
+        let page = page as usize;
+        return match st
+            .feeds
+            .blog_sitemap_xml(&st.config.home_url, &st.blog, page)
+        {
+            Some(xml) => xml_response(xml, "text/xml", false),
+            None => (StatusCode::NOT_FOUND, Html("Sitemap page not found")).into_response(),
+        };
     }
 
-    // 4. Paginated `/sitemap-blog-<n>.xml`
-    if let Some(rest) = path.strip_prefix("/sitemap-blog-") {
-        if let Some(num_str) = rest.strip_suffix(".xml") {
-            let Ok(page) = num_str.parse::<usize>() else {
-                return (StatusCode::NOT_FOUND, "Invalid sitemap page").into_response();
-            };
-            if page < 1 {
-                return (StatusCode::NOT_FOUND, "Invalid sitemap page").into_response();
-            }
-            return match st
-                .feeds
-                .blog_sitemap_xml(&st.config.home_url, &st.blog, page)
-            {
-                Some(xml) => xml_response(xml, "text/xml", false),
-                None => (StatusCode::NOT_FOUND, "Sitemap page not found").into_response(),
-            };
-        }
-    }
-
-    // 5. Dynamic `/*.md` AI Markdown mirrors (`X-Robots-Tag: noindex`)
-    if (method == Method::GET || method == Method::HEAD) && path.len() > 3 && path.ends_with(".md")
-    {
-        let page_path = &path[..path.len() - 3];
-        return serve_markdown_variant(&st, page_path);
-    }
-
-    // 6. Static files under `packages/Home/Static`
+    // 5. Static files under `packages/Home/Static`
     if method == Method::GET || method == Method::HEAD {
         let ver_query = uri
             .query()
@@ -1622,15 +1679,40 @@ async fn handle_fallback(
         }
     }
 
-    // 7. Retired legacy URLs -> 301 preserving query string
+    // 6. Retired legacy URLs -> 301 preserving query string
     if method == Method::GET || method == Method::HEAD {
         if let Some(target) = legacy_redirect_target(path) {
             return redirect_preserving_query(&uri, target, StatusCode::MOVED_PERMANENTLY);
         }
     }
 
-    // 8. 404 Not Found HTML page
+    // 7. 404 Not Found HTML page
     st.render_not_found()
+}
+
+/// The page of a `{prefix}:page.xml` sitemap's path, as Express's route reads it: the
+/// text before its last `.xml`, at least a character and no slash.
+fn sitemap_page<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    path.strip_prefix(prefix)?
+        .strip_suffix(".xml")
+        .filter(|page| !page.is_empty() && !page.contains('/'))
+}
+
+/// Answers a request Node's server answered with its route for the pages' Markdown copies
+/// (`/^\/.+\.md$/`), whatever route after that one it would reach here: with the copy of
+/// the page at its path without `.md`.
+async fn markdown_copy_middleware(
+    State(st): State<Arc<HomeState>>,
+    request: AxumRequest,
+    next: Next,
+) -> Response {
+    let path = request.uri().path();
+    match path.strip_suffix(".md") {
+        Some(page_path) if request.extensions().get::<MarkdownCopy>().is_some() => {
+            serve_markdown_variant(&st, page_path)
+        }
+        _ => next.run(request).await,
+    }
 }
 
 fn serve_markdown_variant(st: &HomeState, page_path: &str) -> Response {
@@ -2986,6 +3068,342 @@ mod tests {
         Ok(())
     }
 
+    /// A blog of two posts on the OpenTelemetry topic, the newer on another topic's tag too.
+    fn agent_blog(dir: &std::path::Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let blog_dir = dir.join("blog");
+        for post in ["2026-10-01-otel-rust", "2026-10-02-collector"] {
+            std::fs::create_dir_all(blog_dir.join("posts").join(post))?;
+            std::fs::write(
+                blog_dir.join("posts").join(post).join("README.md"),
+                format!("# {post}\n\nBody of {post}.\n"),
+            )?;
+        }
+        let blogs_json = serde_json::to_string(&json!([
+            {
+                "post": "2026-10-01-otel-rust",
+                "title": "Rust OpenTelemetry Guide",
+                "description": "Fast tracing",
+                "tags": ["Rust", "OpenTelemetry"],
+                "authorGitHubUsername": "alice"
+            },
+            {
+                "post": "2026-10-02-collector",
+                "title": "Collector pipelines",
+                "description": "Receivers to exporters",
+                "tags": ["OpenTelemetry Collector", "Kubernetes"],
+                "authorGitHubUsername": "alice"
+            }
+        ]))?;
+        std::fs::write(blog_dir.join("Blogs.json"), blogs_json)?;
+        Ok(blog_dir)
+    }
+
+    /// `uri` asked for with these `Accept` lines.
+    async fn get_accepting(
+        app: &Router,
+        uri: &str,
+        accept: &[&str],
+    ) -> Result<(StatusCode, HeaderMap, String), Box<dyn std::error::Error>> {
+        let mut request = Request::builder().uri(uri);
+        for line in accept {
+            request = request.header(header::ACCEPT, *line);
+        }
+        let resp = app.clone().oneshot(request.body(Body::empty())?).await?;
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = resp.into_body().collect().await?.to_bytes();
+        Ok((
+            status,
+            headers,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        ))
+    }
+
+    #[tokio::test]
+    async fn llms_txt_lists_the_posts_by_topic_with_their_markdown_copies(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let blog_root = agent_blog(dir.path())?;
+        let state = HomeState::new(HomeServerConfig {
+            blog_root,
+            ..HomeServerConfig::default()
+        })?;
+        let app = open_app(state);
+
+        // As Node's generateLlmsTxt and generateLlmsFullTxt list them: newest first.
+        let topic = "## Blog: OpenTelemetry\n\n\
+            - [Collector pipelines](https://oneuptime.com/blog/post/2026-10-02-collector/view): \
+            Receivers to exporters ([Markdown](https://oneuptime.com/blog/post/2026-10-02-collector/markdown))\n\
+            - [Rust OpenTelemetry Guide](https://oneuptime.com/blog/post/2026-10-01-otel-rust/view): \
+            Fast tracing ([Markdown](https://oneuptime.com/blog/post/2026-10-01-otel-rust/markdown))";
+        let (status, _, llms) = get_text(&app, "/llms.txt").await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(llms.contains(&format!(
+            "\n\n## Blog\n\n- [All posts](https://oneuptime.com/blog): every post, newest first\n\n{topic}\n\n## Optional\n"
+        )));
+        let (_, _, full) = get_text(&app, "/llms-full.txt").await?;
+        assert!(full.ends_with(&format!("{topic}\n")));
+        Ok(())
+    }
+
+    /// Each request reaches the route Express gave it, whatever the case of its path and
+    /// with one trailing slash or none: Node's server's answers, status, `Location` and
+    /// type, to each (its post and tag here this fixture's).
+    #[tokio::test]
+    async fn a_request_reaches_the_route_express_gave_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempdir()?;
+        let blog_root = agent_blog(dir.path())?;
+        let state = HomeState::new(HomeServerConfig {
+            blog_root,
+            ..HomeServerConfig::default()
+        })?;
+        let app = open_app(state);
+
+        let node_answers: &[(&str, StatusCode, Option<&str>, &str)] = &[
+            (
+                "/Demo/?utm_source=x",
+                StatusCode::MOVED_PERMANENTLY,
+                Some("/enterprise/demo?utm_source=x"),
+                "",
+            ),
+            (
+                "/DEMO",
+                StatusCode::MOVED_PERMANENTLY,
+                Some("/enterprise/demo"),
+                "",
+            ),
+            ("/demo//", StatusCode::NOT_FOUND, None, "text/html"),
+            ("/PRICING/", StatusCode::OK, None, "text/html"),
+            ("/Pricing/?a=1", StatusCode::OK, None, "text/html"),
+            ("//", StatusCode::NOT_FOUND, None, "text/html"),
+            (
+                "/blog/post/2026-10-01-otel-rust/VIEW",
+                StatusCode::OK,
+                None,
+                "text/html",
+            ),
+            (
+                "/BLOG/POST/2026-10-01-otel-rust/view/",
+                StatusCode::OK,
+                None,
+                "text/html",
+            ),
+            (
+                "/BLOG/TAG/OPENTELEMETRY/RSS.XML",
+                StatusCode::MOVED_PERMANENTLY,
+                Some("/blog/tag/opentelemetry/rss.xml"),
+                "",
+            ),
+            (
+                "/blog/tag/opentelemetry/RSS.XML/",
+                StatusCode::OK,
+                None,
+                "application/rss+xml",
+            ),
+            (
+                "/blog/tag/opentelemetry/rss.xml/",
+                StatusCode::OK,
+                None,
+                "application/rss+xml",
+            ),
+            (
+                "/Blog/Tag/OpenTelemetry/",
+                StatusCode::MOVED_PERMANENTLY,
+                Some("/blog/tag/opentelemetry"),
+                "",
+            ),
+            (
+                "/compare/datadog.md/",
+                StatusCode::NOT_FOUND,
+                None,
+                "text/html",
+            ),
+            (
+                "/Compare/datadog.md",
+                StatusCode::NOT_FOUND,
+                None,
+                "text/plain",
+            ),
+            (
+                "/compare/datadog.MD",
+                StatusCode::NOT_FOUND,
+                None,
+                "text/html",
+            ),
+            (
+                "/COMPARE/DATADOG/",
+                StatusCode::NOT_FOUND,
+                None,
+                "text/html",
+            ),
+            (
+                "/sitemap-tags-a/b.xml",
+                StatusCode::NOT_FOUND,
+                None,
+                "text/html",
+            ),
+            ("/SITEMAP-TAGS-1.XML/", StatusCode::GONE, None, "text/plain"),
+            (
+                "/sitemap-tags-.xml",
+                StatusCode::NOT_FOUND,
+                None,
+                "text/html",
+            ),
+            ("/sitemap-blog-1abc.xml", StatusCode::OK, None, "text/xml"),
+            ("/sitemap-blog-%31.xml", StatusCode::OK, None, "text/xml"),
+            ("/SITEMAP-BLOG-1.XML/", StatusCode::OK, None, "text/xml"),
+            (
+                "/sitemap-blog-0.xml",
+                StatusCode::NOT_FOUND,
+                None,
+                "text/html",
+            ),
+            (
+                "/sitemap-blog-abc.xml",
+                StatusCode::NOT_FOUND,
+                None,
+                "text/html",
+            ),
+            (
+                "/resellers/contact",
+                StatusCode::NOT_FOUND,
+                None,
+                "text/html",
+            ),
+            (
+                "/Resellers/Contact/",
+                StatusCode::NOT_FOUND,
+                None,
+                "text/html",
+            ),
+            (
+                "/ENTERPRISE/AIR-GAPPED/OBSERVABILITY",
+                StatusCode::OK,
+                None,
+                "text/html",
+            ),
+            (
+                "/enterprise/air-gapped/Observability/",
+                StatusCode::OK,
+                None,
+                "text/html",
+            ),
+            (
+                "/Integrations/OpenTelemetry",
+                StatusCode::MOVED_PERMANENTLY,
+                Some("/integrations"),
+                "",
+            ),
+            ("/LEGAL/TERMS/", StatusCode::OK, None, "text/html"),
+            (
+                "/Legal/?x=1",
+                StatusCode::MOVED_PERMANENTLY,
+                Some("/legal/terms?x=1"),
+                "",
+            ),
+            ("/Blog/", StatusCode::OK, None, "text/html"),
+            ("/LLMS.TXT", StatusCode::OK, None, "text/plain"),
+            ("/Robots.txt/", StatusCode::OK, None, "text/plain"),
+        ];
+        for &(path, status, location, content_type) in node_answers {
+            let (answer, headers, body) = get_text(&app, path).await?;
+            assert_eq!(answer, status, "{path}");
+            assert_eq!(
+                headers
+                    .get(header::LOCATION)
+                    .and_then(|value| value.to_str().ok()),
+                location,
+                "{path}"
+            );
+            if !content_type.is_empty() {
+                let answered = headers
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default();
+                assert!(answered.starts_with(content_type), "{path}: {answered}");
+            }
+            if path.contains("AIR-GAPPED") || path.contains("air-gapped") {
+                assert!(
+                    body.contains(r#"<html lang="en" id="air-gapped-topic">"#),
+                    "{path}"
+                );
+            }
+        }
+        for (path, body) in [
+            ("/sitemap-blog-0.xml", "Invalid sitemap page"),
+            ("/sitemap-blog-abc.xml", "Invalid sitemap page"),
+            (
+                "/Compare/datadog.md",
+                "No markdown variant for this page. See /llms.txt for available content.",
+            ),
+        ] {
+            assert_eq!(get_text(&app, path).await?.2, body, "{path}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_post_s_page_answers_markdown_to_whoever_asks_for_it_first(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let blog_root = agent_blog(dir.path())?;
+        let state = HomeState::new(HomeServerConfig {
+            blog_root,
+            ..HomeServerConfig::default()
+        })?;
+        let app = open_app(state);
+
+        // The e2e's agent asks for Markdown first; Express gives it Markdown.
+        let page = "/blog/post/2026-10-01-otel-rust/view";
+        for accept in [
+            &["text/markdown, text/html, */*"][..],
+            &["text/html;q=0.5", "text/markdown"][..],
+        ] {
+            let (status, headers, body) = get_accepting(&app, page, accept).await?;
+            assert_eq!(status, StatusCode::OK, "{accept:?}");
+            let header_of = |name: HeaderName| {
+                headers
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string)
+            };
+            assert_eq!(
+                header_of(header::CONTENT_TYPE).as_deref(),
+                Some("text/markdown; charset=utf-8")
+            );
+            assert_eq!(
+                header_of(header::LINK).as_deref(),
+                Some("<https://oneuptime.com/blog/post/2026-10-01-otel-rust/view>; rel=\"canonical\"")
+            );
+            assert_eq!(header_of(header::VARY).as_deref(), Some("Accept"));
+            assert_eq!(
+                header_of(header::CACHE_CONTROL).as_deref(),
+                Some("private, max-age=600")
+            );
+            assert!(body.starts_with("# Rust OpenTelemetry Guide\n"));
+            assert!(body.contains(
+                "\n- Canonical: https://oneuptime.com/blog/post/2026-10-01-otel-rust/view\n"
+            ));
+        }
+
+        // A browser, and a client that takes anything, get the page.
+        for accept in [
+            &["text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"][..],
+            &["*/*"][..],
+            &[][..],
+        ] {
+            let (status, headers, body) = get_accepting(&app, page, accept).await?;
+            assert_eq!(status, StatusCode::OK, "{accept:?}");
+            assert!(body.contains("<html"), "{accept:?}");
+            assert_eq!(
+                headers.get(header::VARY).and_then(|v| v.to_str().ok()),
+                Some("Accept")
+            );
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_configured_file_that_is_missing_is_a_404() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -3000,7 +3418,7 @@ mod tests {
     }
 
     #[test]
-    fn a_post_address_that_cannot_be_a_header_gets_no_canonical_link() {
+    fn a_post_address_goes_into_its_canonical_link_as_encode_uri_writes_it() {
         let post = BlogPost {
             title: "T".into(),
             description: "D".into(),
@@ -3008,7 +3426,7 @@ mod tests {
             file_name: "odd".into(),
             tags: vec![],
             post_date: "2026-10-01".into(),
-            blog_url: "https://oneuptime.com/blog/post/odd\u{1}/view".into(),
+            blog_url: "https://oneuptime.com/blog/post/odd \u{1}\u{e9}/view".into(),
             contributors: vec![],
             html_body: String::new(),
             markdown_body: "Body".into(),
@@ -3021,7 +3439,13 @@ mod tests {
         };
         let resp = blog_post_markdown_response(&post, "no-store", true);
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(resp.headers().get(header::LINK).is_none());
+        // BlogAPI.ts: `<${encodeURI(blogPost.blogUrl)}>; rel="canonical"`.
+        assert_eq!(
+            resp.headers()
+                .get(header::LINK)
+                .and_then(|v| v.to_str().ok()),
+            Some("<https://oneuptime.com/blog/post/odd%20%01%C3%A9/view>; rel=\"canonical\"")
+        );
         assert_eq!(
             resp.headers()
                 .get(header::VARY)

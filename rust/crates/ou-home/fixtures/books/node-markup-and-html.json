@@ -1,0 +1,1605 @@
+{
+ "decodeEntities": [
+  [
+   "plain text",
+   "plain text"
+  ],
+  [
+   "&amp;&lt;&gt;&quot;&apos;",
+   "&<>\"'"
+  ],
+  [
+   "&nbsp;&mdash;&hellip;&Prime;&prime;&shy;&zwj;",
+   " —…″′­‍"
+  ],
+  [
+   "&AMP;",
+   "&AMP;"
+  ],
+  [
+   "&#65;&#x41;&#X41;&#x1F600;",
+   "AAA😀"
+  ],
+  [
+   "&#0;|&#1;|&#9;&#10;&#13;|&#x7f;|&#xD800;|&#x110000;|&#1114112;",
+   "�|�|\t\n\r||�|�|�"
+  ],
+  [
+   "&#12345678;",
+   "&#12345678;"
+  ],
+  [
+   "&#x1234567;",
+   "&#x1234567;"
+  ],
+  [
+   "&#;&#x;&;&a;",
+   "&#;&#x;&;&a;"
+  ],
+  [
+   "&ab;",
+   "&ab;"
+  ],
+  [
+   "&abcdefghijklmnopqrstuvwxyzabcdef;",
+   "&abcdefghijklmnopqrstuvwxyzabcdef;"
+  ],
+  [
+   "&abcdefghijklmnopqrstuvwxyzabcdefg;",
+   "&abcdefghijklmnopqrstuvwxyzabcdefg;"
+  ],
+  [
+   "&1abc;",
+   "&1abc;"
+  ],
+  [
+   "a & b",
+   "a & b"
+  ],
+  [
+   "&&amp;",
+   "&&"
+  ],
+  [
+   "&amp",
+   "&amp"
+  ],
+  [
+   "&amp;amp;",
+   "&amp;"
+  ],
+  [
+   "&constructor;&toString;&__proto__;",
+   "&constructor;&toString;&__proto__;"
+  ],
+  [
+   "&#x00041;&#0000065;",
+   "AA"
+  ],
+  [
+   "&euro;5 x&#x20AC;y",
+   "€5 x€y"
+  ],
+  [
+   "&#xd7ff;&#xFFFE;&#x10FFFF;",
+   "퟿￾􏿿"
+  ],
+  [
+   "&#xg1;&#x-1;&#+65;",
+   "&#xg1;&#x-1;&#+65;"
+  ],
+  [
+   "café &copy; 中",
+   "café © 中"
+  ],
+  [
+   "&amp;|&lt;|&gt;|&quot;|&apos;|&nbsp;|&shy;|&copy;|&reg;|&trade;|&deg;|&plusmn;|&times;|&divide;|&middot;|&para;|&sect;|&laquo;|&raquo;|&lsquo;|&rsquo;|&sbquo;|&ldquo;|&rdquo;|&bdquo;|&ndash;|&mdash;|&hellip;|&bull;|&prime;|&Prime;|&euro;|&pound;|&yen;|&cent;|&larr;|&rarr;|&uarr;|&darr;|&harr;|&le;|&ge;|&ne;|&asymp;|&minus;|&frac12;|&frac14;|&frac34;|&sup2;|&sup3;|&micro;|&thinsp;|&ensp;|&emsp;|&zwnj;|&zwj;|&alpha;|&hearts;|&Amp;|&NBSP;|&Euro;|&PRIME;|&eacute;|&ZWJ;",
+   "&|<|>|\"|'| |­|©|®|™|°|±|×|÷|·|¶|§|«|»|‘|’|‚|“|”|„|–|—|…|•|′|″|€|£|¥|¢|←|→|↑|↓|↔|≤|≥|≠|≈|−|½|¼|¾|²|³|µ| | | |‌|‍|&alpha;|&hearts;|&Amp;|&NBSP;|&Euro;|&PRIME;|&eacute;|&ZWJ;"
+  ]
+ ],
+ "escapeHtml": [
+  [
+   "a & b < c > d \" e ' f",
+   "a &amp; b &lt; c &gt; d &quot; e &#39; f"
+  ],
+  [
+   "&amp;",
+   "&amp;amp;"
+  ],
+  [
+   "café 中",
+   "café 中"
+  ]
+ ],
+ "tokenize": [
+  [
+   "<p>Hello <b>world</b></p>",
+   [
+    {
+     "type": "open",
+     "name": "p",
+     "qualifiedName": "p",
+     "attributes": {},
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "Hello "
+    },
+    {
+     "type": "open",
+     "name": "b",
+     "qualifiedName": "b",
+     "attributes": {},
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "world"
+    },
+    {
+     "type": "close",
+     "name": "b",
+     "qualifiedName": "b"
+    },
+    {
+     "type": "close",
+     "name": "p",
+     "qualifiedName": "p"
+    }
+   ]
+  ],
+  [
+   "",
+   []
+  ],
+  [
+   "a &amp; b",
+   [
+    {
+     "type": "text",
+     "text": "a & b"
+    }
+   ]
+  ],
+  [
+   "<a href=\"x\" title='y' data=z checked>t</a>",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "href": "x",
+      "title": "y",
+      "data": "z",
+      "checked": ""
+     },
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "t"
+    },
+    {
+     "type": "close",
+     "name": "a",
+     "qualifiedName": "a"
+    }
+   ]
+  ],
+  [
+   "<P CLASS=\"a\" Class=\"b\">x</P>",
+   [
+    {
+     "type": "open",
+     "name": "p",
+     "qualifiedName": "p",
+     "attributes": {
+      "class": "a"
+     },
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "x"
+    },
+    {
+     "type": "close",
+     "name": "p",
+     "qualifiedName": "p"
+    }
+   ]
+  ],
+  [
+   "<a title=\"a&amp;b &lt;c&gt;\">",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "title": "a&b <c>"
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<a title=\"a>b\" alt='c>d'>x</a>",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "title": "a>b",
+      "alt": "c>d"
+     },
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "x"
+    },
+    {
+     "type": "close",
+     "name": "a",
+     "qualifiedName": "a"
+    }
+   ]
+  ],
+  [
+   "<br/><br /><hr / ><img src=\"a/\"/><a href=x/>",
+   [
+    {
+     "type": "open",
+     "name": "br",
+     "qualifiedName": "br",
+     "attributes": {},
+     "selfClosing": true
+    },
+    {
+     "type": "open",
+     "name": "br",
+     "qualifiedName": "br",
+     "attributes": {},
+     "selfClosing": true
+    },
+    {
+     "type": "open",
+     "name": "hr",
+     "qualifiedName": "hr",
+     "attributes": {},
+     "selfClosing": true
+    },
+    {
+     "type": "open",
+     "name": "img",
+     "qualifiedName": "img",
+     "attributes": {
+      "src": "a/"
+     },
+     "selfClosing": true
+    },
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "href": "x"
+     },
+     "selfClosing": true
+    }
+   ]
+  ],
+  [
+   "<epub:switch><dc:Title>t</dc:Title></epub:switch>",
+   [
+    {
+     "type": "open",
+     "name": "switch",
+     "qualifiedName": "epub:switch",
+     "attributes": {},
+     "selfClosing": false
+    },
+    {
+     "type": "open",
+     "name": "title",
+     "qualifiedName": "dc:title",
+     "attributes": {},
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "t"
+    },
+    {
+     "type": "close",
+     "name": "title",
+     "qualifiedName": "dc:title"
+    },
+    {
+     "type": "close",
+     "name": "switch",
+     "qualifiedName": "epub:switch"
+    }
+   ]
+  ],
+  [
+   "<!DOCTYPE html><?xml version=\"1.0\"?><!-- c --><p>x</p>",
+   [
+    {
+     "type": "open",
+     "name": "p",
+     "qualifiedName": "p",
+     "attributes": {},
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "x"
+    },
+    {
+     "type": "close",
+     "name": "p",
+     "qualifiedName": "p"
+    }
+   ]
+  ],
+  [
+   "a<!-- <b>no</b> -->b",
+   [
+    {
+     "type": "text",
+     "text": "ab"
+    }
+   ]
+  ],
+  [
+   "a<!-- x --> y -->b",
+   [
+    {
+     "type": "text",
+     "text": "a y -->b"
+    }
+   ]
+  ],
+  [
+   "a<!-- unterminated",
+   [
+    {
+     "type": "text",
+     "text": "a"
+    }
+   ]
+  ],
+  [
+   "<![CDATA[<b>&amp;</b>]]>tail",
+   [
+    {
+     "type": "text",
+     "text": "<b>&amp;</b>tail"
+    }
+   ]
+  ],
+  [
+   "<![CDATA[unterminated &lt;",
+   [
+    {
+     "type": "text",
+     "text": "unterminated &lt;"
+    }
+   ]
+  ],
+  [
+   "a < b",
+   [
+    {
+     "type": "text",
+     "text": "a < b"
+    }
+   ]
+  ],
+  [
+   "a <3 b",
+   [
+    {
+     "type": "text",
+     "text": "a <3 b"
+    }
+   ]
+  ],
+  [
+   "</ p>",
+   [
+    {
+     "type": "text",
+     "text": "</ p>"
+    }
+   ]
+  ],
+  [
+   "<>",
+   [
+    {
+     "type": "text",
+     "text": "<>"
+    }
+   ]
+  ],
+  [
+   "a<",
+   [
+    {
+     "type": "text",
+     "text": "a<"
+    }
+   ]
+  ],
+  [
+   "x</>y",
+   [
+    {
+     "type": "text",
+     "text": "x</>y"
+    }
+   ]
+  ],
+  [
+   "<p>ok</p><unterminated attr=\"x",
+   [
+    {
+     "type": "open",
+     "name": "p",
+     "qualifiedName": "p",
+     "attributes": {},
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "ok"
+    },
+    {
+     "type": "close",
+     "name": "p",
+     "qualifiedName": "p"
+    }
+   ]
+  ],
+  [
+   "<p>ok<p",
+   [
+    {
+     "type": "open",
+     "name": "p",
+     "qualifiedName": "p",
+     "attributes": {},
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "ok"
+    }
+   ]
+  ],
+  [
+   "x<!-- c -->y",
+   [
+    {
+     "type": "text",
+     "text": "xy"
+    }
+   ]
+  ],
+  [
+   "<a x = \"1\" y= '2' z =3 w>",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "x": "1",
+      "y": "2",
+      "z": "3",
+      "w": ""
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<a b=\"unclosed>more text",
+   []
+  ],
+  [
+   "<a b=c=d e=>",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "b": "c",
+      "d": "",
+      "e": ""
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<a =x>",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "x": ""
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<a \"x\">",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "x": ""
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<a b=`c`>",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "b": "",
+      "`c`": ""
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<a b=\"x\"c=\"y\">",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "b": "x",
+      "c": "y"
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa x='1'>t</aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>",
+   [
+    {
+     "type": "open",
+     "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "qualifiedName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "attributes": {
+      "aa": "",
+      "x": "1"
+     },
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "t"
+    },
+    {
+     "type": "close",
+     "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "qualifiedName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   ]
+  ],
+  [
+   "<a b=\"1\">",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "b": "1"
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<?php echo 1 ?>text",
+   [
+    {
+     "type": "text",
+     "text": "text"
+    }
+   ]
+  ],
+  [
+   "<!unterminated",
+   []
+  ],
+  [
+   "<?pi",
+   []
+  ],
+  [
+   "<p\n class=\"x\"\n>y</p>",
+   [
+    {
+     "type": "open",
+     "name": "p",
+     "qualifiedName": "p",
+     "attributes": {
+      "class": "x"
+     },
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "y"
+    },
+    {
+     "type": "close",
+     "name": "p",
+     "qualifiedName": "p"
+    }
+   ]
+  ],
+  [
+   "<a title=\"&#x26;&#38;\">",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "title": "&&"
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<a href=\"x\" HREF=\"y\">",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "href": "x"
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<p>&unknown; &amp;</p>",
+   [
+    {
+     "type": "open",
+     "name": "p",
+     "qualifiedName": "p",
+     "attributes": {},
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "&unknown; &"
+    },
+    {
+     "type": "close",
+     "name": "p",
+     "qualifiedName": "p"
+    }
+   ]
+  ],
+  [
+   "<a b='1' / >",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "b": "1"
+     },
+     "selfClosing": true
+    }
+   ]
+  ],
+  [
+   "<a b=\"\"/>",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "b": ""
+     },
+     "selfClosing": true
+    }
+   ]
+  ],
+  [
+   "<a b='x\"y'>",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "b": "x\"y"
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<a b=\"1\">",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "b": "1"
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<x:y:z a:b=\"1\">",
+   [
+    {
+     "type": "open",
+     "name": "z",
+     "qualifiedName": "x:y:z",
+     "attributes": {
+      "a:b": "1"
+     },
+     "selfClosing": false
+    }
+   ]
+  ],
+  [
+   "<a.b-c_d>t</a.b-c_d>",
+   [
+    {
+     "type": "open",
+     "name": "a.b-c_d",
+     "qualifiedName": "a.b-c_d",
+     "attributes": {},
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "t"
+    },
+    {
+     "type": "close",
+     "name": "a.b-c_d",
+     "qualifiedName": "a.b-c_d"
+    }
+   ]
+  ],
+  [
+   "<p>café 中</p>",
+   [
+    {
+     "type": "open",
+     "name": "p",
+     "qualifiedName": "p",
+     "attributes": {},
+     "selfClosing": false
+    },
+    {
+     "type": "text",
+     "text": "café 中"
+    },
+    {
+     "type": "close",
+     "name": "p",
+     "qualifiedName": "p"
+    }
+   ]
+  ],
+  [
+   "<a b=\"1\" />",
+   [
+    {
+     "type": "open",
+     "name": "a",
+     "qualifiedName": "a",
+     "attributes": {
+      "b": "1"
+     },
+     "selfClosing": true
+    }
+   ]
+  ]
+ ],
+ "tree": [
+  [
+   "<a><b>1</b><b>2<c/>3</b></a>",
+   {
+    "name": "#root",
+    "qualifiedName": "#root",
+    "attributes": {},
+    "children": [
+     {
+      "name": "a",
+      "qualifiedName": "a",
+      "attributes": {},
+      "children": [
+       {
+        "name": "b",
+        "qualifiedName": "b",
+        "attributes": {},
+        "children": [
+         "1"
+        ]
+       },
+       {
+        "name": "b",
+        "qualifiedName": "b",
+        "attributes": {},
+        "children": [
+         "2",
+         {
+          "name": "c",
+          "qualifiedName": "c",
+          "attributes": {},
+          "children": []
+         },
+         "3"
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  [
+   "<package><meta property=\"x\">text</meta></package>",
+   {
+    "name": "#root",
+    "qualifiedName": "#root",
+    "attributes": {},
+    "children": [
+     {
+      "name": "package",
+      "qualifiedName": "package",
+      "attributes": {},
+      "children": [
+       {
+        "name": "meta",
+        "qualifiedName": "meta",
+        "attributes": {
+         "property": "x"
+        },
+        "children": [
+         "text"
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  [
+   "<a><b></a>c",
+   {
+    "name": "#root",
+    "qualifiedName": "#root",
+    "attributes": {},
+    "children": [
+     {
+      "name": "a",
+      "qualifiedName": "a",
+      "attributes": {},
+      "children": [
+       {
+        "name": "b",
+        "qualifiedName": "b",
+        "attributes": {},
+        "children": []
+       }
+      ]
+     },
+     "c"
+    ]
+   }
+  ],
+  [
+   "</x><a>1</a>",
+   {
+    "name": "#root",
+    "qualifiedName": "#root",
+    "attributes": {},
+    "children": [
+     {
+      "name": "a",
+      "qualifiedName": "a",
+      "attributes": {},
+      "children": [
+       "1"
+      ]
+     }
+    ]
+   }
+  ],
+  [
+   "<x:a><y:a>1</x:a>2",
+   {
+    "name": "#root",
+    "qualifiedName": "#root",
+    "attributes": {},
+    "children": [
+     {
+      "name": "a",
+      "qualifiedName": "x:a",
+      "attributes": {},
+      "children": [
+       {
+        "name": "a",
+        "qualifiedName": "y:a",
+        "attributes": {},
+        "children": [
+         "1"
+        ]
+       }
+      ]
+     },
+     "2"
+    ]
+   }
+  ],
+  [
+   "<a><b>",
+   {
+    "name": "#root",
+    "qualifiedName": "#root",
+    "attributes": {},
+    "children": [
+     {
+      "name": "a",
+      "qualifiedName": "a",
+      "attributes": {},
+      "children": [
+       {
+        "name": "b",
+        "qualifiedName": "b",
+        "attributes": {},
+        "children": []
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  [
+   "<?xml version=\"1.0\"?><root>t<!-- c --><br>after</root>",
+   {
+    "name": "#root",
+    "qualifiedName": "#root",
+    "attributes": {},
+    "children": [
+     {
+      "name": "root",
+      "qualifiedName": "root",
+      "attributes": {},
+      "children": [
+       "t",
+       {
+        "name": "br",
+        "qualifiedName": "br",
+        "attributes": {},
+        "children": [
+         "after"
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ ],
+ "normalizeWhitespace": [
+  [
+   "  a \n\t b  c  ",
+   "a b c"
+  ],
+  [
+   "",
+   ""
+  ],
+  [
+   "   ",
+   ""
+  ],
+  [
+   "one",
+   "one"
+  ],
+  [
+   "﻿x　yz",
+   "x yz"
+  ]
+ ],
+ "sanitize": [
+  [
+   "<html><head><title>T</title><style>x</style></head><body><h1 id=\"top\" class=\"Chapter title\">Move 01</h1><p>Text <em>em</em></p></body></html>",
+   "<h1 class=\"bk-chapter bk-title\" id=\"bk-s1--top\">Move 01</h1><p>Text <em>em</em></p>"
+  ],
+  [
+   "<article><aside><b>b</b><blockquote>q</blockquote><caption>c</caption><cite>c</cite><code>c</code><dl><dt>t</dt><dd>d</dd></dl><del>d</del><dfn>d</dfn><div>d</div><figure><figcaption>f</figcaption></figure><footer>f</footer><h2>h</h2><h3>h</h3><h4>h</h4><h5>h</h5><h6>h</h6><header>h</header><i>i</i><ins>i</ins><kbd>k</kbd><mark>m</mark><pre>p</pre><q>q</q><s>s</s><samp>s</samp><section>s</section><small>s</small><span>s</span><strong>s</strong><sub>s</sub><sup>s</sup><u>u</u><var>v</var><table><caption>c</caption><thead><tr><th>h</th></tr></thead><tbody><tr><td>d</td></tr></tbody><tfoot><tr><td>f</td></tr></tfoot></table><ul><li>l</li></ul></aside></article>",
+   "<article><aside><b>b</b><blockquote>q</blockquote><caption>c</caption><cite>c</cite><code>c</code><dl><dt>t</dt><dd>d</dd></dl><del>d</del><dfn>d</dfn><div>d</div><figure><figcaption>f</figcaption></figure><footer>f</footer><h2>h</h2><h3>h</h3><h4>h</h4><h5>h</h5><h6>h</h6><header>h</header><i>i</i><ins>i</ins><kbd>k</kbd><mark>m</mark><pre>p</pre><q>q</q><s>s</s><samp>s</samp><section>s</section><small>s</small><span>s</span><strong>s</strong><sub>s</sub><sup>s</sup><u>u</u><var>v</var><table><caption>c</caption><thead><tr><th>h</th></tr></thead><tbody><tr><td>d</td></tr></tbody><tfoot><tr><td>f</td></tr></tfoot></table><ul><li>l</li></ul></aside></article>"
+  ],
+  [
+   "  \n<p>trim</p>  ",
+   "<p>trim</p>"
+  ],
+  [
+   "<p>a &lt; b &amp; c \"q\" 'a' &#x3C;script&#x3E;</p>",
+   "<p>a &lt; b &amp; c &quot;q&quot; &#39;a&#39; &lt;script&gt;</p>"
+  ],
+  [
+   "<p>a<br>b<br/>c<hr class=\"x\" id=\"h\">d</p></br>",
+   "<p>a<br>b<br>c<hr class=\"bk-x\" id=\"bk-s1--h\">d</p>"
+  ],
+  [
+   "<p>a<custom x=\"1\">b<deep>c</deep></custom>d</p><unknown/>e<html>f</html><body>g",
+   "<p>abcd</p>efg"
+  ],
+  [
+   "<p hidden>gone</p><div hidden=\"\">gone<div>also</div></div><p>kept</p>",
+   "<p>kept</p>"
+  ],
+  [
+   "<script>alert(1)</script><script/>x<style>p{}</style><iframe src=x>i</iframe><img src=x onerror=alert(1)>y<svg><script>z</script></svg><math>m</math><form><input name=a>f</form><template><p>t</p></template><noscript>n</noscript><object>o</object><textarea>t</textarea><video><source src=a>v</video>w",
+   "xyw"
+  ],
+  [
+   "<object><object>a</object>b</object>c<object/>d<embed>e",
+   "cde"
+  ],
+  [
+   "<p class=\"  Alpha beta-2 _bad 9bad alpha x y z w v u t s r\">x</p>",
+   "<p class=\"bk-alpha bk-beta-2 bk-x bk-y bk-z bk-w bk-v bk-u\">x</p>"
+  ],
+  [
+   "<p class=\"9 _ -\">x</p><p class=\"\">y</p>",
+   "<p>x</p><p>y</p>"
+  ],
+  [
+   "<p class=\"a123456789012345678901234567890123456789 b1234567890123456789012345678901234567890\">x</p>",
+   "<p class=\"bk-a123456789012345678901234567890123456789\">x</p>"
+  ],
+  [
+   "<p id=\"a.b:c\">x</p><p id=\"  sp  \">y</p><p id=\"9bad\">z</p><p id=\"\">e</p><p id=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\">l</p><p id=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\">l</p>",
+   "<p id=\"bk-s1--a-b-c\">x</p><p id=\"bk-s1--sp\">y</p><p>z</p><p>e</p><p id=\"bk-s1--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\">l</p><p>l</p>"
+  ],
+  [
+   "<p lang=\"en\">a</p><p xml:lang=\"pt-BR\">b</p><p lang=\"english\">c</p><p lang=\"\" xml:lang=\"fr\">d</p><p lang=\"en-US-x-y-z\">e</p><p lang=\"en-\">f</p><p lang=\"zh-Hant-TW\">g</p><p lang=\"e1\">h</p><p lang=\"en-123456789\">i</p>",
+   "<p lang=\"en\">a</p><p lang=\"pt-BR\">b</p><p>c</p><p lang=\"fr\">d</p><p>e</p><p>f</p><p lang=\"zh-Hant-TW\">g</p><p>h</p><p>i</p>"
+  ],
+  [
+   "<table><tr><th colspan=\"02\" rowspan=\"x\" scope=\"col\">h</th><th scope=\" row \">h</th><th scope=\"bad\">h</th><td colspan=\"12345\" rowspan=\" 3 \" scope=\"row\">d</td><td colspan=\"0\">z</td></tr></table>",
+   "<table><tr><th colspan=\"2\" scope=\"col\">h</th><th scope=\"row\">h</th><th>h</th><td rowspan=\"3\">d</td><td colspan=\"0\">z</td></tr></table>"
+  ],
+  [
+   "<ol start=\"0010\" reversed=\"false\"><li value=\"7\">a</li><li value=\"-1\">b</li></ol><ol reversed>c</ol><ul start=\"3\"><li>d</li></ul>",
+   "<ol start=\"10\" reversed=\"reversed\"><li value=\"7\">a</li><li>b</li></ol><ol reversed=\"reversed\">c</ol><ul><li>d</li></ul>"
+  ],
+  [
+   "<abbr title=\"World Health Organization\">WHO</abbr><abbr title=\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\">L</abbr><abbr title=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀b\">E</abbr><abbr>N</abbr>",
+   "<abbr title=\"World Health Organization\">WHO</abbr><abbr title=\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\">L</abbr><abbr title=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀\">E</abbr><abbr>N</abbr>"
+  ],
+  [
+   "<a href=\"https://example.com/a b?q=1#f\">x</a><a href=\"HTTP://EXAMPLE.com\">y</a><a href=\"mailto:a@b.c\">m</a><a href=\"javascript:alert(1)\">j</a><a href=\"java\tscript:alert(1)\">j2</a><a href=\" #frag \">f</a><a href=\"#\">top</a><a href=\"#bad id\">b</a><a href=\"//evil.com/x\">pr</a><a href=\"ftp://x\">ftp</a>",
+   "<a href=\"https://example.com/a%20b?q=1#f\" rel=\"noopener noreferrer\" target=\"_blank\">x</a><a href=\"http://example.com/\" rel=\"noopener noreferrer\" target=\"_blank\">y</a><a href=\"mailto:a@b.c\" rel=\"noopener noreferrer\" target=\"_blank\">m</a><span>j</span><span>j2</span><a href=\"#read/s1\" data-book-section=\"s1\" data-book-anchor=\"bk-s1--frag\">f</a><a href=\"#read/s1\" data-book-section=\"s1\">top</a><a href=\"#read/s1\" data-book-section=\"s1\">b</a><span>pr</span><span>ftp</span>"
+  ],
+  [
+   "<a href=\"ch2.xhtml#sec.1\">in</a><a href=\"ch2.xhtml\">in2</a><a href=\"ch2.xhtml#9x\">in3</a><a href=\"bad.xhtml\">bad</a><a href=\"other.xhtml\">o</a><a>none</a><a href=\"\">empty</a><a href=\"  \">sp</a><a href=\"http://[bad\">badurl</a><a href=\"data:text/html,x\">data</a><a href=\"https://exa mple.com\">sp</a><a href=\" https://x.com\">nb</a>",
+   "<a href=\"#read/ch2\" data-book-section=\"ch2\" data-book-anchor=\"bk-ch2--sec-1\">in</a><a href=\"#read/ch2\" data-book-section=\"ch2\">in2</a><a href=\"#read/ch2\" data-book-section=\"ch2\">in3</a><span>bad</span><span>o</span><span>none</span><span>empty</span><span>sp</span><span>badurl</span><span>data</span><span>sp</span><a href=\"https://x.com/\" rel=\"noopener noreferrer\" target=\"_blank\">nb</a>"
+  ],
+  [
+   "<div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div>x</div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>",
+   "<div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div>x</div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>"
+  ],
+  [
+   "<p/>x<span class=\"a\"/>y<a href=\"#t\"/>",
+   "<p></p>x<span class=\"bk-a\"></span>y<a href=\"#read/s1\" data-book-section=\"s1\" data-book-anchor=\"bk-s1--t\"></a>"
+  ],
+  [
+   "<p><b>bold<i>both</p>after</i>",
+   "<p><b>bold<i>both</i></b></p>after"
+  ],
+  [
+   "<div><p>open",
+   "<div><p>open</p></div>"
+  ],
+  [
+   "<br hidden>x<img hidden>y<hr hidden/>z<p hidden/>w",
+   "xyzw"
+  ],
+  [
+   "<a href=\"https://x.com\" id=\"l1\" class=\"ext\" lang=\"en\" title=\"t\">e</a>",
+   "<a class=\"bk-ext\" id=\"bk-s1--l1\" lang=\"en\" href=\"https://x.com/\" rel=\"noopener noreferrer\" target=\"_blank\">e</a>"
+  ],
+  [
+   "<P><B>x</B></P>",
+   "<p><b>x</b></p>"
+  ],
+  [
+   "<body><p>a</p></body>",
+   "<p>a</p>"
+  ],
+  [
+   "<p>&amp;lt; &#60;</p>",
+   "<p>&amp;lt; &lt;</p>"
+  ],
+  [
+   "",
+   ""
+  ],
+  [
+   "<p>unclosed <b>tags",
+   "<p>unclosed <b>tags</b></p>"
+  ],
+  [
+   "<svg><svg>in</svg>still</svg>out",
+   "out"
+  ],
+  [
+   "<div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div>a<br>b<hr class=\"x\"/>c<br/>d</div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>",
+   "<div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div><div>abcd</div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>"
+  ]
+ ],
+ "isValidSectionId": [
+  [
+   "",
+   false
+  ],
+  [
+   "a",
+   true
+  ],
+  [
+   "A",
+   false
+  ],
+  [
+   "1-x",
+   true
+  ],
+  [
+   "-a",
+   false
+  ],
+  [
+   "a_b",
+   false
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   true
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   false
+  ],
+  [
+   "contents-2",
+   true
+  ],
+  [
+   "m01",
+   true
+  ]
+ ],
+ "bookAnchorId": [
+  [
+   "s1",
+   "top",
+   "bk-s1--top"
+  ],
+  [
+   "s1",
+   " a.b:c ",
+   "bk-s1--a-b-c"
+  ],
+  [
+   "s1",
+   "9x",
+   null
+  ],
+  [
+   "s1",
+   "",
+   null
+  ],
+  [
+   "Bad",
+   "x",
+   null
+  ],
+  [
+   "s1",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "bk-s1--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  [
+   "s1",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   null
+  ],
+  [
+   "s1",
+   "a b",
+   null
+  ],
+  [
+   "",
+   "x",
+   null
+  ]
+ ],
+ "safeExternalHref": [
+  [
+   "https://example.com",
+   "https://example.com/"
+  ],
+  [
+   "http://EXAMPLE.com/a b",
+   "http://example.com/a%20b"
+  ],
+  [
+   "mailto:x@y.z",
+   "mailto:x@y.z"
+  ],
+  [
+   "ftp://x",
+   null
+  ],
+  [
+   "javascript:x",
+   null
+  ],
+  [
+   " https://x.com ",
+   "https://x.com/"
+  ],
+  [
+   "https://",
+   null
+  ],
+  [
+   "http://[::1",
+   null
+  ],
+  [
+   "HTTPS://x.com/%7e",
+   "https://x.com/%7e"
+  ],
+  [
+   "https://x.com/é",
+   "https://x.com/%C3%A9"
+  ],
+  [
+   "h\u0001ttps://x.com",
+   null
+  ],
+  [
+   "https://user:pw@x.com:443/p?q#f",
+   "https://user:pw@x.com/p?q#f"
+  ],
+  [
+   "mailto:",
+   "mailto:"
+  ]
+ ],
+ "resolveBookLink": [
+  [
+   "",
+   null
+  ],
+  [
+   "  ",
+   null
+  ],
+  [
+   "#",
+   {
+    "kind": "internal",
+    "sectionId": "s1"
+   }
+  ],
+  [
+   "#a",
+   {
+    "kind": "internal",
+    "sectionId": "s1",
+    "fragment": "a"
+   }
+  ],
+  [
+   "https://x.com",
+   {
+    "kind": "external",
+    "href": "https://x.com/"
+   }
+  ],
+  [
+   "//x.com",
+   null
+  ],
+  [
+   "ch2.xhtml#f",
+   {
+    "kind": "internal",
+    "sectionId": "ch2",
+    "fragment": "f"
+   }
+  ],
+  [
+   "ch2.xhtml",
+   {
+    "kind": "internal",
+    "sectionId": "ch2"
+   }
+  ],
+  [
+   "bad.xhtml",
+   {
+    "kind": "internal",
+    "sectionId": "Bad Id"
+   }
+  ],
+  [
+   "nope",
+   null
+  ],
+  [
+   "data:x",
+   null
+  ],
+  [
+   " #x ",
+   {
+    "kind": "internal",
+    "sectionId": "s1",
+    "fragment": "x"
+   }
+  ]
+ ],
+ "normalizeZipPath": [
+  [
+   "OEBPS/ch01.xhtml",
+   "OEBPS/ch01.xhtml"
+  ],
+  [
+   "OEBPS\\ch01.xhtml",
+   "OEBPS/ch01.xhtml"
+  ],
+  [
+   "./OEBPS//ch01.xhtml",
+   "OEBPS/ch01.xhtml"
+  ],
+  [
+   "/abs/x",
+   "abs/x"
+  ],
+  [
+   "../escape",
+   null
+  ],
+  [
+   "a/../b",
+   "b"
+  ],
+  [
+   "a/b/../../c",
+   "c"
+  ],
+  [
+   "a/../../c",
+   null
+  ],
+  [
+   "",
+   ""
+  ],
+  [
+   ".",
+   ""
+  ],
+  [
+   "a/./b/",
+   "a/b"
+  ],
+  [
+   "dir/",
+   "dir"
+  ]
+ ],
+ "sectionIdForPath": [
+  [
+   "m/01.xhtml",
+   "m01"
+  ],
+  [
+   "why.xhtml",
+   "why"
+  ],
+  [
+   "!!!.xhtml",
+   "section"
+  ],
+  [
+   "ch01",
+   "ch01"
+  ],
+  [
+   "a.b.c",
+   "a-b"
+  ],
+  [
+   "dir.x/file",
+   "dir-xfile"
+  ],
+  [
+   "file.",
+   "file"
+  ],
+  [
+   "../other/x.xhtml",
+   "otherx"
+  ],
+  [
+   "Chapter One!.html",
+   "chapter-one"
+  ],
+  [
+   "été.xhtml",
+   "t"
+  ],
+  [
+   "a--b__c.xhtml",
+   "a-b-c"
+  ],
+  [
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xhtml",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-b.xhtml",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-"
+  ],
+  [
+   "Kelvin.xhtml",
+   "kelvin"
+  ],
+  [
+   "",
+   "section"
+  ],
+  [
+   "CONTENTS.XHTML",
+   "contents"
+  ],
+  [
+   ".hidden",
+   "section"
+  ]
+ ],
+ "zipEntries": {
+  "entries": [
+   [
+    "a.txt",
+    "first"
+   ],
+   [
+    "a.txt",
+    "second"
+   ],
+   [
+    "dir/",
+    ""
+   ],
+   [
+    "../x.txt",
+    "escape"
+   ],
+   [
+    "b.txt",
+    "﻿bom"
+   ],
+   [
+    "./c.txt",
+    "dot"
+   ],
+   [
+    "d\\e.txt",
+    "backslash"
+   ],
+   [
+    "./",
+    "root"
+   ]
+  ],
+  "reads": [
+   [
+    "a.txt",
+    "first"
+   ],
+   [
+    "dir/",
+    null
+   ],
+   [
+    "dir",
+    null
+   ],
+   [
+    "x.txt",
+    null
+   ],
+   [
+    "../x.txt",
+    null
+   ],
+   [
+    "b.txt",
+    "bom"
+   ],
+   [
+    "c.txt",
+    "dot"
+   ],
+   [
+    "./c.txt",
+    "dot"
+   ],
+   [
+    "d/e.txt",
+    "backslash"
+   ],
+   [
+    "missing.txt",
+    null
+   ],
+   [
+    "../a.txt",
+    null
+   ],
+   [
+    "",
+    null
+   ]
+  ]
+ }
+}

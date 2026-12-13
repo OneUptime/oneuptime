@@ -774,6 +774,26 @@ pub fn encode_uri_component(text: &str) -> String {
     utf8_percent_encode(text, URI_COMPONENT).to_string()
 }
 
+/// What JavaScript's `encodeURI` writes as it is: what `encodeURIComponent` does, and the
+/// characters an address is built of, `;,/?:@&=+$#`.
+const URI: &AsciiSet = &URI_COMPONENT
+    .remove(b';')
+    .remove(b',')
+    .remove(b'/')
+    .remove(b'?')
+    .remove(b':')
+    .remove(b'@')
+    .remove(b'&')
+    .remove(b'=')
+    .remove(b'+')
+    .remove(b'$')
+    .remove(b'#');
+
+/// JavaScript's `encodeURI`: every other character as `%XX` escapes of its UTF-8.
+pub fn encode_uri(text: &str) -> String {
+    utf8_percent_encode(text, URI).to_string()
+}
+
 /// A value as JavaScript's `String(value)` writes it, with null and undefined as nothing
 /// (as EJS writes them). minijinja itself writes `True`, `None` and `4.0`.
 fn value_to_js_string(v: &Value) -> String {
@@ -1073,6 +1093,17 @@ pub(crate) mod tests {
             "A|MT|C"
         );
         Ok(())
+    }
+
+    #[test]
+    fn encode_uri_leaves_what_javascript_leaves() {
+        // Node: encodeURI of this text, each character it escapes and each it leaves.
+        assert_eq!(
+            encode_uri(
+                "https://oneuptime.com/blog/post/a b%\u{e9}[x]{y}|\\^`\"<>\u{1}/view?q=1&r=2#h;,@$+=!~*()-_.'"
+            ),
+            "https://oneuptime.com/blog/post/a%20b%25%C3%A9%5Bx%5D%7By%7D%7C%5C%5E%60%22%3C%3E%01/view?q=1&r=2#h;,@$+=!~*()-_.'"
+        );
     }
 
     #[test]
