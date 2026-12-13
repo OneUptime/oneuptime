@@ -1,0 +1,450 @@
+//! The AI models' hooks, run by the PostgreSQL service where Node's services run them.
+
+use ou_ai::hooks::{
+    register_model_hooks, LlmProviderHooks, PersonalRecordHooks,
+    AI_CONVERSATIONS_ARE_PERSONAL_MESSAGE, BASE_URL_REFUSAL,
+};
+use ou_ai::store::memory::{InMemoryProject, InMemoryRun};
+use ou_db_pg::{
+    CreateBy, DbError, DeleteBy, FindBy, HookContext, HookRegistryError, InteractionProps,
+    ModelHooks, PgHookRegistry, PgService, UpdateBy, UserPermission, UserTenantAccessPermission,
+};
+use ou_schema_ir::PgTableDescriptor;
+use serde_json::{json, Map, Value};
+use uuid::Uuid;
+
+use crate::common::{
+    provider, Backing, Stores, TestResult, OTHER_PROJECT, OTHER_USER, PROJECT, USER,
+};
+
+/// A JSON object from `value`.
+fn object(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+fn registry() -> Result<PgHookRegistry, HookRegistryError> {
+    let mut registry = PgHookRegistry::new();
+    register_model_hooks(&mut registry)?;
+    Ok(registry)
+}
+
+fn table(name: &str) -> Result<&'static PgTableDescriptor, String> {
+    ou_db_pg::metadata::find_table(name).ok_or(format!("no table {name}"))
+}
+
+fn service(stores: &Stores) -> Result<&PgService, &'static str> {
+    match &stores.backing {
+        Backing::Postgres { service, .. } => Ok(service.as_ref()),
+        Backing::Memory(_) => Err("not on PostgreSQL"),
+    }
+}
+
+/// `user`, in `PROJECT`, holding `permissions`.
+fn member(user: Uuid, permissions: &[&str]) -> InteractionProps {
+    let mut props = InteractionProps::for_user(user.to_string(), Some(PROJECT.to_string()));
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: permissions
+                .iter()
+                .map(|p| UserPermission::allow(*p))
+                .collect(),
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+fn master_admin() -> InteractionProps {
+    let mut props = InteractionProps::for_user(OTHER_USER.to_string(), Some(PROJECT.to_string()));
+    props.is_master_admin = true;
+    props
+}
+
+/// The ids of the rows of `table` `props` reads, of those `query` matches.
+async fn ids_read(
+    service: &PgService,
+    table: &'static PgTableDescriptor,
+    query: Value,
+    props: &InteractionProps,
+) -> Result<Vec<String>, DbError> {
+    let select = object(json!({"_id": true}));
+    let mut ids: Vec<String> = service
+        .find_by(
+            table,
+            object(query),
+            Some(&select),
+            None,
+            0,
+            100,
+            props,
+            false,
+        )
+        .await?
+        .rows
+        .iter()
+        .filter_map(|row| row.get("_id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
+/// Which providers of `ids` are their project's default.
+async fn defaults(
+    service: &PgService,
+    ids: &[Uuid],
+) -> Result<Vec<bool>, Box<dyn std::error::Error>> {
+    let providers = table("LlmProvider")?;
+    let select = object(json!({"_id": true, "isDefault": true}));
+    let mut held = Vec::new();
+    for id in ids {
+        let row = service
+            .find_one_by_id(providers, *id, Some(&select), &InteractionProps::root())
+            .await?
+            .ok_or("no provider")?;
+        held.push(row.get("isDefault") == Some(&Value::Bool(true)));
+    }
+    Ok(held)
+}
+
+#[test]
+fn every_hook_has_one_owner() -> TestResult {
+    let mut registry = registry()?;
+    assert_eq!(
+        register_model_hooks(&mut registry),
+        Err(HookRegistryError::AlreadyRegistered("LlmProvider"))
+    );
+    // Who may change a Base URL is who its column says.
+    let base_url = table("LlmProvider")?
+        .find_column("baseUrl")
+        .ok_or("no baseUrl")?;
+    let mut permissions = base_url.update_permissions().to_vec();
+    permissions.sort_unstable();
+    assert_eq!(permissions, ["ProjectAdmin", "ProjectOwner"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_project_has_one_default_provider() -> TestResult {
+    let stores = ou_testkit::or_skip!(Stores::postgres_with(registry()?).await?);
+    stores
+        .add_project(PROJECT, &InMemoryProject::default())
+        .await?;
+    stores
+        .add_project(OTHER_PROJECT, &InMemoryProject::default())
+        .await?;
+    let service = service(&stores)?;
+    let providers = table("LlmProvider")?;
+
+    // A new provider is its project's default unless it says otherwise.
+    let first = Uuid::new_v4();
+    let created = service
+        .create(
+            providers,
+            object(json!({"_id": first.to_string(), "projectId": PROJECT.to_string(), "name": "First", "llmType": "OpenAI"})),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(created.record.get("isDefault"), Some(&Value::Bool(true)));
+    // One that says otherwise is not.
+    let mut second = provider("Second", Some(PROJECT));
+    second.is_default = false;
+    stores.add_provider(&second).await?;
+    // The next default takes it from the others - in its project only.
+    let mut third = provider("Third", Some(PROJECT));
+    third.is_default = true;
+    stores.add_provider(&third).await?;
+    let mut elsewhere = provider("Elsewhere", Some(OTHER_PROJECT));
+    elsewhere.is_default = true;
+    stores.add_provider(&elsewhere).await?;
+    let mut global = provider("Global", None);
+    global.is_default = true;
+    global.is_global_llm = true;
+    stores.add_provider(&global).await?;
+    let all = [first, second.id, third.id, elsewhere.id, global.id];
+    assert_eq!(
+        defaults(service, &all).await?,
+        [false, false, true, true, true]
+    );
+
+    // Made the default by an update, it takes it as well.
+    let make_default = |query: Value, props: InteractionProps| {
+        UpdateBy::new(object(query), object(json!({"isDefault": true})), props)
+    };
+    let updated = service
+        .update_by(
+            providers,
+            make_default(json!({"_id": first.to_string()}), InteractionProps::root()),
+        )
+        .await?;
+    assert_eq!(updated, 1);
+    assert_eq!(
+        defaults(service, &all).await?,
+        [true, false, false, true, true]
+    );
+    // Two projects' providers at once: each stays its project's default.
+    let mut fourth = provider("Fourth", Some(OTHER_PROJECT));
+    fourth.is_default = false;
+    stores.add_provider(&fourth).await?;
+    let both = json!({"_id": {"_type": "Includes", "value": [second.id.to_string(), fourth.id.to_string()]}});
+    service
+        .update_by(providers, make_default(both, InteractionProps::root()))
+        .await?;
+    let all = [
+        first,
+        second.id,
+        third.id,
+        elsewhere.id,
+        global.id,
+        fourth.id,
+    ];
+    assert_eq!(
+        defaults(service, &all).await?,
+        [false, true, false, false, true, true]
+    );
+    // An update that makes none the default, or reaches none, leaves the others.
+    service
+        .update_by(
+            providers,
+            UpdateBy::new(
+                object(json!({"_id": second.id.to_string()})),
+                object(json!({"isDefault": false})),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    let none = service
+        .update_by(
+            providers,
+            make_default(
+                json!({"_id": Uuid::new_v4().to_string()}),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    assert_eq!(none, 0);
+    assert_eq!(
+        defaults(service, &all).await?,
+        [false, false, false, false, true, true]
+    );
+
+    // A project owner changes where a provider is sent.
+    let owner = member(USER, &["ProjectOwner"]);
+    let moved = service
+        .update_by(
+            providers,
+            UpdateBy::new(
+                object(json!({"_id": first.to_string()})),
+                object(json!({"baseUrl": "https://llm.example.com/v1"})),
+                owner,
+            ),
+        )
+        .await?;
+    assert_eq!(moved, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_who_may_read_the_key_changes_the_base_url() -> TestResult {
+    let stores = ou_testkit::or_skip!(Stores::postgres().await?);
+    let ctx = HookContext {
+        service: service(&stores)?,
+        table: table("LlmProvider")?,
+    };
+    let change = |props: InteractionProps| {
+        UpdateBy::new(
+            object(json!({"_id": Uuid::new_v4().to_string()})),
+            object(json!({"baseUrl": "https://elsewhere.example.com"})),
+            props,
+        )
+    };
+    let refused = LlmProviderHooks
+        .on_before_update(
+            ctx,
+            change(member(USER, &["ProjectMember", "EditLlmProvider"])),
+        )
+        .await;
+    assert_eq!(
+        refused.err(),
+        Some(DbError::NotAuthorized(BASE_URL_REFUSAL.to_string()))
+    );
+    for props in [
+        member(USER, &["ProjectAdmin"]),
+        InteractionProps::root(),
+        master_admin(),
+    ] {
+        LlmProviderHooks
+            .on_before_update(ctx, change(props))
+            .await?;
+    }
+    // A change that leaves the Base URL is anyone's the update lets through.
+    LlmProviderHooks
+        .on_before_update(
+            ctx,
+            UpdateBy::new(
+                Map::new(),
+                object(json!({"name": "Renamed"})),
+                member(USER, &["ProjectMember"]),
+            ),
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_persons_ai_conversations_are_theirs() -> TestResult {
+    let stores = ou_testkit::or_skip!(Stores::postgres_with(registry()?).await?);
+    stores
+        .add_project(PROJECT, &InMemoryProject::default())
+        .await?;
+    let pool = stores.pool().ok_or("no pool")?;
+    let (mine, theirs) = (Uuid::new_v4(), Uuid::new_v4());
+    for (conversation, user) in [(mine, USER), (theirs, OTHER_USER)] {
+        sqlx::query(
+            r#"INSERT INTO "AIConversation" ("_id", "version", "projectId", "title", "createdByUserId") VALUES ($1, 1, $2, 'Why is checkout down?', $3)"#,
+        )
+        .bind(conversation)
+        .bind(PROJECT)
+        .bind(user)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AIConversationMessage" ("_id", "version", "projectId", "conversationId", "userId", "role", "contentInMarkdown") VALUES ($1, 1, $2, $1, $3, 'User', 'Why?')"#,
+        )
+        .bind(conversation)
+        .bind(PROJECT)
+        .bind(user)
+        .execute(pool)
+        .await?;
+        // The conversation's run, and an event of it.
+        stores
+            .add_run(conversation, PROJECT, InMemoryRun::default())
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "AIRunEvent" ("_id", "version", "projectId", "aiRunId", "userId", "sequence", "eventType") VALUES ($1, 1, $2, $1, $3, 1, 'RunStarted')"#,
+        )
+        .bind(conversation)
+        .bind(PROJECT)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    }
+    let service = service(&stores)?;
+    let mut both = vec![mine.to_string(), theirs.to_string()];
+    both.sort();
+    let owner = member(USER, &["ProjectOwner"]);
+    for name in ["AIConversation", "AIConversationMessage", "AIRunEvent"] {
+        let records = table(name)?;
+        assert_eq!(
+            ids_read(service, records, json!({}), &owner).await?,
+            [mine.to_string()]
+        );
+        assert_eq!(
+            ids_read(service, records, json!({}), &InteractionProps::root()).await?,
+            both
+        );
+        assert_eq!(
+            ids_read(service, records, json!({}), &master_admin()).await?,
+            both
+        );
+    }
+
+    // A conversation's updates and deletes reach the person's own only; OneUptime's, every
+    // one.
+    let conversations = table("AIConversation")?;
+    let ctx = HookContext {
+        service,
+        table: conversations,
+    };
+    let pinned = PersonalRecordHooks {
+        user_column: "createdByUserId",
+        pins_writes: true,
+    };
+    let every = json!({"_id": {"_type": "Includes", "value": both}});
+    let rename = |props: InteractionProps| {
+        UpdateBy::new(
+            object(every.clone()),
+            object(json!({"title": "Checkout"})),
+            props,
+        )
+    };
+    let update = pinned.on_before_update(ctx, rename(owner.clone())).await?;
+    assert_eq!(
+        update.update_by.query.get("createdByUserId"),
+        Some(&json!(USER.to_string()))
+    );
+    let renamed = service
+        .update_by(conversations, rename(InteractionProps::root()))
+        .await?;
+    assert_eq!(renamed, 2);
+    let deleted = service
+        .delete_by(
+            conversations,
+            DeleteBy::new(object(every.clone()), owner.clone()),
+        )
+        .await?;
+    assert_eq!(deleted, 1);
+    assert_eq!(
+        ids_read(service, conversations, json!({}), &InteractionProps::root()).await?,
+        [theirs.to_string()]
+    );
+
+    // Asked for by no person, they are refused.
+    let anonymous = pinned
+        .on_before_find(ctx, FindBy::new(Map::new(), InteractionProps::public()))
+        .await;
+    assert!(matches!(
+        anonymous.err(),
+        Some(DbError::NotAuthenticated(_))
+    ));
+    let api_key = InteractionProps::for_api_key(
+        PROJECT.to_string(),
+        Uuid::new_v4().to_string(),
+        None::<String>,
+    );
+    let refused = pinned
+        .on_before_update(ctx, UpdateBy::new(Map::new(), Map::new(), api_key.clone()))
+        .await;
+    assert_eq!(
+        refused.err(),
+        Some(DbError::NotAuthorized(
+            AI_CONVERSATIONS_ARE_PERSONAL_MESSAGE.to_string()
+        ))
+    );
+    let refused = pinned
+        .on_before_delete(ctx, DeleteBy::new(Map::new(), api_key.clone()))
+        .await;
+    assert!(refused.is_err());
+    // A message's writes are left to the update's own checks.
+    let messages = PersonalRecordHooks {
+        user_column: "userId",
+        pins_writes: false,
+    };
+    let update = messages
+        .on_before_update(ctx, UpdateBy::new(Map::new(), Map::new(), api_key.clone()))
+        .await?;
+    assert!(update.update_by.query.is_empty());
+    let delete = messages
+        .on_before_delete(ctx, DeleteBy::new(Map::new(), api_key))
+        .await?;
+    assert!(delete.delete_by.query.is_empty());
+    // A provider's create is handed on as it came when it names its default.
+    let create = LlmProviderHooks
+        .on_before_create(
+            HookContext {
+                service,
+                table: table("LlmProvider")?,
+            },
+            CreateBy::new(
+                object(json!({"isDefault": false})),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    assert_eq!(
+        create.create_by.data.get("isDefault"),
+        Some(&Value::Bool(false))
+    );
+    Ok(())
+}
