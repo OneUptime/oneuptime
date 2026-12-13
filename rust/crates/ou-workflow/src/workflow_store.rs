@@ -1,0 +1,833 @@
+//! The workflows, their variables and their runs on Node's tables - `Workflow`,
+//! `WorkflowVariable` and `WorkflowLog` - read and written through `PgService` as OneUptime
+//! itself, as Node's runner reads and writes them: [`PgWorkflowStore`].
+//!
+//! A workflow's graph is the builder's (React Flow's), read as Node's runner reads it
+//! (`RunWorkflow.makeRunStack`): a placeholder node is no step; a step is named by its own id
+//! (`data.id`), runs the component `data.metadataId` with `data.arguments`, and is the
+//! trigger when it is a trigger component's node; an edge leaves its source's `sourceHandle`
+//! port for its target. What a workflow runs as is read with its custom role's name and the
+//! permissions the role gives a workflow (`WorkflowRunAsAuthority.readRole`): every one but
+//! those scoped to what their holder owns.
+//!
+//! A webhook or incoming email key is kept encrypted, so a workflow is found by the key's
+//! lookup hash, under the current `ENCRYPTION_SECRET` or the previous one, and the key it
+//! holds is then compared with the one presented; a key kept as it was written, before keys
+//! were encrypted, is found by itself (`DatabaseService.findOneByPresentedKey`).
+//!
+//! Not as Node: a run keeps what it ran as by name (`runAs`, `runAsCustomRoleName`), not who
+//! gave it; a dry run is kept as any other run (the table has no column for it); and a step
+//! trace Node wrote in a shape this crate does not read is read as none.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
+use ou_schema_ir::PgTableDescriptor;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::engine::WorkflowStore;
+use crate::run_queue::run_again_values;
+use crate::types::{
+    WorkflowDefinition, WorkflowEdge, WorkflowError, WorkflowGraph, WorkflowLogRecord,
+    WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStepTraceEntry, WorkflowVariable,
+    WorkflowVariableType,
+};
+
+/// The most rows of one kind a read takes (`LIMIT_MAX`, `LIMIT_PER_PROJECT`).
+const LIMIT_MAX: u32 = 10_000;
+
+/// The columns of a workflow a run reads.
+const WORKFLOW_COLUMNS: [&str; 13] = [
+    "_id",
+    "projectId",
+    "name",
+    "isEnabled",
+    "isArchived",
+    "triggerId",
+    "triggerArguments",
+    "webhookSecretKey",
+    "webhookSigningSecret",
+    "incomingEmailSecretKey",
+    "runAs",
+    "runAsCustomRoleId",
+    "graph",
+];
+
+/// The columns of a variable a run reads (`RunWorkflow.getVariables`), and its project.
+const VARIABLE_COLUMNS: [&str; 9] = [
+    "_id",
+    "projectId",
+    "workflowId",
+    "name",
+    "content",
+    "isSecret",
+    "variableType",
+    "oauthAccessToken",
+    "oauthAccessTokenExpiresAt",
+];
+
+/// The columns of a run this crate reads.
+const LOG_COLUMNS: [&str; 17] = [
+    "_id",
+    "projectId",
+    "workflowId",
+    "workflowStatus",
+    "logs",
+    "stepTrace",
+    "triggerValues",
+    "resumeData",
+    "resumeAt",
+    "createdAt",
+    "startedAt",
+    "updatedAt",
+    "completedAt",
+    "startedByUserId",
+    "runAs",
+    "runAsCustomRoleName",
+    "isTestRun",
+];
+
+/// Recorded once every key kept as written is protected (`PROTECTED_AT_REST_MARKER`).
+const PROTECTED_AT_REST_MARKER: &str = "ProtectPresentedKeysAtRest";
+
+/// When a data migration was recorded as done (`PresentedKeysAtRest.EXECUTED_AT_SQL`).
+const EXECUTED_AT_SQL: &str =
+    "SELECT MIN(\"executedAt\") AS \"executedAt\" FROM \"DataMigrations\" \
+     WHERE \"name\" = $1 AND \"executed\" = true AND \"deletedAt\" IS NULL";
+
+/// How long what was found about keys kept as written holds (`PROTECTION_CHECK_TTL_MS`).
+const PROTECTION_CHECK_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `WorkflowVariableType.OAuth2`.
+const OAUTH2_VARIABLE_TYPE: &str = "OAuth 2.0";
+
+/// `PermissionScope.Owned`: a role's permission no workflow is given.
+const OWNED_SCOPE: &str = "Owned";
+
+/// A workflow's key column: what it is named, where its lookup hash is kept, and whether it
+/// holds an id (compared trimmed and in lower case).
+#[derive(Debug, Clone, Copy)]
+struct KeyColumn {
+    column: &'static str,
+    hash_column: &'static str,
+    is_object_id: bool,
+}
+
+/// `webhookSecretKey`: long text.
+const WEBHOOK_KEY: KeyColumn = KeyColumn {
+    column: "webhookSecretKey",
+    hash_column: "webhookSecretKeyHash",
+    is_object_id: false,
+};
+
+/// `incomingEmailSecretKey`: an id.
+const INCOMING_EMAIL_KEY: KeyColumn = KeyColumn {
+    column: "incomingEmailSecretKey",
+    hash_column: "incomingEmailSecretKeyHash",
+    is_object_id: true,
+};
+
+/// [`WorkflowStore`] on Node's tables (see the module).
+#[derive(Clone)]
+pub struct PgWorkflowStore {
+    pool: PgPool,
+    service: Arc<PgService>,
+    secrets: Vec<String>,
+    /// Whether every key kept as written is protected, and when that was found.
+    protection: Arc<Mutex<Option<(bool, Instant)>>>,
+}
+
+impl std::fmt::Debug for PgWorkflowStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgWorkflowStore").finish_non_exhaustive()
+    }
+}
+
+impl PgWorkflowStore {
+    /// The store on `pool`, reading and writing through `service` (whose config holds the
+    /// same encryption secrets), finding keys by their hashes under `encryption_secret` and,
+    /// during a rotation, `previous_encryption_secret`.
+    pub fn new(
+        pool: PgPool,
+        service: Arc<PgService>,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        let mut secrets = vec![encryption_secret.into()];
+        secrets.extend(previous_encryption_secret);
+        Self {
+            pool,
+            service,
+            secrets,
+            protection: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Whether a key may still be kept as written (`PresentedKeysAtRest.mayHoldKeysAsWritten`):
+    /// until the installation records that every one is protected. A database that cannot
+    /// say counts as yes.
+    async fn may_hold_keys_as_written(&self) -> bool {
+        let now = Instant::now();
+        let fresh = |(_, checked_at): &(bool, Instant)| {
+            now.saturating_duration_since(*checked_at) < PROTECTION_CHECK_TTL
+        };
+        if let Some((is_protected, _)) = self.protection.lock().filter(fresh) {
+            return !is_protected;
+        }
+        let executed_at = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(EXECUTED_AT_SQL)
+            .bind(PROTECTED_AT_REST_MARKER)
+            .fetch_one(&self.pool)
+            .await;
+        let is_protected = match executed_at {
+            Ok(executed_at) => executed_at.is_some(),
+            Err(error) => {
+                tracing::error!(%error, "PresentedKeysAtRest: could not tell whether the keys presented to OneUptime are protected at rest yet; they are looked up as written too until it can");
+                false
+            }
+        };
+        *self.protection.lock() = Some((is_protected, now));
+        !is_protected
+    }
+
+    async fn find_rows(
+        &self,
+        table: &'static str,
+        query: Value,
+        columns: &[&str],
+        sort: Option<Value>,
+        limit: u32,
+    ) -> Result<Vec<PgRow>, WorkflowError> {
+        let select: Map<String, Value> = columns
+            .iter()
+            .map(|column| ((*column).to_string(), Value::Bool(true)))
+            .collect();
+        let sort = sort.and_then(|sort| sort.as_object().cloned());
+        let found = self
+            .service
+            .find_by(
+                table_of(table)?,
+                object(query),
+                Some(&select),
+                sort.as_ref(),
+                0,
+                limit,
+                &InteractionProps::root(),
+                false,
+            )
+            .await
+            .map_err(stored)?;
+        Ok(found.rows)
+    }
+
+    /// The workflow a row of `Workflow` is.
+    async fn definition(&self, row: &PgRow) -> Result<WorkflowDefinition, WorkflowError> {
+        let project_id = text(row, "projectId");
+        let run_as = self.run_as(row, &project_id).await?;
+        Ok(WorkflowDefinition {
+            id: text(row, "_id"),
+            project_id,
+            name: text(row, "name"),
+            is_enabled: row.get("isEnabled") == Some(&Value::Bool(true)),
+            is_archived: row.get("isArchived") == Some(&Value::Bool(true)),
+            trigger_id: optional_text(row, "triggerId"),
+            trigger_arguments: object(row.get("triggerArguments").cloned().unwrap_or_default()),
+            webhook_secret_key: optional_text(row, WEBHOOK_KEY.column),
+            webhook_signing_secret: optional_text(row, "webhookSigningSecret"),
+            incoming_email_secret_key: optional_text(row, INCOMING_EMAIL_KEY.column),
+            run_as,
+            graph: workflow_graph(row.get("graph").unwrap_or(&Value::Null)),
+        })
+    }
+
+    /// What the workflow runs as, its custom role read as `readRole` reads it. A setting
+    /// that cannot be read, or a role that is gone, is a custom role that gives nothing: such
+    /// a workflow runs with no more than a member's permissions, and never with the
+    /// project's global variables.
+    async fn run_as(&self, row: &PgRow, project_id: &str) -> Result<WorkflowRunAs, WorkflowError> {
+        match row.get("runAs").and_then(Value::as_str) {
+            None | Some("" | "Default") => Ok(WorkflowRunAs::Default),
+            Some("ProjectOwner") => Ok(WorkflowRunAs::ProjectOwner),
+            Some("CustomRole") => {
+                let role_id = text(row, "runAsCustomRoleId");
+                self.custom_role(&role_id, project_id).await
+            }
+            Some(_) => Ok(WorkflowRunAs::CustomRole {
+                role_id: String::new(),
+                role_name: None,
+                permissions: BTreeSet::new(),
+            }),
+        }
+    }
+
+    async fn custom_role(
+        &self,
+        role_id: &str,
+        project_id: &str,
+    ) -> Result<WorkflowRunAs, WorkflowError> {
+        let gives_nothing = WorkflowRunAs::CustomRole {
+            role_id: role_id.to_string(),
+            role_name: None,
+            permissions: BTreeSet::new(),
+        };
+        if Uuid::parse_str(role_id).is_err() {
+            return Ok(gives_nothing);
+        }
+        let in_project = json!({ "_id": role_id, "projectId": project_id });
+        let roles = self
+            .find_rows("CustomRole", in_project, &["_id", "name"], None, 1)
+            .await?;
+        let Some(role) = roles.first() else {
+            return Ok(gives_nothing);
+        };
+        let of_role = json!({ "customRoleId": role_id, "projectId": project_id });
+        let rows = self
+            .find_rows(
+                "CustomRolePermission",
+                of_role,
+                &["_id", "permission", "scope"],
+                None,
+                LIMIT_MAX,
+            )
+            .await?;
+        let permissions = rows
+            .iter()
+            .filter(|row| row.get("scope").and_then(Value::as_str) != Some(OWNED_SCOPE))
+            .filter_map(|row| optional_text(row, "permission"))
+            .collect();
+        Ok(WorkflowRunAs::CustomRole {
+            role_id: role_id.to_string(),
+            role_name: Some(text(role, "name")),
+            permissions,
+        })
+    }
+
+    /// `findOneByPresentedKey`: the workflow whose `key` column holds `presented`.
+    async fn find_by_key(
+        &self,
+        key: KeyColumn,
+        presented: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        let Some(presented) = normalize_key(presented, key.is_object_id) else {
+            return Ok(None);
+        };
+        let mut found = None;
+        for secret in &self.secrets {
+            let hash = ou_crypto::legacy_hash_bare(&presented, secret);
+            let query = json!({ key.hash_column: hash });
+            found = self
+                .find_rows("Workflow", query, &WORKFLOW_COLUMNS, None, 1)
+                .await?
+                .into_iter()
+                .next();
+            if found.is_some() {
+                break;
+            }
+        }
+        if let Some(row) = found.filter(|row| holds_key(row, key, &presented)) {
+            return Ok(Some(self.definition(&row).await?));
+        }
+        // A key kept as it was written, before keys were encrypted.
+        if key.is_object_id && Uuid::parse_str(&presented).is_err() {
+            return Ok(None);
+        }
+        if !self.may_hold_keys_as_written().await {
+            return Ok(None);
+        }
+        let sql = format!(
+            "SELECT \"_id\"::text FROM \"Workflow\" WHERE \"{}\" = $1 AND \"deletedAt\" IS NULL LIMIT 1",
+            key.column
+        );
+        let id: Option<String> = sqlx::query_scalar(&sql)
+            .bind(&presented)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(stored)?;
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        Ok(self.get_workflow(&id).await?.filter(|workflow| {
+            let held = match key.is_object_id {
+                true => &workflow.incoming_email_secret_key,
+                false => &workflow.webhook_secret_key,
+            };
+            held.as_deref()
+                .and_then(|held| normalize_key(held, key.is_object_id))
+                .is_some_and(|held| ou_crypto::timing_safe_equal(&presented, &held))
+        }))
+    }
+
+    /// A run as Node's runner first writes it (`WorkflowLogService.create`): who it is of,
+    /// whether it can be run again and with what, and what it runs as. A column with no
+    /// value is left to its default.
+    fn new_log_row(log: &WorkflowLogRecord) -> Result<PgRow, WorkflowError> {
+        let values = match &log.trigger_values {
+            Value::Object(values) => values.clone(),
+            _ => Map::new(),
+        };
+        let kept = run_again_values(&values);
+        let (run_as, role_name) = match &log.run_as {
+            WorkflowRunAs::Default => ("Default", None),
+            WorkflowRunAs::ProjectOwner => ("ProjectOwner", None),
+            WorkflowRunAs::CustomRole { role_name, .. } => ("CustomRole", role_name.clone()),
+        };
+        let mut row = Map::new();
+        row.insert("_id".into(), json!(log.id));
+        row.insert("projectId".into(), json!(log.project_id));
+        row.insert("workflowId".into(), json!(log.workflow_id));
+        row.insert(
+            "workflowStatus".into(),
+            json!(status_text(log.workflow_status)),
+        );
+        row.insert("logs".into(), json!(log.logs));
+        row.insert("isTestRun".into(), json!(log.is_test_run));
+        row.insert("canRunAgain".into(), json!(kept.is_some()));
+        row.insert("triggerValues".into(), json!(kept));
+        row.insert("startedByUserId".into(), json!(log.started_by_user_id));
+        row.insert("runAs".into(), json!(run_as));
+        row.insert("runAsCustomRoleName".into(), json!(role_name));
+        let step_trace = serde_json::to_value(&log.step_trace).map_err(stored)?;
+        row.insert("stepTrace".into(), step_trace);
+        row.insert("resumeData".into(), json!(log.resume_data));
+        row.insert("resumeAt".into(), time(log.resume_at));
+        row.insert("startedAt".into(), time(log.started_at));
+        row.insert("completedAt".into(), time(log.completed_at));
+        row.retain(|_, value| !value.is_null());
+        Ok(row)
+    }
+}
+
+#[async_trait]
+impl WorkflowStore for PgWorkflowStore {
+    async fn get_workflow(
+        &self,
+        workflow_id: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        if Uuid::parse_str(workflow_id).is_err() {
+            return Ok(None);
+        }
+        let query = json!({ "_id": workflow_id });
+        let rows = self
+            .find_rows("Workflow", query, &WORKFLOW_COLUMNS, None, 1)
+            .await?;
+        match rows.first() {
+            Some(row) => Ok(Some(self.definition(row).await?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn find_workflow_by_webhook_key(
+        &self,
+        secret_key: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        self.find_by_key(WEBHOOK_KEY, secret_key).await
+    }
+
+    async fn find_workflow_by_incoming_email_key(
+        &self,
+        secret_key: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        self.find_by_key(INCOMING_EMAIL_KEY, secret_key).await
+    }
+
+    async fn find_workflows_by_triggers(
+        &self,
+        project_id: &str,
+        trigger_ids: &[String],
+    ) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
+        if Uuid::parse_str(project_id).is_err() || trigger_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let query = json!({
+            "projectId": project_id,
+            "triggerId": { "_type": "Includes", "value": trigger_ids },
+            "isEnabled": true,
+            "isArchived": false,
+        });
+        let rows = self
+            .find_rows("Workflow", query, &WORKFLOW_COLUMNS, None, LIMIT_MAX)
+            .await?;
+        let mut workflows = Vec::with_capacity(rows.len());
+        for row in &rows {
+            workflows.push(self.definition(row).await?);
+        }
+        Ok(workflows)
+    }
+
+    async fn list_variables(
+        &self,
+        project_id: &str,
+        workflow_id: &str,
+    ) -> Result<Vec<WorkflowVariable>, WorkflowError> {
+        let mut rows = Vec::new();
+        if Uuid::parse_str(workflow_id).is_ok() {
+            let local = json!({ "workflowId": workflow_id });
+            rows.extend(
+                self.find_rows(
+                    "WorkflowVariable",
+                    local,
+                    &VARIABLE_COLUMNS,
+                    None,
+                    LIMIT_MAX,
+                )
+                .await?,
+            );
+        }
+        if Uuid::parse_str(project_id).is_ok() {
+            let global = json!({ "workflowId": { "_type": "IsNull" }, "projectId": project_id });
+            rows.extend(
+                self.find_rows(
+                    "WorkflowVariable",
+                    global,
+                    &VARIABLE_COLUMNS,
+                    None,
+                    LIMIT_MAX,
+                )
+                .await?,
+            );
+        }
+        Ok(rows.iter().map(variable).collect())
+    }
+
+    async fn save_log(&self, log: WorkflowLogRecord) -> Result<(), WorkflowError> {
+        let id = Uuid::parse_str(&log.id)
+            .map_err(|_| WorkflowError::Internal(format!("A run's id is not an id: {}", log.id)))?;
+        // A run written on as Node's runner writes it on: its columns, without hooks
+        // (`updateColumnsByIdWithoutHooks`).
+        let step_trace = serde_json::to_value(&log.step_trace).map_err(stored)?;
+        let written = sqlx::query(
+            "UPDATE \"WorkflowLog\" SET \"workflowStatus\" = $2, \"logs\" = $3, \
+             \"stepTrace\" = $4, \"resumeData\" = $5, \"resumeAt\" = $6, \"startedAt\" = $7, \
+             \"completedAt\" = $8, \"updatedAt\" = CURRENT_TIMESTAMP WHERE \"_id\" = $1",
+        )
+        .bind(id)
+        .bind(status_text(log.workflow_status))
+        .bind(&log.logs)
+        .bind(sqlx::types::Json(step_trace))
+        .bind(log.resume_data.clone().map(sqlx::types::Json))
+        .bind(log.resume_at)
+        .bind(log.started_at)
+        .bind(log.completed_at)
+        .execute(&self.pool)
+        .await
+        .map_err(stored)?;
+        if written.rows_affected() > 0 {
+            return Ok(());
+        }
+        let row = Self::new_log_row(&log)?;
+        self.service
+            .create(
+                table_of("WorkflowLog")?,
+                row,
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await
+            .map_err(stored)?;
+        Ok(())
+    }
+
+    async fn get_log(&self, log_id: &str) -> Result<Option<WorkflowLogRecord>, WorkflowError> {
+        if Uuid::parse_str(log_id).is_err() {
+            return Ok(None);
+        }
+        let query = json!({ "_id": log_id });
+        let rows = self
+            .find_rows("WorkflowLog", query, &LOG_COLUMNS, None, 1)
+            .await?;
+        Ok(rows.first().map(log_record))
+    }
+
+    async fn list_logs_for_workflow(
+        &self,
+        workflow_id: &str,
+        limit: usize,
+    ) -> Result<Vec<WorkflowLogRecord>, WorkflowError> {
+        if Uuid::parse_str(workflow_id).is_err() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let query = json!({ "workflowId": workflow_id });
+        let limit = u32::try_from(limit).unwrap_or(LIMIT_MAX).min(LIMIT_MAX);
+        let rows = self
+            .find_rows(
+                "WorkflowLog",
+                query,
+                &LOG_COLUMNS,
+                Some(json!({ "createdAt": "DESC" })),
+                limit,
+            )
+            .await?;
+        Ok(rows.iter().map(log_record).collect())
+    }
+
+    async fn find_stuck_log_ids(
+        &self,
+        status: WorkflowStatus,
+        cutoff: DateTime<Utc>,
+        after_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, WorkflowError> {
+        // What a run of each status is stuck by: never started, never woken, or silent.
+        let column = match status {
+            WorkflowStatus::Scheduled => "createdAt",
+            WorkflowStatus::Waiting => "resumeAt",
+            WorkflowStatus::Running => "updatedAt",
+            _ => return Ok(Vec::new()),
+        };
+        let after = after_id.and_then(|id| Uuid::parse_str(id).ok());
+        let sql = format!(
+            "SELECT \"_id\"::text FROM \"WorkflowLog\" WHERE \"workflowStatus\" = $1 \
+             AND \"{column}\" < $2 AND \"deletedAt\" IS NULL \
+             AND ($3::uuid IS NULL OR \"_id\" > $3::uuid) ORDER BY \"_id\" LIMIT $4"
+        );
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        sqlx::query_scalar(&sql)
+            .bind(status_text(status))
+            .bind(cutoff)
+            .bind(after)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(stored)
+    }
+
+    async fn mark_timed_out_atomic(
+        &self,
+        log_id: &str,
+        expected_status: WorkflowStatus,
+        log_line: &str,
+        clear_resume_state: bool,
+        now: DateTime<Utc>,
+    ) -> Result<bool, WorkflowError> {
+        let Ok(id) = Uuid::parse_str(log_id) else {
+            return Ok(false);
+        };
+        let ended = sqlx::query(
+            "UPDATE \"WorkflowLog\" SET \"workflowStatus\" = 'Error', \"updatedAt\" = $4, \
+             \"logs\" = CASE WHEN COALESCE(\"logs\", '') = '' THEN $3 \
+             ELSE \"logs\" || E'\\n' || $3 END, \
+             \"completedAt\" = CASE WHEN $5 THEN $4 ELSE \"completedAt\" END, \
+             \"resumeData\" = CASE WHEN $5 THEN NULL ELSE \"resumeData\" END, \
+             \"resumeAt\" = CASE WHEN $5 THEN NULL ELSE \"resumeAt\" END \
+             WHERE \"_id\" = $1 AND \"workflowStatus\" = $2",
+        )
+        .bind(id)
+        .bind(status_text(expected_status))
+        .bind(log_line)
+        .bind(now)
+        .bind(clear_resume_state)
+        .execute(&self.pool)
+        .await
+        .map_err(stored)?;
+        Ok(ended.rows_affected() == 1)
+    }
+}
+
+/// A store failure, as the engine reports one.
+fn stored(error: impl std::fmt::Display) -> WorkflowError {
+    WorkflowError::Internal(error.to_string())
+}
+
+fn table_of(name: &str) -> Result<&'static PgTableDescriptor, WorkflowError> {
+    find_table(name).ok_or(WorkflowError::Internal(format!(
+        "{name} is not in the schema"
+    )))
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(object) => object,
+        _ => Map::new(),
+    }
+}
+
+fn optional_text(row: &PgRow, column: &str) -> Option<String> {
+    row.get(column).and_then(Value::as_str).map(str::to_string)
+}
+
+fn text(row: &PgRow, column: &str) -> String {
+    optional_text(row, column).unwrap_or_default()
+}
+
+fn optional_time(row: &PgRow, column: &str) -> Option<DateTime<Utc>> {
+    row.get(column)
+        .and_then(Value::as_str)
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&Utc))
+}
+
+fn time(at: Option<DateTime<Utc>>) -> Value {
+    at.map_or(Value::Null, |at| json!(at.to_rfc3339()))
+}
+
+/// `PresentedKey.normalize`: an id trimmed and in lower case, any other key as it is; none
+/// when empty.
+fn normalize_key(key: &str, is_object_id: bool) -> Option<String> {
+    let key = match is_object_id {
+        true => key.trim().to_lowercase(),
+        false => key.to_string(),
+    };
+    (!key.is_empty()).then_some(key)
+}
+
+/// `withPresentedKeyChecked`: whether `row` holds `presented` in `key`.
+fn holds_key(row: &PgRow, key: KeyColumn, presented: &str) -> bool {
+    optional_text(row, key.column)
+        .and_then(|held| normalize_key(&held, key.is_object_id))
+        .is_some_and(|held| ou_crypto::timing_safe_equal(presented, &held))
+}
+
+/// `WorkflowStatus`, as stored.
+pub fn status_text(status: WorkflowStatus) -> &'static str {
+    match status {
+        WorkflowStatus::Scheduled => "Scheduled",
+        WorkflowStatus::Running => "Running",
+        WorkflowStatus::Waiting => "Waiting",
+        WorkflowStatus::Success => "Success",
+        WorkflowStatus::Error => "Error",
+        WorkflowStatus::Timeout => "Timeout",
+        WorkflowStatus::WorkflowCountExceeded => "Workflow Count Exceeded",
+        WorkflowStatus::NotScheduled => "Not Scheduled",
+    }
+}
+
+/// A stored status; one this crate does not know is an error.
+fn status_of(text: &str) -> WorkflowStatus {
+    match text {
+        "Scheduled" => WorkflowStatus::Scheduled,
+        "Running" => WorkflowStatus::Running,
+        "Waiting" => WorkflowStatus::Waiting,
+        "Success" => WorkflowStatus::Success,
+        "Timeout" => WorkflowStatus::Timeout,
+        "Workflow Count Exceeded" => WorkflowStatus::WorkflowCountExceeded,
+        "Not Scheduled" => WorkflowStatus::NotScheduled,
+        _ => WorkflowStatus::Error,
+    }
+}
+
+fn variable(row: &PgRow) -> WorkflowVariable {
+    let is_oauth = row.get("variableType").and_then(Value::as_str) == Some(OAUTH2_VARIABLE_TYPE);
+    WorkflowVariable {
+        id: text(row, "_id"),
+        project_id: text(row, "projectId"),
+        workflow_id: optional_text(row, "workflowId"),
+        name: text(row, "name"),
+        content: text(row, "content"),
+        is_secret: row.get("isSecret") == Some(&Value::Bool(true)),
+        variable_type: match is_oauth {
+            true => WorkflowVariableType::OAuth2,
+            false => WorkflowVariableType::Text,
+        },
+        oauth_access_token: optional_text(row, "oauthAccessToken"),
+        oauth_client_secret: None,
+        oauth_refresh_token: None,
+        oauth_token_expires_at: optional_time(row, "oauthAccessTokenExpiresAt"),
+    }
+}
+
+fn log_record(row: &PgRow) -> WorkflowLogRecord {
+    let step_trace: Vec<WorkflowStepTraceEntry> = row
+        .get("stepTrace")
+        .cloned()
+        .and_then(|trace| serde_json::from_value(trace).ok())
+        .unwrap_or_default();
+    let trigger_values = row
+        .get("triggerValues")
+        .and_then(Value::as_str)
+        .and_then(|kept| serde_json::from_str(kept).ok())
+        .unwrap_or(Value::Null);
+    let run_as = match row.get("runAs").and_then(Value::as_str) {
+        Some("ProjectOwner") => WorkflowRunAs::ProjectOwner,
+        Some("CustomRole") => WorkflowRunAs::CustomRole {
+            role_id: String::new(),
+            role_name: optional_text(row, "runAsCustomRoleName"),
+            permissions: BTreeSet::new(),
+        },
+        _ => WorkflowRunAs::Default,
+    };
+    let created_at = optional_time(row, "createdAt").unwrap_or_else(Utc::now);
+    WorkflowLogRecord {
+        id: text(row, "_id"),
+        project_id: text(row, "projectId"),
+        workflow_id: text(row, "workflowId"),
+        workflow_status: status_of(&text(row, "workflowStatus")),
+        logs: text(row, "logs"),
+        step_trace,
+        trigger_values,
+        resume_data: row
+            .get("resumeData")
+            .filter(|data| !data.is_null())
+            .cloned(),
+        resume_at: optional_time(row, "resumeAt"),
+        created_at,
+        started_at: optional_time(row, "startedAt"),
+        updated_at: optional_time(row, "updatedAt").unwrap_or(created_at),
+        completed_at: optional_time(row, "completedAt"),
+        started_by_user_id: optional_text(row, "startedByUserId"),
+        run_as,
+        is_test_run: row.get("isTestRun") == Some(&Value::Bool(true)),
+        is_dry_run: false,
+    }
+}
+
+/// A workflow's graph as the builder saves it, as Node's runner reads it (see the module).
+pub fn workflow_graph(graph: &Value) -> WorkflowGraph {
+    let empty = Vec::new();
+    let nodes = graph
+        .get("nodes")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let edges = graph
+        .get("edges")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    // A builder node's own id, and the step's id it is drawn for.
+    let step_of = |node_id: &Value| {
+        nodes
+            .iter()
+            .find(|node| node.get("id") == Some(node_id))
+            .and_then(|node| node.pointer("/data/id"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let mut workflow = WorkflowGraph::default();
+    for node in nodes {
+        let data = node.get("data").unwrap_or(&Value::Null);
+        let field = |name: &str| data.get(name).and_then(Value::as_str);
+        if field("nodeType") == Some("PlaceholderNode") {
+            continue;
+        }
+        let Some(id) = field("id") else {
+            continue;
+        };
+        workflow.nodes.push(WorkflowNode {
+            id: id.to_string(),
+            component_id: field("metadataId").unwrap_or_default().to_string(),
+            is_trigger: field("componentType") == Some("Trigger")
+                && field("nodeType") == Some("Node"),
+            arguments: object(data.get("arguments").cloned().unwrap_or_default()),
+            title: None,
+        });
+        for edge in edges
+            .iter()
+            .filter(|edge| edge.get("source") == node.get("id"))
+        {
+            let target = edge.get("target").and_then(&step_of);
+            let port = edge.get("sourceHandle").and_then(Value::as_str);
+            if let (Some(target), Some(port)) = (target, port) {
+                workflow.edges.push(WorkflowEdge {
+                    source_node_id: id.to_string(),
+                    source_port_id: port.to_string(),
+                    target_node_id: target,
+                });
+            }
+        }
+    }
+    workflow
+}

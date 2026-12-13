@@ -26,6 +26,7 @@ pub mod template;
 mod test_step_context;
 mod transform;
 pub mod types;
+pub mod workflow_store;
 
 pub use api::{
     build_router, recognize_webhook_handshake, strip_cluster_key_headers, AuthenticatedMember,
@@ -70,3 +71,4 @@ pub use types::{
     WorkflowVariableType, DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_SLEEP_IN_MS,
     MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
+pub use workflow_store::PgWorkflowStore;
