@@ -1,4 +1,9 @@
-import { v8Captures, v8ReadsModifierGroups, v8Tests } from "./V8RegExpAnswers";
+import {
+  freshSource,
+  v8Captures,
+  v8ReadsModifierGroups,
+  v8Tests,
+} from "./V8RegExpAnswers";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -8,6 +13,49 @@ import { describe, expect, test } from "@jest/globals";
  * the suites before this one left it.
  */
 describe("V8's answer about a written pattern", () => {
+  test("each source asked about is one V8 has not compiled before", () => {
+    const first: string = freshSource("a|b");
+    const second: string = freshSource("a|b");
+
+    expect(first).not.toBe(second);
+    expect(first.startsWith("a|b(?:")).toBe(true);
+    expect(first.endsWith("){0}")).toBe(true);
+  });
+
+  /*
+   * What is added matches only the empty string and captures nothing, so
+   * V8 answers for the source as written: wherever it ends, whatever its
+   * flags. None of these has a modifier group, so V8 is asked each time.
+   */
+  test.each([
+    ["a|b", "", "b"],
+    ["a|b", "", "c"],
+    ["a|", "", "c"],
+    ["^(a)(b)?$", "", "a"],
+    ["^(a)(b)?$", "", "ab1"],
+    ["(a)$", "m", "xa\nb"],
+    ["(a*)", "", "aaa1"],
+    ["(?<w>\\w+)\\b", "u", "héllo1"],
+    ["\\p{L}+", "v", "abc1"],
+    ["(a)", "y", "ba"],
+    ["(?:)", "", ""],
+    ["\\\\", "", "\\"],
+  ])(
+    "%j with flags %j reads %j as V8 reads the source as written",
+    (source: string, flags: string, text: string) => {
+      const asWritten: RegExpExecArray | null = new RegExp(source, flags).exec(
+        text,
+      );
+
+      expect(
+        v8Tests({ source, flags, text, expected: asWritten === null }),
+      ).toBe(asWritten !== null);
+      expect(
+        v8Captures({ source, flags, text, expected: ["not V8's"] }),
+      ).toEqual(asWritten?.slice(1));
+    },
+  );
+
   test("a source with no modifier group is asked of V8, whatever answer is expected", () => {
     expect(
       v8Tests({ source: "a|b", flags: "", text: "c", expected: true }),
