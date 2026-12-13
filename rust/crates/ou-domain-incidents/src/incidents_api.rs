@@ -2538,17 +2538,9 @@ async fn add_video_call_transcript(
                     .to_string(),
             )
         })?;
-    let (summary, suggested_rc) = state
-        .ai_provider
-        .summarize_call_transcript(&project_id, &call.id, text)
-        .await?;
-
     call.transcript = Some(text.to_string());
     call.transcript_source = Some("Upload".to_string());
-    call.call_summary_status = CallSummaryStatus::Ready;
-    call.call_summary_text = Some(summary);
-    call.suggested_root_cause = suggested_rc.clone();
-    call.root_cause_suggestion_status = suggested_rc.map(|_| RootCauseSuggestionStatus::Suggested);
+    read_call_transcript(&state, &project_id, &mut call, text).await;
     state
         .incidents_store
         .upsert_video_call(call.clone())
@@ -2562,6 +2554,38 @@ async fn add_video_call_transcript(
         },
         "callSummaryStatus": call.call_summary_status,
     })))
+}
+
+/// Has OneUptime AI read `transcript` into `call`'s summary, as `IncidentCallSummary` does:
+/// its summary and the root cause it suggests, or - the AI refused it, as it does for a
+/// project with no LLM provider, or failed - a summary that failed. The transcript is the
+/// call's either way.
+async fn read_call_transcript(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    call: &mut crate::state::IncidentVideoCallRecord,
+    transcript: &str,
+) {
+    match state
+        .ai_provider
+        .summarize_call_transcript(project_id, &call.id, transcript)
+        .await
+    {
+        Ok((summary, suggested_rc)) => {
+            call.call_summary_status = CallSummaryStatus::Ready;
+            call.call_summary_text = Some(summary);
+            call.root_cause_suggestion_status = suggested_rc
+                .as_ref()
+                .map(|_| RootCauseSuggestionStatus::Suggested);
+            call.suggested_root_cause = suggested_rc;
+        }
+        Err(_) => {
+            call.call_summary_status = CallSummaryStatus::Failed;
+            call.call_summary_text = None;
+            call.suggested_root_cause = None;
+            call.root_cause_suggestion_status = None;
+        }
+    }
 }
 
 async fn read_video_call_transcript_from_provider(
@@ -2595,17 +2619,9 @@ async fn read_video_call_transcript_from_provider(
             "message": message,
         }))),
         ProviderTranscriptResult::Found { text, format } => {
-            let (summary, suggested_rc) = state
-                .ai_provider
-                .summarize_call_transcript(&project_id, &call.id, &text)
-                .await?;
             call.transcript = Some(text.clone());
             call.transcript_source = Some("Provider".to_string());
-            call.call_summary_status = CallSummaryStatus::Ready;
-            call.call_summary_text = Some(summary);
-            call.suggested_root_cause = suggested_rc.clone();
-            call.root_cause_suggestion_status =
-                suggested_rc.map(|_| RootCauseSuggestionStatus::Suggested);
+            read_call_transcript(&state, &project_id, &mut call, &text).await;
             state
                 .incidents_store
                 .upsert_video_call(call.clone())
@@ -2690,14 +2706,7 @@ async fn regenerate_video_call_summary(
             DomainError::BadData("This call has no transcript to read. Add one first.".to_string())
         })?;
 
-    let (summary, suggested_rc) = state
-        .ai_provider
-        .summarize_call_transcript(&project_id, &call.id, &transcript)
-        .await?;
-    call.call_summary_status = CallSummaryStatus::Ready;
-    call.call_summary_text = Some(summary);
-    call.suggested_root_cause = suggested_rc.clone();
-    call.root_cause_suggestion_status = suggested_rc.map(|_| RootCauseSuggestionStatus::Suggested);
+    read_call_transcript(&state, &project_id, &mut call, &transcript).await;
     state
         .incidents_store
         .upsert_video_call(call.clone())

@@ -1490,7 +1490,9 @@ pub trait AiDraftProvider: Send + Sync + fmt::Debug {
     ) -> Result<String, DomainError>;
 }
 
-/// Default deterministic reference AI draft provider for tests and local execution.
+/// Deterministic reference AI draft provider, for tests: its drafts are fixed text, and a
+/// code task it starts is no task. A server with no LLM provider runs
+/// [`UnconfiguredAiDraftProvider`].
 #[derive(Debug, Default)]
 pub struct ReferenceAiDraftProvider;
 
@@ -1553,6 +1555,64 @@ impl AiDraftProvider for ReferenceAiDraftProvider {
     }
 }
 
+/// What OneUptime AI answers for a project with no LLM provider to ask (Node's
+/// `AIService.executeWithLogging`): a 400.
+pub const NO_LLM_PROVIDER_MESSAGE: &str = "No LLM provider configured for this project. Please configure an LLM provider in Project Settings > AI > LLM Providers.";
+
+/// What an AI code task answers for a project with no LLM provider to ask (Node's
+/// `CodeFixReadiness.getLlmProviderCheck`, refused through `CodeTaskGate`): a 400.
+pub const CODE_TASK_NO_LLM_PROVIDER_MESSAGE: &str = "AI fix tasks need an LLM provider. Add one in Project Settings > AI > LLM Providers. Self-hosted instances can alternatively set the GLOBAL_LLM_PROVIDER_* environment variables to register a global provider for every project.";
+
+/// The AI provider of a server that has no LLM provider to ask yet (#14087): every draft,
+/// call summary and code task is refused, in Node's words and status, as Node refuses them
+/// for a project with no LLM provider. Nothing is made up.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnconfiguredAiDraftProvider;
+
+#[async_trait]
+impl AiDraftProvider for UnconfiguredAiDraftProvider {
+    async fn generate_postmortem(
+        &self,
+        _project_id: &str,
+        _subject_title: &str,
+        _template: Option<&str>,
+    ) -> Result<String, DomainError> {
+        Err(DomainError::BadData(NO_LLM_PROVIDER_MESSAGE.to_string()))
+    }
+
+    async fn generate_note(
+        &self,
+        _project_id: &str,
+        _subject_title: &str,
+        _note_type: &str,
+        _template: Option<&str>,
+    ) -> Result<String, DomainError> {
+        Err(DomainError::BadData(NO_LLM_PROVIDER_MESSAGE.to_string()))
+    }
+
+    async fn summarize_call_transcript(
+        &self,
+        _project_id: &str,
+        _call_id: &str,
+        _transcript: &str,
+    ) -> Result<(String, Option<String>), DomainError> {
+        Err(DomainError::BadData(NO_LLM_PROVIDER_MESSAGE.to_string()))
+    }
+
+    async fn start_code_task(
+        &self,
+        _project_id: &str,
+        _action_item_id: &str,
+        _kind: &str,
+        _repository_id: &str,
+        _instructions: Option<&str>,
+    ) -> Result<String, DomainError> {
+        Err(DomainError::BadData(
+            CODE_TASK_NO_LLM_PROVIDER_MESSAGE.to_string(),
+        ))
+    }
+}
+
 /// Outcome of reading a call transcript from an external provider (Zoom / Google Meet / Teams).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderTranscriptResult {
@@ -1583,7 +1643,8 @@ pub trait TranscriptProvider: Send + Sync + fmt::Debug {
     ) -> Result<ProviderTranscriptResult, DomainError>;
 }
 
-/// Reference in-memory transcript provider.
+/// Reference in-memory transcript provider, for tests. A server that cannot ask meeting
+/// providers runs [`UnconfiguredTranscriptProvider`].
 #[derive(Debug, Default)]
 pub struct ReferenceTranscriptProvider {
     transcripts: RwLock<HashMap<String, ProviderTranscriptResult>>,
@@ -1611,6 +1672,35 @@ impl TranscriptProvider for ReferenceTranscriptProvider {
         Ok(ProviderTranscriptResult::Unavailable {
             reason: "NotReady".to_string(),
             message: format!("No transcript is available from {} yet.", call.provider),
+        })
+    }
+}
+
+/// Why the transcript of a call is not read from its provider on a server that cannot ask
+/// meeting providers yet (Node's `VideoCallTranscriptUnavailableReason.NotSupported`).
+pub const TRANSCRIPT_NOT_ASKED_REASON: &str = "NotSupported";
+
+/// What the person is told when a call's transcript is not read from its provider: that it
+/// is not, and to add it themselves, as Node ends each of its `NotSupported` answers.
+pub const TRANSCRIPT_NOT_ASKED_MESSAGE: &str =
+    "OneUptime cannot ask the provider for this call's transcript. Add the transcript yourself.";
+
+/// The transcript provider of a server that cannot ask a meeting provider for a call's
+/// transcript yet: no transcript is read, and the person is told to add it themselves.
+/// Nothing is promised for later.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnconfiguredTranscriptProvider;
+
+#[async_trait]
+impl TranscriptProvider for UnconfiguredTranscriptProvider {
+    async fn fetch_from_provider(
+        &self,
+        _project_id: &str,
+        _call: &IncidentVideoCallRecord,
+    ) -> Result<ProviderTranscriptResult, DomainError> {
+        Ok(ProviderTranscriptResult::Unavailable {
+            reason: TRANSCRIPT_NOT_ASKED_REASON.to_string(),
+            message: TRANSCRIPT_NOT_ASKED_MESSAGE.to_string(),
         })
     }
 }
@@ -1658,16 +1748,35 @@ pub trait NotificationDispatcher: Send + Sync + fmt::Debug {
 
 type HolidayResponseMap = HashMap<String, Result<(Vec<HolidayDates>, u16), String>>;
 
-/// Reference dispatcher recording all dispatches and supporting simulated failures.
+/// Reference dispatcher recording all dispatches and supporting simulated failures, for
+/// tests: it sends nothing. A server that cannot page yet runs
+/// [`UndeliveredNotificationDispatcher`].
 #[derive(Debug, Default)]
 pub struct RecordingNotificationDispatcher {
     sent: RwLock<Vec<DispatchedNotification>>,
     undeliverable_users: RwLock<HashSet<String>>,
     failed_reminder_users: RwLock<HashSet<String>>,
     holiday_responses: RwLock<HolidayResponseMap>,
+    pages: Option<Arc<dyn OnCallStore>>,
 }
 
+/// What the recording dispatcher says when it is handed a page that is not written yet: a
+/// page goes to the dispatcher only once its row is there, for its rules to claim their runs
+/// on (Node's order, `UserNotificationRuleService.startUserNotificationRulesExecution`).
+pub const PAGE_NOT_WRITTEN_MESSAGE: &str =
+    "The page was handed to the dispatcher before it was written.";
+
 impl RecordingNotificationDispatcher {
+    /// A recording dispatcher that also does with each page what a pager does: it finds the
+    /// person's page in the run in `store` - written already, or the dispatch is an error -
+    /// and writes the page's one notification on it, a push, sent or not as the page went.
+    pub fn paging_through(store: Arc<dyn OnCallStore>) -> Self {
+        Self {
+            pages: Some(store),
+            ..Self::default()
+        }
+    }
+
     /// Returns all recorded outbound dispatches.
     pub fn sent(&self) -> Vec<DispatchedNotification> {
         self.sent.read().clone()
@@ -1717,7 +1826,43 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
         message: &str,
     ) -> Result<bool, DomainError> {
         let lower = user_id.to_lowercase();
-        if self.undeliverable_users.read().contains(&lower) {
+        let delivered = !self.undeliverable_users.read().contains(&lower);
+        if let Some(store) = &self.pages {
+            // The page this dispatch is for: the person's page in the run that has no
+            // notification yet, a scheduled one first.
+            let messages = store.list_user_on_call_log_timelines(project_id).await?;
+            let page = store
+                .list_user_on_call_logs(project_id)
+                .await?
+                .into_iter()
+                .filter(|page| {
+                    page.execution_log_id.eq_ignore_ascii_case(execution_log_id)
+                        && page.user_id.eq_ignore_ascii_case(user_id)
+                        && !messages
+                            .iter()
+                            .any(|m| m.user_on_call_log_id.eq_ignore_ascii_case(&page.id))
+                })
+                .min_by_key(|page| {
+                    page.status != crate::escalation::UserNotificationExecutionStatus::Scheduled
+                })
+                .ok_or_else(|| DomainError::Internal(PAGE_NOT_WRITTEN_MESSAGE.to_string()))?;
+            store
+                .upsert_user_on_call_log_timeline(crate::escalation::UserOnCallLogTimelineRecord {
+                    id: Uuid::new_v4().to_string(),
+                    project_id: page.project_id,
+                    user_id: page.user_id,
+                    execution_log_id: page.execution_log_id,
+                    user_on_call_log_id: page.id,
+                    channel: "Push".to_string(),
+                    status: if delivered { "Sent" } else { "Error" }.to_string(),
+                    status_message: message.to_string(),
+                    is_observer: false,
+                    acknowledged_at: None,
+                    created_at: page.created_at,
+                })
+                .await?;
+        }
+        if !delivered {
             return Ok(false);
         }
         self.sent.write().push(DispatchedNotification {
@@ -1767,6 +1912,53 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
             };
         }
         Ok((calendar.holidays.clone(), 200))
+    }
+}
+
+/// What a setup reminder that could not be sent answers (Node's
+/// `OnCallSetupReminderService`, `SetupReminderOutcome.Failed`).
+pub const SETUP_REMINDER_NOT_SENT_MESSAGE: &str = "We could not send this reminder. Nothing was delivered - try again, and check the notification settings for this install if it keeps failing.";
+
+/// What a holiday calendar's read says when its link could not be read (Node's
+/// `ExternalCalendarReadError.Unreachable`, written in `lastReadError`).
+pub const HOLIDAY_CALENDAR_UNREACHABLE: &str = "Unreachable";
+
+/// The dispatcher of a server that cannot page anybody yet (#14048): it sends nothing and
+/// keeps nothing. Each page is not delivered, so the page and the run's line for it end as
+/// errors and its level moves on at once; a setup reminder is not sent, in Node's words; and
+/// a holiday calendar's link is not read, as Node writes a link it could not reach.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UndeliveredNotificationDispatcher;
+
+#[async_trait]
+impl NotificationDispatcher for UndeliveredNotificationDispatcher {
+    async fn dispatch_page(
+        &self,
+        _project_id: &str,
+        _execution_log_id: &str,
+        _user_id: &str,
+        _message: &str,
+    ) -> Result<bool, DomainError> {
+        Ok(false)
+    }
+
+    async fn dispatch_setup_reminder(
+        &self,
+        _project_id: &str,
+        _user_id: &str,
+    ) -> Result<(), DomainError> {
+        Err(DomainError::ServiceUnavailable(
+            SETUP_REMINDER_NOT_SENT_MESSAGE.to_string(),
+        ))
+    }
+
+    async fn refresh_holiday_calendar(
+        &self,
+        _calendar: &HolidayCalendarRecord,
+    ) -> Result<(Vec<HolidayDates>, u16), DomainError> {
+        Err(DomainError::ServiceUnavailable(
+            HOLIDAY_CALENDAR_UNREACHABLE.to_string(),
+        ))
     }
 }
 
@@ -2815,6 +3007,14 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         execution_log_id: &str,
     ) -> Result<Vec<crate::escalation::ExecutionLogTimelineRecord>, DomainError>;
+    /// Says on the execution log timeline row `id` what became of it: `status`, in Node's
+    /// words, and `status_message`.
+    async fn set_execution_log_timeline_status(
+        &self,
+        id: &str,
+        status: &str,
+        status_message: &str,
+    ) -> Result<(), DomainError>;
 
     /// Gets a `UserOnCallLog` by UUID.
     async fn get_user_on_call_log(
@@ -3380,6 +3580,25 @@ impl OnCallStore for InMemoryOnCallStore {
         Ok(())
     }
 
+    async fn set_execution_log_timeline_status(
+        &self,
+        id: &str,
+        status: &str,
+        status_message: &str,
+    ) -> Result<(), DomainError> {
+        let id = id.to_lowercase();
+        for row in self
+            .execution_timelines
+            .write()
+            .iter_mut()
+            .filter(|row| row.id == id)
+        {
+            row.status = status.to_string();
+            row.status_message = status_message.to_string();
+        }
+        Ok(())
+    }
+
     async fn list_execution_log_timelines(
         &self,
         execution_log_id: &str,
@@ -3429,6 +3648,11 @@ impl OnCallStore for InMemoryOnCallStore {
         log.project_id = log.project_id.to_lowercase();
         log.user_id = log.user_id.to_lowercase();
         log.execution_log_id = log.execution_log_id.to_lowercase();
+        // Stored as PostgreSQL keeps it: a page with no words of its own says its status.
+        log.status_message = Some(
+            log.status_message
+                .unwrap_or_else(|| crate::escalation::page_status_text(log.status)),
+        );
         self.user_on_call_logs.write().insert(log.id.clone(), log);
         Ok(())
     }
@@ -3610,7 +3834,9 @@ impl IncidentsDomainState {
     ) -> InMemoryIncidentsBundle {
         let incidents_store = Arc::new(InMemoryIncidentsStore::new());
         let oncall_store = Arc::new(InMemoryOnCallStore::new());
-        let dispatcher = Arc::new(RecordingNotificationDispatcher::default());
+        let dispatcher = Arc::new(RecordingNotificationDispatcher::paging_through(
+            oncall_store.clone(),
+        ));
         let transcripts = Arc::new(ReferenceTranscriptProvider::default());
         let clock = Arc::new(ManualClock::new(Utc::now()));
         let state = Self::new(

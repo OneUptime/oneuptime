@@ -170,6 +170,38 @@ pub const RUN_NOBODY_NOTIFIED_MESSAGE: &str = "Execution completed, but no one w
 pub const LEVEL_SKIPPED_BY_ESCALATION_MESSAGE: &str =
     "Skipped: the page was escalated past this level.";
 
+/// The run's line for somebody it is paging now, written before their page goes out
+/// (`SENDING_NOTIFICATION_TO_USER_TIMELINE_MESSAGE`, `OnCallPageLine.ts`).
+pub const SENDING_NOTIFICATION_TO_USER_MESSAGE: &str = "Sending notification to user.";
+
+/// The status message of a page as it is written, before its rules run
+/// (`UserNotificationRuleService.startUserNotificationRulesExecution`).
+pub const PAGE_SCHEDULED_MESSAGE: &str = "Scheduled";
+
+/// The words of a page's status, as Node writes it in `status` (and in `statusMessage`
+/// where the page has none of its own).
+pub fn page_status_text(status: UserNotificationExecutionStatus) -> String {
+    serde_json::to_value(status)
+        .ok()
+        .and_then(|text| text.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// The policy a merged page's line names when its name is not known
+/// (`ON_CALL_PAGE_MERGE_UNNAMED_POLICY`, `OnCallPageMerge.ts`).
+pub const MERGED_PAGE_UNNAMED_POLICY: &str = "another on-call policy";
+
+/// The line of a page merged into the person's open page from another policy's run, on the
+/// run's timeline: "Already paged about this by Payments, so not paged again."
+/// (`getOnCallPageMergedMessage`, `OnCallPageMerge.ts`).
+pub fn merged_page_message(policy_name: Option<&str>) -> String {
+    let name = policy_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(MERGED_PAGE_UNNAMED_POLICY);
+    format!("Already paged about this by {name}, so not paged again.")
+}
+
 /// One `OnCallDutyPolicyExecutionLog` row.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -278,6 +310,12 @@ pub struct UserOnCallLogRecord {
     pub status: UserNotificationExecutionStatus,
     /// If `AlreadyPaged`, points to the active primary `UserOnCallLog` UUID.
     pub merged_into_user_on_call_log_id: Option<String>,
+    /// What the page says of its status (`statusMessage`), in Node's words where it has its
+    /// own: "Scheduled" as it is written, the policy already paging the person for a merged
+    /// page, why it was passed on. `None` as it is written says the status itself; it is
+    /// read back as what was written.
+    #[serde(default)]
+    pub status_message: Option<String>,
     /// Whether this page was explicitly marked seen by an observer (does NOT ack record).
     #[serde(default)]
     pub seen_at: Option<DateTime<Utc>>,
@@ -956,12 +994,17 @@ impl EscalationEngine {
         })
     }
 
-    /// Pages each of a level's `targets`, and answers who was paged and whose page was merged.
+    /// Pages each of a level's `targets` in Node's order (`startRuleExecution`), and answers who
+    /// was paged and whose page was merged.
     ///
-    /// A person's open page about the same record from another run stands for this one: the
-    /// page here is merged into it (`OnCallPageMerge.findCovers`), never into one of this
-    /// run's own pages, and never for a test page. A page that could not go out reached
-    /// nobody: it is written as an error.
+    /// For each person the run's line that pages them is written first, then their page
+    /// (`UserOnCallLog`), each as Node writes it, and only then is the page handed to the
+    /// dispatcher, which finds it and runs the person's rules that are due: each rule claims
+    /// its run on the page and writes its own notification. A person's open page about the
+    /// same record from another run stands for this one: the page here is merged into it
+    /// (`OnCallPageMerge.findCovers`), never into one of this run's own pages, never for a
+    /// test page, and sends nothing. A page the dispatcher could not send did not go out
+    /// (`isOnCallPageLineReached`): the person is not counted as paged.
     async fn page_level(
         &self,
         log: &mut ExecutionLogRecord,
@@ -989,44 +1032,32 @@ impl EscalationEngine {
                             | UserNotificationExecutionStatus::Executing
                     )
             });
-            let delivered = match cover {
-                Some(_) => true,
-                None => {
-                    self.dispatcher
-                        .dispatch_page(
-                            &log.project_id,
-                            &log.id,
-                            &uid,
-                            &format!("On-Call Page: {}", log.trigger_title),
-                        )
-                        .await?
+            // What the line and the page say: a merged page says, on both, which policy is
+            // paging the person already (`recordMergedPage`); any other is sending, and
+            // scheduled (`startUserNotificationRulesExecution`).
+            let (status, page_message, line_status, line_message) = match cover {
+                Some(primary) => {
+                    let merged = self.merged_line_of(primary).await?;
+                    (
+                        UserNotificationExecutionStatus::AlreadyPaged,
+                        merged.clone(),
+                        "Already Paged",
+                        merged,
+                    )
                 }
-            };
-            let (status, line_status, line_message) = match (cover, delivered) {
-                (Some(_), _) => (
-                    UserNotificationExecutionStatus::AlreadyPaged,
-                    "Already Paged",
-                    "User already paged for this record; merged.".to_string(),
-                ),
-                (None, true) => (
-                    UserNotificationExecutionStatus::Executing,
-                    "Notification Sent",
-                    format!("Notification sent on level '{}'.", rule.name),
-                ),
-                (None, false) => (
-                    UserNotificationExecutionStatus::Error,
-                    "Error",
-                    format!(
-                        "The page to this person on level '{}' could not go out.",
-                        rule.name
-                    ),
+                None => (
+                    UserNotificationExecutionStatus::Scheduled,
+                    PAGE_SCHEDULED_MESSAGE.to_string(),
+                    "Executing",
+                    SENDING_NOTIFICATION_TO_USER_MESSAGE.to_string(),
                 ),
             };
             // The run's line comes first: a page names the line that paged the person
             // (`UserOnCallLog.onCallDutyPolicyExecutionLogTimelineId`).
+            let line_id = Uuid::new_v4().to_string();
             self.oncall_store
                 .add_execution_log_timeline(ExecutionLogTimelineRecord {
-                    id: Uuid::new_v4().to_string(),
+                    id: line_id.clone(),
                     execution_log_id: log.id.clone(),
                     project_id: log.project_id.clone(),
                     on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),
@@ -1051,39 +1082,87 @@ impl EscalationEngine {
                     record_id: log.record_id.clone(),
                     status,
                     merged_into_user_on_call_log_id: cover.map(|primary| primary.id.clone()),
+                    status_message: Some(page_message),
                     seen_at: None,
                     acknowledged_at: None,
                     created_at: now,
                     updated_at: now,
                 })
                 .await?;
-            if cover.is_none() {
-                self.oncall_store
-                    .upsert_user_on_call_log_timeline(UserOnCallLogTimelineRecord {
-                        id: Uuid::new_v4().to_string(),
-                        project_id: log.project_id.clone(),
-                        user_id: uid.clone(),
-                        execution_log_id: log.id.clone(),
-                        user_on_call_log_id: user_log_id,
-                        channel: "Push".to_string(),
-                        status: if delivered { "Sent" } else { "Error" }.to_string(),
-                        status_message: format!("Paged for {}", log.trigger_title),
-                        is_observer: false,
-                        acknowledged_at: None,
-                        created_at: now,
-                    })
-                    .await?;
+            if cover.is_some() {
+                merged_user_ids.push(uid);
+                continue;
             }
-            match (cover, delivered) {
-                (Some(_), _) => merged_user_ids.push(uid),
-                (None, true) => {
-                    log.user_notification_event_count += 1;
-                    paged_user_ids.push(uid);
-                }
-                (None, false) => {}
+            let delivered = self
+                .dispatcher
+                .dispatch_page(
+                    &log.project_id,
+                    &log.id,
+                    &uid,
+                    &format!("On-Call Page: {}", log.trigger_title),
+                )
+                .await?;
+            if delivered {
+                log.user_notification_event_count += 1;
+                paged_user_ids.push(uid);
+            } else {
+                self.end_page_not_sent(
+                    &user_log_id,
+                    &line_id,
+                    &format!(
+                        "The page to this person on level '{}' could not go out.",
+                        rule.name
+                    ),
+                    now,
+                )
+                .await?;
             }
         }
         Ok((paged_user_ids, merged_user_ids))
+    }
+
+    /// The line of a page merged into `primary`, naming the policy whose run is paging the
+    /// person already (`getOnCallPageMergedLine`).
+    async fn merged_line_of(&self, primary: &UserOnCallLogRecord) -> Result<String, DomainError> {
+        let policy_id = self
+            .oncall_store
+            .get_execution_log(&primary.execution_log_id)
+            .await?
+            .map(|run| run.on_call_duty_policy_id)
+            .unwrap_or_default();
+        let policy = self.oncall_store.get_policy(&policy_id).await?;
+        Ok(merged_page_message(
+            policy.as_ref().map(|policy| policy.name.as_str()),
+        ))
+    }
+
+    /// Ends a page the dispatcher could not send, when the dispatcher wrote nothing about it -
+    /// the page is still as it was written: the page and the run's line that paged the person
+    /// are errors, saying `message`, so the page is over and its line reached nobody
+    /// (`isOnCallPageLineReached`). A dispatcher that wrote what became of the page is left
+    /// to have said so.
+    pub(crate) async fn end_page_not_sent(
+        &self,
+        user_log_id: &str,
+        line_id: &str,
+        message: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        let untouched = self
+            .oncall_store
+            .get_user_on_call_log(user_log_id)
+            .await?
+            .filter(|page| page.status == UserNotificationExecutionStatus::Scheduled);
+        if let Some(mut page) = untouched {
+            page.status = UserNotificationExecutionStatus::Error;
+            page.status_message = Some(message.to_string());
+            page.updated_at = now;
+            self.oncall_store.upsert_user_on_call_log(page).await?;
+            self.oncall_store
+                .set_execution_log_timeline_status(line_id, "Error", message)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Writes the line of a level the run passed without paging it.
@@ -1185,6 +1264,7 @@ impl EscalationEngine {
                     .is_some_and(|r| r.eq_ignore_ascii_case(rule_id))
             {
                 ul.status = UserNotificationExecutionStatus::Error;
+                ul.status_message = None;
                 ul.updated_at = now;
                 self.oncall_store
                     .upsert_user_on_call_log(ul.clone())
@@ -1262,6 +1342,7 @@ impl EscalationEngine {
                 && ul.user_id.eq_ignore_ascii_case(user_id)
             {
                 ul.status = UserNotificationExecutionStatus::Completed;
+                ul.status_message = None;
                 ul.acknowledged_at = Some(now);
                 ul.updated_at = now;
                 self.oncall_store.upsert_user_on_call_log(ul).await?;
@@ -1353,6 +1434,7 @@ impl EscalationEngine {
             .await?;
         for mut ul in open_logs {
             ul.status = UserNotificationExecutionStatus::PassedOn;
+            ul.status_message = Some(PASSED_ON_STATUS_MESSAGE.to_string());
             ul.updated_at = now;
             self.oncall_store
                 .upsert_user_on_call_log(ul.clone())
@@ -1574,6 +1656,7 @@ impl EscalationEngine {
             .await?
             .ok_or_else(|| DomainError::NotFound("User on-call log not found.".to_string()))?;
         primary.status = UserNotificationExecutionStatus::Completed;
+        primary.status_message = None;
         primary.updated_at = now;
         self.oncall_store
             .upsert_user_on_call_log(primary.clone())
@@ -1598,6 +1681,7 @@ impl EscalationEngine {
                     .is_some_and(|p| p.eq_ignore_ascii_case(primary_log_id))
             {
                 ul.status = UserNotificationExecutionStatus::Executing;
+                ul.status_message = None;
                 ul.merged_into_user_on_call_log_id = None;
                 ul.updated_at = now;
                 self.oncall_store

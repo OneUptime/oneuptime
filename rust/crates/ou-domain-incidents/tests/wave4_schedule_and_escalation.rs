@@ -681,7 +681,7 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
     let primary_log = user_logs
         .iter()
         .find(|u| {
-            u.execution_log_id == exec1.id && u.status == UserNotificationExecutionStatus::Executing
+            u.execution_log_id == exec1.id && u.status == UserNotificationExecutionStatus::Scheduled
         })
         .ok_or("missing primary log")?;
     let promoted = state
