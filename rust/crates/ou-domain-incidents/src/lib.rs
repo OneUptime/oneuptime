@@ -11,6 +11,7 @@ pub mod incidents_api;
 pub mod oncall_api;
 pub mod page_links;
 pub mod pg;
+pub mod policy_runs;
 pub mod postmortem;
 pub mod record_locks;
 pub mod schedule_layers_save;
@@ -23,6 +24,8 @@ pub mod testing;
 pub mod twilio;
 
 use axum::Router;
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::ExecutorDeps;
 use state::IncidentsDomainState;
 use std::sync::Arc;
 
@@ -32,4 +35,10 @@ pub fn build_router(state: Arc<IncidentsDomainState>) -> Router {
     Router::new()
         .merge(incidents_api::router(Arc::clone(&state)))
         .merge(oncall_api::router().with_state(state))
+}
+
+/// Puts every job this crate runs on the worker's executors, reading and writing through
+/// `deps`: the on-call policy runs' ([`policy_runs`]).
+pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    policy_runs::register_executors(registry, deps);
 }

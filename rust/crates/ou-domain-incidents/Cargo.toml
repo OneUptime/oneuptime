@@ -23,6 +23,7 @@ hex.workspace = true
 hmac.workspace = true
 http.workspace = true
 ou-base-api.workspace = true
+ou-cache.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-i18n.workspace = true
@@ -30,6 +31,7 @@ ou-model-hooks = { version = "18.7.0", path = "../ou-model-hooks" }
 ou-schema-ir.workspace = true
 ou-testkit = { workspace = true, optional = true }
 ou-wire.workspace = true
+ou-workers = { version = "18.7.0", path = "../ou-workers" }
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
