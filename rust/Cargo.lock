@@ -1951,6 +1951,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oneuptime-ingress"
+version = "18.7.0"
+dependencies = [
+ "ou-ingress",
+ "tokio",
+]
+
+[[package]]
 name = "oneuptime-runner"
 version = "18.7.0"
 dependencies = [
@@ -2714,6 +2722,36 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ou-ingress"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "ou-admin",
+ "ou-config",
+ "ou-crypto",
+ "ou-db-pg",
+ "ou-http-kit",
+ "ou-testkit",
+ "parking_lot",
+ "rcgen",
+ "reqwest",
+ "rustix",
+ "rustls",
+ "rustls-pki-types",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+ "x509-parser",
 ]
 
 [[package]]

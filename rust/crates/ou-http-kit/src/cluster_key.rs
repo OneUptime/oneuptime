@@ -116,3 +116,32 @@ pub async fn post_internal_with_cluster_key(
         Err(ClusterKeyError::UpstreamStatus(resp.status().as_u16()))
     }
 }
+
+/// Sends a single JSON `POST` with the URI-encoded cluster key to an internal
+/// OneUptime service endpoint, refusing redirects (`Policy::none()`) and
+/// shipped or blank keys, and hands back its answer whatever its status, for
+/// the caller to read as it comes: the ingress's certificates come one JSON
+/// object a line (`POST /api/ingress/certificates`). `connect_timeout` bounds
+/// the connection, `read_timeout` each wait for the answer's next bytes.
+pub async fn post_internal_with_cluster_key_for_answer(
+    endpoint: &str,
+    cluster_key: &str,
+    payload: &Value,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+) -> Result<reqwest::Response, ClusterKeyError> {
+    let encoded_key = encode_cluster_key_header_value(cluster_key)?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(connect_timeout)
+        .read_timeout(read_timeout)
+        .build()
+        .map_err(map_transport)?;
+    client
+        .post(endpoint)
+        .json(payload)
+        .header(CLUSTER_KEY_HEADER, encoded_key)
+        .send()
+        .await
+        .map_err(map_transport)
+}
