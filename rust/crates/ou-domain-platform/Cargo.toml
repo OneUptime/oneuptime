@@ -7,6 +7,11 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The runs of a test over each store, in memory and on PostgreSQL
+# (`ou_domain_platform::testing`).
+testing = ["ou-db-pg/testing", "dep:ou-testkit"]
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -16,18 +21,21 @@ chrono.workspace = true
 chrono-tz.workspace = true
 hex.workspace = true
 http.workspace = true
+http-body-util.workspace = true
 md-5.workspace = true
 ou-base-api.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-security.workspace = true
+ou-testkit = { workspace = true, optional = true }
 ou-wire.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -36,5 +44,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-http-body-util.workspace = true
+futures.workspace = true
+ou-domain-platform = { path = ".", features = ["testing"] }
+ou-testkit.workspace = true
 tower.workspace = true

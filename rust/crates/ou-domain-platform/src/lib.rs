@@ -16,12 +16,18 @@
 //!   and `StatusAPI` / `VersionAPI` (`ical_shortlink_import_ops`).
 
 pub mod caller;
+pub mod custom_domain_readiness;
 pub mod dashboards_integrations;
+pub mod file_response;
 pub mod ical_shortlink_import_ops;
+pub mod pg_store;
+pub mod request_transport;
 pub mod security_data;
 pub mod slo;
 pub mod state;
 pub mod status_pages_forms;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -347,6 +353,23 @@ pub fn assert_table_permission(
 ///
 /// Every route tells its caller apart with `auth` (see [`caller`]).
 pub fn build_router(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> Router {
+    routes(state, auth, ical_shortlink_import_ops::ops_routes)
+}
+
+/// The routes [`build_router`] mounts, without `StatusAPI`'s and
+/// `VersionAPI`'s (`/status`, `/status/live`, `/status/ready`, `/version`,
+/// `/app-name` and the rest): for a server whose runtime answers those
+/// itself, as `ou_runtime::build_runtime_router` does. Merging both would
+/// panic on the overlap.
+pub fn build_router_without_probes(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> Router {
+    routes(state, auth, Router::new)
+}
+
+fn routes(
+    state: Arc<PlatformDomainState>,
+    auth: PlatformAuth,
+    probes: fn() -> Router<Arc<PlatformDomainState>>,
+) -> Router {
     let mut api_router = Router::new()
         .merge(slo::routes())
         .merge(status_pages_forms::api_routes())
@@ -356,20 +379,17 @@ pub fn build_router(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> Rout
 
     let app_name = state.config.app_name.trim().trim_matches('/').to_string();
     if app_name.is_empty() || app_name == "api" {
-        api_router = api_router.merge(ical_shortlink_import_ops::ops_routes());
+        api_router = api_router.merge(probes());
     }
 
     let mut root = Router::new()
         .nest("/api", api_router)
-        .merge(ical_shortlink_import_ops::ops_routes())
+        .merge(probes())
         .merge(status_pages_forms::root_serve_routes())
         .merge(dashboards_integrations::root_public_dashboard_routes());
 
     if !app_name.is_empty() && app_name != "api" {
-        root = root.nest(
-            &format!("/{app_name}"),
-            ical_shortlink_import_ops::ops_routes(),
-        );
+        root = root.nest(&format!("/{app_name}"), probes());
     }
 
     caller::with_callers(root, auth).with_state(state)

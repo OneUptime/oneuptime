@@ -26,13 +26,11 @@ use ou_domain_platform::ical_shortlink_import_ops::{
 };
 use ou_domain_platform::state::{
     CalendarFeedKind, CalendarShiftEvent, InMemoryDataSourceExecutor, InMemoryHealthProbe,
-    InMemoryImporterClient, InMemoryOAuthProvider, InMemoryPlatformStore, MaintenanceStage,
-    PlatformConfig, PlatformDomainState, PlatformStore as _, ScheduledMaintenanceRecord,
-    ToolImportSource,
+    InMemoryImporterClient, InMemoryOAuthProvider, InMemoryPlatformStore, PlatformConfig,
+    PlatformDomainState, ScheduledMaintenanceRecord, ToolImportSource,
 };
 use ou_domain_platform::PlatformError;
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -148,7 +146,7 @@ fn icalendar_rfc5545_folding_utf8_boundaries_escaping_and_wire_invariants() -> T
 #[tokio::test]
 async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning_and_max_events(
 ) -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let now = dt(2026, 3, 10, 12, 0, 0)?;
     state.config.set_now(Some(now));
 
@@ -156,45 +154,35 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
     let user_id = "user-alice";
     let schedule_id = Uuid::new_v4().to_string();
 
-    state
-        .store
-        .set_calendar_shifts(
-            &project_id,
-            vec![CalendarShiftEvent {
-                uid: "shift-abc@oneuptime".to_string(),
-                schedule_id: schedule_id.clone(),
-                schedule_name: "Primary".to_string(),
-                user_id: user_id.to_string(),
-                user_name: "Alice".to_string(),
-                start: now + Duration::hours(2),
-                end: now + Duration::hours(10),
-                summary: "Alice On-Call".to_string(),
-                description: Some("Primary rotation".to_string()),
-                url: None,
-                last_modified: now,
-            }],
-        )
-        .await;
+    store.seed_calendar_shifts(
+        &project_id,
+        vec![CalendarShiftEvent {
+            uid: "shift-abc@oneuptime".to_string(),
+            schedule_id: schedule_id.clone(),
+            schedule_name: "Primary".to_string(),
+            user_id: user_id.to_string(),
+            user_name: "Alice".to_string(),
+            start: now + Duration::hours(2),
+            end: now + Duration::hours(10),
+            summary: "Alice On-Call".to_string(),
+            description: Some("Primary rotation".to_string()),
+            url: None,
+            last_modified: now,
+        }],
+    );
 
-    state
-        .store
-        .upsert_scheduled_maintenance(ScheduledMaintenanceRecord {
-            id: Uuid::new_v4().to_string(),
-            project_id: project_id.clone(),
-            title: "Core DB Upgrade".to_string(),
-            description: "Zero downtime".to_string(),
-            starts_at: now + Duration::days(1),
-            ends_at: now + Duration::days(1) + Duration::hours(2),
-            current_stage: MaintenanceStage::Scheduled,
-            current_state_name: "Scheduled".to_string(),
-            monitor_ids: vec![],
-            status_page_ids: vec![],
-            timeline: vec![],
-            attachments: BTreeMap::new(),
-            public_note_approvals: BTreeMap::new(),
-            updated_at: now,
-        })
-        .await;
+    store.seed_scheduled_maintenance(ScheduledMaintenanceRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.clone(),
+        title: "Core DB Upgrade".to_string(),
+        description: "Zero downtime".to_string(),
+        starts_at: now + Duration::days(1),
+        ends_at: now + Duration::days(1) + Duration::hours(2),
+        current_state_name: "Scheduled".to_string(),
+        status_page_ids: vec![],
+        updated_at: now,
+        ..ScheduledMaintenanceRecord::default()
+    });
 
     let router = common::router(Arc::clone(&state));
     let auth = user_headers(user_id, &project_id);
@@ -363,10 +351,10 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
             CalendarFeedKind::OnCallUser,
             &hash_calendar_feed_token(&tok1),
         )
-        .await
+        .await?
         .ok_or("feed row missing")?;
     feed_row.simulate_render_error = true;
-    state.store.upsert_calendar_feed(feed_row.clone()).await;
+    state.store.upsert_calendar_feed(feed_row.clone()).await?;
 
     let stale = send(
         &router,
@@ -393,7 +381,7 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
     assert!(err_503.header("retry-after").is_some());
 
     feed_row.simulate_render_error = false;
-    state.store.upsert_calendar_feed(feed_row.clone()).await;
+    state.store.upsert_calendar_feed(feed_row.clone()).await?;
 
     // 5. Kill switch -> 503 + Retry-After
     state
@@ -625,10 +613,7 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
             last_modified: now,
         })
         .collect();
-    state
-        .store
-        .set_calendar_shifts(&project_id, many_shifts)
-        .await;
+    store.seed_calendar_shifts(&project_id, many_shifts);
     let shrunk = send(
         &router,
         Method::GET,
@@ -656,14 +641,14 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
 
 #[tokio::test]
 async fn shortlink_status_redirect_and_3_day_billing_ttl() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let now = dt(2026, 3, 10, 0, 0, 0)?;
     state.config.set_now(Some(now));
 
     let link = new_short_link_record("https://oneuptime.com/dashboard/incidents/1", now);
     assert_eq!(link.short_id.len(), 8);
     let sid = link.short_id.clone();
-    state.store.upsert_short_link(link).await;
+    store.seed_short_link(link);
 
     let router = common::router(Arc::clone(&state));
 
@@ -719,7 +704,7 @@ async fn shortlink_status_redirect_and_3_day_billing_ttl() -> TestResult {
     )
     .await?;
     assert_eq!(expired.status, StatusCode::BAD_REQUEST);
-    assert!(state.store.find_short_link(&sid).await.is_none());
+    assert!(state.store.find_short_link(&sid).await?.is_none());
 
     Ok(())
 }
@@ -727,7 +712,7 @@ async fn shortlink_status_redirect_and_3_day_billing_ttl() -> TestResult {
 #[tokio::test]
 async fn tool_import_human_only_11_sources_key_purge_state_machine_and_creator_guards() -> TestResult
 {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let router = common::router(Arc::clone(&state));
 
@@ -816,7 +801,7 @@ async fn tool_import_human_only_11_sources_key_purge_state_machine_and_creator_g
     let stored_run = state
         .store
         .get_tool_import_run(&project_id, &run_id)
-        .await
+        .await?
         .ok_or("run missing")?;
     assert!(
         stored_run.transient_api_key.is_none(),
@@ -1167,11 +1152,11 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
             CalendarFeedKind::OnCallUser,
             &hash_calendar_feed_token(&tok),
         )
-        .await
+        .await?
         .ok_or("row missing")?;
 
     row.is_enabled = false;
-    state.store.upsert_calendar_feed(row.clone()).await;
+    state.store.upsert_calendar_feed(row.clone()).await?;
     let dis = send(
         &router,
         Method::GET,
@@ -1185,7 +1170,7 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
 
     row.is_enabled = true;
     row.plan_enabled = false;
-    state.store.upsert_calendar_feed(row.clone()).await;
+    state.store.upsert_calendar_feed(row.clone()).await?;
     let no_plan = send(
         &router,
         Method::GET,
@@ -1199,7 +1184,7 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
 
     row.plan_enabled = true;
     row.owner_is_project_member = false;
-    state.store.upsert_calendar_feed(row.clone()).await;
+    state.store.upsert_calendar_feed(row.clone()).await?;
     let removed = send(
         &router,
         Method::GET,
@@ -1214,7 +1199,7 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
     // Restore active + exercise simulate_render_delay_ms + schedule/project/maintenance fallbacks & current/rotate
     row.owner_is_project_member = true;
     row.simulate_render_delay_ms = 5;
-    state.store.upsert_calendar_feed(row).await;
+    state.store.upsert_calendar_feed(row).await?;
     assert_eq!(
         send(
             &router,
@@ -1549,10 +1534,10 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
     let mut active_run = state
         .store
         .get_tool_import_run(&project_id, &alice_run_id)
-        .await
+        .await?
         .ok_or("missing run")?;
     active_run.status = ou_domain_platform::state::ToolImportRunStatus::Reading;
-    state.store.upsert_tool_import_run(active_run).await;
+    state.store.upsert_tool_import_run(active_run).await?;
     assert_eq!(
         send_json(
             &router,
@@ -1678,7 +1663,7 @@ async fn lib_principal_extraction_conflict_error_and_calendar_secret_rotation() 
     // ShortLink with empty target URL -> 400
     let mut bad_sl = new_short_link_record("", Utc::now());
     bad_sl.short_id = "emptyLnk".to_string();
-    store.upsert_short_link(bad_sl).await;
+    store.seed_short_link(bad_sl);
     assert_eq!(
         send(
             &r2,
@@ -1870,10 +1855,10 @@ async fn readiness_passing_after_shutdown_began_is_unavailable_and_not_cached() 
 }
 
 async fn redirect_of(link: &str) -> TestResult<common::HttpResponse> {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let mut record = new_short_link_record(link, Utc::now());
     record.short_id = "Lnk12345".to_string();
-    state.store.upsert_short_link(record).await;
+    store.seed_short_link(record);
     let router = common::router(state);
     send(
         &router,
@@ -1926,10 +1911,10 @@ async fn a_short_link_redirects_to_its_link_encoded_as_express_does() -> TestRes
 /// ShortLinkAPI looks the short id up as the path gives it, untrimmed.
 #[tokio::test]
 async fn a_short_link_is_looked_up_by_its_id_as_given() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let mut record = new_short_link_record("https://oneuptime.com/", Utc::now());
     record.short_id = "Lnk12345".to_string();
-    state.store.upsert_short_link(record).await;
+    store.seed_short_link(record);
     let router = common::router(state);
     for id in ["Lnk12345%20", "%20Lnk12345", "%20"] {
         let resp = send(
@@ -1964,7 +1949,7 @@ async fn a_short_link_is_looked_up_by_its_id_as_given() -> TestResult {
 /// with one message, whatever is wrong with `source`.
 #[tokio::test]
 async fn an_import_naming_no_known_tool_is_refused_in_nodes_words() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let router = common::router(state);
     let alice = user_headers("alice", &project_id);
@@ -1991,7 +1976,7 @@ async fn an_import_naming_no_known_tool_is_refused_in_nodes_words() -> TestResul
 /// nothing the tool brings over is refused, with Node's words.
 #[tokio::test]
 async fn an_import_its_caller_may_create_nothing_for_is_refused_in_nodes_words() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let router = common::router(state);
     let no_create = member_headers("charlie", &project_id, "ReadProjectMonitor");
@@ -2021,7 +2006,7 @@ async fn an_import_its_caller_may_create_nothing_for_is_refused_in_nodes_words()
 /// have: no creator name, no progress, no preview (toToolImportRunView).
 #[tokio::test]
 async fn a_member_who_may_create_one_kind_reads_and_sees_only_what_a_run_has() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let router = common::router(Arc::clone(&state));
     // Anyone may create a status page's subscribers (`Public`), so a reader
@@ -2077,7 +2062,7 @@ async fn a_member_who_may_create_one_kind_reads_and_sees_only_what_a_run_has() -
             created_at: Utc::now(),
             completed_at: None,
         })
-        .await;
+        .await?;
     let bare = send(
         &router,
         Method::GET,
@@ -2114,7 +2099,7 @@ async fn a_member_who_may_create_one_kind_reads_and_sees_only_what_a_run_has() -
             created_at: Utc::now(),
             completed_at: None,
         })
-        .await;
+        .await?;
     let named = send(
         &router,
         Method::GET,
@@ -2297,7 +2282,7 @@ async fn calendar_feed_refusals_are_in_nodes_words() -> TestResult {
     );
     assert!(second.header("retry-after").is_some());
 
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let router = common::router(Arc::clone(&state));
     let token = minted_feed_token(&router, &project_id).await?;
     let feed = format!("/api/on-call-calendar/user/{token}/shifts.ics");
@@ -2373,10 +2358,10 @@ async fn feed_with_window(
             CalendarFeedKind::OnCallUser,
             &hash_calendar_feed_token(&token),
         )
-        .await
+        .await?
         .ok_or("the minted feed")?;
     feed.future_days = future_days;
-    state.store.upsert_calendar_feed(feed).await;
+    state.store.upsert_calendar_feed(feed).await?;
     Ok(format!("/api/on-call-calendar/user/{token}/shifts.ics"))
 }
 
@@ -2384,7 +2369,7 @@ async fn feed_with_window(
 /// `pastDays` ago to the end of the `futureDays`-th day after today.
 #[tokio::test]
 async fn an_on_call_feed_covers_today_and_its_future_days_after() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let now = dt(2026, 3, 10, 12, 0, 0)?;
     state.config.set_now(Some(now));
     let project_id = Uuid::new_v4().to_string();
@@ -2392,24 +2377,21 @@ async fn an_on_call_feed_covers_today_and_its_future_days_after() -> TestResult 
     let feed = feed_with_window(&state, &router, &project_id, 7).await?;
 
     let midnight = dt(2026, 3, 10, 0, 0, 0)?;
-    state
-        .store
-        .set_calendar_shifts(
-            &project_id,
-            vec![
-                // Ends as the feed starts (two days back): not in it.
-                shift_at("ended@x".into(), midnight - Duration::days(3), 24 * 60),
-                // On the seventh day after today: in it.
-                shift_at(
-                    "last-day@x".into(),
-                    midnight + Duration::days(7) + Duration::hours(22),
-                    60,
-                ),
-                // Starts as the feed ends: not in it.
-                shift_at("after@x".into(), midnight + Duration::days(8), 60),
-            ],
-        )
-        .await;
+    store.seed_calendar_shifts(
+        &project_id,
+        vec![
+            // Ends as the feed starts (two days back): not in it.
+            shift_at("ended@x".into(), midnight - Duration::days(3), 24 * 60),
+            // On the seventh day after today: in it.
+            shift_at(
+                "last-day@x".into(),
+                midnight + Duration::days(7) + Duration::hours(22),
+                60,
+            ),
+            // Starts as the feed ends: not in it.
+            shift_at("after@x".into(), midnight + Duration::days(8), 60),
+        ],
+    );
     let body = send(&router, Method::GET, &feed, &[], None).await?.text()?;
     assert!(body.contains("UID:last-day@x"), "{body}");
     assert!(!body.contains("UID:ended@x"));
@@ -2421,7 +2403,7 @@ async fn an_on_call_feed_covers_today_and_its_future_days_after() -> TestResult 
 /// at the start of the day of the first event that does not fit.
 #[tokio::test]
 async fn an_on_call_feed_past_max_events_ends_before_the_day_that_overflows() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let now = dt(2026, 3, 10, 12, 0, 0)?;
     state.config.set_now(Some(now));
     let project_id = Uuid::new_v4().to_string();
@@ -2439,7 +2421,7 @@ async fn an_on_call_feed_past_max_events_ends_before_the_day_that_overflows() ->
             )
         })
         .collect();
-    state.store.set_calendar_shifts(&project_id, shifts).await;
+    store.seed_calendar_shifts(&project_id, shifts);
 
     let body = send(&router, Method::GET, &feed, &[], None).await?.text()?;
     // The 5,001st starts on day 41: the feed keeps days 0 to 40, 41 x 120.
@@ -2458,10 +2440,7 @@ async fn an_on_call_feed_past_max_events_ends_before_the_day_that_overflows() ->
             )
         })
         .collect();
-    state
-        .store
-        .set_calendar_shifts(&project_id, in_progress)
-        .await;
+    store.seed_calendar_shifts(&project_id, in_progress);
     state.calendar_body_cache.write().clear();
     let body = send(&router, Method::GET, &feed, &[], None).await?.text()?;
     assert_eq!(body.matches("BEGIN:VEVENT").count(), 0);
@@ -2480,14 +2459,9 @@ fn maintenance(
         description: String::new(),
         starts_at,
         ends_at: starts_at + Duration::hours(1),
-        current_stage: MaintenanceStage::Scheduled,
         current_state_name: "Scheduled".to_string(),
-        monitor_ids: vec![],
-        status_page_ids: vec![],
-        timeline: vec![],
-        attachments: BTreeMap::new(),
-        public_note_approvals: BTreeMap::new(),
         updated_at: starts_at,
+        ..ScheduledMaintenanceRecord::default()
     }
 }
 
@@ -2497,19 +2471,16 @@ fn maintenance(
 #[tokio::test]
 async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_body() -> TestResult {
     use sha2::Digest as _;
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let now = dt(2026, 3, 10, 12, 0, 0)?;
     state.config.set_now(Some(now));
     let project_id = Uuid::new_v4().to_string();
     let router = common::router(Arc::clone(&state));
     let feed = feed_with_window(&state, &router, &project_id, 7).await?;
-    state
-        .store
-        .set_calendar_shifts(
-            &project_id,
-            vec![shift_at("good@x".into(), now + Duration::hours(1), 60)],
-        )
-        .await;
+    store.seed_calendar_shifts(
+        &project_id,
+        vec![shift_at("good@x".into(), now + Duration::hours(1), 60)],
+    );
 
     let good = send(&router, Method::GET, &feed, &[], None).await?;
     assert_eq!(good.status, StatusCode::OK);
@@ -2532,7 +2503,7 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
                     .ok_or("token")?,
             ),
         )
-        .await
+        .await?
         .ok_or("feed")?;
     assert_eq!(
         good.header("last-modified").map(ToString::to_string),
@@ -2558,13 +2529,10 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
     assert!(not_modified.body.is_empty());
 
     // A shift with no UID cannot be serialized: the last good body, stale.
-    state
-        .store
-        .set_calendar_shifts(
-            &project_id,
-            vec![shift_at(String::new(), now + Duration::hours(1), 60)],
-        )
-        .await;
+    store.seed_calendar_shifts(
+        &project_id,
+        vec![shift_at(String::new(), now + Duration::hours(1), 60)],
+    );
     let stale = send(&router, Method::GET, &feed, &[], None).await?;
     assert_eq!(stale.status, StatusCode::OK);
     assert_eq!(stale.header("warning"), Some(STALE_WARNING_HEADER));
@@ -2580,14 +2548,11 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
     // The maintenance feed: its own file name, its events in start order.
     let auth = user_headers("user-feeds", &project_id);
     for (title, days) in [("Later", 3), ("Sooner", 1)] {
-        state
-            .store
-            .upsert_scheduled_maintenance(maintenance(
-                &project_id,
-                title,
-                now + Duration::days(days),
-            ))
-            .await;
+        store.seed_scheduled_maintenance(maintenance(
+            &project_id,
+            title,
+            now + Duration::days(days),
+        ));
     }
     let published = send(
         &router,
@@ -2627,7 +2592,7 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
 /// one is unavailable.
 #[tokio::test]
 async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let router = common::router(Arc::clone(&state));
     let token = minted_feed_token(&router, &project_id).await?;
@@ -2635,22 +2600,61 @@ async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResu
     let (mut feed, _) = state
         .store
         .find_calendar_feed_by_token_hash(CalendarFeedKind::OnCallUser, &hash)
-        .await
+        .await?
         .ok_or("feed")?;
     feed.refresh_interval = "hourly".to_string();
-    state.store.upsert_calendar_feed(feed.clone()).await;
+    state.store.upsert_calendar_feed(feed.clone()).await?;
     let url = format!("/api/on-call-calendar/user/{token}/shifts.ics");
 
     let enabled = send(&router, Method::GET, &url, &[], None).await?;
     assert_eq!(enabled.status, StatusCode::SERVICE_UNAVAILABLE);
 
     feed.is_enabled = false;
-    state.store.upsert_calendar_feed(feed).await;
+    state.store.upsert_calendar_feed(feed).await?;
     let disabled = send(&router, Method::GET, &url, &[], None).await?;
     assert_eq!(disabled.status, StatusCode::OK);
     assert_eq!(
         disabled.text()?,
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nCALSCALE:GREGORIAN\r\nEND:VCALENDAR\r\n"
     );
+    Ok(())
+}
+
+/// A database that cannot be reached is not "no such feed" and not "no
+/// shifts": a feed whose lookup fails answers 503; one whose events cannot
+/// be read serves its last good body, stale, or 503 without one; and one
+/// whose fetch cannot be counted is still served.
+#[tokio::test]
+async fn a_feed_answers_through_a_store_that_fails() -> TestResult {
+    let store = Arc::new(common::ScriptedStore::default());
+    let state = common::state_over(Arc::clone(&store));
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    state.config.set_now(Some(now));
+    let project_id = Uuid::new_v4().to_string();
+    let router = common::router(Arc::clone(&state));
+    let feed = feed_with_window(&state, &router, &project_id, 7).await?;
+    store.inner.seed_calendar_shifts(
+        &project_id,
+        vec![shift_at("good@x".into(), now + Duration::hours(1), 60)],
+    );
+
+    store.fail("upsert_calendar_feed");
+    let counted_or_not = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(counted_or_not.status, StatusCode::OK);
+    let body = counted_or_not.text()?;
+    assert!(body.contains("good@x"));
+
+    store.fail("list_calendar_shifts");
+    let stale = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(stale.status, StatusCode::OK);
+    assert_eq!(stale.header("warning"), Some(STALE_WARNING_HEADER));
+    assert_eq!(stale.text()?, body);
+    state.calendar_body_cache.write().clear();
+    let unavailable = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(unavailable.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    store.fail("find_calendar_feed_by_token_hash");
+    let unreachable = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(unreachable.status, StatusCode::SERVICE_UNAVAILABLE);
     Ok(())
 }

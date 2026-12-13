@@ -2,15 +2,19 @@
 
 #![allow(dead_code)]
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode};
 use axum::Router;
+use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
-use ou_domain_platform::state::PlatformDomainState;
-use ou_domain_platform::{build_router, PlatformAuth};
+use ou_domain_platform::state::*;
+use ou_domain_platform::testing::TwinStore;
+use ou_domain_platform::{build_router, PlatformAuth, PlatformError};
 use serde_json::Value;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -75,6 +79,91 @@ pub async fn send_json(
     all_headers.extend_from_slice(headers);
     let bytes = serde_json::to_vec(payload)?;
     send(router, method, uri, &all_headers, Some(bytes)).await
+}
+
+/// A platform over a store of its own, with the store to seed it through.
+pub fn platform_parts() -> (PlatformDomainState, Arc<InMemoryPlatformStore>) {
+    let store = Arc::new(InMemoryPlatformStore::new());
+    let state = PlatformDomainState::with_components(
+        PlatformConfig::default(),
+        Arc::clone(&store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+        Arc::new(InMemoryImporterClient::default()),
+    );
+    (state, store)
+}
+
+/// [`platform_parts`], shared.
+pub fn platform() -> (Arc<PlatformDomainState>, Arc<InMemoryPlatformStore>) {
+    let (state, store) = platform_parts();
+    (Arc::new(state), store)
+}
+
+/// Keeps a status page and what it shows.
+pub fn seed_page(
+    store: &InMemoryPlatformStore,
+    (page, content): (StatusPageRecord, StatusPageContent),
+) {
+    store.seed_status_page_content(&page.id, content);
+    store.seed_status_page(page);
+}
+
+/// A custom domain whose name points here and whose certificate is in.
+pub fn verified_domain(
+    full_domain: &str,
+    cname_verification_token: Option<&str>,
+) -> StatusPageDomainRecord {
+    StatusPageDomainRecord {
+        full_domain: full_domain.to_string(),
+        cname_verification_token: cname_verification_token.unwrap_or_default().to_string(),
+        is_cname_verified: true,
+        is_ssl_provisioned: true,
+        ..StatusPageDomainRecord::default()
+    }
+}
+
+/// `plain` as Node keeps a hashed secret: scrypt under the installation's
+/// encryption secret, with a salt of its own.
+pub fn hashed(plain: &str) -> HashedSecret {
+    let salt = "5a1e5a1e5a1e5a1e5a1e5a1e5a1e5a1e";
+    HashedSecret {
+        hash: ou_crypto::hash_password(plain, salt, &PlatformConfig::default().encryption_secret)
+            .unwrap_or_default(),
+        salt: Some(salt.to_string()),
+    }
+}
+
+/// A platform over the store of the run in progress - in memory, or over
+/// the run's own PostgreSQL database - with the store to seed it through.
+pub fn twin_platform_parts() -> (PlatformDomainState, Arc<TwinStore>) {
+    let config = PlatformConfig::default();
+    let store = ou_domain_platform::testing::store(&config);
+    let state = PlatformDomainState::with_components(
+        config,
+        Arc::clone(&store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+        Arc::new(InMemoryImporterClient::default()),
+    );
+    (state, store)
+}
+
+/// [`twin_platform_parts`], shared.
+pub fn twin_platform() -> (Arc<PlatformDomainState>, Arc<TwinStore>) {
+    let (state, store) = twin_platform_parts();
+    (Arc::new(state), store)
+}
+
+/// Keeps a status page and what it shows, in the run's store.
+pub async fn seed_twin_page(
+    store: &TwinStore,
+    (page, content): (StatusPageRecord, StatusPageContent),
+) -> TestResult {
+    store.seed_status_page_content(&page.id, content);
+    store.seed_status_page(page).await
 }
 
 /// The resolver every test router tells its callers apart with. Each test
@@ -195,4 +284,357 @@ pub fn master_api_key_headers(project_id: &str) -> Vec<(&str, &str)> {
     resolver().set_master_api_key(key, Some(Uuid::new_v4().to_string()));
     register_project(project_id);
     vec![("apikey", leak(key.to_string())), ("tenantid", project_id)]
+}
+
+/// A store a test can script: its playbook-run reads take the next
+/// scripted answer before they read the store, so a test can hand a
+/// handler a copy that is already out of date - what a decision or an undo
+/// that loses a race to another one reads - and any of its methods can be
+/// made to fail, as a database that cannot be reached fails.
+#[derive(Debug, Default)]
+pub struct ScriptedStore {
+    pub inner: Arc<InMemoryPlatformStore>,
+    reads: parking_lot::Mutex<VecDeque<Option<SecurityPlaybookRunRecord>>>,
+    failing: parking_lot::Mutex<HashSet<&'static str>>,
+}
+
+impl ScriptedStore {
+    pub fn script(&self, reads: impl IntoIterator<Item = Option<SecurityPlaybookRunRecord>>) {
+        self.reads.lock().extend(reads);
+    }
+
+    /// From now on, `method` fails as an unreachable database does.
+    pub fn fail(&self, method: &'static str) {
+        self.failing.lock().insert(method);
+    }
+
+    /// Every method answers again.
+    pub fn heal(&self) {
+        self.failing.lock().clear();
+    }
+
+    fn gate(&self, method: &'static str) -> StoreResult<()> {
+        if self.failing.lock().contains(method) {
+            return Err(PlatformError::ServiceUnavailable {
+                message: format!("{method} could not reach the database."),
+                retry_after_secs: None,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl PlatformStore for ScriptedStore {
+    async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>> {
+        self.gate("get_slo")?;
+        self.inner.get_slo(project_id, slo_id).await
+    }
+
+    async fn list_slos(&self, project_id: &str) -> StoreResult<Vec<SloRecord>> {
+        self.gate("list_slos")?;
+        self.inner.list_slos(project_id).await
+    }
+
+    async fn list_burn_rate_rules(&self, slo_id: &str) -> StoreResult<Vec<SloBurnRateRuleRecord>> {
+        self.gate("list_burn_rate_rules")?;
+        self.inner.list_burn_rate_rules(slo_id).await
+    }
+
+    async fn add_burn_rate_rules(&self, rules: Vec<SloBurnRateRuleRecord>) -> StoreResult<()> {
+        self.gate("add_burn_rate_rules")?;
+        self.inner.add_burn_rate_rules(rules).await
+    }
+
+    async fn list_policy_tiers(
+        &self,
+        slo_id: &str,
+    ) -> StoreResult<Vec<SloErrorBudgetPolicyTierRecord>> {
+        self.gate("list_policy_tiers")?;
+        self.inner.list_policy_tiers(slo_id).await
+    }
+
+    async fn add_policy_tiers(
+        &self,
+        tiers: Vec<SloErrorBudgetPolicyTierRecord>,
+    ) -> StoreResult<()> {
+        self.gate("add_policy_tiers")?;
+        self.inner.add_policy_tiers(tiers).await
+    }
+
+    async fn status_page_content(&self, status_page_id: &str) -> StoreResult<StatusPageContent> {
+        self.gate("status_page_content")?;
+        self.inner.status_page_content(status_page_id).await
+    }
+
+    async fn find_status_page_domains(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageDomainRecord>> {
+        self.gate("find_status_page_domains")?;
+        self.inner.find_status_page_domains(status_page_id).await
+    }
+
+    async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>> {
+        self.gate("find_acme_challenge")?;
+        self.inner.find_acme_challenge(token).await
+    }
+
+    async fn find_attachment_holder(
+        &self,
+        owner: AttachmentOwner,
+        id: &str,
+    ) -> StoreResult<Option<AttachmentHolder>> {
+        self.gate("find_attachment_holder")?;
+        self.inner.find_attachment_holder(owner, id).await
+    }
+
+    async fn get_file(&self, file_id: &str) -> StoreResult<Option<StoredFile>> {
+        self.gate("get_file")?;
+        self.inner.get_file(file_id).await
+    }
+
+    async fn find_status_page(&self, id_or_domain: &str) -> StoreResult<Option<StatusPageRecord>> {
+        self.gate("find_status_page")?;
+        self.inner.find_status_page(id_or_domain).await
+    }
+
+    async fn get_subscriber(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberRecord>> {
+        self.gate("get_subscriber")?;
+        self.inner.get_subscriber(subscriber_id).await
+    }
+
+    async fn list_subscribers(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberRecord>> {
+        self.gate("list_subscribers")?;
+        self.inner.list_subscribers(status_page_id).await
+    }
+
+    async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) -> StoreResult<()> {
+        self.gate("upsert_subscriber")?;
+        self.inner.upsert_subscriber(subscriber).await
+    }
+
+    async fn get_scheduled_maintenance(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> StoreResult<Option<ScheduledMaintenanceRecord>> {
+        self.gate("get_scheduled_maintenance")?;
+        self.inner.get_scheduled_maintenance(project_id, id).await
+    }
+
+    async fn list_scheduled_maintenances(
+        &self,
+        project_id: &str,
+    ) -> StoreResult<Vec<ScheduledMaintenanceRecord>> {
+        self.gate("list_scheduled_maintenances")?;
+        self.inner.list_scheduled_maintenances(project_id).await
+    }
+
+    async fn find_form_by_share_key(&self, share_key: &str) -> StoreResult<Option<FormRecord>> {
+        self.gate("find_form_by_share_key")?;
+        self.inner.find_form_by_share_key(share_key).await
+    }
+
+    async fn find_form_by_custom_domain(&self, domain: &str) -> StoreResult<Option<FormRecord>> {
+        self.gate("find_form_by_custom_domain")?;
+        self.inner.find_form_by_custom_domain(domain).await
+    }
+
+    async fn get_form(&self, form_id: &str) -> StoreResult<Option<FormRecord>> {
+        self.gate("get_form")?;
+        self.inner.get_form(form_id).await
+    }
+
+    async fn get_follow_up(
+        &self,
+        record_type: &str,
+        record_id: &str,
+    ) -> StoreResult<Option<FormFollowUpRecord>> {
+        self.gate("get_follow_up")?;
+        self.inner.get_follow_up(record_type, record_id).await
+    }
+
+    async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
+        self.gate("upsert_follow_up")?;
+        self.inner.upsert_follow_up(record).await
+    }
+
+    async fn get_security_case(
+        &self,
+        project_id: &str,
+        case_id: &str,
+    ) -> StoreResult<Option<SecurityCaseRecord>> {
+        self.gate("get_security_case")?;
+        self.inner.get_security_case(project_id, case_id).await
+    }
+
+    async fn list_security_cases(&self, project_id: &str) -> StoreResult<Vec<SecurityCaseRecord>> {
+        self.gate("list_security_cases")?;
+        self.inner.list_security_cases(project_id).await
+    }
+
+    async fn upsert_security_case(&self, record: SecurityCaseRecord) -> StoreResult<()> {
+        self.gate("upsert_security_case")?;
+        self.inner.upsert_security_case(record).await
+    }
+
+    async fn get_playbook_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> StoreResult<Option<SecurityPlaybookRunRecord>> {
+        self.gate("get_playbook_run")?;
+        let scripted = self.reads.lock().pop_front();
+        match scripted {
+            Some(read) => Ok(read),
+            None => self.inner.get_playbook_run(project_id, run_id).await,
+        }
+    }
+
+    async fn cas_playbook_run(
+        &self,
+        expected_version: u64,
+        expected_status: PlaybookRunStatus,
+        updated: SecurityPlaybookRunRecord,
+    ) -> StoreResult<bool> {
+        self.gate("cas_playbook_run")?;
+        self.inner
+            .cas_playbook_run(expected_version, expected_status, updated)
+            .await
+    }
+
+    async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) -> StoreResult<()> {
+        self.gate("upsert_playbook_run")?;
+        self.inner.upsert_playbook_run(record).await
+    }
+
+    async fn get_blocklist_feed(
+        &self,
+        feed_id: &str,
+    ) -> StoreResult<Option<SecurityBlocklistFeedRecord>> {
+        self.gate("get_blocklist_feed")?;
+        self.inner.get_blocklist_feed(feed_id).await
+    }
+
+    async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) -> StoreResult<()> {
+        self.gate("upsert_blocklist_feed")?;
+        self.inner.upsert_blocklist_feed(record).await
+    }
+
+    async fn record_blocklist_feed_fetch(
+        &self,
+        feed_id: &str,
+        fetched_at: DateTime<Utc>,
+    ) -> StoreResult<()> {
+        self.gate("record_blocklist_feed_fetch")?;
+        self.inner
+            .record_blocklist_feed_fetch(feed_id, fetched_at)
+            .await
+    }
+
+    async fn get_data_source(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> StoreResult<Option<DataSourceRecord>> {
+        self.gate("get_data_source")?;
+        self.inner.get_data_source(project_id, id).await
+    }
+
+    async fn find_dashboard(&self, id_or_domain: &str) -> StoreResult<Option<DashboardRecord>> {
+        self.gate("find_dashboard")?;
+        self.inner.find_dashboard(id_or_domain).await
+    }
+
+    async fn find_calendar_feed_by_token_hash(
+        &self,
+        kind: CalendarFeedKind,
+        token_hash: &str,
+    ) -> StoreResult<Option<(CalendarFeedRecord, bool)>> {
+        self.gate("find_calendar_feed_by_token_hash")?;
+        self.inner
+            .find_calendar_feed_by_token_hash(kind, token_hash)
+            .await
+    }
+
+    async fn find_calendar_feed_by_scope(
+        &self,
+        kind: CalendarFeedKind,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
+    ) -> StoreResult<Option<CalendarFeedRecord>> {
+        self.gate("find_calendar_feed_by_scope")?;
+        self.inner
+            .find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
+            .await
+    }
+
+    async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) -> StoreResult<()> {
+        self.gate("upsert_calendar_feed")?;
+        self.inner.upsert_calendar_feed(feed).await
+    }
+
+    async fn list_calendar_shifts(
+        &self,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
+    ) -> StoreResult<Vec<CalendarShiftEvent>> {
+        self.gate("list_calendar_shifts")?;
+        self.inner
+            .list_calendar_shifts(project_id, user_id, schedule_id)
+            .await
+    }
+
+    async fn find_short_link(&self, short_id: &str) -> StoreResult<Option<ShortLinkRecord>> {
+        self.gate("find_short_link")?;
+        self.inner.find_short_link(short_id).await
+    }
+
+    async fn delete_short_link(&self, short_id: &str) -> StoreResult<()> {
+        self.gate("delete_short_link")?;
+        self.inner.delete_short_link(short_id).await
+    }
+
+    async fn list_tool_import_runs(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> StoreResult<Vec<ToolImportRunRecord>> {
+        self.gate("list_tool_import_runs")?;
+        self.inner.list_tool_import_runs(project_id, limit).await
+    }
+
+    async fn get_tool_import_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> StoreResult<Option<ToolImportRunRecord>> {
+        self.gate("get_tool_import_run")?;
+        self.inner.get_tool_import_run(project_id, run_id).await
+    }
+
+    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()> {
+        self.gate("upsert_tool_import_run")?;
+        self.inner.upsert_tool_import_run(record).await
+    }
+}
+
+pub fn state_over(store: Arc<ScriptedStore>) -> Arc<PlatformDomainState> {
+    Arc::new(PlatformDomainState::with_components(
+        PlatformConfig::default(),
+        store,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+        Arc::new(InMemoryImporterClient::default()),
+    ))
 }

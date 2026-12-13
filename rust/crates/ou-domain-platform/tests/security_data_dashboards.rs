@@ -6,34 +6,28 @@
 
 mod common;
 
-use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{Duration, Utc};
 use common::{api_key_headers, send, send_json, user_headers, TestResult};
 use ou_domain_platform::security_data::{
     hash_blocklist_secret, md5_hex, BLOCKLIST_FEED_CHALLENGE, BLOCKLIST_FEED_NOT_FOUND_MESSAGE,
     BLOCKLIST_FEED_REALM, DATA_SOURCE_MAX_QUERY_LENGTH, SELF_APPROVAL_REFUSED_MESSAGE,
 };
 use ou_domain_platform::state::{
-    BlocklistFeedEntry, CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent, DashboardRecord,
-    DataSourceRecord, FormFollowUpRecord, FormRecord, InMemoryDataSourceExecutor,
-    InMemoryHealthProbe, InMemoryImporterClient, InMemoryOAuthProvider, InMemoryPlatformStore,
-    PlatformConfig, PlatformDomainState, PlatformStore, PlaybookRunStatus, PlaybookStepResult,
-    PlaybookStepTarget, ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord,
-    SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
-    SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageRecord, StatusPageSubscriberRecord,
-    ToolImportRunRecord,
+    BlocklistFeedEntry, DashboardRecord, DataSourceRecord, InMemoryPlatformStore,
+    PlatformDomainState, PlatformStore, PlaybookRunStatus, PlaybookStepResult, PlaybookStepTarget,
+    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
 #[tokio::test]
 async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let run_id = Uuid::new_v4().to_string();
     let reject_run_id = Uuid::new_v4().to_string();
@@ -70,11 +64,11 @@ async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> Te
         version: 1,
     };
 
-    state.store.upsert_playbook_run(make_run(&run_id)).await;
+    state.store.upsert_playbook_run(make_run(&run_id)).await?;
     state
         .store
         .upsert_playbook_run(make_run(&reject_run_id))
-        .await;
+        .await?;
 
     let router = common::router(Arc::clone(&state));
     let alice = user_headers("starter-alice", &project_id);
@@ -150,7 +144,7 @@ async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> Te
     let stored = state
         .store
         .get_playbook_run(&project_id, &run_id)
-        .await
+        .await?
         .ok_or("run missing")?;
     assert_eq!(stored.status, PlaybookRunStatus::Queued);
     // Nothing is undone while the engine has the run; it ran and stopped.
@@ -160,7 +154,7 @@ async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> Te
             status: PlaybookRunStatus::Completed,
             ..stored
         })
-        .await;
+        .await?;
 
     let undo_ok = send_json(
         &router,
@@ -228,7 +222,7 @@ async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> Te
 #[tokio::test]
 async fn security_blocklist_feed_formats_constant_fallback_protection_and_24h_rotation_grace(
 ) -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let now = Utc::now();
     state.config.set_now(Some(now));
 
@@ -280,7 +274,7 @@ async fn security_blocklist_feed_formats_constant_fallback_protection_and_24h_ro
             fetch_count: 0,
             last_fetched_at: None,
         })
-        .await;
+        .await?;
 
     let router = common::router(Arc::clone(&state));
     let auth = user_headers("sec-admin", &project_id);
@@ -385,7 +379,7 @@ async fn security_blocklist_feed_formats_constant_fallback_protection_and_24h_ro
     let count_before_head = state
         .store
         .get_blocklist_feed(&feed_id)
-        .await
+        .await?
         .ok_or("feed missing")?
         .fetch_count;
     let head_resp = send(
@@ -401,7 +395,7 @@ async fn security_blocklist_feed_formats_constant_fallback_protection_and_24h_ro
         state
             .store
             .get_blocklist_feed(&feed_id)
-            .await
+            .await?
             .ok_or("feed missing")?
             .fetch_count,
         count_before_head
@@ -513,10 +507,10 @@ async fn security_blocklist_feed_formats_constant_fallback_protection_and_24h_ro
     let mut feed_unavail = state
         .store
         .get_blocklist_feed(&feed_id)
-        .await
+        .await?
         .ok_or("feed missing")?;
     feed_unavail.protection_check_unavailable = true;
-    state.store.upsert_blocklist_feed(feed_unavail).await;
+    state.store.upsert_blocklist_feed(feed_unavail).await?;
     let unavail_resp = send(
         &router,
         Method::GET,
@@ -557,7 +551,7 @@ async fn security_blocklist_feed_formats_constant_fallback_protection_and_24h_ro
 #[tokio::test]
 async fn security_cases_data_obs_data_security_data_source_dashboards_integrations_and_topology(
 ) -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let case_id = Uuid::new_v4().to_string();
     let ds_id = Uuid::new_v4().to_string();
@@ -584,18 +578,15 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
             evidence_files: ev_files,
             attached_events: vec![],
         })
-        .await;
+        .await?;
 
-    state
-        .store
-        .upsert_data_source(DataSourceRecord {
-            id: ds_id.clone(),
-            project_id: project_id.clone(),
-            name: "Prom Main".to_string(),
-            data_source_type: "Prometheus".to_string(),
-            endpoint: "https://prom.internal".to_string(),
-        })
-        .await;
+    store.seed_data_source(DataSourceRecord {
+        id: ds_id.clone(),
+        project_id: project_id.clone(),
+        name: "Prom Main".to_string(),
+        data_source_type: "Prometheus".to_string(),
+        endpoint: "https://prom.internal".to_string(),
+    });
 
     let mut dash_assets = BTreeMap::new();
     dash_assets.insert("favicon".to_string(), b"ICO".to_vec());
@@ -604,39 +595,33 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
     let mut stored_q = BTreeMap::new();
     stored_q.insert("w-1".to_string(), "up{job=\"api\"}".to_string());
 
-    state
-        .store
-        .upsert_dashboard(DashboardRecord {
-            id: pub_dash_id.clone(),
-            project_id: project_id.clone(),
-            name: "Public SLO Board".to_string(),
-            description: "Shared reliability metrics".to_string(),
-            custom_domain: Some("dash.acme.test".to_string()),
-            is_public: true,
-            is_archived: false,
-            master_password: Some("dash-pass".to_string()),
-            stored_promql_queries: stored_q,
-            view_config: json!({ "widgets": ["w-1"] }),
-            assets: dash_assets,
-        })
-        .await;
+    store.seed_dashboard(DashboardRecord {
+        id: pub_dash_id.clone(),
+        project_id: project_id.clone(),
+        name: "Public SLO Board".to_string(),
+        description: "Shared reliability metrics".to_string(),
+        custom_domain: Some("dash.acme.test".to_string()),
+        is_public: true,
+        is_archived: false,
+        master_password: Some("dash-pass".to_string()),
+        stored_promql_queries: stored_q,
+        view_config: json!({ "widgets": ["w-1"] }),
+        assets: dash_assets,
+    });
 
-    state
-        .store
-        .upsert_dashboard(DashboardRecord {
-            id: priv_dash_id.clone(),
-            project_id: project_id.clone(),
-            name: "Private Board".to_string(),
-            description: "Internal".to_string(),
-            custom_domain: Some("priv-dash.acme.test".to_string()),
-            is_public: false,
-            is_archived: false,
-            master_password: None,
-            stored_promql_queries: BTreeMap::new(),
-            view_config: json!({}),
-            assets: BTreeMap::new(),
-        })
-        .await;
+    store.seed_dashboard(DashboardRecord {
+        id: priv_dash_id.clone(),
+        project_id: project_id.clone(),
+        name: "Private Board".to_string(),
+        description: "Internal".to_string(),
+        custom_domain: Some("priv-dash.acme.test".to_string()),
+        is_public: false,
+        is_archived: false,
+        master_password: None,
+        stored_promql_queries: BTreeMap::new(),
+        view_config: json!({}),
+        assets: BTreeMap::new(),
+    });
 
     let router = common::router(Arc::clone(&state));
     let auth = user_headers("user-1", &project_id);
@@ -1181,9 +1166,10 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
 #[tokio::test]
 async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
     let executor = Arc::new(ou_domain_platform::state::InMemoryDataSourceExecutor::default());
+    let store = Arc::new(InMemoryPlatformStore::new());
     let state = Arc::new(PlatformDomainState::with_components(
         ou_domain_platform::state::PlatformConfig::default(),
-        Arc::new(ou_domain_platform::state::InMemoryPlatformStore::new()),
+        Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::clone(&executor) as Arc<dyn ou_domain_platform::state::DataSourceExecutor>,
         Arc::new(ou_domain_platform::state::InMemoryOAuthProvider),
         Arc::new(ou_domain_platform::state::InMemoryHealthProbe::default()),
@@ -1210,7 +1196,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
             step_results: vec![],
             version: 1,
         })
-        .await;
+        .await?;
 
     state
         .store
@@ -1228,52 +1214,43 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
             fetch_count: 0,
             last_fetched_at: None,
         })
-        .await;
+        .await?;
 
-    state
-        .store
-        .upsert_data_source(DataSourceRecord {
-            id: ds_id.clone(),
-            project_id: project_id.clone(),
-            name: "DS".to_string(),
-            data_source_type: "Prometheus".to_string(),
-            endpoint: "".to_string(),
-        })
-        .await;
+    store.seed_data_source(DataSourceRecord {
+        id: ds_id.clone(),
+        project_id: project_id.clone(),
+        name: "DS".to_string(),
+        data_source_type: "Prometheus".to_string(),
+        endpoint: "".to_string(),
+    });
 
-    state
-        .store
-        .upsert_dashboard(DashboardRecord {
-            id: dash_priv_id.clone(),
-            project_id: project_id.clone(),
-            name: "Private".to_string(),
-            description: "".to_string(),
-            custom_domain: None,
-            is_public: false,
-            is_archived: false,
-            master_password: None,
-            stored_promql_queries: BTreeMap::new(),
-            view_config: json!({}),
-            assets: BTreeMap::new(),
-        })
-        .await;
+    store.seed_dashboard(DashboardRecord {
+        id: dash_priv_id.clone(),
+        project_id: project_id.clone(),
+        name: "Private".to_string(),
+        description: "".to_string(),
+        custom_domain: None,
+        is_public: false,
+        is_archived: false,
+        master_password: None,
+        stored_promql_queries: BTreeMap::new(),
+        view_config: json!({}),
+        assets: BTreeMap::new(),
+    });
 
-    state
-        .store
-        .upsert_dashboard(DashboardRecord {
-            id: dash_arch_id.clone(),
-            project_id: project_id.clone(),
-            name: "Archived".to_string(),
-            description: "".to_string(),
-            custom_domain: None,
-            is_public: true,
-            is_archived: true,
-            master_password: None,
-            stored_promql_queries: BTreeMap::new(),
-            view_config: json!({}),
-            assets: BTreeMap::new(),
-        })
-        .await;
+    store.seed_dashboard(DashboardRecord {
+        id: dash_arch_id.clone(),
+        project_id: project_id.clone(),
+        name: "Archived".to_string(),
+        description: "".to_string(),
+        custom_domain: None,
+        is_public: true,
+        is_archived: true,
+        master_password: None,
+        stored_promql_queries: BTreeMap::new(),
+        view_config: json!({}),
+        assets: BTreeMap::new(),
+    });
 
     let router = common::router(Arc::clone(&state));
     let auth = user_headers("u2", &project_id);
@@ -1896,27 +1873,24 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
 
 #[tokio::test]
 async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let run_id = Uuid::new_v4().to_string();
     let form_id = Uuid::new_v4().to_string();
 
-    state
-        .store
-        .upsert_form(ou_domain_platform::state::FormRecord {
-            id: form_id,
-            project_id: project_id.clone(),
-            share_key: Uuid::new_v4().to_string(),
-            custom_domain: Some("badjson.acme.test".to_string()),
-            cname_verification_token: None,
-            title: "T".to_string(),
-            description: "D".to_string(),
-            fields: vec![],
-            is_enabled: true,
-            require_sign_in: false,
-            ip_allowlist: vec![],
-        })
-        .await;
+    store.seed_form(ou_domain_platform::state::FormRecord {
+        id: form_id,
+        project_id: project_id.clone(),
+        share_key: Uuid::new_v4().to_string(),
+        custom_domain: Some("badjson.acme.test".to_string()),
+        cname_verification_token: None,
+        title: "T".to_string(),
+        description: "D".to_string(),
+        fields: vec![],
+        is_enabled: true,
+        require_sign_in: false,
+        ip_allowlist: vec![],
+    });
 
     state
         .store
@@ -1944,7 +1918,7 @@ async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> Test
             }],
             version: 1,
         })
-        .await;
+        .await?;
 
     let router = common::router(Arc::clone(&state));
     let approver = user_headers("approver", &project_id);
@@ -2074,12 +2048,12 @@ fn dashboard(project_id: &str, description: &str) -> DashboardRecord {
 /// "Dashboard not found", on every route that looks one up.
 #[tokio::test]
 async fn a_missing_dashboard_is_not_found_in_nodes_words() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let mut archived = dashboard(&project_id, "");
     archived.is_archived = true;
     let archived_id = archived.id.clone();
-    state.store.upsert_dashboard(archived).await;
+    store.seed_dashboard(archived);
     let router = common::router(Arc::clone(&state));
     let nobody = Uuid::new_v4().to_string();
     for id in [nobody.as_str(), archived_id.as_str()] {
@@ -2112,11 +2086,11 @@ async fn a_missing_dashboard_is_not_found_in_nodes_words() -> TestResult {
 /// tells crawlers not to index it.
 #[tokio::test]
 async fn llms_txt_for_a_bare_dashboard_and_an_unknown_host() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let bare = dashboard(&project_id, "   ");
     let bare_id = bare.id.clone();
-    state.store.upsert_dashboard(bare).await;
+    store.seed_dashboard(bare);
     let router = common::router(Arc::clone(&state));
 
     let llms = send(
@@ -2151,7 +2125,7 @@ async fn llms_txt_for_a_bare_dashboard_and_an_unknown_host() -> TestResult {
 /// what they were sent (follow-ups: MattermostAPI, TopologyAPI).
 #[tokio::test]
 async fn the_mattermost_and_topology_stubs_echo_their_request() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let router = common::router(state);
     let headers = api_key_headers(&project_id);
@@ -2227,14 +2201,14 @@ fn run_waiting(project_id: &str) -> SecurityPlaybookRunRecord {
 /// the step's approval reads as Approved.
 #[tokio::test]
 async fn a_decision_without_a_body_and_on_a_run_that_is_not_there() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let approved = run_waiting(&project_id);
     let approved_id = approved.id.clone();
     let rejected = run_waiting(&project_id);
     let rejected_id = rejected.id.clone();
-    state.store.upsert_playbook_run(approved).await;
-    state.store.upsert_playbook_run(rejected).await;
+    state.store.upsert_playbook_run(approved).await?;
+    state.store.upsert_playbook_run(rejected).await?;
     let router = common::router(Arc::clone(&state));
     let bob = user_headers("approver-bob", &project_id);
 
@@ -2251,7 +2225,7 @@ async fn a_decision_without_a_body_and_on_a_run_that_is_not_there() -> TestResul
     let stored = state
         .store
         .get_playbook_run(&project_id, &approved_id)
-        .await
+        .await?
         .ok_or("run missing")?;
     assert_eq!(stored.status, PlaybookRunStatus::Queued);
     let step = stored.step_results.first().ok_or("step missing")?;
@@ -2299,12 +2273,12 @@ async fn a_decision_without_a_body_and_on_a_run_that_is_not_there() -> TestResul
 /// "The step waiting for approval is missing."
 #[tokio::test]
 async fn approving_a_run_whose_step_is_missing_is_refused_in_nodes_words() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let mut run = run_waiting(&project_id);
     run.current_step_index = 1;
     let run_id = run.id.clone();
-    state.store.upsert_playbook_run(run).await;
+    state.store.upsert_playbook_run(run).await?;
     let router = common::router(state);
     let missing_step = send_json(
         &router,
@@ -2322,298 +2296,19 @@ async fn approving_a_run_whose_step_is_missing_is_refused_in_nodes_words() -> Te
     Ok(())
 }
 
-/// A store whose playbook-run reads can be scripted: each read takes the
-/// next scripted answer before it reads the store, so a test can hand a
-/// handler a copy that is already out of date - what a decision or an undo
-/// that loses a race to another one reads.
-#[derive(Debug, Default)]
-struct ScriptedRunReads {
-    inner: InMemoryPlatformStore,
-    reads: parking_lot::Mutex<VecDeque<Option<SecurityPlaybookRunRecord>>>,
-}
-
-impl ScriptedRunReads {
-    fn script(&self, reads: impl IntoIterator<Item = Option<SecurityPlaybookRunRecord>>) {
-        self.reads.lock().extend(reads);
-    }
-}
-
-#[async_trait]
-impl PlatformStore for ScriptedRunReads {
-    async fn get_slo(&self, project_id: &str, slo_id: &str) -> Option<SloRecord> {
-        self.inner.get_slo(project_id, slo_id).await
-    }
-
-    async fn list_slos(&self, project_id: &str) -> Vec<SloRecord> {
-        self.inner.list_slos(project_id).await
-    }
-
-    async fn upsert_slo(&self, slo: SloRecord) {
-        self.inner.upsert_slo(slo).await
-    }
-
-    async fn list_burn_rate_rules(&self, slo_id: &str) -> Vec<SloBurnRateRuleRecord> {
-        self.inner.list_burn_rate_rules(slo_id).await
-    }
-
-    async fn add_burn_rate_rules(&self, rules: Vec<SloBurnRateRuleRecord>) {
-        self.inner.add_burn_rate_rules(rules).await
-    }
-
-    async fn list_policy_tiers(&self, slo_id: &str) -> Vec<SloErrorBudgetPolicyTierRecord> {
-        self.inner.list_policy_tiers(slo_id).await
-    }
-
-    async fn add_policy_tiers(&self, tiers: Vec<SloErrorBudgetPolicyTierRecord>) {
-        self.inner.add_policy_tiers(tiers).await
-    }
-
-    async fn find_status_page(&self, id_or_domain: &str) -> Option<StatusPageRecord> {
-        self.inner.find_status_page(id_or_domain).await
-    }
-
-    async fn upsert_status_page(&self, page: StatusPageRecord) {
-        self.inner.upsert_status_page(page).await
-    }
-
-    async fn get_subscriber(&self, subscriber_id: &str) -> Option<StatusPageSubscriberRecord> {
-        self.inner.get_subscriber(subscriber_id).await
-    }
-
-    async fn list_subscribers(&self, status_page_id: &str) -> Vec<StatusPageSubscriberRecord> {
-        self.inner.list_subscribers(status_page_id).await
-    }
-
-    async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) {
-        self.inner.upsert_subscriber(subscriber).await
-    }
-
-    async fn get_scheduled_maintenance(
-        &self,
-        project_id: &str,
-        id: &str,
-    ) -> Option<ScheduledMaintenanceRecord> {
-        self.inner.get_scheduled_maintenance(project_id, id).await
-    }
-
-    async fn list_scheduled_maintenances(
-        &self,
-        project_id: &str,
-    ) -> Vec<ScheduledMaintenanceRecord> {
-        self.inner.list_scheduled_maintenances(project_id).await
-    }
-
-    async fn upsert_scheduled_maintenance(&self, record: ScheduledMaintenanceRecord) {
-        self.inner.upsert_scheduled_maintenance(record).await
-    }
-
-    async fn set_monitors_paused(&self, monitor_ids: &[String], paused: bool) {
-        self.inner.set_monitors_paused(monitor_ids, paused).await
-    }
-
-    async fn paused_monitors(&self) -> HashSet<String> {
-        self.inner.paused_monitors().await
-    }
-
-    async fn find_form_by_share_key(&self, share_key: &str) -> Option<FormRecord> {
-        self.inner.find_form_by_share_key(share_key).await
-    }
-
-    async fn find_form_by_custom_domain(&self, domain: &str) -> Option<FormRecord> {
-        self.inner.find_form_by_custom_domain(domain).await
-    }
-
-    async fn get_form(&self, form_id: &str) -> Option<FormRecord> {
-        self.inner.get_form(form_id).await
-    }
-
-    async fn upsert_form(&self, form: FormRecord) {
-        self.inner.upsert_form(form).await
-    }
-
-    async fn get_follow_up(
-        &self,
-        record_type: &str,
-        record_id: &str,
-    ) -> Option<FormFollowUpRecord> {
-        self.inner.get_follow_up(record_type, record_id).await
-    }
-
-    async fn upsert_follow_up(&self, record: FormFollowUpRecord) {
-        self.inner.upsert_follow_up(record).await
-    }
-
-    async fn get_security_case(
-        &self,
-        project_id: &str,
-        case_id: &str,
-    ) -> Option<SecurityCaseRecord> {
-        self.inner.get_security_case(project_id, case_id).await
-    }
-
-    async fn list_security_cases(&self, project_id: &str) -> Vec<SecurityCaseRecord> {
-        self.inner.list_security_cases(project_id).await
-    }
-
-    async fn upsert_security_case(&self, record: SecurityCaseRecord) {
-        self.inner.upsert_security_case(record).await
-    }
-
-    async fn get_playbook_run(
-        &self,
-        project_id: &str,
-        run_id: &str,
-    ) -> Option<SecurityPlaybookRunRecord> {
-        let scripted = self.reads.lock().pop_front();
-        match scripted {
-            Some(read) => read,
-            None => self.inner.get_playbook_run(project_id, run_id).await,
-        }
-    }
-
-    async fn cas_playbook_run(
-        &self,
-        expected_version: u64,
-        expected_status: PlaybookRunStatus,
-        updated: SecurityPlaybookRunRecord,
-    ) -> bool {
-        self.inner
-            .cas_playbook_run(expected_version, expected_status, updated)
-            .await
-    }
-
-    async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) {
-        self.inner.upsert_playbook_run(record).await
-    }
-
-    async fn get_blocklist_feed(&self, feed_id: &str) -> Option<SecurityBlocklistFeedRecord> {
-        self.inner.get_blocklist_feed(feed_id).await
-    }
-
-    async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) {
-        self.inner.upsert_blocklist_feed(record).await
-    }
-
-    async fn record_blocklist_feed_fetch(&self, feed_id: &str, fetched_at: DateTime<Utc>) {
-        self.inner
-            .record_blocklist_feed_fetch(feed_id, fetched_at)
-            .await
-    }
-
-    async fn get_data_source(&self, project_id: &str, id: &str) -> Option<DataSourceRecord> {
-        self.inner.get_data_source(project_id, id).await
-    }
-
-    async fn upsert_data_source(&self, record: DataSourceRecord) {
-        self.inner.upsert_data_source(record).await
-    }
-
-    async fn find_dashboard(&self, id_or_domain: &str) -> Option<DashboardRecord> {
-        self.inner.find_dashboard(id_or_domain).await
-    }
-
-    async fn upsert_dashboard(&self, record: DashboardRecord) {
-        self.inner.upsert_dashboard(record).await
-    }
-
-    async fn find_calendar_feed_by_token_hash(
-        &self,
-        kind: CalendarFeedKind,
-        token_hash: &str,
-    ) -> Option<(CalendarFeedRecord, bool)> {
-        self.inner
-            .find_calendar_feed_by_token_hash(kind, token_hash)
-            .await
-    }
-
-    async fn find_calendar_feed_by_scope(
-        &self,
-        kind: CalendarFeedKind,
-        project_id: &str,
-        user_id: Option<&str>,
-        schedule_id: Option<&str>,
-    ) -> Option<CalendarFeedRecord> {
-        self.inner
-            .find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
-            .await
-    }
-
-    async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) {
-        self.inner.upsert_calendar_feed(feed).await
-    }
-
-    async fn list_calendar_shifts(
-        &self,
-        project_id: &str,
-        user_id: Option<&str>,
-        schedule_id: Option<&str>,
-    ) -> Vec<CalendarShiftEvent> {
-        self.inner
-            .list_calendar_shifts(project_id, user_id, schedule_id)
-            .await
-    }
-
-    async fn set_calendar_shifts(&self, project_id: &str, shifts: Vec<CalendarShiftEvent>) {
-        self.inner.set_calendar_shifts(project_id, shifts).await
-    }
-
-    async fn find_short_link(&self, short_id: &str) -> Option<ShortLinkRecord> {
-        self.inner.find_short_link(short_id).await
-    }
-
-    async fn upsert_short_link(&self, record: ShortLinkRecord) {
-        self.inner.upsert_short_link(record).await
-    }
-
-    async fn delete_short_link(&self, short_id: &str) {
-        self.inner.delete_short_link(short_id).await
-    }
-
-    async fn list_tool_import_runs(
-        &self,
-        project_id: &str,
-        limit: usize,
-    ) -> Vec<ToolImportRunRecord> {
-        self.inner.list_tool_import_runs(project_id, limit).await
-    }
-
-    async fn get_tool_import_run(
-        &self,
-        project_id: &str,
-        run_id: &str,
-    ) -> Option<ToolImportRunRecord> {
-        self.inner.get_tool_import_run(project_id, run_id).await
-    }
-
-    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) {
-        self.inner.upsert_tool_import_run(record).await
-    }
-}
-
-fn state_over(store: Arc<ScriptedRunReads>) -> Arc<PlatformDomainState> {
-    Arc::new(PlatformDomainState::with_components(
-        PlatformConfig::default(),
-        store,
-        Arc::new(InMemoryDataSourceExecutor::default()),
-        Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
-    ))
-}
-
 /// A decision that loses its compare-and-set to another decides nothing
 /// and is answered as decide() answers it: 400, "Somebody decided on this
 /// step a moment ago. Refresh to see what they chose."
 #[tokio::test]
 async fn a_decision_that_loses_the_race_is_refused_in_nodes_words() -> TestResult {
-    let store = Arc::new(ScriptedRunReads::default());
-    let state = state_over(Arc::clone(&store));
+    let store = Arc::new(common::ScriptedStore::default());
+    let state = common::state_over(Arc::clone(&store));
     let project_id = Uuid::new_v4().to_string();
     let run = run_waiting(&project_id);
     let run_id = run.id.clone();
     let mut stale = run.clone();
     stale.version = 0;
-    state.store.upsert_playbook_run(run).await;
+    state.store.upsert_playbook_run(run).await?;
     store.script([Some(stale)]);
     let router = common::router(Arc::clone(&state));
     let lost = send_json(
@@ -2632,7 +2327,7 @@ async fn a_decision_that_loses_the_race_is_refused_in_nodes_words() -> TestResul
     let stored = state
         .store
         .get_playbook_run(&project_id, &run_id)
-        .await
+        .await?
         .ok_or("run missing")?;
     assert_eq!(stored.status, PlaybookRunStatus::WaitingForApproval);
     Ok(())
@@ -2680,15 +2375,15 @@ async fn undo(
 /// then the target, matched trimmed and in any case.
 #[tokio::test]
 async fn an_undo_is_answered_in_nodes_order_and_words() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let stopped = run_stopped(&project_id);
     let stopped_id = stopped.id.clone();
     let mut queued = run_stopped(&project_id);
     queued.status = PlaybookRunStatus::Queued;
     let queued_id = queued.id.clone();
-    state.store.upsert_playbook_run(stopped).await;
-    state.store.upsert_playbook_run(queued).await;
+    state.store.upsert_playbook_run(stopped).await?;
+    state.store.upsert_playbook_run(queued).await?;
     let router = common::router(Arc::clone(&state));
 
     let refusals = [
@@ -2748,7 +2443,7 @@ async fn an_undo_is_answered_in_nodes_order_and_words() -> TestResult {
     let stored = state
         .store
         .get_playbook_run(&project_id, &stopped_id)
-        .await
+        .await?
         .ok_or("run missing")?;
     let states: Vec<&str> = stored
         .step_results
@@ -2765,8 +2460,8 @@ async fn an_undo_is_answered_in_nodes_order_and_words() -> TestResult {
 /// writeUndone's words.
 #[tokio::test]
 async fn an_undo_that_loses_the_race_is_written_again_or_given_up() -> TestResult {
-    let store = Arc::new(ScriptedRunReads::default());
-    let state = state_over(Arc::clone(&store));
+    let store = Arc::new(common::ScriptedStore::default());
+    let state = common::state_over(Arc::clone(&store));
     let project_id = Uuid::new_v4().to_string();
     let router = common::router(Arc::clone(&state));
     let body = json!({ "stepId": "step-block", "value": "Host-A" });
@@ -2777,7 +2472,7 @@ async fn an_undo_that_loses_the_race_is_written_again_or_given_up() -> TestResul
     let run_id = run.id.clone();
     let mut stale = run.clone();
     stale.version = 0;
-    state.store.upsert_playbook_run(run).await;
+    state.store.upsert_playbook_run(run).await?;
     store.script([Some(stale.clone())]);
     let retried = undo(&router, &project_id, &run_id, &body).await?;
     assert_eq!(retried.status, StatusCode::OK);
@@ -2790,7 +2485,7 @@ async fn an_undo_that_loses_the_race_is_written_again_or_given_up() -> TestResul
     stale.version = 0;
     let mut running = run.clone();
     running.status = PlaybookRunStatus::Running;
-    state.store.upsert_playbook_run(run).await;
+    state.store.upsert_playbook_run(run).await?;
     store.script([Some(stale.clone()), Some(running)]);
     let running_again = undo(&router, &project_id, &run_id, &body).await?;
     assert_eq!(running_again.status, StatusCode::BAD_REQUEST);
@@ -2804,7 +2499,7 @@ async fn an_undo_that_loses_the_race_is_written_again_or_given_up() -> TestResul
     let stored = state
         .store
         .get_playbook_run(&project_id, &run_id)
-        .await
+        .await?
         .ok_or("run missing")?;
     let first = stored
         .step_results
@@ -2820,7 +2515,7 @@ async fn an_undo_that_loses_the_race_is_written_again_or_given_up() -> TestResul
 /// EVIDENCE_FILE_NOT_FOUND_MESSAGE, "Evidence not found".
 #[tokio::test]
 async fn evidence_that_is_not_there_is_not_found_in_nodes_words() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let mut evidence_files = BTreeMap::new();
     evidence_files.insert(
@@ -2842,7 +2537,7 @@ async fn evidence_that_is_not_there_is_not_found_in_nodes_words() -> TestResult 
             evidence_files,
             attached_events: vec![],
         })
-        .await;
+        .await?;
     let router = common::router(state);
     let headers = user_headers("analyst", &project_id);
     let other_project = Uuid::new_v4().to_string();
@@ -2873,7 +2568,7 @@ async fn evidence_that_is_not_there_is_not_found_in_nodes_words() -> TestResult 
 /// comment is its address alone; and every answer carries the list's ETag.
 #[tokio::test]
 async fn a_blocklist_feed_without_its_secret_and_with_an_uncommented_entry() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let feed_id = Uuid::new_v4().to_string();
     let secret = "uncommented-feed-secret-token-value";
@@ -2906,7 +2601,7 @@ async fn a_blocklist_feed_without_its_secret_and_with_an_uncommented_entry() -> 
             fetch_count: 0,
             last_fetched_at: None,
         })
-        .await;
+        .await?;
     let router = common::router(state);
     let uri = format!("/api/blocklist-feed/{feed_id}/blocklist.txt?comments=1");
 
@@ -2988,5 +2683,49 @@ async fn the_security_stubs_echo_their_request() -> TestResult {
         assert_eq!(echoed.status, StatusCode::OK, "{uri}");
         assert_eq!(echoed.json()?[key], sent, "{uri}");
     }
+    Ok(())
+}
+
+/// A database that cannot be reached is not "no such feed": a feed whose
+/// lookup fails answers 503, and a fetch that cannot be counted is still
+/// served.
+#[tokio::test]
+async fn a_blocklist_feed_answers_through_a_store_that_fails() -> TestResult {
+    let store = Arc::new(common::ScriptedStore::default());
+    let state = common::state_over(Arc::clone(&store));
+    let project_id = Uuid::new_v4().to_string();
+    let feed_id = Uuid::new_v4().to_string();
+    let secret = format!("{}{}", "feed-", Uuid::new_v4().simple());
+    state
+        .store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: feed_id.clone(),
+            project_id: project_id.clone(),
+            name: "Edge".to_string(),
+            secret_hash: Some(hash_blocklist_secret(&secret)),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: Vec::new(),
+            entries: vec![BlocklistFeedEntry {
+                address: "203.0.113.7".to_string(),
+                is_ipv6: false,
+                comment: None,
+                active: true,
+            }],
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await?;
+    let router = common::router(Arc::clone(&state));
+    let uri = format!("/api/blocklist-feed/{feed_id}/{secret}/blocklist.txt");
+    store.fail("record_blocklist_feed_fetch");
+    let served = send(&router, Method::GET, &uri, &[], None).await?;
+    assert_eq!(served.status, StatusCode::OK);
+    assert!(served.text()?.contains("203.0.113.7"));
+    store.fail("get_blocklist_feed");
+    let unavailable = send(&router, Method::GET, &uri, &[], None).await?;
+    assert_eq!(unavailable.status, StatusCode::SERVICE_UNAVAILABLE);
     Ok(())
 }

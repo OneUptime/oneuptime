@@ -1547,7 +1547,7 @@ async fn release_check_handler(
     let slo = state
         .store
         .get_slo(&project_id, trimmed_id)
-        .await
+        .await?
         .ok_or_else(|| {
             PlatformError::NotFound(
                 "Service Level Objective not found. Check the SLO's ID, and that it belongs to the project you are signed in to.".to_string(),
@@ -1763,7 +1763,7 @@ async fn monthly_report_handler(
     let slo = state
         .store
         .get_slo(&project_id, trimmed_id)
-        .await
+        .await?
         .ok_or_else(|| {
             PlatformError::NotFound(
                 "Service Level Objective not found. Check the SLO's ID, and that it belongs to the project you are signed in to.".to_string(),
@@ -1869,9 +1869,9 @@ async fn recommended_rules_handler(
     let slo = state
         .store
         .get_slo(&project_id, &slo_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
-    let existing = state.store.list_burn_rate_rules(&slo.id).await;
+    let existing = state.store.list_burn_rate_rules(&slo.id).await?;
     let recommended = recommended_burn_rate_rules(slo.window_type, slo.window_days);
     let missing = missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
 
@@ -1894,10 +1894,10 @@ async fn add_recommended_rules_handler(
     let slo = state
         .store
         .get_slo(&project_id, &slo_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
 
-    let existing = state.store.list_burn_rate_rules(&slo.id).await;
+    let existing = state.store.list_burn_rate_rules(&slo.id).await?;
     let missing = missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
     let created: Vec<SloBurnRateRuleRecord> = missing
         .into_iter()
@@ -1916,7 +1916,7 @@ async fn add_recommended_rules_handler(
         })
         .collect();
     let added_count = created.len();
-    state.store.add_burn_rate_rules(created.clone()).await;
+    state.store.add_burn_rate_rules(created.clone()).await?;
 
     Ok(Json(json!({
         "serviceLevelObjectiveId": slo.id,
@@ -1934,11 +1934,11 @@ async fn bulk_recommended_rules_handler(
     let slo_ids = read_bulk_slo_ids(&body)?;
     let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await else {
+        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await? else {
             results.push(refused_bulk_result(&slo_id, "rules"));
             continue;
         };
-        let existing = state.store.list_burn_rate_rules(&slo.id).await;
+        let existing = state.store.list_burn_rate_rules(&slo.id).await?;
         let missing =
             missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
         let status = if missing.is_empty() {
@@ -1966,11 +1966,11 @@ async fn bulk_add_recommended_rules_handler(
     let slo_ids = read_bulk_slo_ids(&body)?;
     let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await else {
+        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await? else {
             results.push(refused_bulk_result(&slo_id, "rules"));
             continue;
         };
-        let existing = state.store.list_burn_rate_rules(&slo.id).await;
+        let existing = state.store.list_burn_rate_rules(&slo.id).await?;
         let created: Vec<SloBurnRateRuleRecord> =
             missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing)
                 .into_iter()
@@ -1999,7 +1999,7 @@ async fn bulk_add_recommended_rules_handler(
             "rules": created,
             "message": null,
         }));
-        state.store.add_burn_rate_rules(created).await;
+        state.store.add_burn_rate_rules(created).await?;
     }
     Ok(Json(json!({ "results": results })))
 }
@@ -2014,9 +2014,9 @@ async fn recommended_policy_handler(
     let slo = state
         .store
         .get_slo(&project_id, &slo_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
-    let existing = state.store.list_policy_tiers(&slo.id).await;
+    let existing = state.store.list_policy_tiers(&slo.id).await?;
     let recommended = recommended_policy_tiers();
     let missing = missing_recommended_policy_tiers(&existing);
 
@@ -2039,10 +2039,10 @@ async fn add_recommended_policy_handler(
     let slo = state
         .store
         .get_slo(&project_id, &slo_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
 
-    let existing = state.store.list_policy_tiers(&slo.id).await;
+    let existing = state.store.list_policy_tiers(&slo.id).await?;
     let missing = missing_recommended_policy_tiers(&existing);
     let created: Vec<SloErrorBudgetPolicyTierRecord> = missing
         .into_iter()
@@ -2057,7 +2057,7 @@ async fn add_recommended_policy_handler(
         })
         .collect();
     let added_count = created.len();
-    state.store.add_policy_tiers(created.clone()).await;
+    state.store.add_policy_tiers(created.clone()).await?;
 
     Ok(Json(json!({
         "serviceLevelObjectiveId": slo.id,
@@ -2075,11 +2075,11 @@ async fn bulk_recommended_policy_handler(
     let slo_ids = read_bulk_slo_ids(&body)?;
     let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await else {
+        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await? else {
             results.push(refused_bulk_result(&slo_id, "tiers"));
             continue;
         };
-        let existing = state.store.list_policy_tiers(&slo.id).await;
+        let existing = state.store.list_policy_tiers(&slo.id).await?;
         let missing = missing_recommended_policy_tiers(&existing);
         let status = if missing.is_empty() {
             "NothingMissing"
@@ -2106,11 +2106,11 @@ async fn bulk_add_recommended_policy_handler(
     let slo_ids = read_bulk_slo_ids(&body)?;
     let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await else {
+        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await? else {
             results.push(refused_bulk_result(&slo_id, "tiers"));
             continue;
         };
-        let existing = state.store.list_policy_tiers(&slo.id).await;
+        let existing = state.store.list_policy_tiers(&slo.id).await?;
         let created: Vec<SloErrorBudgetPolicyTierRecord> =
             missing_recommended_policy_tiers(&existing)
                 .into_iter()
@@ -2135,7 +2135,7 @@ async fn bulk_add_recommended_policy_handler(
             "tiers": created,
             "message": null,
         }));
-        state.store.add_policy_tiers(created).await;
+        state.store.add_policy_tiers(created).await?;
     }
     Ok(Json(json!({ "results": results })))
 }

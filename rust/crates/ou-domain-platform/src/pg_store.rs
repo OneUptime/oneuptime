@@ -1,0 +1,868 @@
+//! The platform's store over the tables Node's release keeps (#13962): a
+//! status page and its domains, ACME challenges, subscribers, scheduled
+//! maintenance events, the announcements and notes files are attached to,
+//! the files themselves, and forms - read and written in the columns and
+//! shapes Node's services read and write, so either release reads what the
+//! other wrote.
+//!
+//! What is not stored here yet answers as a store that cannot be reached,
+//! never as "nothing there": SLOs, form follow-ups, security cases and
+//! playbook runs, blocklist feeds, data sources, dashboards, calendar feeds,
+//! short links and tool imports; and what a status page shows (its
+//! overview, incidents and the rest), which Node computes from monitors and
+//! incidents this crate does not read.
+
+use crate::state::{
+    AttachmentHolder, AttachmentOwner, CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent,
+    DashboardRecord, DataSourceRecord, FormFollowUpRecord, FormRecord, HashedSecret,
+    PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
+    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
+    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageContent,
+    StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberRecord, StoreResult, StoredFile,
+    ToolImportRunRecord,
+};
+use crate::PlatformError;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+/// Who Node records as having written a row no user wrote.
+pub const SYSTEM_ACTOR: &str = "System";
+
+/// What a caller is told when the database cannot be read or written.
+pub const STORE_UNAVAILABLE_MESSAGE: &str =
+    "OneUptime could not reach its database. Please try again in a moment.";
+
+/// The platform's store over PostgreSQL.
+#[derive(Debug, Clone)]
+pub struct PgPlatformStore {
+    pool: PgPool,
+    encryption_secret: String,
+    previous_encryption_secret: Option<String>,
+}
+
+impl PgPlatformStore {
+    /// A store over `pool`, reading and writing encrypted columns with the
+    /// installation's encryption secret (and the one before it, to read).
+    pub fn new(pool: PgPool, config: &PlatformConfig) -> Self {
+        Self {
+            pool,
+            encryption_secret: config.encryption_secret.clone(),
+            previous_encryption_secret: config.previous_encryption_secret.clone(),
+        }
+    }
+
+    /// The pool the store reads and writes through.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    fn subscriber_of(&self, row: &PgRow) -> Result<StatusPageSubscriberRecord, sqlx::Error> {
+        // `Encryption.decrypt`: a value that is not ciphertext is a token
+        // kept before the column was encrypted, read as it is; ciphertext
+        // that decrypts under neither secret matches nothing.
+        let unsubscribe_token = row
+            .try_get::<Option<String>, _>("unsubscribeToken")?
+            .map(|stored| {
+                if stored.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
+                    ou_crypto::decrypt_with_rotation(
+                        &stored,
+                        &self.encryption_secret,
+                        self.previous_encryption_secret.as_deref(),
+                    )
+                    .unwrap_or_default()
+                } else {
+                    stored
+                }
+            })
+            .unwrap_or_default();
+        Ok(StatusPageSubscriberRecord {
+            id: id_text(row, "_id")?,
+            status_page_id: id_text(row, "statusPageId")?,
+            project_id: id_text(row, "projectId")?,
+            subscriber_email: row.try_get("subscriberEmail")?,
+            unsubscribe_token,
+            is_confirmed: row.try_get("isSubscriptionConfirmed")?,
+            is_unsubscribed: row.try_get("isUnsubscribed")?,
+            subscribed_resource_ids: row.try_get("resourceIds")?,
+        })
+    }
+}
+
+/// A database failure as the store reports it: the request cannot be
+/// answered now, which is not the same as "not there".
+pub fn failed(err: sqlx::Error) -> PlatformError {
+    tracing::warn!(error = %err, "The platform store could not read or write its database.");
+    PlatformError::ServiceUnavailable {
+        message: STORE_UNAVAILABLE_MESSAGE.to_string(),
+        retry_after_secs: None,
+    }
+}
+
+/// What this store does not keep in PostgreSQL yet.
+pub fn not_stored(what: &str) -> PlatformError {
+    PlatformError::ServiceUnavailable {
+        message: format!("{what} are not stored in PostgreSQL by this OneUptime server yet."),
+        retry_after_secs: None,
+    }
+}
+
+/// An ID as Node's `ObjectID.isValidUUID` takes one: 8-4-4-4-12 hex digits.
+pub fn id_of(value: &str) -> Option<Uuid> {
+    let is_hyphenated = value.len() == 36
+        && value
+            .char_indices()
+            .all(|(index, c)| matches!(index, 8 | 13 | 18 | 23) == (c == '-'));
+    is_hyphenated.then(|| Uuid::parse_str(value).ok()).flatten()
+}
+
+fn id_text(row: &PgRow, column: &str) -> Result<String, sqlx::Error> {
+    Ok(row.try_get::<Uuid, _>(column)?.to_string())
+}
+
+fn ids_of(values: &[String]) -> Vec<Uuid> {
+    values.iter().filter_map(|value| id_of(value)).collect()
+}
+
+/// The columns a status page is read with, and the page's sign-in and form
+/// links alongside.
+const STATUS_PAGE_COLUMNS: &str = r#"
+    sp."_id", sp."projectId", sp."name", sp."description", sp."isPublicStatusPage",
+    sp."isArchived", sp."enableSearchEngineIndexing", sp."enableMasterPassword",
+    sp."masterPassword", sp."masterPasswordSalt", sp."showAnnouncementsOnStatusPage",
+    sp."showScheduledMaintenanceEventsOnStatusPage", sp."faviconFileId", sp."logoFileId",
+    sp."darkThemeLogoFileId", sp."coverImageFileId",
+    EXISTS (SELECT 1 FROM "StatusPageSSO" sso WHERE sso."statusPageId" = sp."_id"
+            AND sso."isEnabled" AND sso."deletedAt" IS NULL) AS "ssoEnabled",
+    EXISTS (SELECT 1 FROM "StatusPageOIDC" oidc WHERE oidc."statusPageId" = sp."_id"
+            AND oidc."isEnabled" AND oidc."deletedAt" IS NULL) AS "oidcEnabled",
+    ARRAY(SELECT spf."formId"::text FROM "StatusPageForm" spf
+          WHERE spf."statusPageId" = sp."_id" ORDER BY spf."formId") AS "formIds"
+"#;
+
+const DOMAIN_COLUMNS: &str = r#""fullDomain", "cnameVerificationToken", "isCnameVerified",
+    "isSslProvisioned", "isCustomCertificate""#;
+
+fn domain_of(row: &PgRow) -> Result<StatusPageDomainRecord, sqlx::Error> {
+    Ok(StatusPageDomainRecord {
+        full_domain: row.try_get("fullDomain")?,
+        cname_verification_token: row.try_get("cnameVerificationToken")?,
+        is_cname_verified: row.try_get("isCnameVerified")?,
+        is_ssl_provisioned: row.try_get("isSslProvisioned")?,
+        is_custom_certificate: row.try_get("isCustomCertificate")?,
+    })
+}
+
+/// The page's images, by the names its asset routes serve them under.
+const ASSET_COLUMNS: [(&str, &str); 4] = [
+    ("faviconFileId", "favicon"),
+    ("logoFileId", "logo"),
+    ("darkThemeLogoFileId", "dark-theme-logo"),
+    ("coverImageFileId", "cover-image"),
+];
+
+const SUBSCRIBER_COLUMNS: &str = r#"
+    s."_id", s."statusPageId", s."projectId", s."subscriberEmail", s."unsubscribeToken",
+    s."isSubscriptionConfirmed", s."isUnsubscribed",
+    ARRAY(SELECT r."statusPageResourceId"::text FROM "StatusPageSubscriberStatusPageResource" r
+          WHERE r."statusPageSubscriberId" = s."_id"
+          ORDER BY r."statusPageResourceId") AS "resourceIds"
+"#;
+
+const MAINTENANCE_COLUMNS: &str = r#"
+    m."_id", m."projectId", m."title", m."description", m."startsAt", m."endsAt",
+    state."name" AS "stateName", m."isVisibleOnStatusPage", m."publishOnStatusPageAt",
+    m."updatedAt",
+    ARRAY(SELECT j."statusPageId"::text FROM "ScheduledMaintenanceStatusPage" j
+          WHERE j."scheduledMaintenanceId" = m."_id" ORDER BY j."statusPageId") AS "statusPageIds"
+"#;
+
+fn maintenance_of(row: &PgRow) -> Result<ScheduledMaintenanceRecord, sqlx::Error> {
+    Ok(ScheduledMaintenanceRecord {
+        id: id_text(row, "_id")?,
+        project_id: id_text(row, "projectId")?,
+        title: row.try_get("title")?,
+        description: row
+            .try_get::<Option<String>, _>("description")?
+            .unwrap_or_default(),
+        starts_at: row.try_get("startsAt")?,
+        ends_at: row.try_get("endsAt")?,
+        current_state_name: row.try_get("stateName")?,
+        status_page_ids: row.try_get("statusPageIds")?,
+        // Node asks for `isVisibleOnStatusPage: true`: an unset one is not.
+        is_visible_on_status_page: row
+            .try_get::<Option<bool>, _>("isVisibleOnStatusPage")?
+            .unwrap_or(false),
+        publish_on_status_page_at: row.try_get("publishOnStatusPageAt")?,
+        updated_at: row.try_get("updatedAt")?,
+    })
+}
+
+const FORM_COLUMNS: &str = r#"
+    f."_id", f."projectId", f."shareKey", f."name", f."description", f."fields",
+    f."isEnabled", f."requireSignIn", f."ipWhitelist", fd."fullDomain",
+    fd."cnameVerificationToken"
+"#;
+
+const FORM_DOMAIN_JOIN: &str = r#"
+    LEFT JOIN LATERAL (
+        SELECT d."fullDomain", d."cnameVerificationToken" FROM "FormDomain" d
+        WHERE d."formId" = f."_id" AND d."deletedAt" IS NULL
+        ORDER BY d."createdAt" DESC LIMIT 1
+    ) fd ON true
+"#;
+
+fn form_of(row: &PgRow) -> Result<FormRecord, sqlx::Error> {
+    let fields = match row.try_get::<Option<Value>, _>("fields")? {
+        Some(Value::Array(fields)) => fields,
+        _ => Vec::new(),
+    };
+    // `getFormIpAllowlistEntries`: one entry a line, trimmed, blanks dropped.
+    let ip_allowlist = row
+        .try_get::<Option<String>, _>("ipWhitelist")?
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    Ok(FormRecord {
+        id: id_text(row, "_id")?,
+        project_id: id_text(row, "projectId")?,
+        share_key: id_text(row, "shareKey")?,
+        custom_domain: row.try_get("fullDomain")?,
+        cname_verification_token: row.try_get("cnameVerificationToken")?,
+        title: row.try_get("name")?,
+        description: row
+            .try_get::<Option<String>, _>("description")?
+            .unwrap_or_default(),
+        fields,
+        is_enabled: row.try_get("isEnabled")?,
+        require_sign_in: row.try_get("requireSignIn")?,
+        ip_allowlist,
+    })
+}
+
+impl PgPlatformStore {
+    async fn status_page_where(
+        &self,
+        condition: &str,
+        key: &str,
+    ) -> Result<Option<StatusPageRecord>, sqlx::Error> {
+        let sql = format!(
+            r#"SELECT {STATUS_PAGE_COLUMNS} FROM "StatusPage" sp
+               WHERE sp."deletedAt" IS NULL AND {condition}"#
+        );
+        let Some(row) = sqlx::query(&sql)
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let id: Uuid = row.try_get("_id")?;
+        let domains = self.domains_of(id).await?;
+        let mut named = Vec::new();
+        for (column, name) in ASSET_COLUMNS {
+            named.extend(
+                row.try_get::<Option<Uuid>, _>(column)?
+                    .map(|file_id| (file_id, name)),
+            );
+        }
+        let file_ids: Vec<Uuid> = named.iter().map(|(file_id, _)| *file_id).collect();
+        let files = sqlx::query(
+            r#"SELECT "_id", "file" FROM "File" WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&file_ids)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut assets = BTreeMap::new();
+        for file in &files {
+            let file_id: Uuid = file.try_get("_id")?;
+            let bytes: Vec<u8> = file.try_get("file")?;
+            for (_, name) in named.iter().filter(|(named_id, _)| *named_id == file_id) {
+                assets.insert(name.to_string(), bytes.clone());
+            }
+        }
+        // `verifyHashedColumnValue` is asked only of a page whose master
+        // password is turned on and set.
+        let enabled: bool = row.try_get("enableMasterPassword")?;
+        let salt: Option<String> = row.try_get("masterPasswordSalt")?;
+        let master_password = row
+            .try_get::<Option<String>, _>("masterPassword")?
+            .filter(|hash| enabled && !hash.is_empty())
+            .map(|hash| HashedSecret { hash, salt });
+        Ok(Some(StatusPageRecord {
+            id: id.to_string(),
+            project_id: id_text(&row, "projectId")?,
+            name: row.try_get("name")?,
+            description: row
+                .try_get::<Option<String>, _>("description")?
+                .unwrap_or_default(),
+            domains,
+            is_public: row.try_get("isPublicStatusPage")?,
+            is_archived: row.try_get("isArchived")?,
+            is_search_engine_indexing_enabled: row.try_get("enableSearchEngineIndexing")?,
+            master_password,
+            sso_enabled: row.try_get("ssoEnabled")?,
+            oidc_enabled: row.try_get("oidcEnabled")?,
+            show_announcements: row.try_get("showAnnouncementsOnStatusPage")?,
+            show_scheduled_maintenance_events: row
+                .try_get("showScheduledMaintenanceEventsOnStatusPage")?,
+            embedded_form_ids: row.try_get("formIds")?,
+            assets,
+        }))
+    }
+
+    async fn domains_of(
+        &self,
+        status_page_id: Uuid,
+    ) -> Result<Vec<StatusPageDomainRecord>, sqlx::Error> {
+        let sql = format!(
+            r#"SELECT {DOMAIN_COLUMNS} FROM "StatusPageDomain"
+               WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC, "_id""#
+        );
+        sqlx::query(&sql)
+            .bind(status_page_id)
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(domain_of)
+            .collect()
+    }
+
+    async fn subscribers_where(
+        &self,
+        condition: &str,
+        key: Uuid,
+    ) -> Result<Vec<StatusPageSubscriberRecord>, sqlx::Error> {
+        let sql = format!(
+            r#"SELECT {SUBSCRIBER_COLUMNS} FROM "StatusPageSubscriber" s
+               WHERE s."deletedAt" IS NULL AND {condition}
+               ORDER BY s."createdAt", s."_id""#
+        );
+        sqlx::query(&sql)
+            .bind(key)
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(|row| self.subscriber_of(row))
+            .collect()
+    }
+
+    async fn write_subscriber(
+        &self,
+        subscriber: &StatusPageSubscriberRecord,
+    ) -> Result<(), sqlx::Error> {
+        let (Some(id), Some(status_page_id), Some(project_id)) = (
+            id_of(&subscriber.id),
+            id_of(&subscriber.status_page_id),
+            id_of(&subscriber.project_id),
+        ) else {
+            return Err(sqlx::Error::Protocol(
+                "A subscriber's IDs must be UUIDs.".to_string(),
+            ));
+        };
+        let resources = ids_of(&subscriber.subscribed_resource_ids);
+        let mut transaction = self.pool.begin().await?;
+        // The token is written once, encrypted, when the row is made; an
+        // update never changes it (the column is computed in Node).
+        sqlx::query(
+            r#"INSERT INTO "StatusPageSubscriber" ("_id", "projectId", "statusPageId",
+                   "subscriberEmail", "unsubscribeToken", "isSubscriptionConfirmed",
+                   "isUnsubscribed", "unsubscribedAt", "isSubscribedToAllResources", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $7 THEN now() END, $8, 1, $9,
+                   now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET
+                   "subscriberEmail" = EXCLUDED."subscriberEmail",
+                   "isSubscriptionConfirmed" = EXCLUDED."isSubscriptionConfirmed",
+                   "isUnsubscribed" = EXCLUDED."isUnsubscribed",
+                   "unsubscribedAt" = CASE WHEN EXCLUDED."isUnsubscribed"
+                       THEN COALESCE("StatusPageSubscriber"."unsubscribedAt", now()) END,
+                   "isSubscribedToAllResources" = EXCLUDED."isSubscribedToAllResources",
+                   "version" = "StatusPageSubscriber"."version" + 1,
+                   "updatedAt" = now()"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(status_page_id)
+        .bind(&subscriber.subscriber_email)
+        .bind(ou_crypto::encrypt(
+            &subscriber.unsubscribe_token,
+            &self.encryption_secret,
+        ))
+        .bind(subscriber.is_confirmed)
+        .bind(subscriber.is_unsubscribed)
+        .bind(resources.is_empty())
+        .bind(SYSTEM_ACTOR)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(
+            r#"DELETE FROM "StatusPageSubscriberStatusPageResource"
+               WHERE "statusPageSubscriberId" = $1"#,
+        )
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+        // Only the page's own resources are linked.
+        sqlx::query(
+            r#"INSERT INTO "StatusPageSubscriberStatusPageResource"
+                   ("statusPageSubscriberId", "statusPageResourceId")
+               SELECT $1, r."_id" FROM "StatusPageResource" r
+               WHERE r."_id" = ANY($2) AND r."statusPageId" = $3 AND r."deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(&resources)
+        .bind(status_page_id)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await
+    }
+
+    async fn maintenances_where(
+        &self,
+        project_id: Uuid,
+        id: Option<Uuid>,
+    ) -> Result<Vec<ScheduledMaintenanceRecord>, sqlx::Error> {
+        let sql = format!(
+            r#"SELECT {MAINTENANCE_COLUMNS} FROM "ScheduledMaintenance" m
+               JOIN "ScheduledMaintenanceState" state
+                 ON state."_id" = m."currentScheduledMaintenanceStateId"
+               WHERE m."deletedAt" IS NULL AND m."projectId" = $1
+                 AND ($2::uuid IS NULL OR m."_id" = $2)
+               ORDER BY m."startsAt", m."_id""#
+        );
+        sqlx::query(&sql)
+            .bind(project_id)
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(maintenance_of)
+            .collect()
+    }
+
+    async fn holder_of(
+        &self,
+        owner: AttachmentOwner,
+        id: Uuid,
+    ) -> Result<Option<AttachmentHolder>, sqlx::Error> {
+        let sql = match owner {
+            AttachmentOwner::StatusPageAnnouncement => {
+                r#"SELECT a."_id", a."projectId", a."showAnnouncementAt" AS "showAt",
+                       NULL::uuid AS "scheduledMaintenanceId", true AS "isPublished",
+                       ARRAY(SELECT f."fileId"::text FROM "StatusPageAnnouncementFile" f
+                             WHERE f."statusPageAnnouncementId" = a."_id"
+                             ORDER BY f."fileId") AS "fileIds",
+                       ARRAY(SELECT s."statusPageId"::text FROM "AnnouncementStatusPage" s
+                             WHERE s."announcementId" = a."_id"
+                             ORDER BY s."statusPageId") AS "statusPageIds"
+                   FROM "StatusPageAnnouncement" a
+                   WHERE a."_id" = $1 AND a."deletedAt" IS NULL"#
+            }
+            AttachmentOwner::ScheduledMaintenancePublicNote => {
+                r#"SELECT n."_id", n."projectId", NULL::timestamptz AS "showAt",
+                       n."scheduledMaintenanceId", n."isPublished",
+                       ARRAY(SELECT f."fileId"::text FROM "ScheduledMaintenancePublicNoteFile" f
+                             WHERE f."scheduledMaintenancePublicNoteId" = n."_id"
+                             ORDER BY f."fileId") AS "fileIds",
+                       ARRAY[]::text[] AS "statusPageIds"
+                   FROM "ScheduledMaintenancePublicNote" n
+                   WHERE n."_id" = $1 AND n."deletedAt" IS NULL"#
+            }
+            AttachmentOwner::ScheduledMaintenanceInternalNote => {
+                r#"SELECT n."_id", n."projectId", NULL::timestamptz AS "showAt",
+                       n."scheduledMaintenanceId", true AS "isPublished",
+                       ARRAY(SELECT f."fileId"::text FROM "ScheduledMaintenanceInternalNoteFile" f
+                             WHERE f."scheduledMaintenanceInternalNoteId" = n."_id"
+                             ORDER BY f."fileId") AS "fileIds",
+                       ARRAY[]::text[] AS "statusPageIds"
+                   FROM "ScheduledMaintenanceInternalNote" n
+                   WHERE n."_id" = $1 AND n."deletedAt" IS NULL"#
+            }
+        };
+        let Some(row) = sqlx::query(sql).bind(id).fetch_optional(&self.pool).await? else {
+            return Ok(None);
+        };
+        Ok(Some(AttachmentHolder {
+            id: id_text(&row, "_id")?,
+            owner,
+            project_id: id_text(&row, "projectId")?,
+            file_ids: row.try_get("fileIds")?,
+            status_page_ids: row.try_get("statusPageIds")?,
+            show_at: row.try_get::<Option<DateTime<Utc>>, _>("showAt")?,
+            scheduled_maintenance_id: row
+                .try_get::<Option<Uuid>, _>("scheduledMaintenanceId")?
+                .map(|id| id.to_string()),
+            is_published: row.try_get("isPublished")?,
+        }))
+    }
+
+    async fn form_where(
+        &self,
+        condition: &str,
+        key: Uuid,
+    ) -> Result<Option<FormRecord>, sqlx::Error> {
+        let sql = format!(
+            r#"SELECT {FORM_COLUMNS} FROM "Form" f {FORM_DOMAIN_JOIN}
+               WHERE f."deletedAt" IS NULL AND {condition}"#
+        );
+        sqlx::query(&sql)
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?
+            .as_ref()
+            .map(form_of)
+            .transpose()
+    }
+}
+
+#[async_trait]
+impl PlatformStore for PgPlatformStore {
+    async fn get_slo(&self, _project_id: &str, _slo_id: &str) -> StoreResult<Option<SloRecord>> {
+        Err(not_stored("SLOs"))
+    }
+
+    async fn list_slos(&self, _project_id: &str) -> StoreResult<Vec<SloRecord>> {
+        Err(not_stored("SLOs"))
+    }
+
+    async fn list_burn_rate_rules(&self, _slo_id: &str) -> StoreResult<Vec<SloBurnRateRuleRecord>> {
+        Err(not_stored("SLOs"))
+    }
+
+    async fn add_burn_rate_rules(&self, _rules: Vec<SloBurnRateRuleRecord>) -> StoreResult<()> {
+        Err(not_stored("SLOs"))
+    }
+
+    async fn list_policy_tiers(
+        &self,
+        _slo_id: &str,
+    ) -> StoreResult<Vec<SloErrorBudgetPolicyTierRecord>> {
+        Err(not_stored("SLOs"))
+    }
+
+    async fn add_policy_tiers(
+        &self,
+        _tiers: Vec<SloErrorBudgetPolicyTierRecord>,
+    ) -> StoreResult<()> {
+        Err(not_stored("SLOs"))
+    }
+
+    async fn find_status_page(&self, id_or_domain: &str) -> StoreResult<Option<StatusPageRecord>> {
+        let needle = id_or_domain.trim();
+        let found = if id_of(needle).is_some() {
+            self.status_page_where(r#"sp."_id" = $1::uuid"#, needle)
+                .await
+        } else {
+            self.status_page_where(
+                r#"sp."_id" = (SELECT d."statusPageId" FROM "StatusPageDomain" d
+                   WHERE lower(d."fullDomain") = lower($1) AND d."deletedAt" IS NULL
+                   ORDER BY d."createdAt" DESC LIMIT 1)"#,
+                needle,
+            )
+            .await
+        };
+        found.map_err(failed)
+    }
+
+    async fn status_page_content(&self, _status_page_id: &str) -> StoreResult<StatusPageContent> {
+        Err(not_stored("Status page contents"))
+    }
+
+    async fn find_status_page_domains(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageDomainRecord>> {
+        let Some(id) = id_of(status_page_id) else {
+            return Ok(Vec::new());
+        };
+        self.domains_of(id).await.map_err(failed)
+    }
+
+    async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>> {
+        sqlx::query_scalar(
+            r#"SELECT "challenge" FROM "AcmeChallenge"
+               WHERE "token" = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC LIMIT 1"#,
+        )
+        .bind(token)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    async fn get_subscriber(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberRecord>> {
+        let Some(id) = id_of(subscriber_id) else {
+            return Ok(None);
+        };
+        Ok(self
+            .subscribers_where(r#"s."_id" = $1"#, id)
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .next())
+    }
+
+    async fn list_subscribers(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberRecord>> {
+        let Some(id) = id_of(status_page_id) else {
+            return Ok(Vec::new());
+        };
+        self.subscribers_where(r#"s."statusPageId" = $1"#, id)
+            .await
+            .map_err(failed)
+    }
+
+    async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) -> StoreResult<()> {
+        self.write_subscriber(&subscriber).await.map_err(failed)
+    }
+
+    async fn get_scheduled_maintenance(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> StoreResult<Option<ScheduledMaintenanceRecord>> {
+        let (Some(project_id), Some(id)) = (id_of(project_id), id_of(id)) else {
+            return Ok(None);
+        };
+        Ok(self
+            .maintenances_where(project_id, Some(id))
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .next())
+    }
+
+    async fn list_scheduled_maintenances(
+        &self,
+        project_id: &str,
+    ) -> StoreResult<Vec<ScheduledMaintenanceRecord>> {
+        let Some(project_id) = id_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        self.maintenances_where(project_id, None)
+            .await
+            .map_err(failed)
+    }
+
+    async fn find_attachment_holder(
+        &self,
+        owner: AttachmentOwner,
+        id: &str,
+    ) -> StoreResult<Option<AttachmentHolder>> {
+        let Some(id) = id_of(id) else {
+            return Ok(None);
+        };
+        self.holder_of(owner, id).await.map_err(failed)
+    }
+
+    async fn get_file(&self, file_id: &str) -> StoreResult<Option<StoredFile>> {
+        let Some(id) = id_of(file_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id", "projectId", "name", "fileType", "file" FROM "File"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        row.map(|row| {
+            Ok(StoredFile {
+                id: id_text(&row, "_id")?,
+                project_id: row
+                    .try_get::<Option<Uuid>, _>("projectId")?
+                    .map(|id| id.to_string()),
+                name: row.try_get("name")?,
+                file_type: row.try_get("fileType")?,
+                bytes: row.try_get("file")?,
+            })
+        })
+        .transpose()
+        .map_err(failed)
+    }
+
+    async fn find_form_by_share_key(&self, share_key: &str) -> StoreResult<Option<FormRecord>> {
+        let Some(key) = id_of(share_key.trim()) else {
+            return Ok(None);
+        };
+        self.form_where(r#"f."shareKey" = $1"#, key)
+            .await
+            .map_err(failed)
+    }
+
+    async fn find_form_by_custom_domain(&self, domain: &str) -> StoreResult<Option<FormRecord>> {
+        let sql = format!(
+            r#"SELECT {FORM_COLUMNS} FROM "Form" f
+               JOIN "FormDomain" fd ON fd."formId" = f."_id" AND fd."deletedAt" IS NULL
+               WHERE f."deletedAt" IS NULL AND lower(fd."fullDomain") = lower($1)
+               ORDER BY fd."createdAt" DESC LIMIT 1"#
+        );
+        sqlx::query(&sql)
+            // A Host header's port is not part of the domain.
+            .bind(domain.split(':').next().unwrap_or(domain).trim())
+            .fetch_optional(&self.pool)
+            .await
+            .and_then(|row| row.as_ref().map(form_of).transpose())
+            .map_err(failed)
+    }
+
+    async fn get_form(&self, form_id: &str) -> StoreResult<Option<FormRecord>> {
+        let Some(id) = id_of(form_id) else {
+            return Ok(None);
+        };
+        self.form_where(r#"f."_id" = $1"#, id).await.map_err(failed)
+    }
+
+    async fn get_follow_up(
+        &self,
+        _record_type: &str,
+        _record_id: &str,
+    ) -> StoreResult<Option<FormFollowUpRecord>> {
+        Err(not_stored("Form follow-ups"))
+    }
+
+    async fn upsert_follow_up(&self, _record: FormFollowUpRecord) -> StoreResult<()> {
+        Err(not_stored("Form follow-ups"))
+    }
+
+    async fn get_security_case(
+        &self,
+        _project_id: &str,
+        _case_id: &str,
+    ) -> StoreResult<Option<SecurityCaseRecord>> {
+        Err(not_stored("Security cases"))
+    }
+
+    async fn list_security_cases(&self, _project_id: &str) -> StoreResult<Vec<SecurityCaseRecord>> {
+        Err(not_stored("Security cases"))
+    }
+
+    async fn upsert_security_case(&self, _record: SecurityCaseRecord) -> StoreResult<()> {
+        Err(not_stored("Security cases"))
+    }
+
+    async fn get_playbook_run(
+        &self,
+        _project_id: &str,
+        _run_id: &str,
+    ) -> StoreResult<Option<SecurityPlaybookRunRecord>> {
+        Err(not_stored("Security playbook runs"))
+    }
+
+    async fn cas_playbook_run(
+        &self,
+        _expected_version: u64,
+        _expected_status: PlaybookRunStatus,
+        _updated: SecurityPlaybookRunRecord,
+    ) -> StoreResult<bool> {
+        Err(not_stored("Security playbook runs"))
+    }
+
+    async fn upsert_playbook_run(&self, _record: SecurityPlaybookRunRecord) -> StoreResult<()> {
+        Err(not_stored("Security playbook runs"))
+    }
+
+    async fn get_blocklist_feed(
+        &self,
+        _feed_id: &str,
+    ) -> StoreResult<Option<SecurityBlocklistFeedRecord>> {
+        Err(not_stored("Blocklist feeds"))
+    }
+
+    async fn upsert_blocklist_feed(&self, _record: SecurityBlocklistFeedRecord) -> StoreResult<()> {
+        Err(not_stored("Blocklist feeds"))
+    }
+
+    async fn record_blocklist_feed_fetch(
+        &self,
+        _feed_id: &str,
+        _fetched_at: DateTime<Utc>,
+    ) -> StoreResult<()> {
+        Err(not_stored("Blocklist feeds"))
+    }
+
+    async fn get_data_source(
+        &self,
+        _project_id: &str,
+        _id: &str,
+    ) -> StoreResult<Option<DataSourceRecord>> {
+        Err(not_stored("Data sources"))
+    }
+
+    async fn find_dashboard(&self, _id_or_domain: &str) -> StoreResult<Option<DashboardRecord>> {
+        Err(not_stored("Dashboards"))
+    }
+
+    async fn find_calendar_feed_by_token_hash(
+        &self,
+        _kind: CalendarFeedKind,
+        _token_hash: &str,
+    ) -> StoreResult<Option<(CalendarFeedRecord, bool)>> {
+        Err(not_stored("Calendar feeds"))
+    }
+
+    async fn find_calendar_feed_by_scope(
+        &self,
+        _kind: CalendarFeedKind,
+        _project_id: &str,
+        _user_id: Option<&str>,
+        _schedule_id: Option<&str>,
+    ) -> StoreResult<Option<CalendarFeedRecord>> {
+        Err(not_stored("Calendar feeds"))
+    }
+
+    async fn upsert_calendar_feed(&self, _feed: CalendarFeedRecord) -> StoreResult<()> {
+        Err(not_stored("Calendar feeds"))
+    }
+
+    async fn list_calendar_shifts(
+        &self,
+        _project_id: &str,
+        _user_id: Option<&str>,
+        _schedule_id: Option<&str>,
+    ) -> StoreResult<Vec<CalendarShiftEvent>> {
+        Err(not_stored("On-call shifts"))
+    }
+
+    async fn find_short_link(&self, _short_id: &str) -> StoreResult<Option<ShortLinkRecord>> {
+        Err(not_stored("Short links"))
+    }
+
+    async fn delete_short_link(&self, _short_id: &str) -> StoreResult<()> {
+        Err(not_stored("Short links"))
+    }
+
+    async fn list_tool_import_runs(
+        &self,
+        _project_id: &str,
+        _limit: usize,
+    ) -> StoreResult<Vec<ToolImportRunRecord>> {
+        Err(not_stored("Tool imports"))
+    }
+
+    async fn get_tool_import_run(
+        &self,
+        _project_id: &str,
+        _run_id: &str,
+    ) -> StoreResult<Option<ToolImportRunRecord>> {
+        Err(not_stored("Tool imports"))
+    }
+
+    async fn upsert_tool_import_run(&self, _record: ToolImportRunRecord) -> StoreResult<()> {
+        Err(not_stored("Tool imports"))
+    }
+}

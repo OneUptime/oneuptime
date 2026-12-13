@@ -12,11 +12,12 @@ use axum::Router;
 use chrono::{Duration, Utc};
 use common::{member_headers, send, send_json, user_headers, TestResult};
 use ou_domain_platform::state::{
-    FormRecord, MaintenanceStage, MaintenanceTimelineRow, PlatformDomainState,
-    ScheduledMaintenanceRecord, StatusPageRecord, StatusPageSubscriberRecord,
+    AttachmentHolder, AttachmentOwner, FormRecord, PlatformConfig, PlatformDomainState,
+    PlatformStore, ScheduledMaintenanceRecord, StatusPageContent, StatusPageRecord,
+    StatusPageSubscriberRecord, StoredFile,
 };
 use ou_domain_platform::status_pages_forms::{
-    escape_xml, transition_scheduled_maintenance, FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE,
+    escape_xml, FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE, INCIDENT_ATTACHMENTS_NOT_SERVED,
     OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
 };
 use ou_security::{
@@ -74,7 +75,7 @@ async fn assert_follow_ups_not_available(
 
 #[tokio::test]
 async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let page_id = Uuid::new_v4().to_string();
     let private_page_id = Uuid::new_v4().to_string();
@@ -87,46 +88,46 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
     assets.insert("logo".to_string(), b"PNG-LOGO".to_vec());
     assets.insert("dark-theme-logo".to_string(), b"PNG-DARK".to_vec());
     assets.insert("cover-image".to_string(), b"PNG-COVER".to_vec());
-    assets.insert("note-1:file-1".to_string(), b"ATTACHMENT-DATA".to_vec());
 
-    let mut acme = BTreeMap::new();
-    acme.insert("acme-tok".to_string(), "acme-tok.thumbprint".to_string());
+    store.seed_acme_challenge("acme-tok", "acme-tok.thumbprint");
 
-    state
-        .store
-        .upsert_form(FormRecord {
-            id: form_id.clone(),
-            project_id: project_id.clone(),
-            share_key: Uuid::new_v4().to_string(),
-            custom_domain: None,
-            cname_verification_token: None,
-            title: "Report an Outage".to_string(),
-            description: "Embedded status page form".to_string(),
-            fields: vec![json!({ "name": "summary", "type": "text" })],
-            is_enabled: true,
-            require_sign_in: false,
-            ip_allowlist: vec![],
-        })
-        .await;
+    store.seed_form(FormRecord {
+        id: form_id.clone(),
+        project_id: project_id.clone(),
+        share_key: Uuid::new_v4().to_string(),
+        custom_domain: None,
+        cname_verification_token: None,
+        title: "Report an Outage".to_string(),
+        description: "Embedded status page form".to_string(),
+        fields: vec![json!({ "name": "summary", "type": "text" })],
+        is_enabled: true,
+        require_sign_in: false,
+        ip_allowlist: vec![],
+    });
 
-    state
-        .store
-        .upsert_status_page(StatusPageRecord {
-            id: page_id.clone(),
-            project_id: project_id.clone(),
-            name: "Acme & Co <Status>".to_string(),
-            description: "Live status & updates".to_string(),
-            custom_domain: Some("status.acme.test".to_string()),
-            base_url: "https://status.acme.test".to_string(),
-            is_public: true,
-            is_archived: false,
-            is_search_engine_indexing_enabled: true,
-            master_password: Some("correct-horse".to_string()),
-            sso_enabled: true,
-            oidc_enabled: true,
-            cname_verification_token: Some("cname-ok".to_string()),
-            custom_domain_readiness_proof: Some("proof-ok".to_string()),
-            acme_challenges: acme,
+    store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Acme & Co <Status>".to_string(),
+        description: "Live status & updates".to_string(),
+        domains: vec![common::verified_domain(
+            "status.acme.test",
+            Some("cname-ok"),
+        )],
+        is_public: true,
+        is_archived: false,
+        is_search_engine_indexing_enabled: true,
+        master_password: Some(common::hashed("correct-horse")),
+        sso_enabled: true,
+        oidc_enabled: true,
+        show_announcements: true,
+        show_scheduled_maintenance_events: true,
+        embedded_form_ids: vec![form_id.clone()],
+        assets,
+    });
+    store.seed_status_page_content(
+        &page_id,
+        StatusPageContent {
             overall_status: "Operational".to_string(),
             uptime_percentage: 99.98,
             resources: vec![json!({ "id": "res-1", "name": "API" })],
@@ -134,40 +135,26 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
             episodes: vec![json!({ "id": "ep-1", "title": "Episode 1" })],
             scheduled_maintenances: vec![json!({ "id": "sm-1", "title": "Planned Upgrade" })],
             announcements: vec![json!({ "id": "ann-1", "title": "New Region", "description": "EU live" })],
-            embedded_form_ids: vec![form_id.clone()],
-            assets,
-        })
-        .await;
+        },
+    );
 
-    state
-        .store
-        .upsert_status_page(StatusPageRecord {
-            id: private_page_id.clone(),
-            project_id: project_id.clone(),
-            name: "Private Internal Page".to_string(),
-            description: "Secret".to_string(),
-            custom_domain: Some("private.acme.test".to_string()),
-            base_url: "https://private.acme.test".to_string(),
-            is_public: false,
-            is_archived: false,
-            is_search_engine_indexing_enabled: false,
-            master_password: None,
-            sso_enabled: false,
-            oidc_enabled: false,
-            cname_verification_token: None,
-            custom_domain_readiness_proof: None,
-            acme_challenges: BTreeMap::new(),
-            overall_status: "Operational".to_string(),
-            uptime_percentage: 100.0,
-            resources: vec![],
-            incidents: vec![],
-            episodes: vec![],
-            scheduled_maintenances: vec![],
-            announcements: vec![],
-            embedded_form_ids: vec![],
-            assets: BTreeMap::new(),
-        })
-        .await;
+    store.seed_status_page(StatusPageRecord {
+        id: private_page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Private Internal Page".to_string(),
+        description: "Secret".to_string(),
+        domains: vec![common::verified_domain("private.acme.test", None)],
+        is_public: false,
+        is_archived: false,
+        is_search_engine_indexing_enabled: false,
+        master_password: None,
+        sso_enabled: false,
+        oidc_enabled: false,
+        show_announcements: true,
+        show_scheduled_maintenance_events: true,
+        embedded_form_ids: vec![],
+        assets: BTreeMap::new(),
+    });
 
     state
         .store
@@ -181,7 +168,7 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
             is_unsubscribed: false,
             subscribed_resource_ids: vec!["res-1".to_string()],
         })
-        .await;
+        .await?;
 
     let router = common::router(Arc::clone(&state));
     let auth = user_headers("user-1", &project_id);
@@ -194,13 +181,6 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         format!("/api/status-page/dark-theme-logo/{page_id}"),
         format!("/api/status-page/cover-image/{page_id}"),
         format!("/api/status-page/badge/{page_id}"),
-        format!("/api/status-page/incident-public-note/attachment/{page_id}/note-1/file-1"),
-        format!("/api/status-page/incident-episode-public-note/attachment/{page_id}/note-1/file-1"),
-        format!("/api/status-page/incident/postmortem/attachment/{page_id}/note-1/file-1"),
-        format!(
-            "/api/status-page/scheduled-maintenance-public-note/attachment/{page_id}/note-1/file-1"
-        ),
-        format!("/api/status-page/status-page-announcement/attachment/{page_id}/note-1/file-1"),
     ] {
         let resp = send(&router, Method::GET, &uri, &[], None).await?;
         assert_eq!(resp.status, StatusCode::OK, "GET {uri} failed");
@@ -369,8 +349,8 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         assert_eq!(checked.status, status, "{host:?} {token}");
         assert_eq!(checked.json()?, answer, "{host:?} {token}");
     }
-    // No proof of this installation's can be checked here, the page's own
-    // included: each is refused as Node refuses one it cannot check.
+    // A proof this installation did not sign is refused, whichever page's
+    // domain it comes through (tests/custom_domain_readiness.rs checks real ones).
     for method in [Method::GET, Method::POST] {
         let readiness = send(
             &router,
@@ -437,12 +417,13 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         !loc.contains(secret_token),
         "legacy redirect MUST NOT expose token"
     );
-    assert_eq!(legacy.header("x-robots-tag"), Some("noindex"));
+    // StatusPageSubscriberAPI sends no X-Robots-Tag with its redirect.
+    assert_eq!(legacy.header("x-robots-tag"), None);
     // Verify subscriber is STILL subscribed (zero mutation!)
     let sub_after_legacy = state
         .store
         .get_subscriber(&sub_id)
-        .await
+        .await?
         .ok_or("subscriber missing")?;
     assert!(!sub_after_legacy.is_unsubscribed);
 
@@ -468,6 +449,19 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
     )
     .await?;
     assert_eq!(sub_new.status, StatusCode::OK);
+    let made_id = sub_new.json()?["subscriberId"]
+        .as_str()
+        .ok_or("a subscriber id")?
+        .to_string();
+    let made = store
+        .get_subscriber(&made_id)
+        .await?
+        .ok_or("the new subscriber")?;
+    assert_eq!(made.unsubscribe_token.len(), 64);
+    assert!(made
+        .unsubscribe_token
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
     assert_eq!(
         send_json(
             &router,
@@ -544,12 +538,13 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         state
             .store
             .get_subscriber(&sub_id)
-            .await
+            .await?
             .ok_or("missing")?
             .is_unsubscribed
     );
 
-    // StatusPageAnnouncementAPI
+    // StatusPageAnnouncementAPI: no file of an announcement that is not
+    // there (attachments_are_served_as_node_serves_them reads the rest).
     assert_eq!(
         send(
             &router,
@@ -560,7 +555,7 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         )
         .await?
         .status,
-        StatusCode::OK
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         send_json(
@@ -690,259 +685,6 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
 }
 
 #[tokio::test]
-async fn scheduled_maintenance_forward_only_stages_batched_pause_release_and_overlap_hold(
-) -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
-    let now = Utc::now();
-    let project_id = Uuid::new_v4().to_string();
-    let m1_id = Uuid::new_v4().to_string();
-    let m2_id = Uuid::new_v4().to_string();
-
-    // Create 1005 monitors on m1 (tests MONITORS_PAUSED_PER_WRITE = 1000 -> 2 pause batches!)
-    let mut m1_monitors: Vec<String> = (0..1005).map(|i| format!("mon-{i}")).collect();
-    // m2 overlaps on mon-0..mon-994 (995 monitors held by m2 -> only 10 monitors released by m1, in 2 batches of 8 + 2!)
-    let m2_monitors: Vec<String> = (0..995).map(|i| format!("mon-{i}")).collect();
-    let mut attachments = BTreeMap::new();
-    attachments.insert("n1:f1".to_string(), b"NOTE-FILE".to_vec());
-
-    state
-        .store
-        .upsert_scheduled_maintenance(ScheduledMaintenanceRecord {
-            id: m1_id.clone(),
-            project_id: project_id.clone(),
-            title: "DB Cluster Maintenance".to_string(),
-            description: "Primary failover".to_string(),
-            starts_at: now,
-            ends_at: now + Duration::hours(2),
-            current_stage: MaintenanceStage::Scheduled,
-            current_state_name: "Scheduled".to_string(),
-            monitor_ids: std::mem::take(&mut m1_monitors),
-            status_page_ids: vec![],
-            timeline: vec![],
-            attachments,
-            public_note_approvals: BTreeMap::new(),
-            updated_at: now,
-        })
-        .await;
-
-    state
-        .store
-        .upsert_scheduled_maintenance(ScheduledMaintenanceRecord {
-            id: m2_id.clone(),
-            project_id: project_id.clone(),
-            title: "Overlapping Network Maintenance".to_string(),
-            description: "Router swap".to_string(),
-            starts_at: now,
-            ends_at: now + Duration::hours(3),
-            current_stage: MaintenanceStage::Ongoing,
-            current_state_name: "Ongoing".to_string(),
-            monitor_ids: m2_monitors,
-            status_page_ids: vec![],
-            timeline: vec![],
-            attachments: BTreeMap::new(),
-            public_note_approvals: BTreeMap::new(),
-            updated_at: now,
-        })
-        .await;
-
-    let router = common::router(Arc::clone(&state));
-    let auth = user_headers("u1", &project_id);
-
-    // Same-stage transition rejected
-    let same = send_json(
-        &router,
-        Method::POST,
-        &format!("/api/scheduled-maintenance/{m1_id}/transition"),
-        &auth,
-        &json!({ "stage": "scheduled", "stateName": "Scheduled" }),
-    )
-    .await?;
-    assert_eq!(same.status, StatusCode::BAD_REQUEST);
-
-    // Transition Scheduled -> Ongoing pauses 1005 monitors in 2 batches (1000 + 5)
-    let to_ongoing = send_json(
-        &router,
-        Method::POST,
-        &format!("/api/scheduled-maintenance/{m1_id}/transition"),
-        &auth,
-        &json!({ "stage": "ongoing", "stateName": "Ongoing" }),
-    )
-    .await?;
-    assert_eq!(to_ongoing.status, StatusCode::OK);
-    let ongoing_json = to_ongoing.json()?;
-    assert_eq!(ongoing_json["pauseBatchCount"], 2);
-    assert_eq!(ongoing_json["pausedCount"], 1005);
-    assert_eq!(state.store.paused_monitors().await.len(), 1005);
-
-    // Backward move Ongoing -> Scheduled rejected
-    let back = send_json(
-        &router,
-        Method::POST,
-        &format!("/api/scheduled-maintenance/{m1_id}/transition"),
-        &auth,
-        &json!({ "stage": "scheduled", "stateName": "Scheduled" }),
-    )
-    .await?;
-    assert_eq!(back.status, StatusCode::BAD_REQUEST);
-
-    // Transition Ongoing -> Ended releases ONLY the 10 non-overlapping monitors in 2 batches (8 + 2)!
-    let to_ended = send_json(
-        &router,
-        Method::POST,
-        &format!("/api/scheduled-maintenance/{m1_id}/transition"),
-        &auth,
-        &json!({ "stage": "ended", "stateName": "Ended" }),
-    )
-    .await?;
-    assert_eq!(to_ended.status, StatusCode::OK);
-    let ended_json = to_ended.json()?;
-    assert_eq!(ended_json["releasedCount"], 10);
-    assert_eq!(ended_json["releaseBatchCount"], 2);
-    // 995 monitors STILL paused because m2 is still Ongoing!
-    assert_eq!(state.store.paused_monitors().await.len(), 995);
-
-    // Forward Ended -> Resolved succeeds
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/scheduled-maintenance/{m1_id}/transition"),
-            &auth,
-            &json!({ "stage": "resolved", "stateName": "Resolved" }),
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-
-    // Companion routes (AI note, reach, template, external calendar, attachments, approval)
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            &format!("/api/scheduled-maintenance/generate-note-from-ai/{m1_id}"),
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/scheduled-maintenance/reach",
-            &auth,
-            &json!({ "statusPageIds": [] })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/scheduled-maintenance/public-note-reach",
-            &auth,
-            &json!({ "statusPageIds": [] })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/scheduled-maintenance-template/reach",
-            &auth,
-            &json!({ "statusPageIds": [] })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            "/api/scheduled-maintenance-external-calendar/cal-1/read-now",
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            &format!("/api/scheduled-maintenance-public-note/attachment/{project_id}/n1/f1"),
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            &format!("/api/scheduled-maintenance-internal-note/attachment/{project_id}/n1/f1"),
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    for act in ["approve", "reject", "resubmit", "discard-edit"] {
-        assert_eq!(
-            send(
-                &router,
-                Method::POST,
-                &format!("/api/scheduled-maintenance-public-note/n1/{act}"),
-                &auth,
-                None
-            )
-            .await?
-            .status,
-            StatusCode::OK
-        );
-    }
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            "/api/scheduled-maintenance-public-note/approval/notes",
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            "/api/scheduled-maintenance-public-note/approval/policy",
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_and_staff_follow_up(
 ) -> TestResult {
     let form_cname_token = Uuid::new_v4().to_string();
@@ -957,27 +699,25 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
     };
     let form_rl = FormRateLimit::new(rl_store, cfg);
 
-    let state = Arc::new(PlatformDomainState::in_memory().with_form_rate_limit(form_rl));
+    let (platform, store) = common::platform_parts();
+    let state = Arc::new(platform.with_form_rate_limit(form_rl));
     let project_id = Uuid::new_v4().to_string();
     let form_id = Uuid::new_v4().to_string();
     let share_key = Uuid::new_v4().to_string();
 
-    state
-        .store
-        .upsert_form(FormRecord {
-            id: form_id.clone(),
-            project_id: project_id.clone(),
-            share_key: share_key.clone(),
-            custom_domain: Some("forms.acme.test".to_string()),
-            cname_verification_token: Some(form_cname_token.clone()),
-            title: "Support Intake".to_string(),
-            description: "Report an issue".to_string(),
-            fields: vec![json!({ "name": "title", "type": "text" })],
-            is_enabled: true,
-            require_sign_in: false,
-            ip_allowlist: vec!["203.0.113.10".to_string()],
-        })
-        .await;
+    store.seed_form(FormRecord {
+        id: form_id.clone(),
+        project_id: project_id.clone(),
+        share_key: share_key.clone(),
+        custom_domain: Some("forms.acme.test".to_string()),
+        cname_verification_token: Some(form_cname_token.clone()),
+        title: "Support Intake".to_string(),
+        description: "Report an issue".to_string(),
+        fields: vec![json!({ "name": "title", "type": "text" })],
+        is_enabled: true,
+        require_sign_in: false,
+        ip_allowlist: vec!["203.0.113.10".to_string()],
+    });
 
     let router = common::router(Arc::clone(&state));
     let auth = user_headers("staff-1", &project_id);
@@ -1274,7 +1014,7 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
 
 #[tokio::test]
 async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let now = Utc::now();
     let project_id = Uuid::new_v4().to_string();
     let archived_id = Uuid::new_v4().to_string();
@@ -1283,102 +1023,67 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
     let share_key = Uuid::new_v4().to_string();
     let maint_id = Uuid::new_v4().to_string();
 
-    state
-        .store
-        .upsert_status_page(StatusPageRecord {
-            id: archived_id.clone(),
-            project_id: project_id.clone(),
-            name: "Archived".to_string(),
-            description: "".to_string(),
-            custom_domain: Some("archived.acme.test".to_string()),
-            base_url: "https://archived.acme.test".to_string(),
-            is_public: true,
-            is_archived: true,
-            is_search_engine_indexing_enabled: false,
-            master_password: None,
-            sso_enabled: false,
-            oidc_enabled: false,
-            cname_verification_token: None,
-            custom_domain_readiness_proof: None,
-            acme_challenges: BTreeMap::new(),
-            overall_status: "Operational".to_string(),
-            uptime_percentage: 100.0,
-            resources: vec![],
-            incidents: vec![],
-            episodes: vec![],
-            scheduled_maintenances: vec![],
-            announcements: vec![],
-            embedded_form_ids: vec![],
-            assets: BTreeMap::new(),
-        })
-        .await;
+    store.seed_status_page(StatusPageRecord {
+        id: archived_id.clone(),
+        project_id: project_id.clone(),
+        name: "Archived".to_string(),
+        description: "".to_string(),
+        domains: vec![common::verified_domain("archived.acme.test", None)],
+        is_public: true,
+        is_archived: true,
+        is_search_engine_indexing_enabled: false,
+        master_password: None,
+        sso_enabled: false,
+        oidc_enabled: false,
+        show_announcements: true,
+        show_scheduled_maintenance_events: true,
+        embedded_form_ids: vec![],
+        assets: BTreeMap::new(),
+    });
 
-    state
-        .store
-        .upsert_status_page(StatusPageRecord {
-            id: noindex_id.clone(),
-            project_id: project_id.clone(),
-            name: "NoIndex Page".to_string(),
-            description: "Desc".to_string(),
-            custom_domain: Some("noindex.acme.test".to_string()),
-            base_url: "https://noindex.acme.test".to_string(),
-            is_public: true,
-            is_archived: false,
-            is_search_engine_indexing_enabled: false,
-            master_password: None,
-            sso_enabled: false,
-            oidc_enabled: false,
-            cname_verification_token: None,
-            custom_domain_readiness_proof: None,
-            acme_challenges: BTreeMap::new(),
-            overall_status: "Operational".to_string(),
-            uptime_percentage: 100.0,
-            resources: vec![],
-            incidents: vec![],
-            episodes: vec![],
-            scheduled_maintenances: vec![],
-            announcements: vec![],
-            embedded_form_ids: vec![form_id.clone()],
-            assets: BTreeMap::new(),
-        })
-        .await;
+    store.seed_status_page(StatusPageRecord {
+        id: noindex_id.clone(),
+        project_id: project_id.clone(),
+        name: "NoIndex Page".to_string(),
+        description: "Desc".to_string(),
+        domains: vec![common::verified_domain("noindex.acme.test", None)],
+        is_public: true,
+        is_archived: false,
+        is_search_engine_indexing_enabled: false,
+        master_password: None,
+        sso_enabled: false,
+        oidc_enabled: false,
+        show_announcements: true,
+        show_scheduled_maintenance_events: true,
+        embedded_form_ids: vec![form_id.clone()],
+        assets: BTreeMap::new(),
+    });
 
-    state
-        .store
-        .upsert_form(FormRecord {
-            id: form_id.clone(),
-            project_id: project_id.clone(),
-            share_key: share_key.clone(),
-            custom_domain: Some("cd-err.acme.test".to_string()),
-            cname_verification_token: None,
-            title: "Intake".to_string(),
-            description: "Desc".to_string(),
-            fields: vec![],
-            is_enabled: true,
-            require_sign_in: true,
-            ip_allowlist: vec![],
-        })
-        .await;
+    store.seed_form(FormRecord {
+        id: form_id.clone(),
+        project_id: project_id.clone(),
+        share_key: share_key.clone(),
+        custom_domain: Some("cd-err.acme.test".to_string()),
+        cname_verification_token: None,
+        title: "Intake".to_string(),
+        description: "Desc".to_string(),
+        fields: vec![],
+        is_enabled: true,
+        require_sign_in: true,
+        ip_allowlist: vec![],
+    });
 
-    state
-        .store
-        .upsert_scheduled_maintenance(ScheduledMaintenanceRecord {
-            id: maint_id.clone(),
-            project_id: project_id.clone(),
-            title: "Custom Stage Maint".to_string(),
-            description: "".to_string(),
-            starts_at: now,
-            ends_at: now + Duration::hours(1),
-            current_stage: MaintenanceStage::Scheduled,
-            current_state_name: "Scheduled".to_string(),
-            monitor_ids: vec![],
-            status_page_ids: vec![],
-            timeline: vec![],
-            attachments: BTreeMap::new(),
-            public_note_approvals: BTreeMap::new(),
-            updated_at: now,
-        })
-        .await;
+    store.seed_scheduled_maintenance(ScheduledMaintenanceRecord {
+        id: maint_id.clone(),
+        project_id: project_id.clone(),
+        title: "Custom Stage Maint".to_string(),
+        description: "".to_string(),
+        starts_at: now,
+        ends_at: now + Duration::hours(1),
+        current_state_name: "Scheduled".to_string(),
+        updated_at: now,
+        ..ScheduledMaintenanceRecord::default()
+    });
 
     let router = common::router(Arc::clone(&state));
     let auth = user_headers("u1", &project_id);
@@ -1644,43 +1349,8 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
     )
     .await?;
 
-    // Maintenance custom stages (preOngoingCustom, postOngoingCustom), unknown stage, missing maint, attachments
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/scheduled-maintenance/{maint_id}/transition"),
-            &auth,
-            &json!({ "stage": "preOngoingCustom" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/scheduled-maintenance/{maint_id}/transition"),
-            &auth,
-            &json!({ "stage": "postOngoingCustom" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/scheduled-maintenance/{maint_id}/transition"),
-            &auth,
-            &json!({ "stage": "invalid" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
+    // Scheduled maintenance: a note for an event that is not there, and
+    // attachments that are not there.
     assert_eq!(
         send(
             &router,
@@ -1864,33 +1534,39 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
     Ok(())
 }
 
-fn plain_status_page(id: &str, custom_domain: &str, is_public: bool) -> StatusPageRecord {
-    StatusPageRecord {
-        id: id.to_string(),
-        project_id: Uuid::new_v4().to_string(),
-        name: "Acme".to_string(),
-        description: String::new(),
-        custom_domain: Some(custom_domain.to_string()),
-        base_url: format!("https://{custom_domain}"),
-        is_public,
-        is_archived: false,
-        is_search_engine_indexing_enabled: true,
-        master_password: None,
-        sso_enabled: false,
-        oidc_enabled: false,
-        cname_verification_token: None,
-        custom_domain_readiness_proof: None,
-        acme_challenges: BTreeMap::new(),
-        overall_status: "Operational".to_string(),
-        uptime_percentage: 100.0,
-        resources: vec![],
-        incidents: vec![json!({ "id": "inc-untitled" })],
-        episodes: vec![],
-        scheduled_maintenances: vec![json!({ "id": "sm-untitled" })],
-        announcements: vec![],
-        embedded_form_ids: vec![],
-        assets: BTreeMap::new(),
-    }
+fn plain_status_page(
+    id: &str,
+    custom_domain: &str,
+    is_public: bool,
+) -> (StatusPageRecord, StatusPageContent) {
+    (
+        StatusPageRecord {
+            id: id.to_string(),
+            project_id: Uuid::new_v4().to_string(),
+            name: "Acme".to_string(),
+            description: String::new(),
+            domains: vec![common::verified_domain(custom_domain, None)],
+            is_public,
+            is_archived: false,
+            is_search_engine_indexing_enabled: true,
+            master_password: None,
+            sso_enabled: false,
+            oidc_enabled: false,
+            show_announcements: true,
+            show_scheduled_maintenance_events: true,
+            embedded_form_ids: vec![],
+            assets: BTreeMap::new(),
+        },
+        StatusPageContent {
+            overall_status: "Operational".to_string(),
+            uptime_percentage: 100.0,
+            resources: vec![],
+            incidents: vec![json!({ "id": "inc-untitled" })],
+            episodes: vec![],
+            scheduled_maintenances: vec![json!({ "id": "sm-untitled" })],
+            announcements: vec![],
+        },
+    )
 }
 
 /// A status page's llms.txt is the document StatusPage's LlmsTxt.ts writes:
@@ -1898,23 +1574,20 @@ fn plain_status_page(id: &str, custom_domain: &str, is_public: bool) -> StatusPa
 /// the request's protocol and host - the feed under the preview path on
 /// /status-page/{id}/llms.txt - kept ten minutes; a page it cannot serve is
 /// "Status page not found", not to be indexed.
-#[tokio::test]
 async fn a_status_page_llms_txt_is_written_as_llms_txt_ts_writes_it() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::twin_platform();
     let page_id = Uuid::new_v4().to_string();
     let private_id = Uuid::new_v4().to_string();
-    state
-        .store
-        .upsert_status_page(plain_status_page(&page_id, "status.example.test", true))
-        .await;
-    state
-        .store
-        .upsert_status_page(plain_status_page(
-            &private_id,
-            "private.example.test",
-            false,
-        ))
-        .await;
+    common::seed_twin_page(
+        &store,
+        plain_status_page(&page_id, "status.example.test", true),
+    )
+    .await?;
+    common::seed_twin_page(
+        &store,
+        plain_status_page(&private_id, "private.example.test", false),
+    )
+    .await?;
     let router = common::router(state);
     let document = |rss: &str, overview: &str| {
         format!(
@@ -1977,42 +1650,47 @@ async fn a_status_page_llms_txt_is_written_as_llms_txt_ts_writes_it() -> TestRes
 
 /// A status page that is not public in Node's words and with its master
 /// password filled in, as the master-password route leaves it.
-fn private_page(id: &str, project_id: &str, master_password: Option<&str>) -> StatusPageRecord {
-    StatusPageRecord {
-        id: id.to_string(),
-        project_id: project_id.to_string(),
-        name: "Internal".to_string(),
-        description: "Only for us".to_string(),
-        custom_domain: None,
-        base_url: "https://status.example.test".to_string(),
-        is_public: false,
-        is_archived: false,
-        is_search_engine_indexing_enabled: false,
-        master_password: master_password.map(ToString::to_string),
-        sso_enabled: false,
-        oidc_enabled: false,
-        cname_verification_token: None,
-        custom_domain_readiness_proof: None,
-        acme_challenges: BTreeMap::new(),
-        overall_status: "Degraded".to_string(),
-        uptime_percentage: 97.5,
-        resources: vec![json!({ "id": "res-1", "name": "Internal API" })],
-        incidents: vec![json!({ "id": "inc-1", "title": "Internal outage" })],
-        episodes: vec![json!({ "id": "ep-1", "title": "Episode" })],
-        scheduled_maintenances: vec![json!({ "id": "sm-1", "title": "Upgrade" })],
-        announcements: vec![json!({ "id": "ann-1", "title": "Notice" })],
-        embedded_form_ids: vec![],
-        assets: BTreeMap::from([("note-1:file-1".to_string(), b"report".to_vec())]),
-    }
+fn private_page(
+    id: &str,
+    project_id: &str,
+    master_password: Option<&str>,
+) -> (StatusPageRecord, StatusPageContent) {
+    (
+        StatusPageRecord {
+            id: id.to_string(),
+            project_id: project_id.to_string(),
+            name: "Internal".to_string(),
+            description: "Only for us".to_string(),
+            domains: Vec::new(),
+            is_public: false,
+            is_archived: false,
+            is_search_engine_indexing_enabled: false,
+            master_password: master_password.map(common::hashed),
+            sso_enabled: false,
+            oidc_enabled: false,
+            show_announcements: true,
+            show_scheduled_maintenance_events: true,
+            embedded_form_ids: vec![],
+            assets: BTreeMap::from([("note-1:file-1".to_string(), b"report".to_vec())]),
+        },
+        StatusPageContent {
+            overall_status: "Degraded".to_string(),
+            uptime_percentage: 97.5,
+            resources: vec![json!({ "id": "res-1", "name": "Internal API" })],
+            incidents: vec![json!({ "id": "inc-1", "title": "Internal outage" })],
+            episodes: vec![json!({ "id": "ep-1", "title": "Episode" })],
+            scheduled_maintenances: vec![json!({ "id": "sm-1", "title": "Upgrade" })],
+            announcements: vec![json!({ "id": "ann-1", "title": "Notice" })],
+        },
+    )
 }
 
 /// StatusPageService.hasReadAccess: a page that is not public is read only
 /// with its master password's cookie, which the master-password route sets;
 /// without one it answers 401 in Node's words, and so does a private page
 /// with no master password (its private users' sign-in is not held here).
-#[tokio::test]
 async fn a_private_status_page_is_read_only_with_its_master_password() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::twin_platform();
     let project_id = Uuid::new_v4().to_string();
     let guarded = Uuid::new_v4().to_string();
     let unguarded = Uuid::new_v4().to_string();
@@ -2020,8 +1698,45 @@ async fn a_private_status_page_is_read_only_with_its_master_password() -> TestRe
         private_page(&guarded, &project_id, Some("correct-horse")),
         private_page(&unguarded, &project_id, None),
     ] {
-        state.store.upsert_status_page(page).await;
+        common::seed_twin_page(&store, page).await?;
     }
+    // An event the guarded page shows, with a published note and its file.
+    let (sm_id, note_id, file_id) = (
+        Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
+    );
+    store
+        .seed_scheduled_maintenance(ScheduledMaintenanceRecord {
+            id: sm_id.clone(),
+            project_id: project_id.clone(),
+            title: "Upgrade".to_string(),
+            status_page_ids: vec![guarded.clone()],
+            is_visible_on_status_page: true,
+            ..ScheduledMaintenanceRecord::default()
+        })
+        .await?;
+    store
+        .seed_file(StoredFile {
+            id: file_id.clone(),
+            project_id: Some(project_id.clone()),
+            name: "report.png".to_string(),
+            file_type: "image/png".to_string(),
+            bytes: b"report".to_vec(),
+        })
+        .await?;
+    store
+        .seed_attachment_holder(AttachmentHolder {
+            id: note_id.clone(),
+            owner: AttachmentOwner::ScheduledMaintenancePublicNote,
+            project_id: project_id.clone(),
+            file_ids: vec![file_id.clone()],
+            status_page_ids: Vec::new(),
+            show_at: None,
+            scheduled_maintenance_id: Some(sm_id.clone()),
+            is_published: true,
+        })
+        .await?;
     let router = common::router(Arc::clone(&state));
     let reads = |id: &str| {
         [
@@ -2039,7 +1754,7 @@ async fn a_private_status_page_is_read_only_with_its_master_password() -> TestRe
             (Method::POST, format!("/api/status-page/uptime/{id}")),
             (
                 Method::GET,
-                format!("/api/status-page/scheduled-maintenance-public-note/attachment/{id}/note-1/file-1"),
+                format!("/api/status-page/scheduled-maintenance-public-note/attachment/{id}/{sm_id}/{note_id}/{file_id}"),
             ),
         ]
     };
@@ -2090,10 +1805,39 @@ async fn a_private_status_page_is_read_only_with_its_master_password() -> TestRe
         .to_string();
     let name = format!("status-page-master-password-{guarded}=");
     assert!(set_cookie.starts_with(&name), "{set_cookie}");
+    // Sent over plain HTTP, to an address that is not the installation's
+    // own, the cookie is not Secure (`RequestTransport.isHttps`).
     assert!(
-        set_cookie.ends_with("; Max-Age=604800; Path=/; HttpOnly; SameSite=Lax; Secure"),
+        set_cookie.ends_with("; Max-Age=604800; Path=/; HttpOnly; SameSite=Lax"),
         "{set_cookie}"
     );
+    // To the installation's own address while it is served over HTTPS, or
+    // through a trusted proxy that says the browser used HTTPS, it is.
+    let mut proxied = PlatformConfig::default();
+    proxied.client_ip.trusted_proxy_hops = 1;
+    let behind_proxy = common::router(Arc::new(PlatformDomainState::with_components(
+        proxied,
+        Arc::clone(&state.store),
+        Arc::clone(&state.data_source_executor),
+        Arc::clone(&state.oauth_provider),
+        Arc::clone(&state.health_probe),
+        Arc::clone(&state.importer_client),
+    )));
+    for (router, headers) in [
+        (&router, [("host", "oneuptime.com")]),
+        (&behind_proxy, [("x-forwarded-proto", "https")]),
+    ] {
+        let secure = send_json(
+            router,
+            Method::POST,
+            &format!("/api/status-page/master-password/{guarded}"),
+            &headers,
+            &json!({ "password": "correct-horse" }),
+        )
+        .await?;
+        let cookie = secure.header("set-cookie").ok_or("a cookie is set")?;
+        assert!(cookie.ends_with("; SameSite=Lax; Secure"), "{cookie}");
+    }
     let cookie = set_cookie
         .split(';')
         .next()
@@ -2136,13 +1880,11 @@ async fn a_private_status_page_is_read_only_with_its_master_password() -> TestRe
 /// right-hand end of X-Forwarded-For (resolveClientIp, one proxy): an
 /// allowlisted address the caller writes on the left is not theirs, and
 /// with no address at all no one passes the list.
-#[tokio::test]
 async fn a_forms_allowlist_reads_the_address_the_proxy_wrote() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::twin_platform();
     let share_key = Uuid::new_v4().to_string();
-    state
-        .store
-        .upsert_form(FormRecord {
+    store
+        .seed_form(FormRecord {
             id: Uuid::new_v4().to_string(),
             project_id: Uuid::new_v4().to_string(),
             share_key: share_key.clone(),
@@ -2155,7 +1897,7 @@ async fn a_forms_allowlist_reads_the_address_the_proxy_wrote() -> TestResult {
             require_sign_in: false,
             ip_allowlist: vec!["203.0.113.10".to_string()],
         })
-        .await;
+        .await?;
     let router = common::router(state);
     for (forwarded, status) in [
         (Some("203.0.113.10, 198.51.100.99"), StatusCode::FORBIDDEN),
@@ -2268,9 +2010,10 @@ async fn form_rate_limit_refusals_are_in_nodes_words() -> TestResult {
             ..FormRateLimitConfig::default()
         },
     );
-    let state = Arc::new(PlatformDomainState::in_memory().with_form_rate_limit(tight));
+    let (platform, store) = common::platform_parts();
+    let state = Arc::new(platform.with_form_rate_limit(tight));
     let share_key = Uuid::new_v4().to_string();
-    state.store.upsert_form(open_form(&share_key)).await;
+    store.seed_form(open_form(&share_key));
     let router = common::router(state);
     let read = format!("/api/form/public/{share_key}");
     let submit = format!("{read}/submit");
@@ -2298,8 +2041,9 @@ async fn form_rate_limit_refusals_are_in_nodes_words() -> TestResult {
         Arc::new(UnreachableRateLimitStore),
         FormRateLimitConfig::default(),
     );
-    let state = Arc::new(PlatformDomainState::in_memory().with_form_rate_limit(unreachable));
-    state.store.upsert_form(open_form(&share_key)).await;
+    let (platform, store) = common::platform_parts();
+    let state = Arc::new(platform.with_form_rate_limit(unreachable));
+    store.seed_form(open_form(&share_key));
     let router = common::router(state);
     let read_anyway = send(&router, Method::GET, &read, &headers, None).await?;
     assert_eq!(read_anyway.status, StatusCode::OK);
@@ -2318,30 +2062,23 @@ async fn form_rate_limit_refusals_are_in_nodes_words() -> TestResult {
 const FORM_NOT_AVAILABLE: &str =
     "This form is not available. It may have been turned off, or the link may be out of date.";
 
-fn page_record(id: &str, project_id: &str, base_url: &str) -> StatusPageRecord {
+fn page_record(id: &str, project_id: &str, domain: Option<&str>) -> StatusPageRecord {
     StatusPageRecord {
         id: id.to_string(),
         project_id: project_id.to_string(),
         name: "Page".to_string(),
         description: String::new(),
-        custom_domain: None,
-        base_url: base_url.to_string(),
+        domains: domain
+            .map(|domain| vec![common::verified_domain(domain, None)])
+            .unwrap_or_default(),
         is_public: false,
         is_archived: false,
         is_search_engine_indexing_enabled: false,
-        master_password: Some("correct-horse".to_string()),
+        master_password: Some(common::hashed("correct-horse")),
         sso_enabled: false,
         oidc_enabled: false,
-        cname_verification_token: None,
-        custom_domain_readiness_proof: None,
-        acme_challenges: BTreeMap::new(),
-        overall_status: "Operational".to_string(),
-        uptime_percentage: 100.0,
-        resources: Vec::new(),
-        incidents: Vec::new(),
-        episodes: Vec::new(),
-        scheduled_maintenances: Vec::new(),
-        announcements: Vec::new(),
+        show_announcements: true,
+        show_scheduled_maintenance_events: true,
         embedded_form_ids: Vec::new(),
         assets: BTreeMap::new(),
     }
@@ -2380,7 +2117,7 @@ async fn get_from(router: &Router, uri: &str, peer: Option<[u8; 4]>) -> TestResu
 /// What is not there, or not the caller's, is answered in Node's words.
 #[tokio::test]
 async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
-    let mut platform = PlatformDomainState::in_memory();
+    let (mut platform, store) = common::platform_parts();
     // `CookieUtil.setCookie`: Secure only over HTTPS.
     platform.config.http_protocol = "http".to_string();
     let state = Arc::new(platform);
@@ -2390,37 +2127,20 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
     let turned_off = Uuid::new_v4().to_string();
     let gone = Uuid::new_v4().to_string();
 
-    let mut page = page_record(&page_id, &project_id, "https://status.acme.test");
-    page.custom_domain = Some("status.acme.test".to_string());
+    let mut page = page_record(&page_id, &project_id, Some("status.acme.test"));
     page.embedded_form_ids = vec![on_page.clone(), turned_off.clone(), gone.clone()];
-    state.store.upsert_status_page(page).await;
+    store.seed_status_page(page);
     // A page an ID names that no cookie name can carry, and one that sends
     // its subscribers to a URL no header can carry.
-    state
-        .store
-        .upsert_status_page(page_record("bad\u{7f}id", &project_id, "https://x.test"))
-        .await;
+    store.seed_status_page(page_record("bad\u{7f}id", &project_id, None));
     let broken_id = Uuid::new_v4().to_string();
-    state
-        .store
-        .upsert_status_page(page_record(
-            &broken_id,
-            &project_id,
-            "https://x.test/\u{7f}",
-        ))
-        .await;
-    state
-        .store
-        .upsert_form(form_record(&on_page, &project_id, true))
-        .await;
-    state
-        .store
-        .upsert_form(form_record(&turned_off, &project_id, false))
-        .await;
+    store.seed_status_page(page_record(&broken_id, &project_id, Some("x.test/\u{7f}")));
+    store.seed_form(form_record(&on_page, &project_id, true));
+    store.seed_form(form_record(&turned_off, &project_id, false));
     let mut guarded = form_record(&Uuid::new_v4().to_string(), &project_id, true);
     guarded.ip_allowlist = vec!["203.0.113.7".to_string()];
     let guarded_key = guarded.share_key.clone();
-    state.store.upsert_form(guarded).await;
+    store.seed_form(guarded);
     let router = common::router(Arc::clone(&state));
 
     // XML text is escaped as StatusPageAPI's escapeXml escapes it.
@@ -2574,7 +2294,7 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
     state
         .store
         .upsert_subscriber(subscriber(&sub_id, &page_id))
-        .await;
+        .await?;
     let updated = send_json(
         &router,
         Method::PUT,
@@ -2587,24 +2307,68 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
     let kept = state
         .store
         .get_subscriber(&sub_id)
-        .await
+        .await?
         .ok_or("no subscriber")?;
     assert!(kept.is_unsubscribed);
     assert_eq!(kept.subscribed_resource_ids, vec!["res-1".to_string()]);
 
-    // An old unsubscribe link of nobody's, of a subscriber whose page is
-    // gone, or of one whose page's URL no header can carry, is out of date.
+    // An old unsubscribe link sends its subscriber to their page's own
+    // unsubscribe page, at the address the page's domains give - whether or
+    // not the page is still there - written as Express writes a Location;
+    // a link of nobody's is out of date. Neither is kept by a cache.
     let orphan = Uuid::new_v4().to_string();
+    let orphan_page = Uuid::new_v4().to_string();
     state
         .store
-        .upsert_subscriber(subscriber(&orphan, &Uuid::new_v4().to_string()))
-        .await;
+        .upsert_subscriber(subscriber(&orphan, &orphan_page))
+        .await?;
     let stranded = Uuid::new_v4().to_string();
     state
         .store
         .upsert_subscriber(subscriber(&stranded, &broken_id))
-        .await;
-    for id in [Uuid::new_v4().to_string(), orphan, stranded] {
+        .await?;
+    let no_cache = |response: &common::HttpResponse| {
+        (
+            response.header("cache-control").map(str::to_string),
+            response.header("pragma").map(str::to_string),
+            response.header("expires").map(str::to_string),
+        )
+    };
+    let not_cached = (
+        Some("no-store, no-cache, must-revalidate".to_string()),
+        Some("no-cache".to_string()),
+        Some("0".to_string()),
+    );
+    for (id, location) in [
+        (
+            sub_id.clone(),
+            format!("https://status.acme.test/unsubscribe/{sub_id}"),
+        ),
+        (
+            orphan.clone(),
+            format!(
+                "http://{}/status-page/{orphan_page}/unsubscribe/{orphan}",
+                state.config.host
+            ),
+        ),
+        (
+            stranded.clone(),
+            format!("https://x.test/%7F/unsubscribe/{stranded}"),
+        ),
+    ] {
+        let old = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page-subscriber/unsubscribe/{id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(old.status, StatusCode::FOUND, "{id}");
+        assert_eq!(old.header("location"), Some(location.as_str()), "{id}");
+        assert_eq!(no_cache(&old), not_cached, "{id}");
+    }
+    for id in [Uuid::new_v4().to_string(), "not-a-subscriber".to_string()] {
         let old = send(
             &router,
             Method::GET,
@@ -2615,6 +2379,8 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
         .await?;
         assert_eq!(old.status, StatusCode::NOT_FOUND, "{id}");
         assert_eq!(old.text()?, OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML, "{id}");
+        assert_eq!(old.header("content-type"), Some("text/html; charset=utf-8"));
+        assert_eq!(no_cache(&old), not_cached, "{id}");
     }
 
     // A member who may not read announcements finds no attachment of theirs.
@@ -2629,72 +2395,484 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
     assert_eq!(refused.status, StatusCode::NOT_FOUND);
     assert_eq!(refused.json()?["message"], "Attachment not found");
 
-    // The state before a new one ends where the new one starts, as Node's
-    // timeline service ends it, even one that had ended already.
-    let earlier = Utc::now() - Duration::hours(2);
-    let record = ScheduledMaintenanceRecord {
+    // Node has no route that moves an event between states: its states
+    // change through the event's own record.
+    let moved = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/scheduled-maintenance/{}/transition", Uuid::new_v4()),
+        &user_headers("owner", &project_id),
+        &json!({ "stage": "ongoing" }),
+    )
+    .await?;
+    assert_eq!(moved.status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+fn file_of(project_id: &str, name: &str, file_type: &str, bytes: &[u8]) -> StoredFile {
+    StoredFile {
+        id: Uuid::new_v4().to_string(),
+        project_id: Some(project_id.to_string()),
+        name: name.to_string(),
+        file_type: file_type.to_string(),
+        bytes: bytes.to_vec(),
+    }
+}
+
+fn holder_of(
+    owner: AttachmentOwner,
+    project_id: &str,
+    file_ids: &[&str],
+    status_page_ids: &[&str],
+) -> AttachmentHolder {
+    AttachmentHolder {
+        id: Uuid::new_v4().to_string(),
+        owner,
+        project_id: project_id.to_string(),
+        file_ids: file_ids.iter().map(ToString::to_string).collect(),
+        status_page_ids: status_page_ids.iter().map(ToString::to_string).collect(),
+        show_at: None,
+        scheduled_maintenance_id: None,
+        is_published: true,
+    }
+}
+
+/// The attachment routes serve the file a record holds, of the record's
+/// own project, as Node's `sendFileResponse` sends it (#13962): the file's
+/// bytes under its safe type, shown or downloaded, one range of it when
+/// asked, never kept by a cache - and nothing for a file the record does
+/// not hold, one of another project, or a record the reader cannot see.
+async fn attachments_are_served_as_node_serves_them() -> TestResult {
+    let (state, store) = common::twin_platform();
+    let project_id = Uuid::new_v4().to_string();
+    let other_project = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4().to_string();
+    let hidden_page = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    let mut page = page_record(&page_id, &project_id, None);
+    page.is_public = true;
+    page.master_password = None;
+    page.show_announcements = true;
+    page.show_scheduled_maintenance_events = true;
+    store.seed_status_page(page).await?;
+    let mut quiet = page_record(&hidden_page, &project_id, None);
+    quiet.is_public = true;
+    quiet.master_password = None;
+    quiet.show_announcements = false;
+    quiet.show_scheduled_maintenance_events = false;
+    store.seed_status_page(quiet).await?;
+
+    let picture = file_of(&project_id, "chart.png", "image/png", b"0123456789");
+    let report = file_of(&project_id, "Q3 report.pdf", "application/pdf", b"%PDF-1.7");
+    let script = file_of(&project_id, "page.html", "text/html", b"<script>");
+    let foreign = file_of(&other_project, "theirs.png", "image/png", b"theirs");
+    for file in [&picture, &report, &script, &foreign] {
+        store.seed_file(file.clone()).await?;
+    }
+    let mut announcement = holder_of(
+        AttachmentOwner::StatusPageAnnouncement,
+        &project_id,
+        &[&picture.id, &report.id, &script.id, &foreign.id],
+        &[&page_id, &hidden_page],
+    );
+    announcement.show_at = Some(now - Duration::minutes(5));
+    let mut upcoming = announcement.clone();
+    upcoming.id = Uuid::new_v4().to_string();
+    upcoming.show_at = Some(now + Duration::hours(1));
+    let elsewhere = holder_of(
+        AttachmentOwner::StatusPageAnnouncement,
+        &other_project,
+        &[&foreign.id],
+        &[],
+    );
+    let maintenance = ScheduledMaintenanceRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.clone(),
+        status_page_ids: vec![page_id.clone(), hidden_page.clone()],
+        is_visible_on_status_page: true,
+        ..ScheduledMaintenanceRecord::default()
+    };
+    let mut unannounced = maintenance.clone();
+    unannounced.id = Uuid::new_v4().to_string();
+    unannounced.publish_on_status_page_at = Some(now + Duration::hours(1));
+    let mut public_note = holder_of(
+        AttachmentOwner::ScheduledMaintenancePublicNote,
+        &project_id,
+        &[&picture.id],
+        &[],
+    );
+    public_note.scheduled_maintenance_id = Some(maintenance.id.clone());
+    let mut draft = public_note.clone();
+    draft.id = Uuid::new_v4().to_string();
+    draft.is_published = false;
+    let mut later_note = public_note.clone();
+    later_note.id = Uuid::new_v4().to_string();
+    later_note.scheduled_maintenance_id = Some(unannounced.id.clone());
+    let mut internal_note = holder_of(
+        AttachmentOwner::ScheduledMaintenanceInternalNote,
+        &project_id,
+        &[&report.id],
+        &[],
+    );
+    internal_note.scheduled_maintenance_id = Some(maintenance.id.clone());
+    // Events before the notes on them.
+    store
+        .seed_scheduled_maintenance(maintenance.clone())
+        .await?;
+    store
+        .seed_scheduled_maintenance(unannounced.clone())
+        .await?;
+    for holder in [
+        &announcement,
+        &upcoming,
+        &elsewhere,
+        &public_note,
+        &draft,
+        &later_note,
+        &internal_note,
+    ] {
+        store.seed_attachment_holder(holder.clone()).await?;
+    }
+    let router = common::router(Arc::clone(&state));
+    let owner = user_headers("attachment-owner", &project_id);
+
+    // A picture is shown in the page, under Node's file headers.
+    let shown = send(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/status-page-announcement/attachment/{project_id}/{}/{}",
+            announcement.id, picture.id
+        ),
+        &owner,
+        None,
+    )
+    .await?;
+    assert_eq!(shown.status, StatusCode::OK);
+    assert_eq!(shown.body, b"0123456789");
+    for (name, value) in [
+        ("content-type", "image/png"),
+        (
+            "content-disposition",
+            "inline; filename=\"chart.png\"; filename*=UTF-8''chart.png",
+        ),
+        ("x-content-type-options", "nosniff"),
+        (
+            "content-security-policy",
+            "sandbox; script-src 'none'; object-src 'none'; frame-ancestors 'none'",
+        ),
+        ("x-frame-options", "DENY"),
+        ("accept-ranges", "bytes"),
+        ("cache-control", "no-store, no-cache, must-revalidate"),
+        ("pragma", "no-cache"),
+        ("expires", "0"),
+    ] {
+        assert_eq!(shown.header(name), Some(value), "{name}");
+    }
+
+    // One range of it, and a range it cannot give.
+    let ranged = [("range", "bytes=2-4")];
+    let part = send(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/status-page-announcement/attachment/{project_id}/{}/{}",
+            announcement.id, picture.id
+        ),
+        &[owner.as_slice(), ranged.as_slice()].concat(),
+        None,
+    )
+    .await?;
+    assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part.body, b"234");
+    assert_eq!(part.header("content-range"), Some("bytes 2-4/10"));
+    let beyond = [("range", "bytes=10-")];
+    let refused = send(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/status-page-announcement/attachment/{project_id}/{}/{}",
+            announcement.id, picture.id
+        ),
+        &[owner.as_slice(), beyond.as_slice()].concat(),
+        None,
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(refused.header("content-range"), Some("bytes */10"));
+
+    // A document is downloaded; a page is sent as bytes, never as a page.
+    for (file, file_type, disposition) in [
+        (
+            &report,
+            "application/pdf",
+            "attachment; filename=\"Q3_report.pdf\"; filename*=UTF-8''Q3%20report.pdf",
+        ),
+        (
+            &script,
+            "application/octet-stream",
+            "attachment; filename=\"page.html\"; filename*=UTF-8''page.html",
+        ),
+    ] {
+        let sent = send(
+            &router,
+            Method::GET,
+            &format!(
+                "/api/status-page-announcement/attachment/{project_id}/{}/{}",
+                announcement.id, file.id
+            ),
+            &owner,
+            None,
+        )
+        .await?;
+        assert_eq!(sent.status, StatusCode::OK, "{}", file.name);
+        assert_eq!(sent.header("content-type"), Some(file_type));
+        assert_eq!(sent.header("content-disposition"), Some(disposition));
+    }
+
+    // Each note's files, by the note's own route.
+    for (route, note, file) in [
+        ("scheduled-maintenance-public-note", &public_note, &picture),
+        (
+            "scheduled-maintenance-internal-note",
+            &internal_note,
+            &report,
+        ),
+    ] {
+        let sent = send(
+            &router,
+            Method::GET,
+            &format!(
+                "/api/{route}/attachment/{project_id}/{}/{}",
+                note.id, file.id
+            ),
+            &owner,
+            None,
+        )
+        .await?;
+        assert_eq!(sent.status, StatusCode::OK, "{route}");
+        assert_eq!(sent.body, file.bytes, "{route}");
+    }
+
+    // Nothing for: a file of another project, a file the record does not
+    // hold, a record of another project read through this one, a note read
+    // by the other kind's route, or IDs that are not IDs.
+    let other_member = user_headers("attachment-owner", &other_project);
+    for (uri, headers) in [
+        (
+            format!(
+                "/api/status-page-announcement/attachment/{project_id}/{}/{}",
+                announcement.id, foreign.id
+            ),
+            &owner,
+        ),
+        (
+            format!(
+                "/api/scheduled-maintenance-public-note/attachment/{project_id}/{}/{}",
+                public_note.id, report.id
+            ),
+            &owner,
+        ),
+        (
+            format!(
+                "/api/status-page-announcement/attachment/{project_id}/{}/{}",
+                elsewhere.id, foreign.id
+            ),
+            &owner,
+        ),
+        (
+            format!(
+                "/api/status-page-announcement/attachment/{other_project}/{}/{}",
+                announcement.id, picture.id
+            ),
+            &other_member,
+        ),
+        (
+            format!(
+                "/api/scheduled-maintenance-internal-note/attachment/{project_id}/{}/{}",
+                public_note.id, picture.id
+            ),
+            &owner,
+        ),
+        (
+            format!(
+                "/api/scheduled-maintenance-internal-note/attachment/{project_id}/{}/not-a-file",
+                internal_note.id
+            ),
+            &owner,
+        ),
+    ] {
+        let missing = send(&router, Method::GET, &uri, headers, None).await?;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(missing.json()?["message"], "Attachment not found", "{uri}");
+    }
+
+    // On the status page: the files of an announcement it shows already,
+    // and of a published note of an event it shows.
+    for uri in [
+        format!(
+            "/api/status-page/status-page-announcement/attachment/{page_id}/{}/{}",
+            announcement.id, picture.id
+        ),
+        format!(
+            "/api/status-page/scheduled-maintenance-public-note/attachment/{page_id}/{}/{}/{}",
+            maintenance.id, public_note.id, picture.id
+        ),
+    ] {
+        let shown = send(&router, Method::GET, &uri, &[], None).await?;
+        assert_eq!(shown.status, StatusCode::OK, "{uri}");
+        assert_eq!(shown.body, b"0123456789", "{uri}");
+    }
+    // Nothing for: an announcement still to come, one on a page that shows
+    // none, a file of another project, a note not published, a note of an
+    // event not yet on the page or of another event, an event on a page
+    // that shows none, or IDs that are not IDs.
+    for uri in [
+        format!(
+            "/api/status-page/status-page-announcement/attachment/{page_id}/{}/{}",
+            upcoming.id, picture.id
+        ),
+        format!(
+            "/api/status-page/status-page-announcement/attachment/{hidden_page}/{}/{}",
+            announcement.id, picture.id
+        ),
+        format!(
+            "/api/status-page/status-page-announcement/attachment/{page_id}/{}/{}",
+            announcement.id, foreign.id
+        ),
+        format!(
+            "/api/status-page/status-page-announcement/attachment/{page_id}/{}/{}",
+            elsewhere.id, foreign.id
+        ),
+        format!(
+            "/api/status-page/scheduled-maintenance-public-note/attachment/{page_id}/{}/{}/{}",
+            maintenance.id, draft.id, picture.id
+        ),
+        format!(
+            "/api/status-page/scheduled-maintenance-public-note/attachment/{page_id}/{}/{}/{}",
+            unannounced.id, later_note.id, picture.id
+        ),
+        format!(
+            "/api/status-page/scheduled-maintenance-public-note/attachment/{page_id}/{}/{}/{}",
+            unannounced.id, public_note.id, picture.id
+        ),
+        format!(
+            "/api/status-page/scheduled-maintenance-public-note/attachment/{hidden_page}/{}/{}/{}",
+            maintenance.id, public_note.id, picture.id
+        ),
+        format!(
+            "/api/status-page/scheduled-maintenance-public-note/attachment/{page_id}/{}/{}/x",
+            maintenance.id, public_note.id
+        ),
+        format!(
+            "/api/status-page/status-page-announcement/attachment/{page_id}/{}/x",
+            announcement.id
+        ),
+    ] {
+        let missing = send(&router, Method::GET, &uri, &[], None).await?;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(missing.json()?["message"], "Attachment not found", "{uri}");
+    }
+
+    // An incident's files wait for the port of incident visibility: they
+    // are refused as not served here, never guessed at.
+    let incident = Uuid::new_v4();
+    let note = Uuid::new_v4();
+    let file = Uuid::new_v4();
+    for uri in [
+        format!("/api/status-page/incident-public-note/attachment/{page_id}/{incident}/{note}/{file}"),
+        format!("/api/status-page/incident-episode-public-note/attachment/{page_id}/{incident}/{note}/{file}"),
+        format!("/api/status-page/incident/postmortem/attachment/{page_id}/{incident}/{file}"),
+    ] {
+        let refused = send(&router, Method::GET, &uri, &[], None).await?;
+        assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+        assert_eq!(
+            refused.json()?["message"],
+            INCIDENT_ATTACHMENTS_NOT_SERVED,
+            "{uri}"
+        );
+    }
+    Ok(())
+}
+
+/// The scheduled maintenance routes that stand in for Node's own until
+/// they are ported (the AI note writer, the reach counts, a calendar read
+/// and the public note approvals) still answer a member.
+async fn the_scheduled_maintenance_stand_in_routes_answer_a_member() -> TestResult {
+    let (state, store) = common::twin_platform();
+    let project_id = Uuid::new_v4().to_string();
+    let maintenance = ScheduledMaintenanceRecord {
         id: Uuid::new_v4().to_string(),
         project_id: project_id.clone(),
         title: "Upgrade".to_string(),
-        description: String::new(),
-        starts_at: earlier,
-        ends_at: earlier + Duration::hours(4),
-        current_stage: MaintenanceStage::Scheduled,
-        current_state_name: "Scheduled".to_string(),
-        monitor_ids: Vec::new(),
-        status_page_ids: Vec::new(),
-        timeline: vec![MaintenanceTimelineRow {
-            stage: MaintenanceStage::Scheduled,
-            state_name: "Scheduled".to_string(),
-            starts_at: earlier,
-            ends_at: Some(earlier + Duration::minutes(1)),
-        }],
-        attachments: BTreeMap::new(),
-        public_note_approvals: BTreeMap::new(),
-        updated_at: earlier,
+        current_state_name: "Ongoing".to_string(),
+        ..ScheduledMaintenanceRecord::default()
     };
-    // A maintenance event that is not there, and a stage not named.
-    state
-        .store
-        .upsert_scheduled_maintenance(record.clone())
-        .await;
-    let writer = user_headers("owner", &project_id);
-    for (id, body, status, message) in [
-        (
-            Uuid::new_v4().to_string(),
-            json!({ "stage": "ongoing" }),
-            StatusCode::NOT_FOUND,
-            "Scheduled maintenance not found.",
+    store
+        .seed_scheduled_maintenance(maintenance.clone())
+        .await?;
+    let router = common::router(Arc::clone(&state));
+    let auth = user_headers("maintenance-owner", &project_id);
+    let note = send(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/scheduled-maintenance/generate-note-from-ai/{}",
+            maintenance.id
         ),
+        &auth,
+        None,
+    )
+    .await?;
+    assert_eq!(note.status, StatusCode::OK);
+    assert!(note.text()?.contains("is currently Ongoing"));
+    let mut calls = vec![
+        (Method::POST, "/api/scheduled-maintenance/reach".to_string()),
         (
-            record.id.clone(),
-            json!({}),
-            StatusCode::BAD_REQUEST,
-            "stage is required.",
-        ),
-    ] {
-        let refused = send_json(
-            &router,
             Method::POST,
-            &format!("/api/scheduled-maintenance/{id}/transition"),
-            &writer,
-            &body,
+            "/api/scheduled-maintenance/public-note-reach".to_string(),
+        ),
+        (
+            Method::POST,
+            "/api/scheduled-maintenance-template/reach".to_string(),
+        ),
+        (
+            Method::POST,
+            "/api/scheduled-maintenance-external-calendar/cal-1/read-now".to_string(),
+        ),
+        (
+            Method::POST,
+            "/api/scheduled-maintenance-public-note/approval/notes".to_string(),
+        ),
+        (
+            Method::POST,
+            "/api/scheduled-maintenance-public-note/approval/policy".to_string(),
+        ),
+    ];
+    for act in ["approve", "reject", "resubmit", "discard-edit"] {
+        calls.push((
+            Method::POST,
+            format!("/api/scheduled-maintenance-public-note/n1/{act}"),
+        ));
+    }
+    for (method, uri) in calls {
+        let answered = send_json(
+            &router,
+            method,
+            &uri,
+            &auth,
+            &json!({ "statusPageIds": [] }),
         )
         .await?;
-        assert_eq!(refused.status, status, "{id}");
-        assert_eq!(refused.json()?["message"], message, "{id}");
+        assert_eq!(answered.status, StatusCode::OK, "{uri}");
     }
-
-    let outcome = transition_scheduled_maintenance(
-        &state,
-        record,
-        MaintenanceStage::Ongoing,
-        "Ongoing".to_string(),
-        &[],
-    )?;
-    let timeline = &outcome.record.timeline;
-    assert_eq!(timeline.len(), 2);
-    assert_eq!(timeline[0].ends_at, Some(timeline[1].starts_at));
-    assert_eq!(timeline[1].ends_at, None);
     Ok(())
 }
+
+ou_domain_platform::twin_tests!(
+    attachments_are_served_as_node_serves_them,
+    a_private_status_page_is_read_only_with_its_master_password,
+    a_status_page_llms_txt_is_written_as_llms_txt_ts_writes_it,
+    the_scheduled_maintenance_stand_in_routes_answer_a_member,
+    a_forms_allowlist_reads_the_address_the_proxy_wrote,
+);

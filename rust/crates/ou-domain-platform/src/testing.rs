@@ -1,0 +1,964 @@
+//! Runs of a test over each store: once over the in-memory store and once
+//! over PostgreSQL, in a database of its own made from Node's schema
+//! (`ou_db_pg::testing`), so what passes in memory is shown to pass where
+//! Node's release keeps its rows.
+//!
+//! A test seeds its records through [`TwinStore`]: in memory as records, on
+//! PostgreSQL as the rows Node's services write for them. What a status page
+//! shows (its overview, incidents and the rest) is not read from Node's
+//! tables by this crate, so both runs keep it in memory.
+
+use crate::pg_store::{id_of, PgPlatformStore, SYSTEM_ACTOR};
+use crate::state::{
+    AttachmentHolder, AttachmentOwner, CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent,
+    DashboardRecord, DataSourceRecord, FormFollowUpRecord, FormRecord, InMemoryPlatformStore,
+    PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
+    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
+    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageContent,
+    StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberRecord, StoreResult, StoredFile,
+    ToolImportRunRecord,
+};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_db_pg::Slug;
+use sqlx::PgPool;
+use std::future::Future;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// What a twin test answers.
+pub type TwinResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+/// What seeding answers.
+pub type SeedResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+tokio::task_local! {
+    static POSTGRES: Option<PgPool>;
+}
+
+/// Runs `test` over the in-memory store.
+pub async fn in_memory(test: impl Future<Output = TwinResult>) -> TwinResult {
+    POSTGRES.scope(None, test).await
+}
+
+/// Runs `test` over PostgreSQL, in a database of its own; skips it when no
+/// test database is configured (`OU_TEST_PG_URL`).
+pub async fn postgres(test: impl Future<Output = TwinResult>) -> TwinResult {
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let outcome = POSTGRES.scope(Some(pool.clone()), test).await;
+    pool.close().await;
+    drop(database);
+    outcome
+}
+
+/// Each named `async fn() -> TwinResult` as two tests, `name::in_memory`
+/// and `name::postgres`.
+#[macro_export]
+macro_rules! twin_tests {
+    ($($name:ident),* $(,)?) => {
+        $(
+            mod $name {
+                #[tokio::test]
+                async fn in_memory() -> $crate::testing::TwinResult {
+                    $crate::testing::in_memory(super::$name()).await
+                }
+
+                #[tokio::test]
+                async fn postgres() -> $crate::testing::TwinResult {
+                    $crate::testing::postgres(super::$name()).await
+                }
+            }
+        )*
+    };
+}
+
+/// The store of the run in progress: in memory, or over the run's database.
+pub fn store(config: &PlatformConfig) -> Arc<TwinStore> {
+    let pool = POSTGRES.try_with(Clone::clone).ok().flatten();
+    Arc::new(TwinStore {
+        memory: InMemoryPlatformStore::new(),
+        postgres: pool.map(|pool| PgPlatformStore::new(pool, config)),
+    })
+}
+
+/// The store a twin test reads and seeds.
+#[derive(Debug)]
+pub struct TwinStore {
+    memory: InMemoryPlatformStore,
+    postgres: Option<PgPlatformStore>,
+}
+
+fn uuid(value: &str) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>> {
+    id_of(value).ok_or_else(|| format!("{value:?} is not an ID Node could keep").into())
+}
+
+impl TwinStore {
+    /// A store over `pool` outside a twin run, to seed rows a test then
+    /// reads some other way.
+    pub fn over(pool: PgPool, config: &PlatformConfig) -> Arc<TwinStore> {
+        Arc::new(TwinStore {
+            memory: InMemoryPlatformStore::new(),
+            postgres: Some(PgPlatformStore::new(pool, config)),
+        })
+    }
+
+    /// The run's database, on a PostgreSQL run.
+    pub fn pool(&self) -> Option<&PgPool> {
+        self.postgres.as_ref().map(PgPlatformStore::pool)
+    }
+
+    /// Keeps a status page: on PostgreSQL its `StatusPage` row, its
+    /// domains (`Domain`, `StatusPageDomain`), its images (`File`), its
+    /// sign-in configurations (`StatusPageSSO`, `StatusPageOIDC`) and its
+    /// embedded forms (`StatusPageForm`).
+    pub async fn seed_status_page(&self, page: StatusPageRecord) -> SeedResult {
+        let Some(pool) = self.pool() else {
+            self.memory.seed_status_page(page);
+            return Ok(());
+        };
+        let id = uuid(&page.id)?;
+        let project = uuid(&page.project_id)?;
+        ensure_project(pool, project).await?;
+        let (password, salt) = page
+            .master_password
+            .clone()
+            .map(|secret| (Some(secret.hash), secret.salt))
+            .unwrap_or_default();
+        sqlx::query(
+            r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "description",
+                   "isPublicStatusPage", "isArchived", "enableSearchEngineIndexing",
+                   "enableMasterPassword", "masterPassword", "masterPasswordSalt",
+                   "showAnnouncementsOnStatusPage", "showScheduledMaintenanceEventsOnStatusPage",
+                   "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 1, $14, now(),
+                   now())"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(&page.name)
+        .bind(slug_of(&page.name, "status-page"))
+        .bind(&page.description)
+        .bind(page.is_public)
+        .bind(page.is_archived)
+        .bind(page.is_search_engine_indexing_enabled)
+        .bind(password.is_some())
+        .bind(password)
+        .bind(salt)
+        .bind(page.show_announcements)
+        .bind(page.show_scheduled_maintenance_events)
+        .bind(SYSTEM_ACTOR)
+        .execute(pool)
+        .await?;
+        for domain in &page.domains {
+            seed_status_page_domain(pool, project, id, domain).await?;
+        }
+        for (name, bytes) in &page.assets {
+            let column = match name.as_str() {
+                "favicon" => "faviconFileId",
+                "logo" => "logoFileId",
+                "dark-theme-logo" => "darkThemeLogoFileId",
+                _ => "coverImageFileId",
+            };
+            let file = Uuid::new_v4();
+            insert_file(pool, file, Some(project), name, "image/png", bytes).await?;
+            sqlx::query(&format!(
+                r#"UPDATE "StatusPage" SET "{column}" = $1 WHERE "_id" = $2"#
+            ))
+            .bind(file)
+            .bind(id)
+            .execute(pool)
+            .await?;
+        }
+        if page.sso_enabled {
+            sqlx::query(
+                r#"INSERT INTO "StatusPageSSO" ("_id", "projectId", "statusPageId", "name",
+                       "description", "signatureMethod", "digestMethod", "signOnURL",
+                       "issuerURL", "publicCertificate", "isEnabled", "version",
+                       "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, 'SSO', '', 'RSA-SHA256', 'SHA256',
+                       'https://idp.example.test/sso', 'https://idp.example.test', '', true, 1,
+                       $4, now(), now())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(id)
+            .bind(SYSTEM_ACTOR)
+            .execute(pool)
+            .await?;
+        }
+        if page.oidc_enabled {
+            sqlx::query(
+                r#"INSERT INTO "StatusPageOIDC" ("_id", "projectId", "statusPageId", "name",
+                       "description", "discoveryURL", "issuerURL", "clientId", "clientSecret",
+                       "scopes", "emailClaimName", "isEnabled", "version",
+                       "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, 'OIDC', '',
+                       'https://idp.example.test/.well-known/openid-configuration',
+                       'https://idp.example.test', 'client', '', 'openid email', 'email', true,
+                       1, $4, now(), now())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(id)
+            .bind(SYSTEM_ACTOR)
+            .execute(pool)
+            .await?;
+        }
+        for form in &page.embedded_form_ids {
+            sqlx::query(
+                r#"INSERT INTO "StatusPageForm" ("statusPageId", "formId") VALUES ($1, $2)"#,
+            )
+            .bind(id)
+            .bind(uuid(form)?)
+            .execute(pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Keeps what a status page shows: in memory on both runs.
+    pub fn seed_status_page_content(&self, status_page_id: &str, content: StatusPageContent) {
+        self.memory
+            .seed_status_page_content(status_page_id, content);
+    }
+
+    /// Keeps an ACME challenge's answer (`AcmeChallenge`).
+    pub async fn seed_acme_challenge(&self, token: &str, challenge: &str) -> SeedResult {
+        let Some(pool) = self.pool() else {
+            self.memory.seed_acme_challenge(token, challenge);
+            return Ok(());
+        };
+        sqlx::query(
+            r#"INSERT INTO "AcmeChallenge" ("_id", "domain", "token", "challenge", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, 'status.example.test', $2, $3, 1, $4, now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(token)
+        .bind(challenge)
+        .bind(SYSTEM_ACTOR)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Keeps a scheduled maintenance event: on PostgreSQL its state
+    /// (`ScheduledMaintenanceState`), its row and its status pages.
+    pub async fn seed_scheduled_maintenance(
+        &self,
+        record: ScheduledMaintenanceRecord,
+    ) -> SeedResult {
+        let Some(pool) = self.pool() else {
+            self.memory.seed_scheduled_maintenance(record);
+            return Ok(());
+        };
+        let project = uuid(&record.project_id)?;
+        ensure_project(pool, project).await?;
+        let state = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "projectId", "name", "slug",
+                   "color", "order", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, '#4A90E2', 1, 1, $5, now(), now())"#,
+        )
+        .bind(state)
+        .bind(project)
+        .bind(&record.current_state_name)
+        .bind(slug_of(&record.current_state_name, "state"))
+        .bind(SYSTEM_ACTOR)
+        .execute(pool)
+        .await?;
+        let id = uuid(&record.id)?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance" ("_id", "projectId", "title", "description",
+                   "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt",
+                   "isVisibleOnStatusPage", "publishOnStatusPageAt", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, now(), $12)"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(&record.title)
+        .bind(&record.description)
+        .bind(slug_of(&record.title, "scheduled-maintenance"))
+        .bind(state)
+        .bind(record.starts_at)
+        .bind(record.ends_at)
+        .bind(record.is_visible_on_status_page)
+        .bind(record.publish_on_status_page_at)
+        .bind(SYSTEM_ACTOR)
+        .bind(record.updated_at)
+        .execute(pool)
+        .await?;
+        for page in &record.status_page_ids {
+            sqlx::query(
+                r#"INSERT INTO "ScheduledMaintenanceStatusPage"
+                       ("scheduledMaintenanceId", "statusPageId") VALUES ($1, $2)"#,
+            )
+            .bind(id)
+            .bind(uuid(page)?)
+            .execute(pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Keeps an announcement or a note with the files attached to it.
+    pub async fn seed_attachment_holder(&self, holder: AttachmentHolder) -> SeedResult {
+        let Some(pool) = self.pool() else {
+            self.memory.seed_attachment_holder(holder);
+            return Ok(());
+        };
+        let id = uuid(&holder.id)?;
+        let project = uuid(&holder.project_id)?;
+        ensure_project(pool, project).await?;
+        let (row, files) = match holder.owner {
+            AttachmentOwner::StatusPageAnnouncement => (
+                sqlx::query(
+                    r#"INSERT INTO "StatusPageAnnouncement" ("_id", "projectId", "title",
+                           "showAnnouncementAt", "description", "version",
+                           "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, 'Announcement', COALESCE($3, now()), '', 1, $4, now(),
+                           now())"#,
+                )
+                .bind(id)
+                .bind(project)
+                .bind(holder.show_at)
+                .bind(SYSTEM_ACTOR),
+                r#"INSERT INTO "StatusPageAnnouncementFile" ("statusPageAnnouncementId", "fileId")
+                   VALUES ($1, $2)"#,
+            ),
+            AttachmentOwner::ScheduledMaintenancePublicNote => (
+                sqlx::query(
+                    r#"INSERT INTO "ScheduledMaintenancePublicNote" ("_id", "projectId",
+                           "scheduledMaintenanceId", "note", "isPublished", "version",
+                           "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, 'Note', $4, 1, $5, now(), now())"#,
+                )
+                .bind(id)
+                .bind(project)
+                .bind(holder.scheduled_maintenance_id.as_deref().and_then(id_of))
+                .bind(holder.is_published)
+                .bind(SYSTEM_ACTOR),
+                r#"INSERT INTO "ScheduledMaintenancePublicNoteFile"
+                       ("scheduledMaintenancePublicNoteId", "fileId") VALUES ($1, $2)"#,
+            ),
+            AttachmentOwner::ScheduledMaintenanceInternalNote => (
+                sqlx::query(
+                    r#"INSERT INTO "ScheduledMaintenanceInternalNote" ("_id", "projectId",
+                           "scheduledMaintenanceId", "note", "version", "createdByActorType",
+                           "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, 'Note', 1, $4, now(), now())"#,
+                )
+                .bind(id)
+                .bind(project)
+                .bind(holder.scheduled_maintenance_id.as_deref().and_then(id_of))
+                .bind(SYSTEM_ACTOR),
+                r#"INSERT INTO "ScheduledMaintenanceInternalNoteFile"
+                       ("scheduledMaintenanceInternalNoteId", "fileId") VALUES ($1, $2)"#,
+            ),
+        };
+        row.execute(pool).await?;
+        for file in &holder.file_ids {
+            sqlx::query(files)
+                .bind(id)
+                .bind(uuid(file)?)
+                .execute(pool)
+                .await?;
+        }
+        for page in &holder.status_page_ids {
+            sqlx::query(
+                r#"INSERT INTO "AnnouncementStatusPage" ("announcementId", "statusPageId")
+                   VALUES ($1, $2)"#,
+            )
+            .bind(id)
+            .bind(uuid(page)?)
+            .execute(pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Keeps a file (`File`).
+    pub async fn seed_file(&self, file: StoredFile) -> SeedResult {
+        let Some(pool) = self.pool() else {
+            self.memory.seed_file(file);
+            return Ok(());
+        };
+        let project = file.project_id.as_deref().map(uuid).transpose()?;
+        if let Some(project) = project {
+            ensure_project(pool, project).await?;
+        }
+        insert_file(
+            pool,
+            uuid(&file.id)?,
+            project,
+            &file.name,
+            &file.file_type,
+            &file.bytes,
+        )
+        .await
+    }
+
+    /// Keeps a form: on PostgreSQL its `Form` row and, with a custom
+    /// domain, its `Domain` and `FormDomain` rows.
+    pub async fn seed_form(&self, form: FormRecord) -> SeedResult {
+        let Some(pool) = self.pool() else {
+            self.memory.seed_form(form);
+            return Ok(());
+        };
+        let id = uuid(&form.id)?;
+        let project = uuid(&form.project_id)?;
+        ensure_project(pool, project).await?;
+        sqlx::query(
+            r#"INSERT INTO "Form" ("_id", "projectId", "name", "description", "isEnabled",
+                   "shareKey", "fields", "ipWhitelist", "requireSignIn", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, now(), now())"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(&form.title)
+        .bind(&form.description)
+        .bind(form.is_enabled)
+        .bind(uuid(&form.share_key)?)
+        .bind(serde_json::Value::Array(form.fields.clone()))
+        .bind(form.ip_allowlist.join("\n"))
+        .bind(form.require_sign_in)
+        .bind(SYSTEM_ACTOR)
+        .execute(pool)
+        .await?;
+        if let Some(full_domain) = &form.custom_domain {
+            let domain = seed_domain(pool, project, full_domain).await?;
+            sqlx::query(
+                r#"INSERT INTO "FormDomain" ("_id", "projectId", "domainId", "formId",
+                       "subdomain", "fullDomain", "cnameVerificationToken", "isCnameVerified",
+                       "version", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, '', $5, $6, true, 1, $7, now(), now())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(domain)
+            .bind(id)
+            .bind(full_domain)
+            .bind(form.cname_verification_token.clone().unwrap_or_default())
+            .bind(SYSTEM_ACTOR)
+            .execute(pool)
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+/// A slug as Node's `Slug.getSlug` makes one for a row named `name`; a row
+/// a test leaves unnamed is slugged by what it is, as no two slugs may match.
+fn slug_of(name: &str, fallback: &str) -> String {
+    Slug::get_slug(
+        if name.trim().is_empty() {
+            fallback
+        } else {
+            name
+        },
+        Some(100),
+    )
+}
+
+/// The project a row belongs to (`Project`), made once.
+pub async fn ensure_project(pool: &PgPool, project: Uuid) -> SeedResult {
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdByActorType",
+               "createdAt", "updatedAt") VALUES ($1, 'Project', $2, 1, $3, now(), now())
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(project)
+    .bind(Slug::get_slug("Project", Some(100)))
+    .bind(SYSTEM_ACTOR)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn insert_file(
+    pool: &PgPool,
+    id: Uuid,
+    project: Option<Uuid>,
+    name: &str,
+    file_type: &str,
+    bytes: &[u8],
+) -> SeedResult {
+    sqlx::query(
+        r#"INSERT INTO "File" ("_id", "projectId", "file", "name", "fileType", "slug",
+               "isPublic", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, false, 1, $7, now(), now())"#,
+    )
+    .bind(id)
+    .bind(project)
+    .bind(bytes)
+    .bind(name)
+    .bind(file_type)
+    .bind(slug_of(name, "file"))
+    .bind(SYSTEM_ACTOR)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn seed_domain(
+    pool: &PgPool,
+    project: Uuid,
+    full_domain: &str,
+) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>> {
+    let domain = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "slug", "isVerified",
+               "domainVerificationText", "version", "createdByActorType", "createdAt",
+               "updatedAt")
+           VALUES ($1, $2, $3, $4, true, $5, 1, $6, now(), now())"#,
+    )
+    .bind(domain)
+    .bind(project)
+    .bind(full_domain)
+    .bind(slug_of(full_domain, "domain"))
+    .bind(format!("oneuptime-verification-{}", domain.simple()))
+    .bind(SYSTEM_ACTOR)
+    .execute(pool)
+    .await?;
+    Ok(domain)
+}
+
+async fn seed_status_page_domain(
+    pool: &PgPool,
+    project: Uuid,
+    status_page: Uuid,
+    domain: &StatusPageDomainRecord,
+) -> SeedResult {
+    let domain_id = seed_domain(pool, project, &domain.full_domain).await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageDomain" ("_id", "projectId", "domainId", "statusPageId",
+               "subdomain", "fullDomain", "cnameVerificationToken", "isCnameVerified",
+               "isSslProvisioned", "isCustomCertificate", "version", "createdByActorType",
+               "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8, $9, 1, $10, now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(domain_id)
+    .bind(status_page)
+    .bind(&domain.full_domain)
+    .bind(&domain.cname_verification_token)
+    .bind(domain.is_cname_verified)
+    .bind(domain.is_ssl_provisioned)
+    .bind(domain.is_custom_certificate)
+    .bind(SYSTEM_ACTOR)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[async_trait]
+impl PlatformStore for TwinStore {
+    async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>> {
+        match &self.postgres {
+            Some(store) => store.get_slo(project_id, slo_id).await,
+            None => self.memory.get_slo(project_id, slo_id).await,
+        }
+    }
+
+    async fn list_slos(&self, project_id: &str) -> StoreResult<Vec<SloRecord>> {
+        match &self.postgres {
+            Some(store) => store.list_slos(project_id).await,
+            None => self.memory.list_slos(project_id).await,
+        }
+    }
+
+    async fn list_burn_rate_rules(&self, slo_id: &str) -> StoreResult<Vec<SloBurnRateRuleRecord>> {
+        match &self.postgres {
+            Some(store) => store.list_burn_rate_rules(slo_id).await,
+            None => self.memory.list_burn_rate_rules(slo_id).await,
+        }
+    }
+
+    async fn add_burn_rate_rules(&self, rules: Vec<SloBurnRateRuleRecord>) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.add_burn_rate_rules(rules).await,
+            None => self.memory.add_burn_rate_rules(rules).await,
+        }
+    }
+
+    async fn list_policy_tiers(
+        &self,
+        slo_id: &str,
+    ) -> StoreResult<Vec<SloErrorBudgetPolicyTierRecord>> {
+        match &self.postgres {
+            Some(store) => store.list_policy_tiers(slo_id).await,
+            None => self.memory.list_policy_tiers(slo_id).await,
+        }
+    }
+
+    async fn add_policy_tiers(
+        &self,
+        tiers: Vec<SloErrorBudgetPolicyTierRecord>,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.add_policy_tiers(tiers).await,
+            None => self.memory.add_policy_tiers(tiers).await,
+        }
+    }
+
+    async fn find_status_page(&self, id_or_domain: &str) -> StoreResult<Option<StatusPageRecord>> {
+        match &self.postgres {
+            Some(store) => store.find_status_page(id_or_domain).await,
+            None => self.memory.find_status_page(id_or_domain).await,
+        }
+    }
+
+    async fn status_page_content(&self, status_page_id: &str) -> StoreResult<StatusPageContent> {
+        // What a page shows is not read from Node's tables here: both
+        // runs keep it in memory.
+        self.memory.status_page_content(status_page_id).await
+    }
+
+    async fn find_status_page_domains(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageDomainRecord>> {
+        match &self.postgres {
+            Some(store) => store.find_status_page_domains(status_page_id).await,
+            None => self.memory.find_status_page_domains(status_page_id).await,
+        }
+    }
+
+    async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>> {
+        match &self.postgres {
+            Some(store) => store.find_acme_challenge(token).await,
+            None => self.memory.find_acme_challenge(token).await,
+        }
+    }
+
+    async fn get_subscriber(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberRecord>> {
+        match &self.postgres {
+            Some(store) => store.get_subscriber(subscriber_id).await,
+            None => self.memory.get_subscriber(subscriber_id).await,
+        }
+    }
+
+    async fn list_subscribers(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberRecord>> {
+        match &self.postgres {
+            Some(store) => store.list_subscribers(status_page_id).await,
+            None => self.memory.list_subscribers(status_page_id).await,
+        }
+    }
+
+    async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.upsert_subscriber(subscriber).await,
+            None => self.memory.upsert_subscriber(subscriber).await,
+        }
+    }
+
+    async fn get_scheduled_maintenance(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> StoreResult<Option<ScheduledMaintenanceRecord>> {
+        match &self.postgres {
+            Some(store) => store.get_scheduled_maintenance(project_id, id).await,
+            None => self.memory.get_scheduled_maintenance(project_id, id).await,
+        }
+    }
+
+    async fn list_scheduled_maintenances(
+        &self,
+        project_id: &str,
+    ) -> StoreResult<Vec<ScheduledMaintenanceRecord>> {
+        match &self.postgres {
+            Some(store) => store.list_scheduled_maintenances(project_id).await,
+            None => self.memory.list_scheduled_maintenances(project_id).await,
+        }
+    }
+
+    async fn find_attachment_holder(
+        &self,
+        owner: AttachmentOwner,
+        id: &str,
+    ) -> StoreResult<Option<AttachmentHolder>> {
+        match &self.postgres {
+            Some(store) => store.find_attachment_holder(owner, id).await,
+            None => self.memory.find_attachment_holder(owner, id).await,
+        }
+    }
+
+    async fn get_file(&self, file_id: &str) -> StoreResult<Option<StoredFile>> {
+        match &self.postgres {
+            Some(store) => store.get_file(file_id).await,
+            None => self.memory.get_file(file_id).await,
+        }
+    }
+
+    async fn find_form_by_share_key(&self, share_key: &str) -> StoreResult<Option<FormRecord>> {
+        match &self.postgres {
+            Some(store) => store.find_form_by_share_key(share_key).await,
+            None => self.memory.find_form_by_share_key(share_key).await,
+        }
+    }
+
+    async fn find_form_by_custom_domain(&self, domain: &str) -> StoreResult<Option<FormRecord>> {
+        match &self.postgres {
+            Some(store) => store.find_form_by_custom_domain(domain).await,
+            None => self.memory.find_form_by_custom_domain(domain).await,
+        }
+    }
+
+    async fn get_form(&self, form_id: &str) -> StoreResult<Option<FormRecord>> {
+        match &self.postgres {
+            Some(store) => store.get_form(form_id).await,
+            None => self.memory.get_form(form_id).await,
+        }
+    }
+
+    async fn get_follow_up(
+        &self,
+        record_type: &str,
+        record_id: &str,
+    ) -> StoreResult<Option<FormFollowUpRecord>> {
+        match &self.postgres {
+            Some(store) => store.get_follow_up(record_type, record_id).await,
+            None => self.memory.get_follow_up(record_type, record_id).await,
+        }
+    }
+
+    async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.upsert_follow_up(record).await,
+            None => self.memory.upsert_follow_up(record).await,
+        }
+    }
+
+    async fn get_security_case(
+        &self,
+        project_id: &str,
+        case_id: &str,
+    ) -> StoreResult<Option<SecurityCaseRecord>> {
+        match &self.postgres {
+            Some(store) => store.get_security_case(project_id, case_id).await,
+            None => self.memory.get_security_case(project_id, case_id).await,
+        }
+    }
+
+    async fn list_security_cases(&self, project_id: &str) -> StoreResult<Vec<SecurityCaseRecord>> {
+        match &self.postgres {
+            Some(store) => store.list_security_cases(project_id).await,
+            None => self.memory.list_security_cases(project_id).await,
+        }
+    }
+
+    async fn upsert_security_case(&self, record: SecurityCaseRecord) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.upsert_security_case(record).await,
+            None => self.memory.upsert_security_case(record).await,
+        }
+    }
+
+    async fn get_playbook_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> StoreResult<Option<SecurityPlaybookRunRecord>> {
+        match &self.postgres {
+            Some(store) => store.get_playbook_run(project_id, run_id).await,
+            None => self.memory.get_playbook_run(project_id, run_id).await,
+        }
+    }
+
+    async fn cas_playbook_run(
+        &self,
+        expected_version: u64,
+        expected_status: PlaybookRunStatus,
+        updated: SecurityPlaybookRunRecord,
+    ) -> StoreResult<bool> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .cas_playbook_run(expected_version, expected_status, updated)
+                    .await
+            }
+            None => {
+                self.memory
+                    .cas_playbook_run(expected_version, expected_status, updated)
+                    .await
+            }
+        }
+    }
+
+    async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.upsert_playbook_run(record).await,
+            None => self.memory.upsert_playbook_run(record).await,
+        }
+    }
+
+    async fn get_blocklist_feed(
+        &self,
+        feed_id: &str,
+    ) -> StoreResult<Option<SecurityBlocklistFeedRecord>> {
+        match &self.postgres {
+            Some(store) => store.get_blocklist_feed(feed_id).await,
+            None => self.memory.get_blocklist_feed(feed_id).await,
+        }
+    }
+
+    async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.upsert_blocklist_feed(record).await,
+            None => self.memory.upsert_blocklist_feed(record).await,
+        }
+    }
+
+    async fn record_blocklist_feed_fetch(
+        &self,
+        feed_id: &str,
+        fetched_at: DateTime<Utc>,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.record_blocklist_feed_fetch(feed_id, fetched_at).await,
+            None => {
+                self.memory
+                    .record_blocklist_feed_fetch(feed_id, fetched_at)
+                    .await
+            }
+        }
+    }
+
+    async fn get_data_source(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> StoreResult<Option<DataSourceRecord>> {
+        match &self.postgres {
+            Some(store) => store.get_data_source(project_id, id).await,
+            None => self.memory.get_data_source(project_id, id).await,
+        }
+    }
+
+    async fn find_dashboard(&self, id_or_domain: &str) -> StoreResult<Option<DashboardRecord>> {
+        match &self.postgres {
+            Some(store) => store.find_dashboard(id_or_domain).await,
+            None => self.memory.find_dashboard(id_or_domain).await,
+        }
+    }
+
+    async fn find_calendar_feed_by_token_hash(
+        &self,
+        kind: CalendarFeedKind,
+        token_hash: &str,
+    ) -> StoreResult<Option<(CalendarFeedRecord, bool)>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .find_calendar_feed_by_token_hash(kind, token_hash)
+                    .await
+            }
+            None => {
+                self.memory
+                    .find_calendar_feed_by_token_hash(kind, token_hash)
+                    .await
+            }
+        }
+    }
+
+    async fn find_calendar_feed_by_scope(
+        &self,
+        kind: CalendarFeedKind,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
+    ) -> StoreResult<Option<CalendarFeedRecord>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
+                    .await
+            }
+        }
+    }
+
+    async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.upsert_calendar_feed(feed).await,
+            None => self.memory.upsert_calendar_feed(feed).await,
+        }
+    }
+
+    async fn list_calendar_shifts(
+        &self,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
+    ) -> StoreResult<Vec<CalendarShiftEvent>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .list_calendar_shifts(project_id, user_id, schedule_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .list_calendar_shifts(project_id, user_id, schedule_id)
+                    .await
+            }
+        }
+    }
+
+    async fn find_short_link(&self, short_id: &str) -> StoreResult<Option<ShortLinkRecord>> {
+        match &self.postgres {
+            Some(store) => store.find_short_link(short_id).await,
+            None => self.memory.find_short_link(short_id).await,
+        }
+    }
+
+    async fn delete_short_link(&self, short_id: &str) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.delete_short_link(short_id).await,
+            None => self.memory.delete_short_link(short_id).await,
+        }
+    }
+
+    async fn list_tool_import_runs(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> StoreResult<Vec<ToolImportRunRecord>> {
+        match &self.postgres {
+            Some(store) => store.list_tool_import_runs(project_id, limit).await,
+            None => self.memory.list_tool_import_runs(project_id, limit).await,
+        }
+    }
+
+    async fn get_tool_import_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> StoreResult<Option<ToolImportRunRecord>> {
+        match &self.postgres {
+            Some(store) => store.get_tool_import_run(project_id, run_id).await,
+            None => self.memory.get_tool_import_run(project_id, run_id).await,
+        }
+    }
+
+    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.upsert_tool_import_run(record).await,
+            None => self.memory.upsert_tool_import_run(record).await,
+        }
+    }
+}

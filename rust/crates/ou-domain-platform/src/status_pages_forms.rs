@@ -4,13 +4,16 @@
 //! foreign-page origin guard, JSON body enforcement, separate read/submit rate limits),
 //! and `FormFollowUpRecordAPI`.
 
+use crate::file_response::attachment_response;
+use crate::request_transport::is_https_request;
 use crate::state::{
-    FormFollowUpRecord, FormRecord, MaintenanceStage, MaintenanceTimelineRow, PlatformDomainState,
-    ScheduledMaintenanceRecord, StatusPageRecord, StatusPageSubscriberRecord,
+    AttachmentHolder, AttachmentOwner, FormFollowUpRecord, FormRecord, PlatformConfig,
+    PlatformDomainState, StatusPageContent, StatusPageDomainRecord, StatusPageRecord,
+    StatusPageSubscriberRecord, StoredFile,
 };
 use crate::{
     assert_authenticated_project_principal, assert_can_write, caller_reads_in_project,
-    ip_allowlist_allows, PlatformError, RequestHeaders,
+    custom_domain_readiness, ip_allowlist_allows, PlatformError, RequestHeaders,
 };
 
 /// A project attachment that is not there, or not the reader's (Node's words).
@@ -38,11 +41,6 @@ use uuid::Uuid;
 /// when the subscriber ID is invalid or unknown (never echoes request input).
 pub const OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML: &str = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\" /><meta name=\"robots\" content=\"noindex\" /><meta name=\"referrer\" content=\"no-referrer\" /><title>Unsubscribe link out of date</title></head><body><p>This unsubscribe link is out of date. To unsubscribe, use the unsubscribe link at the bottom of a recent message from the status page.</p></body></html>";
 
-/// Monitors paused per batch when a scheduled maintenance enters `Ongoing`.
-pub const MONITORS_PAUSED_PER_WRITE: usize = 1000;
-/// Monitors released per batch when a scheduled maintenance enters `Ended` / `Resolved`.
-pub const MONITORS_RELEASED_AT_ONCE: usize = 8;
-
 /// Header required on public form GET reads (`FormPublic.ts`).
 pub const FORM_PAGE_HEADER: &str = "x-oneuptime-form";
 /// Required value for `FORM_PAGE_HEADER`.
@@ -51,98 +49,6 @@ pub const FORM_PAGE_HEADER_VALUE: &str = "1";
 // ============================================================================
 // Pure Engines: Scheduled Maintenance State Machine & RSS / llms.txt Rendering
 // ============================================================================
-
-/// Outcome of transitioning a `ScheduledMaintenanceRecord` to a target stage.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MaintenanceTransitionOutcome {
-    /// Updated scheduled maintenance record.
-    pub record: ScheduledMaintenanceRecord,
-    /// Batches of monitor IDs paused (chunked at `MONITORS_PAUSED_PER_WRITE = 1000`).
-    pub pause_batches: Vec<Vec<String>>,
-    /// Batches of monitor IDs released (chunked at `MONITORS_RELEASED_AT_ONCE = 8`),
-    /// excluding any monitor still held by another overlapping ongoing maintenance.
-    pub release_batches: Vec<Vec<String>>,
-}
-
-/// Validates and applies a forward-only scheduled maintenance stage transition,
-/// computing monitor pause/release batches while respecting overlapping ongoing maintenances.
-pub fn transition_scheduled_maintenance(
-    state: &PlatformDomainState,
-    mut record: ScheduledMaintenanceRecord,
-    target_stage: MaintenanceStage,
-    target_state_name: String,
-    other_project_maintenances: &[ScheduledMaintenanceRecord],
-) -> Result<MaintenanceTransitionOutcome, PlatformError> {
-    if target_stage == record.current_stage {
-        return Err(PlatformError::BadData(
-            "Scheduled Maintenance state cannot be same as previous state.".to_string(),
-        ));
-    }
-    if target_stage < record.current_stage {
-        return Err(PlatformError::BadData(format!(
-            "Scheduled Maintenance cannot transition to {} from {} because {} is before {}.",
-            target_state_name,
-            record.current_state_name,
-            target_state_name,
-            record.current_state_name
-        )));
-    }
-
-    let now = state.config.now();
-    // As Node's timeline service: the state before this one ends where this
-    // one starts.
-    if let Some(last) = record.timeline.last_mut() {
-        last.ends_at = Some(now);
-    }
-    record.timeline.push(MaintenanceTimelineRow {
-        stage: target_stage,
-        state_name: target_state_name.clone(),
-        starts_at: now,
-        ends_at: None,
-    });
-
-    let prev_stage = record.current_stage;
-    record.current_stage = target_stage;
-    record.current_state_name = target_state_name;
-    record.updated_at = now;
-
-    let mut pause_batches = Vec::new();
-    let mut release_batches = Vec::new();
-
-    if target_stage == MaintenanceStage::Ongoing && prev_stage < MaintenanceStage::Ongoing {
-        for chunk in record.monitor_ids.chunks(MONITORS_PAUSED_PER_WRITE) {
-            pause_batches.push(chunk.to_vec());
-        }
-    } else if matches!(
-        target_stage,
-        MaintenanceStage::Ended | MaintenanceStage::Resolved
-    ) && prev_stage < MaintenanceStage::Ended
-    {
-        // Collect monitors still held by ANY other active ongoing maintenance in the project.
-        let held_by_others: HashSet<&str> = other_project_maintenances
-            .iter()
-            .filter(|m| m.id != record.id && m.current_stage == MaintenanceStage::Ongoing)
-            .flat_map(|m| m.monitor_ids.iter().map(String::as_str))
-            .collect();
-
-        let releasable: Vec<String> = record
-            .monitor_ids
-            .iter()
-            .filter(|mid| !held_by_others.contains(mid.as_str()))
-            .cloned()
-            .collect();
-
-        for chunk in releasable.chunks(MONITORS_RELEASED_AT_ONCE) {
-            release_batches.push(chunk.to_vec());
-        }
-    }
-
-    Ok(MaintenanceTransitionOutcome {
-        record,
-        pause_batches,
-        release_batches,
-    })
-}
 
 /// Escapes XML special characters for RSS 2.0 feeds and SVG badges.
 pub fn escape_xml(input: &str) -> String {
@@ -160,19 +66,23 @@ pub fn escape_xml(input: &str) -> String {
     out
 }
 
-/// Renders an RSS 2.0 XML document for a public Status Page.
-pub fn render_status_page_rss(page: &StatusPageRecord) -> String {
+/// Renders an RSS 2.0 XML document for a public Status Page reached at `link`.
+pub fn render_status_page_rss(
+    page: &StatusPageRecord,
+    content: &StatusPageContent,
+    link: &str,
+) -> String {
     let mut xml = String::new();
     xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     xml.push_str("<rss version=\"2.0\">\n<channel>\n");
     xml.push_str(&format!("<title>{}</title>\n", escape_xml(&page.name)));
-    xml.push_str(&format!("<link>{}</link>\n", escape_xml(&page.base_url)));
+    xml.push_str(&format!("<link>{}</link>\n", escape_xml(link)));
     xml.push_str(&format!(
         "<description>{}</description>\n",
         escape_xml(&page.description)
     ));
 
-    for inc in &page.incidents {
+    for inc in &content.incidents {
         let title = inc
             .get("title")
             .and_then(Value::as_str)
@@ -187,7 +97,7 @@ pub fn render_status_page_rss(page: &StatusPageRecord) -> String {
         ));
     }
 
-    for ann in &page.announcements {
+    for ann in &content.announcements {
         let title = ann
             .get("title")
             .and_then(Value::as_str)
@@ -311,24 +221,24 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route("/status-page/badge/{statusPageId}", get(status_page_badge))
         .route(
-            "/status-page/incident-public-note/attachment/{statusPageId}/{noteId}/{fileId}",
-            get(status_page_attachment),
+            "/status-page/incident-public-note/attachment/{statusPageId}/{incidentId}/{noteId}/{fileId}",
+            get(status_page_incident_attachment),
         )
         .route(
-            "/status-page/incident-episode-public-note/attachment/{statusPageId}/{noteId}/{fileId}",
-            get(status_page_attachment),
+            "/status-page/incident-episode-public-note/attachment/{statusPageId}/{episodeId}/{noteId}/{fileId}",
+            get(status_page_incident_attachment),
         )
         .route(
             "/status-page/incident/postmortem/attachment/{statusPageId}/{incidentId}/{fileId}",
-            get(status_page_attachment),
+            get(status_page_incident_attachment),
         )
         .route(
-            "/status-page/scheduled-maintenance-public-note/attachment/{statusPageId}/{noteId}/{fileId}",
-            get(status_page_attachment),
+            "/status-page/scheduled-maintenance-public-note/attachment/{statusPageId}/{scheduledMaintenanceId}/{noteId}/{fileId}",
+            get(status_page_maintenance_note_attachment),
         )
         .route(
             "/status-page/status-page-announcement/attachment/{statusPageId}/{announcementId}/{fileId}",
-            get(status_page_attachment),
+            get(status_page_announcement_attachment),
         )
         // -- StatusPage Public / Private Data (GET & POST) --
         .route(
@@ -401,7 +311,8 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/status-page/custom-domain-readiness/{proof}",
-            get(status_page_custom_domain_readiness).post(status_page_custom_domain_readiness),
+            get(custom_domain_readiness::readiness_get)
+                .post(custom_domain_readiness::readiness_post),
         )
         .route(
             "/status-page/.well-known/acme-challenge/{token}",
@@ -493,10 +404,6 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             post(maintenance_public_note_reach),
         )
         .route("/scheduled-maintenance/reach", post(maintenance_reach))
-        .route(
-            "/scheduled-maintenance/{scheduledMaintenanceId}/transition",
-            post(maintenance_transition_handler),
-        )
         .route(
             "/scheduled-maintenance-template/reach",
             post(maintenance_template_reach),
@@ -651,7 +558,7 @@ async fn resolve_status_page(
     let page = state
         .store
         .find_status_page(id_or_domain)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()))?;
     if page.is_archived {
         return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
@@ -697,7 +604,7 @@ fn has_valid_master_password_cookie(
 ) -> bool {
     extract_cookie_value(headers, &master_password_cookie_name(status_page_id))
         .and_then(|token| {
-            verify_hs256_jwt::<MasterPasswordClaims>(&token, &state.config.encryption_secret).ok()
+            verify_hs256_jwt::<MasterPasswordClaims>(&token, &state.config.token_signing_key).ok()
         })
         .is_some_and(|claims| {
             claims.status_page_id == status_page_id
@@ -751,26 +658,31 @@ fn public_page_not_found_response() -> Response {
 async fn status_page_rss_by_host(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
-) -> Response {
+) -> Result<Response, PlatformError> {
     let host = extract_host_without_port(&headers);
-    match state.store.find_status_page(&host).await {
-        Some(page) if page.is_public && !page.is_archived => rss_response(&page),
+    Ok(match state.store.find_status_page(&host).await? {
+        Some(page) if page.is_public && !page.is_archived => rss_response(&state, &page).await?,
         _ => public_page_not_found_response(),
-    }
+    })
 }
 
 async fn status_page_rss_by_id(
     State(state): State<Arc<PlatformDomainState>>,
     Path(status_page_id): Path<String>,
-) -> Response {
-    match state.store.find_status_page(&status_page_id).await {
-        Some(page) if page.is_public && !page.is_archived => rss_response(&page),
+) -> Result<Response, PlatformError> {
+    Ok(match state.store.find_status_page(&status_page_id).await? {
+        Some(page) if page.is_public && !page.is_archived => rss_response(&state, &page).await?,
         _ => public_page_not_found_response(),
-    }
+    })
 }
 
-fn rss_response(page: &StatusPageRecord) -> Response {
-    let body = render_status_page_rss(page);
+async fn rss_response(
+    state: &PlatformDomainState,
+    page: &StatusPageRecord,
+) -> Result<Response, PlatformError> {
+    let content = state.store.status_page_content(&page.id).await?;
+    let link = status_page_url(&state.config, &page.id, &page.domains);
+    let body = render_status_page_rss(page, &content, &link);
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -782,20 +694,20 @@ fn rss_response(page: &StatusPageRecord) -> Response {
             HeaderValue::from_static("noindex"),
         );
     }
-    (StatusCode::OK, headers, body).into_response()
+    Ok((StatusCode::OK, headers, body).into_response())
 }
 
 async fn status_page_llms_by_id(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(status_page_id): Path<String>,
-) -> Response {
-    match state.store.find_status_page(&status_page_id).await {
+) -> Result<Response, PlatformError> {
+    Ok(match state.store.find_status_page(&status_page_id).await? {
         Some(page) if page.is_public && !page.is_archived => {
             status_page_llms_txt_response(&page, &headers, true)
         }
         _ => status_page_llms_not_found_response(),
-    }
+    })
 }
 
 /// Shared response builder for `/llms.txt`.
@@ -886,10 +798,11 @@ async fn status_page_badge(
     Path(status_page_id): Path<String>,
 ) -> Result<Response, PlatformError> {
     let page = resolve_status_page(&state, &status_page_id).await?;
+    let content = state.store.status_page_content(&page.id).await?;
     let svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"220\" height=\"20\"><text x=\"6\" y=\"14\">{}: {}</text></svg>",
         escape_xml(&page.name),
-        escape_xml(&page.overall_status)
+        escape_xml(&content.overall_status)
     );
     Ok((
         StatusCode::OK,
@@ -905,39 +818,143 @@ async fn status_page_badge(
         .into_response())
 }
 
-async fn status_page_attachment(
+/// A file of `holder`, uploaded in `project_id` (`FileOwnership.findProjectAttachment`):
+/// one of its files, of the project it belongs to. Ids are compared in lower case.
+async fn project_attachment(
+    state: &PlatformDomainState,
+    holder: &AttachmentHolder,
+    file_id: &str,
+    project_id: &str,
+) -> Result<Option<StoredFile>, PlatformError> {
+    let file_id = file_id.to_lowercase();
+    if !holder
+        .file_ids
+        .iter()
+        .any(|attached| attached.to_lowercase() == file_id)
+    {
+        return Ok(None);
+    }
+    Ok(state.store.get_file(&file_id).await?.filter(|file| {
+        file.project_id
+            .as_deref()
+            .is_some_and(|owner| owner.eq_ignore_ascii_case(project_id))
+    }))
+}
+
+fn attachment_not_found() -> PlatformError {
+    PlatformError::NotFound(ATTACHMENT_NOT_FOUND.to_string())
+}
+
+/// `GET /status-page/status-page-announcement/attachment/{statusPageId}/{announcementId}/{fileId}`:
+/// a file of an announcement the page shows, to anyone who may read the page.
+async fn status_page_announcement_attachment(
     State(state): State<Arc<PlatformDomainState>>,
     headers: HeaderMap,
-    Path((status_page_id, parent_id, file_id)): Path<(String, String, String)>,
+    Path((status_page_id, announcement_id, file_id)): Path<(String, String, String)>,
 ) -> Result<Response, PlatformError> {
+    if ![&status_page_id, &announcement_id, &file_id]
+        .iter()
+        .all(|id| is_uuid(id))
+    {
+        return Err(attachment_not_found());
+    }
     let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
-    let key = format!("{parent_id}:{file_id}");
-    let bytes = page
-        .assets
-        .get(&key)
-        .or_else(|| page.assets.get(&file_id))
-        .cloned()
-        .ok_or_else(|| PlatformError::NotFound("Attachment not found.".to_string()))?;
-    Ok((
-        StatusCode::OK,
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/octet-stream"),
-            ),
-            (
-                header::CONTENT_DISPOSITION,
-                HeaderValue::from_static("attachment"),
-            ),
-            (
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, no-store"),
-            ),
-        ],
-        bytes,
-    )
-        .into_response())
+    if !page.show_announcements {
+        return Err(attachment_not_found());
+    }
+    // Only an announcement the page shows already (`shownAnnouncements`).
+    let now = state.config.now();
+    let holder = state
+        .store
+        .find_attachment_holder(AttachmentOwner::StatusPageAnnouncement, &announcement_id)
+        .await?
+        .filter(|holder| {
+            holder.project_id.eq_ignore_ascii_case(&page.project_id)
+                && holder
+                    .status_page_ids
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(&page.id))
+                && holder.show_at.is_some_and(|show_at| show_at <= now)
+        })
+        .ok_or_else(attachment_not_found)?;
+    let file = project_attachment(&state, &holder, &file_id, &page.project_id)
+        .await?
+        .ok_or_else(attachment_not_found)?;
+    Ok(attachment_response(&file, &headers))
 }
+
+/// `GET /status-page/scheduled-maintenance-public-note/attachment/{statusPageId}/{scheduledMaintenanceId}/{noteId}/{fileId}`:
+/// a file of a published note of an event the page shows.
+async fn status_page_maintenance_note_attachment(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
+    Path((status_page_id, maintenance_id, note_id, file_id)): Path<(
+        String,
+        String,
+        String,
+        String,
+    )>,
+) -> Result<Response, PlatformError> {
+    if ![&status_page_id, &maintenance_id, &note_id, &file_id]
+        .iter()
+        .all(|id| is_uuid(id))
+    {
+        return Err(attachment_not_found());
+    }
+    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
+    if !page.show_scheduled_maintenance_events {
+        return Err(attachment_not_found());
+    }
+    // Only an event the page shows (`shownScheduledMaintenance`).
+    let now = state.config.now();
+    state
+        .store
+        .get_scheduled_maintenance(&page.project_id, &maintenance_id)
+        .await?
+        .filter(|event| {
+            event.is_visible_on_status_page
+                && event.publish_on_status_page_at.is_none_or(|at| at <= now)
+                && event
+                    .status_page_ids
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(&page.id))
+        })
+        .ok_or_else(attachment_not_found)?;
+    // Published notes only: one waiting for approval is shown nowhere.
+    let holder = state
+        .store
+        .find_attachment_holder(AttachmentOwner::ScheduledMaintenancePublicNote, &note_id)
+        .await?
+        .filter(|note| {
+            note.is_published
+                && note.project_id.eq_ignore_ascii_case(&page.project_id)
+                && note
+                    .scheduled_maintenance_id
+                    .as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(&maintenance_id))
+        })
+        .ok_or_else(attachment_not_found)?;
+    let file = project_attachment(&state, &holder, &file_id, &page.project_id)
+        .await?
+        .ok_or_else(attachment_not_found)?;
+    Ok(attachment_response(&file, &headers))
+}
+
+/// The files of an incident's or an episode's public notes and of an
+/// incident's postmortem, on a status page. Node serves one when the page
+/// shows the incident - on its monitors, in its scope, not private - and
+/// the note is published; none of that is read here yet, so no file is
+/// guessed at: each is refused as one the server cannot serve now.
+async fn status_page_incident_attachment() -> PlatformError {
+    PlatformError::ServiceUnavailable {
+        message: INCIDENT_ATTACHMENTS_NOT_SERVED.to_string(),
+        retry_after_secs: None,
+    }
+}
+
+/// Why an incident's attachment on a status page is not served here.
+pub const INCIDENT_ATTACHMENTS_NOT_SERVED: &str =
+    "Incident attachments on status pages are not served by this OneUptime server yet.";
 
 async fn status_page_overview(
     State(state): State<Arc<PlatformDomainState>>,
@@ -945,20 +962,21 @@ async fn status_page_overview(
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
+    let content = state.store.status_page_content(&page.id).await?;
     Ok(Json(json!({
         "statusPage": {
             "id": page.id,
             "name": page.name,
             "description": page.description,
             "isPublic": page.is_public,
-            "overallStatus": page.overall_status,
-            "uptimePercentage": page.uptime_percentage,
+            "overallStatus": content.overall_status,
+            "uptimePercentage": content.uptime_percentage,
         },
-        "resources": page.resources,
-        "incidents": page.incidents,
-        "episodes": page.episodes,
-        "scheduledMaintenanceEvents": page.scheduled_maintenances,
-        "announcements": page.announcements,
+        "resources": content.resources,
+        "incidents": content.incidents,
+        "episodes": content.episodes,
+        "scheduledMaintenanceEvents": content.scheduled_maintenances,
+        "announcements": content.announcements,
     })))
 }
 
@@ -968,13 +986,14 @@ async fn status_page_summary(
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
+    let content = state.store.status_page_content(&page.id).await?;
     Ok(Json(json!({
         "statusPageId": page.id,
         "name": page.name,
-        "overallStatus": page.overall_status,
-        "uptimePercentage": page.uptime_percentage,
-        "activeIncidentCount": page.incidents.len(),
-        "scheduledMaintenanceCount": page.scheduled_maintenances.len(),
+        "overallStatus": content.overall_status,
+        "uptimePercentage": content.uptime_percentage,
+        "activeIncidentCount": content.incidents.len(),
+        "scheduledMaintenanceCount": content.scheduled_maintenances.len(),
     })))
 }
 
@@ -984,7 +1003,8 @@ async fn status_page_incidents(
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
-    Ok(Json(json!({ "incidents": page.incidents })))
+    let content = state.store.status_page_content(&page.id).await?;
+    Ok(Json(json!({ "incidents": content.incidents })))
 }
 
 async fn status_page_incident_item(
@@ -993,7 +1013,8 @@ async fn status_page_incident_item(
     Path((id_or_domain, incident_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
-    let item = page
+    let content = state.store.status_page_content(&page.id).await?;
+    let item = content
         .incidents
         .iter()
         .find(|i| i.get("id").and_then(Value::as_str) == Some(incident_id.as_str()))
@@ -1008,7 +1029,8 @@ async fn status_page_episodes(
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
-    Ok(Json(json!({ "episodes": page.episodes })))
+    let content = state.store.status_page_content(&page.id).await?;
+    Ok(Json(json!({ "episodes": content.episodes })))
 }
 
 async fn status_page_episode_item(
@@ -1017,7 +1039,8 @@ async fn status_page_episode_item(
     Path((id_or_domain, episode_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
-    let item = page
+    let content = state.store.status_page_content(&page.id).await?;
+    let item = content
         .episodes
         .iter()
         .find(|e| e.get("id").and_then(Value::as_str) == Some(episode_id.as_str()))
@@ -1032,8 +1055,9 @@ async fn status_page_maintenances(
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
+    let content = state.store.status_page_content(&page.id).await?;
     Ok(Json(
-        json!({ "scheduledMaintenanceEvents": page.scheduled_maintenances }),
+        json!({ "scheduledMaintenanceEvents": content.scheduled_maintenances }),
     ))
 }
 
@@ -1043,7 +1067,8 @@ async fn status_page_maintenance_item(
     Path((id_or_domain, maintenance_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
-    let item = page
+    let content = state.store.status_page_content(&page.id).await?;
+    let item = content
         .scheduled_maintenances
         .iter()
         .find(|m| m.get("id").and_then(Value::as_str) == Some(maintenance_id.as_str()))
@@ -1058,7 +1083,8 @@ async fn status_page_announcements(
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
-    Ok(Json(json!({ "announcements": page.announcements })))
+    let content = state.store.status_page_content(&page.id).await?;
+    Ok(Json(json!({ "announcements": content.announcements })))
 }
 
 async fn status_page_announcement_item(
@@ -1067,7 +1093,8 @@ async fn status_page_announcement_item(
     Path((id_or_domain, announcement_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
-    let item = page
+    let content = state.store.status_page_content(&page.id).await?;
+    let item = content
         .announcements
         .iter()
         .find(|a| a.get("id").and_then(Value::as_str) == Some(announcement_id.as_str()))
@@ -1082,7 +1109,8 @@ async fn status_page_resources(
     Path(status_page_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
-    Ok(Json(json!({ "resources": page.resources })))
+    let content = state.store.status_page_content(&page.id).await?;
+    Ok(Json(json!({ "resources": content.resources })))
 }
 
 async fn status_page_subscriber_resources(
@@ -1091,9 +1119,10 @@ async fn status_page_subscriber_resources(
     Path((status_page_id, subscriber_id, token)): Path<(String, String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
+    let content = state.store.status_page_content(&page.id).await?;
     let sub = verify_subscriber_token(&state, &status_page_id, &subscriber_id, &token).await?;
     Ok(Json(json!({
-        "resources": page.resources,
+        "resources": content.resources,
         "subscribedResourceIds": sub.subscribed_resource_ids,
     })))
 }
@@ -1104,9 +1133,10 @@ async fn status_page_uptime(
     Path(status_page_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
+    let content = state.store.status_page_content(&page.id).await?;
     Ok(Json(json!({
         "statusPageId": page.id,
-        "uptimePercentage": page.uptime_percentage,
+        "uptimePercentage": content.uptime_percentage,
     })))
 }
 
@@ -1141,6 +1171,7 @@ async fn status_page_master_page(
 
 async fn status_page_master_password(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(status_page_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, PlatformError> {
@@ -1155,12 +1186,24 @@ async fn status_page_master_password(
             "This status page is already visible to everyone.".to_string(),
         ));
     }
-    let expected = page.master_password.as_deref().ok_or_else(|| {
+    let stored = page.master_password.as_ref().ok_or_else(|| {
         PlatformError::BadData(
             "Master password has not been configured for this status page.".to_string(),
         )
     })?;
-    if !timing_safe_equal(supplied, expected) {
+    // `verifyHashedColumnValue`: the password against its hash and salt,
+    // under the installation's encryption secret or the one before it. A
+    // hash that cannot be checked (a salted one whose salt is gone) matches
+    // nothing.
+    let is_valid = ou_crypto::verify_password_with_rotation(
+        supplied,
+        &stored.hash,
+        stored.salt.as_deref(),
+        &state.config.encryption_secret,
+        state.config.previous_encryption_secret.as_deref(),
+    )
+    .unwrap_or(false);
+    if !is_valid {
         return Err(PlatformError::BadData(MASTER_PASSWORD_INVALID.to_string()));
     }
     let claims = MasterPasswordClaims {
@@ -1169,9 +1212,12 @@ async fn status_page_master_password(
         exp: state.config.now().timestamp() + MASTER_PASSWORD_COOKIE_MAX_AGE_SECS,
     };
     // Claims of strings and a number always serialize: signing cannot fail.
-    let token = sign_hs256_jwt(&claims, &state.config.encryption_secret).unwrap_or_default();
-    // `CookieUtil.setCookie`: Secure whenever OneUptime is served over HTTPS.
-    let secure = if state.config.http_protocol.eq_ignore_ascii_case("https") {
+    // Signed with the installation's token key, as Node's
+    // `JSONWebToken.signJsonPayload` signs it, so either release reads it.
+    let token = sign_hs256_jwt(&claims, &state.config.token_signing_key).unwrap_or_default();
+    // `CookieUtil.setCookie`: Secure whenever the browser is talking to
+    // OneUptime over HTTPS (`RequestTransport.isHttps`), never over plain HTTP.
+    let secure = if is_https_request(&headers, &state.config) {
         "; Secure"
     } else {
         ""
@@ -1222,10 +1268,11 @@ async fn status_page_cname_verification(
     state
         .store
         .find_status_page(host)
-        .await
+        .await?
         .filter(|page| {
-            page.custom_domain.as_deref() == Some(host)
-                && page.cname_verification_token.as_deref() == Some(token.as_str())
+            page.domains.iter().any(|domain| {
+                domain.full_domain == host && domain.cname_verification_token == token
+            })
         })
         .map(|_| Json(json!({})))
         .ok_or_else(|| PlatformError::BadData(CNAME_TOKEN_INVALID.to_string()))
@@ -1235,35 +1282,32 @@ async fn status_page_cname_verification(
 /// (`FORM_CUSTOM_DOMAIN_TOKEN_MESSAGE`, and `StatusPageAPI`'s own).
 const CNAME_TOKEN_INVALID: &str = "Invalid token.";
 
-/// `StatusPageAPI`'s custom domain readiness check answers only a proof
-/// signed with the installation's own key (`CustomDomainServerReadiness`),
-/// so that it can tell a request that reached OneUptime from one a proxy in
-/// front answered itself. That key is not kept here: no proof can be checked,
-/// and each is refused as Node refuses one it cannot check.
-async fn status_page_custom_domain_readiness() -> PlatformError {
-    PlatformError::BadData("Invalid proof.".to_string())
-}
-
+/// `StatusPageAPI`'s ACME HTTP-01 answer: the challenge kept for the token,
+/// whichever host asks, as text (`Response.sendTextResponse`).
 async fn status_page_acme_challenge(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
     Path(token): Path<String>,
 ) -> Result<Response, PlatformError> {
-    let host = extract_host_without_port(&headers);
-    if let Some(page) = state.store.find_status_page(&host).await {
-        if let Some(val) = page.acme_challenges.get(&token) {
-            return Ok((
-                StatusCode::OK,
-                [(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("text/plain; charset=utf-8"),
-                )],
-                val.clone(),
-            )
-                .into_response());
-        }
-    }
-    Err(PlatformError::NotFound("Challenge not found".to_string()))
+    let challenge = state
+        .store
+        .find_acme_challenge(&token)
+        .await?
+        .ok_or_else(|| PlatformError::NotFound("Challenge not found".to_string()))?;
+    Ok((
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        challenge,
+    )
+        .into_response())
 }
 
 async fn status_page_listing_monitors(
@@ -1323,7 +1367,9 @@ async fn status_page_subscribe(
         status_page_id: page.id.clone(),
         project_id: page.project_id.clone(),
         subscriber_email: Some(email.to_string()),
-        unsubscribe_token: Uuid::new_v4().simple().to_string(),
+        // StatusPageSubscriberUnsubscribeToken.generate: 32 random bytes as
+        // 64 lowercase hex characters, the only shape Node's link check takes.
+        unsubscribe_token: ou_crypto::generate_password_salt(),
         is_confirmed: false,
         is_unsubscribed: false,
         subscribed_resource_ids: body
@@ -1338,7 +1384,7 @@ async fn status_page_subscribe(
             .unwrap_or_default(),
     };
     let id = subscriber.id.clone();
-    state.store.upsert_subscriber(subscriber).await;
+    state.store.upsert_subscriber(subscriber).await?;
 
     Ok(Json(json!({
         "subscribed": true,
@@ -1361,7 +1407,7 @@ async fn status_page_manage_subscription(
         .filter(|s| s.contains('@'))
         .ok_or_else(|| PlatformError::BadData("subscriberEmail is required.".to_string()))?;
     // Constant generic response to avoid subscriber email enumeration.
-    let _ = state.store.list_subscribers(&page.id).await;
+    let _ = state.store.list_subscribers(&page.id).await?;
     Ok(Json(json!({
         "status": "ok",
         "message": format!("If {email} is subscribed, a management link has been emailed.")
@@ -1375,10 +1421,10 @@ async fn status_page_confirm_subscription(
     let mut sub = state
         .store
         .get_subscriber(&subscriber_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Subscriber not found.".to_string()))?;
     sub.is_confirmed = true;
-    state.store.upsert_subscriber(sub.clone()).await;
+    state.store.upsert_subscriber(sub.clone()).await?;
     Ok(Json(json!({
         "confirmed": true,
         "subscriberId": sub.id,
@@ -1394,7 +1440,7 @@ async fn verify_subscriber_token(
     let sub = state
         .store
         .get_subscriber(subscriber_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Subscriber not found.".to_string()))?;
     if sub.status_page_id != status_page_id || !timing_safe_equal(token, &sub.unsubscribe_token) {
         return Err(PlatformError::BadData(
@@ -1410,7 +1456,7 @@ async fn status_page_unsubscribe(
 ) -> Result<Json<Value>, PlatformError> {
     let mut sub = verify_subscriber_token(&state, &status_page_id, &subscriber_id, &token).await?;
     sub.is_unsubscribed = true;
-    state.store.upsert_subscriber(sub.clone()).await;
+    state.store.upsert_subscriber(sub.clone()).await?;
     Ok(Json(json!({
         "unsubscribed": true,
         "subscriberId": sub.id,
@@ -1433,7 +1479,7 @@ async fn status_page_update_subscription(
     if let Some(unsub) = body.get("isUnsubscribed").and_then(Value::as_bool) {
         sub.is_unsubscribed = unsub;
     }
-    state.store.upsert_subscriber(sub.clone()).await;
+    state.store.upsert_subscriber(sub.clone()).await?;
     Ok(Json(json!({
         "updated": true,
         "subscriberId": sub.id,
@@ -1456,75 +1502,198 @@ async fn status_page_get_subscription(
     })))
 }
 
-/// Legacy `GET /api/status-page-subscriber/unsubscribe/{id}`:
-/// NEVER mutates subscriber state, NEVER exposes `unsubscribe_token`.
-/// Redirects valid subscribers to `{base_url}/unsubscribe/{id}`; returns static 404 HTML otherwise.
+/// Legacy `GET /api/status-page-subscriber/unsubscribe/{id}`
+/// (`StatusPageSubscriberAPI`): never changes the subscriber and never
+/// names its token. A subscriber that is there is sent to its page's own
+/// unsubscribe page, `{status page URL}/unsubscribe/{id}`; any other link is
+/// out of date, answered with a static page.
 async fn legacy_status_page_unsubscribe(
     State(state): State<Arc<PlatformDomainState>>,
     Path(subscriber_id): Path<String>,
-) -> Response {
+) -> Result<Response, PlatformError> {
+    let subscriber = if is_uuid(&subscriber_id) {
+        state.store.get_subscriber(&subscriber_id).await?
+    } else {
+        None
+    };
     let mut headers = HeaderMap::new();
+    insert_no_cache_headers(&mut headers);
+    let Some(subscriber) = subscriber else {
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        return Ok((
+            StatusCode::NOT_FOUND,
+            headers,
+            OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
+        )
+            .into_response());
+    };
+    // The page's address is worked out from its domains alone, as Node's
+    // `getStatusPageURL` does: a page deleted since still sends its reader
+    // to the page's own address.
+    let domains = state
+        .store
+        .find_status_page_domains(&subscriber.status_page_id)
+        .await?;
+    let target = format!(
+        "{}/unsubscribe/{}",
+        status_page_url(&state.config, &subscriber.status_page_id, &domains).trim_end_matches('/'),
+        subscriber.id.to_lowercase()
+    );
+    // An encoded URL is visible ASCII only: always a header value.
+    let location =
+        HeaderValue::from_str(&encode_url(&target)).unwrap_or(HeaderValue::from_static("/"));
+    headers.insert(header::LOCATION, location);
+    Ok((StatusCode::FOUND, headers).into_response())
+}
+
+/// A URL as Express writes it into a `Location` header (the `encodeurl`
+/// package): every character outside the URL's own set, and a `%` that
+/// starts no escape, percent-encoded as UTF-8; escapes already there kept.
+pub fn encode_url(url: &str) -> String {
+    let bytes = url.as_bytes();
+    let mut out = String::with_capacity(url.len());
+    for (index, character) in url.char_indices() {
+        let kept = match character {
+            '%' => bytes
+                .get(index + 1..index + 3)
+                .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit)),
+            '!' | '#'..=';' | '=' | '?'..='_' | 'a'..='z' | '|' | '~' => true,
+            _ => false,
+        };
+        if kept {
+            out.push(character);
+        } else {
+            let mut buffer = [0u8; 4];
+            for byte in character.encode_utf8(&mut buffer).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    out
+}
+
+/// `ObjectID.isValidUUID`: 8-4-4-4-12 hex digits, either case.
+fn is_uuid(value: &str) -> bool {
+    let groups: Vec<&str> = value.split('-').collect();
+    groups.len() == 5
+        && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, length)| {
+            group.len() == length && group.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}
+
+/// Node's `Response.setNoCacheHeaders`.
+fn insert_no_cache_headers(headers: &mut HeaderMap) {
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store, no-cache, must-revalidate"),
     );
-    headers.insert(
-        header::HeaderName::from_static("x-robots-tag"),
-        HeaderValue::from_static("noindex"),
-    );
-
-    if Uuid::parse_str(subscriber_id.trim()).is_ok() {
-        if let Some(sub) = state.store.get_subscriber(subscriber_id.trim()).await {
-            if let Some(page) = state.store.find_status_page(&sub.status_page_id).await {
-                let target = format!(
-                    "{}/unsubscribe/{}",
-                    page.base_url.trim_end_matches('/'),
-                    sub.id
-                );
-                if let Ok(loc) = HeaderValue::from_str(&target) {
-                    headers.insert(header::LOCATION, loc);
-                    return (StatusCode::FOUND, headers).into_response();
-                }
-            }
-        }
-    }
-
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    (
-        StatusCode::NOT_FOUND,
-        headers,
-        OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
-    )
-        .into_response()
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
 }
 
+/// The domain a page is linked by, if any (`UsableCustomDomain.pick`): one
+/// whose certificate is in, else one with its own certificate whose name
+/// points here, else - where this server orders no certificates itself -
+/// one whose name points here.
+pub fn usable_custom_domain(
+    domains: &[StatusPageDomainRecord],
+    issues_free_certificates: bool,
+) -> Option<&StatusPageDomainRecord> {
+    let named: Vec<&StatusPageDomainRecord> = domains
+        .iter()
+        .filter(|domain| !domain.full_domain.is_empty())
+        .collect();
+    named
+        .iter()
+        .find(|domain| domain.is_ssl_provisioned)
+        .or_else(|| {
+            named
+                .iter()
+                .find(|domain| domain.is_custom_certificate && domain.is_cname_verified)
+        })
+        .or_else(|| {
+            (!issues_free_certificates)
+                .then(|| named.iter().find(|domain| domain.is_cname_verified))
+                .flatten()
+        })
+        .copied()
+}
+
+/// The address a status page is reached at (`StatusPageService.getStatusPageURL`):
+/// its usable custom domain - over HTTPS when it has a certificate, else as
+/// the installation is served - or the installation's own
+/// `/status-page/{id}`.
+pub fn status_page_url(
+    config: &PlatformConfig,
+    status_page_id: &str,
+    domains: &[StatusPageDomainRecord],
+) -> String {
+    let protocol = if config.http_protocol.eq_ignore_ascii_case("https") {
+        "https://"
+    } else {
+        "http://"
+    };
+    match usable_custom_domain(domains, config.issues_free_custom_domain_certificates) {
+        Some(domain) => {
+            let protocol = if domain.is_ssl_provisioned || domain.is_custom_certificate {
+                "https://"
+            } else {
+                protocol
+            };
+            format!("{protocol}{}", domain.full_domain)
+        }
+        None => format!("{protocol}{}/status-page/{status_page_id}", config.host),
+    }
+}
+
+/// `GET /status-page-announcement/attachment/{projectId}/{announcementId}/{fileId}`
+/// (`StatusPageAnnouncementAPI.getAttachment`): a file of an announcement
+/// the caller can read, uploaded in its project.
 async fn announcement_attachment(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
-    Path((project_id, announcement_id, file_id)): Path<(String, String, String)>,
+    Path(ids): Path<(String, String, String)>,
 ) -> Result<Response, PlatformError> {
-    if !caller_reads_in_project(&headers, &project_id, "StatusPageAnnouncement")? {
-        return Err(PlatformError::NotFound(ATTACHMENT_NOT_FOUND.to_string()));
-    }
-    let _ = (state, announcement_id, file_id);
-    Ok((
-        StatusCode::OK,
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/octet-stream"),
-            ),
-            (
-                header::CONTENT_DISPOSITION,
-                HeaderValue::from_static("attachment"),
-            ),
-        ],
-        Vec::<u8>::new(),
+    record_attachment(
+        &state,
+        &headers,
+        ids,
+        AttachmentOwner::StatusPageAnnouncement,
+        "StatusPageAnnouncement",
     )
-        .into_response())
+    .await
+}
+
+/// A file of a record the caller reads in `project_id`, uploaded in that
+/// project; one they cannot read is not there (Node's project attachment routes).
+async fn record_attachment(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    (project_id, holder_id, file_id): (String, String, String),
+    owner: AttachmentOwner,
+    table: &str,
+) -> Result<Response, PlatformError> {
+    // The caller is told apart first (`UserMiddleware`), which refuses a
+    // project ID that is not one.
+    if !caller_reads_in_project(headers, &project_id, table)? {
+        return Err(attachment_not_found());
+    }
+    if !is_uuid(&holder_id) || !is_uuid(&file_id) {
+        return Err(attachment_not_found());
+    }
+    let holder = state
+        .store
+        .find_attachment_holder(owner, &holder_id)
+        .await?
+        .filter(|holder| holder.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(attachment_not_found)?;
+    let file = project_attachment(state, &holder, &file_id, &holder.project_id)
+        .await?
+        .ok_or_else(attachment_not_found)?;
+    Ok(attachment_response(&file, headers))
 }
 
 async fn announcement_reach(
@@ -1539,7 +1708,7 @@ async fn announcement_reach(
         subscriber_count += state
             .store
             .list_subscribers(sp_id)
-            .await
+            .await?
             .into_iter()
             .filter(|s| !s.is_unsubscribed)
             .count();
@@ -1561,7 +1730,7 @@ async fn status_page_list_forms(
     let page = resolve_status_page(&state, &status_page_id).await?;
     let mut forms = Vec::new();
     for fid in &page.embedded_form_ids {
-        if let Some(f) = state.store.get_form(fid).await {
+        if let Some(f) = state.store.get_form(fid).await? {
             if f.is_enabled {
                 forms.push(json!({
                     "id": f.id,
@@ -1586,7 +1755,7 @@ async fn resolve_embedded_form(
     let form = state
         .store
         .get_form(form_id)
-        .await
+        .await?
         .filter(|f| f.is_enabled)
         .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
     Ok(form)
@@ -1667,11 +1836,11 @@ async fn maintenance_generate_note_from_ai(
     let record = state
         .store
         .get_scheduled_maintenance(&project_id, &maintenance_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Scheduled maintenance not found.".to_string()))?;
     Ok(Json(json!({
         "scheduledMaintenanceId": record.id,
-        "note": format!("Maintenance \"{}\" is currently in stage {:?}.", record.title, record.current_stage),
+        "note": format!("Maintenance \"{}\" is currently {}.", record.title, record.current_state_name),
     })))
 }
 
@@ -1712,79 +1881,19 @@ async fn maintenance_external_calendar_read_now(
     })))
 }
 
-async fn maintenance_transition_handler(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Path(maintenance_id): Path<String>,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_can_write(&principal)?;
-
-    let record = state
-        .store
-        .get_scheduled_maintenance(&project_id, &maintenance_id)
-        .await
-        .ok_or_else(|| PlatformError::NotFound("Scheduled maintenance not found.".to_string()))?;
-
-    let stage_str = body
-        .get("stage")
-        .and_then(Value::as_str)
-        .ok_or_else(|| PlatformError::BadData("stage is required.".to_string()))?;
-    let target_stage = match stage_str {
-        "scheduled" => MaintenanceStage::Scheduled,
-        "preOngoingCustom" => MaintenanceStage::PreOngoingCustom,
-        "ongoing" => MaintenanceStage::Ongoing,
-        "postOngoingCustom" => MaintenanceStage::PostOngoingCustom,
-        "ended" => MaintenanceStage::Ended,
-        "resolved" => MaintenanceStage::Resolved,
-        _ => {
-            return Err(PlatformError::BadData(format!(
-                "Unknown scheduled maintenance stage: {stage_str}"
-            )));
-        }
-    };
-    let state_name = body
-        .get("stateName")
-        .and_then(Value::as_str)
-        .unwrap_or(stage_str)
-        .to_string();
-
-    let all_in_project = state.store.list_scheduled_maintenances(&project_id).await;
-    let outcome = transition_scheduled_maintenance(
-        &state,
-        record,
-        target_stage,
-        state_name,
-        &all_in_project,
-    )?;
-
-    for batch in &outcome.pause_batches {
-        state.store.set_monitors_paused(batch, true).await;
-    }
-    for batch in &outcome.release_batches {
-        state.store.set_monitors_paused(batch, false).await;
-    }
-    state
-        .store
-        .upsert_scheduled_maintenance(outcome.record.clone())
-        .await;
-
-    Ok(Json(json!({
-        "scheduledMaintenance": outcome.record,
-        "pauseBatchCount": outcome.pause_batches.len(),
-        "releaseBatchCount": outcome.release_batches.len(),
-        "pausedCount": outcome.pause_batches.iter().map(Vec::len).sum::<usize>(),
-        "releasedCount": outcome.release_batches.iter().map(Vec::len).sum::<usize>(),
-    })))
-}
-
 async fn maintenance_public_note_attachment(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(ids): Path<(String, String, String)>,
 ) -> Result<Response, PlatformError> {
-    maintenance_note_attachment(&state, &headers, ids, "ScheduledMaintenancePublicNote").await
+    record_attachment(
+        &state,
+        &headers,
+        ids,
+        AttachmentOwner::ScheduledMaintenancePublicNote,
+        "ScheduledMaintenancePublicNote",
+    )
+    .await
 }
 
 async fn maintenance_internal_note_attachment(
@@ -1792,41 +1901,14 @@ async fn maintenance_internal_note_attachment(
     headers: RequestHeaders,
     Path(ids): Path<(String, String, String)>,
 ) -> Result<Response, PlatformError> {
-    maintenance_note_attachment(&state, &headers, ids, "ScheduledMaintenanceInternalNote").await
-}
-
-/// A file of a note of `note_table`, read as the person asking: one they
-/// cannot read is not there (Node's note attachment routes).
-async fn maintenance_note_attachment(
-    state: &PlatformDomainState,
-    headers: &RequestHeaders,
-    (project_id, note_id, file_id): (String, String, String),
-    note_table: &str,
-) -> Result<Response, PlatformError> {
-    if !caller_reads_in_project(headers, &project_id, note_table)? {
-        return Err(PlatformError::NotFound(ATTACHMENT_NOT_FOUND.to_string()));
-    }
-    let key = format!("{note_id}:{file_id}");
-    for m in state.store.list_scheduled_maintenances(&project_id).await {
-        if let Some(bytes) = m.attachments.get(&key) {
-            return Ok((
-                StatusCode::OK,
-                [
-                    (
-                        header::CONTENT_TYPE,
-                        HeaderValue::from_static("application/octet-stream"),
-                    ),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        HeaderValue::from_static("attachment"),
-                    ),
-                ],
-                bytes.clone(),
-            )
-                .into_response());
-        }
-    }
-    Err(PlatformError::NotFound(ATTACHMENT_NOT_FOUND.to_string()))
+    record_attachment(
+        &state,
+        &headers,
+        ids,
+        AttachmentOwner::ScheduledMaintenanceInternalNote,
+        "ScheduledMaintenanceInternalNote",
+    )
+    .await
 }
 
 async fn maintenance_note_approve(
@@ -1981,7 +2063,7 @@ async fn resolve_public_form(
     let form = state
         .store
         .find_form_by_share_key(share_key)
-        .await
+        .await?
         .filter(|f| f.is_enabled)
         .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
     check_form_ip_allowlist(&form, headers)?;
@@ -1996,7 +2078,7 @@ async fn resolve_custom_domain_form(
     let form = state
         .store
         .find_form_by_custom_domain(&host)
-        .await
+        .await?
         .filter(|f| f.is_enabled)
         .ok_or_else(|| PlatformError::NotFound(FORM_NOT_AVAILABLE.to_string()))?;
     check_form_ip_allowlist(&form, headers)?;
@@ -2263,7 +2345,7 @@ async fn form_custom_domain_cname_verification(
     let host = host.strip_suffix('.').unwrap_or(&host);
     let token = token.trim().to_ascii_lowercase();
     let form = if token.len() == 36 && Uuid::parse_str(&token).is_ok() {
-        state.store.find_form_by_custom_domain(host).await
+        state.store.find_form_by_custom_domain(host).await?
     } else {
         None
     };
@@ -2302,7 +2384,7 @@ async fn submit_form_core(
         followers: BTreeMap::new(),
         stopped_emails: HashSet::new(),
     };
-    state.store.upsert_follow_up(follow_up).await;
+    state.store.upsert_follow_up(follow_up).await?;
 
     Ok(Json(json!({
         "submitted": true,
@@ -2353,7 +2435,7 @@ async fn staff_follow_up_get(
     let rec = state
         .store
         .get_follow_up(&record_type, &record_id)
-        .await
+        .await?
         .filter(|r| r.project_id == project_id)
         .ok_or_else(|| PlatformError::NotFound("Follow-up record not found.".to_string()))?;
     Ok(Json(json!({ "followUp": rec })))
@@ -2376,7 +2458,7 @@ async fn staff_follow_up_reply(
     let mut rec = state
         .store
         .get_follow_up(&record_type, &record_id)
-        .await
+        .await?
         .filter(|r| r.project_id == project_id)
         .ok_or_else(|| PlatformError::NotFound("Follow-up record not found.".to_string()))?;
     rec.replies.push(json!({
@@ -2385,7 +2467,7 @@ async fn staff_follow_up_reply(
         "message": message,
         "createdAt": state.config.now().to_rfc3339(),
     }));
-    state.store.upsert_follow_up(rec.clone()).await;
+    state.store.upsert_follow_up(rec.clone()).await?;
     Ok(Json(
         json!({ "replied": true, "replyCount": rec.replies.len() }),
     ))
@@ -2408,12 +2490,12 @@ async fn staff_follow_up_add_person(
     let mut rec = state
         .store
         .get_follow_up(&record_type, &record_id)
-        .await
+        .await?
         .filter(|r| r.project_id == project_id)
         .ok_or_else(|| PlatformError::NotFound("Follow-up record not found.".to_string()))?;
     let follower_id = Uuid::new_v4().to_string();
     rec.followers.insert(follower_id.clone(), email.to_string());
-    state.store.upsert_follow_up(rec).await;
+    state.store.upsert_follow_up(rec).await?;
     Ok(Json(json!({ "followerId": follower_id, "email": email })))
 }
 
@@ -2427,11 +2509,11 @@ async fn staff_follow_up_remove_person(
     let mut rec = state
         .store
         .get_follow_up(&record_type, &record_id)
-        .await
+        .await?
         .filter(|r| r.project_id == project_id)
         .ok_or_else(|| PlatformError::NotFound("Follow-up record not found.".to_string()))?;
     let removed = rec.followers.remove(&follower_id).is_some();
-    state.store.upsert_follow_up(rec).await;
+    state.store.upsert_follow_up(rec).await?;
     Ok(Json(
         json!({ "removed": removed, "followerId": follower_id }),
     ))
