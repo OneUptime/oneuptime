@@ -9,6 +9,7 @@
 
 mod incidents;
 mod oncall;
+mod records;
 
 pub use incidents::{NOT_A_PROJECT_MEMBER_ROLE_MESSAGE, PRIMARY_ROLE_TAKES_ONE_MESSAGE};
 pub use oncall::{
@@ -16,12 +17,14 @@ pub use oncall::{
     ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE, ON_CALL_POLICY_REQUIRED_MESSAGE,
     ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
 };
+pub use records::{MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
-use ou_db_pg::{DbError, HookRegistryError, PgHookRegistry, PgRow};
+use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
 use ou_model_hooks::js;
 use ou_schema_ir::PgTableDescriptor;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 
 /// The most rows Node reads of a project's list in one go (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: u32 = 10_000;
@@ -33,12 +36,28 @@ pub struct IncidentsHookDeps {
     /// Whether this server bills its projects (`BILLING_ENABLED`, Node's `IsBillingEnabled`):
     /// only then do a plan's limits hold.
     pub billing_enabled: bool,
+    /// The database the services' own statements run in: the numbers a new incident or
+    /// alert takes from its project in one statement (`ProjectService.takeNextNumber`), and
+    /// the "Created" notification a new one holds for its owners, let go once they are in.
+    /// Without it, no incident or alert can be created.
+    pub postgres: Option<PgPool>,
 }
 
 impl IncidentsHookDeps {
     /// What the hooks need on a server that bills its projects or not.
     pub fn new(billing_enabled: bool) -> Self {
-        Self { billing_enabled }
+        Self {
+            billing_enabled,
+            postgres: None,
+        }
+    }
+
+    /// These deps, with `pool` as the database the services' own statements run in: the
+    /// pool of the `PgService` the hooks are registered in.
+    #[must_use]
+    pub fn with_postgres(mut self, pool: PgPool) -> Self {
+        self.postgres = Some(pool);
+        self
     }
 }
 
@@ -49,6 +68,7 @@ pub fn register_model_hooks(
 ) -> Result<(), HookRegistryError> {
     incidents::register(registry, deps)?;
     oncall::register(registry, deps)?;
+    records::register(registry, deps)?;
     Ok(())
 }
 
@@ -105,6 +125,94 @@ fn is_uuid(text: &str) -> bool {
 /// A refusal in Node's words (`BadDataException`).
 fn refuse<T>(message: impl Into<String>) -> Result<T, DbError> {
     Err(DbError::BadData(message.into()))
+}
+
+/// The rows of `table_name` a read as OneUptime finds (`findBy` with `{ isRoot: true }`):
+/// `select`'s columns of at most `limit` of them, sorted by `sort` (a column and `ASC` or
+/// `DESC`).
+async fn find_rows(
+    ctx: HookContext<'_>,
+    table_name: &str,
+    query: Map<String, Value>,
+    select: Map<String, Value>,
+    sort: Option<(&str, &str)>,
+    limit: u32,
+) -> Result<Vec<PgRow>, DbError> {
+    let sort = sort.map(|(column, direction)| object([(column, json!(direction))]));
+    let found = ctx
+        .service
+        .find_by(
+            table(table_name)?,
+            query,
+            Some(&select),
+            sort.as_ref(),
+            0,
+            limit,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    Ok(found.rows)
+}
+
+/// The rows of `table_name` a read as OneUptime finds: `select`'s columns of the project's
+/// list, at most `LIMIT_PER_PROJECT` of them, sorted by `sort`.
+async fn read(
+    ctx: HookContext<'_>,
+    table_name: &str,
+    query: Map<String, Value>,
+    select: &[&str],
+    sort: Option<(&str, &str)>,
+) -> Result<Vec<PgRow>, DbError> {
+    find_rows(
+        ctx,
+        table_name,
+        query,
+        columns(select),
+        sort,
+        LIMIT_PER_PROJECT,
+    )
+    .await
+}
+
+/// Whether `user_id` is a member of the project `project_id` - one who accepted their
+/// invitation (`TeamMemberService.isUserMemberOfProject`).
+async fn is_project_member(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    user_id: &str,
+) -> Result<bool, DbError> {
+    let query = object([
+        ("projectId", json!(project_id)),
+        ("userId", json!(user_id)),
+        ("hasAcceptedInvitation", json!(true)),
+    ]);
+    let members = ctx
+        .service
+        .count_by(
+            table("TeamMember")?,
+            query,
+            None,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    Ok(members.count > 0)
+}
+
+/// A select of `columns`.
+fn columns(columns: &[&str]) -> Map<String, Value> {
+    columns
+        .iter()
+        .map(|column| ((*column).to_string(), json!(true)))
+        .collect()
+}
+
+/// The id `row` holds under `column`, "" for none.
+fn id_of(row: &PgRow, column: &str) -> String {
+    row.get(column)
+        .and_then(ou_db_pg::relation_id::read)
+        .unwrap_or_default()
 }
 
 /// The moment `value` holds as Node's `OneUptimeDate.fromString` reads it: text, trimmed, with

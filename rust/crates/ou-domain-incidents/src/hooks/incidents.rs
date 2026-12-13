@@ -1,7 +1,8 @@
 //! The hooks of incidents' models.
 
 use super::{
-    is_set, moment_of, object, project_of, refuse, table, IncidentsHookDeps, LIMIT_PER_PROJECT,
+    id_of, is_project_member, is_set, moment_of, object, project_of, read, refuse,
+    IncidentsHookDeps,
 };
 use crate::sla::IncidentSlaEngine;
 use crate::state::{StateDefinition, StateTimelineRecordKind, StateTimelineRow};
@@ -13,7 +14,7 @@ use ou_db_pg::{
     PgHookRegistry, PgRow,
 };
 use ou_model_hooks::js;
-use serde_json::{json, Map, Value};
+use serde_json::json;
 use std::sync::Arc;
 
 /// Registers the hooks of incidents' models.
@@ -81,18 +82,7 @@ impl ModelHooks for MemberHooks {
         // paths (commander auto-assignment, monitor criteria, episode roles) skip a person
         // who left before getting here; this is the backstop.
         if let Some(project_id) = project_of(data, create_by.props.tenant_id.as_deref()) {
-            let members = table("TeamMember")?;
-            let query = object([
-                ("projectId", json!(project_id)),
-                ("userId", json!(user_id)),
-                ("hasAcceptedInvitation", json!(true)),
-            ]);
-            let root = InteractionProps::root();
-            let count = ctx
-                .service
-                .count_by(members, query, None, &root, false)
-                .await?;
-            if count.count == 0 {
+            if !is_project_member(ctx, &project_id, &user_id).await? {
                 return refuse(NOT_A_PROJECT_MEMBER_ROLE_MESSAGE);
             }
         }
@@ -163,40 +153,6 @@ fn minutes_of(row: &PgRow, column: &str) -> Option<i64> {
     row.get(column)
         .and_then(|minutes| minutes.get("value").unwrap_or(minutes).as_f64())
         .map(|minutes| minutes as i64)
-}
-
-/// The rows a read as OneUptime finds.
-async fn read(
-    ctx: HookContext<'_>,
-    table_name: &str,
-    query: Map<String, Value>,
-    select: &[&str],
-    sort: Option<(&str, &str)>,
-) -> Result<Vec<PgRow>, DbError> {
-    let select: Map<String, Value> = select
-        .iter()
-        .map(|column| ((*column).to_string(), json!(true)))
-        .collect();
-    let sort = sort.map(|(column, direction)| object([(column, json!(direction))]));
-    let found = ctx
-        .service
-        .find_by(
-            table(table_name)?,
-            query,
-            Some(&select),
-            sort.as_ref(),
-            0,
-            LIMIT_PER_PROJECT,
-            &InteractionProps::root(),
-            false,
-        )
-        .await?;
-    Ok(found.rows)
-}
-
-/// The text `row` holds under `column`, "" for none.
-fn text_of(row: &PgRow, column: &str) -> String {
-    row.get(column).and_then(read_id).unwrap_or_default()
 }
 
 #[async_trait]
@@ -295,7 +251,7 @@ async fn start_from_rule(
     .await?
     .iter()
     .map(|state| StateDefinition {
-        id: text_of(state, "_id"),
+        id: id_of(state, "_id"),
         project_id: project_id.to_string(),
         name: String::new(),
         order: minutes_of(state, "order").and_then(|order| i32::try_from(order).ok()),
@@ -307,12 +263,12 @@ async fn start_from_rule(
     let rows: Vec<StateTimelineRow> = timeline
         .iter()
         .filter_map(|row| {
-            let state_id = text_of(row, "incidentStateId");
+            let state_id = id_of(row, "incidentStateId");
             let is_created_state = states
                 .iter()
                 .any(|state| state.id.eq_ignore_ascii_case(&state_id) && state.is_created_state);
             Some(StateTimelineRow {
-                id: text_of(row, "_id"),
+                id: id_of(row, "_id"),
                 project_id: project_id.to_string(),
                 record_kind: StateTimelineRecordKind::Incident,
                 record_id: incident_id.to_string(),

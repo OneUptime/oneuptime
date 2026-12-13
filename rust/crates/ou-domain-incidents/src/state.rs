@@ -618,6 +618,31 @@ pub fn is_resolved_among(states: &[StateDefinition], state_id: &str) -> bool {
         || matches!((state.order, resolved_order), (Some(order), Some(first)) if order >= first)
 }
 
+/// Whether a record in state `state_id` is acknowledged - or further along: resolved counts
+/// too - by the one rule (`AcknowledgedStateUtil.isAcknowledged`,
+/// Common/Utils/AcknowledgedState.ts): among the project's `states`, a state flagged
+/// acknowledged or resolved, or one placed at or after the first state flagged acknowledged
+/// or the first flagged resolved (`getStateListReachedBuiltIn`). A state the list does not
+/// have is not acknowledged.
+pub fn is_acknowledged_among(states: &[StateDefinition], state_id: &str) -> bool {
+    let id = state_id.trim().to_lowercase();
+    let Some(state) = states.iter().find(|s| s.id.to_lowercase() == id) else {
+        return false;
+    };
+    let first_flagged = |flagged: fn(&StateDefinition) -> bool| {
+        states
+            .iter()
+            .filter(|s| flagged(s))
+            .filter_map(|s| s.order)
+            .min()
+    };
+    let reached = |first: Option<i32>| matches!((state.order, first), (Some(order), Some(first)) if order >= first);
+    state.is_acknowledged_state
+        || state.is_resolved_state
+        || reached(first_flagged(|s| s.is_acknowledged_state))
+        || reached(first_flagged(|s| s.is_resolved_state))
+}
+
 /// Record kind participating in `StateTimelineEngine`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StateTimelineRecordKind {

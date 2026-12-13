@@ -6,14 +6,14 @@ use ou_app::database::{register_model_hooks, AppDatabase};
 use ou_app::datastores::Datastores;
 use ou_config::EnvSource;
 use ou_db_pg::{find_table, HookRegistryError, InteractionProps, PgHookRegistry};
-use serde_json::Map;
+use serde_json::{json, Map};
 
 use crate::support::{Services, TestResult, LIMIT};
 
 #[test]
 fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     let mut app = PgHookRegistry::new();
-    register_model_hooks(&mut app, false)?;
+    register_model_hooks(&mut app, false, None)?;
     let mut each_crates = PgHookRegistry::new();
     ou_model_hooks::register_model_hooks(
         &mut each_crates,
@@ -41,7 +41,7 @@ fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     // A model's hooks have one owner: registering a crate's again is refused
     // for every table it hooks.
     let mut again = app.clone();
-    match register_model_hooks(&mut again, true) {
+    match register_model_hooks(&mut again, true, None) {
         Ok(()) => assert!(app.is_empty()),
         Err(error) => assert!(matches!(error, HookRegistryError::AlreadyRegistered(_))),
     }
@@ -69,7 +69,7 @@ async fn every_service_is_built_from_one_config_on_the_apps_pool() -> TestResult
     assert!(config.audit_emitter.is_none());
     assert!(config.workflow_emitter.is_none());
     let mut hooks = PgHookRegistry::new();
-    register_model_hooks(&mut hooks, false)?;
+    register_model_hooks(&mut hooks, false, None)?;
     assert_eq!(config.hooks.table_names(), hooks.table_names());
 
     // The shared service runs the same hooks, on the app's database.
@@ -95,5 +95,54 @@ async fn every_service_is_built_from_one_config_on_the_apps_pool() -> TestResult
     assert!(config.realtime_emitter.is_none());
     assert_eq!(config.encryption_secret, "secret");
     assert!(config.previous_encryption_secret.is_none());
+    Ok(())
+}
+
+/// The incidents' hooks run on the app's own pool: an incident made through
+/// the shared service starts in its project's created state, with its
+/// project's next number, as Node's `IncidentService` gives it.
+#[tokio::test]
+async fn an_incident_made_through_the_shared_service_is_numbered_on_the_apps_pool() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[]);
+    let datastores = Datastores::connect(&env, LIMIT).await?;
+    let (project, created, severity) = (
+        "7d1e2f30-0000-4000-8000-000000000001",
+        "7d1e2f30-0000-4000-8000-000000000002",
+        "7d1e2f30-0000-4000-8000-000000000003",
+    );
+    for statement in [
+        format!(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ('{project}', 1, 'Acme', 'acme')"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState") VALUES ('{created}', 1, '{project}', 'Identified', 'identified', '#FF0000', 1, true, false, false)"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ('{severity}', 1, '{project}', 'Major', 'major', '#FF0000', 1)"#
+        ),
+    ] {
+        sqlx::query(&statement)
+            .execute(&datastores.postgres)
+            .await?;
+    }
+    let database = AppDatabase::new(&env, &datastores)?;
+    let incident = find_table("Incident").ok_or("the Incident table")?;
+    let data =
+        json!({"projectId": project, "title": "Checkout is down", "incidentSeverityId": severity});
+    let made = database
+        .service()
+        .create(
+            incident,
+            data.as_object().cloned().unwrap_or_default(),
+            &InteractionProps::root(),
+            vec![],
+        )
+        .await?
+        .record;
+    assert_eq!(made.get("currentIncidentStateId"), Some(&json!(created)));
+    assert_eq!(made.get("incidentNumber"), Some(&json!(1)));
     Ok(())
 }

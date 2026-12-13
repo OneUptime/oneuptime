@@ -5,3 +5,4 @@
 mod common;
 mod incidents;
 mod oncall;
+mod records;
