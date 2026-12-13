@@ -626,7 +626,6 @@ fn log_and_trace_pipelines_all_five_processors_each() -> TestResult {
                     mappings: vec![SeverityMapping {
                         match_value: "crit".into(),
                         severity_text: "Fatal".into(),
-                        severity_number: 21,
                     }],
                 },
                 LogPipelineProcessor::GrokParser {
@@ -639,6 +638,7 @@ fn log_and_trace_pipelines_all_five_processors_each() -> TestResult {
                     pair_delimiter: None,
                     kv_delimiter: None,
                     target_prefix: Some("kv.".into()),
+                    override_on_conflict: false,
                 },
             ],
         },
@@ -1323,6 +1323,7 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
                     pair_delimiter: Some("|".into()),
                     kv_delimiter: Some(":".into()),
                     target_prefix: None,
+                    override_on_conflict: false,
                 },
             ],
         },
@@ -1702,6 +1703,7 @@ async fn pipelines_cache_debug_error_and_remaining_processor_branches() -> TestR
                 pair_delimiter: None,
                 kv_delimiter: None,
                 target_prefix: None,
+                override_on_conflict: false,
             },
         ],
     }];
@@ -2062,7 +2064,6 @@ fn pipelines_complete_operator_processor_and_scrub_polish() -> TestResult {
                 mappings: vec![SeverityMapping {
                     match_value: "NO_MATCH".into(),
                     severity_text: "ERROR".into(),
-                    severity_number: 17,
                 }],
             },
             LogPipelineProcessor::CategoryProcessor {
@@ -2082,6 +2083,7 @@ fn pipelines_complete_operator_processor_and_scrub_polish() -> TestResult {
                 pair_delimiter: None,
                 kv_delimiter: None,
                 target_prefix: None,
+                override_on_conflict: false,
             },
         ],
     }];

@@ -7,8 +7,8 @@
 //! log payloads.
 
 use crate::otlp_codec::{
-    compute_is_entry_span, format_ch_datetime, normalize_severity_text, LogItemV3, MetricItemV3,
-    ScrubRuleValueCountV1, SecurityAddressVaultV1, SecurityUserVaultV1, SpanItemV3,
+    compute_is_entry_span, format_ch_datetime, LogItemV3, MetricItemV3, ScrubRuleValueCountV1,
+    SecurityAddressVaultV1, SecurityUserVaultV1, SpanItemV3,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Timelike, Utc};
@@ -938,7 +938,13 @@ pub fn compared_scrub_rule_key(key: &str) -> String {
 /// trims, which are Rust's white space but the next-line control, and the
 /// byte order mark.
 pub fn trim_js(text: &str) -> &str {
-    text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+    text.trim_matches(is_js_whitespace)
+}
+
+/// Whether JavaScript's `\s` and `trim()` take a character as white space:
+/// Unicode's, but for U+0085, and U+FEFF.
+pub fn is_js_whitespace(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
 struct BuiltInScrubRegexes {
@@ -1696,12 +1702,11 @@ pub struct CategoryRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeverityMapping {
-    /// Source attribute value to match.
+    /// The attribute's value it matches, whatever the case of either.
     pub match_value: String,
-    /// Target severity text (`"INFO"`, `"WARN"`, `"ERROR"`, ...).
+    /// The severity it sets, read as Node reads a severity's text
+    /// ([`normalize_log_severity`]): `crit` sets Error and its number, 17.
     pub severity_text: String,
-    /// Target OTel severity number (`0..=24`).
-    pub severity_number: i32,
 }
 
 /// All 5 `LogPipelineProcessor` variants.
@@ -1752,6 +1757,9 @@ pub enum LogPipelineProcessor {
         kv_delimiter: Option<String>,
         /// Optional prefix prepended to parsed keys.
         target_prefix: Option<String>,
+        /// Overwrite an attribute the log already carries (Node's default: no,
+        /// so a line cannot replace what ingest set, such as its device).
+        override_on_conflict: bool,
     },
 }
 
@@ -1837,66 +1845,292 @@ fn grok_macro_pattern(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Parses `key=value` pairs (handling quoted values) from `text`.
+/// The key-value delimiter a processor that names none uses (`DEFAULT_KEY_VALUE_DELIMITER`).
+pub const DEFAULT_KEY_VALUE_DELIMITER: &str = "=";
+/// The longest line parsed into pairs, in UTF-16 units (`MAX_KEY_VALUE_INPUT_LENGTH`).
+pub const MAX_KEY_VALUE_INPUT_LENGTH: usize = 32_768;
+/// The most pairs one line adds (`MAX_KEY_VALUE_PAIRS`).
+pub const MAX_KEY_VALUE_PAIRS: usize = 100;
+/// The longest key kept; a longer one is skipped (`MAX_KEY_VALUE_KEY_LENGTH`).
+pub const MAX_KEY_VALUE_KEY_LENGTH: usize = 256;
+/// The longest value kept whole, in UTF-16 units; a longer one is cut
+/// (`MAX_KEY_VALUE_VALUE_LENGTH`).
+pub const MAX_KEY_VALUE_VALUE_LENGTH: usize = 4096;
+/// The longest delimiter a processor takes, in UTF-16 units
+/// (`MAX_KEY_VALUE_DELIMITER_LENGTH`).
+pub const MAX_KEY_VALUE_DELIMITER_LENGTH: usize = 8;
+
+/// A key=value processor's delimiter as Node takes it (`readDelimiter`):
+/// none, or text of 1 to 8 characters with no quote or backslash; anything
+/// else is refused with what Node tells the person who configured it.
+fn read_delimiter(value: Option<&str>, name: &str) -> Result<Option<String>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_empty() {
+        return Err(format!("{name} cannot be empty."));
+    }
+    if value.encode_utf16().count() > MAX_KEY_VALUE_DELIMITER_LENGTH {
+        return Err(format!(
+            "{name} cannot be longer than {MAX_KEY_VALUE_DELIMITER_LENGTH} characters."
+        ));
+    }
+    if value.contains(['"', '\'', '\\']) {
+        return Err(format!(
+            "{name} cannot contain quotes or backslashes - those mark quoted values."
+        ));
+    }
+    Ok(Some(value.to_string()))
+}
+
+/// A key=value processor's delimiters, checked and filled in as Node's
+/// `resolveKeyValueParserOptions` does: the pair delimiter (none splits on
+/// any run of white space) and the key-value delimiter (`=` by default).
+/// Delimiters that do not validate are refused with Node's words, and the
+/// processor does not run.
+pub fn resolve_key_value_parser_options(
+    pair_delimiter: Option<&str>,
+    key_value_delimiter: Option<&str>,
+) -> Result<(Option<String>, String), String> {
+    let pair = read_delimiter(pair_delimiter, "Pair delimiter")?;
+    let key_value = read_delimiter(key_value_delimiter, "Key-value delimiter")?
+        .unwrap_or_else(|| DEFAULT_KEY_VALUE_DELIMITER.to_string());
+    if key_value.chars().all(is_js_whitespace) {
+        return Err(
+            "Key-value delimiter must contain a visible character, such as = or :.".to_string(),
+        );
+    }
+    if let Some(pair) = &pair {
+        if *pair == key_value {
+            return Err("Pair delimiter and key-value delimiter must be different.".to_string());
+        }
+        if pair.contains(key_value.as_str()) || key_value.contains(pair.as_str()) {
+            return Err(
+                "Pair delimiter and key-value delimiter cannot contain one another.".to_string(),
+            );
+        }
+    }
+    Ok((pair, key_value))
+}
+
+/// Whether a UTF-16 unit is white space as JavaScript's `\s` reads it.
+fn is_js_whitespace_unit(unit: u16) -> bool {
+    char::from_u32(u32::from(unit)).is_some_and(is_js_whitespace)
+}
+
+/// Whether `text` holds `needle` at `at`, in UTF-16 units (`startsWith`).
+fn starts_with_at(text: &[u16], needle: &[u16], at: usize) -> bool {
+    text.get(at..at + needle.len()) == Some(needle)
+}
+
+/// Whether a character may be in a key (`KEY_CHARACTER_REGEX`).
+fn is_key_character(unit: u16) -> bool {
+    u8::try_from(unit).is_ok_and(|byte| byte.is_ascii_alphanumeric() || b"_.@-".contains(&byte))
+}
+
+/// Whether text is a whole key (`KEY_REGEX`): a letter or underscore, then
+/// letters, digits and `. _ - @`.
+fn is_key(text: &[u16]) -> bool {
+    let Some((&first, rest)) = text.split_first() else {
+        return false;
+    };
+    u8::try_from(first).is_ok_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && rest.iter().all(|unit| is_key_character(*unit))
+}
+
+/// The key a token stands for, or none (`toKey`): the token, or the key it
+/// ends in once what is glued to its front is let go (`<30>device_name`).
+fn to_key(raw_key: &[u16]) -> Option<String> {
+    let mut key = raw_key;
+    if !is_key(key) {
+        let start = key
+            .iter()
+            .rposition(|unit| !is_key_character(*unit))
+            .map_or(0, |at| at + 1);
+        key = &key[start..];
+        if !is_key(key) {
+            return None;
+        }
+    }
+    (key.len() <= MAX_KEY_VALUE_KEY_LENGTH).then(|| String::from_utf16_lossy(key))
+}
+
+/// A value cut to [`MAX_KEY_VALUE_VALUE_LENGTH`] units, never between the
+/// halves of a surrogate pair (`capValue`).
+fn cap_value(value: &[u16]) -> String {
+    if value.len() <= MAX_KEY_VALUE_VALUE_LENGTH {
+        return String::from_utf16_lossy(value);
+    }
+    let mut end = MAX_KEY_VALUE_VALUE_LENGTH;
+    if (0xd800..=0xdbff).contains(&value[end - 1]) {
+        end -= 1;
+    }
+    String::from_utf16_lossy(&value[..end])
+}
+
+/// A quoted value whose opening quote is read, unescaped (`\"` and `\\`),
+/// and where it ends: past its closing quote, or at the end of a line cut
+/// off before one (`readQuotedValue`).
+fn read_quoted_value(text: &[u16], start: usize, quote: u16) -> (Vec<u16>, usize) {
+    let backslash = u16::from(b'\\');
+    let mut value = Vec::new();
+    let mut index = start;
+    while index < text.len() {
+        let unit = text[index];
+        if unit == backslash {
+            if let Some(&next) = text.get(index + 1) {
+                if next == quote || next == backslash {
+                    value.push(next);
+                    index += 2;
+                    continue;
+                }
+            }
+        }
+        if unit == quote {
+            return (value, index + 1);
+        }
+        value.push(unit);
+        index += 1;
+    }
+    (value, index)
+}
+
+/// Trims JavaScript white space off UTF-16 text (`trim`).
+fn trim_js_units(text: &[u16]) -> &[u16] {
+    let start = text
+        .iter()
+        .position(|unit| !is_js_whitespace_unit(*unit))
+        .unwrap_or(text.len());
+    let end = text
+        .iter()
+        .rposition(|unit| !is_js_whitespace_unit(*unit))
+        .map_or(start, |at| at + 1);
+    &text[start..end]
+}
+
+/// A line's key=value pairs in the order they come, as Node's
+/// `parseKeyValuePairs` reads them: pairs between runs of white space or
+/// the pair delimiter, a key's first value, quoted values unescaped, at most
+/// [`MAX_KEY_VALUE_PAIRS`]; none for a line too long, or delimiters that do
+/// not validate ([`resolve_key_value_parser_options`]).
 pub fn parse_key_value_pairs(
     text: &str,
     pair_delimiter: Option<&str>,
     kv_delimiter: Option<&str>,
 ) -> Vec<(String, String)> {
-    let kv_sep = kv_delimiter.filter(|s| !s.is_empty()).unwrap_or("=");
-    let mut pairs = Vec::new();
-
-    let tokens: Vec<String> = if let Some(delim) = pair_delimiter.filter(|s| !s.is_empty()) {
-        text.split(delim).map(ToString::to_string).collect()
-    } else {
-        split_kv_whitespace_respecting_quotes(text)
+    let Ok((pair_delimiter, key_value_delimiter)) =
+        resolve_key_value_parser_options(pair_delimiter, kv_delimiter)
+    else {
+        return Vec::new();
     };
+    let input: Vec<u16> = text.encode_utf16().collect();
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if input.is_empty() || input.len() > MAX_KEY_VALUE_INPUT_LENGTH {
+        return pairs;
+    }
+    let pair: Option<Vec<u16>> = pair_delimiter.map(|pair| pair.encode_utf16().collect());
+    let key_value: Vec<u16> = key_value_delimiter.encode_utf16().collect();
+    let length = input.len();
+    let pair_delimiter_length_at = |at: usize| -> usize {
+        match &pair {
+            None => usize::from(
+                input
+                    .get(at)
+                    .is_some_and(|unit| is_js_whitespace_unit(*unit)),
+            ),
+            Some(pair) if starts_with_at(&input, pair, at) => pair.len(),
+            Some(_) => 0,
+        }
+    };
+    let is_whitespace_at = |at: usize| {
+        input
+            .get(at)
+            .is_some_and(|unit| is_js_whitespace_unit(*unit))
+    };
+    let quotes = [u16::from(b'"'), u16::from(b'\'')];
 
-    for tok in tokens {
-        let trimmed = tok.trim();
-        if let Some(idx) = trimmed.find(kv_sep) {
-            let k = trimmed[..idx].trim();
-            let raw_v = trimmed[idx + kv_sep.len()..].trim();
-            let v = raw_v
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .or_else(|| raw_v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-                .unwrap_or(raw_v);
-            if !k.is_empty() {
-                pairs.push((k.to_string(), v.to_string()));
+    let mut index = 0;
+    while index < length && pairs.len() < MAX_KEY_VALUE_PAIRS {
+        // Past separators, and with a delimiter the white space around it.
+        loop {
+            let delimiter_length = pair_delimiter_length_at(index);
+            if delimiter_length > 0 {
+                index += delimiter_length;
+            } else if pair.is_some() && is_whitespace_at(index) {
+                index += 1;
+            } else {
+                break;
             }
         }
-    }
-    pairs
-}
+        if index >= length {
+            break;
+        }
 
-fn split_kv_whitespace_respecting_quotes(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    for ch in text.chars() {
-        match quote {
-            Some(q) if ch == q => {
-                quote = None;
-                cur.push(ch);
+        // The key runs to the key-value delimiter, unless the token ends first.
+        let key_start = index;
+        let mut key_value_at = None;
+        while index < length {
+            if starts_with_at(&input, &key_value, index) {
+                key_value_at = Some(index);
+                break;
             }
-            Some(_) => cur.push(ch),
-            None if ch == '"' || ch == '\'' => {
-                quote = Some(ch);
-                cur.push(ch);
+            if pair_delimiter_length_at(index) > 0 {
+                break;
             }
-            None if ch.is_whitespace() => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
+            index += 1;
+        }
+        // A token with no key-value delimiter: free text, skipped.
+        let Some(key_value_at) = key_value_at else {
+            continue;
+        };
+        let raw_key = &input[key_start..key_value_at];
+        index = key_value_at + key_value.len();
+        if pair.is_some() {
+            while index < length && pair_delimiter_length_at(index) == 0 && is_whitespace_at(index)
+            {
+                index += 1;
+            }
+        }
+
+        let value = match input.get(index) {
+            Some(quote) if quotes.contains(quote) => {
+                let (value, end) = read_quoted_value(&input, index + 1, *quote);
+                index = end;
+                // What is glued to the closing quote is not part of it.
+                while index < length && pair_delimiter_length_at(index) == 0 {
+                    index += 1;
+                }
+                value
+            }
+            _ => {
+                let value_start = index;
+                while index < length && pair_delimiter_length_at(index) == 0 {
+                    index += 1;
+                }
+                let value = &input[value_start..index];
+                if pair.is_some() {
+                    trim_js_units(value).to_vec()
+                } else {
+                    value.to_vec()
                 }
             }
-            None => cur.push(ch),
+        };
+
+        let raw_key = if pair.is_some() {
+            trim_js_units(raw_key)
+        } else {
+            raw_key
+        };
+        let Some(key) = to_key(raw_key) else {
+            continue;
+        };
+        // A key's first value: a later one never replaces it.
+        if pairs.iter().any(|(seen, _)| *seen == key) {
+            continue;
         }
+        pairs.push((key, cap_value(&value)));
     }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
+    pairs
 }
 
 /// Log pipeline execution engine.
@@ -1928,31 +2162,32 @@ impl LogPipelineService {
                 target_key,
                 preserve_source,
                 override_on_conflict,
-            } => {
-                let Some(val) = log.attributes.get(source_key).cloned() else {
-                    return;
-                };
-                if !override_on_conflict && log.attributes.contains_key(target_key) {
-                    return;
-                }
-                log.attributes.insert(target_key.clone(), val);
-                if !preserve_source && source_key != target_key {
-                    log.attributes.remove(source_key);
-                }
-            }
+            } => remap_attribute(
+                &mut log.attributes,
+                source_key,
+                target_key,
+                *preserve_source,
+                *override_on_conflict,
+            ),
             LogPipelineProcessor::SeverityRemapper {
                 source_key,
                 mappings,
             } => {
-                let src = log.get_field(source_key);
-                for m in mappings {
-                    if m.match_value == src {
-                        let (sev_text, sev_num) =
-                            normalize_severity_text(&m.severity_text, m.severity_number);
-                        log.severity_text = sev_text;
-                        log.severity_number = sev_num;
-                        break;
-                    }
+                // The attribute's value, whatever its case (`applySeverityRemapper`).
+                let Some(source) = log.attributes.get(source_key) else {
+                    return;
+                };
+                let source = source.to_lowercase();
+                let Some(mapping) = mappings
+                    .iter()
+                    .find(|mapping| mapping.match_value.to_lowercase() == source)
+                else {
+                    return;
+                };
+                // A severity no log has changes nothing.
+                if let Some((text, number)) = normalize_log_severity(&mapping.severity_text) {
+                    log.severity_text = text.to_string();
+                    log.severity_number = number;
                 }
             }
             LogPipelineProcessor::CategoryProcessor {
@@ -1972,13 +2207,9 @@ impl LogPipelineService {
                 pattern,
                 target_prefix,
             } => {
-                let src_field = if source.trim().is_empty() {
-                    "body"
-                } else {
-                    source.trim()
-                };
-                let src_val = log.get_field(src_field);
-                if src_val.is_empty() {
+                let pattern = trim_js(pattern);
+                let src_val = log.get_field(source_field(source));
+                if pattern.is_empty() || src_val.is_empty() {
                     return;
                 }
                 let Some(compiled) = compile_grok_pattern(pattern) else {
@@ -1989,16 +2220,13 @@ impl LogPipelineService {
                 if !caps.is_match() {
                     return;
                 }
-                let prefix = target_prefix.as_deref().unwrap_or("");
+                let prefix = normalize_target_prefix(target_prefix.as_deref());
                 for name in &compiled.group_names {
                     if let Some(span) = caps.get_group_by_name(name) {
-                        let key = if prefix.is_empty() {
-                            name.clone()
-                        } else {
-                            format!("{prefix}{name}")
-                        };
-                        log.attributes
-                            .insert(key, src_val[span.start..span.end].to_string());
+                        log.attributes.insert(
+                            format!("{prefix}{name}"),
+                            src_val[span.start..span.end].to_string(),
+                        );
                     }
                 }
             }
@@ -2007,31 +2235,174 @@ impl LogPipelineService {
                 pair_delimiter,
                 kv_delimiter,
                 target_prefix,
+                override_on_conflict,
             } => {
-                let src_field = if source.trim().is_empty() {
-                    "body"
-                } else {
-                    source.trim()
-                };
-                let src_val = log.get_field(src_field);
+                let src_val = log.get_field(source_field(source));
                 if src_val.is_empty() {
                     return;
                 }
-                let prefix = target_prefix.as_deref().unwrap_or("");
+                let prefix = normalize_target_prefix(target_prefix.as_deref());
+                let mut parsed = std::collections::HashSet::new();
                 for (k, v) in parse_key_value_pairs(
                     &src_val,
                     pair_delimiter.as_deref(),
                     kv_delimiter.as_deref(),
                 ) {
-                    let key = if prefix.is_empty() {
-                        k
-                    } else {
-                        format!("{prefix}{k}")
-                    };
+                    let key = format!("{prefix}{k}");
+                    // The first value of a key the line repeats; and what the log
+                    // already carries, unless told to overwrite it.
+                    let repeated = !parsed.insert(key.clone());
+                    if repeated || (!override_on_conflict && log.attributes.contains_key(&key)) {
+                        continue;
+                    }
                     log.attributes.insert(key, v);
                 }
             }
         }
+    }
+}
+
+/// The field a parser reads: the body, unless it names another.
+fn source_field(source: &str) -> &str {
+    match trim_js(source) {
+        "" => "body",
+        named => named,
+    }
+}
+
+/// A parser's prefix as Node makes it a namespace (`normalizeTargetPrefix`):
+/// `http` and `status` make `http.status`, while `http_` keeps its own
+/// separator, as `.`, `-` and `:` do.
+pub fn normalize_target_prefix(target_prefix: Option<&str>) -> String {
+    let prefix = trim_js(target_prefix.unwrap_or_default());
+    if prefix.is_empty() || prefix.ends_with(['.', '_', '-', ':']) {
+        prefix.to_string()
+    } else {
+        format!("{prefix}.")
+    }
+}
+
+/// Moves or copies an attribute as Node's remappers do: nothing when the
+/// source is not there or, unless told to overwrite, the target is; the
+/// source let go unless kept, even when it is the target.
+fn remap_attribute(
+    attributes: &mut BTreeMap<String, String>,
+    source_key: &str,
+    target_key: &str,
+    preserve_source: bool,
+    override_on_conflict: bool,
+) {
+    let Some(value) = attributes.get(source_key).cloned() else {
+        return;
+    };
+    if !override_on_conflict && attributes.contains_key(target_key) {
+        return;
+    }
+    attributes.insert(target_key.to_string(), value);
+    if !preserve_source {
+        attributes.remove(source_key);
+    }
+}
+
+/// The words Node reads a severity's text as beside `TRACE`..`FATAL`, their
+/// `2`..`4` steps and slog's offsets (`LOG_SEVERITY_NUMBER_BY_TEXT`).
+const LOG_SEVERITY_WORDS: [(&str, i32); 35] = [
+    ("FINEST", 1),
+    ("VERBOSE", 5),
+    ("FINER", 5),
+    ("FINE", 6),
+    ("CONFIG", 7),
+    ("INFORMATION", 9),
+    ("INFORMATIONAL", 9),
+    ("WARNING", 13),
+    ("SEVERE", 17),
+    ("DPANIC", 18),
+    ("PANIC", 21),
+    ("NOTICE", 10),
+    ("ERR", 17),
+    ("CRIT", 18),
+    ("ALERT", 19),
+    ("EMERG", 21),
+    ("EMERGENCY", 21),
+    ("CRITICAL", 21),
+    ("TRC", 1),
+    ("TRCE", 1),
+    ("VRB", 5),
+    ("DBG", 5),
+    ("DBUG", 5),
+    ("INF", 9),
+    ("NOTE", 9),
+    ("WRN", 13),
+    ("EROR", 17),
+    ("FAIL", 17),
+    ("FTL", 21),
+    ("PNC", 21),
+    ("TRAC", 1),
+    ("DEBU", 5),
+    ("ERRO", 17),
+    ("FATA", 21),
+    ("PANI", 21),
+];
+
+/// The severity number Node reads an upper-cased severity text as
+/// (`logSeverityNumberFromText`); 0 for none.
+pub fn log_severity_number_from_text(upper: &str) -> i32 {
+    if let Some((_, number)) = LOG_SEVERITY_WORDS.iter().find(|(word, _)| *word == upper) {
+        return *number;
+    }
+    // TRACE..FATAL, and each one's 2 to 4: its second to fourth steps.
+    let levels = [
+        ("TRACE", 1),
+        ("DEBUG", 5),
+        ("INFO", 9),
+        ("WARN", 13),
+        ("ERROR", 17),
+        ("FATAL", 21),
+    ];
+    for (level, first) in levels {
+        for step in 0..4 {
+            let word = match step {
+                0 => level.to_string(),
+                step => format!("{level}{}", step + 1),
+            };
+            if upper == word {
+                return first + step;
+            }
+        }
+    }
+    // Slog's DEBUG-4..ERROR+7: the level's offset from INFO's 9.
+    let offsets: [(&str, i32, &[i32]); 4] = [
+        ("DEBUG", -4, &[-4, -3, -2, -1, 1, 2, 3]),
+        ("INFO", 0, &[1, 2, 3]),
+        ("WARN", 4, &[1, 2, 3]),
+        ("ERROR", 8, &[1, 2, 3, 4, 5, 6, 7]),
+    ];
+    for (name, level, allowed) in offsets {
+        for offset in allowed {
+            let sign = if *offset > 0 { "+" } else { "" };
+            if upper == format!("{name}{sign}{offset}") {
+                return level + offset + 9;
+            }
+        }
+    }
+    0
+}
+
+/// A severity's text as Node's remapper reads it (`normalizeLogSeverity`):
+/// its `LogSeverity` and that severity's number; none for text no log has.
+pub fn normalize_log_severity(text: &str) -> Option<(&'static str, i32)> {
+    let upper = trim_js(text).to_uppercase();
+    if upper == "UNSPECIFIED" {
+        return Some(("Unspecified", 0));
+    }
+    match log_severity_number_from_text(&upper) {
+        1..=4 => Some(("Trace", 1)),
+        5..=8 => Some(("Debug", 5)),
+        9..=12 => Some(("Information", 9)),
+        13..=16 => Some(("Warning", 13)),
+        17..=20 => Some(("Error", 17)),
+        21..=24 => Some(("Fatal", 21)),
+        _ => None,
     }
 }
 
@@ -2170,32 +2541,28 @@ impl TracePipelineService {
                 target_key,
                 preserve_source,
                 override_on_conflict,
-            } => {
-                let Some(val) = span.attributes.get(source_key).cloned() else {
-                    return;
-                };
-                if !override_on_conflict && span.attributes.contains_key(target_key) {
-                    return;
-                }
-                span.attributes.insert(target_key.clone(), val);
-                if !preserve_source && source_key != target_key {
-                    span.attributes.remove(source_key);
-                }
-            }
+            } => remap_attribute(
+                &mut span.attributes,
+                source_key,
+                target_key,
+                *preserve_source,
+                *override_on_conflict,
+            ),
             TracePipelineProcessor::SpanNameRemapper {
                 source_key,
                 mappings,
             } => {
+                // The span's name, or an attribute; nothing without one.
                 let src = if source_key == "name" {
-                    span.name.clone().unwrap_or_default()
+                    span.name.clone()
                 } else {
-                    span.attributes.get(source_key).cloned().unwrap_or_default()
+                    span.attributes.get(source_key).cloned()
                 };
-                for m in mappings {
-                    if m.match_value == src {
-                        span.name = Some(m.new_name.clone());
-                        break;
-                    }
+                let Some(src) = src else {
+                    return;
+                };
+                if let Some(m) = mappings.iter().find(|m| m.match_value == src) {
+                    span.name = Some(m.new_name.clone());
                 }
             }
             TracePipelineProcessor::StatusRemapper {
@@ -2219,16 +2586,17 @@ impl TracePipelineService {
                 source_key,
                 mappings,
             } => {
+                // The span's kind, or an attribute; nothing without one.
                 let src = if source_key == "kind" {
-                    span.kind.clone().unwrap_or_default()
+                    span.kind.clone()
                 } else {
-                    span.attributes.get(source_key).cloned().unwrap_or_default()
+                    span.attributes.get(source_key).cloned()
                 };
-                for m in mappings {
-                    if m.match_value == src {
-                        span.kind = Some(m.kind.clone());
-                        break;
-                    }
+                let Some(src) = src else {
+                    return;
+                };
+                if let Some(m) = mappings.iter().find(|m| m.match_value == src) {
+                    span.kind = Some(m.kind.clone());
                 }
             }
             TracePipelineProcessor::CategoryProcessor {
@@ -2312,6 +2680,17 @@ pub enum MetricFilterConditionType {
     IsEmpty,
     /// Attribute value is present and non-empty.
     IsNotEmpty,
+    /// The text does not hold the value.
+    NotContains,
+    /// The text starts with the value.
+    StartsWith,
+    /// The text ends with the value.
+    EndsWith,
+    /// The text holds what the built-in scrub pattern the value names finds
+    /// (email, creditCard, ssn, phoneNumber, ipAddress, postalCode, coordinates).
+    MatchesPatternType,
+    /// A check or condition Node does not know: never holds.
+    Never,
 }
 
 /// Single filter predicate on a `MetricPipelineRule`.
@@ -2419,7 +2798,10 @@ impl MetricPipelineRuleService {
         }
 
         if dirty_keys {
-            row.attribute_keys = row.attributes.keys().cloned().collect();
+            // In JavaScript's order: by UTF-16 code unit.
+            let mut keys: Vec<String> = row.attributes.keys().cloned().collect();
+            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            row.attribute_keys = keys;
         }
         Some(row)
     }
@@ -2458,8 +2840,11 @@ impl MetricPipelineRuleService {
                     rule.rename_from_key.as_deref().filter(|s| !s.is_empty()),
                     rule.rename_to_key.as_deref().filter(|s| !s.is_empty()),
                 ) {
-                    if let Some(val) = row.attributes.remove(from) {
+                    // Written under the new key, then the old one let go: a rule
+                    // that renames a key to itself removes it, as Node's does.
+                    if let Some(val) = row.attributes.get(from).cloned() {
                         row.attributes.insert(to.to_string(), val);
+                        row.attributes.remove(from);
                         *dirty_keys = true;
                     }
                 }
@@ -2512,42 +2897,72 @@ impl MetricPipelineRuleService {
         }
     }
 
+    /// Whether a filter holds for a row, as Node's `evaluateFilter` asks it.
     fn eval_condition(row: &MetricItemV3, filter: &MetricRuleFilter) -> bool {
-        let (present, val) = match filter.check_on {
-            MetricFilterCheckOn::MetricName => (true, row.name.as_str()),
+        use MetricFilterConditionType as Condition;
+        let val = match filter.check_on {
+            MetricFilterCheckOn::MetricName => row.name.as_str(),
             MetricFilterCheckOn::Attribute => {
                 let Some(key) = filter
                     .attribute_key
                     .as_deref()
-                    .map(str::trim)
+                    .map(trim_js)
                     .filter(|s| !s.is_empty())
                 else {
                     return false;
                 };
-                match row.attributes.get(key) {
-                    Some(v) => (true, v.as_str()),
-                    None => (false, ""),
+                let value = row.attributes.get(key);
+                match filter.condition_type {
+                    Condition::IsPresent => return value.is_some(),
+                    Condition::IsNotPresent => return value.is_none(),
+                    Condition::IsEmpty => return value.is_none_or(String::is_empty),
+                    Condition::IsNotEmpty => return value.is_some_and(|v| !v.is_empty()),
+                    _ => {}
                 }
+                let Some(value) = value else {
+                    return false;
+                };
+                value.as_str()
             }
         };
-
         let target = filter.value.as_deref().unwrap_or("");
         match filter.condition_type {
-            MetricFilterConditionType::IsPresent => present,
-            MetricFilterConditionType::IsNotPresent => !present,
-            MetricFilterConditionType::IsEmpty => !present || val.is_empty(),
-            MetricFilterConditionType::IsNotEmpty => present && !val.is_empty(),
-            MetricFilterConditionType::Equals => present && val == target,
-            MetricFilterConditionType::NotEquals => present && val != target,
-            MetricFilterConditionType::Contains => present && val.contains(target),
-            MetricFilterConditionType::MatchesRegex => {
-                present && Regex::new(target).is_ok_and(|re| re.is_match(val))
-            }
-            MetricFilterConditionType::DoesNotMatchRegex => {
-                present && Regex::new(target).is_ok_and(|re| !re.is_match(val))
-            }
+            Condition::Equals => val == target,
+            Condition::NotEquals => val != target,
+            Condition::Contains => val.contains(target),
+            Condition::NotContains => !val.contains(target),
+            Condition::StartsWith => val.starts_with(target),
+            Condition::EndsWith => val.ends_with(target),
+            Condition::MatchesRegex => Regex::new(target).is_ok_and(|re| re.is_match(val)),
+            Condition::DoesNotMatchRegex => Regex::new(target).is_ok_and(|re| !re.is_match(val)),
+            Condition::MatchesPatternType => builtin_pattern_holds(target, val),
+            // Asked of a metric's name, which is always there, Node compares
+            // none of these.
+            Condition::IsPresent
+            | Condition::IsNotPresent
+            | Condition::IsEmpty
+            | Condition::IsNotEmpty
+            | Condition::Never => false,
         }
     }
+}
+
+/// Whether the built-in scrub pattern `pattern_type` names finds something
+/// in `value` (`holdsPatternType`): only those that find a value's own
+/// shape, never in empty text.
+fn builtin_pattern_holds(pattern_type: &str, value: &str) -> bool {
+    let builtins = builtin_scrub_regexes();
+    let regex = match pattern_type {
+        "email" => &builtins.email,
+        "creditCard" => &builtins.credit_card,
+        "ssn" => &builtins.ssn,
+        "phoneNumber" => &builtins.phone,
+        "ipAddress" => &builtins.ip,
+        "postalCode" => &builtins.postal_code,
+        "coordinates" => &builtins.coordinates,
+        _ => return false,
+    };
+    !value.is_empty() && regex.as_ref().is_some_and(|re| re.is_match(value))
 }
 
 // ============================================================================
