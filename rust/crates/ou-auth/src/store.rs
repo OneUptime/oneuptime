@@ -71,12 +71,6 @@ pub struct UserRecord {
     pub is_master_admin: bool,
     /// Whether the account has 2FA enabled.
     pub enable_two_factor_auth: bool,
-    /// Active verified TOTP base32 secret (if enrolled).
-    pub totp_secret: Option<String>,
-    /// Pending unverified TOTP base32 secret (during enrolment).
-    pub pending_totp_secret: Option<String>,
-    /// SHA-256 hashes of unused backup codes.
-    pub backup_code_hashes: Vec<String>,
     /// The password reset (or set-password) link's token, as Node keeps it:
     /// its hash (`HashedString.hashValue` with the encryption secret), never
     /// the token the email carries.
@@ -91,7 +85,7 @@ pub struct UserRecord {
     pub magic_link_expires_at: Option<DateTime<Utc>>,
 }
 
-/// An account's password hash, second-factor secrets, backup codes and emailed tokens are not printed.
+/// An account's password hash and emailed tokens are not printed.
 impl std::fmt::Debug for UserRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UserRecord")
@@ -104,6 +98,46 @@ impl std::fmt::Debug for UserRecord {
             .field("enable_two_factor_auth", &self.enable_two_factor_auth)
             .finish_non_exhaustive()
     }
+}
+
+/// An authenticator app of an account (`UserTotpAuth`): verified once its
+/// person has entered a code from it; until then the enrolment sign-in
+/// offers it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TotpAuthenticatorRecord {
+    /// `_id`: the `twoFactorAuthId` the second step names.
+    pub id: String,
+    /// The account's ID (`userId`).
+    pub user_id: String,
+    /// `name`, as the account shows it.
+    pub name: String,
+    /// `twoFactorSecret`: base32, as Node keeps it.
+    pub secret: String,
+    /// `twoFactorOtpUrl`: the `otpauth://` address the app scans.
+    pub otp_url: String,
+    /// `isVerified`.
+    pub is_verified: bool,
+}
+
+/// An authenticator's secret is not printed.
+impl std::fmt::Debug for TotpAuthenticatorRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TotpAuthenticatorRecord")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("name", &self.name)
+            .field("is_verified", &self.is_verified)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One of an account's backup codes (`UserTwoFactorBackupCode`), kept as its
+/// digest ([`crate::crypto_tokens::hash_backup_code`]).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct BackupCodeRecord {
+    user_id: String,
+    code_hash: String,
+    used_at: Option<DateTime<Utc>>,
 }
 
 /// Active user session record (`UserSession`).
@@ -536,6 +570,33 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         credential_id: &str,
     ) -> Result<Option<StoredWebAuthnCredential>, AuthError>;
+    /// The account's authenticator apps, verified or not, oldest first
+    /// (`UserTotpAuth` where `userId`).
+    async fn list_totp_authenticators(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<TotpAuthenticatorRecord>, AuthError>;
+    /// Saves an authenticator app: a new one, or one whose `is_verified` changed.
+    async fn save_totp_authenticator(
+        &self,
+        authenticator: TotpAuthenticatorRecord,
+    ) -> Result<(), AuthError>;
+    /// Removes the account's unverified authenticator apps, as a finished
+    /// enrolment does (`UserTotpAuthService.deleteBy` where `isVerified: false`).
+    async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError>;
+    /// How many of the account's backup codes are unspent
+    /// (`UserTwoFactorBackupCodeService.countUnusedForUser`).
+    async fn count_unused_backup_codes(&self, user_id: &str) -> Result<usize, AuthError>;
+    /// Keeps new backup codes, by their digests, for the account
+    /// (`generateForUserIfNone`'s rows).
+    async fn add_backup_codes(
+        &self,
+        user_id: &str,
+        code_hashes: &[String],
+    ) -> Result<(), AuthError>;
+    /// Spends the unspent code whose digest is `code_hash`, once: `true` when
+    /// this call spent it (`UserTwoFactorBackupCodeService.consumeCode`).
+    async fn consume_backup_code(&self, user_id: &str, code_hash: &str) -> Result<bool, AuthError>;
     /// Saves or updates a WebAuthn credential (e.g. registration or updated `signCount`).
     async fn save_webauthn_credential(
         &self,
@@ -689,6 +750,8 @@ struct MemState {
     users: HashMap<String, UserRecord>,
     sessions: HashMap<String, UserSessionRecord>,
     webauthn: HashMap<String, StoredWebAuthnCredential>,
+    totp_authenticators: Vec<TotpAuthenticatorRecord>,
+    backup_codes: Vec<BackupCodeRecord>,
     invitations: HashMap<String, InvitationRecord>,
     email_verification_tokens: HashMap<String, EmailVerificationTokenRecord>,
     saml_providers: HashMap<String, SamlProviderConfig>,
@@ -1078,6 +1141,77 @@ impl IdentityStore for InMemoryIdentityStore {
     ) -> Result<(), AuthError> {
         self.inner.write().webauthn.insert(cred.id.clone(), cred);
         Ok(())
+    }
+
+    async fn list_totp_authenticators(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<TotpAuthenticatorRecord>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .totp_authenticators
+            .iter()
+            .filter(|a| a.user_id == user_id)
+            .cloned()
+            .collect())
+    }
+
+    async fn save_totp_authenticator(
+        &self,
+        authenticator: TotpAuthenticatorRecord,
+    ) -> Result<(), AuthError> {
+        let mut inner = self.inner.write();
+        inner
+            .totp_authenticators
+            .retain(|kept| kept.id != authenticator.id);
+        inner.totp_authenticators.push(authenticator);
+        Ok(())
+    }
+
+    async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError> {
+        self.inner
+            .write()
+            .totp_authenticators
+            .retain(|kept| kept.user_id != user_id || kept.is_verified);
+        Ok(())
+    }
+
+    async fn count_unused_backup_codes(&self, user_id: &str) -> Result<usize, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .backup_codes
+            .iter()
+            .filter(|c| c.user_id == user_id && c.used_at.is_none())
+            .count())
+    }
+
+    async fn add_backup_codes(
+        &self,
+        user_id: &str,
+        code_hashes: &[String],
+    ) -> Result<(), AuthError> {
+        let mut inner = self.inner.write();
+        inner
+            .backup_codes
+            .extend(code_hashes.iter().map(|hash| BackupCodeRecord {
+                user_id: user_id.to_string(),
+                code_hash: hash.clone(),
+                used_at: None,
+            }));
+        Ok(())
+    }
+
+    async fn consume_backup_code(&self, user_id: &str, code_hash: &str) -> Result<bool, AuthError> {
+        let mut inner = self.inner.write();
+        let unspent = inner
+            .backup_codes
+            .iter_mut()
+            .find(|c| c.user_id == user_id && c.code_hash == code_hash && c.used_at.is_none());
+        Ok(unspent
+            .map(|code| code.used_at = Some(Utc::now()))
+            .is_some())
     }
 
     async fn find_invitation(&self, token: &str) -> Result<Option<InvitationRecord>, AuthError> {

@@ -18,11 +18,12 @@ use base64::Engine as _;
 use chrono::{Duration, Utc};
 use ou_auth::account_mail::AccountMailKind;
 use ou_auth::crypto_tokens::{
-    generate_backup_codes, generate_totp_code, generate_totp_secret, PasswordHash,
+    generate_backup_codes, generate_totp_code, generate_totp_secret, totp_otp_url, PasswordHash,
+    SIGN_IN_AUTHENTICATOR_APP_NAME,
 };
 use ou_auth::router::{
     EmailVerificationTokenRecord, IdentityStore, PrivateResourceConfig, PrivateResourceKind,
-    PrivateUserRecord,
+    PrivateUserRecord, TotpAuthenticatorRecord,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -355,13 +356,26 @@ async fn a_dashboard_or_form_sign_in_reads_text_alone() -> TestResult {
 }
 
 /// The account at `email`, whose second step is the authenticator app
-/// `secret`.
-async fn seed_two_factor_account(app: &App, email: &str, secret: &str) -> TestResult {
+/// `secret`: that app's ID.
+async fn seed_two_factor_account(
+    app: &App,
+    email: &str,
+    secret: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
     let mut account = user(email, &password())?;
     account.enable_two_factor_auth = true;
-    account.totp_secret = Some(secret.to_string());
-    app.store.upsert_user(account).await?;
-    Ok(())
+    let account = app.store.upsert_user(account).await?;
+    let authenticator = TotpAuthenticatorRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        user_id: account.id,
+        name: SIGN_IN_AUTHENTICATOR_APP_NAME.to_string(),
+        secret: secret.to_string(),
+        otp_url: totp_otp_url(secret, email),
+        is_verified: true,
+    };
+    let id = authenticator.id.clone();
+    app.store.save_totp_authenticator(authenticator).await?;
+    Ok(id)
 }
 
 #[tokio::test]
@@ -374,12 +388,12 @@ async fn second_steps_read_their_codes_by_the_names_the_clients_send() -> TestRe
     // The accounts app's authenticator step: the sign-in form's values
     // (`User.toJSON`, as Node writes it) and the code.
     let secret = generate_totp_secret();
-    seed_two_factor_account(&app, ADA, &secret).await?;
+    let authenticator = seed_two_factor_account(&app, ADA, &secret).await?;
     let web = json!({ "data": {
         "email": ADA,
         "password": hashed(&password),
         "code": generate_totp_code(&secret, now)?,
-        "twoFactorAuthId": TOKEN,
+        "twoFactorAuthId": authenticator,
     } });
     let (status, _, answer) = app.post("/api/identity/verify-totp-auth", web).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -387,20 +401,20 @@ async fn second_steps_read_their_codes_by_the_names_the_clients_send() -> TestRe
 
     // The mobile app's `verifyTotpAuth`.
     let secret = generate_totp_secret();
-    seed_two_factor_account(&app, grace, &secret).await?;
+    let authenticator = seed_two_factor_account(&app, grace, &secret).await?;
     let mut mobile = mobile_credentials(grace, &password);
     mobile["code"] = json!(generate_totp_code(&secret, now)?);
-    mobile["twoFactorAuthId"] = json!(TOKEN);
+    mobile["twoFactorAuthId"] = json!(authenticator);
     let (status, _, answer) = app
         .post("/api/identity/verify-totp-auth", json!({ "data": mobile }))
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
 
     // The accounts app's and the mobile app's recovery code steps.
-    let mut account = app.account(ADA).await?;
+    let account = app.account(ADA).await?;
     let codes = generate_backup_codes(&account.id, SECRET);
-    account.backup_code_hashes = codes.iter().map(|(_, hash)| hash.clone()).collect();
-    app.store.upsert_user(account).await?;
+    let hashes: Vec<String> = codes.iter().map(|(_, hash)| hash.clone()).collect();
+    app.store.add_backup_codes(&account.id, &hashes).await?;
     let web = json!({ "data": { "email": ADA, "password": hashed(&password), "backupCode": codes[0].0 } });
     let (status, _, answer) = app.post("/api/identity/verify-backup-code", web).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -421,9 +435,17 @@ async fn an_enrolment_reads_its_code_by_the_name_the_clients_send() -> TestResul
     let app = App::new()?;
     let password = password();
     let secret = generate_totp_secret();
-    let mut account = user(ADA, &password)?;
-    account.pending_totp_secret = Some(secret.clone());
-    app.store.upsert_user(account).await?;
+    let account = app.store.upsert_user(user(ADA, &password)?).await?;
+    app.store
+        .save_totp_authenticator(TotpAuthenticatorRecord {
+            id: TOKEN.to_string(),
+            user_id: account.id.clone(),
+            name: SIGN_IN_AUTHENTICATOR_APP_NAME.to_string(),
+            secret: secret.clone(),
+            otp_url: totp_otp_url(&secret, ADA),
+            is_verified: false,
+        })
+        .await?;
 
     // The mobile app's `verifyTotpEnrolment`.
     let now = u64::try_from(Utc::now().timestamp())?;
@@ -437,7 +459,11 @@ async fn an_enrolment_reads_its_code_by_the_name_the_clients_send() -> TestResul
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(app.account(ADA).await?.totp_secret, Some(secret));
+    let enrolled = app.store.list_totp_authenticators(&account.id).await?;
+    assert!(
+        enrolled.iter().any(|a| a.is_verified && a.secret == secret),
+        "{enrolled:?}"
+    );
     Ok(())
 }
 

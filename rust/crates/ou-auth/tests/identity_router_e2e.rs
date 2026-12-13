@@ -20,7 +20,9 @@ use http::HeaderMap;
 use http_body_util::BodyExt;
 use ou_auth::account_links::hash_link_token;
 use ou_auth::account_mail::InMemoryAccountMailer;
-use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, PasswordHash};
+use ou_auth::crypto_tokens::{
+    generate_totp_code, generate_totp_secret, totp_otp_url, PasswordHash,
+};
 use ou_auth::oidc::{
     GoogleSignInConfig, Jwk, JwkSet, MicrosoftSignInConfig, OidcDiscoveryDocument, OidcHttpFetcher,
     OidcHttpResponse, MICROSOFT_CONSUMER_TENANT_ID,
@@ -30,7 +32,8 @@ use ou_auth::project_sso_confirmation::confirmation_signature;
 use ou_auth::router::{
     build_identity_router, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityAppState,
     IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
-    PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord, SamlProviderConfig, UserRecord,
+    PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord, SamlProviderConfig,
+    TotpAuthenticatorRecord, UserRecord,
 };
 use ou_auth::saml::{
     cert_pem_to_raw_b64, GlobalSsoAttachment, SamlServiceProvider, SamlSigningKey,
@@ -2012,9 +2015,6 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             is_blocked: false,
             is_master_admin: false,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: vec![],
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,
@@ -2484,9 +2484,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             is_blocked: false,
             is_master_admin: false,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: vec![],
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some("ml-unv".to_string()),
@@ -2508,9 +2505,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             is_blocked: false,
             is_master_admin: false,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: vec![],
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some(hash_link_token(ML_OK, &app.secret)),
@@ -2532,9 +2526,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             is_blocked: true,
             is_master_admin: false,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: vec![],
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some(hash_link_token(ML_BLOCKED, &app.secret)),
@@ -2756,14 +2747,24 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         )
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST); // no pending_totp_secret
-    let mut root_u = app
+    let root_u = app
         .store
         .find_user_by_email("root@example.com")
         .await?
         .ok_or("root")?;
-    root_u.totp_secret = Some(generate_totp_secret());
-    root_u.pending_totp_secret = Some(generate_totp_secret());
-    app.store.upsert_user(root_u.clone()).await?;
+    for is_verified in [true, false] {
+        let secret = generate_totp_secret();
+        app.store
+            .save_totp_authenticator(TotpAuthenticatorRecord {
+                id: Uuid::new_v4().to_string(),
+                user_id: root_u.id.clone(),
+                name: "Authenticator App".to_string(),
+                otp_url: totp_otp_url(&secret, &root_u.email),
+                secret,
+                is_verified,
+            })
+            .await?;
+    }
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-totp-auth",
@@ -2922,8 +2923,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // Register passkey when user ALREADY has backup codes (covers empty backupCodes branch)
-    root_u.backup_code_hashes = vec!["existing-hash".to_string()];
-    app.store.upsert_user(root_u.clone()).await?;
+    app.store
+        .add_backup_codes(&root_u.id, &["existing-hash".to_string()])
+        .await?;
     let (st, _, reg_opts) = app
         .post_json(
             "/api/user-webauthn/generate-registration-options",
@@ -3356,9 +3358,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             is_blocked: false,
             is_master_admin: false,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: vec![],
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,

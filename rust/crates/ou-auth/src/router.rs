@@ -29,13 +29,13 @@ use crate::crypto_tokens::{
     build_dashboard_private_user_cookies, build_form_private_user_cookies, build_global_sso_cookie,
     build_project_sso_cookie, build_status_page_session_cookies, build_user_logout_cookies,
     build_user_session_cookies, cookie_names, generate_backup_codes, generate_opaque_token,
-    generate_totp_secret, hash_backup_code, parse_cookie_header, verify_totp_code, BuiltCookie,
-    CredentialGuard, DashboardPrivateUserSessionClaims, DecodeOptions,
+    generate_totp_secret, hash_backup_code, parse_cookie_header, totp_otp_url, verify_totp_code,
+    BuiltCookie, CredentialGuard, DashboardPrivateUserSessionClaims, DecodeOptions,
     FormPrivateUserSessionClaims, JsonWebToken, JsonWebTokenPurpose,
     MasterAdminTwoFactorRequirement, PasswordHash, ResellerClaims, SessionSignOutClaims,
     SsoSignInClaims, StatusPageSessionClaims, StatusPageSignOutClaims, TwoFactorRequirementAccount,
     UserSessionClaims, UserSessionCookieInput, DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS,
-    SSO_SIGN_IN_LIFETIME_SECONDS,
+    SIGN_IN_AUTHENTICATOR_APP_NAME, SSO_SIGN_IN_LIFETIME_SECONDS,
 };
 use crate::invitation_sso_sign_in;
 use crate::message_page;
@@ -1021,6 +1021,48 @@ async fn requires_two_factor(
     })
 }
 
+/// The account's unverified authenticator app, or a new one it is asked to
+/// enrol (`getOrCreatePendingTotpEnrolment`).
+async fn pending_totp_enrolment(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    authenticators: Vec<TotpAuthenticatorRecord>,
+) -> Result<TotpAuthenticatorRecord, AuthError> {
+    if let Some(pending) = authenticators
+        .into_iter()
+        .find(|a| !a.is_verified && !a.otp_url.is_empty())
+    {
+        return Ok(pending);
+    }
+    let secret = generate_totp_secret();
+    let pending = TotpAuthenticatorRecord {
+        id: Uuid::new_v4().to_string(),
+        user_id: user.id.clone(),
+        name: SIGN_IN_AUTHENTICATOR_APP_NAME.to_string(),
+        otp_url: totp_otp_url(&secret, &user.email),
+        secret,
+        is_verified: false,
+    };
+    state.store.save_totp_authenticator(pending.clone()).await?;
+    Ok(pending)
+}
+
+/// New backup codes for an account that has no unspent ones, as they are
+/// shown once (`UserTwoFactorBackupCodeService.generateForUserIfNone`); none
+/// for an account that has some.
+async fn backup_codes_if_none(
+    state: &IdentityAppState,
+    user_id: &str,
+) -> Result<Vec<String>, AuthError> {
+    if state.store.count_unused_backup_codes(user_id).await? > 0 {
+        return Ok(Vec::new());
+    }
+    let generated = generate_backup_codes(user_id, &state.config.encryption_secret);
+    let hashes: Vec<String> = generated.iter().map(|(_, hash)| hash.clone()).collect();
+    state.store.add_backup_codes(user_id, &hashes).await?;
+    Ok(generated.into_iter().map(|(display, _)| display).collect())
+}
+
 async fn finish_login_response(
     state: &IdentityAppState,
     user: &UserRecord,
@@ -1028,21 +1070,16 @@ async fn finish_login_response(
 ) -> Result<Response, AuthError> {
     if requires_two_factor(state, user).await? {
         let keys = state.store.list_webauthn_credentials(&user.id).await?;
-        let has_totp = user.totp_secret.is_some();
+        let authenticators = state.store.list_totp_authenticators(&user.id).await?;
+        let has_totp = authenticators.iter().any(|a| a.is_verified);
         let has_webauthn = !keys.is_empty();
         if !has_totp && !has_webauthn {
-            let mut updated = user.clone();
-            let pending = updated
-                .pending_totp_secret
-                .clone()
-                .unwrap_or_else(generate_totp_secret);
-            updated.pending_totp_secret = Some(pending.clone());
-            let _ = state.store.upsert_user(updated).await?;
+            let pending = pending_totp_enrolment(state, user, authenticators).await?;
             return Ok((
                 StatusCode::OK,
                 Json(json!({
                     "twoFactorEnrolmentRequired": true,
-                    "totpSecret": pending,
+                    "totpSecret": pending.secret,
                     "mobilePasskeyEnrolment": state.config.protocol.is_https(),
                 })),
             )
@@ -1190,9 +1227,6 @@ async fn create_account(
             is_blocked: false,
             is_master_admin: account.is_first,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: Vec::new(),
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,
@@ -1307,9 +1341,6 @@ async fn handle_first_account(
             is_blocked: false,
             is_master_admin: true,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: Vec::new(),
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,
@@ -1366,9 +1397,6 @@ async fn handle_sign_up_invitation(
             is_blocked: false,
             is_master_admin: false,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: Vec::new(),
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,
@@ -1765,11 +1793,19 @@ async fn handle_verify_totp_auth(
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data).await?;
     let code = CredentialGuard::assert_present(field_str(data, "code"), "TOTP Code", None)?;
-    let secret = user
-        .totp_secret
-        .as_deref()
-        .ok_or_else(|| AuthError::BadData("Authenticator app is not configured.".to_string()))?;
-    if !verify_totp_code(secret, code, Utc::now().timestamp() as u64) {
+    let authenticators = state.store.list_totp_authenticators(&user.id).await?;
+    let verified: Vec<&TotpAuthenticatorRecord> =
+        authenticators.iter().filter(|a| a.is_verified).collect();
+    if verified.is_empty() {
+        return Err(AuthError::BadData(
+            "Authenticator app is not configured.".to_string(),
+        ));
+    }
+    let now = Utc::now().timestamp() as u64;
+    if !verified
+        .iter()
+        .any(|a| verify_totp_code(&a.secret, code, now))
+    {
         return Err(AuthError::BadData("Invalid two-factor code.".to_string()));
     }
     spend_link_carried(&state, &mut user, data).await?;
@@ -1790,21 +1826,26 @@ async fn handle_verify_totp_enrolment(
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data).await?;
     let code = CredentialGuard::assert_present(field_str(data, "code"), "TOTP Code", None)?;
-    let pending = user
-        .pending_totp_secret
-        .clone()
+    let mut pending = state
+        .store
+        .list_totp_authenticators(&user.id)
+        .await?
+        .into_iter()
+        .find(|a| !a.is_verified)
         .ok_or_else(|| AuthError::BadData("No pending TOTP enrolment found.".to_string()))?;
-    if !verify_totp_code(&pending, code, Utc::now().timestamp() as u64) {
+    if !verify_totp_code(&pending.secret, code, Utc::now().timestamp() as u64) {
         return Err(AuthError::BadData(
             "Invalid TOTP enrolment code.".to_string(),
         ));
     }
-    let generated_codes = generate_backup_codes(&user.id, &state.config.encryption_secret);
-    let display_codes: Vec<String> = generated_codes.iter().map(|(d, _)| d.clone()).collect();
-    user.totp_secret = Some(pending);
-    user.pending_totp_secret = None;
+    pending.is_verified = true;
+    state.store.save_totp_authenticator(pending).await?;
+    state
+        .store
+        .delete_unverified_totp_authenticators(&user.id)
+        .await?;
+    let display_codes = backup_codes_if_none(&state, &user.id).await?;
     user.enable_two_factor_auth = true;
-    user.backup_code_hashes = generated_codes.into_iter().map(|(_, h)| h).collect();
     user = state.store.upsert_user(user).await?;
 
     spend_link_carried(&state, &mut user, data).await?;
@@ -1831,13 +1872,13 @@ async fn handle_verify_backup_code(
     let mut user = verify_primary_credentials(&state, data).await?;
     let code = CredentialGuard::assert_present(field_str(data, "backupCode"), "Backup code", None)?;
     let presented_hash = hash_backup_code(code, &user.id, &state.config.encryption_secret);
-    let idx = user
-        .backup_code_hashes
-        .iter()
-        .position(|h| bool::from(h.as_bytes().ct_eq(presented_hash.as_bytes())))
-        .ok_or_else(|| AuthError::BadData("Invalid backup code.".to_string()))?;
-    user.backup_code_hashes.remove(idx);
-    user = state.store.upsert_user(user).await?;
+    if !state
+        .store
+        .consume_backup_code(&user.id, &presented_hash)
+        .await?
+    {
+        return Err(AuthError::BadData("Invalid backup code.".to_string()));
+    }
     spend_link_carried(&state, &mut user, data).await?;
     let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
@@ -2002,10 +2043,8 @@ async fn handle_verify_security_key_enrolment(
         })
         .await?;
 
-    let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
-    let display: Vec<String> = generated.iter().map(|(d, _)| d.clone()).collect();
+    let display = backup_codes_if_none(&state, &user.id).await?;
     user.enable_two_factor_auth = true;
-    user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
     user = state.store.upsert_user(user).await?;
 
     spend_link_carried(&state, &mut user, data).await?;
@@ -2619,9 +2658,6 @@ async fn finish_social_provider_sign_in(
                     is_blocked: false,
                     is_master_admin: false,
                     enable_two_factor_auth: false,
-                    totp_secret: None,
-                    pending_totp_secret: None,
-                    backup_code_hashes: Vec::new(),
                     reset_password_token: None,
                     reset_password_expires_at: None,
                     magic_link_token: None,
@@ -4110,9 +4146,6 @@ async fn complete_project_sso_login(
                 is_blocked: false,
                 is_master_admin: false,
                 enable_two_factor_auth: false,
-                totp_secret: None,
-                pending_totp_secret: None,
-                backup_code_hashes: Vec::new(),
                 reset_password_token: None,
                 reset_password_expires_at: None,
                 magic_link_token: None,
@@ -4266,9 +4299,6 @@ async fn complete_global_sso_login(
                     is_blocked: false,
                     is_master_admin: false,
                     enable_two_factor_auth: false,
-                    totp_secret: None,
-                    pending_totp_secret: None,
-                    backup_code_hashes: Vec::new(),
                     reset_password_token: None,
                     reset_password_expires_at: None,
                     magic_link_token: None,
@@ -5288,7 +5318,7 @@ async fn handle_webauthn_verify_reg(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let (mut user, session) = authenticate_session(&state, &headers).await?;
+    let (user, session) = authenticate_session(&state, &headers).await?;
     if session.reauthenticated_at.is_none() {
         return Err(AuthError::Forbidden(
             "Confirm your identity before adding a security key or passkey.".to_string(),
@@ -5317,15 +5347,7 @@ async fn handle_webauthn_verify_reg(
         })
         .await?;
 
-    let backup_codes: Vec<String> = if user.backup_code_hashes.is_empty() {
-        let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
-        let disp: Vec<String> = generated.iter().map(|(d, _)| d.clone()).collect();
-        user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
-        let _ = state.store.upsert_user(user).await?;
-        disp
-    } else {
-        Vec::new()
-    };
+    let backup_codes = backup_codes_if_none(&state, &user.id).await?;
 
     Ok((StatusCode::OK, Json(json!({ "backupCodes": backup_codes }))).into_response())
 }
@@ -5353,9 +5375,6 @@ mod tests {
             is_blocked: false,
             is_master_admin: false,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: Vec::new(),
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some(hash_link_token(token, "secret")),

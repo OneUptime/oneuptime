@@ -11,8 +11,8 @@ use ou_auth::oidc::{
 use ou_auth::passkeys::MobilePasskeyExchangeRequest;
 use ou_auth::store::{
     GlobalAuthSettings, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
-    PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord, ResellerRecord, UserRecord,
-    UserSessionRecord,
+    PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord, ResellerRecord,
+    TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
 };
 use ou_auth::{AuthConfig, HttpProtocol};
 
@@ -66,13 +66,21 @@ fn nothing_secret_is_printed() {
                 is_blocked: false,
                 is_master_admin: false,
                 enable_two_factor_auth: true,
-                totp_secret: Some(secret()),
-                pending_totp_secret: Some(secret()),
-                backup_code_hashes: vec![secret()],
                 reset_password_token: Some(secret()),
                 reset_password_expires_at: None,
                 magic_link_token: Some(secret()),
                 magic_link_expires_at: None,
+            }
+        ),
+        format!(
+            "{:?}",
+            TotpAuthenticatorRecord {
+                id: "authenticator-1".to_string(),
+                user_id: "user-1".to_string(),
+                name: "Authenticator App".to_string(),
+                secret: secret(),
+                otp_url: format!("otpauth://totp/OneUptime:person?secret={}", secret()),
+                is_verified: true,
             }
         ),
         format!(

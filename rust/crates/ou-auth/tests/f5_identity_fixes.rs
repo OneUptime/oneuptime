@@ -193,8 +193,10 @@ async fn backup_codes_node_issued_sign_in_once() -> TestResult {
     let app = App::new()?;
     let mut account = user("backup@example.com", "Backup-Password-1")?;
     account.id = NODE_BACKUP_CODE_USER.to_string();
-    account.backup_code_hashes = vec![NODE_BACKUP_CODE_HASH.to_string()];
     app.store.upsert_user(account).await?;
+    app.store
+        .add_backup_codes(NODE_BACKUP_CODE_USER, &[NODE_BACKUP_CODE_HASH.to_string()])
+        .await?;
 
     let attempt = json!({ "data": {
         "email": "backup@example.com",
@@ -295,8 +297,18 @@ async fn authenticator_codes_are_taken_as_node_takes_them() -> TestResult {
     let secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
     let mut account = user("totp@example.com", "Totp-Password-1")?;
     account.enable_two_factor_auth = true;
-    account.totp_secret = Some(secret.to_string());
-    app.store.upsert_user(account).await?;
+    let account = app.store.upsert_user(account).await?;
+    let authenticator = uuid::Uuid::new_v4().to_string();
+    app.store
+        .save_totp_authenticator(ou_auth::router::TotpAuthenticatorRecord {
+            id: authenticator.clone(),
+            user_id: account.id,
+            name: "Authenticator App".to_string(),
+            secret: secret.to_string(),
+            otp_url: String::new(),
+            is_verified: true,
+        })
+        .await?;
 
     let now = f5_common::now_secs();
     let two_steps_ago = generate_totp_code(secret, now - 60)?;
@@ -305,7 +317,12 @@ async fn authenticator_codes_are_taken_as_node_takes_them() -> TestResult {
         let (status, _, body) = app
             .post(
                 "/api/identity/verify-totp-auth",
-                json!({ "data": { "email": "totp@example.com", "password": "Totp-Password-1", "code": code } }),
+                json!({ "data": {
+                    "email": "totp@example.com",
+                    "password": "Totp-Password-1",
+                    "code": code,
+                    "twoFactorAuthId": authenticator,
+                } }),
                 &[],
             )
             .await?;

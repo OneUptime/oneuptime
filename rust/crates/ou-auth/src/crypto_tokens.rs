@@ -1561,6 +1561,21 @@ pub fn generate_totp_secret() -> String {
     BASE32_NOPAD.encode(&bytes)
 }
 
+/// The name an authenticator app enrolled at sign-in is given
+/// (`SIGN_IN_AUTHENTICATOR_APP_NAME`).
+pub const SIGN_IN_AUTHENTICATOR_APP_NAME: &str = "Authenticator App";
+
+/// The `otpauth://` address an authenticator app scans for `secret`
+/// (`TotpAuth.generateUri`: OTPAuth's `TOTP.toString()` with issuer
+/// `OneUptime`, the account's email as label, SHA1, 6 digits, 30 seconds).
+pub fn totp_otp_url(secret: &str, email: &str) -> String {
+    let issuer = crate::saml::encode_uri_component("OneUptime");
+    format!(
+        "otpauth://totp/{issuer}:{}?issuer={issuer}&secret={secret}&algorithm=SHA1&digits=6&period=30",
+        crate::saml::encode_uri_component(email)
+    )
+}
+
 /// Steps either side of now whose code is taken (`TotpAuth.ts`
 /// `TotpValidationWindow`): three steps of 30 seconds.
 pub const TOTP_VALIDATION_WINDOW: i64 = 3;
@@ -1739,6 +1754,18 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
     use uuid::Uuid;
+
+    /// The address Node's `TotpAuth.generateUri` gave for this secret and
+    /// email (OTPAuth's `TOTP.toString()`, run with ts-jest).
+    #[test]
+    fn otp_urls_are_the_ones_node_writes() {
+        assert_eq!(
+            totp_otp_url("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", "ada+test@example.com"),
+            "otpauth://totp/OneUptime:ada%2Btest%40example.com?issuer=OneUptime&secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&algorithm=SHA1&digits=6&period=30"
+        );
+        // `TotpAuth.generateSecret()`: twenty bytes, in base32.
+        assert_eq!(generate_totp_secret().len(), 32);
+    }
 
     #[test]
     fn token_signing_key_uses_operator_secret_or_bootstraps_installation_key(
