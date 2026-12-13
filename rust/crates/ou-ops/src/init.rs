@@ -11,10 +11,15 @@
 //!   PostgreSQL has no database yet (GenerateDatabasePassword.js);
 //! - every other placeholder secret, the bundled datastores' passwords and a
 //!   browser push key pair (ReplacePlaceholderSecrets.js), and custom
-//!   domains' CNAME target (PointCnameRecordsAtHost.js).
+//!   domains' CNAME target (PointCnameRecordsAtHost.js);
+//! - `.env` made a link to config.env, the file Docker Compose reads its
+//!   settings from by itself, so that `docker compose up -d` gets the
+//!   settings WithConfig.sh hands it under npm start, with every value
+//!   init writes written so that both read it alike.
 
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -36,7 +41,7 @@ use crate::secrets::{
 };
 use crate::settings::{
     assigned_key_of, installer_current_value, set_config_value, set_setting, split_line_ending,
-    unquoted_value_of, Environment, Settings,
+    unquoted_value_of, written_alike, Environment, Settings,
 };
 use crate::{CONFIG_FILE, CONFIG_TEMPLATE};
 
@@ -115,6 +120,8 @@ const STOCK_REPOSITORIES: [&str; 4] = [
 pub const DATABASE_STATE_SCRIPT: &str = "if [ -s \"$PGDATA/PG_VERSION\" ]; then echo oneuptime-database:created; else echo oneuptime-database:not-created; fi";
 const DATABASE_STATE_MARK: &str = "oneuptime-database:";
 const ALLOW_PLACEHOLDER_SECRETS: &str = "ONEUPTIME_ALLOW_PLACEHOLDER_SECRETS";
+/// The file Docker Compose reads settings from by itself, beside its files.
+const COMPOSE_ENV_FILE: &str = ".env";
 
 /// Install.sh's `cleaned_host`: an address as people type it, without a
 /// scheme, a path or spaces.
@@ -249,8 +256,12 @@ fn configure(
                 process,
                 "ONEUPTIME_LETS_ENCRYPT_EMAIL",
             );
+            let email = email.trim();
             if !email.is_empty() {
-                configured.set("LETS_ENCRYPT_NOTIFICATION_EMAIL", &email);
+                let Some(written) = written_alike(email) else {
+                    return Err(format!("\"{email}\" cannot be written to config.env so that docker compose and npm start both read it as it is. Run this again with another email address, such as ONEUPTIME_LETS_ENCRYPT_EMAIL=ops@example.com."));
+                };
+                configured.set("LETS_ENCRYPT_NOTIFICATION_EMAIL", &written);
             }
             configured.done(
                 "Built-in Let's Encrypt HTTPS enabled (PROVISION_SSL=true, HTTP_PROTOCOL=https)",
@@ -952,11 +963,77 @@ pub fn run(args: &InitArgs, context: &mut InitContext<'_>, console: &mut Console
     }
     placeholder_secrets(context, &mut config, console);
     cname_records(&mut config, console);
+    let linked = link_compose_env(&folder, console);
+    let settings = config.settings();
+    if linked {
+        say_overridden(&settings, &context.process, console);
+    }
+    let env = Environment::new(settings, context.process.clone());
+    let ready = match (linked, compose_file_of(&env, &folder)) {
+        (false, _) => "npm start starts OneUptime with it.".to_string(),
+        (true, None) => {
+            "docker compose up -d starts OneUptime with it, and so does npm start.".to_string()
+        }
+        (true, Some(files)) => format!(
+            "COMPOSE_FILE={files} docker compose up -d starts OneUptime with it, and so does npm start."
+        ),
+    };
     console.say("");
-    console.say(&format!(
-        "{CONFIG_FILE} is ready: npm start starts OneUptime with it."
-    ));
+    console.say(&format!("{CONFIG_FILE} is ready: {ready}"));
     0
+}
+
+/// `.env` made a link to config.env, so that `docker compose`, run in the
+/// folder without npm start, reads config.env's settings, and keeps reading
+/// them as config.env changes: whether `.env` is that link.
+fn link_compose_env(folder: &Path, console: &mut Console<'_>) -> bool {
+    let link = folder.join(COMPOSE_ENV_FILE);
+    if fs::symlink_metadata(&link).is_err() {
+        return match symlink(CONFIG_FILE, &link) {
+            Ok(()) => {
+                console.say(&line(OK, &format!("Made {COMPOSE_ENV_FILE} a link to {CONFIG_FILE}, the file docker compose reads its settings from by itself.")));
+                true
+            }
+            Err(error) => {
+                console.warn(&line(WARN, &format!("{COMPOSE_ENV_FILE} could not be made a link to {CONFIG_FILE} ({}), so docker compose gets config.env's settings only through npm start.", not_written_reason_of(&error))));
+                false
+            }
+        };
+    }
+    let config = fs::canonicalize(folder.join(CONFIG_FILE)).ok();
+    let target = fs::canonicalize(&link).ok();
+    if fs::read_link(&link).is_ok() && target.is_some() && target == config {
+        return true;
+    }
+    console.warn(&line(WARN, &format!("This folder has a {COMPOSE_ENV_FILE} of its own, and docker compose reads its settings from it rather than from {CONFIG_FILE}: start OneUptime with npm start, which hands Compose config.env's, or move {COMPOSE_ENV_FILE} away and run oneuptime init again to make it a link to {CONFIG_FILE}.")));
+    false
+}
+
+/// The settings this shell's environment gives other values than config.env
+/// does, said: Docker Compose takes the environment's over its `.env`'s,
+/// where WithConfig.sh hands it config.env's.
+fn say_overridden(
+    settings: &Settings,
+    process: &HashMap<String, String>,
+    console: &mut Console<'_>,
+) {
+    let overridden: Vec<String> = settings
+        .pairs()
+        .into_iter()
+        .filter(|(key, value)| process.get(key).is_some_and(|set| set != value))
+        .map(|(key, _)| key)
+        .collect();
+    if overridden.is_empty() {
+        return;
+    }
+    let one = overridden.len() == 1;
+    console.warn(&line(WARN, &format!(
+        "{} {} set in this shell's environment too, to {}, and docker compose takes the environment's over config.env's: unset {} before docker compose up -d, or start OneUptime with npm start, which takes config.env's.",
+        listed(&overridden),
+        if one { "is" } else { "are" },
+        if one { "another value" } else { "other values" },
+        if one { "it" } else { "them" },
+    )));
 }
 
 /// Preflight.js's checks that come before config.env's secrets: who may

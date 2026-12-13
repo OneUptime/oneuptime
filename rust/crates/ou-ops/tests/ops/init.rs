@@ -1,11 +1,14 @@
 //! `oneuptime init`: config.env as the installer and `npm start` write it.
 
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Output;
 
 use ou_ops::init::*;
 use ou_ops::runner::Finished;
+use ou_ops::settings::Settings;
 use serde_json::{json, Value};
 
 use crate::common::{placeholder, FakeRunner, Terminal, TestResult};
@@ -202,19 +205,223 @@ fn it_writes_the_config_env_the_installer_and_npm_start_write() -> TestResult {
         & 0o777;
     assert_eq!(mode, 0o600);
     assert!(ran.said.starts_with("✓ Created config.env from config.example.env\n✓ STATUS_PAGE_CNAME_RECORD=oneuptime.example.com in config.env, for custom domains to point their CNAME records at\n✓ DASHBOARD_CNAME_RECORD=oneuptime.example.com in config.env, for custom domains to point their CNAME records at\n✓ HOST=oneuptime.example.com in config.env\n✓ Built-in Let's Encrypt HTTPS enabled (PROVISION_SSL=true, HTTP_PROTOCOL=https)\n\nChecking this server before OneUptime starts:\n  ✓ Docker 27.1.1 with Docker Compose 2.29.1.\n  ✓ 16 GB of memory.\n  ✓ 101 GB free for Docker's images and data.\n  ✓ A new install: PostgreSQL 17 makes its data in the oneuptime_postgres volume, as config.env says now (POSTGRES_VERSION=17).\n  ✓ Gave DATABASE_PASSWORD and ENCRYPTION_SECRET their own random values in config.env, before PostgreSQL creates its database.\n"), "{}", ran.said);
-    assert!(ran
-        .said
-        .ends_with("\nconfig.env is ready: npm start starts OneUptime with it.\n"));
+    assert!(ran.said.ends_with("\n  ✓ Made .env a link to config.env, the file docker compose reads its settings from by itself.\n\nconfig.env is ready: docker compose up -d starts OneUptime with it, and so does npm start.\n"), "{}", ran.said);
+    assert_eq!(
+        fs::read_link(folder.path().join(".env"))?,
+        Path::new("config.env")
+    );
     assert_eq!(ran.warned, "");
     assert!(ran
         .commands
         .contains(&"docker volume ls --quiet --filter name=oneuptime_postgres".to_string()));
-    // Run again, it keeps every value it gave.
+    // Run again, it keeps every value it gave, and the link.
     let again = init_in(folder.path(), InitArgs::default(), &new_install(), &[]);
     assert_eq!((again.code, &again.config), (0, &ran.config), "{again:?}");
     assert!(again
         .said
         .starts_with("✓ HOST=oneuptime.example.com in config.env\n\nChecking"));
+    assert!(!again.said.contains("Made .env"), "{}", again.said);
+    assert!(again.said.ends_with("\n\nconfig.env is ready: docker compose up -d starts OneUptime with it, and so does npm start.\n"), "{}", again.said);
+    Ok(())
+}
+
+/// Whether this machine runs `docker compose`, which the tests that render
+/// the compose files need.
+fn has_docker_compose() -> bool {
+    std::process::Command::new("docker")
+        .args(["compose", "version"])
+        .output()
+        .is_ok_and(|done| done.status.success())
+}
+
+/// `program args`, run in `folder` with nothing of this process's
+/// environment but what finds Docker: as a new shell runs it.
+fn run_clean(folder: &Path, program: &str, args: &[&str]) -> std::io::Result<Output> {
+    let mut command = std::process::Command::new(program);
+    command.args(args).current_dir(folder).env_clear();
+    for name in ["PATH", "HOME", "DOCKER_CONFIG"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command.output()
+}
+
+/// `KEY=value` entries, split at `separator`.
+fn entries(text: &[u8], separator: char) -> HashMap<String, String> {
+    String::from_utf8_lossy(text)
+        .split(separator)
+        .filter_map(|entry| entry.split_once('='))
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+#[test]
+fn docker_compose_up_reads_the_settings_init_wrote() -> TestResult {
+    if !has_docker_compose() {
+        eprintln!("No docker compose on this machine, so the compose files were not rendered.");
+        return Ok(());
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let folder = install()?;
+    for file in ["docker-compose.yml", "docker-compose.base.yml"] {
+        fs::copy(root.join(file), folder.path().join(file))?;
+    }
+    let email = "ops$team #1@example.com";
+    let args = InitArgs {
+        host: Some("oneuptime.example.com".into()),
+        https_mode: Some("letsencrypt".into()),
+        lets_encrypt_email: Some(email.into()),
+        ..InitArgs::default()
+    };
+    let ran = init_in(folder.path(), args, &new_install(), &[]);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert!(ran
+        .config
+        .contains("\nLETS_ENCRYPT_NOTIFICATION_EMAIL='ops$team #1@example.com'\n"));
+    let written = Settings::parse(&ran.config);
+    // docker compose config renders the files as docker compose up -d
+    // starts them, starting nothing: each setting they read is config.env's.
+    let rendered = run_clean(
+        folder.path(),
+        "docker",
+        &["compose", "config", "--format", "json"],
+    )?;
+    let warned = String::from_utf8_lossy(&rendered.stderr);
+    assert!(
+        rendered.status.success() && !warned.contains("is not set"),
+        "{warned}"
+    );
+    let config: Value = serde_json::from_slice(&rendered.stdout)?;
+    let services = &config["services"];
+    assert_eq!(
+        services["app"]["environment"]["HOST"],
+        "oneuptime.example.com"
+    );
+    for (service, variable, setting) in [
+        ("app", "DATABASE_PASSWORD", "DATABASE_PASSWORD"),
+        ("app", "ENCRYPTION_SECRET", "ENCRYPTION_SECRET"),
+        ("app", "ONEUPTIME_SECRET", "ONEUPTIME_SECRET"),
+        ("app", "CLICKHOUSE_PASSWORD", "CLICKHOUSE_PASSWORD"),
+        ("postgres", "POSTGRES_PASSWORD", "DATABASE_PASSWORD"),
+        ("clickhouse", "CLICKHOUSE_PASSWORD", "CLICKHOUSE_PASSWORD"),
+        ("valkey", "VALKEY_PASSWORD", "VALKEY_PASSWORD"),
+        ("probe-1", "PROBE_KEY", "GLOBAL_PROBE_1_KEY"),
+        ("global-runner", "ONEUPTIME_RUNNER_KEY", "GLOBAL_RUNNER_KEY"),
+    ] {
+        let value = written.get(setting).unwrap_or_default();
+        assert!(
+            value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit()),
+            "{setting}={value} is not a secret init made"
+        );
+        assert_eq!(
+            services[service]["environment"][variable], value,
+            "{service} {variable}"
+        );
+    }
+    // A rendered file writes $ as $$, which Compose reads back as $.
+    assert_eq!(
+        services["app"]["environment"]["LETS_ENCRYPT_NOTIFICATION_EMAIL"],
+        email.replace('$', "$$")
+    );
+    // Every setting reads alike in Compose and in WithConfig.sh, npm start's way.
+    let compose = run_clean(
+        folder.path(),
+        "docker",
+        &["compose", "config", "--environment"],
+    )?;
+    let script = root.join("Scripts/Install/WithConfig.sh");
+    let with_config = run_clean(
+        folder.path(),
+        "sh",
+        &[&script.to_string_lossy(), "env", "-0"],
+    )?;
+    assert!(compose.status.success() && with_config.status.success());
+    let (compose, with_config) = (
+        entries(&compose.stdout, '\n'),
+        entries(&with_config.stdout, '\0'),
+    );
+    assert!(written.keys().len() > 400, "{}", written.keys().len());
+    for key in written.keys() {
+        assert_eq!(compose.get(key), with_config.get(key), "{key}");
+    }
+    assert_eq!(
+        compose
+            .get("LETS_ENCRYPT_NOTIFICATION_EMAIL")
+            .map(String::as_str),
+        Some(email)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_env_of_its_own_is_left_as_it_is() -> TestResult {
+    let p = placeholder();
+    let set = format!("HOST=localhost\nDATABASE_PASSWORD=a\nONEUPTIME_SECRET={p}\n");
+    // Another file: said, and kept.
+    let folder = configured(&set)?;
+    fs::write(folder.path().join(".env"), "HOST=mine\n")?;
+    let ran = init_in(folder.path(), InitArgs::default(), &new_install(), &[]);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert_eq!(
+        fs::read_to_string(folder.path().join(".env"))?,
+        "HOST=mine\n"
+    );
+    assert!(ran.warned.contains("  ! This folder has a .env of its own, and docker compose reads its settings from it rather than from config.env: start OneUptime with npm start, which hands Compose config.env's, or move .env away and run oneuptime init again to make it a link to config.env.\n"), "{ran:?}");
+    assert!(ran
+        .said
+        .ends_with("\n\nconfig.env is ready: npm start starts OneUptime with it.\n"));
+    // A link to nothing, or to another config.env: the same.
+    for target in ["gone.env", "other/config.env"] {
+        let folder = configured(&set)?;
+        fs::create_dir(folder.path().join("other"))?;
+        fs::write(folder.path().join("other/config.env"), &set)?;
+        std::os::unix::fs::symlink(target, folder.path().join(".env"))?;
+        let ran = init_in(folder.path(), InitArgs::default(), &new_install(), &[]);
+        assert_eq!(
+            fs::read_link(folder.path().join(".env"))?,
+            Path::new(target)
+        );
+        assert!(
+            ran.warned
+                .contains("  ! This folder has a .env of its own,"),
+            "{ran:?}"
+        );
+    }
+    // A link to config.env by another path is the link.
+    let folder = configured(&set)?;
+    std::os::unix::fs::symlink(folder.path().join("config.env"), folder.path().join(".env"))?;
+    let ran = init_in(folder.path(), InitArgs::default(), &new_install(), &[]);
+    assert!(!ran.warned.contains(".env"), "{ran:?}");
+    assert!(ran.said.ends_with("\nconfig.env is ready: docker compose up -d starts OneUptime with it, and so does npm start.\n"));
+    Ok(())
+}
+
+#[test]
+fn what_plain_docker_compose_would_miss_is_said() -> TestResult {
+    let p = placeholder();
+    // Settings this shell's environment gives other values: Compose takes the environment's.
+    let folder = configured(&format!(
+        "HOST=status.example.com\nDATABASE_PASSWORD=a\nONEUPTIME_SECRET={p}\nPORT=80\n"
+    ))?;
+    let ran = init_in(
+        folder.path(),
+        InitArgs::default(),
+        &new_install(),
+        &[("HOST", "laptop"), ("PORT", "80")],
+    );
+    assert!(ran.warned.contains("  ! HOST is set in this shell's environment too, to another value, and docker compose takes the environment's over config.env's: unset it before docker compose up -d, or start OneUptime with npm start, which takes config.env's.\n"), "{ran:?}");
+    let ran = init_in(
+        folder.path(),
+        InitArgs::default(),
+        &new_install(),
+        &[("HOST", "laptop"), ("PORT", "8080")],
+    );
+    assert!(ran.warned.contains("  ! HOST and PORT are set in this shell's environment too, to other values, and docker compose takes the environment's over config.env's: unset them before"), "{ran:?}");
+    // The low-RAM profile: Compose reads its file only when told to.
+    let folder = configured(&format!("HOST=localhost\nDATABASE_PASSWORD=a\nONEUPTIME_SECRET={p}\nONEUPTIME_COMPOSE_OVERLAY=low-ram\n"))?;
+    let ran = init_in(folder.path(), InitArgs::default(), &new_install(), &[]);
+    assert!(ran.said.ends_with("\n\nconfig.env is ready: COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml docker compose up -d starts OneUptime with it, and so does npm start.\n"), "{ran:?}");
     Ok(())
 }
 
@@ -578,6 +785,9 @@ fn https_is_set_up_as_the_installer_sets_it() -> TestResult {
         (InitArgs { https_mode: Some("proxy".into()), proxy_on_this_server: Some("maybe".into()), ..InitArgs::default() }, vec![], "! \"maybe\" is neither yes nor no, so OneUptime stays on ports 80 and 443.", "TRUSTED_PROXY_HOPS=2\n"),
         (InitArgs { https_mode: Some("HTTP".into()), ..InitArgs::default() }, vec![], "✓ HOST=localhost in config.env\n\n", "HOST=localhost\n"),
         (InitArgs { https_mode: Some("tls".into()), ..InitArgs::default() }, vec![], "! Unknown ONEUPTIME_HTTPS_MODE=\"tls\" — leaving HTTPS settings at their defaults.\n", "HOST=localhost\n"),
+        // An address Docker Compose would read otherwise goes in quotes.
+        (InitArgs { https_mode: Some("letsencrypt".into()), lets_encrypt_email: Some(" ops$team@example.com ".into()), ..InitArgs::default() }, vec![], "✓ Built-in Let's Encrypt HTTPS enabled", "\nLETS_ENCRYPT_NOTIFICATION_EMAIL='ops$team@example.com'\n"),
+        (InitArgs { https_mode: Some("letsencrypt".into()), ..InitArgs::default() }, vec![("ONEUPTIME_LETS_ENCRYPT_EMAIL", "o'brien@example.com")], "✓ Built-in Let's Encrypt HTTPS enabled", "\nLETS_ENCRYPT_NOTIFICATION_EMAIL=o'brien@example.com\n"),
     ];
     for (args, process, said, written) in cases {
         let folder = configured("HOST=localhost\n")?;
@@ -600,6 +810,18 @@ fn it_stops_where_the_installer_stops() -> TestResult {
     assert!(ran
         .warned
         .starts_with("✗ \"2001:db8::1\" is an IPv6 address without brackets"));
+    let ran = init_in(
+        folder.path(),
+        InitArgs {
+            https_mode: Some("letsencrypt".into()),
+            lets_encrypt_email: Some("o'brien$1@example.com".into()),
+            ..InitArgs::default()
+        },
+        &new_install(),
+        &[],
+    );
+    assert_eq!((ran.code, ran.warned.as_str()), (1, "✗ \"o'brien$1@example.com\" cannot be written to config.env so that docker compose and npm start both read it as it is. Run this again with another email address, such as ONEUPTIME_LETS_ENCRYPT_EMAIL=ops@example.com.\n"), "{ran:?}");
+    assert!(ran.config.contains("\nPROVISION_SSL=false\n"));
     let ran = init_in(
         folder.path(),
         InitArgs::default(),
@@ -663,6 +885,10 @@ fn a_config_env_it_cannot_read_or_write_is_said_and_left_as_it_was() -> TestResu
     ));
     assert!(ran.warned.contains("  ! config.env could not be written (this user may not write it (EACCES)), so its placeholder secrets were not given random values."));
     assert!(!ran.said.contains("Pointed"));
+    assert!(ran.warned.contains("  ! .env could not be made a link to config.env (this user may not write it (EACCES)), so docker compose gets config.env's settings only through npm start.\n"), "{ran:?}");
+    assert!(ran
+        .said
+        .ends_with("\n\nconfig.env is ready: npm start starts OneUptime with it.\n"));
     for (more, warned) in [
         (format!("LETS_ENCRYPT_ACCOUNT_KEY={p}\nVAPID_PUBLIC_KEY=x\n"), "  ! config.env could not be written (this user may not write it (EACCES)), so LETS_ENCRYPT_ACCOUNT_KEY still holds the public placeholder"),
         ("VAPID_PUBLIC_KEY=\nVAPID_PRIVATE_KEY=\n".to_string(), "  ! config.env was not given a browser push key pair: this user may not write it (EACCES)."),

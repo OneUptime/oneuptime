@@ -47,6 +47,35 @@ fn settings_read_config_env_as_node_does() {
 }
 
 #[test]
+fn values_are_written_as_compose_and_with_config_both_read_them() {
+    // What `docker compose config --environment` (Compose 5.7.1) and
+    // WithConfig.sh both read from each written line.
+    let cases = [
+        ("ops@example.com", Some("ops@example.com")),
+        ("o'brien@example.com", Some("o'brien@example.com")),
+        ("a#b", Some("a#b")),
+        ("a\t#b", Some("a\t#b")),
+        ("ends\\", Some("ends\\")),
+        ("", Some("")),
+        ("ops$team@example.com", Some("'ops$team@example.com'")),
+        ("ops #1@example.com", Some("'ops #1@example.com'")),
+        ("\"quoted\"", Some("'\"quoted\"'")),
+        ("'quoted", None),
+        ("it's$1", None),
+        ("a$\\", None),
+        (" spaced", None),
+        ("two\nlines", None),
+    ];
+    for (value, written) in cases {
+        assert_eq!(
+            settings::written_alike(value).as_deref(),
+            written,
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn placeholders_and_values_read_from_files() {
     let mut settings = Settings::parse(&format!(
         "ENCRYPTION_SECRET={}\nENCRYPTION_SECRET_FILE=/run/key\nX=secret\n",
