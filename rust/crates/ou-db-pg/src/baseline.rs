@@ -35,12 +35,19 @@ const TYPEORM_MIGRATIONS_TSV: &str = include_str!("../baseline/typeorm_migration
 const DATA_MIGRATIONS_TXT: &str = include_str!("../baseline/data_migrations.txt");
 const GLOBAL_CONFIG_JSON: &str = include_str!("../baseline/global_config.json");
 
-/// Data migrations of the Node release that this release does not run yet.
+/// Data migrations of the Node release that this release does not run yet:
+/// none. `Scripts/RustCodegen/GenerateDatabaseBaseline.js` leaves the same
+/// ones (`PENDING_IN_RUST`) out of `data_migrations.txt`.
+pub const DATA_MIGRATIONS_NOT_YET_PORTED: &[&str] = &[];
+
+/// Data migrations of the Node release that `oneuptime migrate` runs itself
+/// on a database that lacks them, so they are not required of one.
 /// `UpdateGlobalConfigFromEnv` copies the server's configuration (SMTP,
-/// Twilio, SendGrid) into `GlobalConfig`, encrypting the secrets; a new
-/// database gets the row as an empty configuration would leave it, and the
-/// migration stays pending. It is not required of an existing database.
-pub const DATA_MIGRATIONS_NOT_YET_PORTED: &[&str] = &["UpdateGlobalConfigFromEnv"];
+/// Twilio, SendGrid) into `GlobalConfig`: a new database gets it with the
+/// baseline (`Baseline::with_global_config_values`), and a database an
+/// earlier `oneuptime migrate` made, which left it pending, gets it from the
+/// migrate job's data migration step, as the Node release would give it.
+pub const DATA_MIGRATIONS_RUN_BY_THIS_RELEASE: &[&str] = &["UpdateGlobalConfigFromEnv"];
 
 /// Records how far an interrupted application got; dropped once it is done.
 pub const PROGRESS_TABLE: &str = "ou_baseline_progress";
@@ -233,6 +240,34 @@ impl Baseline {
         &self.global_config
     }
 
+    /// This baseline with `values` (column to value) written over its
+    /// `GlobalConfig` row: what the data migrations it records as done wrote
+    /// from this server's configuration, which the baseline's row, made with
+    /// none, does not hold. The fingerprint stays the baseline's, so a run
+    /// that stopped part way is taken up whatever the configuration.
+    pub fn with_global_config_values(
+        &self,
+        values: &serde_json::Map<String, serde_json::Value>,
+    ) -> Baseline {
+        let mut baseline = self.clone();
+        if let Some(row) = baseline.global_config.as_object_mut() {
+            for (column, value) in values {
+                row.insert(column.clone(), value.clone());
+            }
+        }
+        baseline
+    }
+
+    /// This baseline without the record of the data migration `name`, one
+    /// of [`DATA_MIGRATIONS_RUN_BY_THIS_RELEASE`], which the migrate job's
+    /// data migration step then runs, as the Node release runs it on a new
+    /// database. The fingerprint stays the baseline's.
+    pub fn without_data_migration(&self, name: &str) -> Baseline {
+        let mut baseline = self.clone();
+        baseline.data_migrations.retain(|recorded| recorded != name);
+        baseline
+    }
+
     /// SHA-256 of the four files: which baseline an interrupted run applied.
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
@@ -408,6 +443,7 @@ pub fn decide(state: &DatabaseState, baseline: &Baseline) -> Result<BaselineStep
                 .iter()
                 .filter(|name| !data_migrations.contains(*name))
                 .filter(|name| !DATA_MIGRATIONS_NOT_YET_PORTED.contains(&name.as_str()))
+                .filter(|name| !DATA_MIGRATIONS_RUN_BY_THIS_RELEASE.contains(&name.as_str()))
                 .cloned()
                 .collect();
             if !missing_data.is_empty() {
@@ -722,7 +758,8 @@ mod tests {
     #[test]
     fn a_migrated_database_must_hold_the_whole_baseline() -> Result<(), PgError> {
         let b = baseline()?;
-        // Up to date; the env-reading data migration is not required.
+        // Up to date; the env-reading data migration, which migrate runs
+        // itself, is not required.
         assert_eq!(
             decide(&migrated(&["First1", "Second2"], &["SeedOne"]), &b)?,
             BaselineStep::AlreadyApplied {
@@ -752,6 +789,40 @@ mod tests {
             decide(&migrated(&["First1", "Second2"], &[]), &b),
             Err(PgError::DataMigrationsBehind { missing }) if missing == ["SeedOne"]
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn the_configurations_values_are_written_over_the_seeded_row() -> Result<(), PgError> {
+        let b = baseline()?;
+        let mut values = serde_json::Map::new();
+        values.insert(
+            "smtpHost".to_string(),
+            serde_json::json!("mail.example.com"),
+        );
+        values.insert(
+            "_id".to_string(),
+            serde_json::json!(b.global_config()["_id"]),
+        );
+        let seeded = b.with_global_config_values(&values);
+        assert_eq!(seeded.global_config()["smtpHost"], "mail.example.com");
+        assert_eq!(seeded.fingerprint(), b.fingerprint());
+        assert_eq!(seeded.data_migrations(), b.data_migrations());
+        // Or left for the data migration step to run.
+        let pending = b.without_data_migration("SeedOne");
+        assert!(!pending.data_migrations().contains(&"SeedOne".to_string()));
+        assert_eq!(
+            pending.data_migrations().len(),
+            b.data_migrations().len() - 1
+        );
+        assert_eq!(pending.fingerprint(), b.fingerprint());
+        // A row that is not an object (never one parse accepts) is left as it is.
+        let mut odd = b.clone();
+        odd.global_config = serde_json::json!(["not", "a", "row"]);
+        assert_eq!(
+            odd.with_global_config_values(&values).global_config(),
+            &serde_json::json!(["not", "a", "row"])
+        );
         Ok(())
     }
 

@@ -1,41 +1,66 @@
 //! `oneuptime migrate`: brings PostgreSQL and ClickHouse to this release's
-//! schema, in the order `packages/App/Migrate.ts` does for the Node release:
-//! refuse an upgrade that skips a major version, the PostgreSQL schema (the
-//! Node release's baseline on a new database, a check of an existing one),
-//! this release's job tables, the ClickHouse tables and views, then record
-//! the version the database is migrated to.
+//! schema and sets the installation up, in the order `packages/App/Migrate.ts`
+//! does for the Node release, writing what it writes (crates/ou-setup):
 //!
+//! 1. refuse an upgrade that skips a major version;
+//! 2. the PostgreSQL schema: the Node release's baseline on a new database,
+//!    its settings row written with what `UpdateGlobalConfigFromEnv` writes
+//!    from this server's configuration; then this release's job tables, and
+//!    the schema migrations that ran in the instance's change log;
+//! 3. the ENCRYPTION_SECRET check, which refuses a key that cannot read the
+//!    database;
+//! 4. the ClickHouse tables and views, and the record of the sync;
+//! 5. the data migrations this release runs itself, and the version the
+//!    database is migrated to;
+//! 6. the startup migrations: the global LLM provider, the bundled global
+//!    Runner, help and support, and the first admin.
+//!
+//! The run is written to `MigrationRun` as it goes, for OneUptime Health.
 //! It reads the settings the Node release reads (`DATABASE_*`,
-//! `CLICKHOUSE_*`, `ONEUPTIME_ALLOW_MAJOR_SKIP`, `APP_VERSION`) and prints
-//! what it did as JSON. `--dry-run` prints what it would do, and changes
-//! nothing. What the Node migrate job does and this one does not do yet is
-//! listed under `notYetPorted`.
+//! `CLICKHOUSE_*`, `REDIS_*`, `ENCRYPTION_SECRET`, the settings each step
+//! reads, `ONEUPTIME_ALLOW_MAJOR_SKIP`, `APP_VERSION`) and prints what each
+//! step did as JSON. `--dry-run` prints what each would do, and changes
+//! nothing. A step that fails stops the run, which exits 1, as the Node
+//! release's does; a startup migration that fails is recorded, and the run
+//! goes on.
 
+use ou_cache::{CacheMode, DistributedLock, ValkeyCacheBackend};
+use ou_config::setup::SetupConfig;
 use ou_config::{ClickHouseSettings, DatastoreConfig, EnvSource, PostgresSettings};
 use ou_db_ch::{
     apply_clickhouse_baseline, plan_clickhouse_baseline, ClickHouseBaseline, ClickHouseClient,
     ClickHouseConfig, ClusterTarget,
 };
-use ou_db_pg::{plan_schema_migrations, run_schema_migrations_with, Baseline, MigrationOptions};
+use ou_db_pg::{
+    plan_schema_migrations, run_schema_migrations_with, Baseline, BaselineStep, MigrationOptions,
+    SchemaMigrationReport,
+};
 use ou_jobs::PgJobQueue;
+use ou_setup::change_event::record_schema_migrations_ran;
+use ou_setup::clickhouse_sync::record_clickhouse_schema_sync;
+use ou_setup::data_migrations::{
+    plan_data_migrations, run_data_migrations, DataMigrationStep, GlobalConfigUpdate,
+    DATA_MIGRATION_LOCK_WAIT,
+};
+use ou_setup::global_config::{baseline_for, messaging_values, read_capacity_seed, CapacitySeed};
+use ou_setup::key_check::check_at_boot;
+use ou_setup::migrated_version::{parse_version_parts, read_migrated_version};
+use ou_setup::run_record::{RunPhase, RunRecorder};
+use ou_setup::startup::{
+    plan_startup_migrations, run_startup_migrations, StartupStep, STARTUP_MIGRATION_LOCK_WAIT,
+};
 use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 use std::time::Duration;
-
-/// What the Node release's migrate job does that this one does not do yet.
-pub const NOT_YET_PORTED: &[&str] = &[
-    "the data migration UpdateGlobalConfigFromEnv, which copies SMTP, Twilio and SendGrid settings from this server's configuration into GlobalConfig",
-    "the ENCRYPTION_SECRET check (InstanceEncryptionKeyCheck)",
-    "the startup migrations: CreateFirstAdminFromConfiguration, SeedBundledGlobalRunner, SeedGlobalLlmProviderFromEnv and SeedHelpAndSupportFromConfiguration",
-    "the records OneUptime Health and the instance's change log read: MigrationRun, InstanceChangeEvent (migrations-ran) and ClickhouseSchemaSync",
-];
 
 /// Where the upgrade guide is.
 pub const UPGRADING_DOCS_URL: &str = "https://oneuptime.com/docs/installation/upgrading";
 
-/// The singleton row of GlobalConfig.
-const GLOBAL_CONFIG_ID: &str = "00000000-0000-0000-0000-000000000000";
+/// The tasks of ClickHouse's distributed DDL queue that are not finished
+/// (`warnOnUnfinishedDistributedDdl`).
+const UNFINISHED_DISTRIBUTED_DDL: &str = "SELECT entry, host, status FROM system.distributed_ddl_queue WHERE status != 'Finished' ORDER BY entry ASC LIMIT 200";
 
 /// How `oneuptime migrate` was asked to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,10 +72,22 @@ pub struct MigrateOptions {
     pub allow_major_skip: bool,
 }
 
+/// What one run reads.
+struct Run<'a> {
+    pool: &'a PgPool,
+    env: &'a EnvSource,
+    config: &'a DatastoreConfig,
+    setup: &'a SetupConfig,
+    version: &'a str,
+    allow_major_skip: bool,
+    recorder: &'a RunRecorder,
+}
+
 /// Runs `oneuptime migrate` with the settings in `env`; the report, as JSON.
 pub async fn run_migrate(env: &EnvSource, options: MigrateOptions) -> Result<String, String> {
     let config = DatastoreConfig::from_env(env);
-    for warning in &config.warnings {
+    let setup = SetupConfig::from_env(env);
+    for warning in config.warnings.iter().chain(&setup.warnings) {
         tracing::warn!(key = warning.key.as_str(), "{}", warning.message);
     }
     let version = env
@@ -70,7 +107,27 @@ pub async fn run_migrate(env: &EnvSource, options: MigrateOptions) -> Result<Str
                 config.postgres.host, config.postgres.port
             )
         })?;
-    let report = migrate(&pool, &config, &version, allow_major_skip, options.dry_run).await;
+    let recorder = RunRecorder::begin_job(&version);
+    let run = Run {
+        pool: &pool,
+        env,
+        config: &config,
+        setup: &setup,
+        version: &version,
+        allow_major_skip,
+        recorder: &recorder,
+    };
+    let report = if options.dry_run {
+        plan(&run).await
+    } else {
+        migrate(&run).await
+    };
+    if let Err(message) = &report {
+        // As Migrate.ts ends a run that failed: the run with its error.
+        tracing::error!("Migrate failed:");
+        tracing::error!("{message}");
+        recorder.fail(message).await;
+    }
     pool.close().await;
     report.map(|report| report.to_string())
 }
@@ -122,63 +179,296 @@ fn say(err: impl std::fmt::Display) -> String {
     err.to_string()
 }
 
-async fn migrate(
-    pool: &PgPool,
-    config: &DatastoreConfig,
-    version: &str,
-    allow_major_skip: bool,
-    dry_run: bool,
-) -> Result<Value, String> {
-    // One major version at a time, before anything is migrated.
-    let migrated = read_migrated_version(pool).await;
-    let major_warning = check_major_version_jump(migrated.as_deref(), version, allow_major_skip)?;
-    if let Some(warning) = &major_warning {
+/// The version the database is migrated to, and a warning for an upgrade
+/// to the next major version; an upgrade that skips one is refused, before
+/// anything is migrated.
+async fn check_version(run: &Run<'_>) -> Result<(Option<String>, Option<String>), String> {
+    let migrated = read_migrated_version(run.pool).await;
+    let warning = check_major_version_jump(migrated.as_deref(), run.version, run.allow_major_skip)?;
+    if let Some(warning) = &warning {
         tracing::warn!("{warning}");
     }
+    Ok((migrated, warning))
+}
 
-    let baseline = Baseline::embedded().map_err(say)?;
-    let clickhouse = clickhouse_client(&config.clickhouse)?;
-    let target = ClusterTarget::new(
-        &config.clickhouse.database,
-        &config.clickhouse.cluster,
-        config.clickhouse.sharding_key.as_deref(),
-    )
-    .map_err(say)?;
-    let clickhouse_baseline = ClickHouseBaseline::embedded().map_err(say)?;
+/// What both kinds of run read before they look at the databases.
+struct Prepared {
+    messaging: Result<serde_json::Map<String, Value>, String>,
+    capacity: CapacitySeed,
+    baseline: Baseline,
+    schema_migrations: Vec<String>,
+    clickhouse: ClickHouseClient,
+    target: ClusterTarget,
+    clickhouse_baseline: &'static ClickHouseBaseline,
+}
 
-    let (postgres, clickhouse) = if dry_run {
-        let postgres = plan_schema_migrations(pool, baseline, &[])
-            .await
-            .map_err(say)?;
-        let clickhouse = plan_clickhouse_baseline(&clickhouse, clickhouse_baseline, &target)
-            .await
-            .map_err(|err| format!("ClickHouse at {}: {err}", config.clickhouse.url))?;
-        (json!(postgres), json!(clickhouse))
-    } else {
-        let postgres = run_schema_migrations_with(pool, baseline, &[], MigrationOptions::default())
-            .await
-            .map_err(say)?;
-        PgJobQueue::new(pool.clone())
-            .ensure_schema()
-            .await
-            .map_err(|err| format!("creating the job queue's tables failed: {err}"))?;
-        let clickhouse = apply_clickhouse_baseline(&clickhouse, clickhouse_baseline, &target)
-            .await
-            .map_err(|err| format!("ClickHouse at {}: {err}", config.clickhouse.url))?;
-        record_migrated_version(pool, version, migrated.as_deref()).await;
-        (json!(postgres), json!(clickhouse))
+impl Prepared {
+    /// Reads the settings: what UpdateGlobalConfigFromEnv writes, the
+    /// baseline a new database is made from, ClickHouse's.
+    fn read(run: &Run<'_>) -> Result<Self, String> {
+        let setup = run.setup;
+        let messaging = messaging_values(&setup.messaging, &setup.encryption.secret);
+        let capacity = read_capacity_seed(&setup.clickhouse_capacity);
+        let embedded = Baseline::embedded().map_err(say)?;
+        let baseline = baseline_for(
+            embedded,
+            messaging.as_ref().map_err(String::as_str),
+            &capacity,
+        );
+        let schema_migrations = baseline
+            .typeorm_migrations()
+            .iter()
+            .map(|migration| migration.name.clone())
+            .collect();
+        let settings = &run.config.clickhouse;
+        let clickhouse = clickhouse_client(settings)?;
+        let target = ClusterTarget::new(
+            &settings.database,
+            &settings.cluster,
+            settings.sharding_key.as_deref(),
+        )
+        .map_err(say)?;
+        Ok(Self {
+            messaging,
+            capacity,
+            baseline,
+            schema_migrations,
+            clickhouse,
+            target,
+            clickhouse_baseline: ClickHouseBaseline::embedded().map_err(say)?,
+        })
+    }
+
+    /// The names of the schema migrations this release ships.
+    fn schema_migration_names(&self) -> Vec<&str> {
+        self.schema_migrations.iter().map(String::as_str).collect()
+    }
+
+    /// What the data migration step reads.
+    fn data_step<'a>(&'a self, version: &'a str, names: &'a [&'a str]) -> DataMigrationStep<'a> {
+        DataMigrationStep {
+            version,
+            schema_migrations: names,
+            global_config: GlobalConfigUpdate {
+                messaging: self.messaging.as_ref().map_err(String::as_str),
+                capacity: &self.capacity,
+            },
+            lock_wait: DATA_MIGRATION_LOCK_WAIT,
+        }
+    }
+}
+
+/// Migrates, as Migrate.ts does.
+async fn migrate(run: &Run<'_>) -> Result<Value, String> {
+    let (migrated, major_warning) = match check_version(run).await {
+        Ok(checked) => checked,
+        Err(refusal) => {
+            // Written for OneUptime Health, though nothing else is.
+            run.recorder.refuse_upgrade(run.pool, &refusal).await;
+            return Err(refusal);
+        }
     };
+    let prepared = Prepared::read(run)?;
+    let recorder = run.recorder;
+    let pool = run.pool;
+
+    // The PostgreSQL schema.
+    recorder.use_pool(pool).await;
+    recorder.enter_phase(RunPhase::PostgresSchema).await;
+    let postgres =
+        run_schema_migrations_with(pool, &prepared.baseline, &[], MigrationOptions::default())
+            .await
+            .map_err(say)?;
+    PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await
+        .map_err(|err| format!("creating the job queue's tables failed: {err}"))?;
+    // The schema may have just made the run's table: looked for again.
+    recorder.use_pool(pool).await;
+    let schema_migrations_ran = record_schema_migrations_ran(
+        pool,
+        &schema_migrations_that_ran(&prepared, &postgres),
+        run.version,
+    )
+    .await;
+    let settings_from_configuration = if postgres.baseline_applied && prepared.messaging.is_ok() {
+        prepared.capacity.log_as_seeded();
+        "with-the-baseline"
+    } else {
+        "by-the-data-migration-step"
+    };
+
+    // The ENCRYPTION_SECRET check.
+    let setup = run.setup;
+    let key_check = check_at_boot(pool, &setup.encryption, setup.install_kind, false).await?;
+
+    // The lock sign-ups take, which the first admin's election takes too.
+    let valkey = connect_valkey(run.env).await?;
+
+    // ClickHouse.
+    recorder.enter_phase(RunPhase::ClickhouseSchema).await;
+    let synced = apply_clickhouse_baseline(
+        &prepared.clickhouse,
+        prepared.clickhouse_baseline,
+        &prepared.target,
+    )
+    .await
+    .map_err(|err| format!("ClickHouse at {}: {err}", run.config.clickhouse.url));
+    let clickhouse_schema_sync =
+        record_clickhouse_schema_sync(pool, run.version, synced.as_ref().err().map(String::as_str))
+            .await;
+    let clickhouse = synced?;
+
+    // The data migrations.
+    recorder.enter_phase(RunPhase::DataMigration).await;
+    let names = prepared.schema_migration_names();
+    let data =
+        run_data_migrations(pool, recorder, &prepared.data_step(run.version, &names)).await?;
+    warn_on_unfinished_distributed_ddl(&prepared.clickhouse).await;
+
+    // The startup migrations.
+    recorder.enter_phase(RunPhase::StartupMigration).await;
+    let startup = run_startup_migrations(
+        pool,
+        &StartupStep {
+            config: setup,
+            version: run.version,
+            lock_wait: STARTUP_MIGRATION_LOCK_WAIT,
+            election: valkey.as_ref().map(|valkey| valkey as &dyn DistributedLock),
+        },
+    )
+    .await;
+    recorder.finish_job().await;
 
     Ok(json!({
         "mode": "migrate",
-        "dryRun": dry_run,
-        "version": version,
+        "dryRun": false,
+        "version": run.version,
         "migratedVersion": migrated,
         "majorVersionWarning": major_warning,
         "postgres": postgres,
+        "settingsFromConfiguration": settings_from_configuration,
+        "encryptionKeyCheck": key_check,
         "clickhouse": clickhouse,
-        "notYetPorted": NOT_YET_PORTED,
+        "dataMigrations": data,
+        "startupMigrations": startup,
+        "records": {
+            "migrationRun": recorder.id().await,
+            "schemaMigrationsRan": schema_migrations_ran,
+            "clickhouseSchemaSync": clickhouse_schema_sync,
+        },
     }))
+}
+
+/// Says what [`migrate`] would do, and changes nothing.
+async fn plan(run: &Run<'_>) -> Result<Value, String> {
+    let (migrated, major_warning) = check_version(run).await?;
+    let prepared = Prepared::read(run)?;
+    let pool = run.pool;
+    let setup = run.setup;
+    let postgres = plan_schema_migrations(pool, &prepared.baseline, &[])
+        .await
+        .map_err(say)?;
+    // A new database holds nothing the steps after the schema read yet.
+    let existing = (!matches!(postgres.baseline, BaselineStep::Apply { .. })).then_some(pool);
+    let key_check = match existing {
+        Some(pool) => Some(check_at_boot(pool, &setup.encryption, setup.install_kind, true).await?),
+        None => None,
+    };
+    let clickhouse = plan_clickhouse_baseline(
+        &prepared.clickhouse,
+        prepared.clickhouse_baseline,
+        &prepared.target,
+    )
+    .await
+    .map_err(|err| format!("ClickHouse at {}: {err}", run.config.clickhouse.url))?;
+    let names = prepared.schema_migration_names();
+    let data = plan_data_migrations(existing, &prepared.data_step(run.version, &names)).await;
+    let startup = plan_startup_migrations(
+        existing,
+        &StartupStep {
+            config: setup,
+            version: run.version,
+            lock_wait: STARTUP_MIGRATION_LOCK_WAIT,
+            election: None,
+        },
+    )
+    .await;
+    Ok(json!({
+        "mode": "migrate",
+        "dryRun": true,
+        "version": run.version,
+        "migratedVersion": migrated,
+        "majorVersionWarning": major_warning,
+        "postgres": postgres,
+        "encryptionKeyCheck": key_check,
+        "clickhouse": clickhouse,
+        "dataMigrations": data,
+        "startupMigrations": startup,
+    }))
+}
+
+/// The schema migrations that ran: every one the baseline holds when it
+/// was applied, then this release's own.
+fn schema_migrations_that_ran(
+    prepared: &Prepared,
+    postgres: &SchemaMigrationReport,
+) -> Vec<String> {
+    let baseline: &[String] = if postgres.baseline_applied {
+        &prepared.schema_migrations
+    } else {
+        &[]
+    };
+    baseline.iter().chain(&postgres.applied).cloned().collect()
+}
+
+/// The Valkey the server's sign-ups take their locks on (`REDIS_*` or
+/// `VALKEY_*`), as Migrate.ts connects to it; none when the server has
+/// none set, as then no sign-up runs meanwhile.
+async fn connect_valkey(env: &EnvSource) -> Result<Option<ValkeyCacheBackend>, String> {
+    match CacheMode::from_env(env).map_err(say)? {
+        CacheMode::Valkey { url, tls } => ValkeyCacheBackend::connect_with_tls(&url, &tls)
+            .await
+            .map(Some)
+            .map_err(|err| format!("could not connect to Valkey (REDIS_HOST, REDIS_PORT): {err}")),
+        CacheMode::InProcess { .. } => Ok(None),
+    }
+}
+
+/// Warns when ClickHouse's distributed DDL queue still holds tasks after
+/// the schema, as `warnOnUnfinishedDistributedDdl` does: advisory, never
+/// failing.
+async fn warn_on_unfinished_distributed_ddl(clickhouse: &ClickHouseClient) {
+    let rows = clickhouse
+        .query_json_rows::<Value>(UNFINISHED_DISTRIBUTED_DDL)
+        .await;
+    match rows.as_deref().map(unfinished_distributed_ddl) {
+        Ok(Some(warning)) => tracing::warn!("{warning}"),
+        Ok(None) => tracing::debug!(
+            "Distributed DDL queue fully drained — schema DDL confirmed on every host."
+        ),
+        Err(_) => tracing::debug!(
+            "Could not read system.distributed_ddl_queue for the post-migration convergence check."
+        ),
+    }
+}
+
+/// What the Node release warns of the unfinished tasks `rows`, if any.
+fn unfinished_distributed_ddl(rows: &[Value]) -> Option<String> {
+    if rows.is_empty() {
+        return None;
+    }
+    let distinct = |column: &str| -> usize {
+        rows.iter()
+            .map(|row| row.get(column).map(Value::to_string))
+            .collect::<BTreeSet<_>>()
+            .len()
+    };
+    Some(format!(
+        "ClickHouse distributed DDL queue still has {} unfinished task(s) across {} host(s) after schema sync. The queued DDL will keep executing in the background; until it drains, some hosts may lag the new schema. If this count does not go down, the DDL queue is wedged — see HelmChart/Docs/Clickhouse.md (\"Distributed DDL task ... is not finished on N of M hosts\") for diagnosis and remediation.",
+        distinct("entry"),
+        distinct("host")
+    ))
 }
 
 /// `ONEUPTIME_ALLOW_MAJOR_SKIP`, as the Node release reads it.
@@ -187,40 +477,6 @@ pub fn is_major_skip_allowed(value: Option<&str>) -> bool {
         value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
         Some("true" | "1" | "yes")
     )
-}
-
-/// A version's parts, as the Node release's `MigratedVersion` reads them
-/// (`/^(\d+)\.(\d+)(?:\.(\d+))?/` after an `enterprise-` and a `v`):
-/// "18.3.0", "18.3", "v18.3.0" and "enterprise-18.3.0" are [18, 3, 0];
-/// "release", "unknown" and the like have none.
-pub fn parse_version_parts(version: Option<&str>) -> Option<[u64; 3]> {
-    let text = version?.trim();
-    let text = text.strip_prefix("enterprise-").unwrap_or(text);
-    let text = text.strip_prefix(['v', 'V']).unwrap_or(text);
-    let (major, rest) = leading_number(text)?;
-    let (minor, rest) = leading_number(rest.strip_prefix('.')?)?;
-    let patch = rest
-        .strip_prefix('.')
-        .and_then(leading_number)
-        .map_or(0, |(patch, _)| patch);
-    (major > 0).then_some([major, minor, patch])
-}
-
-/// The number `text` starts with, and what follows it.
-fn leading_number(text: &str) -> Option<(u64, &str)> {
-    let end = text
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(text.len());
-    Some((text[..end].parse().ok()?, &text[end..]))
-}
-
-/// Whether `version` is newer than `than` (any version is newer than none).
-pub fn is_newer(version: Option<&str>, than: Option<&str>) -> bool {
-    match (parse_version_parts(version), parse_version_parts(than)) {
-        (None, _) => false,
-        (Some(_), None) => true,
-        (Some(parts), Some(than)) => parts > than,
-    }
 }
 
 /// Refuses an upgrade from `migrated` to `target` that skips a major
@@ -264,92 +520,25 @@ pub fn check_major_version_jump(
     ))
 }
 
-/// The version the database is migrated to (`GlobalConfig.lastMigratedVersion`):
-/// none on a new database, or when it cannot be read, which is logged.
-pub async fn read_migrated_version(pool: &PgPool) -> Option<String> {
-    let read = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT \"lastMigratedVersion\" FROM public.\"GlobalConfig\" WHERE _id = $1::uuid",
-    )
-    .bind(GLOBAL_CONFIG_ID)
-    .fetch_optional(pool)
-    .await;
-    match read {
-        Ok(version) => version.flatten().filter(|v| !v.trim().is_empty()),
-        Err(err) => {
-            // The table (a new database) or the column (an older one) is not there yet.
-            let not_there_yet = matches!(
-                &err,
-                sqlx::Error::Database(db) if matches!(db.code().as_deref(), Some("42P01" | "42703"))
-            );
-            if !not_there_yet {
-                tracing::warn!("could not read the version this database is migrated to, so whether this upgrade skips a major version is not checked: {err}");
-            }
-            None
-        }
-    }
-}
-
-/// Records `version` as the one the database is migrated to, if it is newer
-/// than `recorded`; a failure is logged, never returned.
-pub async fn record_migrated_version(pool: &PgPool, version: &str, recorded: Option<&str>) {
-    if !is_newer(Some(version), recorded) {
-        return;
-    }
-    let written = sqlx::query(
-        "UPDATE public.\"GlobalConfig\" SET \"lastMigratedVersion\" = $1 \
-         WHERE _id = $2::uuid AND \"lastMigratedVersion\" IS NOT DISTINCT FROM $3",
-    )
-    .bind(version)
-    .bind(GLOBAL_CONFIG_ID)
-    .bind(recorded)
-    .execute(pool)
-    .await;
-    if let Err(err) = written {
-        tracing::warn!(
-            "could not record {version} as the version this database is migrated to: {err}"
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use ou_config::{ClickHouseTls, PostgresTls};
     use ou_db_ch::tls::testing::TestTls;
     use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    #[test]
-    fn versions_are_read_as_the_node_release_reads_them() {
-        assert_eq!(parse_version_parts(Some("18.3.0")), Some([18, 3, 0]));
-        assert_eq!(parse_version_parts(Some(" 18.3 ")), Some([18, 3, 0]));
-        assert_eq!(parse_version_parts(Some("v18.3.2")), Some([18, 3, 2]));
-        assert_eq!(parse_version_parts(Some("V7.0.1")), Some([7, 0, 1]));
-        assert_eq!(
-            parse_version_parts(Some("enterprise-18.3.0")),
-            Some([18, 3, 0])
-        );
-        assert_eq!(parse_version_parts(Some("18.3.4-rc.1")), Some([18, 3, 4]));
-        assert_eq!(parse_version_parts(Some("18.3rc.4")), Some([18, 3, 0]));
-        assert_eq!(parse_version_parts(Some("18.x")), None);
-        assert_eq!(parse_version_parts(Some("0.3.0")), None);
-        assert_eq!(parse_version_parts(Some("release")), None);
-        assert_eq!(parse_version_parts(Some("unknown")), None);
-        assert_eq!(parse_version_parts(Some("")), None);
-        assert_eq!(parse_version_parts(Some("18")), None);
-        assert_eq!(parse_version_parts(None), None);
-    }
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    #[test]
-    fn newer_compares_every_part() {
-        assert!(is_newer(Some("18.8.0"), Some("18.7.9")));
-        assert!(is_newer(Some("19.0.0"), Some("18.9.9")));
-        assert!(is_newer(Some("18.8.1"), Some("18.8.0")));
-        assert!(!is_newer(Some("18.8.0"), Some("18.8.0")));
-        assert!(!is_newer(Some("18.7.0"), Some("18.8.0")));
-        assert!(is_newer(Some("18.8.0"), None));
-        assert!(is_newer(Some("18.8.0"), Some("unknown")));
-        assert!(!is_newer(Some("unknown"), None));
-    }
+    const DRY: MigrateOptions = MigrateOptions {
+        dry_run: true,
+        allow_major_skip: false,
+    };
+
+    const WET: MigrateOptions = MigrateOptions {
+        dry_run: false,
+        allow_major_skip: false,
+    };
 
     #[test]
     fn the_major_skip_setting_is_read_as_update_js_reads_it() {
@@ -476,17 +665,94 @@ mod tests {
             // Warned about, and the default used.
             ("CLICKHOUSE_PORT", "not-a-port"),
         ]);
-        let refused = run_migrate(
-            &env,
-            MigrateOptions {
-                dry_run: true,
-                allow_major_skip: false,
-            },
-        )
-        .await;
+        let refused = run_migrate(&env, DRY).await;
         assert!(refused.is_err_and(|e| e.starts_with(
             "could not connect to PostgreSQL at 127.0.0.1:1 (DATABASE_HOST, DATABASE_PORT)"
         )));
+    }
+
+    /// Whether `request` holds its headers and the body they announce.
+    fn request_is_whole(request: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(request);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return false;
+        };
+        let announced = head
+            .lines()
+            .filter_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .map(|value| value.trim().to_string())
+            })
+            .find_map(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        body.len() >= announced
+    }
+
+    /// A ClickHouse that answers each of `bodies` once, in turn: its URL.
+    async fn fake_clickhouse(bodies: Vec<&'static str>) -> std::io::Result<String> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            for body in bodies {
+                let (mut socket, _) = listener.accept().await?;
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !request_is_whole(&request) {
+                    let read = socket.read(&mut chunk).await?;
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await?;
+                socket.shutdown().await?;
+            }
+            Ok::<(), std::io::Error>(())
+        });
+        Ok(url)
+    }
+
+    fn fake_settings(url: String) -> ClickHouseSettings {
+        ClickHouseSettings {
+            url,
+            username: "default".into(),
+            password: String::new(),
+            database: "oneuptime".into(),
+            cluster: "oneuptime".into(),
+            sharding_key: None,
+            tls: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_distributed_ddl_queue_that_has_not_drained_is_warned_of(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        ou_testkit::trace_everything();
+        assert_eq!(unfinished_distributed_ddl(&[]), None);
+        let rows = [
+            json!({"entry": "query-0001", "host": "ch-1", "status": "Active"}),
+            json!({"entry": "query-0001", "host": "ch-2", "status": "Inactive"}),
+            json!({"entry": "query-0002", "host": "ch-1", "status": "Active"}),
+        ];
+        assert!(unfinished_distributed_ddl(&rows).is_some_and(|warning| warning.starts_with(
+            "ClickHouse distributed DDL queue still has 2 unfinished task(s) across 2 host(s) after schema sync."
+        )));
+
+        let url = fake_clickhouse(vec![
+            "{\"entry\":\"query-0001\",\"host\":\"ch-1\",\"status\":\"Active\"}\n",
+            "",
+        ])
+        .await?;
+        let clickhouse = clickhouse_client(&fake_settings(url))?;
+        // Unfinished, then drained.
+        warn_on_unfinished_distributed_ddl(&clickhouse).await;
+        warn_on_unfinished_distributed_ddl(&clickhouse).await;
+        // Not read: only said in passing.
+        let gone = clickhouse_client(&fake_settings("http://127.0.0.1:1".into()))?;
+        warn_on_unfinished_distributed_ddl(&gone).await;
+        Ok(())
     }
 
     /// The settings of a test database and a ClickHouse database of the test's own.
@@ -540,23 +806,154 @@ mod tests {
         Ok(pg.zip(TestClickHouseDatabase::reserve()?))
     }
 
+    /// The rows of `table`, as JSON, oldest first.
+    async fn rows(pool: &PgPool, table: &str) -> Result<Vec<Value>, sqlx::Error> {
+        sqlx::query_scalar(&format!(
+            "SELECT row_to_json(t) FROM public.\"{table}\" t ORDER BY \"createdAt\", \"_id\""
+        ))
+        .fetch_all(pool)
+        .await
+    }
+
+    /// The names of the data migrations that ran.
+    async fn data_migrations(pool: &PgPool) -> Result<BTreeSet<String>, sqlx::Error> {
+        let names: Vec<String> =
+            sqlx::query_scalar("SELECT \"name\" FROM public.\"DataMigrations\" WHERE \"executed\"")
+                .fetch_all(pool)
+                .await?;
+        Ok(names.into_iter().collect())
+    }
+
+    /// What the outcome of each startup migration in `report` is.
+    fn startup_outcomes(report: &Value) -> Vec<Value> {
+        report["startupMigrations"]["migrations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|migration| migration["outcome"].clone())
+            .collect()
+    }
+
+    /// What the Node release's migrate job wrote, and the settings it ran
+    /// with (`Scripts/RustCodegen/GenerateMigrateFixtures.js`).
+    fn node_fixture() -> Result<Value, serde_json::Error> {
+        serde_json::from_str(include_str!(
+            "../../../crates/ou-setup/fixtures/node_migrate.json"
+        ))
+    }
+
+    /// `rust` against `node`, every column of `node` but those in `skip`,
+    /// ciphertexts as what they read with `secret`.
+    fn compare(rust: &Value, node: &Value, secret: &str, skip: &[&str]) {
+        let read =
+            |value: &Value| ou_crypto::decrypt_strict(value.as_str().unwrap_or_default(), secret);
+        for (column, expected) in node.as_object().into_iter().flatten() {
+            if skip.contains(&column.as_str()) {
+                continue;
+            }
+            let actual = &rust[column.as_str()];
+            let encrypted = expected.as_str().unwrap_or_default();
+            if encrypted.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
+                assert_eq!(read(actual), read(expected), "{column}");
+            } else {
+                assert_eq!(actual, expected, "{column}");
+            }
+        }
+    }
+
+    /// The columns that differ between any two installations or runs.
+    const OWN: [&str; 10] = [
+        "_id",
+        "createdAt",
+        "updatedAt",
+        "startedAt",
+        "heartbeatAt",
+        "finishedAt",
+        "syncedAt",
+        "occurredAt",
+        "hostName",
+        "instanceId",
+    ];
+
+    /// The settings the Node release's run `run` had, with `version`.
+    fn node_env(
+        pg: &TestPgDatabase,
+        ch: &TestClickHouseDatabase,
+        fixture: &Value,
+        run: usize,
+        version: &str,
+        more: &[(&str, &str)],
+    ) -> Result<EnvSource, Box<dyn std::error::Error>> {
+        let mut env = test_env(pg, ch, more)?;
+        env.set("APP_VERSION", version);
+        env.set(
+            "ENCRYPTION_SECRET",
+            fixture["encryptionSecret"].as_str().unwrap_or_default(),
+        );
+        env.set("HOST", "oneuptime.fixture.example");
+        env.set("HTTP_PROTOCOL", "https");
+        let settings = fixture["runs"][run]["settings"].as_object();
+        for (key, value) in settings.into_iter().flatten() {
+            env.set(key.as_str(), value.as_str().unwrap_or_default());
+        }
+        Ok(env)
+    }
+
+    /// The database against what the Node release's run `run` left.
+    async fn compare_with_node(pool: &PgPool, fixture: &Value, run: usize) -> TestResult {
+        let secret = fixture["encryptionSecret"].as_str().unwrap_or_default();
+        let node = &fixture["runs"][run]["rows"];
+        for (table, rows_of) in [
+            ("GlobalConfig", "globalConfig"),
+            ("MigrationRun", "migrationRuns"),
+            ("InstanceChangeEvent", "instanceChangeEvents"),
+            ("ClickhouseSchemaSync", "clickhouseSchemaSyncs"),
+            ("InstanceEncryptionKeyCheck", "instanceEncryptionKeyChecks"),
+            ("MigrationFailure", "migrationFailures"),
+        ] {
+            let written = rows(pool, table).await?;
+            let left = node[rows_of].as_array().cloned().unwrap_or_default();
+            assert_eq!(written.len(), left.len(), "{table} after run {run}");
+            for (rust, node) in written.iter().zip(&left) {
+                compare(rust, node, secret, &OWN);
+            }
+        }
+        // Deeper in crates/ou-setup: here, that each is there.
+        for (table, rows_of) in [
+            ("LlmProvider", "llmProviders"),
+            ("Runner", "runners"),
+            ("User", "users"),
+        ] {
+            let written = rows(pool, table).await?;
+            let left = node[rows_of].as_array().cloned().unwrap_or_default();
+            assert_eq!(written.len(), left.len(), "{table} after run {run}");
+            for (rust, node) in written.iter().zip(&left) {
+                assert_eq!(rust["name"], node["name"], "{table} after run {run}");
+            }
+        }
+        let names = data_migrations(pool).await?;
+        assert_eq!(names.len(), node["dataMigrationCount"]);
+        let node_names = fixture["runs"][0]["rows"]["dataMigrationNames"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(names, node_names);
+        Ok(())
+    }
+
     #[tokio::test]
-    async fn a_new_installation_is_migrated_and_then_left_alone(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_new_installation_is_set_up_as_the_node_release_sets_it_up_and_then_left_alone(
+    ) -> TestResult {
         ou_testkit::trace_everything();
+        let fixture = node_fixture()?;
         let (pg, ch) = ou_testkit::or_skip!(services(false).await?);
-        let env = test_env(&pg, &ch, &[("APP_VERSION", "18.8.0")])?;
-        let dry = MigrateOptions {
-            dry_run: true,
-            allow_major_skip: false,
-        };
-        let wet = MigrateOptions {
-            dry_run: false,
-            ..dry
-        };
+        let env = node_env(&pg, &ch, &fixture, 0, "18.8.0", &[])?;
 
         // A dry run looks, and changes nothing.
-        let plan: Value = serde_json::from_str(&run_migrate(&env, dry).await?)?;
+        let plan: Value = serde_json::from_str(&run_migrate(&env, DRY).await?)?;
         assert_eq!(plan["dryRun"], true);
         assert_eq!(plan["postgres"]["baseline"]["kind"], "apply");
         assert_eq!(plan["clickhouse"]["clusterFound"], true);
@@ -566,55 +963,119 @@ mod tests {
             Some(81)
         );
         assert_eq!(plan["migratedVersion"], Value::Null);
+        // A new database has no key written down, and every data migration
+        // but the record of this version comes with the baseline.
+        assert_eq!(plan["encryptionKeyCheck"], Value::Null);
+        // The record of this version is named as the Node release named it.
+        let migrated_by = &fixture["runs"][0]["rows"]["dataMigrations"][0]["name"];
+        assert_eq!(
+            plan["dataMigrations"],
+            json!({"migratedBy": migrated_by, "ran": [], "migratedVersionRecorded": false})
+        );
+        assert_eq!(
+            startup_outcomes(&plan),
+            [
+                json!("create"),
+                json!("create"),
+                json!("nothing"),
+                json!("created")
+            ]
+        );
 
-        let report: Value = serde_json::from_str(&run_migrate(&env, wet).await?)?;
+        let report: Value = serde_json::from_str(&run_migrate(&env, WET).await?)?;
         assert_eq!(report["postgres"]["baselineApplied"], true);
         assert_eq!(report["clickhouse"]["databaseCreated"], true);
         assert_eq!(
             report["clickhouse"]["created"].as_array().map(Vec::len),
             Some(81)
         );
-        assert_eq!(report["notYetPorted"].as_array().map(Vec::len), Some(4));
+        assert_eq!(report.get("notYetPorted"), None);
+        assert_eq!(report["settingsFromConfiguration"], "with-the-baseline");
+        assert_eq!(report["encryptionKeyCheck"]["verdict"], "matches");
+        assert_eq!(report["encryptionKeyCheck"]["wroteCheck"], true);
+        assert_eq!(
+            report["dataMigrations"]["migratedBy"],
+            plan["dataMigrations"]["migratedBy"]
+        );
+        assert_eq!(report["dataMigrations"]["migratedVersionRecorded"], true);
+        assert_eq!(startup_outcomes(&report), startup_outcomes(&plan));
+        assert_eq!(report["records"]["schemaMigrationsRan"], true);
+        assert_eq!(report["records"]["clickhouseSchemaSync"], true);
 
+        // What the run wrote is what the Node release's wrote, run after
+        // run: the LLM provider and the Runner's key changed, then both off.
         let pool = pg.connect().await?;
-        let recorded: Option<String> =
-            sqlx::query_scalar("SELECT \"lastMigratedVersion\" FROM public.\"GlobalConfig\"")
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(recorded.as_deref(), Some("18.8.0"));
+        let runs = rows(&pool, "MigrationRun").await?;
+        assert_eq!(runs[0]["_id"], report["records"]["migrationRun"]);
+        compare_with_node(&pool, &fixture, 0).await?;
+        for run in 1..3 {
+            run_migrate(&node_env(&pg, &ch, &fixture, run, "18.8.0", &[])?, WET).await?;
+            compare_with_node(&pool, &fixture, run).await?;
+        }
         let jobs: bool = sqlx::query_scalar("SELECT to_regclass('public.ou_jobs') IS NOT NULL")
             .fetch_one(&pool)
             .await?;
         assert!(jobs);
 
-        // Again, as every deploy does: nothing to do.
-        let again: Value = serde_json::from_str(&run_migrate(&env, wet).await?)?;
+        // Again, as every deploy does: nothing to do, and a run of its own.
+        let off = node_env(&pg, &ch, &fixture, 2, "18.8.0", &[])?;
+        let again: Value = serde_json::from_str(&run_migrate(&off, WET).await?)?;
         assert_eq!(again["postgres"]["existingDatabase"], true);
         assert_eq!(
             again["clickhouse"]["created"].as_array().map(Vec::len),
             Some(0)
         );
         assert_eq!(again["migratedVersion"], "18.8.0");
+        assert_eq!(
+            again["settingsFromConfiguration"],
+            "by-the-data-migration-step"
+        );
+        assert_eq!(again["encryptionKeyCheck"]["wroteCheck"], false);
+        assert_eq!(
+            again["dataMigrations"],
+            json!({"ran": [], "migratedVersionRecorded": false})
+        );
+        assert_eq!(
+            startup_outcomes(&again),
+            [
+                json!("none"),
+                json!("off"),
+                json!("nothing"),
+                json!("has-account")
+            ]
+        );
+        assert_eq!(again["records"]["schemaMigrationsRan"], false);
+        assert_eq!(rows(&pool, "MigrationRun").await?.len(), 4);
+        assert_eq!(rows(&pool, "InstanceChangeEvent").await?.len(), 1);
+        assert_eq!(rows(&pool, "ClickhouseSchemaSync").await?.len(), 4);
 
-        // A later major is warned about; one two majors later is refused.
-        let next = test_env(&pg, &ch, &[("APP_VERSION", "19.0.0")])?;
-        let plan: Value = serde_json::from_str(&run_migrate(&next, dry).await?)?;
+        // A later major is warned about; one two majors later is refused,
+        // and the refusal recorded.
+        let next = node_env(&pg, &ch, &fixture, 2, "19.0.0", &[])?;
+        let plan: Value = serde_json::from_str(&run_migrate(&next, DRY).await?)?;
         assert!(plan["majorVersionWarning"]
             .as_str()
             .is_some_and(|w| w.contains("18.8.0 -> 19.0.0")));
-        let skip = test_env(&pg, &ch, &[("APP_VERSION", "20.0.0")])?;
-        assert!(run_migrate(&skip, wet)
+        assert_eq!(plan["encryptionKeyCheck"]["verdict"], "matches");
+        assert_eq!(plan["dataMigrations"]["ran"], json!([]));
+        assert_eq!(plan["startupMigrations"], again["startupMigrations"]);
+        let skip = node_env(&pg, &ch, &fixture, 2, "20.0.0", &[])?;
+        assert!(run_migrate(&skip, WET)
             .await
             .is_err_and(|e| e.starts_with("Refusing to skip multiple major versions")));
-        let allowed = test_env(
+        let refused = rows(&pool, "MigrationRun").await?;
+        assert_eq!(refused.len(), 5);
+        assert_eq!(refused[4]["status"], "Failed");
+        assert_eq!(refused[4]["phase"], "MajorVersionCheck");
+        let allowed = node_env(
             &pg,
             &ch,
-            &[
-                ("APP_VERSION", "20.0.0"),
-                ("ONEUPTIME_ALLOW_MAJOR_SKIP", "true"),
-            ],
+            &fixture,
+            2,
+            "20.0.0",
+            &[("ONEUPTIME_ALLOW_MAJOR_SKIP", "true")],
         )?;
-        let report: Value = serde_json::from_str(&run_migrate(&allowed, wet).await?)?;
+        let report: Value = serde_json::from_str(&run_migrate(&allowed, WET).await?)?;
         assert_eq!(report["version"], "20.0.0");
         let recorded: Option<String> =
             sqlx::query_scalar("SELECT \"lastMigratedVersion\" FROM public.\"GlobalConfig\"")
@@ -626,8 +1087,118 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_database_of_something_else_is_left_alone() -> Result<(), Box<dyn std::error::Error>>
+    async fn a_configuration_the_node_release_refuses_stops_the_run_until_it_is_fixed() -> TestResult
     {
+        ou_testkit::trace_everything();
+        let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
+        // As a database an earlier release made, or a new one made with
+        // this configuration, has it: the migration still to run.
+        let pool = pg.connect().await?;
+        sqlx::query(
+            "DELETE FROM public.\"DataMigrations\" WHERE \"name\" = 'UpdateGlobalConfigFromEnv'",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query("UPDATE public.\"GlobalConfig\" SET \"version\" = 1")
+            .execute(&pool)
+            .await?;
+        let refused = test_env(&pg, &ch, &[("SMTP_HOST", "[nope]:25")])?;
+        let failed = run_migrate(&refused, WET).await;
+        assert_eq!(
+            failed.err().as_deref(),
+            Some("Data migration \"UpdateGlobalConfigFromEnv\" failed; halting the migration chain (every migration after it is skipped until this one succeeds). Underlying error: Hostname [nope] is not in valid format.")
+        );
+        let runs = rows(&pool, "MigrationRun").await?;
+        assert_eq!(runs[0]["status"], "Failed");
+        assert_eq!(runs[0]["phase"], "DataMigration");
+        assert_eq!(
+            runs[0]["errorMessage"],
+            "Hostname [nope] is not in valid format."
+        );
+        let failures = rows(&pool, "MigrationFailure").await?;
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0]["migrationName"], "UpdateGlobalConfigFromEnv");
+        assert!(!data_migrations(&pool)
+            .await?
+            .contains("UpdateGlobalConfigFromEnv"));
+
+        // A dry run says it is still to run.
+        let plan: Value = serde_json::from_str(&run_migrate(&refused, DRY).await?)?;
+        assert_eq!(
+            plan["dataMigrations"]["ran"],
+            json!(["UpdateGlobalConfigFromEnv"])
+        );
+
+        // Fixed, it runs.
+        let fixed = test_env(&pg, &ch, &[("SMTP_HOST", "smtp.fixture.example")])?;
+        let report: Value = serde_json::from_str(&run_migrate(&fixed, WET).await?)?;
+        assert_eq!(
+            report["dataMigrations"]["ran"],
+            json!(["UpdateGlobalConfigFromEnv"])
+        );
+        let row: (Option<String>, i32) =
+            sqlx::query_as("SELECT \"smtpHost\", \"version\" FROM public.\"GlobalConfig\"")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(row, (Some("smtp.fixture.example".to_string()), 2));
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_key_that_cannot_read_the_database_stops_the_run() -> TestResult {
+        ou_testkit::trace_everything();
+        let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
+        let first = test_env(&pg, &ch, &[("ENCRYPTION_SECRET", "key-one")])?;
+        run_migrate(&first, WET).await?;
+        let other = test_env(&pg, &ch, &[("ENCRYPTION_SECRET", "key-two")])?;
+        for options in [DRY, WET] {
+            assert!(run_migrate(&other, options).await.is_err_and(|e| e
+                .starts_with("ENCRYPTION_SECRET is not the key this database was encrypted with")));
+        }
+        let allowed = test_env(
+            &pg,
+            &ch,
+            &[
+                ("ENCRYPTION_SECRET", "key-two"),
+                ("ALLOW_ENCRYPTION_SECRET_MISMATCH", "true"),
+            ],
+        )?;
+        let report: Value = serde_json::from_str(&run_migrate(&allowed, WET).await?)?;
+        assert_eq!(report["encryptionKeyCheck"]["verdict"], "does-not-match");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn valkey_is_connected_to_when_the_server_has_one() -> TestResult {
+        ou_testkit::trace_everything();
+        let valkey = ou_testkit::or_skip!(std::env::var("OU_TEST_VALKEY_URL").ok());
+        let valkey = url::Url::parse(&valkey)?;
+        let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
+        let host = valkey.host_str().unwrap_or("127.0.0.1").to_string();
+        let port = valkey.port().unwrap_or(6379).to_string();
+        // No first admin is configured: the election's key is never touched.
+        let env = test_env(&pg, &ch, &[("REDIS_HOST", &host), ("REDIS_PORT", &port)])?;
+        let report: Value = serde_json::from_str(&run_migrate(&env, WET).await?)?;
+        assert_eq!(startup_outcomes(&report)[3], "not-configured");
+
+        let unreachable = test_env(
+            &pg,
+            &ch,
+            &[("REDIS_HOST", "127.0.0.1"), ("REDIS_PORT", "1")],
+        )?;
+        assert!(run_migrate(&unreachable, WET).await.is_err_and(
+            |e| e.starts_with("could not connect to Valkey (REDIS_HOST, REDIS_PORT): ")
+        ));
+        let unusable = test_env(&pg, &ch, &[("REDIS_HOST", &host), ("REDIS_DB", "300")])?;
+        assert!(run_migrate(&unusable, WET)
+            .await
+            .is_err_and(|e| e.contains("300")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_database_of_something_else_is_left_alone() -> TestResult {
         ou_testkit::trace_everything();
         let (pg, ch) = ou_testkit::or_skip!(services(false).await?);
         let pool = pg.connect().await?;
@@ -636,11 +1207,7 @@ mod tests {
             .await?;
         pool.close().await;
         let env = test_env(&pg, &ch, &[])?;
-        for dry_run in [true, false] {
-            let options = MigrateOptions {
-                dry_run,
-                allow_major_skip: false,
-            };
+        for options in [DRY, WET] {
             assert!(run_migrate(&env, options)
                 .await
                 .is_err_and(|e| e.contains("not a OneUptime database")));
@@ -649,27 +1216,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn datastore_problems_stop_the_run_with_their_reason(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn datastore_problems_stop_the_run_with_their_reason() -> TestResult {
         ou_testkit::trace_everything();
         let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
-        let wet = MigrateOptions {
-            dry_run: false,
-            allow_major_skip: false,
-        };
-        let dry = MigrateOptions {
-            dry_run: true,
-            ..wet
-        };
 
         // A ClickHouse that does not answer.
         let no_clickhouse = test_env(&pg, &ch, &[("CLICKHOUSE_PORT", "1")])?;
-        assert!(run_migrate(&no_clickhouse, dry)
+        assert!(run_migrate(&no_clickhouse, DRY)
             .await
             .is_err_and(|e| e.starts_with("ClickHouse at http://")));
         // Settings no ClickHouse name can hold.
         let bad_name = test_env(&pg, &ch, &[("CLICKHOUSE_DATABASE", "a;b")])?;
-        assert!(run_migrate(&bad_name, dry)
+        assert!(run_migrate(&bad_name, DRY)
             .await
             .is_err_and(|e| e.contains("a;b")));
 
@@ -679,54 +1237,31 @@ mod tests {
             .execute(&pool)
             .await?;
         let env = test_env(&pg, &ch, &[])?;
-        assert!(run_migrate(&env, wet)
+        assert!(run_migrate(&env, WET)
             .await
             .is_err_and(|e| e.starts_with("creating the job queue's tables failed")));
         sqlx::query("DROP VIEW public.ou_jobs")
             .execute(&pool)
             .await?;
-        pool.close().await;
 
-        // A ClickHouse without the cluster, once PostgreSQL is done.
+        // A ClickHouse without the cluster, once PostgreSQL is done: the
+        // sync is recorded as failed.
         let no_cluster = test_env(&pg, &ch, &[("CLICKHOUSE_CLUSTER_NAME", "no_such_cluster")])?;
-        assert!(run_migrate(&no_cluster, wet)
+        assert!(run_migrate(&no_cluster, WET)
             .await
             .is_err_and(|e| e.contains("no cluster named 'no_such_cluster'")));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn the_migrated_version_is_read_and_written_with_care(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        ou_testkit::trace_everything();
-        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
-        let pool = db.connect().await?;
-        // No GlobalConfig yet: none, quietly.
-        assert_eq!(read_migrated_version(&pool).await, None);
-        // A GlobalConfig without the column: none, quietly.
-        sqlx::query("CREATE TABLE public.\"GlobalConfig\" (_id uuid)")
-            .execute(&pool)
-            .await?;
-        assert_eq!(read_migrated_version(&pool).await, None);
-        // Writing to it fails, and is only logged.
-        record_migrated_version(&pool, "18.8.0", None).await;
-        // An older version is never written over a newer one.
-        sqlx::query(
-            "ALTER TABLE public.\"GlobalConfig\" ADD COLUMN \"lastMigratedVersion\" varchar",
-        )
-        .execute(&pool)
-        .await?;
-        sqlx::query("INSERT INTO public.\"GlobalConfig\" VALUES ('00000000-0000-0000-0000-000000000000', '18.8.0')")
-            .execute(&pool)
-            .await?;
-        record_migrated_version(&pool, "18.7.0", Some("18.8.0")).await;
+        let syncs = rows(&pool, "ClickhouseSchemaSync").await?;
+        assert_eq!(syncs.len(), 1);
+        assert_eq!(syncs[0]["status"], "Failed");
+        assert!(syncs[0]["errorMessage"]
+            .as_str()
+            .is_some_and(|e| e.contains("no_such_cluster")));
+        let runs = rows(&pool, "MigrationRun").await?;
         assert_eq!(
-            read_migrated_version(&pool).await.as_deref(),
-            Some("18.8.0")
+            runs.last().map(|run| run["phase"].clone()),
+            Some(json!("ClickhouseSchema"))
         );
-        // Another failure: logged, and none.
         pool.close().await;
-        assert_eq!(read_migrated_version(&pool).await, None);
         Ok(())
     }
 }

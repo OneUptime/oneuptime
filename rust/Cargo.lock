@@ -1866,8 +1866,10 @@ dependencies = [
  "axum",
  "clap",
  "http-body-util",
+ "ou-cache",
  "ou-codegen",
  "ou-config",
+ "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
  "ou-home",
@@ -1875,6 +1877,7 @@ dependencies = [
  "ou-ops",
  "ou-probe",
  "ou-runtime",
+ "ou-setup",
  "ou-testkit",
  "serde_json",
  "sqlx",
@@ -2873,6 +2876,28 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "ou-setup"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "ou-auth",
+ "ou-cache",
+ "ou-config",
+ "ou-crypto",
+ "ou-db-pg",
+ "ou-schema-ir",
+ "ou-testkit",
+ "regex-automata",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 

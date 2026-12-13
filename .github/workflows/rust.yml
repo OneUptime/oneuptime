@@ -208,8 +208,11 @@ jobs:
 
       # What `oneuptime migrate` makes of an empty database is what the Node
       # release's migrate job makes of one (rust/crates/ou-db-pg/baseline), so
-      # either release can run on a database the other set up. The binary is
-      # the one the tests above built (cli_integration runs it).
+      # either release can run on a database the other set up, with the
+      # records the Node release's job writes for OneUptime Health: the run,
+      # the schema migrations that ran, the ClickHouse sync, the key
+      # ENCRYPTION_SECRET is checked against, and the data migrations it ran.
+      # The binary is the one the tests above built (cli_integration runs it).
       #
       # It runs when a test has failed too, as it checks something else: the
       # binary the step above built, against databases of its own.
@@ -232,8 +235,19 @@ jobs:
           oneuptime=target/llvm-cov-target/debug/oneuptime
           docker exec ou-test-postgres psql -U postgres -c "CREATE DATABASE migrate_check"
           "$oneuptime" migrate > "$RUNNER_TEMP/migrate.json"
+          node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if ("notYetPorted" in r || r.encryptionKeyCheck.verdict !== "matches" || !r.records.migrationRun || !r.records.schemaMigrationsRan || !r.records.clickhouseSchemaSync || r.startupMigrations.migrations.length !== 4 || r.startupMigrations.migrations.some((m) => m.error)) { console.error(r); process.exit(1); }' "$RUNNER_TEMP/migrate.json"
           "$oneuptime" migrate --dry-run > "$RUNNER_TEMP/migrate-again.json"
-          node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (r.postgres.baseline.kind !== "alreadyApplied" || r.clickhouse.missing.length) { console.error(r); process.exit(1); }' "$RUNNER_TEMP/migrate-again.json"
+          node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (r.postgres.baseline.kind !== "alreadyApplied" || r.clickhouse.missing.length || r.dataMigrations.ran.length) { console.error(r); process.exit(1); }' "$RUNNER_TEMP/migrate-again.json"
+          records=$(docker exec ou-test-postgres psql -U postgres -d migrate_check -v ON_ERROR_STOP=1 -tA -c "SELECT concat_ws(',',
+            (SELECT count(*) FROM \"MigrationRun\" WHERE status = 'Done' AND phase = 'StartupMigration'),
+            (SELECT count(*) FROM \"InstanceChangeEvent\" WHERE kind = 'migrations-ran'),
+            (SELECT count(*) FROM \"ClickhouseSchemaSync\" WHERE status = 'Done'),
+            (SELECT count(*) FROM \"InstanceEncryptionKeyCheck\"),
+            (SELECT count(*) FROM \"DataMigrations\" WHERE name = 'UpdateGlobalConfigFromEnv' OR name LIKE 'MigratedBy:%'))")
+          if [ "$records" != "1,1,1,1,2" ]; then
+            echo "oneuptime migrate did not write every record the Node release's migrate job writes (run, change event, ClickHouse sync, key check, data migrations): $records"
+            exit 1
+          fi
           docker exec ou-test-postgres pg_dump -U postgres -d migrate_check --schema-only --no-owner --no-privileges > "$RUNNER_TEMP/migrate_check.sql"
           node ../Scripts/RustCodegen/GenerateDatabaseBaseline.js --compare-postgres "$RUNNER_TEMP/migrate_check.sql"
 
