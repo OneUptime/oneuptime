@@ -136,6 +136,25 @@ fn an_untrusted_line_is_cut_as_prompt_text_cuts_it() {
         format!("{emoji}… [26 more characters omitted]")
     );
     assert_eq!(untrusted_line(&emoji.repeat(3), 6), emoji.repeat(3));
+    // Node's untrustedLine: redacted, then carried as PromptText.field carries a field, its
+    // embedded data left out before it is cut. The rules read the data as text first.
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    assert_eq!(
+        untrusted_line(
+            &format!("shot data:image/png;base64,{png}\npassword=hunter22 end"),
+            80
+        ),
+        "shot [image omitted: PNG, 70 bytes] password=[redacted] end"
+    );
+    assert_eq!(
+        untrusted_line(&format!("shot data:image/png;base64,{png} tail"), 20),
+        "shot… [36 more characters omitted]"
+    );
+    let hex = format!("data:application/octet-stream;base64,{}", "ab".repeat(32));
+    assert_eq!(
+        untrusted_line(&hex, 200),
+        "data:application/octet-stream;base64,[redacted-hex]"
+    );
 }
 
 #[test]

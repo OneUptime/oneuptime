@@ -2053,6 +2053,7 @@ version = "18.7.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "fred",
@@ -2063,6 +2064,7 @@ dependencies = [
  "ou-cache",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-markdown",
  "ou-schema-ir",
  "ou-telemetry",
  "ou-testkit",

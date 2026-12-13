@@ -260,7 +260,7 @@ fn last_message(request: &LLMCompletionRequest) -> String {
 }
 
 fn credentials_redacted(text: &str) -> String {
-    ToolResultSerializer::redact_with_options(
+    ToolResultSerializer::redact_and_omit_embedded_data(
         text,
         RedactionOptions {
             keep_security_observables: true,
@@ -699,7 +699,11 @@ async fn tools_are_dispatched_and_refused_in_node_words() -> TestResult {
         shown[3],
         frame_untrusted_tool_result(
             "mcp_tool_result",
-            &ToolResultSerializer::redact("ext ok password=hunter22").text
+            &ToolResultSerializer::redact_and_omit_embedded_data(
+                "ext ok password=hunter22",
+                RedactionOptions::default()
+            )
+            .text
         )
     );
     // The thrown words are redacted, worded, and redacted again, as Node redacts them: the second

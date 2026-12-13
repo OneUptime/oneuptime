@@ -18,7 +18,7 @@ use crate::governance::{
 use crate::llm::{
     build_llm_ssrf_policy, LLMClient, LLMCompletionRequest, LLMMessage, LLMProviderConfig, LlmType,
 };
-use crate::redaction::ToolResultSerializer;
+use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::AiError;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
@@ -659,7 +659,11 @@ impl AiState {
     ) -> Result<String, AiError> {
         self.gate_ai_call(project_id, feature, incident_id, alert_id)
             .await?;
-        let safe_prompt = ToolResultSerializer::redact(prompt).text;
+        let safe_prompt = ToolResultSerializer::redact_and_omit_embedded_data(
+            prompt,
+            RedactionOptions::default(),
+        )
+        .text;
         let req = LLMCompletionRequest {
             messages: vec![
                 LLMMessage::system("You are OneUptime AI SRE assistant. Be concise and factual."),

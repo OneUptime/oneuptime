@@ -446,13 +446,29 @@ fn a_text_is_redacted_as_nodes_serializer_redacts_it() {
 
 #[test]
 fn an_image_is_left_out_first_and_is_no_value_hidden() {
-    let redacted = ToolResultSerializer::redact(&format!(
+    // Node's redactAndOmitEmbeddedData: the image is named by its media type, its bytes being
+    // none it knows.
+    let shot = format!(
         "shot data:image/png;base64,{} and password=hunter22",
         r("A", 4_096)
-    ));
+    );
+    let redacted =
+        ToolResultSerializer::redact_and_omit_embedded_data(&shot, RedactionOptions::default());
     assert_eq!(
         (redacted.text.as_str(), redacted.redaction_count),
-        ("shot [image omitted: PNG, 3 KB] and password=[redacted]", 1)
+        (
+            "shot [image omitted: image/png, 3 KB] and password=[redacted]",
+            1
+        )
+    );
+    // Node's redact runs the rules alone: the data is text to them, here hex digits to hide.
+    let alone = ToolResultSerializer::redact(&shot);
+    assert_eq!(
+        (alone.text.as_str(), alone.redaction_count),
+        (
+            "shot data:image/png;base64,[redacted-hex] and password=[redacted]",
+            2
+        )
     );
     // Nested values are redacted wherever they are; keys are kept.
     let (value, count) = ToolResultSerializer::redact_json_value(

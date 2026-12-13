@@ -1005,7 +1005,7 @@ async fn governance_billing_limits_loop_pager_redaction_and_privacy(
     assert_eq!(det_np.record_round(&[same_ok]), AgentLoopVerdict::Continue);
     assert_eq!(det_np.rounds_without_progress(), 0);
 
-    // 6. UntrustedText + ToolResultSerializer::redact + fenced <memory-reference>
+    // 6. UntrustedText + ToolResultSerializer::redact_and_omit_embedded_data + fenced <memory-reference>
     let dirty = &format!(
         "{}{}{}{}{}{}{}",
         "line1\npassword=hunter2 AKIAIOSFODNN7EXAMPLE ",
@@ -1016,7 +1016,8 @@ async fn governance_billing_limits_loop_pager_redaction_and_privacy(
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg== ",
         "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"
     );
-    let red = ToolResultSerializer::redact(dirty);
+    let red =
+        ToolResultSerializer::redact_and_omit_embedded_data(dirty, RedactionOptions::default());
     assert!(red.redaction_count >= 8);
     assert!(!red.text.contains("hunter2"));
     assert!(!red.text.contains("AKIAIOSFODNN7EXAMPLE"));

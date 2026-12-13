@@ -1847,6 +1847,7 @@ dependencies = [
  "ou-cache",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-markdown",
  "ou-schema-ir",
  "ou-telemetry",
  "ou-wire",
