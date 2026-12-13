@@ -1,0 +1,63 @@
+{
+ "about": "Node's answers (TZ=UTC): BlogPost.getFormattedPostDateFromFileName on each post's file name (postDates), and BlogPost.getFormattedDate on each day (days), the date a post's page and its list entries show.",
+ "postDates": [
+  [
+   "2026-12-07-a-post",
+   "Dec 7, 2026"
+  ],
+  [
+   "2026-01-01-new-year",
+   "Jan 1, 2026"
+  ],
+  [
+   "2025-10-15-mid",
+   "Oct 15, 2025"
+  ],
+  [
+   "2024-02-29-leap",
+   "Feb 29, 2024"
+  ],
+  [
+   "2026-09-30-end",
+   "Sep 30, 2026"
+  ],
+  [
+   "2023-05-09-nine",
+   "May 9, 2023"
+  ]
+ ],
+ "days": [
+  [
+   "2026-12-07",
+   "Dec 7, 2026"
+  ],
+  [
+   "2026-01-01",
+   "Jan 1, 2026"
+  ],
+  [
+   "2025-10-15",
+   "Oct 15, 2025"
+  ],
+  [
+   "2024-02-29",
+   "Feb 29, 2024"
+  ],
+  [
+   "2026-09-30",
+   "Sep 30, 2026"
+  ],
+  [
+   "2023-05-09",
+   "May 9, 2023"
+  ],
+  [
+   "2026-13-01",
+   "Invalid date"
+  ],
+  [
+   "not-a-date",
+   "Invalid date"
+  ]
+ ]
+}

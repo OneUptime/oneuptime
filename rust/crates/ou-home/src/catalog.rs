@@ -2,11 +2,12 @@
 //! OpenTelemetry guides (43 + verification digest checks), air-gapped topics (12),
 //! pricing, claims, reviews, OSS friends, books catalog, and AI discovery outputs.
 
+use crate::blog::{blog_tag_slug, BlogPostHeader};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::BufReader;
 use std::sync::OnceLock;
 
@@ -189,15 +190,195 @@ pub struct AiDiscoveryCatalog {
     pub page_markdown: BTreeMap<String, String>,
 }
 
-/// Blog link summary appended to `/llms.txt` and `/llms-full.txt` when blog posts exist.
-#[derive(Debug, Clone)]
-pub struct RecentBlogLink {
-    pub title: String,
-    pub description: String,
-    pub post_date: String,
-    pub blog_url: String,
-    pub tags: Vec<String>,
+/// A topic `/llms.txt` lists blog posts under, and the tags its posts carry
+/// (`BlogTopic` in `Utils/AIDiscovery.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlogTopic {
+    pub name: &'static str,
+    pub tags: &'static [&'static str],
 }
+
+/// The topics `/llms.txt` and `/llms-full.txt` list blog posts under, in their order
+/// (`BLOG_TOPICS`).
+pub const BLOG_TOPICS: &[BlogTopic] = &[
+    BlogTopic {
+        name: "Using OneUptime",
+        tags: &["OneUptime"],
+    },
+    BlogTopic {
+        name: "Monitoring",
+        tags: &[
+            "Monitoring",
+            "Uptime Monitoring",
+            "Synthetic Monitoring",
+            "Website Monitoring",
+            "API Monitoring",
+            "Cloud Monitoring",
+            "Network Monitoring",
+            "Performance Monitoring",
+        ],
+    },
+    BlogTopic {
+        name: "Incident management and on-call",
+        tags: &[
+            "Incident Management",
+            "Incident Response",
+            "On-Call",
+            "Alerting",
+            "Runbook",
+            "Postmortem",
+        ],
+    },
+    BlogTopic {
+        name: "Status pages",
+        tags: &["Status Page"],
+    },
+    BlogTopic {
+        name: "OpenTelemetry",
+        tags: &["OpenTelemetry", "OpenTelemetry Collector"],
+    },
+    BlogTopic {
+        name: "Logs, metrics and traces",
+        tags: &[
+            "Observability",
+            "Logging",
+            "Log Management",
+            "Metric",
+            "Metrics",
+            "Tracing",
+            "Distributed Tracing",
+            "APM",
+        ],
+    },
+    BlogTopic {
+        name: "SRE and reliability",
+        tags: &[
+            "SRE",
+            "Site Reliability Engineering",
+            "Reliability",
+            "SLO",
+            "Error Budget",
+            "Chaos Engineering",
+        ],
+    },
+];
+
+/// The most posts listed under one topic (`BLOG_POSTS_PER_TOPIC`).
+pub const BLOG_POSTS_PER_TOPIC: usize = 5;
+
+/// A topic and the posts listed under it, newest first (`BlogTopicPosts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlogTopicPosts {
+    pub name: &'static str,
+    pub posts: Vec<BlogPostHeader>,
+}
+
+/// The newest posts on each of [`BLOG_TOPICS`], from posts listed newest first
+/// (`getBlogPostsByTopic`): each topic gets its newest posts that an earlier topic does not
+/// list, so a post on several topics is listed once. A topic with no posts is left out.
+/// Tags match as tag pages do, by slug, so "On-Call" and "on call" are one tag. One pass
+/// over the posts, which stops once every topic is full.
+pub fn blog_posts_by_topic(posts: &[BlogPostHeader]) -> Vec<BlogTopicPosts> {
+    let mut topics: Vec<BlogTopicPosts> = BLOG_TOPICS
+        .iter()
+        .map(|topic| BlogTopicPosts {
+            name: topic.name,
+            posts: Vec::new(),
+        })
+        .collect();
+    // The topic a tag slug files a post under: the first topic to name it.
+    let mut topic_of_slug: HashMap<String, usize> = HashMap::new();
+    for (order, topic) in BLOG_TOPICS.iter().enumerate() {
+        for tag in topic.tags {
+            topic_of_slug.entry(blog_tag_slug(tag)).or_insert(order);
+        }
+    }
+    // Each tag as written, slugged once: the posts carry about 21,000.
+    let mut topic_of_tag: HashMap<&str, Option<usize>> = HashMap::new();
+    let mut open_topics = topics.len();
+    for post in posts {
+        if open_topics == 0 {
+            break;
+        }
+        // The first of the post's topics that still has room.
+        let mut first: Option<usize> = None;
+        for tag in &post.tags {
+            let topic = *topic_of_tag
+                .entry(tag.as_str())
+                .or_insert_with(|| topic_of_slug.get(&blog_tag_slug(tag)).copied());
+            if let Some(order) = topic.filter(|&order| {
+                topics[order].posts.len() < BLOG_POSTS_PER_TOPIC
+                    && first.is_none_or(|first| order < first)
+            }) {
+                first = Some(order);
+            }
+        }
+        if let Some(order) = first {
+            topics[order].posts.push(post.clone());
+            if topics[order].posts.len() == BLOG_POSTS_PER_TOPIC {
+                open_topics -= 1;
+            }
+        }
+    }
+    topics.retain(|topic| !topic.posts.is_empty());
+    topics
+}
+
+/// The blog's sections of `/llms.txt` and `/llms-full.txt` (`blogSections`): a section per
+/// topic, with each post's page, the address to cite, and its Markdown copy beside it.
+/// Nothing while no post is on any topic, as when the blog's checkout is missing.
+fn blog_sections(base_url: &str, topics: &[BlogTopicPosts]) -> Vec<String> {
+    if topics.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![
+        "## Blog".to_string(),
+        String::new(),
+        format!("- [All posts]({base_url}/blog): every post, newest first"),
+    ];
+    for topic in topics {
+        lines.push(String::new());
+        lines.push(format!("## Blog: {}", topic.name));
+        lines.push(String::new());
+        for post in &topic.posts {
+            let post_url = format!("{base_url}/blog/post/{}", post.file_name);
+            lines.push(format!(
+                "- [{}]({post_url}/view): {} ([Markdown]({post_url}/markdown))",
+                post.title, post.description
+            ));
+        }
+    }
+    lines
+}
+
+/// The site's address as AIDiscovery.ts writes it into links (`normalizeBaseUrl`): without
+/// its trailing slash, and oneuptime.com's when it has none.
+fn normalize_base_url(home_url: &str) -> &str {
+    let home_url = if home_url.is_empty() {
+        "https://oneuptime.com"
+    } else {
+        home_url
+    };
+    home_url.strip_suffix('/').unwrap_or(home_url)
+}
+
+/// `text` with the blog's sections put in at byte `at`, after a blank line, as Node's
+/// generators push them: nothing changes while no post is on a topic.
+fn with_blog_sections(
+    mut text: String,
+    at: usize,
+    home_url: &str,
+    topics: &[BlogTopicPosts],
+) -> String {
+    let blog = blog_sections(normalize_base_url(home_url), topics);
+    if !blog.is_empty() {
+        text.insert_str(at, &format!("\n\n{}", blog.join("\n")));
+    }
+    text
+}
+
+/// Where `generateLlmsTxt` puts the blog: after "## Docs & Support", before this section.
+const LLMS_TXT_OPTIONAL_SECTION: &str = "\n\n## Optional\n";
 
 /// Verification report for OpenTelemetry framework guides (`#13772`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -386,46 +567,20 @@ impl HomeCatalog {
         manifest
     }
 
-    /// Generates `/llms.txt` with optional live blog post links appended.
-    pub fn llms_txt(&self, home_url: &str, recent_posts: &[RecentBlogLink]) -> String {
-        let mut out = rewrite_origin(&self.ai_discovery.llms_txt, &self.home_url, home_url);
-        if !recent_posts.is_empty() {
-            let base = home_url.trim_end_matches('/');
-            out.push_str("\n## Recent Engineering Blog Posts\n\n");
-            for post in recent_posts.iter().take(15) {
-                let url = if post.blog_url.starts_with("http") {
-                    post.blog_url.clone()
-                } else {
-                    format!("{base}{}", post.blog_url)
-                };
-                out.push_str(&format!(
-                    "- [{}]({}) ({}): {}\n",
-                    post.title, url, post.post_date, post.description
-                ));
-            }
-        }
-        out
+    /// `/llms.txt` (`generateLlmsTxt`): the blog's posts by topic go between "## Docs &
+    /// Support" and "## Optional".
+    pub fn llms_txt(&self, home_url: &str, blog_topics: &[BlogTopicPosts]) -> String {
+        let text = rewrite_origin(&self.ai_discovery.llms_txt, &self.home_url, home_url);
+        let at = text.find(LLMS_TXT_OPTIONAL_SECTION).unwrap_or(text.len());
+        with_blog_sections(text, at, home_url, blog_topics)
     }
 
-    /// Generates `/llms-full.txt` with optional live blog post links appended.
-    pub fn llms_full_txt(&self, home_url: &str, recent_posts: &[RecentBlogLink]) -> String {
-        let mut out = rewrite_origin(&self.ai_discovery.llms_full_txt, &self.home_url, home_url);
-        if !recent_posts.is_empty() {
-            let base = home_url.trim_end_matches('/');
-            out.push_str("\n## Recent Engineering Blog Posts\n\n");
-            for post in recent_posts.iter().take(25) {
-                let url = if post.blog_url.starts_with("http") {
-                    post.blog_url.clone()
-                } else {
-                    format!("{base}{}", post.blog_url)
-                };
-                out.push_str(&format!(
-                    "- [{}]({}) ({}): {}\n",
-                    post.title, url, post.post_date, post.description
-                ));
-            }
-        }
-        out
+    /// `/llms-full.txt` (`generateLlmsFullTxt`): the blog's posts by topic end it, before its
+    /// last line break.
+    pub fn llms_full_txt(&self, home_url: &str, blog_topics: &[BlogTopicPosts]) -> String {
+        let text = rewrite_origin(&self.ai_discovery.llms_full_txt, &self.home_url, home_url);
+        let at = text.strip_suffix('\n').unwrap_or(&text).len();
+        with_blog_sections(text, at, home_url, blog_topics)
     }
 
     /// Returns a Markdown mirror for any supported `/*.md` route path (`page_path` without `.md`).
@@ -504,6 +659,198 @@ impl HomeCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A post as `BlogPostUtil.getBlogPostList` lists it, with what llms.txt reads of it.
+    fn post(file_name: &str, title: &str, description: &str, tags: &[&str]) -> BlogPostHeader {
+        BlogPostHeader {
+            title: title.into(),
+            description: description.into(),
+            formatted_post_date: String::new(),
+            file_name: file_name.into(),
+            tags: tags.iter().map(|tag| (*tag).to_string()).collect(),
+            post_date: String::new(),
+            blog_url: format!("/blog/post/{file_name}/view"),
+            author_git_hub_username: String::new(),
+            contributors: Vec::new(),
+        }
+    }
+
+    /// Posts newest first: one on two topics, one tagged as another topic's tag is slugged,
+    /// six on "Using OneUptime" (one more than it lists) and one on no topic.
+    fn topic_posts() -> Vec<BlogPostHeader> {
+        vec![
+            post(
+                "2026-12-12-kubernetes-storage",
+                "Kubernetes storage",
+                "Volumes.",
+                &["Kubernetes"],
+            ),
+            post(
+                "2026-12-11-tracing-with-oneuptime",
+                "Tracing with OneUptime",
+                "Spans, end to end.",
+                &["OpenTelemetry", "OneUptime"],
+            ),
+            post(
+                "2026-12-10-who-is-on-call",
+                "Who is on call",
+                "Rotations.",
+                &["on call", "Monitoring"],
+            ),
+            post(
+                "2026-12-09-error-budgets",
+                "Error budgets",
+                "Spend them.",
+                &["SLO"],
+            ),
+            post("2026-12-08-one", "OneUptime one", "One.", &["oneuptime"]),
+            post("2026-12-07-two", "OneUptime two", "Two.", &["OneUptime"]),
+            post(
+                "2026-12-06-three",
+                "OneUptime three",
+                "Three.",
+                &["OneUptime"],
+            ),
+            post("2026-12-05-four", "OneUptime four", "Four.", &["OneUptime"]),
+            post("2026-12-04-five", "OneUptime five", "Five.", &["OneUptime"]),
+            post(
+                "2026-12-03-status",
+                "A status page",
+                "Say it is down.",
+                &["OneUptime", "Status Page"],
+            ),
+            post(
+                "2026-12-02-respond",
+                "Respond",
+                "Then write it up.",
+                &["Incident Response"],
+            ),
+            post(
+                "2026-12-01-traces",
+                "Traces: [what] & why",
+                "Spans <and> logs.",
+                &["Tracing"],
+            ),
+        ]
+    }
+
+    /// What Node's `generateLlmsTxt("https://oneuptime.com", topic_posts())` writes between
+    /// its "## Docs & Support" section and "## Optional", and `generateLlmsFullTxt` at its end.
+    const NODE_BLOG_SECTIONS: &str = "## Blog
+
+- [All posts](https://oneuptime.com/blog): every post, newest first
+
+## Blog: Using OneUptime
+
+- [Tracing with OneUptime](https://oneuptime.com/blog/post/2026-12-11-tracing-with-oneuptime/view): Spans, end to end. ([Markdown](https://oneuptime.com/blog/post/2026-12-11-tracing-with-oneuptime/markdown))
+- [OneUptime one](https://oneuptime.com/blog/post/2026-12-08-one/view): One. ([Markdown](https://oneuptime.com/blog/post/2026-12-08-one/markdown))
+- [OneUptime two](https://oneuptime.com/blog/post/2026-12-07-two/view): Two. ([Markdown](https://oneuptime.com/blog/post/2026-12-07-two/markdown))
+- [OneUptime three](https://oneuptime.com/blog/post/2026-12-06-three/view): Three. ([Markdown](https://oneuptime.com/blog/post/2026-12-06-three/markdown))
+- [OneUptime four](https://oneuptime.com/blog/post/2026-12-05-four/view): Four. ([Markdown](https://oneuptime.com/blog/post/2026-12-05-four/markdown))
+
+## Blog: Monitoring
+
+- [Who is on call](https://oneuptime.com/blog/post/2026-12-10-who-is-on-call/view): Rotations. ([Markdown](https://oneuptime.com/blog/post/2026-12-10-who-is-on-call/markdown))
+
+## Blog: Incident management and on-call
+
+- [Respond](https://oneuptime.com/blog/post/2026-12-02-respond/view): Then write it up. ([Markdown](https://oneuptime.com/blog/post/2026-12-02-respond/markdown))
+
+## Blog: Status pages
+
+- [A status page](https://oneuptime.com/blog/post/2026-12-03-status/view): Say it is down. ([Markdown](https://oneuptime.com/blog/post/2026-12-03-status/markdown))
+
+## Blog: Logs, metrics and traces
+
+- [Traces: [what] & why](https://oneuptime.com/blog/post/2026-12-01-traces/view): Spans <and> logs. ([Markdown](https://oneuptime.com/blog/post/2026-12-01-traces/markdown))
+
+## Blog: SRE and reliability
+
+- [Error budgets](https://oneuptime.com/blog/post/2026-12-09-error-budgets/view): Spend them. ([Markdown](https://oneuptime.com/blog/post/2026-12-09-error-budgets/markdown))";
+
+    #[test]
+    fn llms_txt_lists_the_blog_by_topic_where_node_does() -> Result<(), String> {
+        let cat = home_catalog();
+        let topics = blog_posts_by_topic(&topic_posts());
+
+        // The catalog holds each file as Node writes it with no post on a topic.
+        let llms = &cat.ai_discovery.llms_txt;
+        assert_eq!(cat.llms_txt("https://oneuptime.com", &[]), *llms);
+        assert_eq!(
+            cat.llms_txt("https://oneuptime.com", &topics),
+            llms.replacen(
+                "\n\n## Optional\n",
+                &format!("\n\n{NODE_BLOG_SECTIONS}\n\n## Optional\n"),
+                1
+            )
+        );
+
+        let full = &cat.ai_discovery.llms_full_txt;
+        assert_eq!(cat.llms_full_txt("https://oneuptime.com", &[]), *full);
+        assert_eq!(
+            cat.llms_full_txt("https://oneuptime.com", &topics),
+            format!(
+                "{}\n\n{NODE_BLOG_SECTIONS}\n",
+                full.strip_suffix('\n').ok_or("llms-full.txt ends a line")?
+            )
+        );
+
+        // Another site's address, as normalizeBaseUrl writes it: one trailing slash dropped.
+        let local = cat.llms_txt("http://localhost:1444/", &topics);
+        assert!(local.contains(
+            &NODE_BLOG_SECTIONS.replace("https://oneuptime.com/", "http://localhost:1444/")
+        ));
+        assert_eq!(normalize_base_url(""), "https://oneuptime.com");
+
+        // Files without the places Node puts the blog get it at their end.
+        let mut bare = cat.clone();
+        bare.ai_discovery.llms_txt = "# OneUptime".into();
+        bare.ai_discovery.llms_full_txt = "# OneUptime".into();
+        let block = NODE_BLOG_SECTIONS;
+        assert_eq!(
+            bare.llms_txt("https://oneuptime.com", &topics),
+            format!("# OneUptime\n\n{block}")
+        );
+        assert_eq!(
+            bare.llms_full_txt("https://oneuptime.com", &topics),
+            format!("# OneUptime\n\n{block}")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn each_topic_lists_its_newest_five_and_the_pass_stops_when_all_are_full() {
+        // Six posts on each topic, newest first, then one more on the first topic.
+        let mut posts: Vec<BlogPostHeader> = Vec::new();
+        for topic in BLOG_TOPICS {
+            for n in 0..=BLOG_POSTS_PER_TOPIC {
+                let name = format!("{}-{n}", topic.name);
+                posts.push(post(&name, &name, "", &[topic.tags[0]]));
+            }
+        }
+        posts.push(post("late", "late", "", &["OneUptime"]));
+
+        let topics = blog_posts_by_topic(&posts);
+        assert_eq!(
+            topics.iter().map(|topic| topic.name).collect::<Vec<_>>(),
+            BLOG_TOPICS
+                .iter()
+                .map(|topic| topic.name)
+                .collect::<Vec<_>>()
+        );
+        for topic in &topics {
+            let names: Vec<String> = topic
+                .posts
+                .iter()
+                .map(|post| post.file_name.clone())
+                .collect();
+            let newest: Vec<String> = (0..BLOG_POSTS_PER_TOPIC)
+                .map(|n| format!("{}-{n}", topic.name))
+                .collect();
+            assert_eq!(names, newest);
+        }
+        assert!(blog_posts_by_topic(&[]).is_empty());
+    }
 
     #[test]
     fn embedded_catalog_has_all_compares_guides_topics_and_seo() {
@@ -634,30 +981,6 @@ mod tests {
             .and_then(|a| a.get("oauth"))
             .is_none());
 
-        // llms.txt & llms-full.txt with live blog posts
-        let posts = vec![
-            RecentBlogLink {
-                title: "Post A".into(),
-                description: "Desc A".into(),
-                post_date: "2026-10-01".into(),
-                blog_url: "/blog/post/a/view".into(),
-                tags: vec!["otel".into()],
-            },
-            RecentBlogLink {
-                title: "Post B".into(),
-                description: "Desc B".into(),
-                post_date: "2026-10-02".into(),
-                blog_url: "https://oneuptime.com/blog/post/b/view".into(),
-                tags: vec![],
-            },
-        ];
-        assert!(cat
-            .llms_txt("https://oneuptime.com", &posts)
-            .contains("Post A"));
-        assert!(cat
-            .llms_full_txt("https://oneuptime.com", &posts)
-            .contains("Post B"));
-
         // Resellers inbox substitution
         let resellers = cat.resellers_content_with_inbox("channel@example.com");
         assert_eq!(resellers["form"]["fallbackEmail"], "channel@example.com");
@@ -704,9 +1027,6 @@ mod tests {
 
         alt_cat.resellers.content = Value::Null;
         assert_eq!(alt_cat.resellers_content_with_inbox("a@b.com"), Value::Null);
-
-        assert!(!cat.llms_txt("https://oneuptime.com", &[]).is_empty());
-        assert!(!cat.llms_full_txt("https://oneuptime.com", &[]).is_empty());
 
         // rewrite_json_origin across arrays, objects, strings, primitives
         let rewritten = rewrite_json_origin(

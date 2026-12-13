@@ -2,11 +2,14 @@
 //! `BlogPagination.ts`, `BlogRelatedPosts.ts`, `BlogPostHistory.ts`, `ShippedBlogHistory.ts`,
 //! `BlogPostUpdatedDate.ts`, `Jobs/UpdateBlog.ts`, `#13773`).
 
+use crate::accept::preferred_media_type;
 use crate::assets::{notify_indexnow_of_changed_posts, IndexNowSender};
-use crate::catalog::RecentBlogLink;
+use crate::catalog::{blog_posts_by_topic, BlogTopicPosts};
+use crate::js;
 use crate::templates::encode_uri_component;
 use chrono::{DateTime, NaiveDate};
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
+use md5::{Digest, Md5};
 use parking_lot::RwLock;
 use pulldown_cmark::{html as cmark_html, Options as CmarkOptions, Parser as CmarkParser};
 use serde::{Deserialize, Serialize};
@@ -444,109 +447,176 @@ impl BlogPostHistory {
     }
 }
 
-fn resolve_git_author(name: &str, email: &str) -> Option<(String, BlogPostContributor)> {
-    let lower_name = name.trim().to_ascii_lowercase();
-    let lower_email = email.trim().to_ascii_lowercase();
-    if lower_name.ends_with("[bot]")
-        || lower_email.ends_with("[bot]@users.noreply.github.com")
-        || lower_name == "github actions"
-        || lower_name == "dependabot"
-    {
+/// A commit's author as Node's `BlogPost.resolveContributor` reads one, with the key the
+/// history counts their commits by: `None` for a bot, or for no email to know them by; a
+/// GitHub user by their noreply email; anyone else by their email's Gravatar.
+fn resolve_git_author(raw_name: &str, raw_email: &str) -> Option<(String, BlogPostContributor)> {
+    let name = js::trim(raw_name);
+    let email = js::trim(raw_email).to_lowercase();
+    // `/\[bot\]/i`, `/github-actions/i`, `/dependabot/i`, `/web-flow/i`, `/actions-user/i`.
+    let lower_name = name.to_ascii_lowercase();
+    let bot = [
+        "[bot]",
+        "github-actions",
+        "dependabot",
+        "web-flow",
+        "actions-user",
+    ]
+    .iter()
+    .any(|pattern| lower_name.contains(pattern) || email.contains(pattern));
+    if bot {
         return None;
     }
-    let clean_name = name.trim();
-    if clean_name.is_empty() && lower_email.is_empty() {
-        return None;
-    }
-    let username = extract_github_noreply_username(&lower_email);
-    let key = username
-        .as_ref()
-        .map(|u| format!("gh:{u}"))
-        .unwrap_or_else(|| format!("email:{lower_email}"));
-    let contributor = match username {
-        Some(u) => BlogPostContributor {
-            github_url: Some(format!("https://github.com/{u}")),
-            profile_image_url: format!("https://avatars.githubusercontent.com/{u}"),
-            name: if clean_name.is_empty() {
-                u.clone()
-            } else {
-                clean_name.to_string()
+    let shown = |fallback: &str| {
+        if name.is_empty() {
+            fallback.to_string()
+        } else {
+            name.to_string()
+        }
+    };
+    if let Some(username) = github_noreply_username(&email) {
+        return Some((
+            format!("gh:{username}"),
+            BlogPostContributor {
+                username: Some(username.to_string()),
+                name: shown(username),
+                profile_image_url: format!("https://avatars.githubusercontent.com/{username}?s=64"),
+                github_url: Some(format!("https://github.com/{username}")),
             },
-            username: Some(u),
-        },
-        None => BlogPostContributor {
+        ));
+    }
+    if email.is_empty() || email == "noreply@github.com" {
+        return None;
+    }
+    let hash = hex::encode(Md5::digest(email.as_bytes()));
+    Some((
+        format!("em:{email}"),
+        BlogPostContributor {
             username: None,
-            name: clean_name.to_string(),
-            profile_image_url: String::new(),
+            name: shown(&email),
+            profile_image_url: format!("https://www.gravatar.com/avatar/{hash}?d=identicon&s=64"),
             github_url: None,
         },
+    ))
+}
+
+/// The username of a GitHub noreply email (already lower case), as
+/// `/^(?:\d+\+)?([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)@users\.noreply\.github\.com$/` reads it.
+fn github_noreply_username(email: &str) -> Option<&str> {
+    let local = email.strip_suffix("@users.noreply.github.com")?;
+    let letter_or_digit = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    let is_username = |user: &&str| {
+        user.bytes().next().is_some_and(letter_or_digit)
+            && user.bytes().last().is_some_and(letter_or_digit)
+            && user
+                .bytes()
+                .all(|byte| letter_or_digit(byte) || byte == b'-')
     };
-    Some((key, contributor))
+    // A numeric id and `+` before the name, or no id.
+    local
+        .split_once('+')
+        .filter(|(id, _)| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+        .map(|(_, user)| user)
+        .filter(is_username)
+        .or_else(|| Some(local).filter(is_username))
 }
 
-fn extract_github_noreply_username(lower_email: &str) -> Option<String> {
-    let local = lower_email.strip_suffix("@users.noreply.github.com")?;
-    let user = local.rsplit_once('+').map_or(local, |(_, u)| u);
-    (!user.is_empty()).then(|| user.to_string())
+/// What `git log` is given to list the blog's history, as Common's
+/// `CodeRepositoryUtil.COMMIT_AUTHORS_WITH_FILES_LOG_ARGUMENTS`: each commit but merges, its
+/// author's name and email and when it was made, one `%x1e` record to a commit with its
+/// fields split by `%x1f`, then the files it changed.
+const BLOG_HISTORY_LOG_ARGUMENTS: [&str; 4] = [
+    "log",
+    "--no-merges",
+    "--pretty=format:%x1e%an%x1f%ae%x1f%cI",
+    "--name-only",
+];
+
+/// What the blog's history is read of: its posts.
+const BLOG_HISTORY_PATHSPEC: &str = "posts";
+
+/// The `format` a shipped history is read with (Node's `getBlogHistoryFormat()`): the
+/// arguments, then the pathspec, one to a line.
+fn blog_history_format() -> String {
+    let mut lines = BLOG_HISTORY_LOG_ARGUMENTS.to_vec();
+    lines.extend(["--", BLOG_HISTORY_PATHSPEC]);
+    lines.join("\n")
 }
 
-/// Parses precomputed shipped blog history from `<folder>/{commit,format,log.gz}`.
+/// The history the image's build read (`packages/Home/Scripts/ReadBlogHistory.sh`), from
+/// `<folder>/{commit,format,log.gz}`, as Node's `readShippedBlogHistory` reads it: none when
+/// one of them is missing, and an error when it is read to no commit, read with other
+/// arguments than [`BLOG_HISTORY_LOG_ARGUMENTS`], or not gzip.
 pub fn read_shipped_blog_history(
     folder: &Path,
 ) -> Result<Option<(String, Vec<BlogHistoryCommit>)>, String> {
-    let commit_path = folder.join("commit");
-    if !commit_path.exists() {
+    let read = |name: &str| match std::fs::read(folder.join(name)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!(
+            "The blog's history in {} has a {name} that cannot be read: {error}",
+            folder.display()
+        )),
+    };
+    let (Some(commit), Some(format), Some(log)) =
+        (read("commit")?, read("format")?, read("log.gz")?)
+    else {
         return Ok(None);
-    }
-    let commit = std::fs::read_to_string(&commit_path)
-        .map_err(|e| format!("failed to read shipped blog commit: {e}"))?
-        .trim()
-        .to_string();
-    let valid_hash = (commit.len() == 40 || commit.len() == 64)
+    };
+    let commit = String::from_utf8_lossy(&commit);
+    let commit = js::trim(&commit);
+    let whole_hash = (commit.len() == 40 || commit.len() == 64)
         && commit
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !valid_hash {
-        return Err(format!("invalid shipped blog commit hash: {commit}"));
+    if !whole_hash {
+        return Err(format!(
+            "The blog's history in {} is read to \"{commit}\", which is not a commit hash.",
+            folder.display()
+        ));
     }
-    let gz_bytes = std::fs::read(folder.join("log.gz"))
-        .map_err(|e| format!("failed to read shipped blog log.gz: {e}"))?;
-    let mut decoder = GzDecoder::new(&gz_bytes[..]);
-    let mut text = String::new();
-    decoder
-        .read_to_string(&mut text)
+    if js::trim(&String::from_utf8_lossy(&format)) != blog_history_format() {
+        return Err(format!(
+            "The blog's history in {} was read with other git log arguments than Home's.",
+            folder.display()
+        ));
+    }
+    // Every gzip member, as Node's `zlib.gunzip` reads them.
+    let mut text = Vec::new();
+    MultiGzDecoder::new(&log[..])
+        .read_to_end(&mut text)
         .map_err(|e| format!("failed to gunzip shipped blog log.gz: {e}"))?;
-    Ok(Some((commit, parse_git_commit_log(&text))))
+    Ok(Some((
+        commit.to_string(),
+        parse_git_commit_log(&String::from_utf8_lossy(&text)),
+    )))
 }
 
-/// Parses `git log --format="COMMIT_START%x1f%an%x1f%ae%x1f%cI" --name-only` output.
+/// The commits in what `git log` printed with [`BLOG_HISTORY_LOG_ARGUMENTS`], in its order,
+/// as Common's `CodeRepositoryUtil.parseCommitAuthorsWithFiles` reads them: a commit to each
+/// record that is not blank, its first line its author's name, email and time, the lines
+/// after it the files it changed.
 pub fn parse_git_commit_log(raw: &str) -> Vec<BlogHistoryCommit> {
-    let mut commits = Vec::new();
-    let mut current: Option<BlogHistoryCommit> = None;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("COMMIT_START\x1f") {
-            if let Some(prev) = current.take() {
-                commits.push(prev);
+    raw.split('\x1e')
+        .filter(|record| !js::trim(record).is_empty())
+        .map(|record| {
+            let mut lines = record.split('\n');
+            let header = lines.next().unwrap_or_default();
+            let mut fields = header
+                .split('\x1f')
+                .map(|field| js::trim(field).to_string());
+            BlogHistoryCommit {
+                author_name: fields.next().unwrap_or_default(),
+                author_email: fields.next().unwrap_or_default(),
+                committed_at: fields.next().unwrap_or_default(),
+                files: lines
+                    .map(js::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(ToString::to_string)
+                    .collect(),
             }
-            let parts: Vec<&str> = rest.split('\x1f').collect();
-            current = Some(BlogHistoryCommit {
-                author_name: parts.first().copied().unwrap_or("").to_string(),
-                author_email: parts.get(1).copied().unwrap_or("").to_string(),
-                committed_at: parts.get(2).copied().unwrap_or("").to_string(),
-                files: Vec::new(),
-            });
-        } else if let Some(ref mut c) = current {
-            c.files.push(trimmed.to_string());
-        }
-    }
-    if let Some(last) = current {
-        commits.push(last);
-    }
-    commits
+        })
+        .collect()
 }
 
 // ============================================================================
@@ -687,45 +757,11 @@ pub fn render_blog_post_markdown(post: &BlogPost) -> String {
     lines.join("\n")
 }
 
-/// Negotiates `Accept` header between `text/html` (default) and `text/markdown`.
-/// Returns `true` strictly when the client explicitly ranks `text/markdown` above `text/html`.
+/// Whether a post's page answers as Markdown: when Express's
+/// `req.accepts(["text/html", "text/markdown"])` picks Markdown for this `Accept` header
+/// (`accept_header`), as it does for "text/markdown, text/html, */*" and not for a browser's.
 pub fn client_prefers_markdown(accept_header: Option<&str>) -> bool {
-    let Some(raw) = accept_header else {
-        return false;
-    };
-    let mut html_q: Option<f32> = None;
-    let mut md_q: Option<f32> = None;
-    let mut wildcard_q: Option<f32> = None;
-
-    for part in raw.split(',') {
-        let mut segs = part.split(';');
-        let media = segs.next().unwrap_or("").trim().to_ascii_lowercase();
-        let mut q = 1.0f32;
-        for param in segs {
-            if let Some((k, v)) = param.split_once('=') {
-                if k.trim().eq_ignore_ascii_case("q") {
-                    if let Ok(parsed) = v.trim().parse::<f32>() {
-                        q = parsed.clamp(0.0, 1.0);
-                    }
-                }
-            }
-        }
-        match media.as_str() {
-            "text/html" => html_q = Some(html_q.map_or(q, |cur| cur.max(q))),
-            "text/markdown" => md_q = Some(md_q.map_or(q, |cur| cur.max(q))),
-            "*/*" | "text/*" => wildcard_q = Some(wildcard_q.map_or(q, |cur| cur.max(q))),
-            _ => {}
-        }
-    }
-
-    let Some(mq) = md_q else {
-        return false;
-    };
-    if mq <= 0.0 {
-        return false;
-    }
-    let hq = html_q.or(wildcard_q).unwrap_or(0.0);
-    mq > hq
+    preferred_media_type(accept_header, &["text/html", "text/markdown"]) == Some("text/markdown")
 }
 
 // ============================================================================
@@ -746,17 +782,155 @@ struct RawBlogMeta {
     author_git_hub_username: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// An author's entry in the blog's `Authors.json`, by GitHub username: the name and bio
+/// Node reads (`authorName`, `authorBio`), each none when empty or not text.
+#[derive(Debug, Default)]
 struct RawAuthorMeta {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    github_url: String,
-    #[serde(default)]
-    profile_image_url: String,
-    #[serde(default)]
+    name: Option<String>,
     bio: Option<String>,
+}
+
+/// The blog's `Authors.json`, as Node's `getAuthorsMeta` reads it: no authors when it is
+/// missing or no JSON object.
+fn read_authors(blog_root: &Path) -> HashMap<String, RawAuthorMeta> {
+    std::fs::read_to_string(blog_root.join("Authors.json"))
+        .map(|json| authors_from_json(&json))
+        .unwrap_or_default()
+}
+
+/// The authors of an `Authors.json`'s text: none when it is no JSON object.
+fn authors_from_json(json: &str) -> HashMap<String, RawAuthorMeta> {
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    serde_json::from_str::<serde_json::Map<String, Value>>(json)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(username, meta)| {
+            let author = RawAuthorMeta {
+                name: text(&meta["authorName"]),
+                bio: text(&meta["authorBio"]),
+            };
+            (username, author)
+        })
+        .collect()
+}
+
+/// `(value || "").trim().toLowerCase()`, or none when that is empty.
+fn normalized_name(value: &str) -> Option<String> {
+    let normalized = js::trim(value).to_lowercase();
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+/// The contributors a post lists, as Node's `BlogPost.buildContributors` builds them: each
+/// person once, a GitHub user who also committed under a personal email by their GitHub
+/// entry, and two GitHub users who only share a name both.
+#[derive(Debug, Default)]
+struct ContributorList {
+    contributors: Vec<BlogPostContributor>,
+    usernames: HashSet<String>,
+    gravatar_names: HashSet<String>,
+    /// Where each Gravatar entry is listed, by its name, for a GitHub entry to take.
+    gravatar_places: HashMap<String, usize>,
+    author_name: Option<String>,
+}
+
+impl ContributorList {
+    fn is_duplicate(&self, contributor: &BlogPostContributor) -> bool {
+        if let Some(username) = contributor.username.as_deref().and_then(normalized_name) {
+            return self.usernames.contains(&username);
+        }
+        normalized_name(&contributor.name).is_some_and(|name| {
+            self.usernames.contains(&name)
+                || self.gravatar_names.contains(&name)
+                || self.author_name.as_ref() == Some(&name)
+        })
+    }
+
+    fn accept(&mut self, contributor: BlogPostContributor) {
+        match contributor.username.as_deref().and_then(normalized_name) {
+            Some(username) => {
+                self.usernames.insert(username);
+            }
+            // A Gravatar entry, named by its email at least, for a GitHub entry of the same
+            // person to take the place of.
+            None => {
+                let name = js::trim(&contributor.name).to_lowercase();
+                self.gravatar_places
+                    .insert(name.clone(), self.contributors.len());
+                self.gravatar_names.insert(name);
+            }
+        }
+        self.contributors.push(contributor);
+    }
+
+    /// Adds someone from the post's history: in place of the Gravatar entry named as their
+    /// GitHub username, if there is one; not at all if they are listed already.
+    fn add_from_history(&mut self, contributor: BlogPostContributor) {
+        let username = contributor.username.as_deref().and_then(normalized_name);
+        if let Some(username) = username.filter(|username| !self.usernames.contains(username)) {
+            if let Some(place) = self.gravatar_places.remove(&username) {
+                self.contributors[place] = contributor;
+                self.gravatar_names.remove(&username);
+                self.usernames.insert(username);
+                return;
+            }
+        }
+        if !self.is_duplicate(&contributor) {
+            self.accept(contributor);
+        }
+    }
+}
+
+/// A post's contributors as Node's `BlogPost.buildContributors` lists them: its declared
+/// author first, named from `Authors.json`, then the people of its history, the most
+/// commits first.
+fn build_contributors(
+    history: &BlogPostHistory,
+    authors: &HashMap<String, RawAuthorMeta>,
+    file_name: &str,
+    author_username: &str,
+) -> Vec<BlogPostContributor> {
+    let mut list = ContributorList::default();
+    if !author_username.is_empty() {
+        let author = BlogPostContributor {
+            username: Some(author_username.to_string()),
+            name: authors
+                .get(author_username)
+                .and_then(|meta| meta.name.clone())
+                .unwrap_or_else(|| author_username.to_string()),
+            profile_image_url: format!(
+                "https://avatars.githubusercontent.com/{author_username}?s=64"
+            ),
+            github_url: Some(format!("https://github.com/{author_username}")),
+        };
+        list.author_name = normalized_name(&author.name);
+        list.accept(author);
+    }
+    for contributor in history.contributors_of(file_name) {
+        list.add_from_history(contributor);
+    }
+    list.contributors
+}
+
+/// The author a post's README names, `Author: [username](GitHub URL)`, as Node's
+/// `getAuthorFromFileContent` reads it, for a post `Blogs.json` names none for.
+fn author_from_readme(readme: &str) -> Option<BlogPostAuthor> {
+    let line = readme
+        .split('\n')
+        .find(|line| line.starts_with("Author:"))?;
+    let username = line.split('[').nth(1)?.split(']').next()?;
+    let github_url = line.split('(').nth(1)?.split(')').next()?;
+    (!username.is_empty() && !github_url.is_empty()).then(|| BlogPostAuthor {
+        username: username.to_string(),
+        github_url: github_url.to_string(),
+        profile_image_url: format!("https://avatars.githubusercontent.com/{username}"),
+        name: username.to_string(),
+        bio: None,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -845,19 +1019,11 @@ impl BlogStore {
         }
     }
 
-    /// Returns lightweight blog post links for `/llms.txt` and `/llms-full.txt`.
-    pub fn recent_blog_links(&self) -> Vec<RecentBlogLink> {
-        self.post_list(None)
-            .into_iter()
-            .take(30)
-            .map(|p| RecentBlogLink {
-                title: p.title,
-                description: p.description,
-                post_date: p.post_date,
-                blog_url: p.blog_url,
-                tags: p.tags,
-            })
-            .collect()
+    /// The newest posts on each topic `/llms.txt` and `/llms-full.txt` list, from every post
+    /// (`getBlogPostsByTopic` over `getBlogPostList`).
+    pub fn posts_by_topic(&self) -> Vec<BlogTopicPosts> {
+        self.ensure_posts_loaded();
+        blog_posts_by_topic(self.cache.read().posts.as_deref().unwrap_or_default())
     }
 
     /// Returns featured tags from `Tags.md` (or falls back to top tag names from posts).
@@ -947,11 +1113,24 @@ impl BlogStore {
 
         let post_dir = self.blog_root.join("posts").join(file_name);
         let readme_raw = std::fs::read_to_string(post_dir.join("README.md")).ok()?;
-        let markdown_body = strip_leading_markdown_title(&readme_raw);
+        let markdown_body = post_from_markdown(&readme_raw);
         let html_body = render_markdown_to_html(&markdown_body);
 
-        let author = self.resolve_author_profile(&header.author_git_hub_username);
-        let contributors = self.build_post_contributors(file_name, author.as_ref());
+        let author = self
+            .resolve_author_profile(&header.author_git_hub_username)
+            .or_else(|| author_from_readme(&readme_raw));
+        let contributors = {
+            let c = self.cache.read();
+            let no_authors = HashMap::new();
+            build_contributors(
+                &c.history,
+                c.authors.as_ref().unwrap_or(&no_authors),
+                file_name,
+                author
+                    .as_ref()
+                    .map_or("", |author| author.username.as_str()),
+            )
+        };
 
         let (validation_status, validation_date) =
             read_validation_metadata(&post_dir.join("validation.json"));
@@ -1031,21 +1210,23 @@ impl BlogStore {
                 String::from_utf8_lossy(&pull.stderr)
             ));
         }
-        self.clear_caches_after_pull();
-
         let after = git_rev_parse_head(git, &self.blog_root);
-        if let (Some(from), Some(to)) = (before, after) {
-            if from != to {
+        let pulled = match (before, after) {
+            (Some(from), Some(to)) if from != to => {
                 if let Some(commits) = git_log_range(git, &self.blog_root, &from, &to) {
                     self.cache.write().history.add_commits(&commits, &to);
                 }
-                let changed = git_diff_names(git, &self.blog_root, &from, &to);
-                let accepted =
-                    notify_indexnow_of_changed_posts(host, &changed, indexnow_sender).await;
-                return Ok(accepted);
+                Some((from, to))
             }
-        }
-        Ok(0)
+            _ => None,
+        };
+        // Pages built from now on show what was pulled, its history's contributors too.
+        self.clear_caches_after_pull();
+        let Some((from, to)) = pulled else {
+            return Ok(0);
+        };
+        let changed = git_diff_names(git, &self.blog_root, &from, &to);
+        Ok(notify_indexnow_of_changed_posts(host, &changed, indexnow_sender).await)
     }
 
     fn ensure_posts_loaded(&self) {
@@ -1058,42 +1239,13 @@ impl BlogStore {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
 
-        let authors_map: HashMap<String, RawAuthorMeta> =
-            std::fs::read_to_string(self.blog_root.join("Authors.json"))
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default();
+        let authors_map = read_authors(&self.blog_root);
 
         let mut posts = Vec::with_capacity(raw_items.len());
         // Reverse so newest posts come first, matching `BlogPost.ts`.
         for item in raw_items.into_iter().rev() {
             let post_date = extract_date_prefix(&item.post);
             let formatted_post_date = format_human_date(&post_date);
-            let mut contributors = Vec::new();
-            if !item.author_git_hub_username.is_empty() {
-                let u = &item.author_git_hub_username;
-                let display_name = authors_map
-                    .get(u)
-                    .map(|a| a.name.clone())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| u.clone());
-                let profile_img = authors_map
-                    .get(u)
-                    .map(|a| a.profile_image_url.clone())
-                    .filter(|p| !p.is_empty())
-                    .unwrap_or_else(|| format!("https://avatars.githubusercontent.com/{u}"));
-                let gh_url = authors_map
-                    .get(u)
-                    .map(|a| a.github_url.clone())
-                    .filter(|g| !g.is_empty())
-                    .unwrap_or_else(|| format!("https://github.com/{u}"));
-                contributors.push(BlogPostContributor {
-                    username: Some(u.clone()),
-                    name: display_name,
-                    profile_image_url: profile_img,
-                    github_url: Some(gh_url),
-                });
-            }
             posts.push(BlogPostHeader {
                 title: item.title.trim().to_string(),
                 description: item.description.trim().to_string(),
@@ -1103,82 +1255,45 @@ impl BlogStore {
                 tags: item.tags,
                 post_date,
                 author_git_hub_username: item.author_git_hub_username,
-                contributors,
+                contributors: Vec::new(),
             });
         }
 
         let tag_index = build_tag_index(&posts);
         let related_index = RelatedPostsIndex::build(&posts);
         let mut c = self.cache.write();
+        // The blog's lists show each post's contributors, as Node's do (`includeContributors`).
+        for post in &mut posts {
+            post.contributors = build_contributors(
+                &c.history,
+                &authors_map,
+                &post.file_name,
+                &post.author_git_hub_username,
+            );
+        }
         c.authors = Some(authors_map);
         c.tag_index = tag_index;
         c.related_index = Some(related_index);
         c.posts = Some(posts);
     }
 
+    /// The author `Blogs.json` names for a post, as Node's `getBlogPost` resolves them: their
+    /// name and bio from `Authors.json`, their GitHub profile and avatar by username.
     fn resolve_author_profile(&self, username: &str) -> Option<BlogPostAuthor> {
         if username.is_empty() {
             return None;
         }
         let c = self.cache.read();
-        if let Some(meta) = c.authors.as_ref().and_then(|m| m.get(username)) {
-            return Some(BlogPostAuthor {
-                username: username.to_string(),
-                github_url: if meta.github_url.is_empty() {
-                    format!("https://github.com/{username}")
-                } else {
-                    meta.github_url.clone()
-                },
-                profile_image_url: if meta.profile_image_url.is_empty() {
-                    format!("https://avatars.githubusercontent.com/{username}")
-                } else {
-                    meta.profile_image_url.clone()
-                },
-                name: if meta.name.is_empty() {
-                    username.to_string()
-                } else {
-                    meta.name.clone()
-                },
-                bio: meta.bio.clone(),
-            });
-        }
+        let meta = c.authors.as_ref().and_then(|authors| authors.get(username));
         Some(BlogPostAuthor {
             username: username.to_string(),
             github_url: format!("https://github.com/{username}"),
             profile_image_url: format!("https://avatars.githubusercontent.com/{username}"),
-            name: username.to_string(),
-            bio: None,
+            name: meta
+                .and_then(|meta| meta.name.clone())
+                .unwrap_or_else(|| username.to_string()),
+            bio: meta.and_then(|meta| meta.bio.clone()),
         })
-    }
-
-    fn build_post_contributors(
-        &self,
-        file_name: &str,
-        author: Option<&BlogPostAuthor>,
-    ) -> Vec<BlogPostContributor> {
-        let mut out = Vec::new();
-        let mut seen_names = HashSet::new();
-        if let Some(a) = author {
-            seen_names.insert(a.username.to_ascii_lowercase());
-            out.push(BlogPostContributor {
-                username: Some(a.username.clone()),
-                name: a.name.clone(),
-                profile_image_url: a.profile_image_url.clone(),
-                github_url: Some(a.github_url.clone()),
-            });
-        }
-        let git_contribs = self.cache.read().history.contributors_of(file_name);
-        for gc in git_contribs {
-            let key = gc
-                .username
-                .as_deref()
-                .unwrap_or(&gc.name)
-                .to_ascii_lowercase();
-            if seen_names.insert(key) {
-                out.push(gc);
-            }
-        }
-        out
     }
 }
 
@@ -1240,28 +1355,30 @@ fn extract_date_prefix(file_name: &str) -> String {
     "2026-01-01".to_string()
 }
 
-/// Formats `YYYY-MM-DD` as `"Oct 15, 2026"` for blog templates.
+/// A `YYYY-MM-DD` day as Node's site writes it ("Oct 15, 2026", "Dec 7, 2026": the day
+/// without a zero), or as moment writes a day it cannot read: "Invalid date".
 pub fn format_human_date(ymd: &str) -> String {
-    if let Ok(date) = NaiveDate::parse_from_str(ymd, "%Y-%m-%d") {
-        return date.format("%b %d, %Y").to_string();
-    }
-    ymd.to_string()
+    NaiveDate::parse_from_str(ymd, "%Y-%m-%d").map_or_else(
+        |_| "Invalid date".to_string(),
+        |date| date.format("%b %-d, %Y").to_string(),
+    )
 }
 
-fn strip_leading_markdown_title(raw: &str) -> String {
-    let mut lines = raw.lines();
-    let Some(first) = lines.next() else {
-        return String::new();
-    };
-    if first.trim_start().starts_with('#') {
-        lines
-            .collect::<Vec<_>>()
-            .join("\n")
-            .trim_start()
-            .to_string()
-    } else {
-        raw.to_string()
+/// A post's README without the lines Node's `BlogPost.getPostFromMarkdown` takes off it:
+/// its first `#` line (the title) and its first `Author:`, `Description:` and `Tags:` lines,
+/// what is left trimmed; the README as it is when it has none of them.
+fn post_from_markdown(readme: &str) -> String {
+    let mut lines: Vec<&str> = readme.split('\n').collect();
+    let before = lines.len();
+    for prefix in ["Author:", "#", "Description:", "Tags:"] {
+        if let Some(place) = lines.iter().position(|line| line.starts_with(prefix)) {
+            lines.remove(place);
+        }
     }
+    if lines.len() == before {
+        return readme.to_string();
+    }
+    js::trim(&lines.join("\n")).to_string()
 }
 
 fn read_validation_metadata(path: &Path) -> (Option<String>, Option<String>) {
@@ -1315,16 +1432,9 @@ fn git_diff_names(git: &Path, repo: &Path, from: &str, to: &str) -> Vec<String> 
 
 fn git_log_range(git: &Path, repo: &Path, from: &str, to: &str) -> Option<Vec<BlogHistoryCommit>> {
     let out = Command::new(git)
-        .args([
-            "-C",
-            &repo.to_string_lossy(),
-            "log",
-            "--format=COMMIT_START%x1f%an%x1f%ae%x1f%cI",
-            "--name-only",
-            &format!("{from}..{to}"),
-            "--",
-            "posts",
-        ])
+        .args(["-C", &repo.to_string_lossy()])
+        .args(BLOG_HISTORY_LOG_ARGUMENTS)
+        .args([&format!("{from}..{to}"), "--", BLOG_HISTORY_PATHSPEC])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -1477,10 +1587,8 @@ mod tests {
         std::fs::write(blog_root.join("Blogs.json"), blogs_json)?;
         let authors_json = serde_json::to_string(&serde_json::json!({
             "alice": {
-                "name": "Alice Dev",
-                "githubUrl": "https://github.com/alice",
-                "profileImageUrl": "https://avatars.githubusercontent.com/alice",
-                "bio": "Systems engineer"
+                "authorName": "Alice Dev",
+                "authorBio": "Systems engineer"
             }
         }))?;
         std::fs::write(blog_root.join("Authors.json"), authors_json)?;
@@ -1502,12 +1610,15 @@ mod tests {
             b"PNGDATA",
         )?;
 
-        // Write shipped history log.gz with 2 commits on 2026-10-03-typha-tuning README
-        std::fs::write(hist_root.join("commit"), "a".repeat(40))?;
+        // The history the image's build writes (ReadBlogHistory.sh): 2 commits on
+        // 2026-10-03-typha-tuning's README, as git log prints them.
+        std::fs::write(hist_root.join("commit"), "a".repeat(40) + "\n")?;
+        std::fs::write(hist_root.join("format"), blog_history_format() + "\n")?;
         let raw_log = concat!(
-            "COMMIT_START\x1fBob Maintainer\x1f123+bobdev@users.noreply.github.com\x1f2026-10-10T09:00:00Z\n",
+            "\x1eBob Maintainer\x1f123+bobdev@users.noreply.github.com\x1f2026-10-10T09:00:00Z\n",
             "posts/2026-10-03-typha-tuning/README.md\n",
-            "COMMIT_START\x1fgithub-actions[bot]\x1f41898282+github-actions[bot]@users.noreply.github.com\x1f2026-10-04T09:00:00Z\n",
+            "\n",
+            "\x1egithub-actions[bot]\x1f41898282+github-actions[bot]@users.noreply.github.com\x1f2026-10-04T09:00:00Z\n",
             "posts/2026-10-03-typha-tuning/README.md\n"
         );
         let mut gz = GzEncoder::new(Vec::new(), Compression::default());
@@ -1523,7 +1634,11 @@ mod tests {
         assert_eq!(list[0].file_name, "2026-10-03-typha-tuning");
         assert_eq!(store.post_list(Some("ci-cd")).len(), 1);
         assert_eq!(store.featured_tags(), vec!["Rust", "Kubernetes"]);
-        assert_eq!(store.recent_blog_links().len(), 3);
+        // Only the Rust post is on a topic llms.txt lists: OpenTelemetry.
+        let topics = store.posts_by_topic();
+        assert_eq!(topics.len(), 1);
+        assert_eq!(topics[0].name, "OpenTelemetry");
+        assert_eq!(topics[0].posts[0].file_name, "2026-10-01-rust-otel");
 
         let (tag_exact, is_addr) = store.find_tag("ci-cd").ok_or("expected ci-cd")?;
         assert!(is_addr);
@@ -1545,6 +1660,26 @@ mod tests {
         assert_eq!(post.updated_date.as_deref(), Some("2026-10-10"));
         assert_eq!(post.validation_status.as_deref(), Some("validated"));
         assert_eq!(post.contributors.len(), 2);
+        let author = post.author.as_ref().ok_or("no author")?;
+        assert_eq!(
+            (author.name.as_str(), author.bio.as_deref()),
+            ("Alice Dev", Some("Systems engineer"))
+        );
+        assert_eq!(
+            author.profile_image_url,
+            "https://avatars.githubusercontent.com/alice"
+        );
+        // The list shows the post's contributors as its page does: the author, then Bob.
+        let listed = store.post_list(None);
+        let listed = listed
+            .iter()
+            .find(|header| header.file_name == "2026-10-03-typha-tuning")
+            .ok_or("not listed")?;
+        assert_eq!(listed.contributors, post.contributors);
+        assert_eq!(
+            listed.contributors[1].profile_image_url,
+            "https://avatars.githubusercontent.com/bobdev?s=64"
+        );
         assert!(post.html_body.contains("<strong>bold</strong>"));
         let md_out = render_blog_post_markdown(&post);
         assert!(md_out.contains("# Typha Tuning"));
@@ -1603,22 +1738,7 @@ mod tests {
         assert!(hist.updated_date_of("missing").is_none());
         assert!(hist.contributors_of("missing").is_empty());
 
-        let missing_hist = dir.path().join("no-history");
-        assert!(read_shipped_blog_history(&missing_hist)?.is_none());
-        let bad_hash_dir = dir.path().join("bad-hash");
-        std::fs::create_dir_all(&bad_hash_dir)?;
-        std::fs::write(bad_hash_dir.join("commit"), "not-a-hash")?;
-        assert!(read_shipped_blog_history(&bad_hash_dir).is_err());
-        let bad_gz_dir = dir.path().join("bad-gz");
-        std::fs::create_dir_all(&bad_gz_dir)?;
-        std::fs::write(bad_gz_dir.join("commit"), "c".repeat(40))?;
-        std::fs::write(bad_gz_dir.join("log.gz"), b"not-gzip")?;
-        assert!(read_shipped_blog_history(&bad_gz_dir).is_err());
-
         assert_eq!(extract_date_prefix("no-date-slug"), "2026-01-01");
-        assert_eq!(format_human_date("not-a-date"), "not-a-date");
-        assert_eq!(strip_leading_markdown_title("plain text"), "plain text");
-        assert_eq!(strip_leading_markdown_title(""), "");
         assert!(store.get_blog_post("../escape").is_none());
         assert!(store.get_validation_summary_html("../escape").is_none());
         assert!(store.related_posts("nonexistent").is_empty());
@@ -1770,10 +1890,12 @@ mod tests {
         assert!(!is_safe_segment(""));
         assert!(!is_safe_segment("bad/tag"));
         assert!(blog_tag_page_path_of_tag("   ").is_none());
-        assert!(!client_prefers_markdown(Some(
+        // As Express answers them: a range with a parameter the offered type lacks matches
+        // nothing, and "q=bad" is a quality of NaN, which accepts nothing.
+        assert!(client_prefers_markdown(Some(
             "text/markdown;foo;level=1;q=0.9, text/html;q=bad, */*;q=0.1"
         )));
-        assert!(client_prefers_markdown(Some(
+        assert!(!client_prefers_markdown(Some(
             "text/markdown;level=1;q=0.9, text/html;q=0.5, */*;q=0.1"
         )));
         assert!(!client_prefers_markdown(Some(
@@ -1819,9 +1941,6 @@ mod tests {
         );
         assert_eq!(h2.contributors_of("tie").len(), 3);
         assert_eq!(h2.updated_date_of("solo"), None);
-        // parse_git_commit_log with leading orphan line and empty input
-        assert!(parse_git_commit_log("orphan/file.md\n").is_empty());
-        assert!(parse_git_commit_log("").is_empty());
 
         // RelatedPostsIndex with duplicate/empty tags & 3 posts sharing tags (triggers sort comparator)
         let mk_hdr = |name: &str, tags: Vec<&str>| BlogPostHeader {
@@ -1870,14 +1989,6 @@ mod tests {
         assert!(bare_md.contains("Bare"));
         assert!(!bare_md.contains("- Author:"));
 
-        // read_shipped_blog_history error branches (directory as commit, missing log.gz)
-        let bad_hist_dir = tempdir()?;
-        std::fs::create_dir(bad_hist_dir.path().join("commit"))?;
-        assert!(read_shipped_blog_history(bad_hist_dir.path()).is_err());
-        let bad_hist_dir2 = tempdir()?;
-        std::fs::write(bad_hist_dir2.path().join("commit"), "a".repeat(40))?;
-        assert!(read_shipped_blog_history(bad_hist_dir2.path()).is_err());
-
         // BlogStore with no history root, empty-field author fallback, invalid validation.json, non-git helpers
         let no_hist_dir = tempdir()?;
         std::fs::write(
@@ -1902,7 +2013,7 @@ mod tests {
         std::fs::create_dir_all(no_hist_dir.path().join("posts/2026-10-02-noauth"))?;
         std::fs::write(
             no_hist_dir.path().join("posts/2026-10-02-noauth/README.md"),
-            "# NoAuth\nHello",
+            "# NoAuth\nAuthor: [carol](https://github.com/carol)\n\nHello",
         )?;
         let no_hist_store = BlogStore::new(
             no_hist_dir.path().to_path_buf(),
@@ -1917,7 +2028,21 @@ mod tests {
             min_post.author.as_ref().map(|a| a.name.as_str()),
             Some("minimal")
         );
-        assert!(no_hist_store.get_blog_post("2026-10-02-noauth").is_some());
+        // A post Blogs.json names no author for: the one its README names.
+        let readme_author = no_hist_store
+            .get_blog_post("2026-10-02-noauth")
+            .and_then(|post| post.author)
+            .ok_or("no README author")?;
+        assert_eq!(
+            (
+                readme_author.username.as_str(),
+                readme_author.github_url.as_str()
+            ),
+            ("carol", "https://github.com/carol")
+        );
+        assert_eq!(author_from_readme("Author: [](https://github.com/x)"), None);
+        assert_eq!(author_from_readme("Author: [x]"), None);
+        assert_eq!(author_from_readme("No author line"), None);
         // History root pointing to empty dir returns Ok(false) (covers 821-822)
         let empty_hist_dir = tempdir()?;
         let empty_hist_store = BlogStore::new(
@@ -1940,6 +2065,233 @@ mod tests {
         assert!(no_hist_store.get_blog_post("2026-10-01-bare").is_some());
         assert!(git_diff_names(Path::new("git"), no_hist_dir.path(), "HEAD", "HEAD").is_empty());
         assert!(git_log_range(Path::new("git"), no_hist_dir.path(), "HEAD", "HEAD").is_none());
+        Ok(())
+    }
+
+    /// Node's answers (`fixtures/blog-contributors/node-contributors.json`):
+    /// `BlogPost.resolveContributor` on each name and email; and for each scenario's commits,
+    /// read into a history as `BlogPostHistory.ts` reads them, each post's people, updated
+    /// day and `BlogPost.buildContributors` with the scenario's `Authors.json`.
+    #[test]
+    fn contributors_are_named_and_listed_as_node_lists_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../fixtures/blog-contributors/node-contributors.json"
+        ))?;
+        let contributors_json =
+            |contributors: &[BlogPostContributor]| serde_json::to_value(contributors);
+        let cases = fixture["resolve"].as_array().ok_or("no names")?;
+        assert!(cases.len() > 20);
+        for case in cases {
+            let (name, email) = (
+                case[0].as_str().unwrap_or_default(),
+                case[1].as_str().unwrap_or_default(),
+            );
+            let rust = match resolve_git_author(name, email) {
+                Some((key, contributor)) => {
+                    serde_json::json!({ "key": key, "contributor": serde_json::to_value(contributor)? })
+                }
+                None => Value::Null,
+            };
+            assert_eq!(rust, case[2], "{name:?} {email:?}");
+        }
+        let scenarios = fixture["scenarios"].as_array().ok_or("no scenarios")?;
+        assert!(scenarios.len() > 2);
+        for scenario in scenarios {
+            let commits: Vec<BlogHistoryCommit> = scenario["commits"]
+                .as_array()
+                .ok_or("no commits")?
+                .iter()
+                .map(|commit| BlogHistoryCommit {
+                    author_name: commit["authorName"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    author_email: commit["authorEmail"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    committed_at: commit["committedAt"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    files: serde_json::from_value(commit["files"].clone()).unwrap_or_default(),
+                })
+                .collect();
+            let mut history = BlogPostHistory::new();
+            history.add_commits(&commits, &"a".repeat(40));
+            let authors = authors_from_json(&scenario["authors"].to_string());
+            for post in scenario["node"].as_array().ok_or("no posts")? {
+                let (name, author) = (
+                    post["post"].as_str().unwrap_or_default(),
+                    post["author"].as_str().unwrap_or_default(),
+                );
+                let what = format!("{}: {name} by {author:?}", scenario["name"]);
+                assert_eq!(
+                    contributors_json(&history.contributors_of(name))?,
+                    post["contributorsOfPost"],
+                    "{what}"
+                );
+                assert_eq!(
+                    history
+                        .updated_date_of(name)
+                        .map_or(Value::Null, Value::from),
+                    post["updatedDateOfPost"],
+                    "{what}"
+                );
+                assert_eq!(
+                    contributors_json(&build_contributors(&history, &authors, name, author))?,
+                    post["buildContributors"],
+                    "{what}"
+                );
+            }
+        }
+        assert!(authors_from_json("[1, 2]").is_empty());
+        Ok(())
+    }
+
+    /// Commits as Node's parser returns them.
+    fn commits_json(commits: &[BlogHistoryCommit]) -> Value {
+        commits
+            .iter()
+            .map(|commit| {
+                serde_json::json!({
+                    "authorName": commit.author_name,
+                    "authorEmail": commit.author_email,
+                    "committedAt": commit.committed_at,
+                    "files": commit.files,
+                })
+            })
+            .collect()
+    }
+
+    /// Latin-1 text as its bytes.
+    fn latin1(text: &str) -> Result<Vec<u8>, std::num::TryFromIntError> {
+        text.chars().map(|c| u8::try_from(u32::from(c))).collect()
+    }
+
+    /// Writes a shipped history's files as a case of the fixture has them: its `log.gz` a
+    /// gzip member for each of `log` (Latin-1 text), or `logRaw` as it is.
+    fn write_history_folder(folder: &Path, case: &Value) -> Result<(), Box<dyn std::error::Error>> {
+        let text = |key: &str| case[key].as_str().map(str::to_string);
+        if case.as_object().is_some_and(|case| case.len() > 2) {
+            std::fs::create_dir_all(folder)?;
+        }
+        if case["commitIsFolder"] == true {
+            std::fs::create_dir(folder.join("commit"))?;
+        }
+        for (key, file) in [
+            ("commit", "commit"),
+            ("format", "format"),
+            ("logRaw", "log.gz"),
+        ] {
+            if let Some(text) = text(key) {
+                std::fs::write(folder.join(file), text)?;
+            }
+        }
+        if let Some(members) = case["log"].as_array() {
+            let mut log = Vec::new();
+            for member in members {
+                let bytes = latin1(member.as_str().unwrap_or_default())?;
+                let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+                gz.write_all(&bytes)?;
+                log.extend(gz.finish()?);
+            }
+            std::fs::write(folder.join("log.gz"), log)?;
+        }
+        Ok(())
+    }
+
+    /// Node's answers (`fixtures/blog-history/node-history.json`): Common's
+    /// `parseCommitAuthorsWithFiles` on each text, and Home's `readShippedBlogHistory` on
+    /// each folder, the history the image's build writes among them. Where Node's error is
+    /// its runtime's own (zlib's, or a read's), Rust's need only be an error.
+    #[test]
+    fn the_shipped_history_is_read_as_node_reads_it() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../fixtures/blog-history/node-history.json"))?;
+        assert_eq!(fixture["format"], blog_history_format());
+        assert_eq!(
+            fixture["logArguments"],
+            serde_json::to_value(BLOG_HISTORY_LOG_ARGUMENTS)?
+        );
+        let texts = fixture["parse"].as_array().ok_or("no texts")?;
+        assert!(texts.len() > 5);
+        for case in texts {
+            let text = case[0].as_str().unwrap_or_default();
+            assert_eq!(
+                commits_json(&parse_git_commit_log(text)),
+                case[1],
+                "{text:?}"
+            );
+        }
+        let dir = tempdir()?;
+        let folders = fixture["folders"].as_array().ok_or("no folders")?;
+        assert!(folders.len() > 10);
+        for case in folders {
+            let name = case["name"].as_str().unwrap_or_default();
+            let folder = dir.path().join(name);
+            write_history_folder(&folder, case)?;
+            let rust = match read_shipped_blog_history(&folder) {
+                Ok(None) => Value::Null,
+                Ok(Some((commit, commits))) => {
+                    serde_json::json!({ "commit": commit, "commits": commits_json(&commits) })
+                }
+                Err(error) => serde_json::json!({
+                    "error": error.replace(&folder.display().to_string(), "{folder}"),
+                }),
+            };
+            let node = &case["node"];
+            let runtime_error = node["error"]
+                .as_str()
+                .is_some_and(|error| !error.starts_with("The blog's history"));
+            if runtime_error {
+                assert!(rust["error"].is_string(), "{name}: {rust}");
+            } else {
+                assert_eq!(&rust, node, "{name}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Node's answers (`fixtures/blog-posts/node-post-from-markdown.json`):
+    /// `BlogPost.getPostFromMarkdown` on each README, the post's Markdown its page and its
+    /// Markdown copy show.
+    #[test]
+    fn a_post_is_its_readme_without_its_header_lines() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../fixtures/blog-posts/node-post-from-markdown.json"
+        ))?;
+        let cases = fixture["cases"].as_array().ok_or("no cases")?;
+        assert!(cases.len() > 5);
+        for case in cases {
+            let readme = case[0].as_str().unwrap_or_default();
+            assert_eq!(post_from_markdown(readme), case[1], "{readme:?}");
+        }
+        Ok(())
+    }
+
+    /// Node's answers (`fixtures/blog-posts/node-post-dates.json`): the day a post's page
+    /// and list entries show, from its file name and from a day of its history.
+    #[test]
+    fn a_post_s_days_are_written_as_node_writes_them() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../fixtures/blog-posts/node-post-dates.json"))?;
+        let post_dates = fixture["postDates"].as_array().ok_or("no post dates")?;
+        let days = fixture["days"].as_array().ok_or("no days")?;
+        assert!(post_dates.len() > 3 && days.len() > 3);
+        for case in post_dates {
+            let file_name = case[0].as_str().unwrap_or_default();
+            assert_eq!(
+                format_human_date(&extract_date_prefix(file_name)),
+                case[1],
+                "{file_name}"
+            );
+        }
+        for case in days {
+            let day = case[0].as_str().unwrap_or_default();
+            assert_eq!(format_human_date(day), case[1], "{day}");
+        }
         Ok(())
     }
 

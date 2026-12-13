@@ -1,0 +1,577 @@
+[
+ {
+  "name": "a whole book: package, navigation, parts, labels, links and sanitized sections",
+  "files": {
+   "mimetype": "application/epub+zip\n",
+   "META-INF/container.xml": "<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"other.opf\"/><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+   "OEBPS/content.opf": "﻿<?xml version=\"1.0\"?><package version=\"3.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><meta name=\"cover\" content=\"cover-img\"/><dc:title>  Back   to &amp; Metal </dc:title><dc:creator>Nawaz Dhandala</dc:creator><dc:publisher>HackerBay, Inc.</dc:publisher><dc:language>en</dc:language><dc:description>How a company leaves the cloud</dc:description><dc:identifier>urn:uuid:1234</dc:identifier><meta property=\"dcterms:modified\"> 2026-01-02T03:04:05Z </meta></metadata><manifest><item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/><item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/><item id=\"css\" href=\"style.css\" media-type=\"text/css\"/><item id=\"t\" href=\"titlepage.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"why\" href=\"why.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"m01\" href=\"m/01.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"m02\" href=\"m/02.xhtml?x=1#frag\" media-type=\"application/xhtml+xml\"/><item id=\"m03\" href=\"m/03%20x.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"m01\" href=\"why.xhtml\" media-type=\"text/css\"/><item id=\"contents\" href=\"contents.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"c2\" href=\"Contents.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"again\" href=\"why.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"img\" href=\"img/cover.jpg\" media-type=\"image/jpeg\" properties=\"cover-image\"/><item id=\"upper\" href=\"upper.xhtml\" media-type=\"Application/XHTML+XML\"/><item id=\"html\" href=\"page.html\" media-type=\"text/html\"/><item id=\"missing\" href=\"missing.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"outside\" href=\"../outside.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"escape\" href=\"../../escape.xhtml\" media-type=\"application/xhtml+xml\"/><item href=\"noid.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"nohref\" media-type=\"application/xhtml+xml\"/><item id=\"h2only\" href=\"h2only.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"links\" href=\"links.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine toc=\"ncx\"><itemref idref=\"t\"/><itemref idref=\"nav\"/><itemref idref=\"why\"/><itemref idref=\"again\"/><itemref idref=\"m01\"/><itemref idref=\"m02\"/><itemref idref=\"m03\"/><itemref idref=\"contents\"/><itemref idref=\"c2\"/><itemref idref=\"img\"/><itemref idref=\"upper\"/><itemref idref=\"html\"/><itemref idref=\"missing\"/><itemref idref=\"outside\"/><itemref idref=\"h2only\"/><itemref idref=\"links\"/><itemref idref=\"unknown\"/><itemref idref=\"escape\"/><itemref idref=\"nav\"/><itemref/></spine></package>",
+   "OEBPS/nav.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><nav epub:type=\"landmarks\"><ol><li><a href=\"why.xhtml\">Landmark</a></li></ol></nav><nav epub:type=\" toc  extra\"><h1>Contents</h1><ol><li><a href=\"titlepage.xhtml\">Title Page</a></li><li><span>Stage 1 · Decide</span><ol><li><a href=\"m/01.xhtml\">01 · The bill</a></li><li><a href=\"m/02.xhtml\">02. Second</a></li></ol></li><li><a href=\"m/03%20x.xhtml\">003 – Third</a><ol><li><a href=\"m/03%20x.xhtml#a.b\">Anchor A</a></li></ol></li><li><a href=\"why.xhtml\">1234 · Not a number</a></li><li><a href=\"nope.xhtml\">Nowhere</a></li><li><a href=\"contents.xhtml\">   </a></li><li><a href=\"upper.xhtml\">7:Colon</a></li><li><a href=\"page.html\">12 —</a></li><li><a href=\"h2only.xhtml#9bad\">Bad anchor</a></li><li><a>No href</a><ol><li><a href=\"links.xhtml\">Links</a></li></ol></li><li><a href=\"Contents.xhtml\">\n  Another\tone </a></li><li>No link at all</li></ol></nav></body></html>",
+   "OEBPS/toc.ncx": "<ncx><navMap><navPoint><navLabel><text>Unused</text></navLabel><content src=\"why.xhtml\"/></navPoint></navMap></ncx>",
+   "OEBPS/style.css": "p { margin: 0 }",
+   "OEBPS/titlepage.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><p class=\"Title\">\"Quotes\" \\ backslash \t tab\nline   sep é 😀 &#1; &lt;/script&gt;</p></body></html>",
+   "OEBPS/why.xhtml": "﻿<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title> Why   this book </title></head><body><h1>Ignored</h1><p>Some <em>text</em>.</p></body></html>",
+   "OEBPS/m/01.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h1 id=\"sec.1\" class=\"Move\">01 · The bill</h1><p>See <a href=\"../why.xhtml\">why</a> and <a href=\"02.xhtml#top\">next</a> and <a href=\"../m/03%20x.xhtml#a.b\">third</a>.</p></body></html>",
+   "OEBPS/m/02.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h1 id=\"top\">Second</h1></body></html>",
+   "OEBPS/m/03 x.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h2>Third</h2><p id=\"a.b\">anchor</p></body></html>",
+   "OEBPS/contents.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h1>A chapter called contents</h1></body></html>",
+   "OEBPS/Contents.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h1>Another</h1></body></html>",
+   "OEBPS/img/cover.jpg": "JPEG",
+   "OEBPS/upper.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h1>Upper</h1><p>u</p></body></html>",
+   "OEBPS/page.html": "<html><body><h1>Page</h1></body></html>",
+   "outside.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h1>Outside</h1></body></html>",
+   "OEBPS/h2only.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><div><h2>Only <b>h2</b></h2></div></body></html>",
+   "OEBPS/links.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><p><a href=\"m/01.xhtml#sec.1\">a</a><a href=\"why.xhtml\">b</a><a href=\"#local\">c</a><a href=\"nope.xhtml\">d</a><a href=\"../OEBPS/why.xhtml#x\">e</a><a href=\"https://x.com\">f</a><a href=\"m/03%20x.xhtml\">g</a><a href=\"%zz.xhtml\">h</a><a href=\"?q\">i</a><a href=\"m/01.xhtml#%E2%9C%93\">j</a><a href=\"/OEBPS/upper.xhtml\">k</a><a href=\"../../x.xhtml\">l</a><a href=\"m/01.xhtml#%zz\">m</a></p></body></html>"
+  },
+  "payload": "back-to-metal",
+  "node": {
+   "parsed": {
+    "metadata": {
+     "title": "Back to & Metal",
+     "creator": "Nawaz Dhandala",
+     "publisher": "HackerBay, Inc.",
+     "language": "en",
+     "description": "How a company leaves the cloud",
+     "identifier": "urn:uuid:1234",
+     "modified": "2026-01-02T03:04:05Z"
+    },
+    "sections": [
+     {
+      "id": "titlepage",
+      "kind": "text",
+      "title": "titlepage",
+      "label": "Title Page",
+      "html": "<p class=\"bk-title\">&quot;Quotes&quot; \\ backslash \t tab\nline   sep é 😀 � &lt;/script&gt;</p>",
+      "words": 10
+     },
+     {
+      "id": "contents",
+      "kind": "contents",
+      "title": "Contents",
+      "label": "Contents",
+      "html": "",
+      "words": 0
+     },
+     {
+      "id": "why",
+      "kind": "text",
+      "title": "Why this book",
+      "label": "1234 · Not a number",
+      "html": "<h1>Ignored</h1><p>Some <em>text</em>.</p>",
+      "words": 4
+     },
+     {
+      "id": "m01",
+      "kind": "text",
+      "title": "01 · The bill",
+      "label": "01 · The bill",
+      "number": "01",
+      "part": "Stage 1 · Decide",
+      "html": "<h1 class=\"bk-move\" id=\"bk-m01--sec-1\">01 · The bill</h1><p>See <a href=\"#read/why\" data-book-section=\"why\">why</a> and <a href=\"#read/m02\" data-book-section=\"m02\" data-book-anchor=\"bk-m02--top\">next</a> and <a href=\"#read/m03-x\" data-book-section=\"m03-x\" data-book-anchor=\"bk-m03-x--a-b\">third</a>.</p>",
+      "words": 11
+     },
+     {
+      "id": "m02",
+      "kind": "text",
+      "title": "Second",
+      "label": "02. Second",
+      "number": "02",
+      "part": "Stage 1 · Decide",
+      "html": "<h1 id=\"bk-m02--top\">Second</h1>",
+      "words": 1
+     },
+     {
+      "id": "m03-x",
+      "kind": "text",
+      "title": "Third",
+      "label": "003 – Third",
+      "number": "003",
+      "html": "<h2>Third</h2><p id=\"bk-m03-x--a-b\">anchor</p>",
+      "words": 2
+     },
+     {
+      "id": "contents-2",
+      "kind": "text",
+      "title": "A chapter called contents",
+      "label": "A chapter called contents",
+      "html": "<h1>A chapter called contents</h1>",
+      "words": 4
+     },
+     {
+      "id": "contents-3",
+      "kind": "text",
+      "title": "Another",
+      "label": "Another one",
+      "html": "<h1>Another</h1>",
+      "words": 1
+     },
+     {
+      "id": "upper",
+      "kind": "text",
+      "title": "Upper",
+      "label": "7:Colon",
+      "number": "7",
+      "html": "<h1>Upper</h1><p>u</p>",
+      "words": 2
+     },
+     {
+      "id": "page",
+      "kind": "text",
+      "title": "Page",
+      "label": "12 —",
+      "html": "<h1>Page</h1>",
+      "words": 1
+     },
+     {
+      "id": "missing",
+      "kind": "text",
+      "title": "missing",
+      "label": "missing",
+      "html": "",
+      "words": 0
+     },
+     {
+      "id": "outside",
+      "kind": "text",
+      "title": "Outside",
+      "label": "Outside",
+      "html": "<h1>Outside</h1>",
+      "words": 1
+     },
+     {
+      "id": "h2only",
+      "kind": "text",
+      "title": "Only h2",
+      "label": "Bad anchor",
+      "html": "<div><h2>Only <b>h2</b></h2></div>",
+      "words": 2
+     },
+     {
+      "id": "links",
+      "kind": "text",
+      "title": "links",
+      "label": "Links",
+      "part": "No href",
+      "html": "<p><a href=\"#read/m01\" data-book-section=\"m01\" data-book-anchor=\"bk-m01--sec-1\">a</a><a href=\"#read/why\" data-book-section=\"why\">b</a><a href=\"#read/links\" data-book-section=\"links\" data-book-anchor=\"bk-links--local\">c</a><span>d</span><a href=\"#read/why\" data-book-section=\"why\" data-book-anchor=\"bk-why--x\">e</a><a href=\"https://x.com/\" rel=\"noopener noreferrer\" target=\"_blank\">f</a><a href=\"#read/m03-x\" data-book-section=\"m03-x\">g</a><span>h</span><a href=\"#read/links\" data-book-section=\"links\">i</a><a href=\"#read/m01\" data-book-section=\"m01\">j</a><a href=\"#read/upper\" data-book-section=\"upper\">k</a><span>l</span><a href=\"#read/m01\" data-book-section=\"m01\">m</a></p>",
+      "words": 13
+     }
+    ],
+    "toc": [
+     {
+      "label": "Title Page",
+      "sectionId": "titlepage",
+      "children": []
+     },
+     {
+      "label": "Stage 1 · Decide",
+      "sectionId": "m01",
+      "children": [
+       {
+        "label": "01 · The bill",
+        "sectionId": "m01",
+        "children": []
+       },
+       {
+        "label": "02. Second",
+        "sectionId": "m02",
+        "children": []
+       }
+      ]
+     },
+     {
+      "label": "003 – Third",
+      "sectionId": "m03-x",
+      "children": [
+       {
+        "label": "Anchor A",
+        "sectionId": "m03-x",
+        "anchorId": "bk-m03-x--a-b",
+        "children": []
+       }
+      ]
+     },
+     {
+      "label": "1234 · Not a number",
+      "sectionId": "why",
+      "children": []
+     },
+     {
+      "label": "7:Colon",
+      "sectionId": "upper",
+      "children": []
+     },
+     {
+      "label": "12 —",
+      "sectionId": "page",
+      "children": []
+     },
+     {
+      "label": "Bad anchor",
+      "sectionId": "h2only",
+      "children": []
+     },
+     {
+      "label": "No href",
+      "sectionId": "links",
+      "children": [
+       {
+        "label": "Links",
+        "sectionId": "links",
+        "children": []
+       }
+      ]
+     },
+     {
+      "label": "Another one",
+      "sectionId": "contents-3",
+      "children": []
+     }
+    ]
+   },
+   "payload": "{\"version\":1,\"slug\":\"back-to-metal\",\"title\":\"Back to & Metal\",\"subtitle\":\"How a company leaves the cloud\",\"author\":\"Nawaz Dhandala\",\"publisher\":\"HackerBay, Inc.\",\"language\":\"en\",\"modified\":\"2026-01-02T03:04:05Z\",\"coverUrl\":\"/img/books/back-to-metal.jpg\",\"siteUrl\":\"https://backtometal.oneuptime.com/\",\"epubUrl\":\"https://backtometal.oneuptime.com/Back-to-Metal.epub\",\"pdfUrl\":\"https://backtometal.oneuptime.com/Back-to-Metal.pdf\",\"license\":{\"name\":\"CC BY 4.0\",\"url\":\"https://creativecommons.org/licenses/by/4.0/\"},\"sections\":[{\"id\":\"titlepage\",\"kind\":\"text\",\"title\":\"titlepage\",\"label\":\"Title Page\",\"html\":\"<p class=\\\"bk-title\\\">&quot;Quotes&quot; \\\\ backslash \\t tab\\nline   sep é 😀 � &lt;/script&gt;</p>\",\"words\":10},{\"id\":\"contents\",\"kind\":\"contents\",\"title\":\"Contents\",\"label\":\"Contents\",\"html\":\"\",\"words\":0},{\"id\":\"why\",\"kind\":\"text\",\"title\":\"Why this book\",\"label\":\"1234 · Not a number\",\"html\":\"<h1>Ignored</h1><p>Some <em>text</em>.</p>\",\"words\":4},{\"id\":\"m01\",\"kind\":\"text\",\"title\":\"01 · The bill\",\"label\":\"01 · The bill\",\"number\":\"01\",\"part\":\"Stage 1 · Decide\",\"html\":\"<h1 class=\\\"bk-move\\\" id=\\\"bk-m01--sec-1\\\">01 · The bill</h1><p>See <a href=\\\"#read/why\\\" data-book-section=\\\"why\\\">why</a> and <a href=\\\"#read/m02\\\" data-book-section=\\\"m02\\\" data-book-anchor=\\\"bk-m02--top\\\">next</a> and <a href=\\\"#read/m03-x\\\" data-book-section=\\\"m03-x\\\" data-book-anchor=\\\"bk-m03-x--a-b\\\">third</a>.</p>\",\"words\":11},{\"id\":\"m02\",\"kind\":\"text\",\"title\":\"Second\",\"label\":\"02. Second\",\"number\":\"02\",\"part\":\"Stage 1 · Decide\",\"html\":\"<h1 id=\\\"bk-m02--top\\\">Second</h1>\",\"words\":1},{\"id\":\"m03-x\",\"kind\":\"text\",\"title\":\"Third\",\"label\":\"003 – Third\",\"number\":\"003\",\"html\":\"<h2>Third</h2><p id=\\\"bk-m03-x--a-b\\\">anchor</p>\",\"words\":2},{\"id\":\"contents-2\",\"kind\":\"text\",\"title\":\"A chapter called contents\",\"label\":\"A chapter called contents\",\"html\":\"<h1>A chapter called contents</h1>\",\"words\":4},{\"id\":\"contents-3\",\"kind\":\"text\",\"title\":\"Another\",\"label\":\"Another one\",\"html\":\"<h1>Another</h1>\",\"words\":1},{\"id\":\"upper\",\"kind\":\"text\",\"title\":\"Upper\",\"label\":\"7:Colon\",\"number\":\"7\",\"html\":\"<h1>Upper</h1><p>u</p>\",\"words\":2},{\"id\":\"page\",\"kind\":\"text\",\"title\":\"Page\",\"label\":\"12 —\",\"html\":\"<h1>Page</h1>\",\"words\":1},{\"id\":\"missing\",\"kind\":\"text\",\"title\":\"missing\",\"label\":\"missing\",\"html\":\"\",\"words\":0},{\"id\":\"outside\",\"kind\":\"text\",\"title\":\"Outside\",\"label\":\"Outside\",\"html\":\"<h1>Outside</h1>\",\"words\":1},{\"id\":\"h2only\",\"kind\":\"text\",\"title\":\"Only h2\",\"label\":\"Bad anchor\",\"html\":\"<div><h2>Only <b>h2</b></h2></div>\",\"words\":2},{\"id\":\"links\",\"kind\":\"text\",\"title\":\"links\",\"label\":\"Links\",\"part\":\"No href\",\"html\":\"<p><a href=\\\"#read/m01\\\" data-book-section=\\\"m01\\\" data-book-anchor=\\\"bk-m01--sec-1\\\">a</a><a href=\\\"#read/why\\\" data-book-section=\\\"why\\\">b</a><a href=\\\"#read/links\\\" data-book-section=\\\"links\\\" data-book-anchor=\\\"bk-links--local\\\">c</a><span>d</span><a href=\\\"#read/why\\\" data-book-section=\\\"why\\\" data-book-anchor=\\\"bk-why--x\\\">e</a><a href=\\\"https://x.com/\\\" rel=\\\"noopener noreferrer\\\" target=\\\"_blank\\\">f</a><a href=\\\"#read/m03-x\\\" data-book-section=\\\"m03-x\\\">g</a><span>h</span><a href=\\\"#read/links\\\" data-book-section=\\\"links\\\">i</a><a href=\\\"#read/m01\\\" data-book-section=\\\"m01\\\">j</a><a href=\\\"#read/upper\\\" data-book-section=\\\"upper\\\">k</a><span>l</span><a href=\\\"#read/m01\\\" data-book-section=\\\"m01\\\">m</a></p>\",\"words\":13}],\"toc\":[{\"label\":\"Title Page\",\"sectionId\":\"titlepage\",\"children\":[]},{\"label\":\"Stage 1 · Decide\",\"sectionId\":\"m01\",\"children\":[{\"label\":\"01 · The bill\",\"sectionId\":\"m01\",\"children\":[]},{\"label\":\"02. Second\",\"sectionId\":\"m02\",\"children\":[]}]},{\"label\":\"003 – Third\",\"sectionId\":\"m03-x\",\"children\":[{\"label\":\"Anchor A\",\"sectionId\":\"m03-x\",\"anchorId\":\"bk-m03-x--a-b\",\"children\":[]}]},{\"label\":\"1234 · Not a number\",\"sectionId\":\"why\",\"children\":[]},{\"label\":\"7:Colon\",\"sectionId\":\"upper\",\"children\":[]},{\"label\":\"12 —\",\"sectionId\":\"page\",\"children\":[]},{\"label\":\"Bad anchor\",\"sectionId\":\"h2only\",\"children\":[]},{\"label\":\"No href\",\"sectionId\":\"links\",\"children\":[{\"label\":\"Links\",\"sectionId\":\"links\",\"children\":[]}]},{\"label\":\"Another one\",\"sectionId\":\"contents-3\",\"children\":[]}]}"
+  }
+ },
+ {
+  "name": "an EPUB 2 book whose table of contents is its NCX",
+  "files": {
+   "META-INF/container.xml": "<container><rootfiles><rootfile full-path=\"content.opf\"/></rootfiles></container>",
+   "content.opf": "<package><metadata><dc:title>NCX Book</dc:title></metadata><manifest><item id=\"toc\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/><item id=\"a\" href=\"text/a.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"b\" href=\"text/b.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"c\" href=\"c.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"a\"/><itemref idref=\"b\"/><itemref idref=\"c\"/></spine></package>",
+   "toc.ncx": "<?xml version=\"1.0\"?><ncx><navMap><navPoint id=\"p1\"><navLabel><text>Part One</text></navLabel><content src=\"text/a.xhtml\"/><navPoint><navLabel><text>1. Alpha</text></navLabel><content src=\"text/a.xhtml\"/></navPoint><navPoint><navLabel><text>2 - Beta</text></navLabel><content src=\"text/b.xhtml#b1\"/></navPoint></navPoint><navPoint><navLabel><text></text></navLabel><content src=\"c.xhtml\"/></navPoint><navPoint><navLabel><text>Gamma</text></navLabel><content/></navPoint><navPoint><navLabel><text>Sea</text></navLabel><content src=\"c.xhtml\"/></navPoint></navMap></ncx>",
+   "text/a.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h1>Alpha</h1></body></html>",
+   "text/b.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h1 id=\"b1\">Beta</h1></body></html>",
+   "c.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><p>no heading</p></body></html>"
+  },
+  "node": {
+   "parsed": {
+    "metadata": {
+     "title": "NCX Book",
+     "creator": "",
+     "publisher": "",
+     "language": "",
+     "description": "",
+     "identifier": "",
+     "modified": ""
+    },
+    "sections": [
+     {
+      "id": "texta",
+      "kind": "text",
+      "title": "Alpha",
+      "label": "1. Alpha",
+      "number": "1",
+      "part": "Part One",
+      "html": "<h1>Alpha</h1>",
+      "words": 1
+     },
+     {
+      "id": "textb",
+      "kind": "text",
+      "title": "Beta",
+      "label": "Beta",
+      "html": "<h1 id=\"bk-textb--b1\">Beta</h1>",
+      "words": 1
+     },
+     {
+      "id": "c",
+      "kind": "text",
+      "title": "c",
+      "label": "Sea",
+      "html": "<p>no heading</p>",
+      "words": 2
+     }
+    ],
+    "toc": [
+     {
+      "label": "Part One",
+      "sectionId": "texta",
+      "children": [
+       {
+        "label": "1. Alpha",
+        "sectionId": "texta",
+        "children": []
+       },
+       {
+        "label": "2 - Beta",
+        "sectionId": "textb",
+        "anchorId": "bk-textb--b1",
+        "children": []
+       }
+      ]
+     },
+     {
+      "label": "Sea",
+      "sectionId": "c",
+      "children": []
+     }
+    ]
+   }
+  }
+ },
+ {
+  "name": "the NCX, found by its media type, when the navigation document is missing",
+  "files": {
+   "META-INF/container.xml": "<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+   "OEBPS/content.opf": "<package><manifest><item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/><item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/><item id=\"a\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine toc=\"missing\"><itemref idref=\"a\"/></spine></package>",
+   "OEBPS/toc.ncx": "<ncx><navMap><navPoint><navLabel><text>From the NCX</text></navLabel><content src=\"a.xhtml\"/></navPoint></navMap></ncx>",
+   "OEBPS/a.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h1>A</h1></body></html>"
+  },
+  "node": {
+   "parsed": {
+    "metadata": {
+     "title": "",
+     "creator": "",
+     "publisher": "",
+     "language": "",
+     "description": "",
+     "identifier": "",
+     "modified": ""
+    },
+    "sections": [
+     {
+      "id": "a",
+      "kind": "text",
+      "title": "A",
+      "label": "From the NCX",
+      "html": "<h1>A</h1>",
+      "words": 1
+     }
+    ],
+    "toc": [
+     {
+      "label": "From the NCX",
+      "sectionId": "a",
+      "children": []
+     }
+    ]
+   }
+  }
+ },
+ {
+  "name": "a navigation document without a toc nav falls back to its first nav",
+  "files": {
+   "META-INF/container.xml": "<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+   "OEBPS/content.opf": "<package><manifest><item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/><item id=\"a\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"a\"/><itemref idref=\"nav\"/></spine></package>",
+   "OEBPS/nav.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><nav><ol><li><a href=\"a.xhtml\">First nav</a></li></ol></nav><nav epub:type=\"landmarks\"><ol><li><a href=\"a.xhtml\">Second</a></li></ol></nav></body></html>",
+   "OEBPS/a.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h1>A</h1></body></html>"
+  },
+  "node": {
+   "parsed": {
+    "metadata": {
+     "title": "",
+     "creator": "",
+     "publisher": "",
+     "language": "",
+     "description": "",
+     "identifier": "",
+     "modified": ""
+    },
+    "sections": [
+     {
+      "id": "a",
+      "kind": "text",
+      "title": "A",
+      "label": "First nav",
+      "html": "<h1>A</h1>",
+      "words": 1
+     },
+     {
+      "id": "contents",
+      "kind": "contents",
+      "title": "Contents",
+      "label": "Contents",
+      "html": "",
+      "words": 0
+     }
+    ],
+    "toc": [
+     {
+      "label": "First nav",
+      "sectionId": "a",
+      "children": []
+     }
+    ]
+   }
+  }
+ },
+ {
+  "name": "a navigation document with no list, and an empty NCX, give no table of contents",
+  "files": {
+   "META-INF/container.xml": "<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+   "OEBPS/content.opf": "<package><manifest><item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/><item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/><item id=\"a\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine toc=\"ncx\"><itemref idref=\"a\"/></spine></package>",
+   "OEBPS/nav.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><nav epub:type=\"toc\"><h1>Contents</h1></nav></body></html>",
+   "OEBPS/toc.ncx": "",
+   "OEBPS/a.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h1>A</h1></body></html>"
+  },
+  "node": {
+   "parsed": {
+    "metadata": {
+     "title": "",
+     "creator": "",
+     "publisher": "",
+     "language": "",
+     "description": "",
+     "identifier": "",
+     "modified": ""
+    },
+    "sections": [
+     {
+      "id": "a",
+      "kind": "text",
+      "title": "A",
+      "label": "A",
+      "html": "<h1>A</h1>",
+      "words": 1
+     }
+    ],
+    "toc": []
+   }
+  }
+ },
+ {
+  "name": "an NCX without a navMap gives no table of contents",
+  "files": {
+   "META-INF/container.xml": "<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+   "OEBPS/content.opf": "<package><manifest><item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/><item id=\"a\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"a\"/></spine></package>",
+   "OEBPS/toc.ncx": "<ncx/>",
+   "OEBPS/a.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><h1>A</h1></body></html>"
+  },
+  "node": {
+   "parsed": {
+    "metadata": {
+     "title": "",
+     "creator": "",
+     "publisher": "",
+     "language": "",
+     "description": "",
+     "identifier": "",
+     "modified": ""
+    },
+    "sections": [
+     {
+      "id": "a",
+      "kind": "text",
+      "title": "A",
+      "label": "A",
+      "html": "<h1>A</h1>",
+      "words": 1
+     }
+    ],
+    "toc": []
+   }
+  }
+ },
+ {
+  "name": "a mimetype other than EPUB's",
+  "files": {
+   "META-INF/container.xml": "<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+   "OEBPS/content.opf": "<package/>",
+   "mimetype": "text/plain "
+  },
+  "node": {
+   "error": "EpubError: Unexpected EPUB mimetype \"text/plain\"."
+  }
+ },
+ {
+  "name": "no container",
+  "files": {
+   "OEBPS/content.opf": "<package/>"
+  },
+  "node": {
+   "error": "EpubError: The EPUB has no META-INF/container.xml."
+  }
+ },
+ {
+  "name": "an empty container",
+  "files": {
+   "META-INF/container.xml": ""
+  },
+  "node": {
+   "error": "EpubError: The EPUB has no META-INF/container.xml."
+  }
+ },
+ {
+  "name": "a container without a rootfile",
+  "files": {
+   "META-INF/container.xml": "<container><rootfiles/></container>"
+  },
+  "node": {
+   "error": "EpubError: The EPUB container names no package document."
+  }
+ },
+ {
+  "name": "a rootfile without a path",
+  "files": {
+   "META-INF/container.xml": "<container><rootfiles><rootfile full-path=\"\"/></rootfiles></container>"
+  },
+  "node": {
+   "error": "EpubError: The EPUB container names no package document."
+  }
+ },
+ {
+  "name": "a rootfile outside the archive",
+  "files": {
+   "META-INF/container.xml": "<container><rootfiles><rootfile full-path=\"../x.opf\"/></rootfiles></container>"
+  },
+  "node": {
+   "error": "EpubError: The EPUB container names no package document."
+  }
+ },
+ {
+  "name": "a missing package document",
+  "files": {
+   "META-INF/container.xml": "<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>"
+  },
+  "node": {
+   "error": "EpubError: The package document OEBPS/content.opf is missing."
+  }
+ },
+ {
+  "name": "a package without a spine",
+  "files": {
+   "META-INF/container.xml": "<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+   "OEBPS/content.opf": "<package><manifest/></package>"
+  },
+  "node": {
+   "error": "EpubError: The package document has no spine."
+  }
+ },
+ {
+  "name": "a spine with nothing readable",
+  "files": {
+   "META-INF/container.xml": "<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+   "OEBPS/content.opf": "<package><manifest><item id=\"img\" href=\"a.png\" media-type=\"image/png\"/></manifest><spine><itemref idref=\"img\"/><itemref idref=\"none\"/></spine></package>",
+   "OEBPS/a.png": "PNG"
+  },
+  "node": {
+   "error": "EpubError: The EPUB spine has no readable documents."
+  }
+ },
+ {
+  "name": "more sections than the limit",
+  "limits": {
+   "maxSections": 1
+  },
+  "files": {
+   "META-INF/container.xml": "<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+   "OEBPS/content.opf": "<package><manifest><item id=\"a\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"b\" href=\"b.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"a\"/><itemref idref=\"b\"/></spine></package>",
+   "OEBPS/a.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><p>a</p></body></html>",
+   "OEBPS/b.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><p>b</p></body></html>"
+  },
+  "node": {
+   "error": "EpubError: The EPUB has more than 1 sections."
+  }
+ },
+ {
+  "name": "a section larger than the limit",
+  "limits": {
+   "maxSectionHtmlBytes": 10
+  },
+  "files": {
+   "META-INF/container.xml": "<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+   "OEBPS/content.opf": "<package><manifest><item id=\"a\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"a\"/></spine></package>",
+   "OEBPS/a.xhtml": "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><p>more than ten bytes</p></body></html>"
+  },
+  "node": {
+   "error": "EpubError: Section a is too large."
+  }
+ }
+]

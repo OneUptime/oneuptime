@@ -1,13 +1,18 @@
 //! OneUptime marketing site, blog engine, AI discovery, books reader, and reseller API (`#13770`).
 
+pub mod accept;
 pub mod assets;
 pub mod blog;
+pub mod book_html;
+pub mod book_markup;
 pub mod books;
 pub mod catalog;
 pub mod github_stats;
 pub mod jobs;
+pub mod js;
 pub mod redirects;
 pub mod reseller;
+pub mod routing;
 pub mod seo_feeds;
 pub mod server;
 pub mod templates;

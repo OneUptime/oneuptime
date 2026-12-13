@@ -1,8 +1,11 @@
-//! Bounded pure-Rust ZIP & EPUB 2/3 parser, strict allow-list HTML sanitizer,
-//! and stale-while-revalidate `BookStore` powering `/books/:slug/content.json`
+//! Bounded pure-Rust ZIP & EPUB 2/3 reader (its sections sanitized by `book_html.rs`), and
+//! the stale-while-revalidate `BookStore` powering `/books/:slug/content.json`
 //! (`packages/Home/Utils/Books/*`, `#13771`).
 
+use crate::book_html::{book_anchor_id, sanitize_book_html, HtmlOptions, InternalLink};
+use crate::book_markup::{normalize_whitespace, Document, Element};
 use crate::catalog::{home_catalog, BookDefinition, BookLicense};
+use crate::js;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -11,7 +14,7 @@ use flate2::read::DeflateDecoder;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::Read;
 use std::pin::Pin;
@@ -55,11 +58,20 @@ pub enum BookError {
 }
 
 // ============================================================================
-// Pure-Rust Bounded ZIP Reader (`Utils/Books/Zip.ts`)
+// Bounded ZIP Reader (`Utils/Books/Zip.ts`)
 // ============================================================================
+
+const END_OF_CENTRAL_DIRECTORY_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+const CENTRAL_DIRECTORY_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
+const LOCAL_FILE_HEADER_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
+const END_OF_CENTRAL_DIRECTORY_SIZE: usize = 22;
+const CENTRAL_DIRECTORY_HEADER_SIZE: usize = 46;
+const LOCAL_FILE_HEADER_SIZE: usize = 30;
+const FLAG_ENCRYPTED: u16 = 0x1;
 
 #[derive(Debug, Clone)]
 struct ZipEntryMeta {
+    flags: u16,
     method: u16,
     crc32: u32,
     compressed_size: usize,
@@ -75,25 +87,20 @@ pub struct ZipArchive {
     max_entry_bytes: usize,
 }
 
-/// Normalizes a ZIP path, rejecting path traversal (`..`), absolute paths, and backslashes.
-pub fn normalize_zip_path(raw: &str) -> Result<String, BookError> {
-    let replaced = raw.replace('\\', "/");
-    if replaced.starts_with('/') {
-        return Err(BookError::Zip(format!("absolute zip path: {raw}")));
-    }
-    let mut parts = Vec::new();
-    for seg in replaced.split('/') {
-        match seg {
+/// A ZIP path with `\` read as `/` and its empty and `.` segments dropped, each `..` taking
+/// away the segment before it: `None` when a `..` has none to take.
+pub fn normalize_zip_path(path: &str) -> Option<String> {
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in path.split(['/', '\\']) {
+        match segment {
             "" | "." => {}
             ".." => {
-                return Err(BookError::Zip(format!(
-                    "path traversal in zip entry: {raw}"
-                )))
+                segments.pop()?;
             }
-            other => parts.push(other),
+            _ => segments.push(segment),
         }
     }
-    Ok(parts.join("/"))
+    Some(segments.join("/"))
 }
 
 fn read_u16_le(buf: &[u8], off: usize) -> Result<u16, BookError> {
@@ -110,86 +117,86 @@ fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, BookError> {
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
+fn zip_error(message: impl Into<String>) -> BookError {
+    BookError::Zip(message.into())
+}
+
 impl ZipArchive {
-    /// Parses the ZIP central directory within `limits`.
+    /// Reads the archive's central directory within `limits`.
     pub fn open(bytes: Vec<u8>, limits: EpubLimits) -> Result<Self, BookError> {
         if bytes.len() > limits.max_archive_bytes {
-            return Err(BookError::Zip(format!(
-                "archive {} bytes exceeds limit {}",
+            return Err(zip_error(format!(
+                "Archive is {} bytes, above the {} byte limit.",
                 bytes.len(),
                 limits.max_archive_bytes
             )));
         }
-        if bytes.len() < 22 {
-            return Err(BookError::Zip("archive too small".to_string()));
+        if bytes.len() < END_OF_CENTRAL_DIRECTORY_SIZE {
+            return Err(zip_error("Not a ZIP archive: too short."));
         }
-
-        // Locate End-Of-Central-Directory (0x06054b50) within last 65557 bytes.
-        let search_start = bytes.len().saturating_sub(65_557);
-        let mut eocd_off = None;
-        for i in (search_start..=bytes.len() - 22).rev() {
-            if bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
-                eocd_off = Some(i);
-                break;
-            }
+        // The end of the central directory, searched for back over a comment of any length.
+        let last = bytes.len() - END_OF_CENTRAL_DIRECTORY_SIZE;
+        let end = (last.saturating_sub(0xffff)..=last)
+            .rev()
+            .find(|&at| bytes[at..at + 4] == END_OF_CENTRAL_DIRECTORY_SIGNATURE)
+            .ok_or_else(|| zip_error("Not a ZIP archive: no end of central directory."))?;
+        let disk_number = read_u16_le(&bytes, end + 4)?;
+        let entry_count = read_u16_le(&bytes, end + 10)?;
+        let directory_size = read_u32_le(&bytes, end + 12)? as usize;
+        let directory_offset = read_u32_le(&bytes, end + 16)?;
+        if disk_number != 0 {
+            return Err(zip_error("Multi-disk ZIP archives are not supported."));
         }
-        let eocd = eocd_off.ok_or_else(|| BookError::Zip("missing EOCD signature".to_string()))?;
-        let entry_count = usize::from(read_u16_le(&bytes, eocd + 10)?);
+        if entry_count == 0xffff || directory_offset == 0xffff_ffff {
+            return Err(zip_error("ZIP64 archives are not supported."));
+        }
+        let entry_count = usize::from(entry_count);
         if entry_count > limits.max_entries {
-            return Err(BookError::Zip(format!(
-                "archive has {entry_count} entries, limit is {}",
+            return Err(zip_error(format!(
+                "Archive has {entry_count} entries, above the {} entry limit.",
                 limits.max_entries
             )));
         }
-        let cd_size = read_u32_le(&bytes, eocd + 12)? as usize;
-        let cd_offset = read_u32_le(&bytes, eocd + 16)? as usize;
-        if cd_offset.saturating_add(cd_size) > bytes.len() {
-            return Err(BookError::Zip(
-                "central directory out of bounds".to_string(),
-            ));
+        let directory_offset = directory_offset as usize;
+        if directory_offset + directory_size > end {
+            return Err(zip_error("Central directory lies outside the archive."));
         }
 
         let mut entries = HashMap::with_capacity(entry_count);
-        let mut pos = cd_offset;
+        let mut offset = directory_offset;
         for _ in 0..entry_count {
-            if pos + 46 > bytes.len() || bytes[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
-                return Err(BookError::Zip(
-                    "invalid central directory entry".to_string(),
-                ));
+            if offset + CENTRAL_DIRECTORY_HEADER_SIZE > end {
+                return Err(zip_error("Central directory is truncated."));
             }
-            let method = read_u16_le(&bytes, pos + 10)?;
-            let crc32 = read_u32_le(&bytes, pos + 16)?;
-            let compressed_size = read_u32_le(&bytes, pos + 20)? as usize;
-            let uncompressed_size = read_u32_le(&bytes, pos + 24)? as usize;
-            let name_len = usize::from(read_u16_le(&bytes, pos + 28)?);
-            let extra_len = usize::from(read_u16_le(&bytes, pos + 30)?);
-            let comment_len = usize::from(read_u16_le(&bytes, pos + 32)?);
-            let local_header_offset = read_u32_le(&bytes, pos + 42)? as usize;
-
-            let name_end = pos + 46 + name_len;
-            let name_bytes = bytes
-                .get(pos + 46..name_end)
-                .ok_or_else(|| BookError::Zip("truncated entry name".to_string()))?;
-            let raw_name = String::from_utf8_lossy(name_bytes);
-            if !raw_name.ends_with('/') {
-                let norm = normalize_zip_path(&raw_name)?;
-                if uncompressed_size > limits.max_entry_bytes {
-                    return Err(BookError::Zip(format!(
-                        "entry {norm} size {uncompressed_size} exceeds limit"
-                    )));
-                }
-                entries.insert(
-                    norm,
-                    ZipEntryMeta {
-                        method,
-                        crc32,
-                        compressed_size,
-                        uncompressed_size,
-                        local_header_offset,
-                    },
-                );
+            if bytes[offset..offset + 4] != CENTRAL_DIRECTORY_SIGNATURE {
+                return Err(zip_error("Central directory entry has a bad signature."));
             }
-            pos = name_end + extra_len + comment_len;
+            let name_length = usize::from(read_u16_le(&bytes, offset + 28)?);
+            let name_start = offset + CENTRAL_DIRECTORY_HEADER_SIZE;
+            let next_offset = name_start
+                + name_length
+                + usize::from(read_u16_le(&bytes, offset + 30)?)
+                + usize::from(read_u16_le(&bytes, offset + 32)?);
+            if next_offset > end {
+                return Err(zip_error("Central directory entry is truncated."));
+            }
+            let raw_name = String::from_utf8_lossy(&bytes[name_start..name_start + name_length]);
+            // A directory, or a name no path can be made of, is no entry; the first of a
+            // name is the one read.
+            if let Some(name) = normalize_zip_path(&raw_name)
+                .filter(|name| !name.is_empty() && !raw_name.ends_with('/'))
+            {
+                let meta = ZipEntryMeta {
+                    flags: read_u16_le(&bytes, offset + 8)?,
+                    method: read_u16_le(&bytes, offset + 10)?,
+                    crc32: read_u32_le(&bytes, offset + 16)?,
+                    compressed_size: read_u32_le(&bytes, offset + 20)? as usize,
+                    uncompressed_size: read_u32_le(&bytes, offset + 24)? as usize,
+                    local_header_offset: read_u32_le(&bytes, offset + 42)? as usize,
+                };
+                entries.entry(name).or_insert(meta);
+            }
+            offset = next_offset;
         }
 
         Ok(Self {
@@ -199,64 +206,84 @@ impl ZipArchive {
         })
     }
 
-    /// Reads and verifies an entry by normalized archive path.
-    pub fn read_entry(&self, path: &str) -> Result<Vec<u8>, BookError> {
-        let norm = normalize_zip_path(path)?;
-        let meta = self
-            .entries
-            .get(&norm)
-            .ok_or_else(|| BookError::Zip(format!("missing zip entry: {norm}")))?;
-        let off = meta.local_header_offset;
-        if off + 30 > self.data.len() || self.data[off..off + 4] != [0x50, 0x4b, 0x03, 0x04] {
-            return Err(BookError::Zip(format!("invalid local header for {norm}")));
+    /// The entry at `name`, inflated and checked; `None` when the archive has none there.
+    pub fn read(&self, name: &str) -> Result<Option<Vec<u8>>, BookError> {
+        let Some((name, entry)) = normalize_zip_path(name)
+            .and_then(|name| self.entries.get(&name).map(|entry| (name, entry)))
+        else {
+            return Ok(None);
+        };
+        if entry.flags & FLAG_ENCRYPTED != 0 {
+            return Err(zip_error(format!("Entry \"{name}\" is encrypted.")));
         }
-        let name_len = usize::from(read_u16_le(&self.data, off + 26)?);
-        let extra_len = usize::from(read_u16_le(&self.data, off + 28)?);
-        let data_start = off + 30 + name_len + extra_len;
-        let data_end = data_start.saturating_add(meta.compressed_size);
+        if entry.uncompressed_size > self.max_entry_bytes {
+            return Err(zip_error(format!(
+                "Entry \"{name}\" is {} bytes, above the {} byte limit.",
+                entry.uncompressed_size, self.max_entry_bytes
+            )));
+        }
+        let header = entry.local_header_offset;
+        if header + LOCAL_FILE_HEADER_SIZE > self.data.len() {
+            return Err(zip_error(format!("Entry \"{name}\" has no local header.")));
+        }
+        if self.data[header..header + 4] != LOCAL_FILE_HEADER_SIGNATURE {
+            return Err(zip_error(format!(
+                "Entry \"{name}\" has a bad local header."
+            )));
+        }
+        let data_start = header
+            + LOCAL_FILE_HEADER_SIZE
+            + usize::from(read_u16_le(&self.data, header + 26)?)
+            + usize::from(read_u16_le(&self.data, header + 28)?);
         let compressed = self
             .data
-            .get(data_start..data_end)
-            .ok_or_else(|| BookError::Zip(format!("truncated data for {norm}")))?;
+            .get(data_start..data_start + entry.compressed_size)
+            .ok_or_else(|| zip_error(format!("Entry \"{name}\" is truncated.")))?;
 
-        let decoded = match meta.method {
+        let data = match entry.method {
             0 => compressed.to_vec(),
             8 => {
-                let mut decoder = DeflateDecoder::new(compressed);
-                let mut out = Vec::with_capacity(meta.uncompressed_size.min(self.max_entry_bytes));
-                let mut limited = decoder.by_ref().take((self.max_entry_bytes + 1) as u64);
-                limited
-                    .read_to_end(&mut out)
-                    .map_err(|e| BookError::Zip(format!("inflate failed for {norm}: {e}")))?;
-                if out.len() > self.max_entry_bytes {
-                    return Err(BookError::Zip(format!(
-                        "inflated entry {norm} exceeded byte limit"
+                // One byte of headroom lets an understated size be seen below; more than
+                // that is not inflated at all.
+                let mut data = Vec::with_capacity(entry.uncompressed_size);
+                let inflated = DeflateDecoder::new(compressed)
+                    .take(entry.uncompressed_size as u64 + 2)
+                    .read_to_end(&mut data);
+                if inflated.is_err() || data.len() > entry.uncompressed_size + 1 {
+                    return Err(zip_error(format!(
+                        "Entry \"{name}\" could not be inflated."
                     )));
                 }
-                out
+                data
             }
             other => {
-                return Err(BookError::Zip(format!(
-                    "unsupported compression method {other} for {norm}"
+                return Err(zip_error(format!(
+                    "Entry \"{name}\" uses unsupported compression method {other}."
                 )));
             }
         };
-
-        if crc32fast::hash(&decoded) != meta.crc32 {
-            return Err(BookError::Zip(format!("CRC-32 mismatch for {norm}")));
+        if data.len() != entry.uncompressed_size {
+            return Err(zip_error(format!("Entry \"{name}\" has the wrong size.")));
         }
-        Ok(decoded)
+        if crc32fast::hash(&data) != entry.crc32 {
+            return Err(zip_error(format!(
+                "Entry \"{name}\" failed its CRC-32 check."
+            )));
+        }
+        Ok(Some(data))
     }
 
-    /// Reads an entry as UTF-8 text.
-    pub fn read_text(&self, path: &str) -> Result<String, BookError> {
-        let bytes = self.read_entry(path)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    /// The entry at `name` as UTF-8 text, without a leading byte order mark.
+    pub fn read_text(&self, name: &str) -> Result<Option<String>, BookError> {
+        Ok(self.read(name)?.map(|bytes| {
+            let text = String::from_utf8_lossy(&bytes);
+            text.strip_prefix('\u{feff}').unwrap_or(&text).to_string()
+        }))
     }
 }
 
 // ============================================================================
-// EPUB 2/3 Parser & Strict Allow-List HTML Sanitizer (`Epub.ts`, `BookHtml.ts`)
+// EPUB 2/3 Reader (`Utils/Books/Epub.ts`)
 // ============================================================================
 
 /// Book chapter/section payload served to the `/books` in-page reader.
@@ -336,414 +363,535 @@ pub struct LoadedBook {
     pub loaded_at_ms: u64,
 }
 
-/// Extracts an attribute value (`attr="val"` or `attr='val'`) from a tag open snippet.
-fn extract_xml_attr(tag_body: &str, attr_name: &str) -> Option<String> {
-    let lower = tag_body.to_ascii_lowercase();
-    let needle = attr_name.to_ascii_lowercase();
-    let mut search = 0usize;
-    while let Some(rel) = lower[search..].find(&needle) {
-        let idx = search + rel;
-        let before_ok = idx == 0
-            || lower.as_bytes()[idx - 1].is_ascii_whitespace()
-            || lower.as_bytes()[idx - 1] == b'<';
-        let after = idx + needle.len();
-        if before_ok {
-            let rest = tag_body[after..].trim_start();
-            if let Some(after_eq) = rest.strip_prefix('=') {
-                let val_rest = after_eq.trim_start();
-                if let Some(q) = val_rest.chars().next().filter(|&c| c == '"' || c == '\'') {
-                    if let Some(end_q) = val_rest[1..].find(q) {
-                        return Some(decode_xml_entities(&val_rest[1..1 + end_q]));
-                    }
-                }
-            }
-        }
-        search = after;
-    }
-    None
+/// The media types of the documents the reader shows.
+const XHTML_MEDIA_TYPES: &[&str] = &["application/xhtml+xml", "text/html"];
+
+/// How deep a table of contents is read. Node's reader recursed without a bound, so a book
+/// nested deeper than this would only have run it out of stack.
+const MAX_TOC_DEPTH: usize = 32;
+
+fn epub_error(message: impl Into<String>) -> BookError {
+    BookError::Epub(message.into())
 }
 
-fn decode_xml_entities(input: &str) -> String {
-    input
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
+/// A document the package lists.
+#[derive(Debug)]
+struct ManifestItem {
+    id: String,
+    path: String,
+    media_type: String,
+    properties: Vec<String>,
 }
 
-fn escape_attr_value(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+/// An entry of the book's own table of contents, before it is checked against the book.
+#[derive(Debug)]
+struct RawTocEntry {
+    label: String,
+    href: String,
+    children: Vec<RawTocEntry>,
 }
 
-/// Extracts the inner text of the first matching XML tag (e.g. `dc:title`, `title`, `h1`).
-fn extract_first_tag_text(xml: &str, tag_names: &[&str]) -> Option<String> {
-    let lower = xml.to_ascii_lowercase();
-    for tag in tag_names {
-        let open_pat = format!("<{}", tag.to_ascii_lowercase());
-        let close_pat = format!("</{}>", tag.to_ascii_lowercase());
-        if let Some(start) = lower.find(&open_pat) {
-            let after_open = start + open_pat.len();
-            if let Some(gt) = lower[after_open..].find('>') {
-                let content_start = after_open + gt + 1;
-                if let Some(close_rel) = lower[content_start..].find(&close_pat) {
-                    let raw = &xml[content_start..content_start + close_rel];
-                    let stripped = strip_all_tags(raw);
-                    let norm = collapse_whitespace(&decode_xml_entities(&stripped));
-                    if !norm.is_empty() {
-                        return Some(norm);
-                    }
-                }
-            }
+/// A link's document and its fragment.
+fn split_href(href: &str) -> (&str, &str) {
+    href.split_once('#').unwrap_or((href, ""))
+}
+
+/// JavaScript's `decodeURIComponent`: `None` where it throws.
+fn decode_uri_component(value: &str) -> Option<String> {
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut rest = value.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        if byte == b'%' {
+            let hex = after
+                .get(..2)
+                .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))?;
+            decoded.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+            rest = &after[2..];
+        } else {
+            decoded.push(byte);
+            rest = after;
         }
     }
-    None
+    String::from_utf8(decoded).ok()
 }
 
-fn strip_all_tags(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
+/// The text decoded as a URI component, or as it is when it is no such thing.
+fn safe_decode_uri(value: &str) -> String {
+    decode_uri_component(value).unwrap_or_else(|| value.to_string())
+}
+
+/// A normalized archive path's directory, `.` for one at the top.
+fn posix_dirname(path: &str) -> &str {
+    path.rsplit_once('/')
+        .map_or(".", |(directory, _)| directory)
+}
+
+/// `href` resolved against the document at `base_path`, both archive paths.
+fn resolve_archive_path(base_path: &str, href: &str) -> Option<String> {
+    let file = safe_decode_uri(split_href(href).0.split('?').next().unwrap_or_default());
+    if file.is_empty() {
+        return normalize_zip_path(base_path);
     }
-    out
+    let directory = posix_dirname(base_path);
+    if file.starts_with('/') || directory == "." {
+        return normalize_zip_path(&file);
+    }
+    normalize_zip_path(&format!("{directory}/{file}"))
 }
 
-fn collapse_whitespace(input: &str) -> String {
-    input.split_whitespace().collect::<Vec<_>>().join(" ")
+/// `path.posix.relative` between two normalized archive paths.
+fn relative_path(from: &str, to: &str) -> String {
+    let from: Vec<&str> = from.split('/').collect();
+    let to: Vec<&str> = to.split('/').collect();
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut parts = vec![".."; from.len() - common];
+    parts.extend(&to[common..]);
+    parts.join("/")
 }
 
-fn derive_section_id(rel_path: &str) -> String {
-    let without_ext = rel_path.rsplit_once('.').map_or(rel_path, |(base, _)| base);
+/// A section's stable, URL-safe id, from its document's path relative to the package:
+/// `m/01.xhtml` is `m01`, `why.xhtml` is `why`.
+pub fn section_id_for_path(relative_path: &str) -> String {
+    // `/\.[^./]+$/`: the extension, if the last dot starts one.
+    let without_extension = match relative_path.rsplit_once('.') {
+        Some((stem, extension)) if !extension.is_empty() && !extension.contains('/') => stem,
+        _ => relative_path,
+    };
     let mut id = String::new();
-    for ch in without_ext.chars() {
-        if ch.is_ascii_alphanumeric() {
-            id.push(ch.to_ascii_lowercase());
+    for c in without_extension.to_lowercase().replace('/', "").chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            id.push(c);
+        } else if !id.ends_with('-') {
+            id.push('-');
         }
     }
+    let id = id.trim_matches('-');
+    let id = &id[..id.len().min(48)];
     if id.is_empty() {
         "section".to_string()
     } else {
-        id
+        id.to_string()
     }
 }
 
-fn join_epub_path(base_dir: &str, href: &str) -> Result<String, BookError> {
-    let without_frag = href.split('#').next().unwrap_or(href);
-    let combined = if base_dir.is_empty() {
-        without_frag.to_string()
-    } else {
-        format!("{base_dir}/{without_frag}")
-    };
-    normalize_zip_path(&combined)
+/// A top-level entry with whole sections under it ("Stage 1 · Decide" over Moves 01-04);
+/// one whose children are only anchors into its own section is no part.
+fn is_part_entry(entry: &BookTocEntry) -> bool {
+    entry.children.iter().any(|child| child.anchor_id.is_none())
 }
 
-/// Strictly sanitizes book chapter XHTML using an explicit allow-list of prose tags and
-/// `bk-` namespaced anchor IDs. Drops `<script>`, `<style>`, `<iframe>`, `<object>`, and unsafe URLs.
-pub fn sanitize_book_html(raw_xhtml: &str) -> (String, usize) {
-    // Extract <body>...</body> when present.
-    let lower = raw_xhtml.to_ascii_lowercase();
-    let body_slice = if let Some(b_start) = lower.find("<body") {
-        if let Some(gt) = lower[b_start..].find('>') {
-            let content_start = b_start + gt + 1;
-            let content_end = lower[content_start..]
-                .rfind("</body>")
-                .map_or(raw_xhtml.len(), |r| content_start + r);
-            &raw_xhtml[content_start..content_end]
-        } else {
-            raw_xhtml
-        }
-    } else {
-        raw_xhtml
-    };
+fn count_words(html: &str) -> usize {
+    let mut text = String::with_capacity(html.len());
+    let mut rest = html;
+    // `/<[^>]*>/g`: a `<` with no `>` after it is text (none in a sanitized section).
+    while let Some((before, (_, after))) = rest
+        .split_once('<')
+        .and_then(|(before, tag)| Some((before, tag.split_once('>')?)))
+    {
+        text.push_str(before);
+        text.push(' ');
+        rest = after;
+    }
+    text.push_str(rest);
+    text.split(js::is_space)
+        .filter(|word| !word.is_empty())
+        .count()
+}
 
-    const ALLOWED_TAGS: &[&str] = &[
-        "p",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "blockquote",
-        "pre",
-        "code",
-        "ul",
-        "ol",
-        "li",
-        "dl",
-        "dt",
-        "dd",
-        "em",
-        "strong",
-        "b",
-        "i",
-        "u",
-        "s",
-        "small",
-        "sub",
-        "sup",
-        "br",
-        "hr",
-        "span",
-        "div",
-        "section",
-        "article",
-        "aside",
-        "header",
-        "footer",
-        "figure",
-        "figcaption",
-        "table",
-        "thead",
-        "tbody",
-        "tfoot",
-        "tr",
-        "th",
-        "td",
-        "caption",
-        "a",
-    ];
-    const DROP_CONTENT_TAGS: &[&str] = &["script", "style", "iframe", "object", "embed", "svg"];
+/// The whitespace-normalized text of the first element named `name`, as a local or a
+/// qualified name; empty when there is none.
+fn first_text(root: Element<'_>, name: &str) -> String {
+    root.find_first(|element| element.qualified_name() == name || element.name() == name)
+        .map(|element| normalize_whitespace(&element.text_content()))
+        .unwrap_or_default()
+}
 
-    let mut out = String::with_capacity(body_slice.len());
-    let mut plain_words = String::new();
-    let mut drop_depth: Option<&str> = None;
-    let bytes = body_slice.as_bytes();
-    let mut i = 0usize;
+fn read_metadata(opf: Element<'_>) -> BookMetadata {
+    let modified = opf.find_first(|element| {
+        element.name() == "meta" && element.attributes().get("property") == Some("dcterms:modified")
+    });
+    BookMetadata {
+        title: first_text(opf, "dc:title"),
+        creator: first_text(opf, "dc:creator"),
+        publisher: first_text(opf, "dc:publisher"),
+        language: first_text(opf, "dc:language"),
+        description: first_text(opf, "dc:description"),
+        identifier: first_text(opf, "dc:identifier"),
+        modified: modified
+            .map(|element| normalize_whitespace(&element.text_content()))
+            .unwrap_or_default(),
+    }
+}
 
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            let Some(rel_end) = body_slice[i + 1..].find('>') else {
-                break;
-            };
-            let tag_raw = &body_slice[i + 1..i + 1 + rel_end];
-            i += rel_end + 2;
-
-            let trimmed = tag_raw.trim();
-            if trimmed.starts_with('!') || trimmed.starts_with('?') {
-                continue;
-            }
-            let is_close = trimmed.starts_with('/');
-            let is_self_close = trimmed.ends_with('/');
-            let inner = trimmed.trim_start_matches('/').trim_end_matches('/').trim();
-            let tag_name = inner
-                .split(|c: char| c.is_ascii_whitespace() || c == '/')
+/// An EPUB 3 navigation document's list, `depth` lists deep.
+fn read_nav_list(list: Element<'_>, depth: usize) -> Vec<RawTocEntry> {
+    list.child_elements("li")
+        .map(|item| {
+            let link = item
+                .child_elements("a")
                 .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-
-            if let Some(dropping) = drop_depth {
-                if is_close && tag_name == dropping {
-                    drop_depth = None;
-                }
-                continue;
+                .or_else(|| item.child_elements("span").next());
+            let nested = item
+                .child_elements("ol")
+                .next()
+                .filter(|_| depth < MAX_TOC_DEPTH);
+            RawTocEntry {
+                label: link
+                    .map(|link| normalize_whitespace(&link.text_content()))
+                    .unwrap_or_default(),
+                href: link
+                    .and_then(|link| link.attributes().non_empty("href"))
+                    .unwrap_or_default()
+                    .to_string(),
+                children: nested
+                    .map(|nested| read_nav_list(nested, depth + 1))
+                    .unwrap_or_default(),
             }
-            let dropped = DROP_CONTENT_TAGS
-                .iter()
-                .copied()
-                .find(|&t| !is_close && t == tag_name);
-            if let Some(dropped) = dropped {
-                // A self-closing `<script/>` has no content to drop.
-                if !is_self_close {
-                    drop_depth = Some(dropped);
-                }
-                continue;
-            }
-            if !ALLOWED_TAGS.contains(&tag_name.as_str()) {
-                continue;
-            }
-            if is_close {
-                out.push_str(&format!("</{tag_name}>"));
-                continue;
-            }
-
-            // Build sanitized start tag with allow-listed attributes.
-            let mut attrs = String::new();
-            if let Some(id_val) = extract_xml_attr(inner, "id") {
-                let safe_id: String = id_val
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                    .collect();
-                if !safe_id.is_empty() {
-                    attrs.push_str(&format!(" id=\"bk-{safe_id}\""));
-                }
-            }
-            if tag_name == "a" {
-                if let Some(href) = extract_xml_attr(inner, "href") {
-                    let h = href.trim();
-                    if h.starts_with("https://") || h.starts_with("http://") {
-                        attrs.push_str(&format!(
-                            " href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\"",
-                            escape_attr_value(h)
-                        ));
-                    } else if let Some(frag) = h.strip_prefix('#') {
-                        let safe_frag: String = frag
-                            .chars()
-                            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                            .collect();
-                        if !safe_frag.is_empty() {
-                            attrs.push_str(&format!(" href=\"#bk-{safe_frag}\""));
-                        }
-                    }
-                }
-            }
-            if is_self_close || tag_name == "br" || tag_name == "hr" {
-                out.push_str(&format!("<{tag_name}{attrs}/>"));
-            } else {
-                out.push_str(&format!("<{tag_name}{attrs}>"));
-            }
-        } else {
-            let next_lt = body_slice[i..].find('<').map_or(bytes.len(), |r| i + r);
-            if drop_depth.is_none() {
-                let text = &body_slice[i..next_lt];
-                out.push_str(text);
-                plain_words.push_str(&decode_xml_entities(text));
-                plain_words.push(' ');
-            }
-            i = next_lt;
-        }
-    }
-
-    let word_count = plain_words.split_whitespace().count();
-    (out.trim().to_string(), word_count)
+        })
+        .collect()
 }
 
-/// Parses an EPUB 2/3 archive bytes into metadata, sanitized sections, and TOC.
-pub fn parse_epub(bytes: Vec<u8>, limits: EpubLimits) -> Result<ParsedEpub, BookError> {
-    let zip = ZipArchive::open(bytes, limits)?;
-    let container_xml = zip.read_text("META-INF/container.xml")?;
-    let opf_path = extract_xml_attr(&container_xml, "full-path")
-        .ok_or_else(|| BookError::Epub("container.xml missing rootfile full-path".to_string()))?;
-    let opf_norm = normalize_zip_path(&opf_path)?;
-    let opf_dir = opf_norm.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let opf_xml = zip.read_text(&opf_norm)?;
+/// The table of contents of an EPUB 3 navigation document: its `toc` nav, or else its first.
+fn read_nav_document(nav: Element<'_>) -> Vec<RawTocEntry> {
+    nav.find_first(|element| {
+        element.name() == "nav"
+            && element
+                .attributes()
+                .get("epub:type")
+                .unwrap_or_default()
+                .split(js::is_space)
+                .any(|kind| kind == "toc")
+    })
+    .or_else(|| nav.find_first(|element| element.name() == "nav"))
+    .and_then(|toc| toc.child_elements("ol").next())
+    .map(|list| read_nav_list(list, 0))
+    .unwrap_or_default()
+}
 
-    let metadata = BookMetadata {
-        title: extract_first_tag_text(&opf_xml, &["dc:title", "title"]).unwrap_or_default(),
-        creator: extract_first_tag_text(&opf_xml, &["dc:creator", "creator"]).unwrap_or_default(),
-        publisher: extract_first_tag_text(&opf_xml, &["dc:publisher", "publisher"])
-            .unwrap_or_default(),
-        language: extract_first_tag_text(&opf_xml, &["dc:language", "language"])
-            .unwrap_or_default(),
-        description: extract_first_tag_text(&opf_xml, &["dc:description", "description"])
-            .unwrap_or_default(),
-        identifier: extract_first_tag_text(&opf_xml, &["dc:identifier", "identifier"])
-            .unwrap_or_default(),
-        modified: extract_first_tag_text(&opf_xml, &["meta"]).unwrap_or_default(),
-    };
+/// An EPUB 2 NCX's navigation points under `parent`, `depth` points deep.
+fn read_ncx_points(parent: Element<'_>, depth: usize) -> Vec<RawTocEntry> {
+    parent
+        .child_elements("navpoint")
+        .map(|point| RawTocEntry {
+            label: point
+                .child_elements("navlabel")
+                .next()
+                .map(|label| normalize_whitespace(&label.text_content()))
+                .unwrap_or_default(),
+            href: point
+                .child_elements("content")
+                .next()
+                .and_then(|content| content.attributes().non_empty("src"))
+                .unwrap_or_default()
+                .to_string(),
+            children: if depth < MAX_TOC_DEPTH {
+                read_ncx_points(point, depth + 1)
+            } else {
+                Vec::new()
+            },
+        })
+        .collect()
+}
 
-    // Parse manifest `<item id="..." href="..." media-type="..." properties="..."/>`
-    let mut manifest: HashMap<String, (String, String, String)> = HashMap::new();
-    let mut scan = 0usize;
-    while let Some(rel) = opf_xml[scan..].find("<item") {
-        let start = scan + rel;
-        let Some(end_rel) = opf_xml[start..].find('>') else {
-            break;
-        };
-        let tag = &opf_xml[start..start + end_rel + 1];
-        scan = start + end_rel + 1;
-        if !tag.starts_with("<item ") && !tag.starts_with("<item\n") && !tag.starts_with("<item\t")
-        {
+fn read_ncx_document(ncx: Element<'_>) -> Vec<RawTocEntry> {
+    ncx.find_first(|element| element.name() == "navmap")
+        .map(|nav_map| read_ncx_points(nav_map, 0))
+        .unwrap_or_default()
+}
+
+/// The entries that have a label and lead somewhere in the book, each to its own section
+/// or, without one, to its first child's.
+fn to_toc_entries(
+    entries: &[RawTocEntry],
+    link_to: &dyn Fn(&str) -> Option<(String, String)>,
+) -> Vec<BookTocEntry> {
+    let mut result = Vec::new();
+    for entry in entries {
+        let target = Some(entry.href.as_str())
+            .filter(|href| !href.is_empty())
+            .and_then(link_to);
+        let children = to_toc_entries(&entry.children, link_to);
+        if entry.label.is_empty() || (target.is_none() && children.is_empty()) {
             continue;
         }
-        if let (Some(id), Some(href)) = (extract_xml_attr(tag, "id"), extract_xml_attr(tag, "href"))
-        {
-            let media_type = extract_xml_attr(tag, "media-type").unwrap_or_default();
-            let properties = extract_xml_attr(tag, "properties").unwrap_or_default();
-            if let Ok(full_path) = join_epub_path(opf_dir, &href) {
-                manifest.insert(id, (full_path, media_type, properties));
+        let (section_id, anchor_id) = match target {
+            Some((section_id, fragment)) => {
+                let anchor_id = Some(fragment)
+                    .filter(|fragment| !fragment.is_empty())
+                    .and_then(|fragment| book_anchor_id(&section_id, &fragment));
+                (section_id, anchor_id)
             }
-        }
-    }
-
-    // Parse spine `<itemref idref="..."/>`
-    let mut spine_ids = Vec::new();
-    let mut spine_scan = 0usize;
-    while let Some(rel) = opf_xml[spine_scan..].find("<itemref") {
-        let start = spine_scan + rel;
-        let Some(end_rel) = opf_xml[start..].find('>') else {
-            break;
+            None => (
+                children
+                    .first()
+                    .map(|child| child.section_id.clone())
+                    .unwrap_or_default(),
+                None,
+            ),
         };
-        let tag = &opf_xml[start..start + end_rel + 1];
-        spine_scan = start + end_rel + 1;
-        if let Some(idref) = extract_xml_attr(tag, "idref") {
-            spine_ids.push(idref);
-        }
+        result.push(BookTocEntry {
+            label: entry.label.clone(),
+            section_id,
+            anchor_id,
+            children,
+        });
     }
+    result
+}
 
-    if spine_ids.is_empty() {
-        return Err(BookError::Epub(
-            "OPF spine has no itemref entries".to_string(),
-        ));
-    }
-    if spine_ids.len() > limits.max_sections {
-        return Err(BookError::Epub(format!(
-            "EPUB has {} sections, limit is {}",
-            spine_ids.len(),
-            limits.max_sections
-        )));
-    }
-
-    let mut sections = Vec::new();
-    let mut toc = Vec::new();
-    for idref in spine_ids {
-        let Some((path, media_type, properties)) = manifest.get(&idref) else {
-            continue;
-        };
-        if media_type != "application/xhtml+xml" && media_type != "text/html" {
-            continue;
+/// Each section's label: that of the last entry that points at the section itself, not at
+/// an anchor inside it.
+fn collect_labels(entries: &[BookTocEntry], labels: &mut HashMap<String, String>) {
+    for entry in entries {
+        if entry.anchor_id.is_none() {
+            labels.insert(entry.section_id.clone(), entry.label.clone());
         }
-        let raw_xhtml = zip.read_text(path)?;
-        if raw_xhtml.len() > limits.max_section_html_bytes {
-            return Err(BookError::Epub(format!(
-                "section {path} exceeds max HTML size"
+        collect_labels(&entry.children, labels);
+    }
+}
+
+/// A label's leading chapter number, `/^(\d{1,3})\s*[·.:–—-]\s*(.+)$/` read
+/// on a label, whose white space is already normalized.
+fn label_number(label: &str) -> Option<String> {
+    let digits = label.bytes().take_while(u8::is_ascii_digit).count();
+    let after = label[digits..]
+        .trim_start_matches(js::is_space)
+        .strip_prefix(['\u{b7}', '.', ':', '\u{2013}', '\u{2014}', '-'])?;
+    ((1..=3).contains(&digits) && !after.is_empty()).then(|| label[..digits].to_string())
+}
+
+/// Reads an EPUB 3 (or EPUB 2) publication into the sections and table of contents the
+/// in-page reader needs, as Node's `Utils/Books/Epub.ts` does; every section sanitized.
+pub fn parse_epub(bytes: Vec<u8>, limits: EpubLimits) -> Result<ParsedEpub, BookError> {
+    let archive = ZipArchive::open(bytes, limits)?;
+
+    if let Some(mimetype) = archive.read_text("mimetype")? {
+        if js::trim(&mimetype) != "application/epub+zip" {
+            return Err(epub_error(format!(
+                "Unexpected EPUB mimetype \"{}\".",
+                js::trim(&mimetype)
             )));
         }
-        let is_nav = properties.split_whitespace().any(|p| p == "nav");
-        let section_id = if is_nav {
-            CONTENTS_SECTION_ID.to_string()
-        } else {
-            derive_section_id(path)
-        };
-        let title = extract_first_tag_text(&raw_xhtml, &["h1", "title"])
-            .unwrap_or_else(|| section_id.clone());
-        let (html, words) = sanitize_book_html(&raw_xhtml);
-        let kind = if is_nav { "contents" } else { "text" }.to_string();
+    }
+    let container = archive
+        .read_text("META-INF/container.xml")?
+        .filter(|container| !container.is_empty())
+        .ok_or_else(|| epub_error("The EPUB has no META-INF/container.xml."))?;
+    let container = Document::parse(&container);
+    let rootfiles = container
+        .root()
+        .find_elements(|element| element.name() == "rootfile");
+    let package_path = rootfiles
+        .iter()
+        .find(|element| {
+            element.attributes().get("media-type") == Some("application/oebps-package+xml")
+        })
+        .or_else(|| rootfiles.first())
+        .and_then(|rootfile| rootfile.attributes().non_empty("full-path"))
+        .and_then(normalize_zip_path)
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| epub_error("The EPUB container names no package document."))?;
+    let package_source = archive
+        .read_text(&package_path)?
+        .filter(|source| !source.is_empty())
+        .ok_or_else(|| epub_error(format!("The package document {package_path} is missing.")))?;
+    let package = Document::parse(&package_source);
+    let opf = package.root();
+    let package_directory = posix_dirname(&package_path);
 
-        if !is_nav {
-            toc.push(BookTocEntry {
-                label: title.clone(),
-                section_id: section_id.clone(),
-                anchor_id: None,
-                children: Vec::new(),
-            });
+    let mut manifest: Vec<ManifestItem> = Vec::new();
+    let mut manifest_index: HashMap<String, usize> = HashMap::new();
+    for item in opf.find_elements(|element| element.name() == "item") {
+        let attributes = item.attributes();
+        let id = attributes.non_empty("id");
+        let path = attributes
+            .non_empty("href")
+            .and_then(|href| resolve_archive_path(&package_path, href))
+            .filter(|path| !path.is_empty());
+        if let (Some(id), Some(path)) = (id, path) {
+            if !manifest_index.contains_key(id) {
+                manifest_index.insert(id.to_string(), manifest.len());
+                manifest.push(ManifestItem {
+                    id: id.to_string(),
+                    path,
+                    media_type: attributes
+                        .get("media-type")
+                        .unwrap_or_default()
+                        .to_lowercase(),
+                    properties: attributes
+                        .get("properties")
+                        .unwrap_or_default()
+                        .split(js::is_space)
+                        .filter(|property| !property.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                });
+            }
         }
+    }
+    let manifest_item = |id: &str| manifest_index.get(id).map(|&index| &manifest[index]);
+
+    let spine = opf
+        .find_first(|element| element.name() == "spine")
+        .ok_or_else(|| epub_error("The package document has no spine."))?;
+    let nav_item = manifest
+        .iter()
+        .find(|item| item.properties.iter().any(|property| property == "nav"));
+    let ncx_item = spine
+        .attributes()
+        .non_empty("toc")
+        .and_then(manifest_item)
+        .or_else(|| {
+            manifest
+                .iter()
+                .find(|item| item.media_type == "application/x-dtbncx+xml")
+        });
+    let is_nav = |item: &ManifestItem| nav_item.is_some_and(|nav| nav.id == item.id);
+
+    // Every spine document gets its id before any is sanitized, so links can resolve.
+    // "contents" is the navigation document's, so a chapter that happens to be called
+    // contents.xhtml becomes "contents-2" rather than be taken for it.
+    let mut spine_items: Vec<&ManifestItem> = Vec::new();
+    let mut section_id_by_path: HashMap<String, String> = HashMap::new();
+    let mut used_ids: HashSet<String> = HashSet::from([CONTENTS_SECTION_ID.to_string()]);
+    for itemref in spine.child_elements("itemref") {
+        let Some(item) = manifest_item(itemref.attributes().get("idref").unwrap_or_default())
+            .filter(|item| {
+                XHTML_MEDIA_TYPES.contains(&item.media_type.as_str())
+                    && !section_id_by_path.contains_key(&item.path)
+            })
+        else {
+            continue;
+        };
+        if spine_items.len() >= limits.max_sections {
+            return Err(epub_error(format!(
+                "The EPUB has more than {} sections.",
+                limits.max_sections
+            )));
+        }
+        let mut id = if is_nav(item) {
+            CONTENTS_SECTION_ID.to_string()
+        } else if package_directory == "." {
+            section_id_for_path(&item.path)
+        } else {
+            section_id_for_path(&relative_path(package_directory, &item.path))
+        };
+        if !is_nav(item) && used_ids.contains(&id) {
+            let suffix = (2..)
+                .find(|suffix| !used_ids.contains(&format!("{id}-{suffix}")))
+                .unwrap_or_default();
+            id = format!("{id}-{suffix}");
+        }
+        used_ids.insert(id.clone());
+        section_id_by_path.insert(item.path.clone(), id);
+        spine_items.push(item);
+    }
+    if spine_items.is_empty() {
+        return Err(epub_error("The EPUB spine has no readable documents."));
+    }
+
+    // The section a link from the document at `base_path` leads to, and its fragment.
+    let link_to = |base_path: &str, href: &str| {
+        let section_id = section_id_by_path.get(&resolve_archive_path(base_path, href)?)?;
+        Some((section_id.clone(), safe_decode_uri(split_href(href).1)))
+    };
+
+    // The table of contents: the EPUB 3 navigation document, or else the EPUB 2 NCX.
+    let mut raw_toc = Vec::new();
+    let mut toc_base_path = package_path.as_str();
+    if let Some(nav) = nav_item {
+        if let Some(source) = archive
+            .read_text(&nav.path)?
+            .filter(|source| !source.is_empty())
+        {
+            raw_toc = read_nav_document(Document::parse(&source).root());
+            toc_base_path = &nav.path;
+        }
+    }
+    if let Some(ncx) = ncx_item.filter(|_| raw_toc.is_empty()) {
+        if let Some(source) = archive
+            .read_text(&ncx.path)?
+            .filter(|source| !source.is_empty())
+        {
+            raw_toc = read_ncx_document(Document::parse(&source).root());
+            toc_base_path = &ncx.path;
+        }
+    }
+    let toc = to_toc_entries(&raw_toc, &|href| link_to(toc_base_path, href));
+
+    let mut label_by_section = HashMap::new();
+    collect_labels(&toc, &mut label_by_section);
+    let mut part_by_section = HashMap::new();
+    for entry in toc.iter().filter(|entry| is_part_entry(entry)) {
+        for child in entry
+            .children
+            .iter()
+            .filter(|child| child.anchor_id.is_none())
+        {
+            part_by_section.insert(child.section_id.clone(), entry.label.clone());
+        }
+    }
+
+    let mut sections = Vec::with_capacity(spine_items.len());
+    for item in spine_items {
+        let id = section_id_by_path
+            .get(&item.path)
+            .cloned()
+            .unwrap_or_default();
+        if is_nav(item) {
+            sections.push(BookSection {
+                id,
+                kind: "contents".to_string(),
+                title: "Contents".to_string(),
+                label: "Contents".to_string(),
+                number: None,
+                part: None,
+                html: String::new(),
+                words: 0,
+            });
+            continue;
+        }
+        let source = archive.read_text(&item.path)?.unwrap_or_default();
+        let document = Document::parse(&source);
+        let title = ["title", "h1", "h2"]
+            .iter()
+            .map(|name| first_text(document.root(), name))
+            .find(|title| !title.is_empty())
+            .unwrap_or_else(|| id.clone());
+        let resolve = |href: &str| {
+            link_to(&item.path, href).map(|(section_id, fragment)| InternalLink {
+                section_id,
+                fragment: Some(fragment).filter(|fragment| !fragment.is_empty()),
+            })
+        };
+        let html = sanitize_book_html(
+            &source,
+            &HtmlOptions {
+                section_id: &id,
+                resolve_relative_link: &resolve,
+            },
+        );
+        if html.len() > limits.max_section_html_bytes {
+            return Err(epub_error(format!("Section {id} is too large.")));
+        }
+        let label = label_by_section
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| title.clone());
         sections.push(BookSection {
-            id: section_id,
-            kind,
-            title: title.clone(),
-            label: title,
-            number: None,
-            part: None,
+            number: label_number(&label),
+            part: part_by_section.get(&id).cloned(),
+            words: count_words(&html),
+            kind: "text".to_string(),
+            id,
+            title,
+            label,
             html,
-            words,
         });
     }
 
     Ok(ParsedEpub {
-        metadata,
+        metadata: read_metadata(opf),
         sections,
         toc,
     })
@@ -1135,31 +1283,355 @@ mod tests {
         ])
     }
 
+    /// The archive with `bytes` written at `at`.
+    fn patched(mut archive: Vec<u8>, at: usize, bytes: &[u8]) -> Vec<u8> {
+        archive[at..at + bytes.len()].copy_from_slice(bytes);
+        archive
+    }
+
+    /// Where the archive's central directory starts.
+    fn directory_offset(archive: &[u8]) -> usize {
+        let end = archive.len() - 22;
+        u32::from_le_bytes([
+            archive[end + 16],
+            archive[end + 17],
+            archive[end + 18],
+            archive[end + 19],
+        ]) as usize
+    }
+
+    /// What Node answers for a book Rust parses (as [`parsed_json`] writes it) or refuses.
+    fn node_answer(
+        parsed: Result<ParsedEpub, BookError>,
+        payload: bool,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let parsed = match parsed {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                let named = error.to_string().replacen("epub error: ", "EpubError: ", 1);
+                return Ok(serde_json::json!({ "error": named }));
+            }
+        };
+        let mut answer = serde_json::json!({ "parsed": parsed_json(&parsed)? });
+        if payload {
+            let book = home_catalog()
+                .book_by_slug("back-to-metal")
+                .ok_or("back-to-metal is not in the catalog")?;
+            answer["payload"] = serde_json::to_string(&build_book_payload(book, parsed))?.into();
+        }
+        Ok(answer)
+    }
+
+    /// A parsed book as Node's parser returns one.
+    fn parsed_json(parsed: &ParsedEpub) -> Result<serde_json::Value, serde_json::Error> {
+        let metadata = &parsed.metadata;
+        Ok(serde_json::json!({
+            "metadata": {
+                "title": metadata.title,
+                "creator": metadata.creator,
+                "publisher": metadata.publisher,
+                "language": metadata.language,
+                "description": metadata.description,
+                "identifier": metadata.identifier,
+                "modified": metadata.modified,
+            },
+            "sections": serde_json::to_value(&parsed.sections)?,
+            "toc": serde_json::to_value(&parsed.toc)?,
+        }))
+    }
+
+    /// Node's Epub.ts parsed each of these books (within each one's limits), or refused it;
+    /// for the first, the payload is BookStore's JSON byte for byte, as its ETag hashes it.
     #[test]
-    fn zip_epub_parser_and_html_sanitizer_enforce_security_bounds(
+    fn each_book_reads_as_node_s_parser_reads_it() -> Result<(), Box<dyn std::error::Error>> {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/books/node-epubs.json"))?;
+        let cases = cases.as_array().ok_or("no cases")?;
+        assert!(cases.len() > 10);
+        for case in cases {
+            let name = case["name"].as_str().unwrap_or_default();
+            let files: Vec<(&str, &[u8], bool)> = case["files"]
+                .as_object()
+                .ok_or("a case without files")?
+                .iter()
+                .map(|(path, content)| {
+                    let content = content.as_str().unwrap_or_default().as_bytes();
+                    (path.as_str(), content, path != "mimetype")
+                })
+                .collect();
+            let limit = |key: &str, default: usize| {
+                case["limits"][key]
+                    .as_u64()
+                    .map_or(default, |limit| limit as usize)
+            };
+            let defaults = EpubLimits::default();
+            let limits = EpubLimits {
+                max_sections: limit("maxSections", defaults.max_sections),
+                max_section_html_bytes: limit(
+                    "maxSectionHtmlBytes",
+                    defaults.max_section_html_bytes,
+                ),
+                ..defaults
+            };
+            let payload = case["node"]["payload"].is_string();
+            let rust = node_answer(parse_epub(build_test_zip(&files), limits), payload)?;
+            assert_eq!(rust, case["node"], "{name}");
+        }
+        Ok(())
+    }
+
+    /// Node's normalizeZipPath, sectionIdForPath and ZipArchive.readText on each case.
+    #[test]
+    fn paths_and_entries_are_read_as_node_reads_them() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::book_markup::tests::{cases, node_answers, text};
+        let answers = node_answers()?;
+        for case in cases(&answers, "normalizeZipPath")? {
+            let normalized = normalize_zip_path(text(&case[0]));
+            assert_eq!(
+                normalized.map_or(serde_json::Value::Null, Into::into),
+                case[1],
+                "{}",
+                case[0]
+            );
+        }
+        for case in cases(&answers, "sectionIdForPath")? {
+            assert_eq!(
+                section_id_for_path(text(&case[0])),
+                text(&case[1]),
+                "{}",
+                case[0]
+            );
+        }
+        let entries: Vec<(String, String)> =
+            serde_json::from_value(answers["zipEntries"]["entries"].clone())?;
+        let files: Vec<(&str, &[u8], bool)> = entries
+            .iter()
+            .map(|(name, content)| (name.as_str(), content.as_bytes(), true))
+            .collect();
+        let archive = ZipArchive::open(build_test_zip(&files), EpubLimits::default())?;
+        let reads: Vec<(String, Option<String>)> =
+            serde_json::from_value(answers["zipEntries"]["reads"].clone())?;
+        assert!(!reads.is_empty());
+        for (name, node) in reads {
+            assert_eq!(archive.read_text(&name)?, node, "{name}");
+        }
+        Ok(())
+    }
+
+    /// Each archive Node's ZipArchive refuses, for the reason it gives.
+    #[test]
+    fn a_damaged_archive_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let limits = EpubLimits::default();
+        let one = || build_test_zip(&[("a.txt", b"hello", false)]);
+        // The ZIP error the archive is refused for, as Node's ZipError says it.
+        let refusal = |error: BookError| error.to_string().replacen("zip error: ", "", 1);
+        let open = |archive: Vec<u8>, limits: EpubLimits| {
+            ZipArchive::open(archive, limits)
+                .err()
+                .map(refusal)
+                .unwrap_or_default()
+        };
+        let read = |archive: Vec<u8>, limits: EpubLimits| {
+            ZipArchive::open(archive, limits)
+                .and_then(|zip| zip.read_text("a.txt"))
+                .err()
+                .map(refusal)
+                .unwrap_or_default()
+        };
+
+        let small = EpubLimits {
+            max_archive_bytes: 10,
+            ..limits
+        };
+        assert_eq!(
+            open(one(), small),
+            "Archive is 113 bytes, above the 10 byte limit."
+        );
+        assert_eq!(open(vec![0; 21], limits), "Not a ZIP archive: too short.");
+        assert_eq!(
+            open(vec![0; 40], limits),
+            "Not a ZIP archive: no end of central directory."
+        );
+        let end = one().len() - 22;
+        assert_eq!(
+            open(patched(one(), end + 4, &[1, 0]), limits),
+            "Multi-disk ZIP archives are not supported."
+        );
+        assert_eq!(
+            open(patched(one(), end + 10, &[0xff, 0xff]), limits),
+            "ZIP64 archives are not supported."
+        );
+        assert_eq!(
+            open(patched(one(), end + 16, &[0xff; 4]), limits),
+            "ZIP64 archives are not supported."
+        );
+        let few = EpubLimits {
+            max_entries: 0,
+            ..limits
+        };
+        assert_eq!(
+            open(one(), few),
+            "Archive has 1 entries, above the 0 entry limit."
+        );
+        assert_eq!(
+            open(patched(one(), end + 16, &999_999u32.to_le_bytes()), limits),
+            "Central directory lies outside the archive."
+        );
+        assert_eq!(
+            open(patched(one(), end + 10, &[2, 0]), limits),
+            "Central directory is truncated."
+        );
+        let directory = directory_offset(&one());
+        assert_eq!(
+            open(patched(one(), directory, &[0]), limits),
+            "Central directory entry has a bad signature."
+        );
+        assert_eq!(
+            open(
+                patched(one(), directory + 28, &5000u16.to_le_bytes()),
+                limits
+            ),
+            "Central directory entry is truncated."
+        );
+
+        assert_eq!(
+            read(patched(one(), directory + 8, &[1, 0]), limits),
+            "Entry \"a.txt\" is encrypted."
+        );
+        let tight = EpubLimits {
+            max_entry_bytes: 4,
+            ..limits
+        };
+        assert_eq!(
+            read(one(), tight),
+            "Entry \"a.txt\" is 5 bytes, above the 4 byte limit."
+        );
+        assert_eq!(
+            read(
+                patched(one(), directory + 42, &500u32.to_le_bytes()),
+                limits
+            ),
+            "Entry \"a.txt\" has no local header."
+        );
+        assert_eq!(
+            read(patched(one(), 0, &[0]), limits),
+            "Entry \"a.txt\" has a bad local header."
+        );
+        assert_eq!(
+            read(
+                patched(one(), directory + 20, &5000u32.to_le_bytes()),
+                limits
+            ),
+            "Entry \"a.txt\" is truncated."
+        );
+        assert_eq!(
+            read(patched(one(), directory + 10, &[99, 0]), limits),
+            "Entry \"a.txt\" uses unsupported compression method 99."
+        );
+        assert_eq!(
+            read(patched(one(), directory + 24, &[6, 0, 0, 0]), limits),
+            "Entry \"a.txt\" has the wrong size."
+        );
+        assert_eq!(
+            read(patched(one(), 35, b"j"), limits),
+            "Entry \"a.txt\" failed its CRC-32 check."
+        );
+        // Inflating more than the entry says it holds, or a stream that is no deflate.
+        let deflated = || build_test_zip(&[("a.txt", &[b'A'; 200], true)]);
+        let understated = patched(
+            deflated(),
+            directory_offset(&deflated()) + 24,
+            &5u32.to_le_bytes(),
+        );
+        assert_eq!(
+            read(understated, limits),
+            "Entry \"a.txt\" could not be inflated."
+        );
+        let mut garbled = deflated();
+        garbled[35] ^= 0xff;
+        garbled[36] ^= 0xff;
+        assert!(read(garbled, limits).starts_with("Entry \"a.txt\""));
+        assert!(read_u16_le(&[1], 0).is_err());
+        assert!(read_u32_le(&[1, 2], 0).is_err());
+        Ok(())
+    }
+
+    /// The depth of a table of contents: how many levels of entries it has.
+    fn toc_depth(entries: &[BookTocEntry]) -> usize {
+        entries
+            .iter()
+            .map(|entry| 1 + toc_depth(&entry.children))
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// Node's readers recurse without a bound (and throw a RangeError a few thousand levels
+    /// down); Rust's stop 32 levels below the top, so no book can exhaust a thread's stack.
+    #[test]
+    fn a_table_of_contents_is_read_no_deeper_than_its_bound(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        assert!(normalize_zip_path("/abs").is_err());
-        assert!(normalize_zip_path("../escape").is_err());
-        assert_eq!(normalize_zip_path("OEBPS\\ch01.xhtml")?, "OEBPS/ch01.xhtml");
+        let nested =
+            |open: &str, close: &str, levels: usize| open.repeat(levels) + &close.repeat(levels);
+        let nav = format!(
+            "<html><body><nav epub:type=\"toc\">{}</nav></body></html>",
+            nested("<ol><li><a href=\"a.xhtml\">x</a>", "</li></ol>", 40)
+        );
+        let ncx = format!(
+            "<ncx><navMap>{}</navMap></ncx>",
+            nested(
+                "<navPoint><navLabel><text>x</text></navLabel><content src=\"a.xhtml\"/>",
+                "</navPoint>",
+                40
+            )
+        );
+        let section = "<html><body><h1>A</h1></body></html>";
+        for (properties, toc) in [("properties=\"nav\"", nav), ("", ncx)] {
+            let opf = format!(
+                "<package><manifest><item id=\"toc\" href=\"toc\" media-type=\"{}\" {properties}/>\
+                 <item id=\"a\" href=\"a.xhtml\" media-type=\"application/xhtml+xml\"/></manifest>\
+                 <spine toc=\"toc\"><itemref idref=\"a\"/></spine></package>",
+                if properties.is_empty() {
+                    "application/x-dtbncx+xml"
+                } else {
+                    "application/xhtml+xml"
+                }
+            );
+            let parsed = parse_epub(
+                build_test_zip(&[
+                    ("META-INF/container.xml", b"<container><rootfiles><rootfile full-path=\"content.opf\"/></rootfiles></container>", true),
+                    ("content.opf", opf.as_bytes(), true),
+                    ("toc", toc.as_bytes(), true),
+                    ("a.xhtml", section.as_bytes(), true),
+                ]),
+                EpubLimits::default(),
+            )?;
+            assert_eq!(toc_depth(&parsed.toc), MAX_TOC_DEPTH + 1, "{properties}");
+        }
+        Ok(())
+    }
 
-        assert!(ZipArchive::open(b"tiny".to_vec(), EpubLimits::default()).is_err());
-        assert!(ZipArchive::open(vec![0u8; 40], EpubLimits::default()).is_err());
-
-        let epub = parse_epub(minimal_epub_bytes(), EpubLimits::default())?;
-        assert_eq!(epub.metadata.title, "Back to Metal");
-        assert_eq!(epub.sections.len(), 2);
-        assert_eq!(epub.sections[0].id, CONTENTS_SECTION_ID);
-        assert_eq!(epub.sections[0].kind, "contents");
-        assert_eq!(epub.sections[1].id, "oebpsch01");
-        assert!(!epub.sections[1].html.contains("<script"));
-        assert!(!epub.sections[1].html.contains("javascript:"));
-        assert!(epub.sections[1].html.contains("id=\"bk-intro\""));
-        assert!(epub.sections[1].html.contains("href=\"#bk-intro\""));
-        assert!(epub.sections[1]
-            .html
-            .contains("rel=\"noopener noreferrer\""));
-        assert!(epub.sections[1].words >= 5);
-        assert_eq!(epub.toc.len(), 1);
+    /// Node's buildBookPayload: what the EPUB leaves out, the catalog says.
+    #[test]
+    fn the_payload_falls_back_to_the_catalog() -> Result<(), Box<dyn std::error::Error>> {
+        let book = home_catalog()
+            .book_by_slug("back-to-metal")
+            .ok_or("back-to-metal is not in the catalog")?;
+        let parsed = ParsedEpub {
+            metadata: BookMetadata {
+                description: "Custom Desc".to_string(),
+                publisher: "Custom Pub".to_string(),
+                language: "fr".to_string(),
+                ..BookMetadata::default()
+            },
+            sections: Vec::new(),
+            toc: Vec::new(),
+        };
+        let payload = build_book_payload(book, parsed);
+        assert_eq!(payload.title, book.title);
+        assert_eq!(payload.author, book.author);
+        assert_eq!(payload.subtitle, "Custom Desc");
+        assert_eq!(payload.publisher, "Custom Pub");
+        assert_eq!(payload.language, "fr");
         Ok(())
     }
 
@@ -1254,48 +1726,6 @@ mod tests {
         // Within retry backoff, stale copy is served immediately
         assert!(stale_store.get_book("back-to-metal").await?.is_some());
 
-        // Exercise ZIP & EPUB security bounds
-        let tiny_limits = EpubLimits {
-            max_archive_bytes: 10,
-            ..EpubLimits::default()
-        };
-        assert!(ZipArchive::open(minimal_epub_bytes(), tiny_limits).is_err());
-
-        let entry_limits = EpubLimits {
-            max_entries: 1,
-            ..EpubLimits::default()
-        };
-        assert!(ZipArchive::open(minimal_epub_bytes(), entry_limits).is_err());
-
-        let size_limits = EpubLimits {
-            max_entry_bytes: 5,
-            ..EpubLimits::default()
-        };
-        assert!(ZipArchive::open(minimal_epub_bytes(), size_limits).is_err());
-
-        let section_limits = EpubLimits {
-            max_sections: 1,
-            ..EpubLimits::default()
-        };
-        assert!(parse_epub(minimal_epub_bytes(), section_limits).is_err());
-
-        let html_limits = EpubLimits {
-            max_section_html_bytes: 10,
-            ..EpubLimits::default()
-        };
-        assert!(parse_epub(minimal_epub_bytes(), html_limits).is_err());
-
-        // Corrupt CRC-32 inside ZIP triggers verification error
-        let mut bad_crc = build_test_zip(&[("a.txt", b"hello", false)]);
-        let pos = bad_crc
-            .iter()
-            .position(|&b| b == b'h')
-            .ok_or("no stored 'hello'")?;
-        bad_crc[pos] = b'X';
-        let bad_zip = ZipArchive::open(bad_crc, EpubLimits::default())?;
-        assert!(bad_zip.read_entry("a.txt").is_err());
-        assert!(bad_zip.read_entry("missing.txt").is_err());
-
         // Production HTTP BookStore against local mock EPUB server (200 OK, 404, oversized, chunked oversized, transport error)
         let http_store = BookStore::new_http();
         let _ = format!("{http_store:?}");
@@ -1368,27 +1798,6 @@ mod tests {
             .await?
             .is_none());
 
-        // Additional XML/HTML/ZIP/EPUB edge cases
-        assert_eq!(
-            extract_xml_attr("<x xa=\"1\" a=unquoted a=\"unterminated", "a"),
-            None
-        );
-        assert_eq!(
-            extract_xml_attr("a=\"direct\"", "a").as_deref(),
-            Some("direct")
-        );
-        assert_eq!(
-            extract_first_tag_text("<title>   </title><title>unclosed", &["title"]),
-            None
-        );
-        let (unclosed_body, _) = sanitize_book_html("<body unclosed");
-        assert!(unclosed_body.is_empty());
-        let (unclosed_tag, _) = sanitize_book_html("<p>hi</p><unclosed");
-        assert_eq!(unclosed_tag, "<p>hi</p>");
-        let (edge_html, _) = sanitize_book_html(
-            "<body><p id=\"!!!\"><a href=\"#!!!\">x</a><a href=\"javascript:alert(1)\">y</a><script>bad</script><style>x",
-        );
-        assert!(!edge_html.contains("javascript:"));
         // Cached failure backoff hits early error path on 2nd call
         let fail_fetcher: BookArchiveFetcher =
             Arc::new(|_| Box::pin(async { Err(BookError::Unavailable("offline".into())) }));
@@ -1396,214 +1805,7 @@ mod tests {
             BookStore::with_fetcher(fail_fetcher, EpubLimits::default(), 60_000, 60_000);
         assert!(fail_store.get_book("back-to-metal").await.is_err());
         assert!(fail_store.get_book("back-to-metal").await.is_err());
-        // Unclosed <item and <itemref tags at EOF in OPF
-        let unclosed_opf = build_test_zip(&[
-            (
-                "META-INF/container.xml",
-                br#"<container><rootfiles><rootfile full-path="OEBPS/c.opf"/></rootfiles></container>"#,
-                false,
-            ),
-            ("OEBPS/c.opf", br#"<package><manifest><item unclosed"#, false),
-        ]);
-        assert!(parse_epub(unclosed_opf, EpubLimits::default()).is_err());
-        let unclosed_spine = build_test_zip(&[
-            (
-                "META-INF/container.xml",
-                br#"<container><rootfiles><rootfile full-path="OEBPS/c.opf"/></rootfiles></container>"#,
-                false,
-            ),
-            (
-                "OEBPS/c.opf",
-                br#"<package><manifest></manifest><spine><itemref unclosed"#,
-                false,
-            ),
-        ]);
-        assert!(parse_epub(unclosed_spine, EpubLimits::default()).is_err());
-        // Directory entry in ZIP, truncated central-dir name, truncated local data
-        let with_dir = build_test_zip(&[("OEBPS/", b"", false), ("OEBPS/a.txt", b"ok", false)]);
-        let dir_zip = ZipArchive::open(with_dir, EpubLimits::default())?;
-        assert_eq!(dir_zip.read_text("OEBPS/a.txt")?, "ok");
-        let mut trunc_name = build_test_zip(&[("a.txt", b"ok", false)]);
-        let cd_off_t = u32::from_le_bytes([
-            trunc_name[trunc_name.len() - 6],
-            trunc_name[trunc_name.len() - 5],
-            trunc_name[trunc_name.len() - 4],
-            trunc_name[trunc_name.len() - 3],
-        ]) as usize;
-        trunc_name[cd_off_t + 28..cd_off_t + 30].copy_from_slice(&5000u16.to_le_bytes());
-        assert!(ZipArchive::open(trunc_name, EpubLimits::default()).is_err());
-        let mut trunc_data = build_test_zip(&[("a.txt", b"ok", false)]);
-        let cd_off_d = u32::from_le_bytes([
-            trunc_data[trunc_data.len() - 6],
-            trunc_data[trunc_data.len() - 5],
-            trunc_data[trunc_data.len() - 4],
-            trunc_data[trunc_data.len() - 3],
-        ]) as usize;
-        trunc_data[cd_off_d + 20..cd_off_d + 24].copy_from_slice(&5000u32.to_le_bytes());
-        let trunc_data_zip = ZipArchive::open(trunc_data, EpubLimits::default())?;
-        assert!(trunc_data_zip.read_entry("a.txt").is_err());
-        // EPUB with malformed OPF manifest/spine tags (path traversal href, missing idref, unclosed tags)
-        let weird_opf = build_test_zip(&[
-            (
-                "META-INF/container.xml",
-                br#"<container><rootfiles><rootfile full-path="OEBPS/c.opf"/></rootfiles></container>"#,
-                false,
-            ),
-            (
-                "OEBPS/c.opf",
-                br#"<package><manifest><item id="bad" href="../../escape.xhtml" media-type="application/xhtml+xml"/><item id="ch" href="ch.xhtml" media-type="application/xhtml+xml"/><item unclosed</manifest><spine><itemref other="x"/><itemref idref="ch"/><itemref unclosed</spine></package>"#,
-                false,
-            ),
-            ("OEBPS/ch.xhtml", b"<html><body><h1>Title</h1></body></html>", false),
-        ]);
-        assert!(parse_epub(weird_opf, EpubLimits::default()).is_ok());
-
-        // Sanitizer strips <style>, <iframe>, <svg>, preserves <br/>, <hr/>, ignores comments
-        let (clean, words) = sanitize_book_html(
-            "<!-- comment --><style>body{}</style><svg><path/></svg><p>Alpha<br/>Beta<hr/></p><unknown>Gamma</unknown>",
-        );
-        assert!(!clean.contains("style"));
-        assert!(!clean.contains("svg"));
-        assert!(clean.contains("<br/>"));
-        assert!(clean.contains("<hr/>"));
-        assert_eq!(words, 3);
-
-        // Cover remaining ZIP/EPUB/XML helper edge cases
-        assert_eq!(
-            normalize_zip_path("./OEBPS//ch01.xhtml")?,
-            "OEBPS/ch01.xhtml"
-        );
-        assert!(read_u16_le(&[1], 0).is_err());
-        assert!(read_u32_le(&[1, 2], 0).is_err());
-        assert_eq!(
-            extract_xml_attr("<x a='single'/>", "a").as_deref(),
-            Some("single")
-        );
-        assert_eq!(derive_section_id("!!!.xhtml"), "section");
-        assert_eq!(derive_section_id("ch01"), "ch01");
-        assert_eq!(
-            sanitize_book_html("<p>no body tag</p>").0,
-            "<p>no body tag</p>"
-        );
-        assert_eq!(strip_all_tags("<b>hi</b>"), "hi");
-
-        // Central directory out of bounds
-        let mut oob_cd = build_test_zip(&[("a.txt", b"ok", false)]);
-        let eocd_pos = oob_cd.len() - 22;
-        oob_cd[eocd_pos + 16..eocd_pos + 20].copy_from_slice(&999_999u32.to_le_bytes());
-        assert!(ZipArchive::open(oob_cd, EpubLimits::default()).is_err());
-
-        // Corrupt central directory signature
-        let mut bad_cd = build_test_zip(&[("a.txt", b"ok", false)]);
-        let cd_off_pos = bad_cd.len() - 6;
-        let cd_off = u32::from_le_bytes([
-            bad_cd[cd_off_pos],
-            bad_cd[cd_off_pos + 1],
-            bad_cd[cd_off_pos + 2],
-            bad_cd[cd_off_pos + 3],
-        ]) as usize;
-        bad_cd[cd_off] = 0x00;
-        assert!(ZipArchive::open(bad_cd, EpubLimits::default()).is_err());
-
-        // Corrupt local file header signature
-        let mut bad_lfh = build_test_zip(&[("a.txt", b"ok", false)]);
-        bad_lfh[0] = 0x00;
-        let bad_lfh_zip = ZipArchive::open(bad_lfh, EpubLimits::default())?;
-        assert!(bad_lfh_zip.read_entry("a.txt").is_err());
-
-        // Unsupported compression method (method = 99)
-        let mut bad_method = build_test_zip(&[("a.txt", b"ok", false)]);
-        let cd_off2 = u32::from_le_bytes([
-            bad_method[bad_method.len() - 6],
-            bad_method[bad_method.len() - 5],
-            bad_method[bad_method.len() - 4],
-            bad_method[bad_method.len() - 3],
-        ]) as usize;
-        bad_method[cd_off2 + 10..cd_off2 + 12].copy_from_slice(&99u16.to_le_bytes());
-        let bad_method_zip = ZipArchive::open(bad_method, EpubLimits::default())?;
-        assert!(bad_method_zip.read_entry("a.txt").is_err());
-
-        // Deflate bomb exceeding max_entry_bytes (declared uncompressed_size = 5, actual = 200)
-        let mut bomb = build_test_zip(&[("bomb.txt", &[b'A'; 200], true)]);
-        let cd_off3 = u32::from_le_bytes([
-            bomb[bomb.len() - 6],
-            bomb[bomb.len() - 5],
-            bomb[bomb.len() - 4],
-            bomb[bomb.len() - 3],
-        ]) as usize;
-        bomb[cd_off3 + 24..cd_off3 + 28].copy_from_slice(&5u32.to_le_bytes());
-        let bomb_limits = EpubLimits {
-            max_entry_bytes: 20,
-            ..EpubLimits::default()
-        };
-        let bomb_zip = ZipArchive::open(bomb, bomb_limits)?;
-        assert!(bomb_zip.read_entry("bomb.txt").is_err());
-
-        // Corrupt deflate payload -> inflate error
-        let mut bad_deflate = build_test_zip(&[("d.txt", b"hello deflate world", true)]);
-        // flip bytes in local payload right after 30 + 5 = 35
-        bad_deflate[35] ^= 0xff;
-        bad_deflate[36] ^= 0xff;
-        let bad_def_zip = ZipArchive::open(bad_deflate, EpubLimits::default())?;
-        assert!(bad_def_zip.read_entry("d.txt").is_err());
-
-        // EPUB missing rootfile full-path
-        let no_root = build_test_zip(&[("META-INF/container.xml", b"<container/>", false)]);
-        assert!(parse_epub(no_root, EpubLimits::default()).is_err());
-
-        // EPUB with empty spine
-        let empty_spine = build_test_zip(&[
-            (
-                "META-INF/container.xml",
-                br#"<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>"#,
-                false,
-            ),
-            ("c.opf", br#"<package><manifest/><spine/></package>"#, false),
-        ]);
-        assert!(parse_epub(empty_spine, EpubLimits::default()).is_err());
-
-        // EPUB with non-HTML item, missing manifest itemref, and full metadata fallback/override
-        let rich_epub = build_test_zip(&[
-            (
-                "META-INF/container.xml",
-                br#"<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>"#,
-                false,
-            ),
-            (
-                "c.opf",
-                br#"<package><metadata><dc:description>Custom Desc</dc:description><dc:publisher>Custom Pub</dc:publisher><dc:language>fr</dc:language></metadata><manifest><item id="img" href="a.png" media-type="image/png"/><item id="ch" href="ch.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="missing"/><itemref idref="img"/><itemref idref="ch"/></spine></package>"#,
-                false,
-            ),
-            ("ch.xhtml", b"<html><body><p>Body without heading</p></body></html>", false),
-        ]);
-        let parsed_rich = parse_epub(rich_epub, EpubLimits::default())?;
-        assert_eq!(parsed_rich.sections.len(), 1);
-        assert_eq!(parsed_rich.sections[0].title, "ch");
-        let book_def = home_catalog()
-            .book_by_slug("back-to-metal")
-            .ok_or("back-to-metal is not in the catalog")?;
-        let payload = build_book_payload(book_def, parsed_rich);
-        assert_eq!(payload.title, book_def.title);
-        assert_eq!(payload.author, book_def.author);
-        assert_eq!(payload.subtitle, "Custom Desc");
-        assert_eq!(payload.publisher, "Custom Pub");
-        assert_eq!(payload.language, "fr");
         Ok(())
-    }
-
-    #[test]
-    fn sanitizer_keeps_text_after_a_self_closing_script_and_drops_anchor_names() {
-        let (html, _) = sanitize_book_html(r#"<body><p>a<script/>b <a name="n">c</a></p></body>"#);
-        assert_eq!(html, "<p>ab <a>c</a></p>");
-    }
-
-    #[test]
-    fn attribute_lookup_skips_longer_names_and_tag_text_needs_a_closed_start_tag() {
-        assert_eq!(
-            extract_xml_attr(r#"link hreflang="en" href="ch2.xhtml""#, "href").as_deref(),
-            Some("ch2.xhtml")
-        );
-        assert_eq!(extract_first_tag_text("<dc:title", &["dc:title"]), None);
     }
 
     #[tokio::test]
