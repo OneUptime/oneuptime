@@ -63,7 +63,7 @@ use crate::enterprise::EnterpriseContext;
 use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings, PublicPages};
-use crate::not_served::{self, NOT_SERVED_TABLES};
+use crate::not_served::{self, NOT_SERVED};
 use crate::{auth, http, identity, ingest, keys, probes, realtime, workers, AppFiles};
 
 /// What the feature sets are built from.
@@ -663,7 +663,7 @@ fn notification(_: &Context<'_>, builder: &mut Builder) {
 
 /// The CRUD routes this server does not serve yet, in the report.
 const NOT_SERVED_ROUTES: &str =
-    "ou_base_api::BaseApiRouter's routes for the tables in ou_app::not_served::NOT_SERVED_TABLES";
+    "ou_base_api::BaseApiRouter's routes for the tables and operations ou_app::not_served::NOT_SERVED names";
 
 /// The CRUD API's name in the report.
 const BASE_API_ROUTER: &str = "ou_base_api::BaseApiRouter (every model's CRUD under /api) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
@@ -705,7 +705,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     builder.mount(
         feature_set,
         BASE_API_ROUTER,
-        not_served::refuse(BaseApiRouter::build(crud), prefix, NOT_SERVED_TABLES),
+        not_served::refuse(BaseApiRouter::build(crud), prefix, NOT_SERVED),
     );
     builder.lacks(
         feature_set,
@@ -772,10 +772,10 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
 }
 
 /// `router`, under `/api`, with its routes under the paths of the tables
-/// this server does not serve yet answering so, as their CRUD routes do
-/// ([`not_served`]).
+/// this server does not serve yet, whole or in part, answering so
+/// ([`not_served::refuse_under`]).
 fn not_served_yet(router: Router) -> Router {
-    not_served::refuse(router, "/api", NOT_SERVED_TABLES)
+    not_served::refuse_under(router, "/api", NOT_SERVED)
 }
 
 /// The AI routes' name in the report.
@@ -851,10 +851,11 @@ fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn Aut
     let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
     let state = AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
         .with_cache(SnappedWindowCache::new(valkey));
+    // None of the analytics routes is under such a table's path.
     builder.mount(
         feature_set,
         ANALYTICS_ROUTER,
-        Router::new().nest("/api", analytics_router(Arc::new(state))),
+        not_served_yet(Router::new().nest("/api", analytics_router(Arc::new(state)))),
     );
 }
 

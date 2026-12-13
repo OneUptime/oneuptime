@@ -72,6 +72,9 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         ("APP_VERSION", "9.9.9"),
         ("PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT", "1"),
         ("PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_IP", "100000"),
+        // A switch Node warns of and falls back on: the platform warns of it
+        // too, and serves as Node does.
+        ("DISABLE_ON_CALL_CALENDAR_FEED", "maybe"),
     ]);
     let ran = BootStep::new("the database migrations", || async {
         Ok("nothing to do".to_string())
@@ -160,6 +163,16 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         not_served.json()?,
         json!({"message": "AI Run is not served by this OneUptime server yet."})
     );
+    // A table served in part answers so on the routes of the operations it
+    // is not served for, and on the others as their routes do.
+    let counted = post_json(router, "/api/ai-conversation/count", &query, &own).await?;
+    assert_eq!(counted.status, 400, "{}", counted.body);
+    assert_eq!(
+        counted.json()?,
+        json!({"message": "AI Conversation is not served by this OneUptime server yet."})
+    );
+    let listed = post_json(router, "/api/ai-conversation/get-list", &query, &own).await?;
+    assert_eq!(listed.status, 401, "{}", listed.body);
 
     // The incidents' own routes are Node's, under /api, on Node's tables:
     // one with no credentials counts no active incident.
