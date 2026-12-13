@@ -1,0 +1,941 @@
+//! The store every behaviour test runs against: memory in the `domain`
+//! binary, Node's tables in a database of the test's own in
+//! `domain_on_postgres` (with `OU_TEST_PG_URL`; memory without it, unless
+//! `OU_TEST_REQUIRE_SERVICES=1`).
+//!
+//! A test's database is one of a few kept on the test server for these tests
+//! (`ou_twin_core_<baseline>_<n>`, copied once from the baseline's template
+//! and kept for the next run, as the template is): a test takes one under an
+//! advisory lock, clears what the test before it wrote, and frees it when it
+//! ends. Copying the baseline for each of some three hundred tests would make
+//! every one wait on a checkpoint of the whole server. A test that finds
+//! none free for a while (one holding a database while it waits for a
+//! second, as a test with two fixtures does, could otherwise wait on
+//! another doing the same) gets a copy of its own, dropped when it ends.
+//! Drop the kept ones with `DROP DATABASE` like any other once no test runs.
+//!
+//! On PostgreSQL what a test seeds is written as Node writes it, before the
+//! store is next read: through `PgCoreStore` where it writes that record,
+//! else by the statements below. A record field Node keeps in no table (a
+//! project's invoices, which are Stripe's, say) is kept here, from what was
+//! last written, and laid over what the database answers, so a test reads
+//! back what it seeded there as it does in memory. The areas whose
+//! PostgreSQL store is still to come are kept in memory on both.
+
+use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::{
+    ApiKeyRecord, DomainError, GlobalConfigState, GlobalConfigStore, InMemoryCoreStore,
+    MemberOnboardingState, ProjectRecord, ProjectStore, TeamMemberRecord, TeamRecord, UserRecord,
+    UserStore, UserTotpAuthenticator,
+};
+use ou_testkit::TestPgDatabase;
+use parking_lot::Mutex;
+use serde_json::Value;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Connection, PgConnection, PgPool};
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// How many databases the tests on PostgreSQL take turns at.
+const LEASED_DATABASES: u32 = 16;
+
+/// How long a test waits for one of them to come free before it makes a
+/// copy of its own, in seconds.
+const LEASE_WAIT_SECONDS: u64 = 30;
+
+/// How long making a database may take, in seconds.
+const COPY_WAIT_SECONDS: u64 = 240;
+
+/// Every table the store and the seeds write, rows that refer to others
+/// first: what a test leaves behind.
+const WRITTEN_TABLES: [&str; 13] = [
+    "TeamMember",
+    "Team",
+    "ProjectUserPreference",
+    "ProjectSSO",
+    "ProjectOIDC",
+    "ApiKey",
+    "UserSession",
+    "UserTotpAuth",
+    "UserTwoFactorBackupCode",
+    "UserWebAuthn",
+    "Project",
+    "User",
+    "File",
+];
+
+/// The first key of the advisory locks the databases are taken under, so
+/// they share no key with another lock.
+const LEASE_LOCK_CLASS: i32 = 0x0754_7769;
+
+/// A database taken for the test that holds this; dropping it frees the
+/// database for the next test, or drops the test's own copy.
+enum Lease {
+    Kept {
+        name: String,
+        _release: std::sync::mpsc::Sender<()>,
+    },
+    Copy(TestPgDatabase),
+}
+
+/// What the thread that takes a database hands the test.
+enum Taken {
+    Kept(String),
+    Copy(TestPgDatabase),
+}
+
+/// The session the fixture signs `user` in with: the first one `user` is
+/// seeded with on PostgreSQL.
+pub fn session_of(user: &str) -> String {
+    format!("5e551010{}", user.get(8..).unwrap_or_default())
+}
+
+/// A record written before the store was next read.
+enum Seed {
+    GlobalConfig(GlobalConfigState),
+    User(UserRecord),
+    Project(ProjectRecord),
+    ApiKey(ApiKeyRecord),
+    Team(TeamRecord),
+    TeamMember(TeamMemberRecord),
+}
+
+impl Seed {
+    /// Rows a row refers to are written first.
+    const fn rank(&self) -> u8 {
+        match self {
+            Self::GlobalConfig(_) => 0,
+            Self::User(_) => 1,
+            Self::Project(_) => 2,
+            Self::ApiKey(_) | Self::Team(_) => 3,
+            Self::TeamMember(_) => 4,
+        }
+    }
+}
+
+/// What a test last wrote of each record, for the fields Node keeps in no
+/// table.
+#[derive(Default)]
+struct Written {
+    projects: HashMap<String, ProjectRecord>,
+    users: HashMap<String, UserRecord>,
+    members: HashMap<String, TeamMemberRecord>,
+    global: Option<GlobalConfigState>,
+}
+
+struct Postgres {
+    database: tokio::sync::OnceCell<Option<(Lease, PgCoreStore)>>,
+    pending: Mutex<Vec<Seed>>,
+    flushing: tokio::sync::Mutex<()>,
+    written: Mutex<Written>,
+}
+
+/// Memory, or Node's tables.
+pub struct TwinStore {
+    memory: InMemoryCoreStore,
+    postgres: Option<Postgres>,
+}
+
+impl std::fmt::Debug for TwinStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TwinStore").finish_non_exhaustive()
+    }
+}
+
+fn key(id: &str) -> String {
+    id.trim().to_ascii_lowercase()
+}
+
+impl TwinStore {
+    pub fn new(on_postgres: bool) -> Self {
+        Self {
+            memory: InMemoryCoreStore::new(),
+            postgres: on_postgres.then(|| Postgres {
+                database: tokio::sync::OnceCell::new(),
+                pending: Mutex::new(Vec::new()),
+                flushing: tokio::sync::Mutex::new(()),
+                written: Mutex::new(Written::default()),
+            }),
+        }
+    }
+
+    /// The memory every area still kept there reads and writes.
+    pub fn memory(&self) -> &InMemoryCoreStore {
+        &self.memory
+    }
+
+    fn seed(&self, seed: Seed) {
+        let Some(postgres) = &self.postgres else {
+            return seed_memory(&self.memory, seed);
+        };
+        let mut written = postgres.written.lock();
+        match &seed {
+            Seed::GlobalConfig(cfg) => written.global = Some(cfg.clone()),
+            Seed::User(user) => {
+                written.users.insert(key(&user.id), user.clone());
+            }
+            Seed::Project(project) => {
+                written.projects.insert(key(&project.id), project.clone());
+            }
+            Seed::TeamMember(member) => {
+                written.members.insert(key(&member.id), member.clone());
+            }
+            Seed::ApiKey(_) | Seed::Team(_) => {}
+        }
+        postgres.pending.lock().push(seed);
+    }
+
+    /// The PostgreSQL store, with what was seeded written to it; `None` in
+    /// memory.
+    async fn pg(&self) -> Result<Option<&PgCoreStore>, DomainError> {
+        let Some(postgres) = &self.postgres else {
+            return Ok(None);
+        };
+        let slot = postgres.database.get_or_try_init(open_database).await?;
+        let _flushing = postgres.flushing.lock().await;
+        let mut seeds = std::mem::take(&mut *postgres.pending.lock());
+        seeds.sort_by_key(|seed| seed.rank());
+        let Some((_, store)) = slot else {
+            for seed in seeds {
+                seed_memory(&self.memory, seed);
+            }
+            return Ok(None);
+        };
+        for seed in seeds {
+            // A record whose IDs are not UUIDs, or that names a row that is
+            // not there, cannot be in Node's tables: it is not there to find.
+            match seed_postgres(store, seed).await {
+                Ok(()) | Err(DomainError::BadData(_)) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(Some(store))
+    }
+
+    fn written(&self) -> Option<parking_lot::MutexGuard<'_, Written>> {
+        self.postgres.as_ref().map(|p| p.written.lock())
+    }
+
+    fn overlay_project(&self, mut project: ProjectRecord) -> ProjectRecord {
+        if let Some(seeded) = self
+            .written()
+            .and_then(|w| w.projects.get(&key(&project.id)).cloned())
+        {
+            project.is_yearly = seeded.is_yearly;
+            project.auto_recharge_state = seeded.auto_recharge_state;
+            project.can_send_email = seeded.can_send_email;
+            project.can_send_sms = seeded.can_send_sms;
+            project.can_send_call = seeded.can_send_call;
+            project.can_send_whatsapp = seeded.can_send_whatsapp;
+            project.invoices = seeded.invoices;
+            project.retention.scheduled_maintenance_days =
+                seeded.retention.scheduled_maintenance_days;
+            project.retention.server_max_days = seeded.retention.server_max_days;
+            project.retention.eligible_incidents = seeded.retention.eligible_incidents;
+            project.retention.eligible_alerts = seeded.retention.eligible_alerts;
+            project.telemetry_limits = seeded.telemetry_limits;
+        }
+        project
+    }
+
+    fn overlay_user(&self, mut user: UserRecord) -> UserRecord {
+        if let Some(seeded) = self
+            .written()
+            .and_then(|w| w.users.get(&key(&user.id)).cloned())
+        {
+            user.is_two_factor_auth_required = seeded.is_two_factor_auth_required;
+            user.reduce_routine_emails = seeded.reduce_routine_emails;
+            user.has_local_sign_in = seeded.has_local_sign_in;
+        }
+        user
+    }
+
+    fn overlay_member(&self, mut member: TeamMemberRecord) -> TeamMemberRecord {
+        if let Some(seeded) = self
+            .written()
+            .and_then(|w| w.members.get(&key(&member.id)).cloned())
+        {
+            member.has_signed_up = seeded.has_signed_up;
+            member.invitation_email_sent = seeded.invitation_email_sent;
+            member.invitation_token = seeded.invitation_token;
+        }
+        member
+    }
+
+    fn overlay_global(&self, mut cfg: GlobalConfigState) -> GlobalConfigState {
+        if let Some(seeded) = self.written().and_then(|w| w.global.clone()) {
+            cfg.email_configured = seeded.email_configured;
+            cfg.twilio_configured = seeded.twilio_configured;
+            cfg.setup_checklist_choices = seeded.setup_checklist_choices;
+            cfg.setup_checklist_hidden = seeded.setup_checklist_hidden;
+            cfg.server_alert_destinations = seeded.server_alert_destinations;
+            cfg.server_products = seeded.server_products;
+            cfg.email_logs = seeded.email_logs;
+        }
+        cfg
+    }
+
+    pub fn insert_project(&self, project: ProjectRecord) {
+        self.seed(Seed::Project(project));
+    }
+
+    pub fn insert_team(&self, team: TeamRecord) {
+        self.seed(Seed::Team(team));
+    }
+
+    pub fn insert_team_member(&self, member: TeamMemberRecord) {
+        self.seed(Seed::TeamMember(member));
+    }
+
+    pub fn insert_user(&self, user: UserRecord) {
+        self.seed(Seed::User(user));
+    }
+
+    pub fn insert_global_config(&self, cfg: GlobalConfigState) {
+        self.seed(Seed::GlobalConfig(cfg));
+    }
+
+    pub fn insert_api_key(&self, key: ApiKeyRecord) {
+        self.seed(Seed::ApiKey(key));
+    }
+
+    /// Whether the session `session_id` has been ended.
+    pub async fn is_session_revoked(&self, session_id: &str) -> Result<bool, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return Ok(self.memory.is_session_revoked(session_id));
+        };
+        let Ok(id) = Uuid::parse_str(session_id) else {
+            return Ok(false);
+        };
+        let revoked: Option<bool> =
+            sqlx::query_scalar(r#"SELECT "isRevoked" FROM "UserSession" WHERE "_id" = $1"#)
+                .bind(id)
+                .fetch_optional(pg.pool())
+                .await
+                .map_err(|e| DomainError::Internal(e.to_string()))?;
+        Ok(revoked.unwrap_or(false))
+    }
+}
+
+fn fixture_failed(err: impl std::fmt::Display) -> DomainError {
+    DomainError::Internal(format!("test database: {err}"))
+}
+
+/// The test's own database, or `None` to run in memory: one of the kept
+/// databases, cleared of what the test before wrote, the server's settings
+/// as a new store holds them.
+async fn open_database() -> Result<Option<(Lease, PgCoreStore)>, DomainError> {
+    let Some(admin_url) =
+        ou_testkit::service_url(ou_testkit::PG_URL_VAR).map_err(fixture_failed)?
+    else {
+        return Ok(None);
+    };
+    let url = admin_url.clone();
+    let lease = tokio::task::spawn_blocking(move || take_lease(url))
+        .await
+        .map_err(fixture_failed)??;
+    let pool = match &lease {
+        Lease::Kept { name, .. } => {
+            let options = PgConnectOptions::from_str(&admin_url)
+                .map_err(fixture_failed)?
+                .database(name);
+            let pool = PgPoolOptions::new()
+                .max_connections(4)
+                .connect_with(options)
+                .await
+                .map_err(fixture_failed)?;
+            clear(&pool).await.map_err(fixture_failed)?;
+            pool
+        }
+        Lease::Copy(db) => db.connect().await.map_err(fixture_failed)?,
+    };
+    let store = PgCoreStore::new(pool);
+    store
+        .set_global_config(GlobalConfigState::default())
+        .await?;
+    Ok(Some((lease, store)))
+}
+
+/// Deletes what a test wrote. Its foreign keys are not followed while it
+/// goes (`session_replication_role`), as every table that could refer to a
+/// project or a person - hundreds - would be visited for each row; where
+/// that cannot be turned off, they are.
+async fn clear(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let unchecked = sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await
+        .is_ok();
+    if !unchecked {
+        tx.rollback().await?;
+        tx = pool.begin().await?;
+    }
+    for table in WRITTEN_TABLES {
+        sqlx::query(&format!(r#"DELETE FROM "{table}""#))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
+}
+
+/// Takes one of the kept databases, on a thread of its own whose session
+/// holds its lock until the lease is dropped, or a copy of the test's own.
+/// Waits a bounded while.
+fn take_lease(admin_url: String) -> Result<Lease, DomainError> {
+    let (taken_tx, taken_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(err) => {
+                let _ = taken_tx.send(Err(fixture_failed(err)));
+                return;
+            }
+        };
+        runtime.block_on(async move {
+            match acquire(&admin_url).await {
+                Ok(Some((admin, name))) => {
+                    if taken_tx.send(Ok(Taken::Kept(name))).is_ok() {
+                        // Until the lease is dropped, or its test's process ends.
+                        let _ = release_rx.recv();
+                    }
+                    let _ = admin.close().await;
+                }
+                Ok(None) => {
+                    let copy = ou_db_pg::testing::fresh_database()
+                        .await
+                        .map_err(fixture_failed)
+                        .and_then(|db| db.ok_or_else(|| fixture_failed("no test server")));
+                    let _ = taken_tx.send(copy.map(Taken::Copy));
+                }
+                Err(err) => {
+                    let _ = taken_tx.send(Err(err));
+                }
+            }
+        });
+    });
+    let taken = taken_rx
+        .recv_timeout(Duration::from_secs(LEASE_WAIT_SECONDS + COPY_WAIT_SECONDS))
+        .map_err(fixture_failed)??;
+    Ok(match taken {
+        Taken::Kept(name) => Lease::Kept {
+            name,
+            _release: release_tx,
+        },
+        Taken::Copy(db) => Lease::Copy(db),
+    })
+}
+
+/// A kept database nobody holds, made from the baseline's template the
+/// first time, and the session that holds it; `None` when none came free in
+/// `LEASE_WAIT_SECONDS`.
+async fn acquire(admin_url: &str) -> Result<Option<(PgConnection, String)>, DomainError> {
+    let template = ou_db_pg::testing::baseline_template(admin_url)
+        .await
+        .map_err(fixture_failed)?;
+    let baseline = template.trim_start_matches("ou_tpl_").to_string();
+    let mut admin = PgConnection::connect(admin_url)
+        .await
+        .map_err(fixture_failed)?;
+    let deadline = Instant::now() + Duration::from_secs(LEASE_WAIT_SECONDS);
+    loop {
+        for slot in 0..LEASED_DATABASES {
+            let name = format!("ou_twin_core_{baseline}_{slot}");
+            let taken: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1, hashtext($2))")
+                .bind(LEASE_LOCK_CLASS)
+                .bind(&name)
+                .fetch_one(&mut admin)
+                .await
+                .map_err(fixture_failed)?;
+            if !taken {
+                continue;
+            }
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
+                    .bind(&name)
+                    .fetch_one(&mut admin)
+                    .await
+                    .map_err(fixture_failed)?;
+            if !exists {
+                copy_template(admin_url, &template, &name).await?;
+            }
+            return Ok(Some((admin, name)));
+        }
+        if Instant::now() >= deadline {
+            let _ = admin.close().await;
+            return Ok(None);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// `name`, made a copy of `template`; tried again while another session
+/// copies the template, for a bounded while.
+async fn copy_template(admin_url: &str, template: &str, name: &str) -> Result<(), DomainError> {
+    let statement = format!(
+        "CREATE DATABASE {} TEMPLATE {} STRATEGY FILE_COPY",
+        ou_testkit::quote_pg_ident(name),
+        ou_testkit::quote_pg_ident(template)
+    );
+    let deadline = Instant::now() + Duration::from_secs(COPY_WAIT_SECONDS);
+    loop {
+        match ou_testkit::execute_admin(admin_url, &statement).await {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if err.to_string().contains("is being accessed by other users")
+                    && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Err(err) => return Err(fixture_failed(err)),
+        }
+    }
+}
+
+fn seed_memory(memory: &InMemoryCoreStore, seed: Seed) {
+    match seed {
+        Seed::GlobalConfig(cfg) => memory.insert_global_config(cfg),
+        Seed::User(user) => memory.insert_user(user),
+        Seed::Project(project) => memory.insert_project(project),
+        Seed::ApiKey(key) => memory.insert_api_key(key),
+        Seed::Team(team) => memory.insert_team(team),
+        Seed::TeamMember(member) => memory.insert_team_member(member),
+    }
+}
+
+fn sql(err: sqlx::Error) -> DomainError {
+    DomainError::Internal(format!("seeding: {err}"))
+}
+
+async fn seed_postgres(store: &PgCoreStore, seed: Seed) -> Result<(), DomainError> {
+    match seed {
+        Seed::GlobalConfig(cfg) => store.set_global_config(cfg).await,
+        Seed::User(user) => {
+            let sessions = user.sessions_without_sso;
+            let id = key(&user.id);
+            store.upsert_user(user).await?;
+            seed_sessions(store.pool(), &id, sessions).await
+        }
+        Seed::Project(project) => {
+            let id = key(&project.id);
+            let deleted = project.is_deleted;
+            let providers = (
+                project.sso_providers.clone(),
+                project.oidc_providers.clone(),
+            );
+            store.upsert_project(project).await?;
+            if deleted {
+                return Ok(());
+            }
+            seed_providers(store.pool(), &id, &providers.0, false).await?;
+            seed_providers(store.pool(), &id, &providers.1, true).await
+        }
+        Seed::ApiKey(key) => store.upsert_api_key(key).await,
+        Seed::Team(team) => seed_team(store.pool(), &team).await,
+        Seed::TeamMember(member) => store.upsert_team_member(member).await,
+    }
+}
+
+/// `user`'s live sessions made with a password, as ou-auth's
+/// `create_session` writes them, until there are `count`: the first is the
+/// one the fixture signs them in with.
+async fn seed_sessions(pool: &PgPool, user: &str, count: u32) -> Result<(), DomainError> {
+    let user_id = Uuid::parse_str(user).map_err(|e| DomainError::BadData(e.to_string()))?;
+    let live: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserSession" WHERE "userId" = $1 AND "isRevoked" = false"#,
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await
+    .map_err(sql)?;
+    let first =
+        Uuid::parse_str(&session_of(user)).map_err(|e| DomainError::BadData(e.to_string()))?;
+    let mut first_made: bool =
+        sqlx::query_scalar(r#"SELECT EXISTS (SELECT 1 FROM "UserSession" WHERE "_id" = $1)"#)
+            .bind(first)
+            .fetch_one(pool)
+            .await
+            .map_err(sql)?;
+    for _ in live..i64::from(count) {
+        let id = if first_made { Uuid::new_v4() } else { first };
+        first_made = true;
+        sqlx::query(
+            r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken", "refreshTokenExpiresAt",
+               "isRevoked", "additionalInfo", "version", "createdByActorType", "createdAt",
+               "updatedAt") VALUES ($1, $2, $3, now() + interval '30 days', false,
+               '{"isGlobalLogin": true}'::jsonb, 1, 'System', now(), now())
+               ON CONFLICT ("_id") DO NOTHING"#,
+        )
+        .bind(id)
+        .bind(user_id)
+        .bind(Uuid::new_v4().simple().to_string())
+        .execute(pool)
+        .await
+        .map_err(sql)?;
+    }
+    Ok(())
+}
+
+/// A team as `TeamService` writes one.
+async fn seed_team(pool: &PgPool, team: &TeamRecord) -> Result<(), DomainError> {
+    let id = Uuid::parse_str(&team.id).map_err(|e| DomainError::BadData(e.to_string()))?;
+    let project =
+        Uuid::parse_str(&team.project_id).map_err(|e| DomainError::BadData(e.to_string()))?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "shouldHaveAtLeastOneMember",
+           "isPermissionsEditable", "isTeamDeleteable", "isTeamEditable", "version",
+           "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, true, true, true, 1, now(), now())
+           ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+           "shouldHaveAtLeastOneMember" = EXCLUDED."shouldHaveAtLeastOneMember""#,
+    )
+    .bind(id)
+    .bind(project)
+    .bind(team.name.clone())
+    .bind(ou_db_pg::Slug::get_slug(&team.name, Some(100)))
+    .bind(team.should_have_at_least_one_member)
+    .execute(pool)
+    .await
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// A project's SSO (or OIDC) providers, as their CRUD writes them.
+async fn seed_providers(
+    pool: &PgPool,
+    project: &str,
+    providers: &[Value],
+    oidc: bool,
+) -> Result<(), DomainError> {
+    let project = Uuid::parse_str(project).map_err(|e| DomainError::BadData(e.to_string()))?;
+    for provider in providers {
+        let id = provider
+            .get("_id")
+            .or_else(|| provider.get("id"))
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .unwrap_or_else(Uuid::new_v4);
+        let name = provider
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("Provider")
+            .to_string();
+        let description = provider
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let enabled = provider
+            .get("isEnabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let statement = if oidc {
+            r#"INSERT INTO "ProjectOIDC" ("_id", "projectId", "name", "description", "isEnabled",
+               "discoveryURL", "issuerURL", "clientId", "clientSecret", "scopes", "emailClaimName",
+               "nameClaimName", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, 'https://idp.test/.well-known/openid-configuration',
+               'https://idp.test', 'client', 'secret', 'openid email profile', 'email', 'name', 1,
+               now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+               "description" = EXCLUDED."description", "isEnabled" = EXCLUDED."isEnabled""#
+        } else {
+            r#"INSERT INTO "ProjectSSO" ("_id", "projectId", "name", "description", "isEnabled",
+               "signatureMethod", "digestMethod", "signOnURL", "issuerURL", "publicCertificate",
+               "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, 'RSA-SHA256', 'SHA256', 'https://idp.test/sso',
+               'https://idp.test', 'certificate', 1, now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+               "description" = EXCLUDED."description", "isEnabled" = EXCLUDED."isEnabled""#
+        };
+        sqlx::query(statement)
+            .bind(id)
+            .bind(project)
+            .bind(name)
+            .bind(description)
+            .bind(enabled)
+            .execute(pool)
+            .await
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
+#[async_trait::async_trait]
+impl ProjectStore for TwinStore {
+    async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.get_project(project_id).await;
+        };
+        Ok(pg
+            .get_project(project_id)
+            .await?
+            .map(|p| self.overlay_project(p)))
+    }
+
+    async fn upsert_project(&self, project: ProjectRecord) -> Result<(), DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.upsert_project(project).await;
+        };
+        if let Some(mut written) = self.written() {
+            written.projects.insert(key(&project.id), project.clone());
+        }
+        pg.upsert_project(project).await
+    }
+
+    async fn list_projects(&self) -> Result<Vec<ProjectRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.list_projects().await;
+        };
+        let projects = pg.list_projects().await?;
+        Ok(projects
+            .into_iter()
+            .map(|p| self.overlay_project(p))
+            .collect())
+    }
+
+    async fn get_member_onboarding(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<MemberOnboardingState, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.get_member_onboarding(project_id, user_id).await,
+            None => self.memory.get_member_onboarding(project_id, user_id).await,
+        }
+    }
+
+    async fn set_member_onboarding(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        state: MemberOnboardingState,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.set_member_onboarding(project_id, user_id, state).await,
+            None => {
+                self.memory
+                    .set_member_onboarding(project_id, user_id, state)
+                    .await
+            }
+        }
+    }
+
+    async fn get_team(&self, team_id: &str) -> Result<Option<TeamRecord>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.get_team(team_id).await,
+            None => self.memory.get_team(team_id).await,
+        }
+    }
+
+    async fn list_teams_in_project(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<TeamRecord>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.list_teams_in_project(project_id).await,
+            None => self.memory.list_teams_in_project(project_id).await,
+        }
+    }
+
+    async fn get_team_member(&self, id: &str) -> Result<Option<TeamMemberRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.get_team_member(id).await;
+        };
+        Ok(pg
+            .get_team_member(id)
+            .await?
+            .map(|m| self.overlay_member(m)))
+    }
+
+    async fn list_team_members_in_project(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<TeamMemberRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.list_team_members_in_project(project_id).await;
+        };
+        let members = pg.list_team_members_in_project(project_id).await?;
+        Ok(members
+            .into_iter()
+            .map(|m| self.overlay_member(m))
+            .collect())
+    }
+
+    async fn list_team_members_for_user(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<TeamMemberRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.list_team_members_for_user(user_id).await;
+        };
+        let members = pg.list_team_members_for_user(user_id).await?;
+        Ok(members
+            .into_iter()
+            .map(|m| self.overlay_member(m))
+            .collect())
+    }
+
+    async fn list_all_team_members(&self) -> Result<Vec<TeamMemberRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.list_all_team_members().await;
+        };
+        let members = pg.list_all_team_members().await?;
+        Ok(members
+            .into_iter()
+            .map(|m| self.overlay_member(m))
+            .collect())
+    }
+
+    async fn upsert_team_member(&self, member: TeamMemberRecord) -> Result<(), DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.upsert_team_member(member).await;
+        };
+        if let Some(mut written) = self.written() {
+            written.members.insert(key(&member.id), member.clone());
+        }
+        pg.upsert_team_member(member).await
+    }
+
+    async fn delete_team_member(&self, id: &str) -> Result<bool, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.delete_team_member(id).await,
+            None => self.memory.delete_team_member(id).await,
+        }
+    }
+
+    async fn is_active_project_member(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.is_active_project_member(project_id, user_id).await,
+            None => {
+                self.memory
+                    .is_active_project_member(project_id, user_id)
+                    .await
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl UserStore for TwinStore {
+    async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.get_user(user_id).await;
+        };
+        Ok(pg.get_user(user_id).await?.map(|u| self.overlay_user(u)))
+    }
+
+    async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.list_users().await;
+        };
+        let users = pg.list_users().await?;
+        Ok(users.into_iter().map(|u| self.overlay_user(u)).collect())
+    }
+
+    async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.upsert_user(user).await;
+        };
+        if let Some(mut written) = self.written() {
+            written.users.insert(key(&user.id), user.clone());
+        }
+        let (id, sessions) = (key(&user.id), user.sessions_without_sso);
+        pg.upsert_user(user).await?;
+        // A count of sessions above the live ones is sign-ins that happened.
+        seed_sessions(pg.pool(), &id, sessions).await
+    }
+
+    async fn find_totp_authenticator(
+        &self,
+        authenticator_id: &str,
+    ) -> Result<Option<(UserRecord, UserTotpAuthenticator)>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.find_totp_authenticator(authenticator_id).await;
+        };
+        let found = pg.find_totp_authenticator(authenticator_id).await?;
+        Ok(found.map(|(user, app)| (self.overlay_user(user), app)))
+    }
+
+    async fn consume_backup_code(
+        &self,
+        user_id: &str,
+        code_hash: &str,
+    ) -> Result<bool, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.consume_backup_code(user_id, code_hash).await,
+            None => self.memory.consume_backup_code(user_id, code_hash).await,
+        }
+    }
+
+    async fn set_webauthn_counter(
+        &self,
+        user_id: &str,
+        credential_id: &str,
+        counter: u32,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.set_webauthn_counter(user_id, credential_id, counter)
+                    .await
+            }
+            None => {
+                self.memory
+                    .set_webauthn_counter(user_id, credential_id, counter)
+                    .await
+            }
+        }
+    }
+
+    async fn revoke_live_session(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> Result<bool, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.revoke_live_session(user_id, session_id).await,
+            None => self.memory.revoke_live_session(user_id, session_id).await,
+        }
+    }
+
+    async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.get_api_key(id).await,
+            None => self.memory.get_api_key(id).await,
+        }
+    }
+
+    async fn upsert_api_key(&self, key: ApiKeyRecord) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.upsert_api_key(key).await,
+            None => self.memory.upsert_api_key(key).await,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl GlobalConfigStore for TwinStore {
+    async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.get_global_config().await;
+        };
+        Ok(self.overlay_global(pg.get_global_config().await?))
+    }
+
+    async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.set_global_config(cfg).await;
+        };
+        if let Some(mut written) = self.written() {
+            written.global = Some(cfg.clone());
+        }
+        pg.set_global_config(cfg).await
+    }
+}

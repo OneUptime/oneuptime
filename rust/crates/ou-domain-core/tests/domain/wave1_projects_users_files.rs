@@ -4,6 +4,7 @@
 //! Files/Images/CustomFields, GlobalConfig admin endpoints, Domains/CustomDomains/ACME,
 //! IPWhitelist, and GitHub webhook HMAC verification.
 
+use crate::twin::TwinStore;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
@@ -13,9 +14,8 @@ use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantA
 use ou_domain_core::{
     build_router, AcmeChallengeRecord, CoreDomainConfig, CoreDomainState, CustomDomainKind,
     CustomDomainRecord, CustomFieldRecordEntry, CustomNotificationChannelRecord, DomainRecord,
-    InMemoryCoreStore, NotificationChannelRecord, ProjectRecord, StoredFileRecord,
-    TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord, UserRecord,
-    VerificationChannelKind,
+    NotificationChannelRecord, ProjectRecord, StoredFileRecord, TeamMemberRecord, TeamRecord,
+    TelegramChannelRecord, TestableChannelRecord, UserRecord, VerificationChannelKind,
 };
 use ou_http_kit::sign_oneuptime_webhook;
 use serde_json::{json, Value};
@@ -45,7 +45,7 @@ const ADMIN_PASSWORD: &str = "correct horse battery";
 
 struct TestFixture {
     app: axum::Router,
-    store: Arc<InMemoryCoreStore>,
+    store: Arc<TwinStore>,
     admin_jwt: String,
     member_jwt: String,
 }
@@ -108,7 +108,7 @@ fn setup_wave1() -> Result<TestFixture, Box<dyn std::error::Error>> {
         exp: None,
     })?;
 
-    let store = Arc::new(InMemoryCoreStore::new());
+    let store = Arc::new(TwinStore::new(crate::ON_POSTGRES));
     let mut project = ProjectRecord::new(PROJ_ID, "Acme Prod");
     project.plan = PlanType::Enterprise;
     project.can_send_email = true;

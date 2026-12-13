@@ -4,6 +4,7 @@
 //! ProbeAPI, PacketCaptureAPI, NetworkDevice/Site/Discovery/Traffic/Controller APIs,
 //! Inventory/Host/Kubernetes/CloudConnection/ResourceAiAccess APIs.
 
+use crate::twin::TwinStore;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
@@ -12,9 +13,9 @@ use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantA
 use ou_domain_core::monitors_probes::{MonitorStatusTimelineEngine, RecordMonitorStatusInput};
 use ou_domain_core::{
     build_router, CloudConnectionRecord, CoreDomainConfig, CoreDomainState, HostLogSessionRecord,
-    HostRecord, InMemoryCoreStore, MonitorGroupRecord, MonitorRecord, MonitorTemplateRecord,
-    NetworkDeviceRecord, NetworkDiscoveredDeviceRecord, NetworkSiteRecord, OpenStackNoticeRecord,
-    PacketCaptureRecord, ProbeRecord, ProjectRecord, ResourceAiAgentRecord, StoredFileRecord,
+    HostRecord, MonitorGroupRecord, MonitorRecord, MonitorTemplateRecord, NetworkDeviceRecord,
+    NetworkDiscoveredDeviceRecord, NetworkSiteRecord, OpenStackNoticeRecord, PacketCaptureRecord,
+    ProbeRecord, ProjectRecord, ResourceAiAgentRecord, StoredFileRecord,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -74,7 +75,7 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         exp: None,
     })?;
 
-    let store = Arc::new(InMemoryCoreStore::new());
+    let store = Arc::new(TwinStore::new(crate::ON_POSTGRES));
     store.insert_project(ProjectRecord::new(PROJ_ID, "Infra Prod"));
     store.insert_monitor(MonitorRecord {
         id: MON_1.to_string(),

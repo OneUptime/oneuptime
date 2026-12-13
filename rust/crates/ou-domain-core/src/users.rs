@@ -1337,7 +1337,8 @@ async fn webauthn_verify_registration(
     // No attestation is checked here, so the key has no public key, and is
     // not verified: it is neither offered nor accepted.
     user.webauthn_credentials.push(UserWebAuthnCredential {
-        id: credential_id.to_string(),
+        // The row's own ID, as `UserWebAuthn._id` is: a new UUID.
+        id: Uuid::new_v4().to_string(),
         name: name.to_string(),
         created_at_ms: state.now_ms(),
         credential_id: credential_id.to_string(),
@@ -1792,11 +1793,7 @@ async fn create_api_key(
 
     let id = Uuid::new_v4().to_string();
     let plaintext = generate_random_secret_uuid();
-    let key_hash = keyed_secret_hash(
-        &state.config.encryption_secret,
-        "project-api-key",
-        &plaintext,
-    );
+    let key_hash = crate::api_key_hash(&plaintext, &state.config.encryption_secret);
     let hint = secret_hint(&plaintext);
 
     let record = ApiKeyRecord {
@@ -1845,11 +1842,7 @@ async fn reset_api_key(
         .ok_or_else(|| DomainError::NotFound("API key not found.".to_string()))?;
 
     let new_plaintext = generate_random_secret_uuid();
-    let new_hash = keyed_secret_hash(
-        &state.config.encryption_secret,
-        "project-api-key",
-        &new_plaintext,
-    );
+    let new_hash = crate::api_key_hash(&new_plaintext, &state.config.encryption_secret);
     let new_hint = secret_hint(&new_plaintext);
     existing.key_hash = new_hash;
     existing.api_key_hint = new_hint.clone();

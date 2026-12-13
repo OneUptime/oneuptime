@@ -17,6 +17,7 @@ hex.workspace = true
 http.workspace = true
 ou-auth.workspace = true
 ou-base-api.workspace = true
+ou-cache.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
@@ -27,6 +28,7 @@ rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -35,5 +37,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 aws-lc-rs.workspace = true
+fred.workspace = true
 http-body-util.workspace = true
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
 tower.workspace = true

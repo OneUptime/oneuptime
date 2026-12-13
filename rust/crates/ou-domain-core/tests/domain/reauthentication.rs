@@ -28,7 +28,7 @@ use ou_domain_core::reauthentication::{
     WRONG_PASSWORD_MESSAGE,
 };
 use ou_domain_core::{
-    CoreDomainConfig, CoreDomainState, CoreStore, DomainError, GlobalConfigState,
+    CoreDomainConfig, CoreDomainState, DomainError, GlobalConfigState,
     InMemoryReauthenticationStore, ReauthenticationStore, UserRecord, UserTotpAuthenticator,
     UserWebAuthnCredential,
 };
@@ -48,7 +48,8 @@ const HOST: &str = "oneuptime.example.com";
 const ORIGIN: &str = "https://oneuptime.example.com";
 const PASSWORD: &str = "correct horse battery";
 const NOBODY: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
-const OWNER_SESSION: &str = "session-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+/// The session `Fixture` signs `OWNER` in with (`session_of(OWNER)`).
+const OWNER_SESSION: &str = "5e551010-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const NOT_FROM_A_SESSION: &str = "How you sign in can only be changed from a session you signed in to, after you confirm it's you.";
 /// 2026-01-01T00:10:00Z: `START_MS` and the ten minutes a confirmation lasts.
 const CONFIRMED_UNTIL: &str = "2026-01-01T00:10:00.000Z";
@@ -615,7 +616,7 @@ async fn a_confirmation_lasts_ten_minutes_for_its_own_session() -> TestResult {
         .assert_ok();
     let other_session = fx.resolver.sign_user_jwt(&UserSessionClaims {
         user_id: OWNER.to_string(),
-        session_id: Some("session-owner-on-a-phone".to_string()),
+        session_id: Some("5e551020-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string()),
         is_master_admin: false,
         exp: None,
     })?;
@@ -674,11 +675,11 @@ async fn the_fifth_wrong_attempt_in_a_session_signs_it_out() -> TestResult {
             .await?
             .assert_error(StatusCode::BAD_REQUEST, WRONG_PASSWORD_MESSAGE);
     }
-    assert!(!fx.store.is_session_revoked(OWNER_SESSION));
+    assert!(!fx.store.is_session_revoked(OWNER_SESSION).await?);
     confirm(&fx, json!({ "password": "not it" }))
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, SIGNED_OUT_MESSAGE);
-    assert!(fx.store.is_session_revoked(OWNER_SESSION));
+    assert!(fx.store.is_session_revoked(OWNER_SESSION).await?);
     assert_eq!(fx.state.reauthentication.get(&attempts).await?, None);
 
     // A session past its allowance is ended, whatever it answers.

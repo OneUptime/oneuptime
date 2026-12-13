@@ -3,6 +3,7 @@
 //! project, the credentials that reach it, a clock the test moves by hand, and
 //! a request helper that answers with status, headers and body.
 
+pub use crate::twin::{session_of, TwinStore};
 use axum::body::{Body, Bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
@@ -16,8 +17,12 @@ use ou_crypto::{generate_password_salt, hash_password};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::{
     build_router, master_api_key_hash, CoreDomainConfig, CoreDomainState, CoreStore,
-    GlobalConfigState, InMemoryCoreStore, NotificationChannelRecord, ProjectRecord,
-    TeamMemberRecord, TeamRecord, UserRecord, VerificationChannelKind,
+    GlobalConfigState, NotificationChannelRecord, ProjectRecord, TeamMemberRecord, TeamRecord,
+    UserRecord, VerificationChannelKind,
+};
+pub use ou_domain_core::{
+    ChannelStore, GlobalConfigStore, MonitorStore, NetworkInventoryStore, ProjectStore,
+    SettingsStore, UserStore,
 };
 use ou_security::ManualClock;
 use serde_json::{json, Value};
@@ -62,7 +67,7 @@ pub const START_MS: u64 = 1_767_225_600_000;
 
 pub struct Fixture {
     pub app: Router,
-    pub store: Arc<InMemoryCoreStore>,
+    pub store: Arc<TwinStore>,
     pub resolver: Arc<InMemoryAuthResolver>,
     pub clock: Arc<ManualClock>,
     pub state: Arc<CoreDomainState>,
@@ -163,7 +168,7 @@ impl Fixture {
         let member = sign(&resolver, MEMBER, false)?;
         let outsider = sign(&resolver, OUTSIDER, false)?;
 
-        let store = Arc::new(InMemoryCoreStore::new());
+        let store = Arc::new(TwinStore::new(crate::ON_POSTGRES));
         // The master API key the resolver knows is the one the server keeps.
         store.insert_global_config(GlobalConfigState {
             master_api_key_hash: Some(master_api_key_hash(
@@ -319,7 +324,7 @@ pub fn grant_rows(
 pub fn sign(resolver: &InMemoryAuthResolver, user: &str, is_master_admin: bool) -> Res<String> {
     Ok(resolver.sign_user_jwt(&UserSessionClaims {
         user_id: user.to_string(),
-        session_id: Some(format!("session-{user}")),
+        session_id: Some(session_of(user)),
         is_master_admin,
         exp: None,
     })?)

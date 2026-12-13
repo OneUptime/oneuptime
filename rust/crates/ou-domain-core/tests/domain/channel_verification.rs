@@ -13,7 +13,7 @@ use ou_domain_core::users::{
     CHANNEL_NOT_FOUND_MESSAGE, CHANNEL_NO_CODE_MESSAGE, CHANNEL_NO_ITEM_MESSAGE,
     CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE,
 };
-use ou_domain_core::{CoreStore, NotificationChannelRecord, VerificationChannelKind};
+use ou_domain_core::{NotificationChannelRecord, VerificationChannelKind};
 use serde_json::json;
 
 pub const KINDS: [VerificationChannelKind; 5] = [
