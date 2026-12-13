@@ -1440,7 +1440,7 @@ impl IdentityStore for PgIdentityStore {
         sqlx::query(
             r#"INSERT INTO "EmailVerificationToken" ("_id", "userId", "email", "token",
                "expires", "version", "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, 1, $6, now(), now())
+               VALUES ($1, $2, $3, $4, $5, 1, $6, $7, now())
                ON CONFLICT ("token") DO UPDATE SET "userId" = EXCLUDED."userId",
                "email" = EXCLUDED."email", "expires" = EXCLUDED."expires",
                "version" = "EmailVerificationToken"."version" + 1, "updatedAt" = now()"#,
@@ -1451,6 +1451,7 @@ impl IdentityStore for PgIdentityStore {
         .bind(token)
         .bind(record.expires_at)
         .bind(SYSTEM_ACTOR)
+        .bind(record.created_at)
         .execute(&self.pool)
         .await
         .map_err(failed)?;
@@ -1465,8 +1466,8 @@ impl IdentityStore for PgIdentityStore {
             return Ok(None);
         };
         let row = sqlx::query(
-            r#"SELECT "token", "userId", "email", "expires" FROM "EmailVerificationToken"
-               WHERE "token" = $1 AND "deletedAt" IS NULL"#,
+            r#"SELECT "token", "userId", "email", "expires", "createdAt"
+               FROM "EmailVerificationToken" WHERE "token" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(token)
         .fetch_optional(&self.pool)
@@ -1478,9 +1479,31 @@ impl IdentityStore for PgIdentityStore {
                 user_id: row.try_get::<Uuid, _>("userId")?.to_string(),
                 email: row.try_get("email")?,
                 expires_at: row.try_get("expires")?,
+                created_at: row.try_get("createdAt")?,
             })
         };
         row.as_ref().map(read).transpose().map_err(failed)
+    }
+
+    async fn email_verification_send_times(
+        &self,
+        user_id: &str,
+        since: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<DateTime<Utc>>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        sqlx::query_scalar(
+            r#"SELECT "createdAt" FROM "EmailVerificationToken" WHERE "userId" = $1
+               AND "createdAt" >= $2 AND "deletedAt" IS NULL ORDER BY "createdAt" DESC LIMIT $3"#,
+        )
+        .bind(user)
+        .bind(since)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)
     }
 
     async fn delete_email_verification_token(&self, token: &str) -> Result<bool, AuthError> {

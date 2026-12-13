@@ -209,6 +209,7 @@ async fn the_verification_page_sends_its_token_as_an_object_id() -> TestResult {
         user_id: account.id.clone(),
         email: ADA.to_string(),
         expires_at: Utc::now() + Duration::hours(1),
+        created_at: Utc::now(),
     };
     app.store.upsert_user(account).await?;
     app.store.save_email_verification_token(link).await?;

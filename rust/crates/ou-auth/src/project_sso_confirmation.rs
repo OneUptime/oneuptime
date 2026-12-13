@@ -160,6 +160,7 @@ async fn send_confirmation(
         user_id: user.id.clone(),
         email: user.email.clone(),
         expires_at: Utc::now() + lifetime,
+        created_at: Utc::now(),
     };
     state.store.save_email_verification_token(record).await?;
     let key = &state.config.token_signing_key;

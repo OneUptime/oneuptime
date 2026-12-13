@@ -317,6 +317,7 @@ async fn rows_rust_writes_are_read_by_node() -> TestResult {
             user_id: ADA.to_string(),
             email: "ada@example.com".to_string(),
             expires_at: Utc::now() + Duration::days(3),
+            created_at: Utc::now(),
         })
         .await?;
     let link = sqlx::query(

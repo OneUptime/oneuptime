@@ -3265,6 +3265,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
                 user_id: user.id,
                 email: user.email,
                 expires_at: Utc::now() + ChronoDuration::hours(1),
+                created_at: Utc::now(),
             })
             .await?;
         let signature = confirmation_signature(

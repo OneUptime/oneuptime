@@ -230,6 +230,7 @@ async fn a_verification_link_works_while_it_is_live_and_for_its_account() -> Tes
             user_id: user_id.to_string(),
             email: email.to_string(),
             expires_at,
+            created_at: Utc::now(),
         };
     let verify = json!({ "data": { "token": TOKEN } });
     let refused = |text: &str| (StatusCode::BAD_REQUEST, message(text));

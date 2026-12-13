@@ -141,6 +141,7 @@ pub async fn mint_invitation_sso_sign_in_link(
             user_id: user_id.to_string(),
             email: email.to_string(),
             expires_at: Utc::now() + Duration::days(INVITATION_SSO_SIGN_IN_EXPIRY_DAYS),
+            created_at: Utc::now(),
         })
         .await?;
     let signature = invitation_sso_sign_in_signature(&config.token_signing_key, &token, project_id);

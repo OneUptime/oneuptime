@@ -745,6 +745,7 @@ async fn an_invitation_link_confirms_only_what_node_confirms() -> TestResult {
                 user_id: account.id.clone(),
                 email: account.email.clone(),
                 expires_at,
+                created_at: Utc::now(),
             })
             .await?;
     }

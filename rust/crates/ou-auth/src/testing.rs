@@ -537,6 +537,10 @@ impl IdentityStore for TwinStore {
         &self,
         record: EmailVerificationTokenRecord,
     ) -> Result<(), AuthError> {
+        if self.is_postgres_down(&self.is_account_store_down) {
+            let refusal = "The link could not be saved.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
         self.ready()
             .await?
             .save_email_verification_token(record)
@@ -550,6 +554,18 @@ impl IdentityStore for TwinStore {
         self.ready()
             .await?
             .find_email_verification_token(token)
+            .await
+    }
+
+    async fn email_verification_send_times(
+        &self,
+        user_id: &str,
+        since: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<DateTime<Utc>>, AuthError> {
+        self.ready()
+            .await?
+            .email_verification_send_times(user_id, since, limit)
             .await
     }
 

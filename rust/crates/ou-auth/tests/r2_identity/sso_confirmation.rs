@@ -49,6 +49,7 @@ async fn stored_link(
             user_id: account.id,
             email: account.email,
             expires_at,
+            created_at: Utc::now(),
         })
         .await?;
     let key = &app.state.config.token_signing_key;
@@ -583,6 +584,7 @@ async fn a_server_that_cannot_email_sends_nothing() -> TestResult {
         user_id: ada.id,
         email: ada.email,
         expires_at: Utc::now(),
+        created_at: Utc::now(),
     };
     let printed = format!("{record:?}");
     assert!(!printed.contains("c0ffee00") && printed.contains("ada@example.com"));

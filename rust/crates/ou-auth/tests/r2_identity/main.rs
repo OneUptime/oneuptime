@@ -11,3 +11,4 @@ mod saml_issuer;
 mod sign_in_answers;
 mod sign_up;
 mod sso_confirmation;
+mod verification_resend;

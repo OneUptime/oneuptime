@@ -22,6 +22,7 @@ pub mod saml;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod verification_resend;
 pub mod xml_dsig;
 
 use axum::http::StatusCode;

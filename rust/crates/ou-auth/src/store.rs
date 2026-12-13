@@ -376,6 +376,8 @@ pub struct EmailVerificationTokenRecord {
     pub email: String,
     /// When it stops working.
     pub expires_at: DateTime<Utc>,
+    /// When it was made: when the email carrying it was sent (`createdAt`).
+    pub created_at: DateTime<Utc>,
 }
 
 impl std::fmt::Debug for EmailVerificationTokenRecord {
@@ -638,6 +640,14 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         token: &str,
     ) -> Result<Option<EmailVerificationTokenRecord>, AuthError>;
+    /// When the account's links made at or after `since` were made, newest
+    /// first, at most `limit`: the verification emails it was sent.
+    async fn email_verification_send_times(
+        &self,
+        user_id: &str,
+        since: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<DateTime<Utc>>, AuthError>;
     /// Deletes the emailed link carrying `token`: `true` only for the one call
     /// that deleted it (`deleteOneBy` answering 1).
     async fn delete_email_verification_token(&self, token: &str) -> Result<bool, AuthError>;
@@ -887,8 +897,9 @@ impl InMemoryIdentityStore {
         self.inner.write().is_session_revocation_down = is_down;
     }
 
-    /// Makes saving an account fail until turned off again, as a database
-    /// that is down would (for tests of work that cannot save one).
+    /// Makes saving an account, or a link mailed to it, fail until turned off
+    /// again, as a database that is down would (for tests of work that
+    /// cannot save one).
     pub fn simulate_account_store_outage(&self, is_down: bool) {
         self.inner.write().is_account_store_down = is_down;
     }
@@ -1305,11 +1316,34 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         record: EmailVerificationTokenRecord,
     ) -> Result<(), AuthError> {
-        self.inner
-            .write()
+        let mut inner = self.inner.write();
+        if inner.is_account_store_down {
+            return Err(AuthError::ServiceUnavailable(
+                "The link could not be saved.".to_string(),
+            ));
+        }
+        inner
             .email_verification_tokens
             .insert(record.token.to_ascii_lowercase(), record);
         Ok(())
+    }
+
+    async fn email_verification_send_times(
+        &self,
+        user_id: &str,
+        since: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<DateTime<Utc>>, AuthError> {
+        let inner = self.inner.read();
+        let mut sent: Vec<DateTime<Utc>> = inner
+            .email_verification_tokens
+            .values()
+            .filter(|link| link.user_id == user_id && link.created_at >= since)
+            .map(|link| link.created_at)
+            .collect();
+        sent.sort_unstable_by(|a, b| b.cmp(a));
+        sent.truncate(limit);
+        Ok(sent)
     }
 
     async fn find_email_verification_token(

@@ -77,6 +77,12 @@ use crate::saml::{
     SAML_SIGN_OUT_REQUEST_REFUSED_TITLE, SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER,
     SAML_STATUS_SUCCESS,
 };
+use crate::verification_resend::{
+    evaluate, resend_reply, verify_resend_token, ResendDecision,
+    VERIFICATION_EMAIL_RESEND_COOLDOWN_SECONDS, VERIFICATION_EMAIL_RESEND_FENCE_NAMESPACE,
+    VERIFICATION_EMAIL_RESEND_HISTORY_LIMIT, VERIFICATION_EMAIL_RESEND_MAX_LINK_AGE_DAYS,
+    VERIFICATION_EMAIL_RESEND_WINDOW_SECONDS,
+};
 use crate::{AuthConfig, AuthError};
 use axum::extract::rejection::FormRejection;
 use axum::extract::{Path, Query, RawQuery, Request, State};
@@ -1409,6 +1415,7 @@ async fn mint_email_link(
         user_id: user.id.clone(),
         email: user.email.clone(),
         expires_at: Utc::now() + ChronoDuration::days(days),
+        created_at: Utc::now(),
     };
     state.store.save_email_verification_token(record).await?;
     Ok(token)
@@ -1767,8 +1774,98 @@ async fn handle_verify_email(
 /// much mail a link buys are not ported), so every request gets Node's one
 /// refusal, which sends its reader to sign in: signing in with the password
 /// mails a fresh link.
-async fn handle_resend_verification_email() -> AuthError {
-    AuthError::BadData(VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE.to_string())
+/// Node's `/resend-verification-email`: another verification email for the
+/// account a resend token or the link it was sent names - once a minute,
+/// five times an hour, three times per credential - answered
+/// `{emailSent, alreadyVerified, retryAfterSeconds}`. A fence in the
+/// challenge store keeps two requests from both sending.
+async fn handle_resend_verification_email(
+    State(state): State<Arc<IdentityAppState>>,
+    body: Option<Json<Value>>,
+) -> Result<Response, AuthError> {
+    let now = Utc::now();
+    let invalid = || AuthError::BadData(VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE.to_string());
+    let data = body
+        .as_ref()
+        .and_then(|Json(body)| body.get("data"))
+        .filter(|data| data.is_object())
+        .ok_or_else(invalid)?;
+    let supplied = |field: &str| data[field].as_str().filter(|value| !value.is_empty());
+    let (user_id, email, issued_at) = match (supplied("resendToken"), supplied("verificationToken"))
+    {
+        (Some(token), None) => {
+            let key = &state.config.token_signing_key;
+            let claims = verify_resend_token(key, token, now).ok_or_else(invalid)?;
+            (claims.user_id, claims.email, claims.issued_at)
+        }
+        (None, Some(token)) => {
+            let link = Uuid::parse_str(token).map_err(|_| invalid())?;
+            let link = state
+                .store
+                .find_email_verification_token(&link.to_string())
+                .await?
+                .filter(|link| {
+                    now - link.created_at
+                        <= ChronoDuration::days(VERIFICATION_EMAIL_RESEND_MAX_LINK_AGE_DAYS)
+                })
+                .ok_or_else(invalid)?;
+            (link.user_id, link.email, link.created_at)
+        }
+        _ => return Err(invalid()),
+    };
+    let user = state
+        .store
+        .find_user_by_id(&user_id)
+        .await?
+        .filter(|user| !user.password_hash.is_empty() && user.email.eq_ignore_ascii_case(&email))
+        .ok_or_else(invalid)?;
+    if user.is_blocked {
+        return Err(AuthError::BadData(USER_BLOCKED_MESSAGE.to_string()));
+    }
+    let reply = |sent, verified, retry| Json(resend_reply(sent, verified, retry)).into_response();
+    if user.is_email_verified {
+        return Ok(reply(false, true, 0));
+    }
+    let window = ChronoDuration::seconds(VERIFICATION_EMAIL_RESEND_WINDOW_SECONDS);
+    let since = issued_at.min(now - window);
+    let limit = VERIFICATION_EMAIL_RESEND_HISTORY_LIMIT;
+    let sent = state
+        .store
+        .email_verification_send_times(&user.id, since, limit)
+        .await?;
+    match evaluate(&sent, issued_at, now) {
+        ResendDecision::CredentialExhausted => return Err(invalid()),
+        ResendDecision::CoolingDown {
+            retry_after_seconds,
+        } => return Ok(reply(false, false, retry_after_seconds)),
+        ResendDecision::Allowed => {}
+    }
+    // The claim: whoever sets the fence sends; it is ours alone, so only
+    // this request can take it away again.
+    let cooldown = VERIFICATION_EMAIL_RESEND_COOLDOWN_SECONDS;
+    let fence = format!("{VERIFICATION_EMAIL_RESEND_FENCE_NAMESPACE}-{}", user.id);
+    let claim = Uuid::new_v4().to_string();
+    let value = json!({ "claimedAt": now.timestamp_millis(), "claim": claim }).to_string();
+    let held = Duration::from_secs(cooldown.unsigned_abs());
+    let unavailable = |_: AuthError| {
+        let (_, message) = IdentityRateLimitBucket::VerificationEmailResend.refusal_messages();
+        AuthError::ServiceUnavailable(message.to_string())
+    };
+    let claimed = state.challenges.set_nx(&fence, value, held).await;
+    if !claimed.map_err(unavailable)? {
+        return Ok(reply(false, false, cooldown));
+    }
+    if let Err(error) = send_verification_email(&state, &user).await {
+        // Nothing went, so nobody waits for it: best effort, as the fence
+        // runs out on its own.
+        let owned = [("claim", claim.as_str())];
+        if let Err(release) = state.challenges.take_if_json_matches(&fence, &owned).await {
+            tracing::error!(%release, "The verification email fence was not released.");
+        }
+        return Err(error);
+    }
+    tracing::info!(user_id = %user.id, "Verification email resent");
+    Ok(reply(true, false, cooldown))
 }
 
 async fn handle_refresh_token(
