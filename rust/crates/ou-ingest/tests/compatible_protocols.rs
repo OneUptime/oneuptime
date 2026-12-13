@@ -246,29 +246,31 @@ async fn splunk_hec_events_raw_health_errors_and_shed() -> TestResult {
     let hjson: Value = serde_json::from_slice(&b)?;
     assert_eq!(hjson["code"], 17);
 
-    // 2. Auth errors: missing -> 401 code 2, wrong -> 403 code 4
-    let (st, _, b) = send(
-        &app,
-        Request::builder()
+    // 2. Key refusals are the ingest guard's, as in Node: not HEC's own
+    // "Token is required" or "Invalid token".
+    for (auth, message) in [
+        (
+            None,
+            "Missing ingestion token. Send your OneUptime telemetry ingestion key in the x-oneuptime-token header.",
+        ),
+        (
+            Some("Splunk bad-key"),
+            "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header.",
+        ),
+    ] {
+        let mut req = Request::builder()
             .method(Method::POST)
-            .uri("/services/collector/event")
-            .body(Body::from(r#"{"event":"hi"}"#))?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::UNAUTHORIZED);
-    assert_eq!(serde_json::from_slice::<Value>(&b)?["code"], 2);
-
-    let (st, _, b) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/services/collector/event")
-            .header("authorization", "Splunk bad-key")
-            .body(Body::from(r#"{"event":"hi"}"#))?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
-    assert_eq!(serde_json::from_slice::<Value>(&b)?["code"], 4);
+            .uri("/services/collector/event");
+        if let Some(auth) = auth {
+            req = req.header("authorization", auth);
+        }
+        let (st, _, b) = send(&app, req.body(Body::from(r#"{"event":"hi"}"#))?).await?;
+        assert_eq!(
+            (st, serde_json::from_slice::<Value>(&b)?),
+            (StatusCode::UNAUTHORIZED, json!({ "message": message })),
+            "{auth:?}"
+        );
+    }
 
     // 3. Concatenated JSON log + metric events on /services/collector/event/1.0
     let concat_body = concat!(
@@ -426,7 +428,8 @@ async fn datadog_all_14_endpoints_and_root_dd_api_key_guard() -> TestResult {
     assert_eq!(send(&app, req).await?.0, StatusCode::ACCEPTED);
     assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 4);
 
-    // 5. Validate (200 valid & 403 invalid), intake, metadata, stats
+    // 5. Validate (200 valid; refused by the ingest guard, in its words),
+    // intake, metadata, stats
     let (st, _, b) = send(
         &app,
         Request::builder()
@@ -438,15 +441,29 @@ async fn datadog_all_14_endpoints_and_root_dd_api_key_guard() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(serde_json::from_slice::<Value>(&b)?["valid"], true);
 
-    let (st, _, _) = send(
-        &app,
-        Request::builder()
-            .uri("/datadog/api/v1/validate")
-            .header("dd-api-key", "wrong")
-            .body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    for (key, status, message) in [
+        (
+            Some("wrong"),
+            StatusCode::UNAUTHORIZED,
+            "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header.",
+        ),
+        (
+            None,
+            StatusCode::UNAUTHORIZED,
+            "Missing ingestion token. Send your OneUptime telemetry ingestion key in the x-oneuptime-token header.",
+        ),
+    ] {
+        let mut req = Request::builder().uri("/datadog/api/v1/validate");
+        if let Some(key) = key {
+            req = req.header("dd-api-key", key);
+        }
+        let (st, _, b) = send(&app, req.body(Body::empty())?).await?;
+        assert_eq!(
+            (st, serde_json::from_slice::<Value>(&b)?),
+            (status, json!({ "message": message })),
+            "{key:?}"
+        );
+    }
 
     for (uri, expected) in [
         ("/datadog/intake", StatusCode::ACCEPTED),
@@ -849,19 +866,73 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
         .0,
         StatusCode::ACCEPTED
     );
-    assert_eq!(
-        send(
+    // Bodies Datadog's intake cannot read, refused as Node's DatadogIntake
+    // refuses them: 400 and Datadog's own {"errors": [...]}.
+    for (uri, body, error) in [
+        (
+            "/datadog/api/v1/check_run",
+            "123",
+            "The body is not a Datadog check run, nor an array of them.",
+        ),
+        (
+            "/datadog/api/v1/check_run",
+            "{nope",
+            "The body is not valid JSON.",
+        ),
+        (
+            "/datadog/api/v2/logs",
+            "42",
+            "The body is JSON, but neither a log nor an array of logs.",
+        ),
+        (
+            "/datadog/api/v2/logs",
+            "not json\n42\n",
+            "The body is not a JSON log, an array of logs, or NDJSON.",
+        ),
+    ] {
+        let (status, _, answer) = send(
             &app,
             Request::builder()
                 .method(Method::POST)
-                .uri("/datadog/api/v1/check_run")
+                .uri(uri)
                 .header("dd-api-key", "compat-edge-key")
-                .body(Body::from("123"))?,
+                .body(Body::from(body))?,
         )
-        .await?
-        .0,
-        StatusCode::ACCEPTED
-    );
+        .await?;
+        assert_eq!(
+            (status, serde_json::from_slice::<Value>(&answer)?),
+            (StatusCode::BAD_REQUEST, json!({ "errors": [error] })),
+            "{uri} {body}"
+        );
+    }
+    // NDJSON: a log or an array of them a line; a line that is neither is
+    // passed over, and a body of white space holds no logs.
+    let logs_before = buf.rows_for_table("LogItemV3").len();
+    for (body, kept) in [
+        (
+            "{\"message\":\"a\"}\nnot json\n[{\"message\":\"b\"},{\"message\":\"c\"}]\n",
+            3,
+        ),
+        (" \u{feff}\n\t", 0),
+    ] {
+        let before = buf.rows_for_table("LogItemV3").len();
+        let (status, _, _) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/datadog/api/v2/logs")
+                .header("dd-api-key", "compat-edge-key")
+                .body(Body::from(body))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body:?}");
+        assert_eq!(
+            buf.rows_for_table("LogItemV3").len() - before,
+            kept,
+            "{body:?}"
+        );
+    }
+    assert_eq!(buf.rows_for_table("LogItemV3").len() - logs_before, 3);
     // Datadog traces: tracerPayloads object with spans[] using traceId/spanId, and single span object
     assert_eq!(
         send(
@@ -1051,8 +1122,14 @@ async fn compatible_endpoints_read_the_ingestion_key_where_node_does() -> TestRe
     let (state, store, _, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", KEY));
     let app = compatible::router(state);
-    let missing = Some("Missing telemetry ingestion key.".to_string());
-    let invalid = Some("Invalid telemetry ingestion key.".to_string());
+    let missing = Some(
+        "Missing ingestion token. Send your OneUptime telemetry ingestion key in the x-oneuptime-token header."
+            .to_string(),
+    );
+    let invalid = Some(
+        "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header."
+            .to_string(),
+    );
 
     // Sentry: X-Sentry-Auth, else ?sentry_key=; OneUptime's header wins.
     let store_event = r#"{"event_id":"e1","message":"m"}"#;
@@ -1893,16 +1970,46 @@ async fn sentry_answers_with_the_event_id_node_gives() -> TestResult {
     .await?;
     assert_eq!(id_of(&bytes)?, "000000000000000000000000000000ff");
 
-    // The store endpoint: an object's id or a new one; JSON that is not an
-    // object holds no event, and is answered {}.
+    // The store endpoint: an object's id or a new one; a body that is not a
+    // JSON object is refused as Node's translator refuses it, in Sentry's
+    // own {"detail"}, and nothing is kept.
     let (_, _, bytes) = send(&app, post("store", r#"{"message":"m"}"#.to_string())?).await?;
     assert!(is_new_id(&id_of(&bytes)?));
     let logs_before = buffer.rows_for_table("LogItemV3").len();
-    let (status, _, bytes) = send(&app, post("store", "[1]".to_string())?).await?;
-    assert_eq!(
-        (status, serde_json::from_slice::<Value>(&bytes)?),
-        (StatusCode::OK, json!({}))
-    );
+    for body in ["[1]", "42", "{not json"] {
+        let (status, _, bytes) = send(&app, post("store", body.to_string())?).await?;
+        assert_eq!(
+            (status, serde_json::from_slice::<Value>(&bytes)?),
+            (
+                StatusCode::BAD_REQUEST,
+                json!({ "detail": "The body is not a JSON event." })
+            ),
+            "{body}"
+        );
+    }
     assert_eq!(buffer.rows_for_table("LogItemV3").len(), logs_before);
+
+    // An envelope it cannot read, refused in Node's words.
+    for (envelope, detail) in [
+        (
+            "[]\n{\"type\":\"event\"}\n{}\n",
+            "The envelope header (its first line) is not a JSON object.",
+        ),
+        (
+            "{}\n{\"type\":\"event\"}\n{}\n[1]\n{}\n",
+            "The header of item 2 is not a JSON object.",
+        ),
+        (
+            "{}\n{\"type\":\"event\",\"length\":99}\n{}\n",
+            "Item 1 says it is 99 bytes long, past the end of the envelope.",
+        ),
+    ] {
+        let (status, _, bytes) = send(&app, post("envelope", envelope.to_string())?).await?;
+        assert_eq!(
+            (status, serde_json::from_slice::<Value>(&bytes)?),
+            (StatusCode::BAD_REQUEST, json!({ "detail": detail })),
+            "{envelope}"
+        );
+    }
     Ok(())
 }

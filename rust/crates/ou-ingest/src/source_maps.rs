@@ -4,12 +4,12 @@
 //! matching `@jridgewell/trace-mapping` output byte-for-byte.
 
 use crate::auth::{
-    authenticate_telemetry_token, read_oneuptime_token, TelemetryAuthPolicy, TelemetryKeyStore,
+    authenticate_telemetry_token, read_oneuptime_token, TelemetryIngestSurface, TelemetryKeyStore,
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
-    decode_http_body, extract_bearer_token, header_str, json_error, parse_multipart_form,
-    sha256_hex, WireCodecError,
+    decode_http_body, extract_bearer_token, header_str, json_error, json_refusal,
+    parse_multipart_form, sha256_hex, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
@@ -867,9 +867,9 @@ async fn upload_source_maps(
     let token = read_oneuptime_token(&headers).or_else(|| extract_bearer_token(&headers));
     let policy = match authenticate_telemetry_token(
         state.key_store.as_ref(),
+        &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
-        None,
+        TelemetryIngestSurface::SourceMap,
     )
     .await
     {
@@ -881,27 +881,27 @@ async fn upload_source_maps(
     {
         Ok(b) => b,
         Err(WireCodecError::TooLarge { max_bytes }) => {
-            return json_error(
+            return json_refusal(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 format!("Upload exceeds {max_bytes} bytes."),
             )
         }
-        Err(err) => return json_error(StatusCode::BAD_REQUEST, err.to_string()),
+        Err(err) => return json_refusal(StatusCode::BAD_REQUEST, err.to_string()),
     };
 
     let ct = header_str(&headers, "content-type").unwrap_or("");
     let parsed = match parse_multipart_form(ct, &decoded, state.max_files_per_request) {
         Ok(mp) => mp,
         Err(WireCodecError::TooLarge { .. }) => {
-            return json_error(
+            return json_refusal(
                 StatusCode::BAD_REQUEST,
                 format!(
-                    "At most {} source maps can be uploaded in one request.",
-                    state.max_files_per_request
+                    "At most {} source maps can be uploaded in one request. Split the upload across requests — up to {} maps are kept per release.",
+                    state.max_files_per_request, state.max_maps_per_release
                 ),
             )
         }
-        Err(err) => return json_error(StatusCode::BAD_REQUEST, err.to_string()),
+        Err(err) => return json_refusal(StatusCode::BAD_REQUEST, err.to_string()),
     };
 
     let service_name = parsed.field("serviceName").unwrap_or("").trim().to_string();
@@ -911,33 +911,33 @@ async fn upload_source_maps(
         .trim()
         .to_string();
     if service_name.is_empty() {
-        return json_error(
+        return json_refusal(
             StatusCode::BAD_REQUEST,
             "serviceName is required. Send the same value as the service.name OpenTelemetry resource attribute.",
         );
     }
     if service_version.is_empty() {
-        return json_error(
+        return json_refusal(
             StatusCode::BAD_REQUEST,
             "serviceVersion is required. Send the same value as the service.version OpenTelemetry resource attribute.",
         );
     }
     // Lengths count UTF-16 units, as Node's `.length` does.
     if service_name.encode_utf16().count() > MAX_SHORT_TEXT_LEN {
-        return json_error(
+        return json_refusal(
             StatusCode::BAD_REQUEST,
             format!("serviceName must be at most {MAX_SHORT_TEXT_LEN} characters."),
         );
     }
     if service_version.encode_utf16().count() > MAX_SHORT_TEXT_LEN {
-        return json_error(
+        return json_refusal(
             StatusCode::BAD_REQUEST,
             format!("serviceVersion must be at most {MAX_SHORT_TEXT_LEN} characters."),
         );
     }
 
     if parsed.files.is_empty() {
-        return json_error(
+        return json_refusal(
             StatusCode::BAD_REQUEST,
             "No source map files were uploaded. Attach at least one .map file as a multipart file part.",
         );
@@ -945,7 +945,7 @@ async fn upload_source_maps(
 
     let explicit_bundle = parsed.field("bundlePath").unwrap_or("").trim().to_string();
     if !explicit_bundle.is_empty() && parsed.files.len() > 1 {
-        return json_error(
+        return json_refusal(
             StatusCode::BAD_REQUEST,
             "bundlePath can only be used when uploading a single file. For multiple files, name each file after its bundle (for example main.a8f1b2.js.map).",
         );
@@ -962,25 +962,25 @@ async fn upload_source_maps(
             bundle_path_from_filename(&file.file_name)
         };
         if bundle_path.is_empty() {
-            return json_error(
+            return json_refusal(
                 StatusCode::BAD_REQUEST,
                 "Could not determine the bundle path for an uploaded file. Name the file after its bundle (for example main.a8f1b2.js.map) or pass a bundlePath field.",
             );
         }
         if bundle_path.encode_utf16().count() > MAX_BUNDLE_PATH_LEN {
-            return json_error(
+            return json_refusal(
                 StatusCode::BAD_REQUEST,
                 format!("Bundle path must be at most {MAX_BUNDLE_PATH_LEN} characters."),
             );
         }
         if file.bytes.is_empty() {
-            return json_error(
+            return json_refusal(
                 StatusCode::BAD_REQUEST,
                 format!("Uploaded file for bundle {bundle_path} is empty."),
             );
         }
         if file.bytes.len() > state.max_file_size_bytes {
-            return json_error(
+            return json_refusal(
                 StatusCode::BAD_REQUEST,
                 format!(
                     "Source map for bundle {bundle_path} is too large. The maximum size is {max_megabytes} MB."
@@ -989,7 +989,7 @@ async fn upload_source_maps(
         }
         let content = String::from_utf8_lossy(&file.bytes).into_owned();
         if content.len() > state.max_file_size_bytes {
-            return json_error(
+            return json_refusal(
                 StatusCode::BAD_REQUEST,
                 format!(
                     "Source map for bundle {bundle_path} is too large after decoding. The maximum size is {max_megabytes} MB."
@@ -997,7 +997,7 @@ async fn upload_source_maps(
             );
         }
         if let Err(msg) = validate_source_map_content(&content) {
-            return json_error(
+            return json_refusal(
                 StatusCode::BAD_REQUEST,
                 format!("File for bundle {bundle_path} is not a valid source map: {msg}"),
             );
@@ -1007,7 +1007,7 @@ async fn upload_source_maps(
     // Node checks for a repeated bundle once every file is valid.
     let mut seen_paths = HashSet::new();
     if let Some((bundle_path, _)) = validated.iter().find(|(p, _)| !seen_paths.insert(p)) {
-        return json_error(
+        return json_refusal(
             StatusCode::BAD_REQUEST,
             format!("Bundle {bundle_path} appears more than once in this request."),
         );
@@ -1032,7 +1032,7 @@ async fn upload_source_maps(
             combined.insert(bp.clone());
         }
         if combined.len() > state.max_maps_per_release {
-            return json_error(
+            return json_refusal(
                 StatusCode::BAD_REQUEST,
                 format!(
                     "This release already has {} source maps and this upload would take it past the limit of {} per release. Delete unused maps, use a new serviceVersion, or raise SOURCE_MAP_MAX_MAPS_PER_RELEASE.",
@@ -1055,14 +1055,15 @@ async fn upload_source_maps(
         // Node keeps the map in Postgres, and a failure there reaches its
         // error handler; here it goes to the blob store, and a failure is
         // answered 503 so the uploader sends it again.
-        if let Err(err) = state
+        if state
             .blob_store
             .put(&blob_key, Bytes::from(content.into_bytes()))
             .await
+            .is_err()
         {
-            return json_error(
+            return json_refusal(
                 StatusCode::SERVICE_UNAVAILABLE,
-                format!("Failed to persist source map to blob store: {err}"),
+                UNEXPLAINED_SERVER_ERROR_MESSAGE,
             );
         }
         saved_metas.push(StoredSourceMapMeta {

@@ -6,13 +6,13 @@
 //! - Sentry (`POST /sentry/api/{sentryProjectId}/{envelope,store}`)
 
 use crate::auth::{
-    authenticate_http, authenticate_telemetry_token, check_signal_shed_429, IngestSignal,
-    TelemetryAuthPolicy, TelemetryState,
+    authenticate_http, check_signal_shed_429, shed_message, shed_refusal, IngestSignal,
+    TelemetryIngestSurface, TelemetryState,
 };
 use crate::secondary::{severity_number_from_text, LARGE_BODY_LIMIT};
 use crate::wire::{
-    decode_body_http, header_str, json_error, json_error_with_retry_after, snappy_decompress,
-    write_ch_rows, write_rows_http, ProtoReader, WireCodecError,
+    decode_body_http, header_str, snappy_decompress, write_ch_rows, write_rows_http, ProtoReader,
+    WireCodecError,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -259,16 +259,18 @@ async fn prometheus_remote_write(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::PrometheusRemoteWrite,
     )
     .await?;
 
-    // Prometheus retries 503 with Retry-After as text/plain (not 429).
+    // Prometheus retries a 503 with Retry-After, so the refusal is that, in
+    // text, as Node's remote-write route answers it (not 429).
     if let Some(retry) = state.shedding.shed_retry_after(IngestSignal::Metrics) {
+        let retry = retry.max(1);
         let mut resp = (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            "OneUptime is temporarily busy; retry remote write.",
+            shed_message(IngestSignal::Metrics, retry),
         )
             .into_response();
         resp.headers_mut()
@@ -517,14 +519,10 @@ async fn loki_push(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Loki,
     )
     .await?;
-    check_signal_shed_429(
-        &state.shedding,
-        IngestSignal::Logs,
-        "Loki log ingestion is temporarily throttled.",
-    )?;
+    check_signal_shed_429(&state.shedding, IngestSignal::Logs)?;
 
     let ct = header_str(&headers, "content-type")
         .unwrap_or("application/json")
@@ -965,26 +963,20 @@ fn splunk_shed_response(retry_after: u64) -> Response {
     resp
 }
 
+/// HEC's key, checked as every ingest route's is (`TelemetryIngest`): Node
+/// moves it to x-oneuptime-token and refuses it in the guard's own words.
 async fn authenticate_splunk(
     state: &TelemetryState,
     headers: &HeaderMap,
 ) -> Result<crate::auth::TelemetryKeyPolicy, Response> {
     let token = compatible_key(headers, SPLUNK_KEY_SCHEMES);
-    if token.as_deref().map(str::trim).unwrap_or("").is_empty() {
-        return Err(splunk_json(
-            StatusCode::UNAUTHORIZED,
-            "Token is required",
-            2,
-        ));
-    }
-    authenticate_telemetry_token(
+    authenticate_http(
         state.key_store.as_ref(),
+        headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
-        None,
+        TelemetryIngestSurface::SplunkHec,
     )
     .await
-    .map_err(|_| splunk_json(StatusCode::FORBIDDEN, "Invalid token", 4))
 }
 
 async fn splunk_hec_health() -> Response {
@@ -1308,28 +1300,13 @@ async fn datadog_logs(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_signal_shed_429(
-        &state.shedding,
-        IngestSignal::Logs,
-        "Datadog logs throttled.",
-    )?;
+    check_signal_shed_429(&state.shedding, IngestSignal::Logs)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid Datadog logs JSON."))?;
-    let entries: Vec<Value> = match val {
-        Value::Array(arr) => arr,
-        Value::Object(_) => vec![val],
-        _ => {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "Expected JSON object or array.",
-            ))
-        }
-    };
+    let entries = datadog_log_entries(&decoded)?;
     let now_iso = Utc::now().to_rfc3339();
     let rows: Vec<Value> = entries
         .into_iter()
@@ -1386,14 +1363,10 @@ async fn datadog_series_v1(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_signal_shed_429(
-        &state.shedding,
-        IngestSignal::Metrics,
-        "Datadog metrics throttled.",
-    )?;
+    check_signal_shed_429(&state.shedding, IngestSignal::Metrics)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let rows = datadog_series_rows(&policy.project_id, &decoded, DatadogSeriesVersion::V1)?;
@@ -1416,14 +1389,10 @@ async fn datadog_series_v2(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_signal_shed_429(
-        &state.shedding,
-        IngestSignal::Metrics,
-        "Datadog metrics throttled.",
-    )?;
+    check_signal_shed_429(&state.shedding, IngestSignal::Metrics)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let rows = datadog_series_rows(&policy.project_id, &decoded, DatadogSeriesVersion::V2)?;
@@ -1445,6 +1414,53 @@ enum DatadogSeriesVersion {
 /// A Datadog failure as Node answers one: `{"errors": [message]}`.
 fn datadog_error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "errors": [message] }))).into_response()
+}
+
+/// The entries of a Datadog log body, as Node's `DatadogIntake.parseLogBody`
+/// reads one: a JSON array of logs, or one log; else newline-delimited JSON,
+/// a log or an array of them a line, where a line that is neither is passed
+/// over, unless no line is. An empty body holds no logs.
+fn datadog_log_entries(body: &[u8]) -> Result<Vec<Value>, Response> {
+    let text = String::from_utf8_lossy(body);
+    if text.trim_matches(js_is_space).is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Ok(document) = serde_json::from_str::<Value>(&text) {
+        return match document {
+            Value::Array(entries) => Ok(entries),
+            Value::Object(_) => Ok(vec![document]),
+            _ => Err(datadog_error(
+                StatusCode::BAD_REQUEST,
+                "The body is JSON, but neither a log nor an array of logs.",
+            )),
+        };
+    }
+    let mut entries = Vec::new();
+    let mut readable = 0usize;
+    for line in text
+        .split('\n')
+        .map(|line| line.trim_matches(js_is_space))
+        .filter(|line| !line.is_empty())
+    {
+        match serde_json::from_str::<Value>(line) {
+            Ok(Value::Array(logs)) => {
+                readable += 1;
+                entries.extend(logs);
+            }
+            Ok(log @ Value::Object(_)) => {
+                readable += 1;
+                entries.push(log);
+            }
+            _ => {}
+        }
+    }
+    if readable == 0 {
+        return Err(datadog_error(
+            StatusCode::BAD_REQUEST,
+            "The body is not a JSON log, an array of logs, or NDJSON.",
+        ));
+    }
+    Ok(entries)
 }
 
 /// The `MetricItemV3` rows of a JSON series payload, as Node's
@@ -1632,7 +1648,7 @@ async fn datadog_sketches(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Datadog,
     )
     .await?;
 
@@ -1675,17 +1691,22 @@ async fn datadog_check_run(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Datadog,
     )
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let val: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid check_run JSON."))?;
+        .map_err(|_| datadog_error(StatusCode::BAD_REQUEST, "The body is not valid JSON."))?;
     let checks: Vec<Value> = match val {
         Value::Array(arr) => arr,
         Value::Object(_) => vec![val],
-        _ => Vec::new(),
+        _ => {
+            return Err(datadog_error(
+                StatusCode::BAD_REQUEST,
+                "The body is not a Datadog check run, nor an array of them.",
+            ))
+        }
     };
     let now_iso = Utc::now().to_rfc3339();
     let rows: Vec<Value> = checks
@@ -1716,23 +1737,21 @@ async fn datadog_check_run(
     Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response())
 }
 
-async fn datadog_validate(State(state): State<TelemetryState>, headers: HeaderMap) -> Response {
+/// The Agent's key check: `{ valid: true }` behind the ingest guard, whose
+/// refusals are its own.
+async fn datadog_validate(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
     let token = extract_datadog_token(&headers, false);
-    match authenticate_telemetry_token(
+    authenticate_http(
         state.key_store.as_ref(),
+        &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
-        None,
+        TelemetryIngestSurface::Datadog,
     )
-    .await
-    {
-        Ok(_) => (StatusCode::OK, Json(json!({ "valid": true }))).into_response(),
-        Err(_) => (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "errors": ["Invalid API key"] })),
-        )
-            .into_response(),
-    }
+    .await?;
+    Ok((StatusCode::OK, Json(json!({ "valid": true }))).into_response())
 }
 
 async fn datadog_accept_metadata(
@@ -1744,7 +1763,7 @@ async fn datadog_accept_metadata(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Datadog,
     )
     .await?;
     Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response())
@@ -1759,7 +1778,7 @@ async fn datadog_accept_stats(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Datadog,
     )
     .await?;
     Ok((StatusCode::OK, Json(json!({}))).into_response())
@@ -1839,14 +1858,10 @@ async fn handle_datadog_traces(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_signal_shed_429(
-        &state.shedding,
-        IngestSignal::Traces,
-        "Datadog traces throttled.",
-    )?;
+    check_signal_shed_429(&state.shedding, IngestSignal::Traces)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -2022,25 +2037,22 @@ async fn sentry_envelope(
         state.key_store.as_ref(),
         &headers,
         key.as_deref(),
-        TelemetryAuthPolicy::SENTRY,
+        TelemetryIngestSurface::Sentry,
     )
     .await?;
 
-    if let (Some(r_traces), Some(r_logs)) = (
+    // Refused only while every signal it may carry is shed, in the first's
+    // words, as Node's guard refuses a route that names several.
+    if let (Some(r_traces), Some(_)) = (
         state.shedding.shed_retry_after(IngestSignal::Traces),
         state.shedding.shed_retry_after(IngestSignal::Logs),
     ) {
-        return Err(json_error_with_retry_after(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Sentry ingestion is temporarily throttled.",
-            r_traces.max(r_logs),
-        ));
+        return Err(shed_refusal(IngestSignal::Traces, r_traces));
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let (event_id, exc_rows, span_rows, log_rows) =
-        parse_sentry_envelope(&policy.project_id, &decoded)
-            .map_err(|msg| json_error(StatusCode::BAD_REQUEST, msg))?;
+        parse_sentry_envelope(&policy.project_id, &decoded).map_err(sentry_failure)?;
 
     write_sentry_rows(&state, &exc_rows, &span_rows, &log_rows).await?;
 
@@ -2062,17 +2074,15 @@ async fn sentry_store(
         state.key_store.as_ref(),
         &headers,
         key.as_deref(),
-        TelemetryAuthPolicy::SENTRY,
+        TelemetryIngestSurface::Sentry,
     )
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let ev: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid Sentry store JSON."))?;
-    // A body that is JSON but not an object holds no event, as in Node.
-    if !ev.is_object() {
-        return Ok(sentry_answer(None));
-    }
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| sentry_failure("The body is not a JSON event.".to_string()))?;
     let event_id = sentry_event_id_or_new(&ev);
 
     let mut exc_rows = Vec::new();
@@ -2093,6 +2103,13 @@ async fn sentry_store(
 
 /// Node's answer to a Sentry request taken: the event's id, or nothing
 /// when the request held no event.
+/// A body Sentry's endpoints cannot read, answered as Node answers its
+/// translator's `SentryEnvelopeError`: 400 with `{ "detail": ... }`, which
+/// Sentry's SDKs log.
+fn sentry_failure(detail: String) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({ "detail": detail }))).into_response()
+}
+
 fn sentry_answer(event_id: Option<String>) -> Response {
     let body = event_id.map_or_else(|| json!({}), |id| json!({ "id": id }));
     (StatusCode::OK, Json(body)).into_response()
@@ -2128,7 +2145,9 @@ fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelop
         .position(|&b| b == b'\n')
         .unwrap_or(bytes.len());
     let env_hdr: Value = serde_json::from_slice(&bytes[..first_nl])
-        .map_err(|_| "Malformed Sentry envelope header JSON.".to_string())?;
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| "The envelope header (its first line) is not a JSON object.".to_string())?;
     // The envelope's id; else the first event's, as Node answers.
     let mut event_id = sentry_event_id(env_hdr.get("event_id"));
 
@@ -2137,6 +2156,8 @@ fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelop
     let mut log_rows = Vec::new();
 
     let mut pos = (first_nl + 1).min(bytes.len());
+    // Items read so far: Node's refusals name an item by its number.
+    let mut item_number = 0usize;
     while pos < bytes.len() {
         while pos < bytes.len() && (bytes[pos] == b'\n' || bytes[pos] == b'\r') {
             pos += 1;
@@ -2148,8 +2169,11 @@ fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelop
             .iter()
             .position(|&b| b == b'\n')
             .map_or(bytes.len(), |i| pos + i);
+        item_number += 1;
         let item_hdr: Value = serde_json::from_slice(&bytes[pos..hdr_end])
-            .map_err(|_| "Malformed Sentry envelope item header.".to_string())?;
+            .ok()
+            .filter(Value::is_object)
+            .ok_or_else(|| format!("The header of item {item_number} is not a JSON object."))?;
         pos = (hdr_end + 1).min(bytes.len());
 
         let item_type = item_hdr.get("type").and_then(Value::as_str).unwrap_or("");
@@ -2159,7 +2183,11 @@ fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelop
                 .ok()
                 .and_then(|len| pos.checked_add(len))
                 .filter(|&e| e <= bytes.len())
-                .ok_or_else(|| "Sentry item payload truncated.".to_string())?;
+                .ok_or_else(|| {
+                    format!(
+                        "Item {item_number} says it is {len} bytes long, past the end of the envelope."
+                    )
+                })?;
             let slice = &bytes[pos..end];
             pos = end;
             slice

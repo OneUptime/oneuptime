@@ -946,21 +946,48 @@ pub fn json_error_with_retry_after(
     resp
 }
 
-/// Maps a [`WireCodecError`] into a standard JSON HTTP error response.
+/// What Node answers a failure nothing explains, with no request reference
+/// to give (`UNEXPLAINED_ERROR_MESSAGES.server`): the cause stays out of the
+/// answer.
+pub const UNEXPLAINED_SERVER_ERROR_MESSAGE: &str =
+    "The server ran into a problem it could not explain, so this did not finish. Try again in a moment.";
+
+/// A refusal after the key check, answered as Node's error handler answers
+/// a route's `next(err)`: `{ "error": ... }`.
+pub fn json_refusal(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": message.into() }))).into_response()
+}
+
+/// [`json_refusal`] with a `Retry-After` header.
+pub fn json_refusal_with_retry_after(
+    status: StatusCode,
+    message: impl Into<String>,
+    retry_after_seconds: u64,
+) -> Response {
+    let mut resp = json_refusal(status, message);
+    resp.headers_mut().insert(
+        header::RETRY_AFTER,
+        HeaderValue::from(retry_after_seconds.max(1)),
+    );
+    resp
+}
+
+/// Maps a [`WireCodecError`] into the refusal of a body, `{ "error": ... }`
+/// as Node's error handler answers its body readers' refusals.
 pub fn map_wire_codec_error(err: WireCodecError) -> Response {
     match err {
-        WireCodecError::TooLarge { max_bytes } => json_error(
+        WireCodecError::TooLarge { max_bytes } => json_refusal(
             StatusCode::PAYLOAD_TOO_LARGE,
             format!("Payload exceeds maximum size of {max_bytes} bytes."),
         ),
-        WireCodecError::UnsupportedEncoding(enc) => json_error(
+        WireCodecError::UnsupportedEncoding(enc) => json_refusal(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             format!("Unsupported Content-Encoding: {enc}."),
         ),
         WireCodecError::Buffer(_) => {
-            json_error_with_retry_after(StatusCode::SERVICE_UNAVAILABLE, "Ingest buffer busy.", 5)
+            json_refusal_with_retry_after(StatusCode::SERVICE_UNAVAILABLE, "Ingest buffer busy.", 5)
         }
-        other => json_error(StatusCode::BAD_REQUEST, other.to_string()),
+        other => json_refusal(StatusCode::BAD_REQUEST, other.to_string()),
     }
 }
 

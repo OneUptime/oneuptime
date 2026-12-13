@@ -2,17 +2,24 @@
 //! buffer abstractions for `ou-ingest`.
 
 use crate::dsym::DsymStore;
-use crate::wire::{ct_eq_bytes, header_str, json_error, json_error_with_retry_after, sha256_hex};
+use crate::wire::{ct_eq_bytes, header_str, json_error, sha256_hex};
 use async_trait::async_trait;
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
-use chrono::{DateTime, Utc};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
-use ou_telemetry::auth::OriginAllowList;
+pub use ou_telemetry::auth::TelemetryIngestSurface;
+use ou_telemetry::auth::{
+    browser_key_origin_refusal, browser_key_surface_refusal_message, mobile_key_refusal_message,
+    resolve_telemetry_client_origin, DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
+    INVALID_INGESTION_TOKEN_MESSAGE, MISSING_INGESTION_TOKEN_MESSAGE,
+};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -31,7 +38,7 @@ pub enum KeyType {
     Server,
     /// Public browser key (only allowed on OTLP, Session Replay, and Sentry).
     Browser,
-    /// Mobile SDK key (allowed on OTLP, Session Replay, and Sentry).
+    /// Mobile SDK key (only allowed on OTLP and its own app's Session Replay).
     Mobile,
 }
 
@@ -50,12 +57,11 @@ pub struct TelemetryKeyPolicy {
     pub enabled: bool,
     /// Whether the key has expired (expired -> HTTP 401).
     pub expired: bool,
-    /// Optional pinned service name (disallowed on OpAMP host management).
+    /// Optional pinned service name: refused on OpAMP host management, and
+    /// the one app a mobile key may send session replays for.
     pub pinned_service_name: Option<String>,
-    /// Allowed browser origins (empty means any origin).
+    /// Allowed browser origins (empty admits none).
     pub allowed_origins: Vec<String>,
-    /// Optional pinned mobile app identifier (e.g. `com.example.app`).
-    pub pinned_mobile_app_id: Option<String>,
     /// Optional Vercel webhook signing secret associated with this key.
     pub vercel_webhook_secret: Option<String>,
 }
@@ -72,7 +78,6 @@ impl std::fmt::Debug for TelemetryKeyPolicy {
             .field("expired", &self.expired)
             .field("pinned_service_name", &self.pinned_service_name)
             .field("allowed_origins", &self.allowed_origins)
-            .field("pinned_mobile_app_id", &self.pinned_mobile_app_id)
             .field(
                 "vercel_webhook_secret",
                 &self.vercel_webhook_secret.as_ref().map(|_| REDACTED),
@@ -97,7 +102,6 @@ impl TelemetryKeyPolicy {
             expired: false,
             pinned_service_name: None,
             allowed_origins: Vec::new(),
-            pinned_mobile_app_id: None,
             vercel_webhook_secret: None,
         }
     }
@@ -254,68 +258,6 @@ impl GcpOidcVerifier for BasicJwtOidcVerifier {
 /// What a credential is printed as.
 pub(crate) const REDACTED: &str = "[redacted]";
 
-/// Auth validation requirements for a telemetry ingest route.
-#[derive(Debug, Clone, Copy)]
-pub struct TelemetryAuthPolicy {
-    /// Whether Browser keys are permitted on this surface.
-    pub allow_browser_key: bool,
-    /// Whether Mobile keys are permitted on this surface.
-    pub allow_mobile_key: bool,
-    /// Whether keys pinned to a single service are refused (e.g. OpAMP).
-    pub forbid_pinned_service: bool,
-    /// What Node's refusals call the surface (`getIngestSurfaceReadableName`).
-    pub surface_name: &'static str,
-}
-
-/// `TelemetryIngest.getOriginRefusalMessage`: a browser key's request with no Origin.
-pub const BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE: &str = "This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.";
-
-/// `getMobileKeyRefusalMessage`: a mobile key's request sent from a web page.
-pub const MOBILE_KEY_FROM_WEB_PAGE_MESSAGE: &str = "A mobile ingestion key cannot be used from a web page: this request sent an Origin header, which only a browser sends. Use a browser ingestion key in a web page.";
-
-impl TelemetryAuthPolicy {
-    /// Server-only ingest surface.
-    pub const SERVER_ONLY: Self = Self {
-        allow_browser_key: false,
-        allow_mobile_key: false,
-        forbid_pinned_service: false,
-        surface_name: "this ingest endpoint",
-    };
-
-    /// dSYM upload: server keys only.
-    pub const DSYM: Self = Self {
-        allow_browser_key: false,
-        allow_mobile_key: false,
-        forbid_pinned_service: false,
-        surface_name: "dSYM upload",
-    };
-
-    /// Browser + Mobile + Server surface (Session Replay).
-    pub const BROWSER_ALLOWED: Self = Self {
-        allow_browser_key: true,
-        allow_mobile_key: true,
-        forbid_pinned_service: false,
-        surface_name: "session replay ingest",
-    };
-
-    /// Browser + Server surface: Sentry, which a mobile key may not write to
-    /// (`MOBILE_ALLOWED_INGEST_SURFACES`).
-    pub const SENTRY: Self = Self {
-        allow_browser_key: true,
-        allow_mobile_key: false,
-        forbid_pinned_service: false,
-        surface_name: "Sentry ingest",
-    };
-
-    /// Unpinned Server key only (OpAMP host collector management).
-    pub const OPAMP: Self = Self {
-        allow_browser_key: false,
-        allow_mobile_key: false,
-        forbid_pinned_service: true,
-        surface_name: "this ingest endpoint",
-    };
-}
-
 /// Refusal returned when telemetry authentication fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthRefusal {
@@ -471,82 +413,65 @@ impl TelemetryKeyStore for InMemoryTelemetryKeyStore {
     }
 }
 
-/// Validates a presented telemetry token against `store` and `auth_policy`.
+/// Node's `TelemetryIngest.forSurface` key check: whether `token` may write
+/// to `surface`, refused in Node's order and words. A missing or unknown key
+/// is 401; a disabled one 422, checked first, so switching a leaked key off
+/// stops it whatever else is true of it; an expired one 401; and a browser
+/// or mobile key where it may not write, or from where it may not send, 422.
 pub async fn authenticate_telemetry_token(
     store: &dyn TelemetryKeyStore,
+    headers: &HeaderMap,
     token: Option<&str>,
-    auth_policy: TelemetryAuthPolicy,
-    origin: Option<&str>,
+    surface: TelemetryIngestSurface,
 ) -> Result<TelemetryKeyPolicy, AuthRefusal> {
     let raw = token.map(str::trim).unwrap_or("");
     if raw.is_empty() {
         return Err(AuthRefusal {
             status: StatusCode::UNAUTHORIZED,
-            message: "Missing telemetry ingestion key.".to_string(),
+            message: MISSING_INGESTION_TOKEN_MESSAGE.to_string(),
         });
     }
 
     let Some(policy) = store.find_key_by_secret(raw).await else {
         return Err(AuthRefusal {
             status: StatusCode::UNAUTHORIZED,
-            message: "Invalid telemetry ingestion key.".to_string(),
+            message: INVALID_INGESTION_TOKEN_MESSAGE.to_string(),
         });
     };
+
+    if !policy.enabled {
+        return Err(not_authorized(DISABLED_INGESTION_KEY_MESSAGE.to_string()));
+    }
 
     if policy.expired {
         return Err(AuthRefusal {
             status: StatusCode::UNAUTHORIZED,
-            message: "Telemetry ingestion key has expired.".to_string(),
+            message: EXPIRED_INGESTION_KEY_MESSAGE.to_string(),
         });
     }
 
-    if !policy.enabled {
-        return Err(AuthRefusal {
-            status: StatusCode::UNPROCESSABLE_ENTITY,
-            message: "Telemetry ingestion key is disabled.".to_string(),
-        });
-    }
-
-    // Node's TelemetryIngest middleware: a key published with a page or an
-    // app is held to where it may write and where it is sent from (422).
-    let origin = origin.map(str::trim).filter(|o| !o.is_empty());
-    let surface = auth_policy.surface_name;
+    // A key published with a page or an app is held to where it may write
+    // and where it is sent from.
     match policy.key_type {
         KeyType::Server => {}
-        KeyType::Browser if !auth_policy.allow_browser_key => {
-            return Err(not_authorized(format!(
-                "A browser ingestion key cannot be used for {surface}. Use a server ingestion key."
-            )));
-        }
         KeyType::Browser => {
-            // An empty allow list admits no origin (`OriginAllowList.matches`).
-            let Some(origin) = origin else {
-                return Err(not_authorized(
-                    BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE.to_string(),
-                ));
-            };
-            if !OriginAllowList::matches(origin, &policy.allowed_origins) {
-                return Err(not_authorized(format!(
-                    "Origin {origin} is not allowed for this browser ingestion key."
-                )));
+            if !surface.is_browser_allowed() {
+                return Err(not_authorized(browser_key_surface_refusal_message(surface)));
+            }
+            let origin = resolve_telemetry_client_origin(headers, surface, true);
+            if let Some(message) =
+                browser_key_origin_refusal(origin.as_deref(), &policy.allowed_origins)
+            {
+                return Err(not_authorized(message));
             }
         }
-        KeyType::Mobile if !auth_policy.allow_mobile_key => {
-            return Err(not_authorized(format!(
-                "A mobile ingestion key cannot be used for {surface}: it sends only a mobile app's OTLP traces, logs and metrics over HTTP, and its session replays. Use a server ingestion key here."
-            )));
+        KeyType::Mobile => {
+            if let Some(message) =
+                mobile_key_refusal_message(headers, surface, policy.pinned_service_name.as_deref())
+            {
+                return Err(not_authorized(message));
+            }
         }
-        KeyType::Mobile if origin.is_some() => {
-            return Err(not_authorized(MOBILE_KEY_FROM_WEB_PAGE_MESSAGE.to_string()));
-        }
-        KeyType::Mobile => {}
-    }
-
-    if auth_policy.forbid_pinned_service && policy.pinned_service_name.is_some() {
-        return Err(AuthRefusal {
-            status: StatusCode::UNPROCESSABLE_ENTITY,
-            message: "This telemetry ingestion key is pinned to a single service, so it cannot manage a host's collector. Use an unpinned server ingestion key.".to_string(),
-        });
     }
 
     Ok(policy)
@@ -568,33 +493,64 @@ pub fn read_oneuptime_token(headers: &HeaderMap) -> Option<String> {
         .map(ToString::to_string)
 }
 
-/// Authenticates a telemetry ingestion token for an HTTP handler, converting
-/// refusals directly into standard JSON HTTP error responses.
+/// Authenticates a telemetry ingestion token for an HTTP handler, a refusal
+/// answered as Node's `Response.sendErrorResponse` answers it: `{ message }`.
 pub async fn authenticate_http(
     store: &dyn TelemetryKeyStore,
     headers: &HeaderMap,
     token: Option<&str>,
-    auth_policy: TelemetryAuthPolicy,
+    surface: TelemetryIngestSurface,
 ) -> Result<TelemetryKeyPolicy, Response> {
-    authenticate_telemetry_token(store, token, auth_policy, header_str(headers, "origin"))
+    authenticate_telemetry_token(store, headers, token, surface)
         .await
         .map_err(|refusal| json_error(refusal.status, refusal.message))
 }
 
-/// Checks whether a telemetry signal is being shed and returns `429` with `Retry-After` if so.
+/// Node's refusal while OneUptime catches up with `signal`
+/// (`TelemetryIngestShedding`'s queue-full refusal, answered by
+/// `sendTelemetryIngestionBudgetRefusal` on a surface that is not OTLP):
+/// 429 with a Retry-After, and `{ error, message, resetsAt, retryAfterSeconds }`.
+pub fn shed_refusal(signal: IngestSignal, retry_after_seconds: u64) -> Response {
+    let retry_after_seconds = retry_after_seconds.max(1);
+    let message = shed_message(signal, retry_after_seconds);
+    let resets_at = i64::try_from(retry_after_seconds)
+        .ok()
+        .and_then(chrono::TimeDelta::try_seconds)
+        .and_then(|wait| Utc::now().checked_add_signed(wait))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC);
+    let mut resp = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({
+            "error": "queue-full",
+            "message": message,
+            "resetsAt": resets_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+            "retryAfterSeconds": retry_after_seconds,
+        })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_seconds));
+    resp
+}
+
+/// What Node's queue-full refusal says while OneUptime catches up with `signal`.
+pub fn shed_message(signal: IngestSignal, retry_after_seconds: u64) -> String {
+    format!(
+        "OneUptime's telemetry queue is nearly full, so it is not taking {} for now. Retry in {} seconds.",
+        signal.words(),
+        retry_after_seconds.max(1)
+    )
+}
+
+/// Refuses a request carrying `signal` while it is being shed ([`shed_refusal`]).
 pub fn check_signal_shed_429(
     shedding: &SheddingController,
     signal: IngestSignal,
-    message: &str,
 ) -> Result<(), Response> {
-    if let Some(retry) = shedding.shed_retry_after(signal) {
-        return Err(json_error_with_retry_after(
-            StatusCode::TOO_MANY_REQUESTS,
-            message,
-            retry,
-        ));
+    match shedding.shed_retry_after(signal) {
+        Some(retry) => Err(shed_refusal(signal, retry)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 // ============================================================================
@@ -614,6 +570,19 @@ pub enum IngestSignal {
     Profiles,
     /// Security events signal.
     SecurityEvents,
+}
+
+impl IngestSignal {
+    /// What Node's refusals call the signal (`getTelemetryIngestionBudgetSignalWords`).
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Logs => "logs",
+            Self::Metrics => "metrics",
+            Self::Traces => "traces",
+            Self::Profiles => "profiles",
+            Self::SecurityEvents => "security events",
+        }
+    }
 }
 
 /// Controls per-signal load shedding and telemetry-writer inflight admission.
