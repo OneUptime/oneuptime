@@ -9,6 +9,13 @@
 //!    never falls through to anonymous)
 //! 4. User JWT (`user-token` cookie -> `Authorization: Bearer` -> anonymous `Public`),
 //!    project existence (`405`), blocked project (`403`), and SSO checks (`406`)
+//!
+//! Then the plan the request is held to (`CommonAPI.getDatabaseCommonInteractionProps`).
+//!
+//! Node answers a refusal in one of two ways ([`RefusedBy`]): `UserMiddleware` and
+//! `McpDelegationAuthorization` answer their own (`Response.sendErrorResponse`, `message`);
+//! `ProjectMiddleware`'s API key check, `CommonAPI` and the route hand theirs to the express
+//! error handler (`next(err)`, `error`).
 
 use async_trait::async_trait;
 use http::{HeaderMap, HeaderValue};
@@ -386,11 +393,61 @@ fn invalid_access_token(err: DbError) -> DbError {
     }
 }
 
+/// Who answers a request Node refuses, which decides the field its answer says why in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedBy {
+    /// `UserMiddleware` and `McpDelegationAuthorization`, which answer their own refusals
+    /// (`Response.sendErrorResponse`): the reason in `message`.
+    Middleware,
+    /// The express error handler, which every route's `next(err)` reaches, and
+    /// `ProjectMiddleware`'s API key check, `CommonAPI` and a route's own checks with it
+    /// (`StartServer.expressErrorHandler`): the reason in `error`.
+    ErrorHandler,
+}
+
+/// A request [`resolve_caller`] refused: why, and who answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthRefusal {
+    /// Why.
+    pub error: DbError,
+    /// Who answers it.
+    pub refused_by: RefusedBy,
+}
+
+impl AuthRefusal {
+    /// `error`, answered by `UserMiddleware` or `McpDelegationAuthorization`.
+    pub fn by_middleware(error: DbError) -> Self {
+        Self {
+            error,
+            refused_by: RefusedBy::Middleware,
+        }
+    }
+
+    /// `error`, answered by the express error handler.
+    pub fn by_error_handler(error: DbError) -> Self {
+        Self {
+            error,
+            refused_by: RefusedBy::ErrorHandler,
+        }
+    }
+}
+
 /// Full authentication & tenant-resolution pipeline executing exact OneUptime middleware precedence.
 pub async fn authenticate_request(
     resolver: &dyn AuthResolver,
     input: &AuthRequestInput,
 ) -> Result<InteractionProps, DbError> {
+    resolve_caller(resolver, input)
+        .await
+        .map_err(|refusal| refusal.error)
+}
+
+/// [`authenticate_request`], with who answers a refusal as Node answers it: the middleware
+/// (`UserMiddleware.getUserMiddleware`), then the plan the request is held to (`CommonAPI`).
+pub async fn resolve_caller(
+    resolver: &dyn AuthResolver,
+    input: &AuthRequestInput,
+) -> Result<InteractionProps, AuthRefusal> {
     let request_id = extract_request_id(&input.headers);
     let is_enterprise = resolver.is_enterprise_edition().await;
 
@@ -400,7 +457,11 @@ pub async fn authenticate_request(
     // holds. One that cannot be told refuses the request; it never reads as every plan.
     if !props.is_root && !props.is_master_admin {
         if let Some(project_id) = props.tenant_id.clone() {
-            if let Some(plan) = resolver.get_current_plan(&project_id).await? {
+            if let Some(plan) = resolver
+                .get_current_plan(&project_id)
+                .await
+                .map_err(AuthRefusal::by_error_handler)?
+            {
                 props.current_plan = Some(plan.plan);
                 props.is_subscription_unpaid = plan.is_subscription_unpaid;
             }
@@ -415,34 +476,51 @@ pub async fn authenticate_request(
 async fn authenticate(
     resolver: &dyn AuthResolver,
     input: &AuthRequestInput,
-) -> Result<InteractionProps, DbError> {
+) -> Result<InteractionProps, AuthRefusal> {
     // Precedence 1: `x-oneuptime-mcp-delegation` (exclusive; claims request on presence)
     if let Some(token) = node_header(&input.headers, HEADER_MCP_DELEGATION) {
-        return authenticate_mcp_delegation(resolver, &input.headers, &token).await;
+        return authenticate_mcp_delegation(resolver, &input.headers, &token)
+            .await
+            .map_err(AuthRefusal::by_middleware);
     }
 
     // Precedence 2: `ProjectMiddleware` tenant extraction + mutual exclusion
     let raw_tenant = extract_project_id_raw(input);
     let multi_tenant = is_multi_tenant_header(&input.headers);
     if raw_tenant.is_some() && multi_tenant {
-        return Err(DbError::BadData(WITH_PROJECT_MESSAGE.to_string()));
+        return Err(AuthRefusal::by_middleware(DbError::BadData(
+            WITH_PROJECT_MESSAGE.to_string(),
+        )));
     }
-    let validated_tenant = match raw_tenant {
-        Some(raw) => Some(validate_uuid(&raw)?.to_string()),
-        None => None,
-    };
+    let validated_tenant = raw_tenant
+        .map(|raw| validate_uuid(&raw).map(|tenant| tenant.to_string()))
+        .transpose();
 
-    // Precedence 3: `apikey` header (presence claims request -> never falls through!)
+    // Precedence 3: `apikey` header (presence claims request -> never falls through!). The key
+    // check hands every refusal to the express error handler (`next(err)`).
     if let Some(raw_key) = node_header(&input.headers, HEADER_API_KEY) {
-        return authenticate_api_key(resolver, &raw_key, validated_tenant, multi_tenant).await;
+        let tenant = validated_tenant.map_err(AuthRefusal::by_error_handler)?;
+        return authenticate_api_key(resolver, &raw_key, tenant, multi_tenant)
+            .await
+            .map_err(AuthRefusal::by_error_handler);
     }
 
-    // Precedence 4: User JWT (`user-token` cookie -> `Authorization: Bearer` -> anonymous `Public`)
+    // Precedence 4: User JWT (`user-token` cookie -> `Authorization: Bearer` -> anonymous
+    // `Public`). The middleware answers what it refuses a session for; a request without one
+    // it lets through, to be refused, if at all, further on.
     match extract_user_access_token(&input.headers) {
         Some(token) => {
-            authenticate_session(resolver, input, &token, validated_tenant, multi_tenant).await
+            let tenant = validated_tenant.map_err(AuthRefusal::by_middleware)?;
+            authenticate_session(resolver, input, &token, tenant, multi_tenant)
+                .await
+                .map_err(AuthRefusal::by_middleware)
         }
-        None => authenticate_anonymous(resolver, validated_tenant, multi_tenant).await,
+        None => {
+            let tenant = validated_tenant.map_err(AuthRefusal::by_error_handler)?;
+            authenticate_anonymous(resolver, tenant, multi_tenant)
+                .await
+                .map_err(AuthRefusal::by_error_handler)
+        }
     }
 }
 

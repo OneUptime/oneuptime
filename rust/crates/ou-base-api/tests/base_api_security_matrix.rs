@@ -979,7 +979,8 @@ async fn security_matrix(ids: &dyn Identities) -> Result<(), Box<dyn std::error:
     ] {
         let (st, err_body) = req_json(&app, method, path, &bad_key, Some(json!({}))).await?;
         assert_eq!(st, StatusCode::BAD_REQUEST, "failed on {path}");
-        assert_eq!(err_body["message"], json!("Invalid API Key"));
+        // ProjectMiddleware hands what it refuses a key for to next(err).
+        assert_eq!(err_body["error"], json!("Invalid API Key"));
     }
 
     // Invalid wire payload (out-of-range Port) & null JSON body & body countUpTo=null
@@ -2006,7 +2007,7 @@ async fn auth_rejects_invalid_apikey_without_falling_back_to_jwt(
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(body["message"], "Invalid API Key");
+    assert_eq!(body["error"], "Invalid API Key");
     Ok(())
 }
 
@@ -2435,7 +2436,7 @@ async fn a_member_removed_is_refused_from_their_next_request_on_every_server(
         refused,
         (
             StatusCode::UNPROCESSABLE_ENTITY,
-            json!({ "message": "You do not have permission to read Incident." })
+            json!({ "error": "You do not have permission to read Incident." })
         )
     );
     for app in [&app_here, &app_there] {
