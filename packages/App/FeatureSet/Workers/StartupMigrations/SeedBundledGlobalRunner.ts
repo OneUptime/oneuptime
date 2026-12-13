@@ -133,7 +133,7 @@ export default class SeedBundledGlobalRunner extends StartupMigrationBase {
       });
 
       logger.info(
-        `The bundled global Runner's key changed with ${GLOBAL_RUNNER_KEY_ENV}: it connects with the new key from now on.`,
+        `The bundled global Runner's key changed with ${GLOBAL_RUNNER_KEY_ENV}, and it connects with the new key from now on.`,
       );
 
       return;

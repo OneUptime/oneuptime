@@ -5,6 +5,7 @@ import RunnerService, {
 } from "Common/Server/Services/RunnerService";
 import ComponentKeyWrite from "Common/Server/Utils/ComponentKeyWrite";
 import logger from "Common/Server/Utils/Logger";
+import { redactLogString } from "Common/Server/Utils/LogRedaction";
 import ObjectID from "Common/Types/ObjectID";
 import {
   BUNDLED_GLOBAL_RUNNER_DESCRIPTION,
@@ -372,6 +373,49 @@ describe("a key the repository ships", () => {
       "globalRunner.key",
     );
   });
+});
+
+describe("its log lines", () => {
+  /*
+   * The log redacts what follows a name like GLOBAL_RUNNER_KEY and a colon,
+   * as a key's value: each line the seed logs says it all (#13975).
+   */
+  test.each([
+    [
+      "set up",
+      (): void => {
+        findSpy.mockResolvedValue(null);
+      },
+      `Set up the bundled global Runner "${BUNDLED_GLOBAL_RUNNER_NAME}": it runs JavaScript steps for every project that uses global Runners.`,
+    ],
+    [
+      "key changed",
+      (): void => {
+        findSpy.mockResolvedValue(
+          existingRow({ key: "the-key-it-had-before" }),
+        );
+      },
+      "The bundled global Runner's key changed with GLOBAL_RUNNER_KEY, and it connects with the new key from now on.",
+    ],
+    [
+      "removed",
+      (): void => {
+        setEnvironment({});
+        findSpy.mockResolvedValue(existingRow());
+      },
+      "The bundled global Runner is off (GLOBAL_RUNNER_KEY is not set, or GLOBAL_RUNNER_REPLICAS is 0): removed it. Global Runners a master admin added keep running.",
+    ],
+  ])(
+    "%s: logged with every word",
+    async (_label: string, arrange: () => void, line: string) => {
+      arrange();
+
+      await migrate();
+
+      expect(infoSpy.mock.calls).toEqual([[line]]);
+      expect(redactLogString(line)).toBe(line);
+    },
+  );
 });
 
 describe("on every boot", () => {
