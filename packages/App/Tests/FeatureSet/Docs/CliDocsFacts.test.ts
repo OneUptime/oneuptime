@@ -1114,19 +1114,33 @@ describe("Authentication", () => {
 describe("exit codes", () => {
   const handler: string = cliSource("Core/ErrorHandler.ts");
 
+  /*
+   * A 401 and a 404 are told by the status OneUptime answered with, which
+   * ApiClient puts first ("API error (404): ..."), never by "401" or "404"
+   * anywhere in the message (#13870).
+   */
+  it("reads the status OneUptime answered from the start of the message", () => {
+    expect(handler).toContain(
+      "const API_ERROR_STATUS: RegExp = /^API error \\((\\d{3})\\)/;",
+    );
+    expect(handler).not.toContain('message.includes("401")');
+    expect(handler).not.toContain('message.includes("404")');
+  });
+
   it("exits with 2 for anything about the API key, any case, before a 404 is read as not found", () => {
     const auth: number = handler.indexOf(
       'message.toLowerCase().includes("api key")',
     );
-    const authBranch: number = handler.indexOf("if (isAuthError(message)) {");
+    const authBranch: number = handler.indexOf(
+      "if (isAuthError(message, status)) {",
+    );
     const notFoundBranch: number = handler.indexOf(
-      "if (isNotFound(message)) {",
+      "if (isNotFound(message, status)) {",
     );
 
     expect(auth).toBeGreaterThan(0);
-    expect(handler).toContain('message.includes("404")');
+    expect(handler).toContain("status === 401 ||");
     expect(handler).toContain('message.includes("credentials")');
-    expect(handler).toContain('message.includes("401")');
     expect(authBranch).toBeGreaterThan(0);
     expect(notFoundBranch).toBeGreaterThan(authBranch);
     expect(flat(handler.slice(authBranch, notFoundBranch))).toContain(
@@ -1152,10 +1166,13 @@ describe("exit codes", () => {
 
   it("exits with 3 when OneUptime answers 404, which it answers for a record a key may not read too", () => {
     const notFoundBranch: number = handler.indexOf(
-      "if (isNotFound(message)) {",
+      "if (isNotFound(message, status)) {",
     );
 
-    expect(handler).toContain('message.includes("404")');
+    expect(handler).toContain(
+      'return status === 404 || message.includes("not found");',
+    );
+    expect(notFoundBranch).toBeGreaterThan(0);
     expect(flat(handler.slice(notFoundBranch, notFoundBranch + 400))).toContain(
       "exitCode: ExitCode.NotFound,",
     );
