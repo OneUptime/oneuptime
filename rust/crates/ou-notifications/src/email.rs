@@ -1,7 +1,7 @@
 //! Email delivery engine, all 7 transports (SMTP + XOAUTH2, Amazon SES v2 SigV4,
-//! Microsoft Graph, Mailgun, Postmark, Resend, SendGrid), Minijinja template
-//! engine, inline-image refusal fallback, delivery event webhook verifiers,
-//! BroadcastEmail (batches of 100), and SubscriberNotificationPreview.
+//! Microsoft Graph, Mailgun, Postmark, Resend, SendGrid), inline-image refusal
+//! fallback, delivery event webhook verifiers and BroadcastEmail (batches of 100).
+//! Emails are rendered from Node's own templates (`email_templates`).
 
 use async_trait::async_trait;
 use aws_lc_rs::hmac as lc_hmac;
@@ -14,12 +14,10 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use minijinja::{Environment, Value as JinjaValue};
 use ou_cache::CacheBackend;
 use ou_http_kit::{parse_retry_after, verify_standard_webhook, DEFAULT_TIMESTAMP_TOLERANCE_SECS};
 use ou_markdown::{
-    safe_html_escape, EmailInlineImage, EmailInlineImages, EmailLogo, EmailOwnImage,
-    EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
+    EmailInlineImage, EmailInlineImages, EmailOwnImage, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
 };
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
@@ -182,188 +180,6 @@ pub struct EmailSendResult {
     pub sent_without_images: bool,
     /// Optional operator warning (e.g. why inline images were omitted).
     pub warning: Option<String>,
-}
-
-// ============================================================================
-// 1. Minijinja Template Engine & SubscriberNotificationPreview
-// ============================================================================
-
-/// Email template renderer matching OneUptime Handlebars helpers (`ifCond`,
-/// `ifNotCond`, `concat`, `brandName`, `t`, `emailStart`, `emailEnd`).
-#[derive(Debug)]
-pub struct EmailTemplateEngine {
-    translations: HashMap<String, HashMap<String, String>>,
-}
-
-impl Default for EmailTemplateEngine {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl EmailTemplateEngine {
-    /// Creates an engine with default English fallback translations.
-    pub fn new() -> Self {
-        Self {
-            translations: HashMap::new(),
-        }
-    }
-
-    /// Registers a locale translation map (`locale -> { key -> template }`).
-    pub fn add_locale(&mut self, locale: impl Into<String>, entries: HashMap<String, String>) {
-        self.translations.insert(locale.into(), entries);
-    }
-
-    /// Renders a Minijinja email template with OneUptime helpers and returns
-    /// `(html, plain_text)` for `multipart/alternative` delivery.
-    pub fn render(
-        &self,
-        template_source: &str,
-        vars: &Value,
-        locale: Option<&str>,
-    ) -> Result<(String, String), EmailError> {
-        let mut env = Environment::new();
-        env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
-        let locale_map = locale
-            .and_then(|l| self.translations.get(l))
-            .cloned()
-            .unwrap_or_default();
-
-        env.add_function(
-            "ifCond",
-            |a: JinjaValue, rest: minijinja::value::Rest<JinjaValue>| -> bool {
-                match rest.0.as_slice() {
-                    [b] => a == *b,
-                    [op, b] => match op.to_string().as_str() {
-                        "==" | "===" => a == *b,
-                        "!=" | "!==" => a != *b,
-                        "<" => a < *b,
-                        "<=" => a <= *b,
-                        ">" => a > *b,
-                        ">=" => a >= *b,
-                        "&&" => a.is_true() && b.is_true(),
-                        "||" => a.is_true() || b.is_true(),
-                        _ => false,
-                    },
-                    _ => false,
-                }
-            },
-        );
-        env.add_function("ifNotCond", |a: JinjaValue, b: JinjaValue| -> bool {
-            a != b
-        });
-        env.add_function(
-            "concat",
-            |parts: minijinja::value::Rest<JinjaValue>| -> String {
-                // A null or undefined part is written as nothing, as Node's
-                // `concat` helper writes it (Notification/Utils/Handlebars.ts).
-                parts
-                    .0
-                    .iter()
-                    .filter(|part| !part.is_none() && !part.is_undefined())
-                    .map(ToString::to_string)
-                    .collect()
-            },
-        );
-        env.add_function(
-            "brandName",
-            |rest: minijinja::value::Rest<JinjaValue>| -> String {
-                match rest.0.first().map(ToString::to_string) {
-                    Some(s) if !s.trim().is_empty() && s.trim() != "none" => s.trim().to_owned(),
-                    _ => "OneUptime".to_owned(),
-                }
-            },
-        );
-        env.add_function(
-            "t",
-            move |key: String, rest: minijinja::value::Rest<JinjaValue>| -> String {
-                let mut text = locale_map.get(&key).cloned().unwrap_or(key);
-                // `{{name}}` placeholders are filled from a map argument; any
-                // other argument (a number, none) has no names to fill.
-                let params = rest.0.first().cloned().unwrap_or_default();
-                for name in params.try_iter().into_iter().flatten() {
-                    let value = params.get_item(&name).unwrap_or_default();
-                    text = text.replace(&format!("{{{{{name}}}}}"), &value.to_string());
-                }
-                text
-            },
-        );
-        env.add_function(
-            "emailStart",
-            |rest: minijinja::value::Rest<JinjaValue>| -> JinjaValue {
-                let name = rest
-                    .0
-                    .first()
-                    .map(ToString::to_string)
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "OneUptime".to_owned());
-                let include_logo = rest.0.get(1).map(|v| v.is_true()).unwrap_or(true);
-                let esc_name = safe_html_escape(&name);
-                let logo_html = if include_logo {
-                    format!(
-                        r#"<img src="{}" alt="{esc_name}" width="32" height="32" /><span aria-hidden="true">{esc_name}</span>"#,
-                        EmailLogo::data_url()
-                    )
-                } else {
-                    format!("<span>{esc_name}</span>")
-                };
-                JinjaValue::from_safe_string(format!(
-                    r#"<!DOCTYPE html><html><head><meta charset="utf-8" /></head><body><header>{logo_html}</header><main>"#
-                ))
-            },
-        );
-        env.add_function(
-            "emailEnd",
-            |rest: minijinja::value::Rest<JinjaValue>| -> JinjaValue {
-                let footer = rest
-                    .0
-                    .first()
-                    .map(ToString::to_string)
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "Powered by OneUptime".to_owned());
-                let f = safe_html_escape(&footer);
-                JinjaValue::from_safe_string(format!(
-                    "</main><footer><p>{f}</p></footer></body></html>"
-                ))
-            },
-        );
-
-        // Parsing and rendering fail the same way: a template the engine
-        // cannot use, said as a template error.
-        let html = env
-            .render_str(template_source, vars)
-            .map_err(|e| EmailError::Template(e.to_string()))?;
-        let plain = EmailPlainText::from_html(&html, None);
-        Ok((html, plain))
-    }
-}
-
-/// Preview output produced for status-page subscriber notification templates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubscriberNotificationPreview {
-    /// Rendered email subject line.
-    pub subject: String,
-    /// Rendered safe HTML body (with inline logo preview intact as `data:` URI).
-    pub html: String,
-    /// Rendered plain-text body.
-    pub plain_text: String,
-}
-
-/// Renders a subscriber notification preview safely (plain strings are auto-escaped).
-pub fn render_subscriber_notification_preview(
-    engine: &EmailTemplateEngine,
-    subject_template: &str,
-    body_template: &str,
-    vars: &Value,
-    locale: Option<&str>,
-) -> Result<SubscriberNotificationPreview, EmailError> {
-    let (subject_raw, _) = engine.render(subject_template, vars, locale)?;
-    let (html, plain_text) = engine.render(body_template, vars, locale)?;
-    Ok(SubscriberNotificationPreview {
-        subject: subject_raw.trim().to_owned(),
-        html,
-        plain_text,
-    })
 }
 
 // ============================================================================

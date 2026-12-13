@@ -118,8 +118,10 @@ FROM ${RUST_IMAGE} AS binary
 WORKDIR /src
 RUN apt-get update -qq && apt-get install -y -qq pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 COPY rust/ ./rust/
-# ou-i18n compiles the server's locale files in.
+# ou-i18n compiles the server's locale files in, and ou-notifications Node's email
+# templates.
 COPY packages/Common/Server/Locales/ ./packages/Common/Server/Locales/
+COPY packages/App/FeatureSet/Notification/Templates/ ./packages/App/FeatureSet/Notification/Templates/
 WORKDIR /src/rust
 ARG CARGO_BUILD_JOBS=8
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}

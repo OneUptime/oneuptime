@@ -231,50 +231,6 @@ async fn broadcast_email_reports_each_recipient_it_could_not_reach() -> TestResu
     Ok(())
 }
 
-#[tokio::test]
-async fn subscriber_preview_refuses_a_template_that_does_not_parse() -> TestResult {
-    let app = router(NotificationRouterState::default());
-
-    let reply = post_json(
-        &app,
-        "/subscriber-notification-preview/render",
-        &json!({
-            "subject_template": "Status: {{ status",
-            "body_template": "<p>{{ msg }}</p>",
-            "variables": { "status": "Up", "msg": "ok" }
-        }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert!(reply.error()?.starts_with("email template error"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn subscriber_preview_renders_subject_and_body_with_the_variables() -> TestResult {
-    let app = router(NotificationRouterState::default());
-
-    let reply = post_json(
-        &app,
-        "/subscriber-notification-preview/render",
-        &json!({
-            "subject_template": "Status: {{ status }}",
-            "body_template": "<p>{{ msg }}</p>",
-            "variables": { "status": "Degraded", "msg": "Checkout is slow" }
-        }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    let answer = reply.json()?;
-    assert_eq!(answer["subject"], "Status: Degraded");
-    assert!(answer["html"]
-        .as_str()
-        .is_some_and(|html| html.contains("<p>Checkout is slow</p>")));
-    Ok(())
-}
-
 // ----------------------------------------------------------------------------
 // Delivery-event webhooks (`POST /email/events/{provider}`)
 // ----------------------------------------------------------------------------
