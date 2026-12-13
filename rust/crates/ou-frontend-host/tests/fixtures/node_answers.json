@@ -1,0 +1,982 @@
+{
+ "resolve": [
+  [
+   "status.acme.test",
+   {
+    "kind": "statusPage",
+    "id": "50000000-0000-4000-8000-000000000001"
+   }
+  ],
+  [
+   "Status.Acme.Test:8443",
+   {
+    "kind": "statusPage",
+    "id": "50000000-0000-4000-8000-000000000001"
+   }
+  ],
+  [
+   " status.acme.test. ",
+   {
+    "kind": "statusPage",
+    "id": "50000000-0000-4000-8000-000000000001"
+   }
+  ],
+  [
+   "status.pending.test",
+   null
+  ],
+  [
+   "status.dropped.test",
+   null
+  ],
+  [
+   "old.acme.test",
+   null
+  ],
+  [
+   "metrics.pending.test",
+   {
+    "kind": "dashboard",
+    "id": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  [
+   "both.acme.test",
+   {
+    "kind": "dashboard",
+    "id": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  [
+   "contact.acme.test",
+   {
+    "kind": "form",
+    "id": null
+   }
+  ],
+  [
+   "help.pending.test",
+   {
+    "kind": "form",
+    "id": null
+   }
+  ],
+  [
+   "help_desk.acme.test",
+   {
+    "kind": "statusPage",
+    "id": "50000000-0000-4000-8000-000000000001"
+   }
+  ],
+  [
+   "gone.acme.test",
+   {
+    "kind": "dashboard",
+    "id": "b0000000-0000-4000-8000-000000000008"
+   }
+  ],
+  [
+   "past.acme.test",
+   null
+  ],
+  [
+   "nobody.acme.test",
+   null
+  ],
+  [
+   "deleted.acme.test",
+   {
+    "kind": "form",
+    "id": null
+   }
+  ],
+  [
+   "",
+   null
+  ],
+  [
+   "oneuptime.test",
+   {
+    "kind": "statusPage",
+    "id": "50000000-0000-4000-8000-000000000001"
+   }
+  ],
+  [
+   "cname.acme.test",
+   {
+    "kind": "statusPage",
+    "id": "50000000-0000-4000-8000-000000000001"
+   }
+  ],
+  [
+   "custom.acme.test",
+   {
+    "kind": "statusPage",
+    "id": "50000000-0000-4000-8000-000000000005"
+   }
+  ],
+  [
+   "metrics.acme.test",
+   {
+    "kind": "dashboard",
+    "id": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  [
+   "::1",
+   null
+  ],
+  [
+   "[::1]:443",
+   null
+  ],
+  [
+   "metrics.acme.test.",
+   {
+    "kind": "dashboard",
+    "id": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  [
+   "CONTACT.ACME.TEST",
+   {
+    "kind": "form",
+    "id": null
+   }
+  ]
+ ],
+ "statusPage": [
+  [
+   "/",
+   "status.acme.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000001",
+    "title": "Acme Status",
+    "description": "Live uptime",
+    "faviconUrl": "/status-page-api/favicon/status.acme.test",
+    "allowSearchEngineIndexing": true,
+    "theme": "dark",
+    "visualTheme": "compact",
+    "lang": "ar",
+    "dir": "rtl",
+    "bootstrap": {
+     "statusPageId": "50000000-0000-4000-8000-000000000001",
+     "host": "status.acme.test",
+     "isOpenToEveryone": true
+    },
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": "status.acme.test",
+    "isOpenToEveryone": true,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/",
+   "status.acme.test:8443",
+   {
+    "id": "50000000-0000-4000-8000-000000000001",
+    "title": "Acme Status",
+    "description": "Live uptime",
+    "faviconUrl": "/status-page-api/favicon/status.acme.test",
+    "allowSearchEngineIndexing": true,
+    "theme": "dark",
+    "visualTheme": "compact",
+    "lang": "ar",
+    "dir": "rtl",
+    "bootstrap": {
+     "statusPageId": "50000000-0000-4000-8000-000000000001",
+     "host": "status.acme.test",
+     "isOpenToEveryone": true
+    },
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": "status.acme.test",
+    "isOpenToEveryone": true,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/",
+   "Status.Acme.Test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "status.pending.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "status.dropped.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "cname.acme.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000001",
+    "title": "Acme Status",
+    "description": "Live uptime",
+    "faviconUrl": "/status-page-api/favicon/cname.acme.test",
+    "allowSearchEngineIndexing": true,
+    "theme": "dark",
+    "visualTheme": "compact",
+    "lang": "ar",
+    "dir": "rtl",
+    "bootstrap": {
+     "statusPageId": "50000000-0000-4000-8000-000000000001",
+     "host": "cname.acme.test",
+     "isOpenToEveryone": true
+    },
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": "cname.acme.test",
+    "isOpenToEveryone": true,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/",
+   "custom.acme.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000005",
+    "title": "Custom",
+    "description": "Status Page lets you see real-time information about the status of our services.",
+    "faviconUrl": "/status-page-api/favicon/custom.acme.test",
+    "allowSearchEngineIndexing": true,
+    "theme": "light",
+    "visualTheme": "minimal",
+    "lang": "fr",
+    "dir": "ltr",
+    "bootstrap": {
+     "statusPageId": "50000000-0000-4000-8000-000000000005",
+     "host": "custom.acme.test",
+     "isOpenToEveryone": true
+    },
+    "hasCustomCode": true,
+    "customCodeClasses": [
+     "banner",
+     "note",
+     "wide"
+    ],
+    "host": "custom.acme.test",
+    "isOpenToEveryone": true,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/",
+   "nobody.acme.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "localhost",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "old.acme.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "oneuptime.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000001",
+    "title": "Acme Status",
+    "description": "Live uptime",
+    "faviconUrl": "/status-page-api/favicon/oneuptime.test",
+    "allowSearchEngineIndexing": true,
+    "theme": "dark",
+    "visualTheme": "compact",
+    "lang": "ar",
+    "dir": "rtl",
+    "bootstrap": {
+     "statusPageId": "50000000-0000-4000-8000-000000000001",
+     "host": "oneuptime.test",
+     "isOpenToEveryone": true
+    },
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": "oneuptime.test",
+    "isOpenToEveryone": true,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/incidents",
+   "status.acme.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000001",
+    "title": "Acme Status",
+    "description": "Live uptime",
+    "faviconUrl": "/status-page-api/favicon/status.acme.test",
+    "allowSearchEngineIndexing": true,
+    "theme": "dark",
+    "visualTheme": "compact",
+    "lang": "ar",
+    "dir": "rtl",
+    "bootstrap": {
+     "statusPageId": "50000000-0000-4000-8000-000000000001",
+     "host": "status.acme.test",
+     "isOpenToEveryone": true
+    },
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": "status.acme.test",
+    "isOpenToEveryone": true,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/",
+   "help_desk.acme.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000001",
+    "title": "Acme Status",
+    "description": "Live uptime",
+    "faviconUrl": "/status-page-api/favicon/help_desk.acme.test",
+    "allowSearchEngineIndexing": true,
+    "theme": "dark",
+    "visualTheme": "compact",
+    "lang": "ar",
+    "dir": "rtl",
+    "bootstrap": null,
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": "help_desk.acme.test",
+    "isOpenToEveryone": true,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/",
+   "::1",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   ":443",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "[::1]:443",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "",
+   null
+  ],
+  [
+   "/",
+   "a:b:c",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "50000000-0000-4000-8000-000000000001",
+   {
+    "id": "50000000-0000-4000-8000-000000000001",
+    "title": "Acme Status",
+    "description": "Live uptime",
+    "faviconUrl": "/status-page-api/favicon/50000000-0000-4000-8000-000000000001",
+    "allowSearchEngineIndexing": true,
+    "theme": "dark",
+    "visualTheme": "compact",
+    "lang": "ar",
+    "dir": "rtl",
+    "bootstrap": {
+     "statusPageId": "50000000-0000-4000-8000-000000000001",
+     "host": "50000000-0000-4000-8000-000000000001",
+     "isOpenToEveryone": true
+    },
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": "50000000-0000-4000-8000-000000000001",
+    "isOpenToEveryone": true,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/",
+   "50000000-0000-4000-8000-000000000004:80",
+   {
+    "id": "50000000-0000-4000-8000-000000000004",
+    "title": "Locked",
+    "description": "Shh",
+    "faviconUrl": "/status-page-api/favicon/50000000-0000-4000-8000-000000000004",
+    "allowSearchEngineIndexing": true,
+    "theme": "system",
+    "visualTheme": "bold",
+    "lang": "de",
+    "dir": "ltr",
+    "bootstrap": {
+     "statusPageId": "50000000-0000-4000-8000-000000000004",
+     "host": "50000000-0000-4000-8000-000000000004",
+     "isOpenToEveryone": false
+    },
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": "50000000-0000-4000-8000-000000000004",
+    "isOpenToEveryone": false,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/",
+   "status.acme.test.",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/status-page/50000000-0000-4000-8000-000000000001",
+   "oneuptime.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000001",
+    "title": "Acme Status",
+    "description": "Live uptime",
+    "faviconUrl": "/status-page-api/favicon/50000000-0000-4000-8000-000000000001",
+    "allowSearchEngineIndexing": false,
+    "theme": "dark",
+    "visualTheme": "compact",
+    "lang": "ar",
+    "dir": "rtl",
+    "bootstrap": null,
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": null,
+    "isOpenToEveryone": true,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/status-page/50000000-0000-4000-8000-000000000001/incidents/1",
+   "oneuptime.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000001",
+    "title": "Acme Status",
+    "description": "Live uptime",
+    "faviconUrl": "/status-page-api/favicon/50000000-0000-4000-8000-000000000001",
+    "allowSearchEngineIndexing": false,
+    "theme": "dark",
+    "visualTheme": "compact",
+    "lang": "ar",
+    "dir": "rtl",
+    "bootstrap": null,
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": null,
+    "isOpenToEveryone": true,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/status-page/50000000-0000-4000-8000-000000000002",
+   "oneuptime.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/status-page/50000000-0000-4000-8000-000000000003",
+   "oneuptime.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/status-page/50000000-0000-4000-8000-000000000004",
+   "oneuptime.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000004",
+    "title": "Locked",
+    "description": "Shh",
+    "faviconUrl": "/status-page-api/favicon/50000000-0000-4000-8000-000000000004",
+    "allowSearchEngineIndexing": false,
+    "theme": "system",
+    "visualTheme": "bold",
+    "lang": "de",
+    "dir": "ltr",
+    "bootstrap": null,
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": null,
+    "isOpenToEveryone": false,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/status-page/50000000-0000-4000-8000-000000000005",
+   "oneuptime.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000005",
+    "title": "Custom",
+    "description": "Status Page lets you see real-time information about the status of our services.",
+    "faviconUrl": "/status-page-api/favicon/50000000-0000-4000-8000-000000000005",
+    "allowSearchEngineIndexing": false,
+    "theme": "light",
+    "visualTheme": "minimal",
+    "lang": "fr",
+    "dir": "ltr",
+    "bootstrap": null,
+    "hasCustomCode": true,
+    "customCodeClasses": [
+     "banner",
+     "note",
+     "wide"
+    ],
+    "host": null,
+    "isOpenToEveryone": true,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/status-page/50000000-0000-4000-8000-000000000006",
+   "oneuptime.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000006",
+    "title": "Scripted",
+    "description": "Status Page lets you see real-time information about the status of our services.",
+    "faviconUrl": "/status-page-api/favicon/50000000-0000-4000-8000-000000000006",
+    "allowSearchEngineIndexing": false,
+    "theme": "light",
+    "visualTheme": "modern",
+    "lang": "en",
+    "dir": "ltr",
+    "bootstrap": null,
+    "hasCustomCode": true,
+    "customCodeClasses": null,
+    "host": null,
+    "isOpenToEveryone": false,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/status-page/50000000-0000-4000-8000-000000000007",
+   "oneuptime.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000007",
+    "title": "Named",
+    "description": "Status Page lets you see real-time information about the status of our services.",
+    "faviconUrl": "/status-page-api/favicon/50000000-0000-4000-8000-000000000007",
+    "allowSearchEngineIndexing": false,
+    "theme": "light",
+    "visualTheme": "modern",
+    "lang": "en",
+    "dir": "ltr",
+    "bootstrap": null,
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": null,
+    "isOpenToEveryone": false,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/status-page/50000000-0000-4000-8000-000000000008",
+   "oneuptime.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/status-page/50000000-0000-4000-8000-000000000009",
+   "oneuptime.test",
+   {
+    "id": "50000000-0000-4000-8000-000000000009",
+    "title": "Status Page",
+    "description": "Status Page lets you see real-time information about the status of our services.",
+    "faviconUrl": "/status-page-api/favicon/50000000-0000-4000-8000-000000000009",
+    "allowSearchEngineIndexing": false,
+    "theme": "light",
+    "visualTheme": "modern",
+    "lang": "en",
+    "dir": "ltr",
+    "bootstrap": null,
+    "hasCustomCode": false,
+    "customCodeClasses": [],
+    "host": null,
+    "isOpenToEveryone": true,
+    "isArchivedOrMissing": false
+   }
+  ],
+  [
+   "/status-page/not-a-page",
+   "oneuptime.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/status-page/",
+   "oneuptime.test",
+   null
+  ]
+ ],
+ "dashboard": [
+  [
+   "/",
+   "metrics.acme.test",
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "title": "Public Metrics",
+    "description": "Latency and errors",
+    "theme": "dark",
+    "isPrivateOrMissing": false
+   }
+  ],
+  [
+   "/",
+   "metrics.acme.test:443",
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "title": "Public Metrics",
+    "description": "Latency and errors",
+    "theme": "dark",
+    "isPrivateOrMissing": false
+   }
+  ],
+  [
+   "/",
+   "metrics.pending.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "gone.acme.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "past.acme.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "nobody.acme.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "both.acme.test",
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "title": "Public Metrics",
+    "description": "Latency and errors",
+    "theme": "dark",
+    "isPrivateOrMissing": false
+   }
+  ],
+  [
+   "/",
+   "Metrics.Acme.Test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/public-dashboard/B0000000-0000-4000-8000-000000000001",
+   "oneuptime.test",
+   {
+    "id": "B0000000-0000-4000-8000-000000000001",
+    "title": "Public Metrics",
+    "description": "Latency and errors",
+    "theme": "dark",
+    "isPrivateOrMissing": false
+   }
+  ],
+  [
+   "/public-dashboard/dash-1",
+   "oneuptime.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/public-dashboard/",
+   "oneuptime.test",
+   null
+  ],
+  [
+   "/",
+   "::1",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/",
+   "",
+   null
+  ],
+  [
+   "/",
+   "b0000000-0000-4000-8000-000000000001",
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "title": "Public Metrics",
+    "description": "Latency and errors",
+    "theme": "dark",
+    "isPrivateOrMissing": false
+   }
+  ],
+  [
+   "/",
+   ":443",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/public-dashboard/b0000000-0000-4000-8000-000000000002",
+   "oneuptime.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/public-dashboard/b0000000-0000-4000-8000-000000000003",
+   "oneuptime.test",
+   {
+    "id": "b0000000-0000-4000-8000-000000000003",
+    "title": "Members",
+    "description": "View dashboard metrics and insights.",
+    "theme": "dark",
+    "isPrivateOrMissing": false
+   }
+  ],
+  [
+   "/public-dashboard/b0000000-0000-4000-8000-000000000004",
+   "oneuptime.test",
+   {
+    "id": "b0000000-0000-4000-8000-000000000004",
+    "title": "Locked",
+    "description": "View dashboard metrics and insights.",
+    "theme": "system",
+    "isPrivateOrMissing": false
+   }
+  ],
+  [
+   "/public-dashboard/b0000000-0000-4000-8000-000000000005",
+   "oneuptime.test",
+   {
+    "id": "b0000000-0000-4000-8000-000000000005",
+    "title": "Dashboard",
+    "description": "View dashboard metrics and insights.",
+    "theme": "system",
+    "isPrivateOrMissing": false
+   }
+  ],
+  [
+   "/public-dashboard/b0000000-0000-4000-8000-000000000006",
+   "oneuptime.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/public-dashboard/b0000000-0000-4000-8000-000000000007",
+   "oneuptime.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/public-dashboard/b0000000-0000-4000-8000-000000000008",
+   "oneuptime.test",
+   "PUBLIC_PAGE_NOT_FOUND"
+  ],
+  [
+   "/public-dashboard/b0000000-0000-4000-8000-000000000009",
+   "oneuptime.test",
+   {
+    "id": "b0000000-0000-4000-8000-000000000009",
+    "title": " Untitled ",
+    "description": " About ",
+    "theme": "light",
+    "isPrivateOrMissing": false
+   }
+  ],
+  [
+   "/public-dashboard/b0000000-0000-4000-8000-00000000000a",
+   "oneuptime.test",
+   {
+    "id": "b0000000-0000-4000-8000-00000000000a",
+    "title": "Dashboard",
+    "description": "View dashboard metrics and insights.",
+    "theme": "system",
+    "isPrivateOrMissing": false
+   }
+  ]
+ ],
+ "formName": [
+  [
+   "contact.acme.test",
+   "192.0.2.1",
+   "Contact us"
+  ],
+  [
+   " Contact.Acme.Test ",
+   null,
+   "Contact us"
+  ],
+  [
+   "help.pending.test",
+   "192.0.2.1",
+   null
+  ],
+  [
+   "off.acme.test",
+   "192.0.2.1",
+   null
+  ],
+  [
+   "office.acme.test",
+   "192.0.2.1",
+   "Office"
+  ],
+  [
+   "office.acme.test",
+   "198.51.100.7",
+   null
+  ],
+  [
+   "office.acme.test",
+   "10.1.2.3",
+   "Office"
+  ],
+  [
+   "office.acme.test",
+   "::ffff:192.0.2.1",
+   "Office"
+  ],
+  [
+   "office.acme.test",
+   null,
+   null
+  ],
+  [
+   "blank.acme.test",
+   "192.0.2.1",
+   null
+  ],
+  [
+   "deleted.acme.test",
+   "192.0.2.1",
+   null
+  ],
+  [
+   "help_desk.acme.test",
+   "192.0.2.1",
+   null
+  ],
+  [
+   "nobody.acme.test",
+   "192.0.2.1",
+   null
+  ],
+  [
+   "localhost",
+   "192.0.2.1",
+   null
+  ]
+ ],
+ "customizations": [
+  [
+   "status.acme.test",
+   "50000000-0000-4000-8000-000000000001",
+   true
+  ],
+  [
+   "Status.Acme.Test.:443",
+   "50000000-0000-4000-8000-000000000001",
+   true
+  ],
+  [
+   "cname.acme.test",
+   "50000000-0000-4000-8000-000000000001",
+   false
+  ],
+  [
+   "status.pending.test",
+   "50000000-0000-4000-8000-000000000001",
+   false
+  ],
+  [
+   "status.dropped.test",
+   "50000000-0000-4000-8000-000000000001",
+   false
+  ],
+  [
+   "custom.acme.test",
+   "50000000-0000-4000-8000-000000000005",
+   true
+  ],
+  [
+   "custom.acme.test",
+   "50000000-0000-4000-8000-000000000001",
+   false
+  ],
+  [
+   "oneuptime.test",
+   "50000000-0000-4000-8000-000000000001",
+   false
+  ],
+  [
+   "localhost:3000",
+   "50000000-0000-4000-8000-000000000001",
+   false
+  ],
+  [
+   "status.acme.test:99999",
+   "50000000-0000-4000-8000-000000000001",
+   false
+  ],
+  [
+   "status acme",
+   "50000000-0000-4000-8000-000000000001",
+   false
+  ],
+  [
+   "old.acme.test",
+   "50000000-0000-4000-8000-000000000001",
+   false
+  ],
+  [
+   "status.acme.test",
+   "50000000-0000-4000-8000-000000000001",
+   true
+  ]
+ ],
+ "certificate": [
+  [
+   "status.acme.test",
+   true
+  ],
+  [
+   "cname.acme.test",
+   false
+  ],
+  [
+   "status.pending.test",
+   true
+  ],
+  [
+   "status.dropped.test",
+   true
+  ],
+  [
+   "old.acme.test",
+   false
+  ],
+  [
+   "metrics.pending.test",
+   false
+  ],
+  [
+   "metrics.acme.test",
+   true
+  ],
+  [
+   "past.acme.test",
+   false
+  ],
+  [
+   "contact.acme.test",
+   true
+  ],
+  [
+   "off.acme.test",
+   false
+  ],
+  [
+   "deleted.acme.test",
+   true
+  ],
+  [
+   "nobody.acme.test",
+   false
+  ]
+ ]
+}

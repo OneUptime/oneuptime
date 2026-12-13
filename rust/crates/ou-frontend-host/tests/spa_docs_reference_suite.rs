@@ -24,12 +24,10 @@ use ou_frontend_host::spa::{
     install_not_found_text, is_frontend_static_file_path, is_route_reserved_against_spa_fallback,
     is_status_page_fallback_document_path, replace_product_name_words, served_version,
     should_skip_dashboard_fallback_route, should_skip_status_page_domain_fallback_route,
-    stamp_diagnose_script, CustomDomainKind, DefaultProductBrandingProvider,
-    InMemoryFrontendResolver, InstallScriptHost, ProductBranding, PublicDashboardDocumentMeta,
-    RequestSession, SpaApp, SpaHostConfig, SpaHostState, StaticProductBrandingProvider,
-    StatusPageDocumentMeta, STATUS_PAGE_FALLBACK_CSP,
+    stamp_diagnose_script, DefaultProductBrandingProvider, InstallScriptHost, ProductBranding,
+    SpaApp, SpaHostConfig, SpaHostState, StaticProductBrandingProvider, STATUS_PAGE_FALLBACK_CSP,
 };
-use serde_json::json;
+use ou_frontend_host::testing::{Dashboard, Page, Pages, Store};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -39,7 +37,19 @@ use tower::ServiceExt;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[tokio::test]
-async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> TestResult {
+async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts_in_memory() -> TestResult {
+    spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(Store::Memory).await
+}
+
+#[tokio::test]
+async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts_on_postgres() -> TestResult
+{
+    spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(Store::Postgres).await
+}
+
+async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(
+    store: Store,
+) -> TestResult {
     // Route reservation segment boundaries (must not over-match!)
     assert!(is_route_reserved_against_spa_fallback(
         &["/server-monitor", "/runbook"],
@@ -103,91 +113,46 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
     std::fs::write(dash_dir.join("dist/main.js"), "console.log('dash');")?;
     std::fs::write(sp_dir.join("dist/sp-12345678.js"), "console.log('sp');")?;
 
-    let mut mem = InMemoryFrontendResolver {
-        first_account_setup: true,
-        ..Default::default()
+    let Some(mut pages) = Pages::new(store).await? else {
+        return Ok(());
     };
-    mem.sessions.insert(
-        "member-token".to_string(),
-        RequestSession::Signed {
-            is_master_admin: false,
-        },
-    );
-    mem.sessions.insert(
-        "admin-token".to_string(),
-        RequestSession::Signed {
-            is_master_admin: true,
-        },
-    );
-    mem.custom_domains.insert(
-        "status.acme.test".to_string(),
-        CustomDomainKind::StatusPage {
-            status_page_id: "sp-1".to_string(),
-        },
-    );
-    mem.custom_domains.insert(
-        "dash.acme.test".to_string(),
-        CustomDomainKind::DashboardDomain {
-            dashboard_id: "dash-1".to_string(),
-        },
-    );
-    mem.custom_domains.insert(
-        "form.acme.test".to_string(),
-        CustomDomainKind::FormDomain {
-            form_id: "form-1".to_string(),
-            title: "Report an Issue".to_string(),
-        },
-    );
-    mem.status_pages.insert(
-        "sp-1".to_string(),
-        StatusPageDocumentMeta {
-            id: "sp-1".to_string(),
-            title: "Acme Status".to_string(),
-            description: "Live uptime".to_string(),
-            allow_search_engine_indexing: false,
-            theme: "dark".to_string(),
-            visual_theme: "modern".to_string(),
-            lang: "fa".to_string(),
-            dir: "rtl".to_string(),
-            bootstrap_json: json!({"status": "operational"}),
-            is_archived_or_missing: false,
-        },
-    );
-    mem.status_pages.insert(
-        "sp-archived".to_string(),
-        StatusPageDocumentMeta {
-            id: "sp-archived".to_string(),
-            title: "Old".to_string(),
-            description: "Old".to_string(),
-            allow_search_engine_indexing: false,
-            theme: "light".to_string(),
-            visual_theme: "classic".to_string(),
-            lang: "en".to_string(),
-            dir: "ltr".to_string(),
-            bootstrap_json: json!({}),
-            is_archived_or_missing: true,
-        },
-    );
-    mem.public_dashboards.insert(
-        "dash-1".to_string(),
-        PublicDashboardDocumentMeta {
-            id: "dash-1".to_string(),
-            title: "Public Metrics".to_string(),
-            description: "Latency and errors".to_string(),
-            theme: "dark".to_string(),
-            is_private_or_missing: false,
-        },
-    );
-    mem.public_dashboards.insert(
-        "dash-private".to_string(),
-        PublicDashboardDocumentMeta {
-            id: "dash-private".to_string(),
-            title: "Secret".to_string(),
-            description: "Private".to_string(),
-            theme: "light".to_string(),
-            is_private_or_missing: true,
-        },
-    );
+    let member_token = pages.session(false).await?;
+    let admin_token = pages.session(true).await?;
+    let sp = pages
+        .status_page(Page {
+            indexing: false,
+            theme: "Dark".to_string(),
+            language: "fa".to_string(),
+            ..Page::titled("Acme Status", "Live uptime")
+        })
+        .await?;
+    pages.status_page_domain(&sp, "status.acme.test").await?;
+    let sp_archived = pages
+        .status_page(Page {
+            archived: true,
+            ..Page::titled("Old", "Old")
+        })
+        .await?;
+    let dash = pages
+        .dashboard(Dashboard {
+            theme: "Dark".to_string(),
+            ..Dashboard::titled("Public Metrics", "Latency and errors")
+        })
+        .await?;
+    pages.dashboard_domain(&dash, "dash.acme.test").await?;
+    let dash_private = pages
+        .dashboard(Dashboard {
+            public: false,
+            ..Dashboard::titled("Secret", "Private")
+        })
+        .await?;
+    pages
+        .form_domain("form.acme.test", "Report an Issue")
+        .await?;
+    // A server with no account yet, beside it.
+    let mut first_run = Pages::new(store).await?.ok_or("no store to run on")?;
+    first_run.awaiting_first_account();
+    let at = |path: String| path.parse::<Uri>();
 
     let mut dirs = HashMap::new();
     dirs.insert(SpaApp::Accounts, accounts_dir);
@@ -203,8 +168,12 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
             ..Default::default()
         }),
         branding: Arc::new(StaticProductBrandingProvider(Some(custom_brand))),
-        resolver: Arc::new(mem),
+        resolver: pages.resolver().await?,
         rss_limiter: Arc::new(EdgeRateLimiter::new(1.0, 2.0)),
+    };
+    let first_run = SpaHostState {
+        resolver: first_run.resolver().await?,
+        ..state.clone()
     };
 
     let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -242,10 +211,17 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
     );
 
     // /accounts first-account setup 302 redirect, /accounts/login 200, /accounts/env.js 200
-    let acc_root = state
+    let acc_root = first_run
         .handle_request(&primary, &Uri::from_static("/accounts"), ip)
         .await;
     assert_eq!(acc_root.status(), StatusCode::FOUND);
+    assert_eq!(
+        state
+            .handle_request(&primary, &Uri::from_static("/accounts"), ip)
+            .await
+            .status(),
+        StatusCode::OK
+    );
     assert_eq!(
         state
             .handle_request(&primary, &Uri::from_static("/accounts/login"), ip)
@@ -265,7 +241,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
     let mut member_hdrs = primary.clone();
     member_hdrs.insert(
         header::COOKIE,
-        HeaderValue::from_static("user-token=member-token"),
+        HeaderValue::from_str(&format!("user-token={member_token}"))?,
     );
     assert_eq!(
         state
@@ -277,7 +253,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
     let mut admin_hdrs = primary.clone();
     admin_hdrs.insert(
         header::COOKIE,
-        HeaderValue::from_static("user-token=admin-token"),
+        HeaderValue::from_str(&format!("user-token={admin_token}"))?,
     );
     assert_eq!(
         state
@@ -289,7 +265,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
 
     // /status-page/sp-1 has fallback CSP & noindex; /status-page/sp-archived -> 404
     let sp_primary = state
-        .handle_request(&primary, &Uri::from_static("/status-page/sp-1"), ip)
+        .handle_request(&primary, &at(format!("/status-page/{sp}"))?, ip)
         .await;
     assert_eq!(sp_primary.status(), StatusCode::OK);
     assert_eq!(
@@ -301,7 +277,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
     );
     assert_eq!(
         state
-            .handle_request(&primary, &Uri::from_static("/status-page/sp-archived"), ip)
+            .handle_request(&primary, &at(format!("/status-page/{sp_archived}"))?, ip)
             .await
             .status(),
         StatusCode::NOT_FOUND
@@ -310,7 +286,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
     // /public-dashboard/dash-1 -> 200; /public-dashboard/dash-private -> 404
     assert_eq!(
         state
-            .handle_request(&primary, &Uri::from_static("/public-dashboard/dash-1"), ip)
+            .handle_request(&primary, &at(format!("/public-dashboard/{dash}"))?, ip)
             .await
             .status(),
         StatusCode::OK
@@ -319,7 +295,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
         state
             .handle_request(
                 &primary,
-                &Uri::from_static("/public-dashboard/dash-private"),
+                &at(format!("/public-dashboard/{dash_private}"))?,
                 ip
             )
             .await
@@ -330,7 +306,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
     // Subpath feeds & llms.txt + RSS rate limit (burst 2 -> 3rd gets 429)
     assert_eq!(
         state
-            .handle_request(&primary, &Uri::from_static("/status-page/sp-1/rss"), ip)
+            .handle_request(&primary, &at(format!("/status-page/{sp}/rss"))?, ip)
             .await
             .status(),
         StatusCode::OK
@@ -339,7 +315,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
         state
             .handle_request(
                 &primary,
-                &Uri::from_static("/status-page/sp-1/maintenance.ics"),
+                &at(format!("/status-page/{sp}/maintenance.ics"))?,
                 ip
             )
             .await
@@ -348,11 +324,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
     );
     assert_eq!(
         state
-            .handle_request(
-                &primary,
-                &Uri::from_static("/status-page/sp-1/llms.txt"),
-                ip
-            )
+            .handle_request(&primary, &at(format!("/status-page/{sp}/llms.txt"))?, ip)
             .await
             .status(),
         StatusCode::OK
@@ -361,7 +333,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
         state
             .handle_request(
                 &primary,
-                &Uri::from_static("/public-dashboard/dash-1/llms.txt"),
+                &at(format!("/public-dashboard/{dash}/llms.txt"))?,
                 ip
             )
             .await
@@ -370,11 +342,11 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
     );
     // 2nd RSS succeeds, 3rd hits 429
     let _ = state
-        .handle_request(&primary, &Uri::from_static("/status-page/sp-1/rss"), ip)
+        .handle_request(&primary, &at(format!("/status-page/{sp}/rss"))?, ip)
         .await;
     assert_eq!(
         state
-            .handle_request(&primary, &Uri::from_static("/status-page/sp-1/rss"), ip)
+            .handle_request(&primary, &at(format!("/status-page/{sp}/rss"))?, ip)
             .await
             .status(),
         StatusCode::TOO_MANY_REQUESTS

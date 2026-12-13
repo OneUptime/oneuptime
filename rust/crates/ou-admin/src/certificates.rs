@@ -61,6 +61,16 @@ impl CustomDomainKind {
             Self::Form => "FormDomain",
         }
     }
+
+    /// The column naming the status page, dashboard or form a domain of the
+    /// kind opens.
+    pub fn page_column(self) -> &'static str {
+        match self {
+            Self::StatusPage => "statusPageId",
+            Self::Dashboard => "dashboardId",
+            Self::Form => "formId",
+        }
+    }
 }
 
 /// A custom domain with an uploaded certificate, as `findAllBy` reads it.

@@ -8,6 +8,7 @@ use crate::ingress::{
     apply_static_asset_headers, content_type_for_path, is_primary_host, serve_precompressed_file,
     static_asset_cache_key, EdgeRateLimiter,
 };
+use crate::public_pages::StatusPageBootstrap;
 use crate::tls::normalize_hostname;
 use async_trait::async_trait;
 use axum::body::Body;
@@ -384,13 +385,10 @@ pub enum CustomDomainKind {
         /// Public dashboard identifier.
         dashboard_id: String,
     },
-    /// Custom domain mapped to an intake Form (renders Accounts template as `FormDomainPage`).
-    FormDomain {
-        /// Form identifier.
-        form_id: String,
-        /// Optional custom page title.
-        title: String,
-    },
+    /// Custom domain of an intake Form (renders Accounts template as `FormDomainPage`). Node's
+    /// resolution names no form: the page's title is
+    /// [`FrontendDomainResolver::form_name_on_custom_domain`], or the host.
+    FormDomain,
     /// Custom domain mapped to a Status Page (default fallback).
     StatusPage {
         /// Status page identifier.
@@ -398,8 +396,9 @@ pub enum CustomDomainKind {
     },
 }
 
-/// Metadata used to render a Status Page HTML document, RSS feed, iCal feed, or `llms.txt`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Metadata used to render a Status Page HTML document, RSS feed, iCal feed, or `llms.txt`:
+/// Node's `StatusPageData` (`getStatusPageData`), with the heads its page is rendered with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusPageDocumentMeta {
     /// Status page identifier.
@@ -408,24 +407,56 @@ pub struct StatusPageDocumentMeta {
     pub title: String,
     /// Page description.
     pub description: String,
-    /// Whether search engine indexing is allowed (`index, follow` vs `noindex, nofollow`).
+    /// The favicon the page links (`faviconUrl`).
+    pub favicon_url: String,
+    /// Whether search engines may index the page: where not, it is sent with
+    /// `X-Robots-Tag: noindex, nofollow`.
     pub allow_search_engine_indexing: bool,
-    /// Theme (`light` | `dark` | `system`).
+    /// Theme head setting (`light` | `dark` | `system`: `getStatusPageThemeHead(theme).setting`).
     pub theme: String,
-    /// Visual theme (`modern` | `classic` | `minimal`).
+    /// Visual theme head setting (`modern` | `bold` | `minimal` | `compact`).
     pub visual_theme: String,
     /// Language code (e.g. `"en"`, `"fa"`).
     pub lang: String,
     /// Text direction (`"ltr"` | `"rtl"`).
     pub dir: String,
-    /// Optional inline bootstrap payload embedded as `window.STATUS_PAGE_BOOTSTRAP`.
-    pub bootstrap_json: serde_json::Value,
-    /// Whether this status page is archived or missing (`404`).
+    /// What the page's HTML tells the app of the page at its address
+    /// (`statusPageBootstrapJson`): on the page's own domain only.
+    pub bootstrap: Option<crate::public_pages::StatusPageBootstrap>,
+    /// Whether the page has header or footer HTML, or JavaScript, of its own (`hasCustomCode`).
+    pub has_custom_code: bool,
+    /// The classes that code writes (`customCodeClasses`): `None` where only Tailwind's
+    /// runtime can tell.
+    pub custom_code_classes: Option<Vec<String>>,
+    /// The name the page was found by, on a domain of its own (`host`); `None` on a preview link.
+    pub host: Option<String>,
+    /// Whether anyone may read the page (`isOpenToEveryone`).
+    pub is_open_to_everyone: bool,
+    /// Whether this status page is archived or missing (`404`: Node's `PUBLIC_PAGE_NOT_FOUND`).
     pub is_archived_or_missing: bool,
 }
 
-/// Metadata used to render a Public Dashboard HTML document or `llms.txt`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl StatusPageDocumentMeta {
+    /// What a status page's HTML is rendered with when no page answers (Node's defaults):
+    /// as Node's `PUBLIC_PAGE_NOT_FOUND`, a 404 kept out of search results.
+    pub fn not_found() -> Self {
+        Self {
+            title: crate::public_pages::DEFAULT_STATUS_PAGE_TITLE.to_string(),
+            description: crate::public_pages::DEFAULT_STATUS_PAGE_DESCRIPTION.to_string(),
+            favicon_url: crate::public_pages::DEFAULT_STATUS_PAGE_FAVICON_URL.to_string(),
+            theme: "light".to_string(),
+            visual_theme: "modern".to_string(),
+            lang: crate::public_pages::DEFAULT_STATUS_PAGE_LANGUAGE.to_string(),
+            dir: "ltr".to_string(),
+            is_archived_or_missing: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// Metadata used to render a Public Dashboard HTML document or `llms.txt`: Node's
+/// `PublicDashboardData` (`getPublicDashboardData`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicDashboardDocumentMeta {
     /// Public dashboard identifier.
@@ -434,10 +465,24 @@ pub struct PublicDashboardDocumentMeta {
     pub title: String,
     /// Dashboard description.
     pub description: String,
-    /// Theme (`light` | `dark` | `system`).
+    /// Theme head setting (`light` | `dark` | `system`: `getDashboardThemeHead(theme).setting`).
     pub theme: String,
-    /// Whether this dashboard is missing or private (`404`).
+    /// Whether this dashboard is missing or private (`404`: Node's `PUBLIC_PAGE_NOT_FOUND`).
     pub is_private_or_missing: bool,
+}
+
+impl PublicDashboardDocumentMeta {
+    /// What a public dashboard's HTML is rendered with when no dashboard answers (Node's
+    /// defaults): as Node's `PUBLIC_PAGE_NOT_FOUND`, a 404 kept out of search results.
+    pub fn not_found() -> Self {
+        Self {
+            title: crate::public_pages::DEFAULT_PUBLIC_DASHBOARD_TITLE.to_string(),
+            description: crate::public_pages::DEFAULT_PUBLIC_DASHBOARD_DESCRIPTION.to_string(),
+            theme: "system".to_string(),
+            is_private_or_missing: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// What the admin dashboard's page answers someone signed in who is not a
@@ -475,21 +520,53 @@ pub struct SessionReadError {
 /// Trait resolving custom domains, status page metadata, public dashboards, and first-account state.
 #[async_trait]
 pub trait FrontendDomainResolver: Send + Sync + fmt::Debug {
-    /// Resolves custom domain type strictly from raw `Host` header (never `X-Forwarded-Host`).
+    /// Resolves custom domain type strictly from raw `Host` header (never `X-Forwarded-Host`):
+    /// Node's `CustomDomainResolutionCache.resolve` of the host - `None` where no page claims
+    /// it, or it could not be told.
     async fn resolve_custom_domain(&self, raw_host: &str) -> Option<CustomDomainKind>;
 
-    /// Loads status page metadata by ID or custom domain host.
+    /// Loads status page metadata by ID (`is_preview_path`: the id a `/status-page/<id>` path
+    /// names) or by the host the page was asked for at, as Node's `getStatusPageData` reads
+    /// it ([`crate::public_pages::request_hostname`] of the `Host` header): a page,
+    /// one that says no page answers (`is_archived_or_missing`: Node's
+    /// `PUBLIC_PAGE_NOT_FOUND`, a 404), or `None` where nothing names a page or it could not
+    /// be looked up (Node renders its defaults, [`StatusPageDocumentMeta::not_found`]'s,
+    /// with a 200).
     async fn resolve_status_page(
         &self,
         id_or_host: &str,
         is_preview_path: bool,
     ) -> Option<StatusPageDocumentMeta>;
 
-    /// Loads public dashboard metadata by ID or custom domain host.
+    /// Loads public dashboard metadata by ID (`is_preview_path`: the id a
+    /// `/public-dashboard/<id>` path names) or the host it was asked for at (Node's
+    /// `getPublicDashboardData`), answering as [`Self::resolve_status_page`] does.
     async fn resolve_public_dashboard(
         &self,
         id_or_host: &str,
+        is_preview_path: bool,
     ) -> Option<PublicDashboardDocumentMeta>;
+
+    /// The name of the form whose own domain `hostname` is, for the title of its page - or
+    /// `None` when the visitor at `client_ip` would not be shown the form (Node's
+    /// `FormService.getFormNameOnCustomDomain`).
+    async fn form_name_on_custom_domain(
+        &self,
+        _hostname: &str,
+        _client_ip: Option<&str>,
+    ) -> Option<String> {
+        None
+    }
+
+    /// Whether a status page's own header, footer and JavaScript are served at `raw_host`: a
+    /// verified domain of the page's own (Node's `canServeStatusPageCustomizations`).
+    async fn can_serve_status_page_customizations(
+        &self,
+        _raw_host: &str,
+        _status_page_id: &str,
+    ) -> bool {
+        false
+    }
 
     /// Returns `true` if a self-hosted installation has zero accounts yet (redirects `/accounts` to register).
     async fn needs_first_account_setup(&self) -> bool {
@@ -539,6 +616,11 @@ pub struct InMemoryFrontendResolver {
     pub sessions: HashMap<String, RequestSession>,
     /// Why sessions cannot be read just now, if they cannot.
     pub session_read_error: Option<SessionReadError>,
+    /// The names of the forms whose domains these are (`lowercase host -> name`), shown to
+    /// every visitor.
+    pub form_names: HashMap<String, String>,
+    /// The status pages whose own code is served on these hosts (`lowercase host -> id`).
+    pub customization_hosts: HashMap<String, String>,
 }
 
 #[async_trait]
@@ -548,27 +630,49 @@ impl FrontendDomainResolver for InMemoryFrontendResolver {
         self.custom_domains.get(&host).cloned()
     }
 
+    /// A page it knows, by its id or a host; none for an empty name; and for any other
+    /// name, that no page answers.
     async fn resolve_status_page(
         &self,
         id_or_host: &str,
         _is_preview_path: bool,
     ) -> Option<StatusPageDocumentMeta> {
         let key = normalize_hostname(id_or_host);
-        self.status_pages
-            .get(&key)
-            .or_else(|| self.status_pages.get(id_or_host))
-            .cloned()
+        let known = self.status_pages.get(&key);
+        let known = known.or_else(|| self.status_pages.get(id_or_host)).cloned();
+        (!key.is_empty()).then(|| known.unwrap_or_else(StatusPageDocumentMeta::not_found))
     }
 
+    /// A dashboard it knows, answered as [`Self::resolve_status_page`] answers a page.
     async fn resolve_public_dashboard(
         &self,
         id_or_host: &str,
+        _is_preview_path: bool,
     ) -> Option<PublicDashboardDocumentMeta> {
         let key = normalize_hostname(id_or_host);
-        self.public_dashboards
-            .get(&key)
+        let known = self.public_dashboards.get(&key);
+        let known = known
             .or_else(|| self.public_dashboards.get(id_or_host))
-            .cloned()
+            .cloned();
+        (!key.is_empty()).then(|| known.unwrap_or_else(PublicDashboardDocumentMeta::not_found))
+    }
+
+    async fn form_name_on_custom_domain(
+        &self,
+        hostname: &str,
+        _client_ip: Option<&str>,
+    ) -> Option<String> {
+        self.form_names.get(&normalize_hostname(hostname)).cloned()
+    }
+
+    async fn can_serve_status_page_customizations(
+        &self,
+        raw_host: &str,
+        status_page_id: &str,
+    ) -> bool {
+        self.customization_hosts
+            .get(&normalize_hostname(raw_host))
+            .is_some_and(|id| id.eq_ignore_ascii_case(status_page_id))
     }
 
     async fn needs_first_account_setup(&self) -> bool {
@@ -921,8 +1025,15 @@ impl SpaHostState {
             "/manifest.json" => return self.handle_manifest().await,
             "/service-worker.js" | "/sw.js" => return self.handle_service_worker(),
             "/browserconfig.xml" => return self.handle_browserconfig(),
-            "/rss" => return self.handle_rss(raw_host, client_ip).await,
-            "/maintenance.ics" => return self.handle_maintenance_ics(raw_host).await,
+            // The page is the one the host names, as Node's page data reads it.
+            "/rss" => {
+                let hostname = crate::public_pages::request_hostname(raw_host);
+                return self.handle_rss(hostname, false, client_ip).await;
+            }
+            "/maintenance.ics" => {
+                let hostname = crate::public_pages::request_hostname(raw_host);
+                return self.handle_maintenance_ics(hostname, false).await;
+            }
             "/llms.txt" => return self.handle_root_llms_txt(raw_host).await,
             _ => {}
         }
@@ -931,12 +1042,12 @@ impl SpaHostState {
         if let Some(rest) = path.strip_prefix("/status-page/") {
             if let Some(id) = rest.strip_suffix("/rss") {
                 if !id.is_empty() && !id.contains('/') {
-                    return self.handle_rss(id, client_ip).await;
+                    return self.handle_rss(id, true, client_ip).await;
                 }
             }
             if let Some(id) = rest.strip_suffix("/maintenance.ics") {
                 if !id.is_empty() && !id.contains('/') {
-                    return self.handle_maintenance_ics(id).await;
+                    return self.handle_maintenance_ics(id, true).await;
                 }
             }
             if let Some(id) = rest.strip_suffix("/llms.txt") {
@@ -948,7 +1059,7 @@ impl SpaHostState {
         if let Some(rest) = path.strip_prefix("/public-dashboard/") {
             if let Some(id) = rest.strip_suffix("/llms.txt") {
                 if !id.is_empty() && !id.contains('/') {
-                    return self.handle_public_dashboard_llms_txt(id).await;
+                    return self.handle_public_dashboard_llms_txt(id, true).await;
                 }
             }
         }
@@ -1013,19 +1124,32 @@ impl SpaHostState {
             );
         }
         // 3. Dispatch order: DashboardDomain -> FormDomain (raw Host only!) -> StatusPage
-        match self.resolver.resolve_custom_domain(raw_host).await {
-            Some(CustomDomainKind::DashboardDomain { dashboard_id }) => {
-                self.render_public_dashboard_document(&dashboard_id).await
+        // (Frontend/Index.ts). A form's page is served at a raw Host `getRequestHost` reads as
+        // a host - any other is the status page's - and each page is looked up by the host it
+        // is asked for at, as Node's page data reads it.
+        let hostname = crate::public_pages::request_hostname(raw_host);
+        let kind = self.resolver.resolve_custom_domain(raw_host).await;
+        let form_host = match kind {
+            Some(CustomDomainKind::FormDomain) => {
+                crate::public_pages::normalize_request_host(raw_host)
             }
-            Some(CustomDomainKind::FormDomain { form_id, title }) => {
-                self.render_form_domain_document(&form_id, &title)
+            _ => None,
+        };
+        match (kind, form_host) {
+            (Some(CustomDomainKind::DashboardDomain { .. }), _) => {
+                self.render_public_dashboard_document(hostname, false).await
             }
-            Some(CustomDomainKind::StatusPage { status_page_id }) => {
-                self.render_status_page_document(&status_page_id, path, false)
+            (_, Some(form_host)) => {
+                let client_ip = client_ip.to_string();
+                let title = self
+                    .resolver
+                    .form_name_on_custom_domain(&form_host, Some(&client_ip))
                     .await
+                    .unwrap_or(form_host);
+                self.render_form_domain_document(&title)
             }
-            None => {
-                self.render_status_page_document(raw_host, path, false)
+            _ => {
+                self.render_status_page_document(hostname, path, false)
                     .await
             }
         }
@@ -1108,11 +1232,15 @@ impl SpaHostState {
             .into_response()
     }
 
-    async fn handle_rss(&self, id_or_host: &str, client_ip: IpAddr) -> Response {
+    async fn handle_rss(&self, id_or_host: &str, is_preview: bool, client_ip: IpAddr) -> Response {
         if !self.rss_limiter.check(client_ip, Instant::now()) {
             return EdgeRateLimiter::too_many_requests_response();
         }
-        let Some(meta) = self.resolver.resolve_status_page(id_or_host, false).await else {
+        let Some(meta) = self
+            .resolver
+            .resolve_status_page(id_or_host, is_preview)
+            .await
+        else {
             return StatusCode::NOT_FOUND.into_response();
         };
         if meta.is_archived_or_missing {
@@ -1131,8 +1259,12 @@ impl SpaHostState {
             .into_response()
     }
 
-    async fn handle_maintenance_ics(&self, id_or_host: &str) -> Response {
-        let Some(meta) = self.resolver.resolve_status_page(id_or_host, false).await else {
+    async fn handle_maintenance_ics(&self, id_or_host: &str, is_preview: bool) -> Response {
+        let Some(meta) = self
+            .resolver
+            .resolve_status_page(id_or_host, is_preview)
+            .await
+        else {
             return StatusCode::NOT_FOUND.into_response();
         };
         if meta.is_archived_or_missing {
@@ -1151,15 +1283,12 @@ impl SpaHostState {
     }
 
     async fn handle_root_llms_txt(&self, raw_host: &str) -> Response {
+        let hostname = crate::public_pages::request_hostname(raw_host);
         match self.resolver.resolve_custom_domain(raw_host).await {
-            Some(CustomDomainKind::DashboardDomain { dashboard_id }) => {
-                self.handle_public_dashboard_llms_txt(&dashboard_id).await
+            Some(CustomDomainKind::DashboardDomain { .. }) => {
+                self.handle_public_dashboard_llms_txt(hostname, false).await
             }
-            Some(CustomDomainKind::StatusPage { status_page_id }) => {
-                self.handle_status_page_llms_txt(&status_page_id, false)
-                    .await
-            }
-            _ => self.handle_status_page_llms_txt(raw_host, false).await,
+            _ => self.handle_status_page_llms_txt(hostname, false).await,
         }
     }
 
@@ -1186,8 +1315,16 @@ impl SpaHostState {
             .into_response()
     }
 
-    async fn handle_public_dashboard_llms_txt(&self, id_or_host: &str) -> Response {
-        let Some(meta) = self.resolver.resolve_public_dashboard(id_or_host).await else {
+    async fn handle_public_dashboard_llms_txt(
+        &self,
+        id_or_host: &str,
+        is_preview: bool,
+    ) -> Response {
+        let Some(meta) = self
+            .resolver
+            .resolve_public_dashboard(id_or_host, is_preview)
+            .await
+        else {
             return StatusCode::NOT_FOUND.into_response();
         };
         if meta.is_private_or_missing {
@@ -1289,21 +1426,21 @@ impl SpaHostState {
                 (StatusCode::OK, resp_headers, html).into_response()
             }
             SpaApp::StatusPage => {
-                let id_or_host = path
-                    .strip_prefix("/status-page/")
-                    .and_then(|rest| rest.split('/').next())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(raw_host);
-                self.render_status_page_document(id_or_host, path, true)
+                // A preview link names its page (`isStatusPagePreviewPath`); else the host does.
+                let (id_or_host, is_preview) = match path.strip_prefix("/status-page/") {
+                    Some(rest) => (rest.split('/').next().unwrap_or_default(), true),
+                    None => (crate::public_pages::request_hostname(raw_host), false),
+                };
+                self.render_status_page_document(id_or_host, path, is_preview)
                     .await
             }
             SpaApp::PublicDashboard => {
-                let id_or_host = path
-                    .strip_prefix("/public-dashboard/")
-                    .and_then(|rest| rest.split('/').next())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(raw_host);
-                self.render_public_dashboard_document(id_or_host).await
+                let (id_or_host, is_preview) = match path.strip_prefix("/public-dashboard/") {
+                    Some(rest) => (rest.split('/').next().unwrap_or_default(), true),
+                    None => (crate::public_pages::request_hostname(raw_host), false),
+                };
+                self.render_public_dashboard_document(id_or_host, is_preview)
+                    .await
             }
         }
     }
@@ -1332,25 +1469,18 @@ impl SpaHostState {
             );
         }
 
-        let Some(meta) = self
+        // No page data - nothing names a page, or it could not be read - renders Node's
+        // defaults: a 200, kept out of search results only on a preview link.
+        let meta = self
             .resolver
             .resolve_status_page(id_or_host, is_preview_path)
             .await
-        else {
-            resp_headers.insert(
-                HeaderName::from_static("x-robots-tag"),
-                HeaderValue::from_static("noindex, nofollow"),
-            );
-            let html = self.render_spa_html(
-                SpaApp::StatusPage,
-                "status-page",
-                "Status Page Not Found",
-                ("en", "ltr"),
-                "",
-                "",
-            );
-            return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
-        };
+            .unwrap_or_else(|| StatusPageDocumentMeta {
+                allow_search_engine_indexing:
+                    crate::public_pages::is_search_engine_indexing_allowed(is_preview_path, None),
+                is_archived_or_missing: false,
+                ..StatusPageDocumentMeta::not_found()
+            });
 
         if meta.is_archived_or_missing {
             resp_headers.insert(
@@ -1368,17 +1498,19 @@ impl SpaHostState {
             return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
         }
 
-        let robots = if meta.allow_search_engine_indexing && !is_preview_path {
-            "index, follow"
-        } else {
-            "noindex, nofollow"
-        };
-        resp_headers.insert(
-            HeaderName::from_static("x-robots-tag"),
-            HeaderValue::from_static(robots),
-        );
+        // Node writes the header only to keep a page out of search results
+        // (`applyStatusPageRobotsHeader`).
+        if !meta.allow_search_engine_indexing || is_preview_path {
+            resp_headers.insert(
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow"),
+            );
+        }
 
-        let safe_bootstrap = inline_script_json(&meta.bootstrap_json);
+        let safe_bootstrap = meta
+            .bootstrap
+            .as_ref()
+            .map_or_else(|| "null".to_string(), StatusPageBootstrap::script_json);
         let extra_head = format!(
             r#"<meta name="oneuptime-theme" content="{}"><meta name="oneuptime-visual-theme" content="{}">"#,
             escape_html(&meta.theme),
@@ -1397,7 +1529,11 @@ impl SpaHostState {
         (StatusCode::OK, resp_headers, html).into_response()
     }
 
-    async fn render_public_dashboard_document(&self, id_or_host: &str) -> Response {
+    async fn render_public_dashboard_document(
+        &self,
+        id_or_host: &str,
+        is_preview: bool,
+    ) -> Response {
         let mut resp_headers = HeaderMap::new();
         resp_headers.insert(
             header::CONTENT_TYPE,
@@ -1407,12 +1543,16 @@ impl SpaHostState {
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store, max-age=0"),
         );
-        let Some(meta) = self
+        // No dashboard data renders Node's defaults, a 200.
+        let meta = self
             .resolver
-            .resolve_public_dashboard(id_or_host)
+            .resolve_public_dashboard(id_or_host, is_preview)
             .await
-            .filter(|meta| !meta.is_private_or_missing)
-        else {
+            .unwrap_or_else(|| PublicDashboardDocumentMeta {
+                is_private_or_missing: false,
+                ..PublicDashboardDocumentMeta::not_found()
+            });
+        if meta.is_private_or_missing {
             // No dashboard answers on this link: the app still loads and says so, as a 404 kept
             // out of search results (applyPublicPageNotFound).
             resp_headers.insert(
@@ -1428,7 +1568,7 @@ impl SpaHostState {
                 "",
             );
             return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
-        };
+        }
         let extra_head = format!(
             r#"<meta name="oneuptime-dashboard-theme" content="{}">"#,
             escape_html(&meta.theme)
@@ -1444,23 +1584,19 @@ impl SpaHostState {
         (StatusCode::OK, resp_headers, html).into_response()
     }
 
-    fn render_form_domain_document(&self, form_id: &str, title: &str) -> Response {
+    fn render_form_domain_document(&self, title: &str) -> Response {
         let mut resp_headers = HeaderMap::new();
         resp_headers.insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
         Self::apply_private_spa_headers(&mut resp_headers);
-        let extra_head = format!(
-            r#"<meta name="oneuptime-form-domain-id" content="{}">"#,
-            escape_html(form_id)
-        );
         let html = self.render_spa_html(
             SpaApp::Accounts,
             "accounts-form-domain",
             title,
             ("en", "ltr"),
-            &extra_head,
+            "",
             "",
         );
         (StatusCode::OK, resp_headers, html).into_response()

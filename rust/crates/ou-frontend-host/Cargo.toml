@@ -8,6 +8,11 @@ description = "Built-in rustls + PQC + ACME/SNI TLS ingress, static frontend SPA
 [lints]
 workspace = true
 
+[features]
+# A test's pages over each resolver, in memory and on PostgreSQL
+# (`ou_frontend_host::testing`).
+testing = ["ou-db-pg/testing", "dep:ou-testkit", "dep:uuid"]
+
 [dependencies]
 async-trait.workspace = true
 aws-lc-rs.workspace = true
@@ -24,10 +29,16 @@ hyper.workspace = true
 hyper-util.workspace = true
 minijinja.workspace = true
 moka = { workspace = true, features = ["sync"] }
+ou-admin = { version = "18.7.0", path = "../ou-admin" }
+ou-auth.workspace = true
+ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
+ou-db-pg.workspace = true
+ou-domain-platform = { version = "18.7.0", path = "../ou-domain-platform" }
 ou-http-kit.workspace = true
 ou-schema-ir.workspace = true
+ou-testkit = { workspace = true, optional = true }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 pulldown-cmark.workspace = true
@@ -39,6 +50,7 @@ rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
@@ -46,7 +58,9 @@ tower.workspace = true
 tracing.workspace = true
 unicode-normalization.workspace = true
 url.workspace = true
+uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
+ou-frontend-host = { path = ".", features = ["testing"] }
 ou-testkit.workspace = true
 tempfile.workspace = true
