@@ -32,6 +32,7 @@ import { OnCallRulePagingHold } from "../../../Server/Utils/OnCall/OnCallRulePag
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
 } from "../../../Server/Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import { PAGING_ATTEMPTS_HERE } from "../../../Server/Utils/RecordCreatedFollowUp/PagingRetriedHere";
 import RecordCreatedFollowUp, {
   CreatedRecordType,
   HandOverResult,
@@ -948,10 +949,24 @@ describe.each(KINDS)("a new $name's steps", (kind: EpisodeKind) => {
       ]);
     });
 
-    test("without a job, there is nobody to leave it to: every other step runs here, as it always did", async () => {
+    // The paging step fails `times` times, then pages.
+    function pagingFailsTimes(times: number): void {
+      let failed: number = 0;
+      paging.mockImplementation((async (): Promise<void> => {
+        steps.push("paging");
+
+        if (failed < times) {
+          failed++;
+          throw new Error("The database is gone");
+        }
+      }) as never);
+    }
+
+    test("REGRESSION: without a job, a paging step that fails is run again here, before the rest, with what the on-call rules paged", async () => {
       standInFirstSteps();
       standInRest();
-      pagingFails();
+      rulesPageAndHold();
+      pagingFailsTimes(1);
       queued(HandOverResult.RunHere);
 
       await create();
@@ -963,6 +978,36 @@ describe.each(KINDS)("a new $name's steps", (kind: EpisodeKind) => {
         "left to its job: paging",
         "owners waited for",
         "handed over: RunHere",
+        "paging",
+        "channels",
+        "Episode Created",
+        "note",
+        "held messages",
+      ]);
+      expect((paging.mock.calls[1] as Array<unknown>)[2]).toEqual(
+        expect.objectContaining({
+          addedPolicyIds: [HELD_POLICY],
+          observerPolicyIds: [OBSERVER_POLICY],
+        }),
+      );
+    });
+
+    test("without a job, a paging step that fails every time is run a bounded number of times, and the rest goes on without it", async () => {
+      standInFirstSteps();
+      standInRest();
+      pagingFailsTimes(Number.POSITIVE_INFINITY);
+      queued(HandOverResult.RunHere);
+
+      await create();
+      await until("held messages");
+      await turns();
+
+      expect(
+        steps.filter((name: string): boolean => {
+          return name === "paging";
+        }),
+      ).toHaveLength(PAGING_ATTEMPTS_HERE);
+      expect(steps.slice(-4)).toEqual([
         "channels",
         "Episode Created",
         "note",

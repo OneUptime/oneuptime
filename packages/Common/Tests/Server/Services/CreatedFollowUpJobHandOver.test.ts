@@ -45,6 +45,7 @@ import ProductAnalytics from "../../../Server/Utils/ProductAnalytics";
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
 } from "../../../Server/Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import { PAGING_ATTEMPTS_HERE } from "../../../Server/Utils/RecordCreatedFollowUp/PagingRetriedHere";
 import RecordCreatedFollowUp, {
   CreatedRecordType,
   HandOverResult,
@@ -865,6 +866,94 @@ describe("an incident's steps", () => {
         "channels",
         "Incident Created",
       ]);
+    });
+
+    // The paging step fails `times` times, then pages.
+    function pagingFailsTimes(times: number): void {
+      let failed: number = 0;
+      paging.mockImplementation((async (): Promise<void> => {
+        steps.push("paging");
+
+        if (failed < times) {
+          failed++;
+          throw new Error("The database is gone");
+        }
+      }) as never);
+    }
+
+    test("REGRESSION: without a job, a paging step that fails is run again here, before the rest, with what its on-call rules paged", async () => {
+      standInFirstSteps();
+      standInRest();
+      const { ended, end } = chainEnd();
+      standInMonitorSteps();
+      step(
+        AutoRemediationRuleEngineService,
+        "onIncidentCreated",
+        "remediation",
+        { done: end },
+      );
+      jest
+        .spyOn(IncidentOnCallRuleEngineService, "applyRulesToIncident")
+        .mockImplementation(async (): Promise<OnCallRulesPaging> => {
+          steps.push("on-call rules");
+          return rulesPaging();
+        });
+      pagingFailsTimes(1);
+      queued(HandOverResult.RunHere);
+
+      await create();
+      await waitFor(ended);
+
+      expect(steps.slice(steps.indexOf("paging"))).toEqual([
+        "paging",
+        "left to its job: paging",
+        "grouping",
+        "owners waited for",
+        "handed over: RunHere",
+        "paging",
+        "channels",
+        "Incident Created",
+        "note",
+        "held messages",
+        "video calls",
+        "monitor status",
+        "pause monitoring",
+        "sla",
+        "reminders",
+        "ai",
+        "remediation",
+      ]);
+      expect((paging.mock.calls[1] as Array<unknown>)[2]).toEqual(
+        expect.objectContaining({
+          addedPolicyIds: [HELD_POLICY],
+          observerPolicyIds: [OBSERVER_POLICY],
+        }),
+      );
+    });
+
+    test("without a job, a paging step that fails every time is run a bounded number of times, and the rest goes on without it", async () => {
+      standInFirstSteps();
+      standInRest();
+      const { ended, end } = chainEnd();
+      standInMonitorSteps();
+      step(
+        AutoRemediationRuleEngineService,
+        "onIncidentCreated",
+        "remediation",
+        { done: end },
+      );
+      pagingFailsTimes(Number.POSITIVE_INFINITY);
+      queued(HandOverResult.RunHere);
+
+      await create();
+      await waitFor(ended);
+
+      expect(
+        steps.filter((name: string): boolean => {
+          return name === "paging";
+        }),
+      ).toHaveLength(PAGING_ATTEMPTS_HERE);
+      expect(steps).toContain("remediation");
     });
   });
 
@@ -1746,11 +1835,30 @@ describe("an alert's steps", () => {
       ]);
     });
 
-    test("without a job, there is nobody to leave them to: every other step runs here, as it always did", async () => {
+    // The paging step fails `times` times, then pages.
+    function pagingFailsTimes(times: number): void {
+      let failed: number = 0;
+      paging.mockImplementation((async (): Promise<void> => {
+        steps.push("paging");
+
+        if (failed < times) {
+          failed++;
+          throw new Error("The database is gone");
+        }
+      }) as never);
+    }
+
+    test("REGRESSION: without a job, a paging step that fails is run again here, before the rest, with what its on-call rules paged", async () => {
       standInFirstSteps();
-      pagingFails();
+      pagingFailsTimes(1);
       const { ended, end } = chainEnd();
       standInRest(end);
+      jest
+        .spyOn(AlertOnCallRuleEngineService, "applyRulesToAlert")
+        .mockImplementation(async (): Promise<OnCallRulesPaging> => {
+          steps.push("on-call rules");
+          return rulesPaging();
+        });
       queued(HandOverResult.RunHere);
 
       await create();
@@ -1762,6 +1870,7 @@ describe("an alert's steps", () => {
         "incident rules",
         "owners waited for",
         "handed over: RunHere",
+        "paging",
         "channels",
         "Alert Created",
         "note",
@@ -1772,6 +1881,30 @@ describe("an alert's steps", () => {
         "remediation",
         "follow-up",
       ]);
+      expect((paging.mock.calls[1] as Array<unknown>)[2]).toEqual(
+        expect.objectContaining({
+          addedPolicyIds: [HELD_POLICY],
+          observerPolicyIds: [OBSERVER_POLICY],
+        }),
+      );
+    });
+
+    test("without a job, a paging step that fails every time is run a bounded number of times, and the rest goes on without it", async () => {
+      standInFirstSteps();
+      pagingFailsTimes(Number.POSITIVE_INFINITY);
+      const { ended, end } = chainEnd();
+      standInRest(end);
+      queued(HandOverResult.RunHere);
+
+      await create();
+      await waitFor(ended);
+
+      expect(
+        steps.filter((name: string): boolean => {
+          return name === "paging";
+        }),
+      ).toHaveLength(PAGING_ATTEMPTS_HERE);
+      expect(steps.slice(-2)).toEqual(["remediation", "follow-up"]);
     });
   });
 });
