@@ -19,6 +19,7 @@ pub mod governance;
 pub mod license;
 pub mod marketplace;
 pub mod scim;
+pub mod session_length;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -36,7 +37,9 @@ use marketplace::{
     build_cloud_marketplace_api_router, build_cloud_marketplace_identity_router,
     CloudMarketplaceState, CLOUD_MARKETPLACE_JOBS, SELF_HOSTED_MARKETPLACE_JOB,
 };
+use ou_auth::session_length::SessionLengthSource;
 use scim::{build_scim_api_router, build_scim_identity_router, ScimApiState};
+use session_length::{SessionLengthArea, SessionLengthProvider};
 use std::fmt;
 use std::sync::Arc;
 
@@ -120,6 +123,17 @@ impl EnterpriseAreaRunner {
         report
     }
 
+    /// Puts `hook` in place of the area of its name.
+    fn replace(&mut self, hook: Arc<dyn EnterpriseAreaHook>) {
+        if let Some(slot) = self
+            .hooks
+            .iter_mut()
+            .find(|slot| slot.name() == hook.name())
+        {
+            *slot = hook;
+        }
+    }
+
     /// Calls `register_worker_jobs()` on every hook in order; one failure NEVER stops subsequent hooks.
     pub async fn register_all_worker_jobs(&self) -> FaultIsolatedReport {
         let mut report = FaultIsolatedReport::default();
@@ -179,6 +193,13 @@ pub trait EnterpriseServerModule: Send + Sync + fmt::Debug {
 
     /// Returns configured Help & Support links iff entitled.
     async fn help_and_support_settings(&self) -> HelpAndSupportSettings;
+
+    /// The session lengths core holds sessions to, and tells when they change
+    /// (`getUserSessionLengths`, `forgetUserSessionLengths`); `None` without them, as on the
+    /// Community Edition.
+    fn session_lengths(&self) -> Option<Arc<dyn SessionLengthSource>> {
+        None
+    }
 }
 
 #[derive(Debug)]
@@ -214,6 +235,8 @@ pub struct DefaultEnterpriseServerModule {
     pub governance_api: Arc<GovernanceApiState>,
     /// What the routers tell their callers apart with.
     pub auth: EeAuth,
+    /// The session lengths, when the module holds them ([`Self::with_session_lengths`]).
+    session_lengths: Option<SessionLengthProvider>,
     /// Fault-isolated 16-area lifecycle runner.
     runner: EnterpriseAreaRunner,
 }
@@ -258,8 +281,18 @@ impl DefaultEnterpriseServerModule {
             scim_api,
             governance_api,
             auth,
+            session_lengths: None,
             runner: EnterpriseAreaRunner::new(hooks),
         }
+    }
+
+    /// The module holding sessions to the lengths `provider` holds: its `SessionLength` area
+    /// reads them at boot, and core asks them of it ([`EnterpriseServerModule::session_lengths`]).
+    pub fn with_session_lengths(mut self, provider: SessionLengthProvider) -> Self {
+        self.runner
+            .replace(Arc::new(SessionLengthArea::new(provider.clone())));
+        self.session_lengths = Some(provider);
+        self
     }
 }
 
@@ -355,5 +388,11 @@ impl EnterpriseServerModule for DefaultEnterpriseServerModule {
             return HelpAndSupportSettings::default();
         }
         self.governance_api.help_and_support.read().clone()
+    }
+
+    fn session_lengths(&self) -> Option<Arc<dyn SessionLengthSource>> {
+        self.session_lengths
+            .clone()
+            .map(|provider| Arc::new(provider) as Arc<dyn SessionLengthSource>)
     }
 }

@@ -33,7 +33,8 @@ use ou_auth::crypto_tokens::{JsonWebToken, SsoSignInClaims, TokenSigningKey, Use
 use ou_auth::session_length::{SessionLengthRule, SessionLengthSource, SessionLengths};
 use ou_auth::AuthError;
 use ou_base_api::session_token::{
-    decode_session_token, decode_sso_sign_in, sign_session_token, SessionTokenFields,
+    decode_session_token, decode_sso_sign_in, sign_ordered, sign_session_token, verify_claims,
+    SessionTokenFields, TokenRefusal,
 };
 use ou_base_api::signing_key::is_well_formed_installation_key;
 use ou_base_api::{
@@ -379,6 +380,55 @@ async fn every_token_the_fixture_describes_gets_nodes_verdict() -> TestResult {
             node_decoded(&case["node"], purpose),
             "{name}"
         );
+    }
+    Ok(())
+}
+
+/// #13990: `jsonwebtoken` refuses a token whose `nbf` or `exp` is there but is not a number
+/// ("invalid nbf value", "invalid exp value"), whatever else it is, and compares one that is as
+/// a number, fractions and all. Node's run pins text for each (`crafted`); this pins every other
+/// kind of JSON value.
+#[test]
+fn a_time_claim_that_is_not_a_number_is_refused_as_jsonwebtoken_refuses_it() -> TestResult {
+    let now_secs = NOW_MS / 1000;
+    let verdict = |claim: &str, value: &Value| {
+        let token = sign_ordered(SECRET, &[("userId", json!("a")), (claim, value.clone())]);
+        verify_claims(&token, SECRET, NOW_MS).err()
+    };
+    let not_numbers = [
+        Value::Null,
+        json!(true),
+        json!(false),
+        json!(""),
+        json!(now_secs.to_string()),
+        json!([]),
+        json!([now_secs]),
+        json!({}),
+        json!({ "seconds": now_secs }),
+    ];
+    for claim in ["nbf", "exp"] {
+        for value in &not_numbers {
+            assert_eq!(
+                verdict(claim, value),
+                Some(TokenRefusal::TimeClaim),
+                "{claim}: {value}"
+            );
+        }
+    }
+    // A number is a time to `jsonwebtoken`, against the whole seconds of now.
+    let now = now_secs as f64;
+    let numbers = [
+        ("nbf", json!(now + 0.5), Some(TokenRefusal::NotActive)),
+        ("nbf", json!(now), None),
+        ("nbf", json!(now - 0.5), None),
+        ("nbf", json!(-1), None),
+        ("exp", json!(now + 0.5), None),
+        ("exp", json!(now), Some(TokenRefusal::Expired)),
+        ("exp", json!(now - 0.5), Some(TokenRefusal::Expired)),
+        ("exp", json!(1e21), None),
+    ];
+    for (claim, value, refused) in numbers {
+        assert_eq!(verdict(claim, &value), refused, "{claim}: {value}");
     }
     Ok(())
 }

@@ -1606,6 +1606,7 @@ dependencies = [
  "ou-cache",
  "ou-crypto",
  "ou-schema-ir",
+ "ou-testkit",
  "ou-wire",
  "parking_lot",
  "rand 0.8.8",
@@ -1616,6 +1617,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -1647,6 +1649,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sqlx",
  "subtle",
  "tempfile",
  "thiserror",

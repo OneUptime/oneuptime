@@ -17,7 +17,8 @@ use ou_base_api::router::{
     middleware_error_answer, route_error_answer, BaseApiConfig, BaseApiRouter,
 };
 use ou_base_api::{
-    AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan,
+    resolve_caller, resolve_user_middleware, AuthRefusal, AuthRequestInput, AuthResolver,
+    InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan, RefusedBy,
     ResolvedApiKey, SsoCheckStatus, UserSessionClaims,
 };
 use ou_db_pg::{
@@ -415,5 +416,61 @@ async fn what_the_database_said_is_kept_from_the_answer() -> Result<(), Box<dyn 
         .ok_or("no database failure")?;
     assert_eq!(answered.0.as_u16(), node["route"]["status"]);
     assert_eq!(answered.1, node["route"]["body"]);
+    Ok(())
+}
+
+/// A request with `headers` and nothing else.
+fn request_with(headers: &[(&'static str, &str)]) -> Result<AuthRequestInput, Box<dyn Error>> {
+    let mut map = HeaderMap::new();
+    for (name, value) in headers {
+        map.insert(*name, value.parse()?);
+    }
+    Ok(AuthRequestInput {
+        path_params: HashMap::new(),
+        query_params: HashMap::new(),
+        headers: map,
+        body: None,
+    })
+}
+
+#[tokio::test]
+async fn the_middleware_alone_reads_no_plan_and_lets_anyone_through() -> Result<(), Box<dyn Error>>
+{
+    let (auth, member) = identities()?;
+    let resolver = PlanUntold(auth);
+    let refusal = |refusal: AuthRefusal| format!("{refusal:?}");
+
+    // Someone in a project whose plan cannot be told: UserMiddleware lets them through, and
+    // CommonAPI refuses them through next(err).
+    let in_project = request_with(&[("authorization", &member), ("tenantid", PROJECT)])?;
+    let props = resolve_user_middleware(&resolver, &in_project)
+        .await
+        .map_err(refusal)?;
+    assert_eq!(props.user_id.as_deref(), Some(MEMBER));
+    assert_eq!(
+        resolve_caller(&resolver, &in_project).await.err(),
+        Some(AuthRefusal::by_error_handler(DbError::BadData(
+            "Plan ID is invalid".to_string()
+        )))
+    );
+
+    // A request made by no one, naming a project there is none of: the middleware lets it
+    // through as Public, its project unread; CommonAPI's read of it refuses.
+    let nowhere = "77777777-7777-4777-8777-777777777777";
+    let anyone = request_with(&[("tenantid", nowhere)])?;
+    let props = resolve_user_middleware(&resolver, &anyone)
+        .await
+        .map_err(refusal)?;
+    assert!(props.is_anonymous());
+    assert_eq!(props.tenant_id.as_deref(), Some(nowhere));
+    let refused = resolve_caller(&resolver, &anyone)
+        .await
+        .err()
+        .ok_or("let through")?;
+    assert_eq!(refused.refused_by, RefusedBy::ErrorHandler);
+    assert!(
+        matches!(refused.error, DbError::TenantNotFound(_)),
+        "{refused:?}"
+    );
     Ok(())
 }

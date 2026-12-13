@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::session_length::{SessionLengthRule, SessionLengths};
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::LocalCacheBackend;
 use ou_ee::billing::{BillingApiState, StripeBillingProvider};
@@ -19,9 +20,14 @@ use ou_ee::license::{
 };
 use ou_ee::marketplace::CloudMarketplaceState;
 use ou_ee::scim::ScimApiState;
-use ou_ee::{DefaultEnterpriseServerModule, EeAuth, EnterpriseAreaHook, EnterpriseServerModule};
+use ou_ee::session_length::{SessionLengthProvider, SessionLengthsLoader};
+use ou_ee::{
+    DefaultEnterpriseServerModule, EeAuth, EnterpriseAreaHook, EnterpriseServerModule,
+    ENTERPRISE_AREAS,
+};
 use parking_lot::RwLock;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -160,5 +166,49 @@ async fn a_cloud_module_mounts_billing_and_the_cloud_marketplaces() -> TestResul
         status(&identity, Method::GET, "/no-such-route").await?,
         StatusCode::NOT_FOUND
     );
+    Ok(())
+}
+
+/// Eight hours for every sign-in, counting its reads.
+#[derive(Debug, Default)]
+struct EightHours(AtomicUsize);
+
+const EIGHT_HOURS: SessionLengths = SessionLengths {
+    standard: SessionLengthRule {
+        length_in_minutes: Some(480),
+        idle_timeout_in_minutes: None,
+    },
+    sso: SessionLengthRule {
+        length_in_minutes: Some(480),
+        idle_timeout_in_minutes: None,
+    },
+};
+
+#[async_trait]
+impl SessionLengthsLoader for EightHours {
+    async fn load_lengths(&self) -> Result<SessionLengths, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(EIGHT_HOURS)
+    }
+}
+
+#[tokio::test]
+async fn a_module_with_session_lengths_reads_them_at_boot_and_tells_core() -> TestResult {
+    assert!(cloud_module()?.session_lengths().is_none());
+    let reads = Arc::new(EightHours::default());
+    let module = cloud_module()?.with_session_lengths(SessionLengthProvider::new(reads.clone()));
+    // Every wait here is on the provider's reads, each given as long as anything may take.
+    let bound = std::time::Duration::from_secs(20);
+    let report = tokio::time::timeout(bound, module.init()).await?;
+    assert!(report.is_ok(), "{report:?}");
+    assert_eq!(report.executed_areas, ENTERPRISE_AREAS);
+    // Read at boot, and held: core's first ask reads nothing.
+    assert_eq!(reads.0.load(Ordering::SeqCst), 1);
+    let lengths = module.session_lengths().ok_or("no session lengths")?;
+    assert_eq!(
+        tokio::time::timeout(bound, lengths.user_session_lengths()).await??,
+        Some(EIGHT_HOURS)
+    );
+    assert_eq!(reads.0.load(Ordering::SeqCst), 1);
     Ok(())
 }

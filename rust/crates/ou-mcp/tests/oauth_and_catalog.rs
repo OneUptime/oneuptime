@@ -46,6 +46,11 @@ impl CimdDnsLookup for MockCimdDns {
     }
 }
 
+/// The member the OAuth flow signs in, and the project their grant is for: ids as the API reads
+/// them in a delegation token, which refuses any other.
+const MEMBER: &str = "a0000000-0000-4000-8000-000000000001";
+const PROJECT: &str = "b0000000-0000-4000-8000-000000000001";
+
 fn live_member(user_id: &str) -> LiveUserAccess {
     LiveUserAccess {
         user_id: user_id.to_string(),
@@ -205,7 +210,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let rl = Arc::new(McpRateLimiter::new(cache));
     let live = Arc::new(InMemoryLiveAccessChecker::new());
-    live.upsert("proj-1", live_member("user-1"));
+    live.upsert(PROJECT, live_member(MEMBER));
     let oauth = Arc::new(McpOAuthServer::new(cfg, cimd_resolver, live.clone(), rl));
 
     let t0 = Utc
@@ -283,7 +288,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     )
     .await
     .map_err(|refusal| format!("{refusal:?}"))?;
-    let code = oauth.grant_consent(&auth_req, "user-1", "proj-1", auth_req.scopes.clone(), t0);
+    let code = oauth.grant_consent(&auth_req, MEMBER, PROJECT, auth_req.scopes.clone(), t0);
     let redir = success_redirect(&oauth.config, &auth_req, &code).ok_or("redirect")?;
     assert!(redir.contains(&code) && redir.contains("iss="));
 
@@ -320,7 +325,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     let auth_req = authorize("S256", "mcp:read mcp:write offline_access", "st-ok", None)
         .await
         .map_err(|refusal| format!("{refusal:?}"))?;
-    let code = oauth.grant_consent(&auth_req, "user-1", "proj-1", auth_req.scopes.clone(), t0);
+    let code = oauth.grant_consent(&auth_req, MEMBER, PROJECT, auth_req.scopes.clone(), t0);
 
     // Valid exchange
     let tok1 = oauth
@@ -357,10 +362,18 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .map_err(|e| format!("{e:?}"))?;
     assert_ne!(principal.delegation_token, tok1.access_token);
     assert!(principal.can_write);
-    let del_payload = oauth.verify_delegation_token(&principal.delegation_token, t0)?;
+    let delegation = oauth.verify_delegation_token(&principal.delegation_token, t0)?;
     assert_eq!(
-        del_payload.to_base_api_claims().grant_id,
-        principal.grant_id
+        (
+            delegation.grant_id,
+            delegation.user_id,
+            delegation.project_id
+        ),
+        (
+            principal.grant_id.clone(),
+            MEMBER.to_string(),
+            PROJECT.to_string()
+        )
     );
     // Delegation token expires after 60s!
     assert!(oauth
@@ -371,14 +384,14 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .is_err());
 
     // Uncached live check immediately blocks revoked user/SSO!
-    let mut stale_sso = live_member("user-1");
+    let mut stale_sso = live_member(MEMBER);
     stale_sso.sso_fresh = false;
-    live.upsert("proj-1", stale_sso);
+    live.upsert(PROJECT, stale_sso);
     assert!(oauth
         .authenticate_access_token(&tok1.access_token, t0)
         .await
         .is_err());
-    live.upsert("proj-1", live_member("user-1"));
+    live.upsert(PROJECT, live_member(MEMBER));
 
     // Refresh rotation -> reuse INSIDE 60s grace does NOT revoke new family -> reuse OUTSIDE 60s grace REVOKES ENTIRE FAMILY!
     let t_rot = t0 + ChronoDuration::minutes(10);

@@ -15,8 +15,8 @@ use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt as _;
 use ou_base_api::{
-    AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, ResolvedApiKey,
-    SsoCheckStatus, UserSessionClaims,
+    AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan,
+    ResolvedApiKey, SsoCheckStatus, UserSessionClaims,
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{DbError, PlanType, UserGlobalAccessPermission, UserTenantAccessPermission};
@@ -97,6 +97,11 @@ impl AuthResolver for Sessions {
     }
     async fn get_project(&self, project_id: &str) -> Result<Option<ProjectAuthState>, DbError> {
         self.inner.get_project(project_id).await
+    }
+    // The consent calls run `UserMiddleware` alone, never `CommonAPI`: no plan is asked of the
+    // caller's project there, so one that cannot be told refuses nothing.
+    async fn get_current_plan(&self, _project_id: &str) -> Result<Option<ProjectPlan>, DbError> {
+        Err(DbError::BadData("Plan ID is invalid".to_string()))
     }
     async fn check_project_sso(
         &self,
@@ -1694,8 +1699,15 @@ async fn only_a_person_signed_in_on_oneuptimes_own_page_may_answer() -> TestResu
     };
     let body = json!({"request": ticket, "projectId": ELIGIBLE, "access": "read"});
 
-    // Nobody signed in: the 401 that sends the page to sign in, for every call.
-    for call in ["details", "approve", "deny"] {
+    // Nobody signed in: the 401 that sends the page to sign in, for every call, whatever project
+    // it names: `UserMiddleware` lets a request made by no one through, its project unread.
+    let nowhere = json!({"request": ticket, "projectId": "1a000000-0000-4000-8000-0000000000ff"});
+    for (call, body) in [
+        ("details", &body),
+        ("approve", &body),
+        ("deny", &body),
+        ("approve", &nowhere),
+    ] {
         let (status, headers, reply) = consent(&h, call, &json_only(), body.clone()).await?;
         assert_eq!(
             (status, reply),
@@ -1779,6 +1791,22 @@ async fn only_a_person_signed_in_on_oneuptimes_own_page_may_answer() -> TestResu
         let (got, _, reply) = consent(&h, "approve", &headers, body.clone()).await?;
         assert_eq!((got, reply), (status, json!({ "message": message })));
     }
+    // A key that is no key: `ProjectMiddleware` hands it to the express error handler.
+    let (status, headers, reply) = consent(
+        &h,
+        "approve",
+        &with(json_only(), "apikey", "not-a-key".to_string()),
+        body.clone(),
+    )
+    .await?;
+    assert_eq!(
+        (status, reply),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Invalid API Key" })
+        )
+    );
+    assert!(headers.get(header::CACHE_CONTROL).is_none());
 
     // A session UserMiddleware cannot use is refused there, in its own words: one that does not
     // verify, a blocked member's, and one the session store could not be asked about.

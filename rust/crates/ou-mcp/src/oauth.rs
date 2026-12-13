@@ -20,13 +20,12 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, Method, StatusCode};
 use moka::future::Cache as MokaCache;
-use ou_base_api::McpDelegationClaims;
 use ou_cache::CacheBackend;
-use ou_crypto::{sign_hs256_jwt, verify_hs256_jwt};
 use ou_http_kit::{send_pinned_request, AllowlistEntry, RetryConfig, SsrfPolicy};
 use ou_security::{
-    count_client_request, seconds_until_window_end, window_index_for, CacheRateLimitStore,
-    ClientCounterSpec, FixedCounterSpec, McpOAuthRateLimit, McpOAuthRateLimitConfig,
+    count_client_request, seconds_until_window_end, sign_mcp_delegation_token,
+    verify_mcp_delegation_token, window_index_for, CacheRateLimitStore, ClientCounterSpec,
+    FixedCounterSpec, McpDelegationClaims, McpOAuthRateLimit, McpOAuthRateLimitConfig,
     RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
 };
 use parking_lot::RwLock;
@@ -1549,46 +1548,6 @@ impl LiveAccessChecker for InMemoryLiveAccessChecker {
     }
 }
 
-/// Signed 60-second internal delegation JWT forwarded to backend APIs instead of raw `oumcp_at_`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpDelegationTokenPayload {
-    /// Grant UUID.
-    pub grant_id: String,
-    /// OAuth client ID.
-    pub client_id: String,
-    /// Human-readable OAuth client name.
-    pub client_name: String,
-    /// Acting user UUID.
-    pub user_id: String,
-    /// Acting user email.
-    pub user_email: String,
-    /// Acting user display name.
-    pub user_name: String,
-    /// Pinned project UUID.
-    pub project_id: String,
-    /// Whether write operations are permitted.
-    pub can_write: bool,
-    /// Issued-at Unix timestamp (seconds).
-    pub iat: i64,
-    /// Expiration Unix timestamp (seconds; `iat + 60`).
-    pub exp: i64,
-}
-
-impl McpDelegationTokenPayload {
-    /// Converts into `ou-base-api::McpDelegationClaims`.
-    pub fn to_base_api_claims(&self) -> McpDelegationClaims {
-        McpDelegationClaims {
-            grant_id: self.grant_id.clone(),
-            client_id: self.client_id.clone(),
-            client_name: self.client_name.clone(),
-            user_id: self.user_id.clone(),
-            project_id: self.project_id.clone(),
-            can_write: self.can_write,
-        }
-    }
-}
-
 /// Authenticated OAuth principal returned after live uncached access checks succeed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthenticatedOAuthPrincipal {
@@ -2433,7 +2392,8 @@ impl McpOAuthServer {
     }
 
     /// Authenticates a Bearer `oumcp_at_*` access token with uncached live checks and mints a
-    /// fresh 60s HS256-signed `McpDelegationToken` (never forwarding the raw OAuth token).
+    /// fresh 60s `McpDelegationToken` for the API calls it makes (never forwarding the raw OAuth
+    /// token).
     pub async fn authenticate_access_token(
         &self,
         raw_token: &str,
@@ -2480,24 +2440,14 @@ impl McpOAuthServer {
             .ok_or_else(refused)?;
 
         let can_write = McpOAuthScope::grants_write(&grant.scopes);
-        let iat = now.timestamp();
-        let delegation_payload = McpDelegationTokenPayload {
-            grant_id: grant.grant_id.clone(),
-            client_id: grant.client_id.clone(),
-            client_name: grant.client_name.clone(),
-            user_id: live.user_id.clone(),
-            user_email: live.user_email.clone(),
-            user_name: live.user_name.clone(),
-            project_id: grant.project_id.clone(),
+        let delegation_token = delegation_token(
+            &grant,
+            &live,
             can_write,
-            iat,
-            exp: iat + DELEGATION_TOKEN_TTL_SECS,
-        };
-        // Signing fails only if the claims cannot be serialized, which these fields cannot.
-        let key = &self.config.token_signing_key;
-        let delegation_token = sign_hs256_jwt(&delegation_payload, key)
-            .ok()
-            .ok_or_else(refused)?;
+            &self.config.token_signing_key,
+            now,
+        )
+        .ok_or_else(refused)?;
 
         Ok(AuthenticatedOAuthPrincipal {
             grant_id: grant.grant_id,
@@ -2514,29 +2464,54 @@ impl McpOAuthServer {
         })
     }
 
-    /// Verifies a 60-second `McpDelegationToken` minted by this server.
+    /// The claims of a `McpDelegationToken` this server minted, read as the API reads them
+    /// (`McpDelegationToken.verify`): one that is not, or is no longer, current is refused.
     pub fn verify_delegation_token(
         &self,
-        raw_jwt: &str,
+        raw_token: &str,
         now: DateTime<Utc>,
-    ) -> Result<McpDelegationTokenPayload, OAuthError> {
-        let payload: McpDelegationTokenPayload =
-            verify_hs256_jwt(raw_jwt, &self.config.token_signing_key).map_err(|_| {
-                OAuthError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "invalid_token",
-                    "Invalid MCP delegation token signature",
-                )
-            })?;
-        if now.timestamp() >= payload.exp {
-            return Err(OAuthError::new(
+    ) -> Result<McpDelegationClaims, OAuthError> {
+        verify_mcp_delegation_token(
+            raw_token,
+            &self.config.token_signing_key,
+            now.timestamp_millis(),
+        )
+        .ok_or_else(|| {
+            OAuthError::new(
                 StatusCode::UNAUTHORIZED,
                 "invalid_token",
-                "MCP delegation token has expired",
-            ));
-        }
-        Ok(payload)
+                "Invalid or expired MCP delegation token",
+            )
+        })
     }
+}
+
+/// `McpDelegationToken.sign`, as `McpCredentialUtil.getApiHeaders` mints it for a call to the
+/// API: Node's `v1.<claims>.<signature>`, signed with the key derived for the API's delegation
+/// tokens and good for a minute, so the API checks it as it checks Node's. Claims the API would
+/// refuse (an id that is not a UUID, an address `Email.isValid` refuses) are never signed.
+fn delegation_token(
+    grant: &OAuthGrant,
+    live: &LiveUserAccess,
+    can_write: bool,
+    token_signing_key: &str,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    sign_mcp_delegation_token(
+        &McpDelegationClaims {
+            user_id: live.user_id.clone(),
+            user_email: live.user_email.clone(),
+            user_name: live.user_name.clone(),
+            project_id: grant.project_id.clone(),
+            grant_id: grant.grant_id.clone(),
+            client_id: grant.client_id.clone(),
+            client_name: grant.client_name.clone(),
+            can_write,
+        },
+        token_signing_key,
+        now.timestamp_millis(),
+        DELEGATION_TOKEN_TTL_SECS.unsigned_abs(),
+    )
 }
 
 fn issue_token_pair_locked(
@@ -2805,5 +2780,108 @@ fn invalid_client(description: impl Into<String>, used_basic: bool) -> OAuthErro
         err.with_challenge(BASIC_CLIENT_CHALLENGE)
     } else {
         err
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+
+    /// What Node answers, which the API's checks are pinned to: among it the delegation tokens
+    /// Node's MCP server signed (`McpDelegationToken.sign`), with the claims and at the time
+    /// each carries.
+    const NODE_ANSWERS: &str = include_str!("../../ou-base-api/tests/fixtures/node_answers.json");
+
+    /// The token signing key the fixture's tokens are signed with.
+    const SIGNING_KEY: &str = concat!("pg-auth-", "fixture-", "signing-", "value");
+
+    fn text(claims: &Value, key: &str) -> Result<String, String> {
+        claims[key]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("no {key}"))
+    }
+
+    #[test]
+    fn a_delegation_token_is_the_one_node_signs() -> Result<(), Box<dyn std::error::Error>> {
+        let answers: Value = serde_json::from_str(NODE_ANSWERS)?;
+        let mut signed = HashSet::new();
+        for case in answers["mcpDelegation"].as_array().ok_or("no tokens")? {
+            let payload = text(&case["token"], "payload")?;
+            let mac = hex::decode(text(&case["token"], "mac")?)?;
+            let node = format!(
+                "v1.{}.{}",
+                URL_SAFE_NO_PAD.encode(&payload),
+                URL_SAFE_NO_PAD.encode(mac)
+            );
+            if !signed.insert(node.clone()) {
+                continue;
+            }
+            let envelope: Value = serde_json::from_str(&payload)?;
+            let claims = &envelope["c"];
+            let grant = OAuthGrant {
+                grant_id: text(claims, "g")?,
+                client_id: text(claims, "ci")?,
+                client_name: text(claims, "cn")?,
+                user_id: text(claims, "u")?,
+                project_id: text(claims, "p")?,
+                scopes: Vec::new(),
+                resource: String::new(),
+                revoked: false,
+            };
+            let live = LiveUserAccess {
+                user_id: text(claims, "u")?,
+                user_email: text(claims, "e")?,
+                user_name: text(claims, "n")?,
+                user_active: true,
+                is_project_member: true,
+                project_active: true,
+                has_authorize_mcp_permission: true,
+                sso_fresh: true,
+                permissions: Vec::new(),
+            };
+            let can_write = claims["w"].as_bool().ok_or("no w")?;
+            let issued = DateTime::from_timestamp_millis(envelope["i"].as_i64().ok_or("no i")?)
+                .ok_or("not a time")?;
+            assert_eq!(
+                delegation_token(&grant, &live, can_write, SIGNING_KEY, issued),
+                Some(node),
+                "{payload}"
+            );
+        }
+        // One that may write, and one that may only read.
+        assert_eq!(signed.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn claims_the_api_would_refuse_are_never_signed() {
+        let grant = OAuthGrant {
+            grant_id: "93000000-0000-4000-8000-000000000001".to_string(),
+            client_id: "client-1".to_string(),
+            client_name: "Claude".to_string(),
+            user_id: "user-1".to_string(),
+            project_id: "b0000000-0000-4000-8000-000000000001".to_string(),
+            scopes: Vec::new(),
+            resource: String::new(),
+            revoked: false,
+        };
+        let live = LiveUserAccess {
+            user_id: "user-1".to_string(),
+            user_email: "alice@example.com".to_string(),
+            user_name: "Alice".to_string(),
+            user_active: true,
+            is_project_member: true,
+            project_active: true,
+            has_authorize_mcp_permission: true,
+            sso_fresh: true,
+            permissions: Vec::new(),
+        };
+        assert_eq!(
+            delegation_token(&grant, &live, true, SIGNING_KEY, Utc::now()),
+            None
+        );
     }
 }

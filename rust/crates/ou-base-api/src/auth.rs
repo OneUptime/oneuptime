@@ -443,15 +443,13 @@ pub async fn authenticate_request(
 }
 
 /// [`authenticate_request`], with who answers a refusal as Node answers it: the middleware
-/// (`UserMiddleware.getUserMiddleware`), then the plan the request is held to (`CommonAPI`).
+/// (`UserMiddleware.getUserMiddleware`), then `CommonAPI.getDatabaseCommonInteractionProps`,
+/// which reads the project of a request made by no one and the plan the request is held to.
 pub async fn resolve_caller(
     resolver: &dyn AuthResolver,
     input: &AuthRequestInput,
 ) -> Result<InteractionProps, AuthRefusal> {
-    let request_id = extract_request_id(&input.headers);
-    let is_enterprise = resolver.is_enterprise_edition().await;
-
-    let mut props = authenticate(resolver, input).await?;
+    let mut props = identify(resolver, input, Through::CommonApi).await?;
     // The plan the request is held to (`CommonAPI.getDatabaseCommonInteractionProps`): its
     // project's, for everyone in a project but OneUptime itself and a server admin, whom no plan
     // holds. One that cannot be told refuses the request; it never reads as every plan.
@@ -467,6 +465,36 @@ pub async fn resolve_caller(
             }
         }
     }
+    Ok(props)
+}
+
+/// Who the request is as `UserMiddleware.getUserMiddleware` alone tells it, for a route that
+/// never asks `CommonAPI` for its caller (the MCP consent screen's calls): a request made by no
+/// one passes as Public, its project unread, and no plan holds anyone. A refusal says who
+/// answers it.
+pub async fn resolve_user_middleware(
+    resolver: &dyn AuthResolver,
+    input: &AuthRequestInput,
+) -> Result<InteractionProps, AuthRefusal> {
+    identify(resolver, input, Through::Middleware).await
+}
+
+/// How far a request goes before its route: the middleware alone, or `CommonAPI` after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Through {
+    Middleware,
+    CommonApi,
+}
+
+/// Who the request is, with its id and the server's edition beside it.
+async fn identify(
+    resolver: &dyn AuthResolver,
+    input: &AuthRequestInput,
+    through: Through,
+) -> Result<InteractionProps, AuthRefusal> {
+    let request_id = extract_request_id(&input.headers);
+    let is_enterprise = resolver.is_enterprise_edition().await;
+    let mut props = authenticate(resolver, input, through).await?;
     props.is_enterprise_edition = is_enterprise;
     props.request_id = request_id;
     Ok(props)
@@ -476,6 +504,7 @@ pub async fn resolve_caller(
 async fn authenticate(
     resolver: &dyn AuthResolver,
     input: &AuthRequestInput,
+    through: Through,
 ) -> Result<InteractionProps, AuthRefusal> {
     // Precedence 1: `x-oneuptime-mcp-delegation` (exclusive; claims request on presence)
     if let Some(token) = node_header(&input.headers, HEADER_MCP_DELEGATION) {
@@ -517,6 +546,12 @@ async fn authenticate(
         }
         None => {
             let tenant = validated_tenant.map_err(AuthRefusal::by_error_handler)?;
+            if through == Through::Middleware {
+                let mut props = InteractionProps::public();
+                props.is_multi_tenant_request = multi_tenant;
+                props.tenant_id = tenant;
+                return Ok(props);
+            }
             authenticate_anonymous(resolver, tenant, multi_tenant)
                 .await
                 .map_err(AuthRefusal::by_error_handler)

@@ -373,6 +373,12 @@ pub fn decide_renewal(
 pub trait SessionLengthSource: Send + Sync + std::fmt::Debug {
     /// The session lengths set, or `None` when none are.
     async fn user_session_lengths(&self) -> Result<Option<SessionLengths>, AuthError>;
+
+    /// The lengths just changed, on this server or another
+    /// (`EnterpriseEdition.forgetUserSessionLengths`): what the source keeps of them is
+    /// forgotten, so the next ask is answered from a read made after the change. A source that
+    /// keeps nothing has nothing to forget.
+    fn forget_user_session_lengths(&self) {}
 }
 
 /// The Community Edition's session lengths: none.

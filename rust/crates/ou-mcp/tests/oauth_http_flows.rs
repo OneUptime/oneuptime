@@ -21,6 +21,13 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const REDIRECT_URI: &str = "http://127.0.0.1:9000/cb";
 
+/// The member who connects a client, and the project the grant is for: ids as the API reads them
+/// in a delegation token, which refuses any other.
+const MEMBER: &str = "a0000000-0000-4000-8000-000000000001";
+const PROJECT: &str = "b0000000-0000-4000-8000-000000000001";
+/// A second member of the project.
+const OTHER_MEMBER: &str = "a0000000-0000-4000-8000-000000000002";
+
 /// `INVALID_CODE_DESCRIPTION` and `INVALID_REFRESH_TOKEN_DESCRIPTION` in `TokenEndpoint.ts`.
 const INVALID_CODE_DESCRIPTION: &str =
     "The authorization code is invalid, expired or has already been used.";
@@ -50,8 +57,8 @@ struct Harness {
 
 fn harness() -> Harness {
     let live = Arc::new(InMemoryLiveAccessChecker::new());
-    live.upsert("proj-1", member("user-1"));
-    live.upsert("proj-1", member("user-2"));
+    live.upsert(PROJECT, member(MEMBER));
+    live.upsert(PROJECT, member(OTHER_MEMBER));
     harness_with(live.clone(), live)
 }
 
@@ -96,7 +103,7 @@ fn build_harness_counting_with(
     api_keys.insert(
         "rw-api-key-1",
         ApiKeyIdentity {
-            project_id: Some("proj-1".to_string()),
+            project_id: Some(PROJECT.to_string()),
             key_name: "RW Key".to_string(),
             permissions: BTreeSet::from(["ProjectOwner".to_string()]),
             can_write: true,
@@ -450,7 +457,7 @@ fn form_headers(extra: &[(&'static str, String)]) -> Vec<(&'static str, String)>
     headers
 }
 
-/// A code issued to `client_id` for user-1 in proj-1, with its verifier.
+/// A code issued to `client_id` for the member in the project, with its verifier.
 async fn issue_code(
     h: &Harness,
     client_id: &str,
@@ -476,7 +483,7 @@ async fn issue_code(
     let code = h
         .state
         .oauth
-        .grant_consent(&request, "user-1", "proj-1", scopes, Utc::now());
+        .grant_consent(&request, MEMBER, PROJECT, scopes, Utc::now());
     Ok((code, verifier))
 }
 
@@ -1031,7 +1038,7 @@ impl LiveAccessChecker for ScriptedLiveAccess {
 
 fn scripted_harness() -> (Harness, Arc<ScriptedLiveAccess>) {
     let live = Arc::new(InMemoryLiveAccessChecker::new());
-    live.upsert("proj-1", member("user-1"));
+    live.upsert(PROJECT, member(MEMBER));
     let scripted = Arc::new(ScriptedLiveAccess {
         inner: live.clone(),
         fail: Default::default(),
@@ -1079,10 +1086,10 @@ async fn a_member_who_lost_access_before_the_exchange_gets_no_tokens() -> TestRe
     // code is refused and its grant goes with it (TokenEndpoint asks McpOAuthGrantAccess again).
     let (code, verifier) = issue_code(&h, &client, "mcp:read").await?;
     h.live.upsert(
-        "proj-1",
+        PROJECT,
         LiveUserAccess {
             is_project_member: false,
-            ..member("user-1")
+            ..member(MEMBER)
         },
     );
     let refused = exchange(code_params(&code, &verifier, &client)).await?;
@@ -1090,7 +1097,7 @@ async fn a_member_who_lost_access_before_the_exchange_gets_no_tokens() -> TestRe
         refused.err().map(|e| (e.code, e.description)),
         Some(("invalid_grant", INVALID_CODE_DESCRIPTION.to_string()))
     );
-    h.live.upsert("proj-1", member("user-1"));
+    h.live.upsert(PROJECT, member(MEMBER));
     assert!(exchange(code_params(&code, &verifier, &client))
         .await?
         .is_err());
@@ -1274,10 +1281,10 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
     // A member who lost access is refused - and the token is not spent by the refusal, nor by
     // a question that could not be answered.
     h.live.upsert(
-        "proj-1",
+        PROJECT,
         LiveUserAccess {
             sso_fresh: false,
-            ..member("user-1")
+            ..member(MEMBER)
         },
     );
     assert_oauth_error(
@@ -1286,7 +1293,7 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
         "invalid_grant",
         INVALID_REFRESH_TOKEN_DESCRIPTION,
     );
-    h.live.upsert("proj-1", member("user-1"));
+    h.live.upsert(PROJECT, member(MEMBER));
     scripted
         .fail
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1894,7 +1901,7 @@ async fn an_authorization_request_from_a_metadata_document_client_reads_the_docu
         (request.client_kind, request.client_name.as_str()),
         (McpOAuthClientKind::MetadataDocument, "ChatGPT")
     );
-    let session = session_token(&h, "user-1")?;
+    let session = session_token(&h, MEMBER)?;
     let (status, _, details) = send(
         &h.app,
         Method::POST,
@@ -2575,9 +2582,9 @@ async fn a_refused_access_token_is_told_only_that_it_is_refused() -> TestResult 
 
     // A member who lost access is refused in the same words as a token nobody issued: why is
     // for the logs (AccessTokenAuthenticator).
-    let mut lapsed = member("user-1");
+    let mut lapsed = member(MEMBER);
     lapsed.has_authorize_mcp_permission = false;
-    h.live.upsert("proj-1", lapsed);
+    h.live.upsert(PROJECT, lapsed);
     for bearer in [access.clone(), format!("oumcp_at_{}", "A".repeat(43))] {
         let (status, _, body) = send(
             &h.app,
