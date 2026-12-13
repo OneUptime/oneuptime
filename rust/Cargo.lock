@@ -2482,13 +2482,18 @@ dependencies = [
  "hex",
  "hmac",
  "http",
+ "hyper",
+ "rcgen",
  "reqwest",
+ "rustls",
  "serde_json",
  "sha2",
  "subtle",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "url",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
