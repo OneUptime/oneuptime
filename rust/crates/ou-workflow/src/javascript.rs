@@ -12,6 +12,7 @@
 //!   nothing leaves Custom JavaScript Code a `returnValue` of null, where
 //!   Node leaves it out.
 
+use ou_http_kit::WEBHOOK_PRIVATE_NETWORK_HINT;
 use ou_sandbox::SandboxOptions;
 use serde_json::{json, Map, Value};
 
@@ -70,12 +71,15 @@ async fn run_script(
     if remaining_ms == Some(0) {
         return Err(NO_TIME_LEFT.to_string());
     }
+    // A workflow's script reaches what the webhook settings allow, as Node's
+    // `allowPrivateNetworkRequests: true` asks for, so a refusal names them.
     let options = SandboxOptions {
         args: script_args,
         script_timeout_ms: ctx.script_timeout_ms,
         remaining_workflow_ms: remaining_ms,
         http_policy: ctx.ssrf_policy.clone(),
         http_bridge: ctx.sandbox_http_bridge.clone(),
+        private_network_hint: WEBHOOK_PRIVATE_NETWORK_HINT.to_string(),
         ..SandboxOptions::default()
     };
     let code = args.get("code").and_then(Value::as_str).unwrap_or_default();
@@ -307,6 +311,39 @@ mod tests {
             ));
         }
         assert_eq!(actual, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_refused_private_address_names_the_webhook_settings() -> TestResult {
+        // What Node's VMRunner says with the `allowPrivateNetworkRequests:
+        // true` both steps pass, and the instance's settings left unset.
+        let private = "Request URL points to a private network address and is not allowed. Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST.";
+        let local =
+            "Request URL points to a private, loopback, or link-local address and is not allowed.";
+        let code = "for (const url of ['http://10.0.0.1/', 'http://127.0.0.1/', 'http://192.168.1.1:8080/x']) {
+                      try { await axios.get(url); console.log('sent'); } catch (e) { console.log(e.message); }
+                    }
+                    await axios.get('http://10.0.0.1/');";
+        let logs = lines(&[private, local, private, "Error running script", private]);
+        assert_eq!(
+            seen("javascript", json!({ "code": code }), 60_000).await?,
+            (
+                "error".to_string(),
+                json!({ "error": private }),
+                None,
+                logs.clone()
+            )
+        );
+        assert_eq!(
+            seen("javascript-check", json!({ "code": code }), 60_000).await?,
+            (
+                "error".to_string(),
+                json!({ "error": private }),
+                Some(private.to_string()),
+                logs
+            )
+        );
         Ok(())
     }
 

@@ -443,6 +443,97 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
     Ok(())
 }
 
+/// A JavaScript step's job, as a project's Runbook sends one.
+fn javascript_job(script: &str) -> ClaimedRunnerJob {
+    ClaimedRunnerJob {
+        job_id: Uuid::new_v4(),
+        runbook_execution_id: None,
+        origin: RunnerJobOrigin::Runbook,
+        step_id: "js1".to_string(),
+        step_type: RunbookStepType::JavaScript,
+        script: script.to_string(),
+        payload: json!({}),
+        credential: None,
+        inputs: json!({}),
+        trigger: None,
+        timeout_in_ms: 10_000,
+        lease_expires_at: None,
+        secret_values: Vec::new(),
+    }
+}
+
+/// Every expectation is what Node's Runner reported for the same script:
+/// VMRunner with the Runner's `getJavaScriptSandboxPolicy`, read by
+/// `getJavaScriptStepOutcome`. A refused private network address is
+/// followed by what does reach one, on a project's own Runner and on a
+/// global one, whose errors also keep what DNS answered to themselves.
+#[tokio::test]
+async fn a_javascript_step_is_refused_and_returns_as_on_nodes_runner(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const OWN_HINT: &str = " A JavaScript step reaches public addresses only. Use a Bash step to call an address on this Runner's network.";
+    const GLOBAL_HINT: &str = " Global Runners reach the internet only, and so do JavaScript steps on your own Runners. Use a Bash step on one of your own Runners to call an address on your network.";
+    const PRIVATE: &str = "Request URL points to a private network address and is not allowed.";
+    const LOCAL: &str =
+        "Request URL points to a private, loopback, or link-local address and is not allowed.";
+    let refusals = javascript_job(
+        "for (const url of ['http://10.0.0.1/', 'http://127.0.0.1/', 'http://192.168.1.1:8080/x']) {
+           try { await axios.get(url); console.log('sent'); } catch (e) { console.log(e.message); }
+         }
+         await axios.get('http://nowhere.invalid/');",
+    );
+    let failed = |hint: &str, error: &str| RunnerJobResult {
+        success: false,
+        output: format!("{PRIVATE}{hint}\n{LOCAL}\n{PRIVATE}{hint}"),
+        exit_code: None,
+        error_message: Some(error.to_string()),
+    };
+    let returned = |output: &str| RunnerJobResult {
+        success: true,
+        output: output.to_string(),
+        exit_code: None,
+        error_message: None,
+    };
+
+    let own_config = RunnerConfig::from_env(&EnvSource::new())?;
+    let mut global_config = own_config.clone();
+    global_config.is_global_runner = true;
+    let own = RunnerStepExecutor::new(own_config, "own-runner-key");
+    let global = RunnerStepExecutor::new(global_config, "global-runner-key");
+
+    assert_eq!(
+        own.execute(&refusals).await,
+        failed(
+            OWN_HINT,
+            "Request URL hostname could not be resolved via DNS."
+        )
+    );
+    assert_eq!(
+        global.execute(&refusals).await,
+        failed(GLOBAL_HINT, "Request URL could not be reached.")
+    );
+
+    for (runner, script, output) in [
+        (&own, "return null;", "Return: null"),
+        (&global, "return null;", "Return: null"),
+        (&own, "return;", ""),
+        (&own, "return undefined;", ""),
+        (&own, "console.log('x');", "x"),
+        (&own, "return 'text';", "Return: text"),
+        (
+            &own,
+            "console.log('a'); return { a: 1, b: [2, 'c'] };",
+            "a\nReturn: {\n  \"a\": 1,\n  \"b\": [\n    2,\n    \"c\"\n  ]\n}",
+        ),
+    ] {
+        assert_eq!(
+            runner.execute(&javascript_job(script)).await,
+            returned(output),
+            "{script}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
 ) -> Result<(), Box<dyn std::error::Error>> {

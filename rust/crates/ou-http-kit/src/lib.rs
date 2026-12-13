@@ -20,7 +20,7 @@ pub use cluster_key::{
 pub use proxy::{format_proxy_tunnel_refusal, ProxyConfig};
 pub use ssrf::{
     classify_ip, classify_ipv4, classify_ipv6, is_forbidden_hostname, AddressTier, AllowlistEntry,
-    PinnedDnsResolver, SsrfError, SsrfPolicy,
+    PinnedDnsResolver, SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 pub use tls::{CertificateCheck, CertificateProblem};
 pub use webhook::{
