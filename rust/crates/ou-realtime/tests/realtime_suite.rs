@@ -216,6 +216,7 @@ impl RealtimeAuthProvider for MockAuthProvider {
         reader: &RealtimeReader,
         _model_name: &str,
         model_ids: &[String],
+        _include_deleted: bool,
     ) -> Result<Vec<String>, AuthProviderError> {
         let cur = self.running_reads.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak_running_reads.fetch_max(cur, Ordering::SeqCst);
@@ -315,6 +316,19 @@ async fn recv_text(
         ClientWsMessage::Text(s) => Ok(s.to_string()),
         other => Err(format!("expected text frame, got {other:?}").into()),
     }
+}
+
+/// Finishes upgrading a long-polling session to the WebSocket `ws`: its probe, then `5`.
+async fn upgrade(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> Result<(), Box<dyn std::error::Error>> {
+    ws.send(ClientWsMessage::Text("2probe".into())).await?;
+    assert_eq!(recv_text(ws).await?, "3probe");
+    ws.send(ClientWsMessage::Text("5".into())).await?;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    Ok(())
 }
 
 async fn handshake_socketio_ws(
@@ -691,6 +705,7 @@ async fn access_credentials_readers_lru_audience_sessions_and_batcher(
                 identities: &identities,
                 model_ids: &[INCIDENT_1.to_string(), INCIDENT_2.to_string()],
                 remember_as: Some("postmortem-document-read"),
+                include_deleted: false,
             },
         )
         .await;
@@ -710,6 +725,7 @@ async fn access_credentials_readers_lru_audience_sessions_and_batcher(
                 identities: std::slice::from_ref(&id2),
                 model_ids: &[INCIDENT_1.to_string(), INCIDENT_2.to_string()],
                 remember_as: Some("postmortem-document-read"),
+                include_deleted: false,
             },
         )
         .await;
@@ -740,6 +756,7 @@ async fn access_credentials_readers_lru_audience_sessions_and_batcher(
                 identities: &many_users,
                 model_ids: &[INCIDENT_1.to_string()],
                 remember_as: None,
+                include_deleted: false,
             },
         )
         .await;
@@ -1050,7 +1067,7 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
         args: vec![json!({
             "tenantId": TENANT_1,
             "incidentId": INCIDENT_1,
-            "update": STANDARD.encode(b"edit-bytes")
+            "update": yjs_edit("edit")
         })],
     };
     ws2.send(ClientWsMessage::Text(bad_edit.encode_engine_frame().into()))
@@ -1066,7 +1083,7 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
         args: vec![json!({
             "tenantId": TENANT_1,
             "incidentId": INCIDENT_1,
-            "update": STANDARD.encode(b"yjs-delta-1")
+            "update": yjs_edit("delta")
         })],
     };
     ws1.send(ClientWsMessage::Text(
@@ -1253,7 +1270,17 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let clock = Arc::new(SystemRealtimeClock);
     let provider = MockAuthProvider::new(clock);
-    let server = RealtimeServer::new(provider.clone());
+    let server = RealtimeServerBuilder::new(
+        provider.clone(),
+        Arc::new(InMemoryPostmortemDocumentStore::default()),
+        RealtimeBus::in_memory(),
+    )
+    .timings(EngineTimings {
+        ping_interval: Duration::from_millis(300),
+        ping_timeout: Duration::from_secs(5),
+        ..EngineTimings::default()
+    })
+    .build();
     assert!(!server.bus().is_ha_pubsub());
     let watcher = server.spawn_session_watcher(Duration::from_millis(25));
     let (port, srv_handle) = spawn_server(server.clone()).await?;
@@ -1353,14 +1380,20 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
     let packets = EnginePacket::decode_polling_batch(&poll_resp)?;
     assert_eq!(packets.len(), 2);
 
-    // 5. Empty poll returns `6` (Noop) after polling_timeout
-    let noop = client
+    // 5. A poll with nothing to take waits: the server's ping, every ping interval, is answered
+    let ping = client
         .get(format!("{base}?EIO=4&transport=polling&sid={sid}"))
         .send()
         .await?
         .text()
         .await?;
-    assert_eq!(noop, "6");
+    assert_eq!(ping, "2");
+    let pong = client
+        .post(format!("{base}?EIO=4&transport=polling&sid={sid}"))
+        .body("3")
+        .send()
+        .await?;
+    assert_eq!(pong.status(), StatusCode::OK);
 
     // 6. Upgrade polling session to WebSocket (`2probe` -> `3probe`, `5` upgrade)
     let mut ws = connect_ws(
@@ -1527,6 +1560,7 @@ impl RealtimeAuthProvider for MinimalDefaultProvider {
         _reader: &RealtimeReader,
         _model_name: &str,
         _model_ids: &[String],
+        _include_deleted: bool,
     ) -> Result<Vec<String>, AuthProviderError> {
         Err(AuthProviderError("read error".to_string()))
     }
@@ -1556,8 +1590,9 @@ impl PostmortemDocumentStore for FailingPostmortemStore {
         &self,
         _tenant_id: &str,
         _incident_id: &str,
-        _update_b64: &str,
-    ) -> Result<(), PostmortemDocumentRefusal> {
+        _update: &[u8],
+        _editor_user_id: Option<&str>,
+    ) -> Result<bool, PostmortemDocumentRefusal> {
         Err(PostmortemDocumentRefusal::TooLarge)
     }
 }
@@ -1598,6 +1633,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
                 identities: &[],
                 model_ids: &[INCIDENT_1.to_string()],
                 remember_as: None,
+                include_deleted: false,
             }
         )
         .await
@@ -1615,6 +1651,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
                 }],
                 model_ids: &[INCIDENT_1.to_string()],
                 remember_as: None,
+                include_deleted: false,
             },
         )
         .await;
@@ -1768,20 +1805,15 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
     let (lc, la) = srv.start_cluster_listeners().await?;
     let (port, handle) = spawn_server(srv.clone()).await?;
 
-    // WS upgrade with unknown sid closes immediately
-    let mut bad_ws = connect_ws(
+    // A WebSocket for a session this replica does not hold is refused: it is not relayed.
+    assert!(connect_ws(
         port,
         "EIO=4&transport=websocket&sid=nonexistent",
         None,
         None,
     )
-    .await?;
-    assert!(
-        tokio::time::timeout(Duration::from_secs(1), bad_ws.next())
-            .await?
-            .is_none()
-            || true
-    );
+    .await
+    .is_err());
 
     let mut ws = connect_ws(
         port,
@@ -2079,6 +2111,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
                 }],
                 model_ids: &[INCIDENT_1.to_string()],
                 remember_as: None,
+                include_deleted: false,
             },
         )
         .await;
@@ -2584,7 +2617,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
         None,
     )
     .await?;
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    upgrade(&mut upgraded_ws).await?;
     let post_upgrade_poll = http_client
         .get(format!("{base}?EIO=4&transport=polling&sid={sid}"))
         .send()
@@ -2648,18 +2681,21 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
         return Err("expected open2".into());
     };
     let sid2 = p_open2.sid;
-    // Start an in-flight long-poll GET while upgrading sid2 to WebSocket -> releases with Noop ("6")
+    // A long-poll GET in flight while sid2's upgrade is probed is let go with a Noop ("6")
     let poll_url = format!("{base}?EIO=4&transport=polling&sid={sid2}");
     let poll_fut = http_client.get(poll_url).send();
     let up_fut = async {
         tokio::time::sleep(Duration::from_millis(25)).await;
-        connect_ws(
+        let mut ws = connect_ws(
             port,
             &format!("EIO=4&transport=websocket&sid={sid2}"),
             None,
             None,
         )
-        .await
+        .await?;
+        ws.send(ClientWsMessage::Text("2probe".into())).await?;
+        assert_eq!(recv_text(&mut ws).await?, "3probe");
+        Ok::<_, Box<dyn std::error::Error>>(ws)
     };
     let (poll_resp, up_ws_res) = tokio::join!(poll_fut, up_fut);
     assert_eq!(poll_resp?.text().await?, "6");
@@ -2693,21 +2729,22 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
         None,
     )
     .await?;
+    upgrade(&mut up_ws3).await?;
     assert_eq!(
         recv_text(&mut up_ws3).await?,
         format!("40{{\"sid\":\"{sid3}\"}}")
     );
-    // Re-upgrading an already-WS sid exercises SocketSink::WebSocket branch cleanly
-    let mut up_ws3_again = connect_ws(
+    // A session upgraded already is upgraded no more.
+    assert!(connect_ws(
         port,
         &format!("EIO=4&transport=websocket&sid={sid3}"),
         None,
         None,
     )
-    .await?;
+    .await
+    .is_err());
     let _ = up_ws.close(None).await;
     let _ = up_ws3.close(None).await;
-    let _ = up_ws3_again.close(None).await;
 
     // 10. ListenToModelEvent SsoRequired + expired-session delivery skipping (model, usage, postmortem)
     let mut ws_exp = connect_ws(
@@ -2967,6 +3004,7 @@ impl RealtimeAuthProvider for FixedSessionProvider {
         _reader: &RealtimeReader,
         _model_name: &str,
         _model_ids: &[String],
+        _include_deleted: bool,
     ) -> Result<Vec<String>, AuthProviderError> {
         Ok(Vec::new())
     }
@@ -3238,9 +3276,10 @@ impl PostmortemDocumentStore for EndsTheSessionWhileOpening {
         &self,
         _tenant_id: &str,
         _incident_id: &str,
-        _update_b64: &str,
-    ) -> Result<(), PostmortemDocumentRefusal> {
-        Ok(())
+        _update: &[u8],
+        _editor_user_id: Option<&str>,
+    ) -> Result<bool, PostmortemDocumentRefusal> {
+        Ok(true)
     }
 }
 
@@ -4223,7 +4262,7 @@ async fn project_usage_and_postmortem_edits_reach_only_those_who_may_still_hear(
     let [mut writer, mut reader] =
         <[ClientWs; 2]>::try_from(writer_and_reader).map_err(|_| "two sockets")?;
     let usage_room = project_usage_room_id(TENANT_1);
-    let edit = |n: u8| json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "update": STANDARD.encode([n])});
+    let edit = |n: u8| json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "update": yjs_edit(&n.to_string())});
     let pm_room = postmortem_document_room_id(TENANT_1, INCIDENT_1);
 
     // Both may: the reader hears the usage change and the edit, the writer only the change.
@@ -4243,6 +4282,25 @@ async fn project_usage_and_postmortem_edits_reach_only_those_who_may_still_hear(
         ]
     );
     assert_eq!(heard_until_quiet(&mut reader, 300).await.len(), 2);
+
+    // An edit that brings nothing is saved, and handed to nobody.
+    let nothing =
+        json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "update": STANDARD.encode([0, 0])});
+    send_event(
+        &mut writer,
+        client_events::POSTMORTEM_DOCUMENT_UPDATE,
+        Some(9),
+        nothing,
+    )
+    .await?;
+    assert_eq!(
+        heard_until_quiet(&mut writer, 300).await,
+        vec!["439[{\"isSaved\":true}]".to_string()]
+    );
+    assert_eq!(
+        heard_until_quiet(&mut reader, 300).await,
+        Vec::<String>::new()
+    );
 
     // The reader is no longer a member of the project: it hears neither.
     provider.blocked_users.lock().insert(USER_2.to_string());
@@ -4455,4 +4513,18 @@ fn a_session_of_no_connected_socket_is_asked_to_renew_once_with_no_one_to_tell()
     assert_eq!(srv.connected_socket_count(), 0);
     assert_eq!(srv.sessions().poll_due_events(), (Vec::new(), Vec::new()));
     assert!(srv.sessions().get_active_session("ghost").is_some());
+}
+
+/// An edit a page could make: a Yjs update writing `text` into a document of its own.
+fn yjs_edit(text: &str) -> String {
+    use yrs::{ReadTxn as _, Transact as _, XmlFragment as _};
+    let doc = yrs::Doc::new();
+    let fragment = doc.get_or_insert_xml_fragment(COLLABORATIVE_DOCUMENT_FIELD);
+    let mut txn = doc.transact_mut();
+    fragment.insert(&mut txn, 0, yrs::XmlTextPrelim::new(text));
+    drop(txn);
+    let update = doc
+        .transact()
+        .encode_state_as_update_v1(&yrs::StateVector::default());
+    STANDARD.encode(update)
 }

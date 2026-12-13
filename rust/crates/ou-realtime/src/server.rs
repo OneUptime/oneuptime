@@ -7,7 +7,11 @@ use crate::access::{
     PostmortemAccess, RealtimeAudience, RealtimeAuthProvider, RealtimeJoinAccess,
     RealtimeReaderIdentity, RealtimeReaders, RealtimeSessions,
 };
-use crate::bus::{ActiveRoomRegistry, BatchKey, ClusterMessage, ModelEventBatcher, RealtimeBus};
+use crate::bus::{
+    tag_of, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer, ModelEventBatcher,
+    RealtimeBus,
+};
+use crate::postmortem::{InMemoryPostmortemDocumentStore, PostmortemDocumentStore};
 use crate::protocol::{
     EngineOpenPayload, EnginePacket, SocketPacket, DEFAULT_MAX_PAYLOAD_BYTES,
     DEFAULT_PING_INTERVAL_MS, DEFAULT_PING_TIMEOUT_MS, ENGINE_IO_POLLING_SEPARATOR,
@@ -22,7 +26,6 @@ use crate::rooms::{
     PostmortemDocumentRefusal, PostmortemDocumentUpdateAnswer, PostmortemDocumentUpdateRequest,
     ProjectTenantPayload,
 };
-use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -31,100 +34,72 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use futures::{SinkExt as _, StreamExt as _};
+use futures::StreamExt as _;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, oneshot, Notify};
 use uuid::Uuid;
 
 /// Default Socket.IO / Engine.IO mount path matching OneUptime Nginx & client config.
 pub const REALTIME_SOCKET_PATH: &str = "/realtime/socket";
 
-/// Pluggable storage callback for collaborative postmortem documents.
-#[async_trait]
-pub trait PostmortemDocumentStore: Send + Sync + std::fmt::Debug {
-    /// Loads the missing Yjs update and current server state vector for a joining client.
-    async fn open_document(
-        &self,
-        tenant_id: &str,
-        incident_id: &str,
-        client_state_vector: &[u8],
-    ) -> Result<(String, String), PostmortemDocumentRefusal>;
-
-    /// Persists a validated Yjs document update.
-    async fn apply_update(
-        &self,
-        tenant_id: &str,
-        incident_id: &str,
-        update_b64: &str,
-    ) -> Result<(), PostmortemDocumentRefusal>;
+/// How a server keeps its Engine.IO sessions: engine.io's `pingInterval`, `pingTimeout` and
+/// `upgradeTimeout`, and how long a request relayed to the replica holding its session waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineTimings {
+    /// How often a page is pinged (engine.io's `pingInterval`).
+    pub ping_interval: Duration,
+    /// How long a page has to answer a ping before its session is closed (`pingTimeout`).
+    pub ping_timeout: Duration,
+    /// How long a WebSocket has to finish upgrading a long-polling session (`upgradeTimeout`).
+    pub upgrade_timeout: Duration,
+    /// How long a request relayed to the replica holding its session waits for the answer,
+    /// beyond what a poll waits there.
+    pub relay_timeout: Duration,
 }
 
-/// Default in-memory collaborative postmortem document store for single-node & tests.
-#[derive(Debug, Default)]
-pub struct InMemoryPostmortemDocumentStore {
-    latest_update: Mutex<HashMap<(String, String), String>>,
-}
-
-#[async_trait]
-impl PostmortemDocumentStore for InMemoryPostmortemDocumentStore {
-    async fn open_document(
-        &self,
-        tenant_id: &str,
-        incident_id: &str,
-        _client_state_vector: &[u8],
-    ) -> Result<(String, String), PostmortemDocumentRefusal> {
-        let key = (tenant_id.to_string(), incident_id.to_string());
-        let update = self
-            .latest_update
-            .lock()
-            .get(&key)
-            .cloned()
-            .unwrap_or_default();
-        Ok((update, String::new()))
-    }
-
-    async fn apply_update(
-        &self,
-        tenant_id: &str,
-        incident_id: &str,
-        update_b64: &str,
-    ) -> Result<(), PostmortemDocumentRefusal> {
-        let key = (tenant_id.to_string(), incident_id.to_string());
-        self.latest_update
-            .lock()
-            .insert(key, update_b64.to_string());
-        Ok(())
+impl Default for EngineTimings {
+    fn default() -> Self {
+        Self {
+            ping_interval: Duration::from_millis(DEFAULT_PING_INTERVAL_MS),
+            ping_timeout: Duration::from_millis(DEFAULT_PING_TIMEOUT_MS),
+            upgrade_timeout: Duration::from_secs(10),
+            relay_timeout: Duration::from_secs(10),
+        }
     }
 }
 
-/// Outbound delivery sink for a connected client (WebSocket channel or HTTP polling queue).
+/// Where a connected client's packets go: its WebSocket, or the queue its next poll takes.
 #[derive(Debug)]
 enum SocketSink {
     WebSocket(mpsc::UnboundedSender<EnginePacket>),
-    Polling {
-        queue: Mutex<VecDeque<EnginePacket>>,
-        notify: Arc<Notify>,
-    },
+    Polling(VecDeque<EnginePacket>),
 }
 
 impl SocketSink {
-    fn send(&self, packet: EnginePacket) {
+    /// The packets waiting for a poll, taken: none to take once the socket moved to a
+    /// WebSocket.
+    fn take_queued(&mut self) -> Option<Vec<EnginePacket>> {
         match self {
-            Self::WebSocket(tx) => {
-                let _ = tx.send(packet);
-            }
-            Self::Polling { queue, notify } => {
-                queue.lock().push_back(packet);
-                notify.notify_waiters();
-            }
+            SocketSink::Polling(queue) => Some(queue.drain(..).collect()),
+            SocketSink::WebSocket(_) => None,
         }
     }
+}
+
+/// What a poll finds.
+enum Waiting {
+    /// The packets that waited (none, maybe).
+    Packets(Vec<EnginePacket>),
+    /// The socket moved to a WebSocket, which sends them itself.
+    Moved,
+    /// The socket is closed.
+    Closed,
 }
 
 #[derive(Debug)]
@@ -133,22 +108,83 @@ struct ConnectedSocket {
     creds: HandshakeCredentials,
     sink: Mutex<SocketSink>,
     connected_namespace: Mutex<bool>,
+    /// Wakes a waiting poll: packets came, the socket moved to a WebSocket, or it closed.
+    wakeup: Notify,
+    /// A pong came.
+    pong: Notify,
+    /// Wakes the WebSocket carrying the socket once it is closed.
+    closing: Notify,
+    closed: AtomicBool,
+    /// A WebSocket is probing to carry the socket.
+    upgrading: AtomicBool,
 }
 
 impl ConnectedSocket {
-    fn send_engine(&self, packet: EnginePacket) {
-        self.sink.lock().send(packet);
+    fn new(socket_id: String, creds: HandshakeCredentials, sink: SocketSink) -> Self {
+        Self {
+            socket_id,
+            creds,
+            sink: Mutex::new(sink),
+            connected_namespace: Mutex::new(false),
+            wakeup: Notify::new(),
+            pong: Notify::new(),
+            closing: Notify::new(),
+            closed: AtomicBool::new(false),
+            upgrading: AtomicBool::new(false),
+        }
     }
 
-    /// The packets waiting for a long-polling request, taken, with what wakes such a request
-    /// when more come; `None` once the socket has moved to a WebSocket, which sends them itself.
-    fn take_waiting(&self) -> Option<(Vec<EnginePacket>, Arc<Notify>)> {
-        match &*self.sink.lock() {
-            SocketSink::Polling { queue, notify } => {
-                Some((queue.lock().drain(..).collect(), notify.clone()))
+    fn send_engine(&self, packet: EnginePacket) {
+        match &mut *self.sink.lock() {
+            SocketSink::WebSocket(tx) => {
+                let _ = tx.send(packet);
             }
-            SocketSink::WebSocket(_) => None,
+            SocketSink::Polling(queue) => queue.push_back(packet),
         }
+        self.wakeup.notify_waiters();
+    }
+
+    /// What waits for a poll, taken.
+    fn take_waiting(&self) -> Waiting {
+        if self.is_closed() {
+            return Waiting::Closed;
+        }
+        let queued = self.sink.lock().take_queued();
+        queued.map_or(Waiting::Moved, Waiting::Packets)
+    }
+
+    fn is_polling(&self) -> bool {
+        matches!(*self.sink.lock(), SocketSink::Polling(_))
+    }
+
+    /// Claims a long-polling socket's move to a WebSocket for one probe, as engine.io lets one
+    /// probe at a time upgrade a session: whether it was the socket's to claim.
+    fn claim_upgrade(&self) -> bool {
+        self.is_polling() && !self.upgrading.swap(true, Ordering::SeqCst)
+    }
+
+    /// Moves a long-polling socket to the WebSocket `out`, which sends what waited first; a
+    /// poll waiting is let go.
+    fn move_to_websocket(&self, out: mpsc::UnboundedSender<EnginePacket>) {
+        let mut sink = self.sink.lock();
+        let waiting = sink.take_queued().unwrap_or_default();
+        // A noop was for a poll only, to let it go.
+        for packet in waiting.into_iter().filter(|p| *p != EnginePacket::Noop) {
+            let _ = out.send(packet);
+        }
+        *sink = SocketSink::WebSocket(out);
+        drop(sink);
+        self.wakeup.notify_waiters();
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.wakeup.notify_waiters();
+        self.closing.notify_waiters();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     fn send_socket_packet(&self, packet: &SocketPacket) {
@@ -166,6 +202,30 @@ impl ConnectedSocket {
     }
 }
 
+/// A relayed request's wait for its answer, given up however the request ends: answered,
+/// timed out, or left by its client.
+struct PendingRelay<'a> {
+    relays: &'a Mutex<HashMap<String, oneshot::Sender<EngineAnswer>>>,
+    request_id: String,
+}
+
+impl<'a> PendingRelay<'a> {
+    fn new(
+        relays: &'a Mutex<HashMap<String, oneshot::Sender<EngineAnswer>>>,
+        request_id: String,
+        answered: oneshot::Sender<EngineAnswer>,
+    ) -> Self {
+        relays.lock().insert(request_id.clone(), answered);
+        Self { relays, request_id }
+    }
+}
+
+impl Drop for PendingRelay<'_> {
+    fn drop(&mut self) {
+        self.relays.lock().remove(&self.request_id);
+    }
+}
+
 /// Shared state powering a `RealtimeServer` instance (one per replica).
 #[derive(Debug)]
 pub struct RealtimeServer {
@@ -179,8 +239,82 @@ pub struct RealtimeServer {
     batcher: Arc<ModelEventBatcher>,
     bus: RealtimeBus,
     sockets: Mutex<HashMap<String, Arc<ConnectedSocket>>>,
-    polling_timeout: Duration,
+    timings: EngineTimings,
+    relays: Mutex<HashMap<String, oneshot::Sender<EngineAnswer>>>,
     master_api_key_invalidations: AtomicU64,
+}
+
+/// Builds the [`RealtimeServer`] a deployment runs from its three parts: the auth provider
+/// (`PgRealtimeAuthProvider`), the postmortem document store (`PgPostmortemDocumentStore`) and
+/// the bus (`RealtimeBus::with_pubsub` over Valkey for several replicas, in memory for one).
+#[derive(Debug)]
+pub struct RealtimeServerBuilder {
+    provider: Arc<dyn RealtimeAuthProvider>,
+    postmortem_store: Arc<dyn PostmortemDocumentStore>,
+    bus: RealtimeBus,
+    timings: EngineTimings,
+    session_tick: Duration,
+}
+
+impl RealtimeServerBuilder {
+    /// A server of `provider`, `postmortem_store` and `bus`, keeping its sessions as engine.io
+    /// does by default.
+    pub fn new(
+        provider: Arc<dyn RealtimeAuthProvider>,
+        postmortem_store: Arc<dyn PostmortemDocumentStore>,
+        bus: RealtimeBus,
+    ) -> Self {
+        Self {
+            provider,
+            postmortem_store,
+            bus,
+            timings: EngineTimings::default(),
+            session_tick: Duration::from_secs(1),
+        }
+    }
+
+    /// Keeps its Engine.IO sessions by `timings`.
+    #[must_use]
+    pub fn timings(mut self, timings: EngineTimings) -> Self {
+        self.timings = timings;
+        self
+    }
+
+    /// Looks for sessions to renew or end every `every` once started (every second by default).
+    #[must_use]
+    pub fn session_tick(mut self, every: Duration) -> Self {
+        self.session_tick = every;
+        self
+    }
+
+    /// The server, not yet listening to its bus.
+    pub fn build(self) -> Arc<RealtimeServer> {
+        RealtimeServer::assemble(
+            self.provider,
+            self.bus,
+            (
+                Arc::new(RealtimeReaders::new()),
+                Arc::new(RealtimeSessions::new()),
+            ),
+            self.postmortem_store,
+            self.timings,
+        )
+    }
+
+    /// The server, listening to its bus and watching its sessions: mount
+    /// [`RealtimeServer::router`], and build the database layer's emitter with
+    /// `RealtimeModelEventEmitter::new` of the same bus.
+    ///
+    /// # Errors
+    ///
+    /// When the bus cannot be subscribed to.
+    pub async fn start(self) -> Result<Arc<RealtimeServer>, ou_cache::CacheError> {
+        let session_tick = self.session_tick;
+        let server = self.build();
+        server.start_cluster_listeners().await?;
+        server.spawn_session_watcher(session_tick);
+        Ok(server)
+    }
 }
 
 impl RealtimeServer {
@@ -204,6 +338,22 @@ impl RealtimeServer {
         sessions: Arc<RealtimeSessions>,
         postmortem_store: Arc<dyn PostmortemDocumentStore>,
     ) -> Arc<Self> {
+        Self::assemble(
+            provider,
+            bus,
+            (readers, sessions),
+            postmortem_store,
+            EngineTimings::default(),
+        )
+    }
+
+    fn assemble(
+        provider: Arc<dyn RealtimeAuthProvider>,
+        bus: RealtimeBus,
+        (readers, sessions): (Arc<RealtimeReaders>, Arc<RealtimeSessions>),
+        postmortem_store: Arc<dyn PostmortemDocumentStore>,
+        timings: EngineTimings,
+    ) -> Arc<Self> {
         let join_access = Arc::new(RealtimeJoinAccess::new(provider.clone(), sessions.clone()));
         Arc::new(Self {
             provider,
@@ -216,7 +366,8 @@ impl RealtimeServer {
             batcher: Arc::new(ModelEventBatcher::new()),
             bus,
             sockets: Mutex::new(HashMap::new()),
-            polling_timeout: Duration::from_millis(200),
+            timings,
+            relays: Mutex::new(HashMap::new()),
             master_api_key_invalidations: AtomicU64::new(0),
         })
     }
@@ -430,6 +581,8 @@ impl RealtimeServer {
                     identities: &identities,
                     model_ids,
                     remember_as: None,
+                    // A delete is told once its records are gone: they are read as they were.
+                    include_deleted: event_type == ModelEventType::Delete,
                 },
             )
             .await;
@@ -653,7 +806,7 @@ impl RealtimeServer {
         }
     }
 
-    async fn handle_remote_cluster_message(&self, msg: ClusterMessage) {
+    async fn handle_remote_cluster_message(self: &Arc<Self>, msg: ClusterMessage) {
         match msg {
             ClusterMessage::ModelEvents {
                 tenant_id,
@@ -683,6 +836,43 @@ impl RealtimeServer {
                 )
                 .await;
             }
+            ClusterMessage::EngineRequest {
+                origin,
+                to,
+                request_id,
+                sid,
+                body,
+            } if to == self.bus.node_tag() => {
+                // Answered as the request would be here; a poll waits as long as it would.
+                let server = self.clone();
+                tokio::spawn(async move {
+                    let answer = match server.get_socket(&sid) {
+                        Some(sock) => server.answer_locally(&sock, body).await,
+                        None => unknown_session(),
+                    };
+                    let reply = ClusterMessage::EngineReply {
+                        origin: server.bus.node_id().to_string(),
+                        to: tag_of(&origin),
+                        request_id,
+                        answer,
+                    };
+                    let _ = server.bus.publish_cluster(&reply).await;
+                });
+            }
+            ClusterMessage::EngineReply {
+                to,
+                request_id,
+                answer,
+                ..
+            } if to == self.bus.node_tag() => {
+                // A request given up meanwhile is answered no more.
+                let waiting = self.relays.lock().remove(&request_id);
+                if let Some(waiting) = waiting {
+                    let _ = waiting.send(answer);
+                }
+            }
+            // For another replica.
+            ClusterMessage::EngineRequest { .. } | ClusterMessage::EngineReply { .. } => {}
         }
     }
 
@@ -699,12 +889,59 @@ impl RealtimeServer {
         self.sockets.lock().get(socket_id).cloned()
     }
 
-    fn register_socket(&self, socket: Arc<ConnectedSocket>) {
-        self.sockets.lock().insert(socket.socket_id.clone(), socket);
+    /// A new session's socket, kept and pinged. Its id ends with this replica's tag, so any
+    /// replica a request for it reaches knows which one holds it.
+    fn open_socket(
+        self: &Arc<Self>,
+        creds: HandshakeCredentials,
+        sink: SocketSink,
+    ) -> Arc<ConnectedSocket> {
+        let socket_id = format!("{}{}", Uuid::new_v4().simple(), self.bus.node_tag());
+        let sock = Arc::new(ConnectedSocket::new(socket_id, creds, sink));
+        self.sockets
+            .lock()
+            .insert(sock.socket_id.clone(), sock.clone());
+        self.start_heartbeat(sock.clone());
+        sock
+    }
+
+    /// Pings the socket's page every ping interval, closing the socket when a ping goes
+    /// unanswered for the ping timeout (engine.io's "ping timeout"): the page is gone.
+    fn start_heartbeat(self: &Arc<Self>, sock: Arc<ConnectedSocket>) {
+        let server = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(server.timings.ping_interval).await;
+                if sock.is_closed() {
+                    return;
+                }
+                sock.send_engine(EnginePacket::Ping(None));
+                let pong = tokio::time::timeout(server.timings.ping_timeout, sock.pong.notified());
+                if pong.await.is_err() {
+                    server.disconnect_socket(&sock.socket_id);
+                    return;
+                }
+            }
+        });
+    }
+
+    /// The OPEN packet of a session.
+    fn open_packet(&self, sid: &str, upgrades: Vec<String>) -> EnginePacket {
+        let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        EnginePacket::Open(EngineOpenPayload {
+            sid: sid.to_string(),
+            upgrades,
+            ping_interval: millis(self.timings.ping_interval),
+            ping_timeout: millis(self.timings.ping_timeout),
+            max_payload: DEFAULT_MAX_PAYLOAD_BYTES,
+        })
     }
 
     fn disconnect_socket(&self, socket_id: &str) {
-        self.sockets.lock().remove(socket_id);
+        let removed = self.sockets.lock().remove(socket_id);
+        if let Some(sock) = removed {
+            sock.close();
+        }
         self.rooms.leave_all(socket_id);
         self.sessions.forget_socket(socket_id);
     }
@@ -720,14 +957,19 @@ impl RealtimeServer {
         sock: &Arc<ConnectedSocket>,
         packet: EnginePacket,
     ) -> bool {
-        let EnginePacket::Message(raw_sio) = packet else {
-            // A pong, a noop, an upgrade or an OPEN: nothing to do.
-            return true;
-        };
-        match SocketPacket::decode(&raw_sio) {
-            Ok(sio) => self.handle_socket_packet(sock, sio).await,
-            // socket.io's Client.onerror: a packet it cannot read closes the connection.
-            Err(_) => self.close_socket(sock),
+        match packet {
+            EnginePacket::Message(raw_sio) => match SocketPacket::decode(&raw_sio) {
+                Ok(sio) => self.handle_socket_packet(sock, sio).await,
+                // socket.io's Client.onerror: a packet it cannot read closes the connection.
+                Err(_) => self.close_socket(sock),
+            },
+            // The answer to the last ping.
+            EnginePacket::Pong(_) => {
+                sock.pong.notify_one();
+                true
+            }
+            // A noop, an upgrade or an OPEN: nothing to do.
+            _ => true,
         }
     }
 
@@ -1000,7 +1242,7 @@ impl RealtimeServer {
         let Ok(req) = serde_json::from_value::<PostmortemDocumentUpdateRequest>(payload) else {
             return update_refused(PostmortemDocumentRefusal::InvalidRequest);
         };
-        let (tenant_id, incident_id, _) = match req.validate() {
+        let (tenant_id, incident_id, update) = match req.validate() {
             Ok(v) => v,
             Err(refusal) => return update_refused(refusal),
         };
@@ -1035,12 +1277,15 @@ impl RealtimeServer {
             Err(_) => return update_refused(PostmortemDocumentRefusal::Failed),
         }
 
-        if let Err(refusal) = self
+        let kept = self
             .postmortem_store
-            .apply_update(&tenant_id, &incident_id, &req.update)
-            .await
-        {
-            return update_refused(refusal);
+            .apply_update(&tenant_id, &incident_id, &update, Some(&session.user_id))
+            .await;
+        match kept {
+            // Nothing new: nothing to hand the others.
+            Ok(false) => return PostmortemDocumentUpdateAnswer::Saved { is_saved: true },
+            Ok(true) => {}
+            Err(refusal) => return update_refused(refusal),
         }
 
         let evt = PostmortemDocumentEvent {
@@ -1153,81 +1398,31 @@ async fn handle_get(
             let Ok(upgrade) = ws else {
                 return (StatusCode::BAD_REQUEST, "WebSocket upgrade required").into_response();
             };
+            // A long-polling session moves to a WebSocket only on the replica holding it, and
+            // only once, one probe at a time: one held elsewhere is not relayed, and its page
+            // goes on polling.
+            let upgrading = match query.sid {
+                Some(sid) => match server.get_socket(&sid).filter(|sock| sock.claim_upgrade()) {
+                    Some(sock) => Some(sock),
+                    None => return unknown_session().into_response(),
+                },
+                None => None,
+            };
             let creds = HandshakeCredentials::from_headers(&headers);
-            let existing_sid = query.sid;
-            upgrade.on_upgrade(move |socket| {
-                run_websocket_session(server, socket, creds, existing_sid)
-            })
+            upgrade
+                .on_upgrade(move |socket| run_websocket_session(server, socket, creds, upgrading))
         }
-        Some("polling") => {
-            if let Some(sid) = query.sid {
-                handle_polling_get(server, &sid).await
-            } else {
-                let sid = Uuid::new_v4().simple().to_string();
+        Some("polling") => match query.sid {
+            Some(sid) => server.answer(&sid, None).await.into_response(),
+            None => {
                 let creds = HandshakeCredentials::from_headers(&headers);
-                let sock = Arc::new(ConnectedSocket {
-                    socket_id: sid.clone(),
-                    creds,
-                    sink: Mutex::new(SocketSink::Polling {
-                        queue: Mutex::new(VecDeque::new()),
-                        notify: Arc::new(Notify::new()),
-                    }),
-                    connected_namespace: Mutex::new(false),
-                });
-                server.register_socket(sock);
-
-                let open = EnginePacket::Open(EngineOpenPayload {
-                    sid,
-                    upgrades: vec!["websocket".to_string()],
-                    ping_interval: DEFAULT_PING_INTERVAL_MS,
-                    ping_timeout: DEFAULT_PING_TIMEOUT_MS,
-                    max_payload: DEFAULT_MAX_PAYLOAD_BYTES,
-                });
-                let body = open.encode();
-                (
-                    StatusCode::OK,
-                    [(header::CONTENT_TYPE, "text/plain; charset=UTF-8")],
-                    body,
-                )
-                    .into_response()
+                let sock = server.open_socket(creds, SocketSink::Polling(VecDeque::new()));
+                let open = server.open_packet(&sock.socket_id, vec!["websocket".to_string()]);
+                polling_answer(&[open]).into_response()
             }
-        }
+        },
         _ => (StatusCode::BAD_REQUEST, "Transport unknown").into_response(),
     }
-}
-
-async fn handle_polling_get(server: Arc<RealtimeServer>, sid: &str) -> Response {
-    let Some(sock) = server.get_socket(sid) else {
-        return (StatusCode::BAD_REQUEST, "Session ID unknown").into_response();
-    };
-
-    // What is waiting goes at once; otherwise the request waits a while for something to
-    // send. A socket that moved to a WebSocket sends there, and its request gets a noop.
-    let packets = match sock.take_waiting() {
-        Some((waiting, _)) if !waiting.is_empty() => waiting,
-        Some((_, notify)) => {
-            let _ = tokio::time::timeout(server.polling_timeout, notify.notified()).await;
-            sock.take_waiting()
-                .map(|(packets, _)| packets)
-                .unwrap_or_default()
-        }
-        None => Vec::new(),
-    };
-    if packets.is_empty() {
-        return polling_answer(&[EnginePacket::Noop]);
-    }
-    polling_answer(&packets)
-}
-
-/// A long-polling answer carrying `packets`.
-fn polling_answer(packets: &[EnginePacket]) -> Response {
-    let encoded = EnginePacket::encode_polling_batch(packets);
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/plain; charset=UTF-8")],
-        encoded,
-    )
-        .into_response()
 }
 
 async fn handle_post(
@@ -1241,34 +1436,141 @@ async fn handle_post(
     let Some(sid) = query.sid else {
         return (StatusCode::BAD_REQUEST, "Session ID required").into_response();
     };
-    let Some(sock) = server.get_socket(&sid) else {
-        return (StatusCode::BAD_REQUEST, "Session ID unknown").into_response();
-    };
-
     let Ok(bytes) = axum::body::to_bytes(body, DEFAULT_MAX_PAYLOAD_BYTES).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "Payload too large").into_response();
     };
     // Read as engine.io reads a body: as UTF-8, a byte that is not as U+FFFD.
-    let raw = String::from_utf8_lossy(&bytes);
-    // A packet that ends the connection ends it before any message of the body is dispatched,
-    // as socket.io dispatches them a tick later.
-    let packets: Option<Vec<EnginePacket>> = raw
-        .split(ENGINE_IO_POLLING_SEPARATOR)
-        .map(read_client_packet)
-        .collect();
-    match packets {
-        Some(packets) => {
-            for packet in packets {
-                if !server.handle_engine_packet(&sock, packet).await {
-                    break;
-                }
-            }
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
+    server.answer(&sid, Some(raw)).await.into_response()
+}
+
+impl RealtimeServer {
+    /// The answer to a long-polling request for session `sid`: a poll (`body` `None`) or a
+    /// POST. A session another replica holds is asked of that replica, over the bus: polling
+    /// works whichever replica a request reaches, sticky routing or not.
+    async fn answer(self: &Arc<Self>, sid: &str, body: Option<String>) -> EngineAnswer {
+        match self.get_socket(sid) {
+            Some(sock) => self.answer_locally(&sock, body).await,
+            None => self.relay(sid, body).await,
         }
-        None => server.disconnect_socket(&sock.socket_id),
     }
 
-    // "ok", whatever came of it, as engine.io answers.
-    (StatusCode::OK, [(header::CONTENT_TYPE, "text/html")], "ok").into_response()
+    async fn answer_locally(
+        &self,
+        sock: &Arc<ConnectedSocket>,
+        body: Option<String>,
+    ) -> EngineAnswer {
+        match body {
+            None => poll(sock).await,
+            Some(body) => self.take_posted(sock, &body).await,
+        }
+    }
+
+    /// Takes the packets a page posted. A packet that ends the connection ends it before any
+    /// message of the body is dispatched, as socket.io dispatches them a tick later.
+    async fn take_posted(&self, sock: &Arc<ConnectedSocket>, raw: &str) -> EngineAnswer {
+        let packets: Option<Vec<EnginePacket>> = raw
+            .split(ENGINE_IO_POLLING_SEPARATOR)
+            .map(read_client_packet)
+            .collect();
+        match packets {
+            Some(packets) => {
+                for packet in packets {
+                    if !self.handle_engine_packet(sock, packet).await {
+                        break;
+                    }
+                }
+            }
+            None => self.disconnect_socket(&sock.socket_id),
+        }
+        // "ok", whatever came of it, as engine.io answers.
+        EngineAnswer {
+            status: StatusCode::OK.as_u16(),
+            content_type: "text/html".to_string(),
+            body: "ok".to_string(),
+        }
+    }
+
+    /// Asks the replica whose tag ends `sid` for the answer, waiting as long as a poll waits
+    /// there, and a while more; a session no replica answers for is unknown.
+    async fn relay(&self, sid: &str, body: Option<String>) -> EngineAnswer {
+        let own = self.bus.node_tag();
+        let Some(owner) = sid.get(32..).filter(|owner| *owner != own) else {
+            return unknown_session();
+        };
+        let request_id = Uuid::new_v4().to_string();
+        let (answered, answer) = oneshot::channel();
+        let _pending = PendingRelay::new(&self.relays, request_id.clone(), answered);
+        let mut waits = self.timings.relay_timeout;
+        if body.is_none() {
+            waits += self.timings.ping_interval + self.timings.ping_timeout;
+        }
+        let request = ClusterMessage::EngineRequest {
+            origin: self.bus.node_id().to_string(),
+            to: owner.to_string(),
+            request_id,
+            sid: sid.to_string(),
+            body,
+        };
+        if self.bus.publish_cluster(&request).await.is_err() {
+            return unknown_session();
+        }
+        let answer = tokio::time::timeout(waits, answer).await;
+        answer
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_else(unknown_session)
+    }
+}
+
+/// What a poll is answered: what waits for it, or once something comes. The server pings every
+/// ping interval, so a poll never waits longer; one waiting when the socket moves to a
+/// WebSocket is let go with a noop, and one waiting when it closes hears so.
+async fn poll(sock: &ConnectedSocket) -> EngineAnswer {
+    loop {
+        let more = sock.wakeup.notified();
+        tokio::pin!(more);
+        more.as_mut().enable();
+        let packets = match sock.take_waiting() {
+            Waiting::Packets(packets) => packets,
+            Waiting::Moved => vec![EnginePacket::Noop],
+            Waiting::Closed => vec![EnginePacket::Close],
+        };
+        if !packets.is_empty() {
+            return polling_answer(&packets);
+        }
+        more.await;
+    }
+}
+
+/// A long-polling answer carrying `packets`.
+fn polling_answer(packets: &[EnginePacket]) -> EngineAnswer {
+    EngineAnswer {
+        status: StatusCode::OK.as_u16(),
+        content_type: "text/plain; charset=UTF-8".to_string(),
+        body: EnginePacket::encode_polling_batch(packets),
+    }
+}
+
+/// engine.io's answer to a request for a session it does not hold.
+fn unknown_session() -> EngineAnswer {
+    EngineAnswer {
+        status: StatusCode::BAD_REQUEST.as_u16(),
+        content_type: "text/plain; charset=UTF-8".to_string(),
+        body: "Session ID unknown".to_string(),
+    }
+}
+
+impl IntoResponse for EngineAnswer {
+    fn into_response(self) -> Response {
+        let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::BAD_GATEWAY);
+        (
+            status,
+            [(header::CONTENT_TYPE, self.content_type)],
+            self.body,
+        )
+            .into_response()
+    }
 }
 
 /// A packet a client sent, as engine.io takes it: `None` for one that ends the connection, a
@@ -1284,60 +1586,27 @@ fn read_client_packet(raw: &str) -> Option<EnginePacket> {
     }
 }
 
+/// Runs a WebSocket: a session's from the start, or `upgrading` a long-polling session's
+/// (engine.io's `maybeUpgrade`): its probe answered on the WebSocket and the page's waiting
+/// poll let go, it carries the session once the page says so (`5`). Anything else first, or
+/// nothing within the upgrade timeout, ends the probe and leaves the session polling.
 async fn run_websocket_session(
     server: Arc<RealtimeServer>,
     ws: WebSocket,
     creds: HandshakeCredentials,
-    existing_sid: Option<String>,
+    upgrading: Option<Arc<ConnectedSocket>>,
 ) {
-    let (mut ws_tx, mut ws_rx) = ws.split();
+    let (ws_tx, mut ws_rx) = ws.split();
     let (out_tx, out_rx) = mpsc::unbounded_channel::<EnginePacket>();
-
-    let (sock, is_upgrade) = if let Some(ref sid) = existing_sid {
-        if let Some(existing) = server.get_socket(sid) {
-            // Upgrade polling session to WebSocket: drain any buffered polling packets onto WS.
-            let pending: Vec<EnginePacket> = {
-                let mut sink = existing.sink.lock();
-                let drained = match &*sink {
-                    SocketSink::Polling { queue, notify } => {
-                        notify.notify_waiters();
-                        queue.lock().drain(..).collect()
-                    }
-                    SocketSink::WebSocket(_) => Vec::new(),
-                };
-                *sink = SocketSink::WebSocket(out_tx.clone());
-                drained
-            };
-            for pkt in pending {
-                let _ = out_tx.send(pkt);
-            }
-            (existing, true)
-        } else {
-            let _ = ws_tx.close().await;
-            return;
+    let mut probing = upgrading.is_some();
+    let sock = match upgrading {
+        Some(sock) => sock,
+        None => {
+            let sock = server.open_socket(creds, SocketSink::WebSocket(out_tx.clone()));
+            let _ = out_tx.send(server.open_packet(&sock.socket_id, Vec::new()));
+            sock
         }
-    } else {
-        let sid = Uuid::new_v4().simple().to_string();
-        let sock = Arc::new(ConnectedSocket {
-            socket_id: sid.clone(),
-            creds,
-            sink: Mutex::new(SocketSink::WebSocket(out_tx.clone())),
-            connected_namespace: Mutex::new(false),
-        });
-        server.register_socket(sock.clone());
-        (sock, false)
     };
-
-    if !is_upgrade {
-        let open = EnginePacket::Open(EngineOpenPayload {
-            sid: sock.socket_id.clone(),
-            upgrades: Vec::new(),
-            ping_interval: DEFAULT_PING_INTERVAL_MS,
-            ping_timeout: DEFAULT_PING_TIMEOUT_MS,
-            max_payload: DEFAULT_MAX_PAYLOAD_BYTES,
-        });
-        let _ = out_tx.send(open);
-    }
 
     // What the socket sends goes out on the WebSocket until a send fails.
     let outgoing = futures::stream::unfold(out_rx, |mut out_rx| async move {
@@ -1346,23 +1615,37 @@ async fn run_websocket_session(
     });
     let writer_task = tokio::spawn(outgoing.forward(ws_tx));
 
-    // An upgrade's probe is answered on the WebSocket until the upgrade is done
-    // (`Socket.maybeUpgrade`); after, it is a ping like any other. The socket sends here from
-    // the moment the WebSocket opens, where engine.io moves it at the upgrade packet.
-    let mut probing = is_upgrade;
-    while let Some(Ok(frame)) = ws_rx.next().await {
+    let closing = sock.closing.notified();
+    tokio::pin!(closing);
+    closing.as_mut().enable();
+    let probe_ends = tokio::time::Instant::now() + server.timings.upgrade_timeout;
+    while !sock.is_closed() {
+        let frame = tokio::select! {
+            frame = ws_rx.next() => frame,
+            () = &mut closing => None,
+            () = tokio::time::sleep_until(probe_ends), if probing => None,
+        };
         let text = match frame {
-            WsMessage::Text(text) => text,
-            WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
+            Some(Ok(WsMessage::Text(text))) => text,
+            Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => continue,
             // socket.io takes a binary frame only as an attachment of a binary packet, which
             // are not ported (OneUptime's pages send none): it cannot read one.
-            WsMessage::Binary(_) | WsMessage::Close(_) => break,
+            _ => break,
         };
-        if probing && text.as_str() == "2probe" {
-            let _ = out_tx.send(EnginePacket::Pong(Some("probe".to_string())));
+        if probing {
+            match text.as_str() {
+                "2probe" => {
+                    let _ = out_tx.send(EnginePacket::Pong(Some("probe".to_string())));
+                    sock.send_engine(EnginePacket::Noop);
+                }
+                "5" => {
+                    sock.move_to_websocket(out_tx.clone());
+                    probing = false;
+                }
+                _ => break,
+            }
             continue;
         }
-        probing &= !text.as_str().starts_with('5');
         let Some(packet) = read_client_packet(&text) else {
             break;
         };
@@ -1371,6 +1654,11 @@ async fn run_websocket_session(
         }
     }
 
-    server.disconnect_socket(&sock.socket_id);
+    // A probe that never carried the session leaves it polling, for another probe to try.
+    if probing {
+        sock.upgrading.store(false, Ordering::SeqCst);
+    } else {
+        server.disconnect_socket(&sock.socket_id);
+    }
     writer_task.abort();
 }

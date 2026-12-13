@@ -6,6 +6,7 @@
 use crate::rooms::JoinOutcome;
 use async_trait::async_trait;
 use http::HeaderMap;
+use ou_db_pg::InteractionProps;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -97,7 +98,7 @@ impl RealtimeClock for ManualRealtimeClock {
 // ============================================================================
 
 /// Credentials extracted from a Socket.IO / Engine.IO HTTP handshake.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct HandshakeCredentials {
     /// `Authorization: Bearer <token>` header value, if present.
     pub bearer_token: Option<String>,
@@ -108,6 +109,24 @@ pub struct HandshakeCredentials {
     pub sso_tokens: HashMap<String, String>,
     /// Instance-wide global SSO token (from `global-sso-token` cookie or `x-global-sso-token`).
     pub global_sso_token: Option<String>,
+    /// The handshake's headers as they came, for the checks that read the request the API's
+    /// way (a project's SSO requirement reads its sign-ins from them, `isSsoSatisfiedForProject`).
+    pub headers: HeaderMap,
+}
+
+/// Tokens are credentials: only whether each is there is printed.
+impl std::fmt::Debug for HandshakeCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HandshakeCredentials")
+            .field("has_bearer_token", &self.bearer_token.is_some())
+            .field("has_user_token_cookie", &self.user_token_cookie.is_some())
+            .field(
+                "sso_token_projects",
+                &self.sso_tokens.keys().collect::<Vec<_>>(),
+            )
+            .field("has_global_sso_token", &self.global_sso_token.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl HandshakeCredentials {
@@ -160,6 +179,7 @@ impl HandshakeCredentials {
             global_sso_token: cookie("global-sso-token").or_else(|| {
                 joined_header(headers, "x-global-sso-token", ", ").filter(|v| !v.is_empty())
             }),
+            headers: headers.clone(),
         }
     }
 
@@ -356,12 +376,19 @@ pub struct RealtimeReader {
     pub effective_master_admin: bool,
     /// Team IDs held by this user in `project_id`.
     pub team_ids: Vec<String>,
+    /// Who the reader reads as (`RealtimeReader.props`): what a read of the project's records
+    /// is checked with.
+    props: Arc<InteractionProps>,
     /// Optional memoized read answers scoped to this cached reader's lifetime.
     remembered: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    /// Memoized yes-or-no answers (`reads-every-record:<table>`, `postmortem-document-edit:<id>`),
+    /// scoped as `remembered` is.
+    remembered_answers: Arc<Mutex<HashMap<String, bool>>>,
 }
 
 impl RealtimeReader {
-    /// Creates a new `RealtimeReader`.
+    /// Creates a new `RealtimeReader`, reading as its person with no permission in the project
+    /// until [`with_props`](Self::with_props) says what they hold.
     pub fn new(
         key: String,
         identity: RealtimeReaderIdentity,
@@ -369,14 +396,45 @@ impl RealtimeReader {
         effective_master_admin: bool,
         team_ids: Vec<String>,
     ) -> Self {
+        let mut props = if effective_master_admin {
+            InteractionProps::master_admin(Some(identity.user_id.clone()))
+        } else {
+            InteractionProps::for_user(identity.user_id.clone(), None::<String>)
+        };
+        props.tenant_id = Some(project_id.clone());
+        props.user_team_ids.clone_from(&team_ids);
         Self {
             key,
             identity,
             project_id,
             effective_master_admin,
             team_ids,
+            props: Arc::new(props),
             remembered: Arc::new(Mutex::new(HashMap::new())),
+            remembered_answers: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// This reader, reading as `props` (`RealtimeReaders.buildProps`).
+    #[must_use]
+    pub fn with_props(mut self, props: InteractionProps) -> Self {
+        self.props = Arc::new(props);
+        self
+    }
+
+    /// Who this reader reads as.
+    pub fn props(&self) -> &InteractionProps {
+        &self.props
+    }
+
+    /// A memoized yes-or-no answer kept with this reader, if there is one.
+    pub fn get_remembered_answer(&self, cache_key: &str) -> Option<bool> {
+        self.remembered_answers.lock().get(cache_key).copied()
+    }
+
+    /// Keeps a yes-or-no answer for the lifetime of this cached reader.
+    pub fn set_remembered_answer(&self, cache_key: String, answer: bool) {
+        self.remembered_answers.lock().insert(cache_key, answer);
     }
 
     /// Reads a memoized record-ID result kept with this reader, if present.
@@ -442,12 +500,15 @@ pub trait RealtimeAuthProvider: Send + Sync + std::fmt::Debug {
     /// in `reader.project_id` without a per-batch DB query.
     async fn reads_every_record(&self, reader: &RealtimeReader, model_name: &str) -> bool;
 
-    /// Returns the subset of `model_ids` that `reader` is permitted to read for `model_name`.
+    /// Returns the subset of `model_ids` that `reader` is permitted to read for `model_name`;
+    /// with `include_deleted`, records already deleted count as they were (a delete is told
+    /// once its records are gone).
     async fn get_readable_ids(
         &self,
         reader: &RealtimeReader,
         model_name: &str,
         model_ids: &[String],
+        include_deleted: bool,
     ) -> Result<Vec<String>, AuthProviderError>;
 
     /// Checks read/write access for collaborative postmortem editing on `incident_id`.
@@ -657,6 +718,9 @@ pub struct AudienceQuery<'a> {
     pub model_ids: &'a [String],
     /// Optional memoization prefix scoped to each cached reader's lifetime.
     pub remember_as: Option<&'a str>,
+    /// Whether records already deleted count: a delete event is told once its records are
+    /// gone.
+    pub include_deleted: bool,
 }
 
 impl RealtimeAudience {
@@ -724,6 +788,7 @@ impl RealtimeAudience {
             ids: &distinct_ids,
             asked: &asked,
             remember_as: remember_as.as_deref(),
+            include_deleted: query.include_deleted,
             project_limiter: &project_sem,
         };
 
@@ -770,7 +835,7 @@ impl RealtimeAudience {
         let _global_permit = self.global_limiter.acquire().await.ok()?;
         let readable = query
             .provider
-            .get_readable_ids(&reader, query.model_name, query.ids)
+            .get_readable_ids(&reader, query.model_name, query.ids, query.include_deleted)
             .await
             .ok()?;
         if let Some(key) = query.remember_as {
@@ -790,6 +855,7 @@ struct PersonQuery<'a> {
     ids: &'a [String],
     asked: &'a HashSet<String>,
     remember_as: Option<&'a str>,
+    include_deleted: bool,
     project_limiter: &'a Semaphore,
 }
 
