@@ -17,9 +17,9 @@ use crate::error::{is_json_requested, CliError, CliExitCode, ErrorContext};
 use crate::output::{format_json, format_value, render_grid, DisplayOptions, OutputFormat};
 use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
-    default_select_for, describe_fields, find_resource, friendly_id_query, is_valid_uuid,
-    parse_dynamic_field_flags, read_with_auto_strip, resolve_user_id_by_email, FriendlyIdColumns,
-    ResourceDescriptor, ResourceModelType,
+    default_select_for, describe_fields, find_person_id_by_email, find_resource, friendly_id_query,
+    is_valid_uuid, normalize_person_email, parse_dynamic_field_flags, person_fields,
+    read_with_auto_strip, FriendlyIdColumns, ResourceDescriptor, ResourceModelType,
 };
 use crate::telemetry::{
     build_change_event, dsym_upload_retry_wait_seconds, evaluate_server_health_verdict,
@@ -2456,46 +2456,15 @@ async fn cmd_resource_create(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let WritePayload {
-        mut data,
-        email_flags,
-    } = parse_write_payload(resource, rest)?;
-    if data.is_empty() && email_flags.is_empty() {
+    let data = parse_write_payload(resource, rest)?;
+    if data.is_empty() {
         return Err(CliError::new(format!(
             "Give the new {}'s fields: with their flags (`oneuptime {} create --help` lists them), or as JSON with --data or --file.",
             resource.singular_name, resource.name
         )));
     }
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
-
-    let mut misc = Map::new();
-    for (flag, email) in email_flags {
-        let base_col = flag.trim_end_matches("-email");
-        let target_col = if base_col == "user" {
-            "userId".to_string()
-        } else {
-            format!("{}Id", kebab_to_camel(base_col))
-        };
-        if data.contains_key(&target_col) {
-            return Err(CliError::new(format!(
-                "Cannot specify both {target_col} and --{flag}."
-            )));
-        }
-        match resolve_user_id_by_email(&client, &email).await? {
-            Some(uid) => {
-                data.insert(target_col, Value::String(uid));
-            }
-            None if resource.api_path == "/team-member" && target_col == "userId" => {
-                misc.insert("email".to_string(), Value::String(email));
-            }
-            None => {
-                return Err(CliError::api(
-                    404,
-                    format!("No project team member found with email \"{email}\"."),
-                ));
-            }
-        }
-    }
+    let (data, misc) = resolve_people(&client, resource, data).await?;
 
     let resp = client
         .create(
@@ -2536,40 +2505,16 @@ async fn cmd_resource_update(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let WritePayload {
-        mut data,
-        email_flags,
-    } = parse_write_payload(resource, &rest[1..])?;
-    if data.is_empty() && email_flags.is_empty() {
+    let data = parse_write_payload(resource, &rest[1..])?;
+    if data.is_empty() {
         return Err(CliError::new(format!(
             "Give the fields to change: with their flags (`oneuptime {} update --help` lists them), or as JSON with --data or --file.",
             resource.name
         )));
     }
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
-
-    for (flag, email) in email_flags {
-        let base_col = flag.trim_end_matches("-email");
-        let target_col = if base_col == "user" {
-            "userId".to_string()
-        } else {
-            format!("{}Id", kebab_to_camel(base_col))
-        };
-        if data.contains_key(&target_col) {
-            return Err(CliError::new(format!(
-                "Cannot specify both {target_col} and --{flag}."
-            )));
-        }
-        let uid = resolve_user_id_by_email(&client, &email)
-            .await?
-            .ok_or_else(|| {
-                CliError::api(
-                    404,
-                    format!("No project team member found with email \"{email}\"."),
-                )
-            })?;
-        data.insert(target_col, Value::String(uid));
-    }
+    // An update sends no invitation: what it would invite by is left out.
+    let (data, _) = resolve_people(&client, resource, data).await?;
 
     let resp = client
         .update(&resource.api_path, &id, Value::Object(data))
@@ -3126,15 +3071,10 @@ fn id_of(value: Option<&Value>) -> String {
     }
 }
 
-struct WritePayload {
-    data: Map<String, Value>,
-    email_flags: std::collections::BTreeMap<String, String>,
-}
-
 fn parse_write_payload(
     resource: &ResourceDescriptor,
     rest: &[String],
-) -> Result<WritePayload, CliError> {
+) -> Result<Map<String, Value>, CliError> {
     let mut base = Map::new();
     let mut dynamic_tokens = Vec::new();
     let mut data_arg: Option<String> = None;
@@ -3182,10 +3122,89 @@ fn parse_write_payload(
     for (k, v) in parsed_dyn.fields {
         base.insert(k, v);
     }
-    Ok(WritePayload {
-        data: base,
-        email_flags: parsed_dyn.email_fields,
-    })
+    Ok(base)
+}
+
+/// `resolvePeople` in `packages/CLI/Utils/People.ts`: the fields with every person named by
+/// address named by ID instead, the companions (`userEmail`, `ownerUserEmails`) taken out;
+/// and, for a team member nobody in the project has the address of, the address to invite,
+/// as the create's `miscDataProps`.
+async fn resolve_people(
+    client: &ApiClient,
+    resource: &ResourceDescriptor,
+    mut data: Map<String, Value>,
+) -> Result<(Map<String, Value>, Map<String, Value>), CliError> {
+    let mut misc = Map::new();
+    for person in person_fields(resource) {
+        let Some(given) = data.remove(&person.email_column_name) else {
+            continue;
+        };
+        if data.contains_key(person.column_name) {
+            return Err(CliError::new(format!(
+                "Give {} or {}, not both: each names the same {}.",
+                person.flag,
+                person.email_flag,
+                if person.is_list { "people" } else { "person" }
+            )));
+        }
+        let given = match given {
+            Value::Array(items) => items,
+            one => vec![one],
+        };
+        let emails: Vec<String> = given
+            .iter()
+            .map(|value| ou_config::js::trim(&js_to_string(value)).to_string())
+            .filter(|email| !email.is_empty())
+            .collect();
+        if !person.is_list {
+            let Some(email) = emails.first() else {
+                return Err(CliError::new(format!(
+                    "{} needs an email address.",
+                    person.email_flag
+                )));
+            };
+            match find_person_id_by_email(client, email).await? {
+                Some(id) => {
+                    data.insert(person.column_name.to_string(), Value::String(id));
+                }
+                None if person.invites_by_email => {
+                    misc.insert(
+                        "email".to_string(),
+                        Value::String(normalize_person_email(email)),
+                    );
+                }
+                None => return Err(not_in_project_error(email)),
+            }
+            continue;
+        }
+        let mut ids = Vec::new();
+        for email in &emails {
+            let id = find_person_id_by_email(client, email)
+                .await?
+                .ok_or_else(|| not_in_project_error(email))?;
+            ids.push(json!({ "_id": id }));
+        }
+        data.insert(person.column_name.to_string(), Value::Array(ids));
+    }
+    Ok((data, misc))
+}
+
+/// `notInProjectError` in `People.ts`.
+fn not_in_project_error(email: &str) -> CliError {
+    CliError::new(format!(
+        "No one in this project, or invited to it, has the email address {email}. Invite them with `oneuptime team-member create --team-id <team-id> --user-email {email}`, or, if they changed their address in OneUptime, use the new one."
+    ))
+}
+
+/// `String(value)`: `null` as `null`, and everything else as `js_string` writes it.
+fn js_to_string(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Number(number) => number
+            .as_f64()
+            .map_or_else(|| number.to_string(), js_number_text),
+        other => js_string(other),
+    }
 }
 
 /// `JSON.parse(fs.readFileSync(path, "utf-8"))`, failing as it fails in Node: with the
@@ -3264,22 +3283,6 @@ fn parse_non_negative_int(flag: &str, raw: &str) -> Result<u64, CliError> {
     }
     raw.parse::<u64>()
         .map_err(|_| CliError::new(format!("Invalid {flag} value \"{raw}\".")))
-}
-
-fn kebab_to_camel(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut upper_next = false;
-    for ch in s.chars() {
-        if ch == '-' {
-            upper_next = true;
-        } else if upper_next {
-            out.push(ch.to_ascii_uppercase());
-            upper_next = false;
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -4598,48 +4601,24 @@ mod tests {
         let res_ok = run_cli(&args(&["oneuptime", "incident", "resolve", uid]), &rt).await;
         assert!(res_ok.stdout.contains("Updated Incident"));
 
-        // Update with --user-email resolution + conflict check + unknown email 404
-        let upd_email = run_cli(
-            &args(&[
-                "oneuptime",
-                "team-member",
-                "update",
-                uid,
-                "--user-email",
-                "alice@acme.io",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(upd_email.exit_code, CliExitCode::Success);
-        let upd_conflict = run_cli(
-            &args(&[
-                "oneuptime",
-                "team-member",
-                "update",
-                uid,
-                "--data",
-                r#"{"userId":"22222222-2222-4222-8222-222222222222"}"#,
-                "--user-email",
-                "alice@acme.io",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(upd_conflict.exit_code, CliExitCode::GeneralError);
-        let upd_missing = run_cli(
-            &args(&[
-                "oneuptime",
-                "team-member",
-                "update",
-                uid,
-                "--user-email",
-                "nobody@acme.io",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(upd_missing.exit_code, CliExitCode::NotFound);
+        // An update names a team member's person by address in --data (Node has no
+        // --user-email on an update, where userId cannot change): found, given twice, and
+        // not found, which on an update invites nobody and so changes nothing.
+        for (data, exit_code) in [
+            (r#"{"userEmail":"alice@acme.io"}"#, CliExitCode::Success),
+            (
+                r#"{"userId":"22222222-2222-4222-8222-222222222222","userEmail":"alice@acme.io"}"#,
+                CliExitCode::GeneralError,
+            ),
+            (r#"{"userEmail":"nobody@acme.io"}"#, CliExitCode::Success),
+        ] {
+            let out = run_cli(
+                &args(&["oneuptime", "team-member", "update", uid, "--data", data]),
+                &rt,
+            )
+            .await;
+            assert_eq!(out.exit_code, exit_code, "{data}: {}", out.stderr);
+        }
 
         // custom-role delete refusal emits workflows-run-as hint
         let del_hint = run_cli(
@@ -5000,7 +4979,7 @@ mod tests {
                     "--override-user-email",
                     "ada@example.com",
                 ],
-                "Cannot specify both overrideUserId and --override-user-email.",
+                "Give --override-user-id or --override-user-email, not both: each names the same person.",
             ),
             (
                 &["incident", "update", "--title", "Disk full"],
@@ -5340,6 +5319,159 @@ mod tests {
             "Error: --fields takes field names separated by commas. `oneuptime incident fields` lists them.",
         )
         .await;
+        Ok(())
+    }
+
+    /// People named by email address on a create, as Node's `resolvePeople` resolved them
+    /// (with its lookups answered the same way): found, invited, given twice, missing, not
+    /// in the project, a list, and a lookup the key may not make.
+    #[tokio::test]
+    async fn people_named_by_email_are_resolved_as_node_resolves_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let found = |id: &str, email: &str| {
+            Reply::ok(json!({ "data": [{ "userId": id, "user": { "email": email } }] }))
+        };
+        let nobody = || Reply::ok(json!({ "data": [] }));
+        let (base_url, fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                "/api/team-member/get-list",
+                vec![
+                    found("u-ada", "ADA@example.com"),
+                    nobody(),
+                    nobody(),
+                    found("u-a", "a@x.com"),
+                    found("u-b", "b@x.com"),
+                    nobody(),
+                    Reply::status(
+                        StatusCode::FORBIDDEN,
+                        json!({ "message": "You do not have permission to read TeamMember." }),
+                    ),
+                    nobody(),
+                ],
+            ),
+            (
+                Method::POST,
+                "/api/team-member",
+                vec![Reply::ok(json!({ "_id": "tm" }))],
+            ),
+            (
+                Method::POST,
+                "/api/incident-owner-rule",
+                vec![Reply::ok(json!({ "_id": "r" }))],
+            ),
+        ])
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+        let team = r#"{"teamId":"T"}"#;
+        // A command line, and what it fails with, if it fails.
+        type Run<'a> = (Vec<&'a str>, Option<(&'a str, CliExitCode)>);
+        let sent: Vec<Run> = vec![
+            (vec!["team-member", "create", "--data", team, "--user-email", " Ada@Example.com "], None),
+            (vec!["team-member", "create", "--data", team, "--user-email", "Eve@Example.com"], None),
+            (
+                vec!["team-member", "create", "--data", team, "--user-email", "  "],
+                Some(("Error: --user-email needs an email address.\n", CliExitCode::GeneralError)),
+            ),
+            (
+                vec!["team-member", "create", "--data", r#"{"teamId":"T","userEmail":[""," b@x.com"]}"#],
+                None,
+            ),
+            (
+                vec!["team-member", "create", "--data", r#"{"teamId":"T","userId":"U"}"#, "--user-email", "a@x.com"],
+                Some((
+                    "Error: Give --user-id or --user-email, not both: each names the same person.\n",
+                    CliExitCode::GeneralError,
+                )),
+            ),
+            (
+                vec!["incident-owner-rule", "create", "--data", r#"{"name":"R"}"#, "--owner-user-emails", "a@x.com, B@x.com"],
+                None,
+            ),
+            (
+                vec!["incident-owner-rule", "create", "--data", r#"{"name":"R","ownerUserEmails":"c@x.com"}"#],
+                Some((
+                    "Error: No one in this project, or invited to it, has the email address c@x.com. Invite them with `oneuptime team-member create --team-id <team-id> --user-email c@x.com`, or, if they changed their address in OneUptime, use the new one.\n",
+                    CliExitCode::GeneralError,
+                )),
+            ),
+            (
+                vec!["incident-owner-rule", "create", "--data", r#"{"name":"R","ownerUserEmails":[]}"#],
+                None,
+            ),
+            (
+                vec!["incident-owner-rule", "create", "--data", r#"{"ownerUsers":[],"ownerUserEmails":["a@x.com"]}"#],
+                Some((
+                    "Error: Give --owner-users or --owner-user-emails, not both: each names the same people.\n",
+                    CliExitCode::GeneralError,
+                )),
+            ),
+            (
+                vec!["team-member", "create", "--data", team, "--user-email", "ada@example.com"],
+                Some((
+                    "The CLI finds ada@example.com among this project's members and invitees, and could not: API error (403): You do not have permission to read TeamMember. It reads them as the project's team members, so the key needs a permission that may read those, such as Project Member, Project Admin or Read Teams. Or name the person by user ID instead.\n",
+                    CliExitCode::GeneralError,
+                )),
+            ),
+            (vec!["team-member", "create", "--data", r#"{"teamId":"T","userEmail":5}"#], None),
+        ];
+        for (tokens, refusal) in sent {
+            let mut argv = vec!["oneuptime"];
+            argv.extend(tokens.iter().copied());
+            let out = run_cli(&args(&argv), &rt).await;
+            match refusal {
+                Some((stderr, exit_code)) => assert_eq!(
+                    (out.exit_code, format!("{}\n", out.stderr)),
+                    (exit_code, stderr.to_string()),
+                    "{tokens:?}"
+                ),
+                None => assert_eq!(
+                    out.exit_code,
+                    CliExitCode::Success,
+                    "{tokens:?}: {}",
+                    out.stderr
+                ),
+            }
+        }
+
+        let lookups: Vec<Value> = fake
+            .bodies(Method::POST, "/api/team-member/get-list")
+            .await
+            .iter()
+            .map(|body| body["query"]["user"]["email"].clone())
+            .collect();
+        assert_eq!(
+            lookups,
+            [
+                "ada@example.com",
+                "eve@example.com",
+                "b@x.com",
+                "a@x.com",
+                "b@x.com",
+                "c@x.com",
+                "ada@example.com",
+                "5"
+            ]
+        );
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/team-member").await,
+            [
+                json!({ "data": { "teamId": "T", "userId": "u-ada" } }),
+                json!({ "data": { "teamId": "T" }, "miscDataProps": { "email": "eve@example.com" } }),
+                json!({ "data": { "teamId": "T" }, "miscDataProps": { "email": "b@x.com" } }),
+                json!({ "data": { "teamId": "T" }, "miscDataProps": { "email": "5" } }),
+            ]
+        );
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/incident-owner-rule").await,
+            [
+                json!({ "data": { "name": "R", "ownerUsers": [{ "_id": "u-a" }, { "_id": "u-b" }] } }),
+                json!({ "data": { "name": "R", "ownerUsers": [] } }),
+            ]
+        );
+        assert_eq!(js_to_string(&Value::Null), "null");
+        assert_eq!(js_to_string(&json!(1e21)), "1e+21");
         Ok(())
     }
 
@@ -7162,8 +7294,8 @@ mod tests {
                 "--override-user-email",
                 "eve@example.com",
             ],
-            CliExitCode::NotFound,
-            "Not found: API error (404): No project team member found with email \"eve@example.com\".\n`oneuptime on-call-duty-policy-user-override list` shows the ones this key may read.",
+            CliExitCode::GeneralError,
+            "Error: No one in this project, or invited to it, has the email address eve@example.com. Invite them with `oneuptime team-member create --team-id <team-id> --user-email eve@example.com`, or, if they changed their address in OneUptime, use the new one.",
         )
         .await;
         assert_eq!(
