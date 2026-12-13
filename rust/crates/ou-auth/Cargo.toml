@@ -55,3 +55,5 @@ http-body-util.workspace = true
 # The tests run over the Postgres store too, with its fixtures.
 ou-auth = { path = ".", features = ["testing"] }
 tower.workspace = true
+# For what a test reads of the log lines the code under test writes.
+tracing-subscriber.workspace = true

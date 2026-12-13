@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use f5_common::{cookies_of, private_user, user, App, TestResult};
 use ou_auth::crypto_tokens::cookie_names;
+use ou_auth::first_admin;
 use ou_auth::passkeys::{challenge_keys, ChallengeStore};
 use ou_auth::router::{
     GlobalAuthSettings, IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
@@ -250,6 +251,7 @@ async fn sign_in_methods_list_the_providers_of_their_scope() -> TestResult {
     app.store.seed_private_resource(PrivateResourceConfig {
         kind: PrivateResourceKind::Dashboard,
         resource_id: DASHBOARD.to_string(),
+        project_id: DASHBOARD.to_string(),
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: "https://dashboards.example.com/d".to_string(),
@@ -326,41 +328,41 @@ async fn sign_in_methods_list_the_providers_of_their_scope() -> TestResult {
 
 async fn unconfigured_providers_and_setup_tokens_are_refused() -> TestResult {
     let app = App::new()?;
+    // A provider the server does not offer is a page that says so
+    // (r2_identity's provider_pages reads it).
     for route in [
         "/api/identity/google/sign-in",
         "/api/identity/google/callback?code=c&state=s",
         "/api/identity/microsoft/sign-in",
         "/api/identity/microsoft/callback?code=c&state=s",
     ] {
-        assert_eq!(
-            get_status(&app, route).await,
-            StatusCode::BAD_REQUEST,
-            "{route}"
-        );
+        assert_eq!(get_status(&app, route).await, StatusCode::OK, "{route}");
     }
 
-    // With no setup token set, the first account needs none.
+    // /first-account only says the server awaits its first account, which
+    // signs up with the server's setup token.
     let first = "/api/identity/first-account";
-    let none_needed = status(&app, first, json!({ "data": {} }), &[]).await;
-    assert_eq!(none_needed, StatusCode::BAD_REQUEST);
+    let (awaits, _, answer) = app.post(first, json!({ "data": {} }), &[]).await?;
+    assert_eq!(awaits, StatusCode::OK);
+    assert_eq!(answer, json!({ "isAwaitingFirstAccount": true }));
     app.store.set_global_settings(GlobalAuthSettings {
         first_account_setup_token: Some("setup-secret".to_string()),
         ..GlobalAuthSettings::default()
     });
-    assert_eq!(
-        status(&app, first, json!({ "data": {} }), &[]).await,
-        StatusCode::BAD_REQUEST
-    );
-    let wrong = json!({ "data": { "token": "wrong", "email": "a@example.com" } });
-    let (refused, _, why) = app.post(first, wrong, &[]).await?;
+    let wrong = json!({
+        "data": { "email": "a@example.com", "password": "First-Password-1", "name": "A" },
+        "miscDataProps": { "setupToken": "wrong" },
+    });
+    let (refused, _, why) = app.post("/api/identity/signup", wrong, &[]).await?;
     assert_eq!(refused, StatusCode::BAD_REQUEST);
-    assert_eq!(why["message"], "Invalid setup token.");
+    assert_eq!(why["message"], first_admin::SETUP_TOKEN_WRONG_MESSAGE);
 
     // A private session whose person is gone refreshes nothing, and a
     // sign-out with no session has nothing to end.
     app.store.seed_private_resource(PrivateResourceConfig {
         kind: PrivateResourceKind::Dashboard,
         resource_id: DASHBOARD.to_string(),
+        project_id: DASHBOARD.to_string(),
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: "https://dashboards.example.com/d".to_string(),

@@ -824,6 +824,28 @@ fn verify_jws_with_jwk(alg: &str, jwk: &Jwk, message: &[u8], signature: &[u8]) -
     }
 }
 
+/// What the provider's userinfo says of the ID token's `subject`, read with
+/// `access_token`: nothing when it cannot be asked, fails, or answers about
+/// anyone else (openid-client's "userinfo sub mismatch").
+async fn fetch_userinfo(
+    fetcher: &dyn OidcHttpFetcher,
+    userinfo_url: &str,
+    access_token: &str,
+    subject: Option<&Value>,
+) -> Option<Map<String, Value>> {
+    let bearer = HeaderValue::from_str(&format!("Bearer {access_token}")).ok()?;
+    let mut headers = HeaderMap::new();
+    headers.insert(http::header::AUTHORIZATION, bearer);
+    let answer = fetcher
+        .fetch(Method::GET, userinfo_url, headers, None)
+        .await
+        .ok()
+        .filter(|answer| (200..300).contains(&answer.status))?;
+    serde_json::from_slice::<Map<String, Value>>(&answer.body)
+        .ok()
+        .filter(|userinfo| userinfo.get("sub") == subject)
+}
+
 /// Complete OIDC discovery -> token exchange -> JWKS verify -> optional userinfo fallback pipeline.
 #[derive(Clone)]
 pub struct OidcCallbackOutcome {
@@ -997,7 +1019,6 @@ pub async fn complete_oidc_code_exchange(
     }
 
     // 4. Extract email (falling back to userinfo if absent in ID token)
-    let mut email_source_claims = claims.clone();
     let email_in_id_token = claims
         .get(email_claim_name)
         .and_then(Value::as_str)
@@ -1005,61 +1026,40 @@ pub async fn complete_oidc_code_exchange(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    let email = match email_in_id_token {
-        Some(e) => e,
+    // OIDC.ts asks userinfo only for what the ID token lacks, and a userinfo
+    // that fails - no endpoint, an error, an answer about someone else -
+    // leaves it missing.
+    let (email, email_source_claims) = match email_in_id_token {
+        Some(email) => (Some(email), claims.clone()),
         None => {
-            let (Some(userinfo_url), Some(at)) = (
+            let userinfo = match (
                 discovery.userinfo_endpoint.as_deref(),
                 access_token.as_deref(),
-            ) else {
-                return Err(AuthError::BadData(format!(
-                    "OIDC ID token missing email claim '{email_claim_name}'."
-                )));
+            ) {
+                (Some(userinfo_url), Some(at)) => {
+                    fetch_userinfo(fetcher, userinfo_url, at, claims.get("sub")).await
+                }
+                _ => None,
             };
-            let mut ui_headers = HeaderMap::new();
-            let auth_val = HeaderValue::from_str(&format!("Bearer {at}"))
-                .map_err(|_| AuthError::BadData("Invalid access_token header.".to_string()))?;
-            ui_headers.insert(http::header::AUTHORIZATION, auth_val);
-            let ui_resp = fetcher
-                .fetch(Method::GET, userinfo_url, ui_headers, None)
-                .await?;
-            if !(200..300).contains(&ui_resp.status) {
-                return Err(AuthError::BadData(format!(
-                    "OIDC userinfo request failed with HTTP {}.",
-                    ui_resp.status
-                )));
-            }
-            let ui_claims: Map<String, Value> = serde_json::from_slice(&ui_resp.body)
-                .map_err(|_| AuthError::BadData("Invalid OIDC userinfo JSON.".to_string()))?;
-            // openid-client refuses a userinfo answer about anyone but the
-            // ID token's subject ("userinfo sub mismatch"), and OIDC.ts then
-            // reads nothing from it: the address the token lacks stays
-            // missing.
-            if ui_claims.get("sub") != claims.get("sub") {
-                return Err(AuthError::BadData(format!(
-                    "OIDC response did not include a usable '{email_claim_name}' claim"
-                )));
-            }
-            let found = ui_claims
+            let userinfo = userinfo.unwrap_or_default();
+            let found = userinfo
                 .get(email_claim_name)
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    AuthError::BadData(format!(
-                        "OIDC userinfo missing email claim '{email_claim_name}'."
-                    ))
-                })?
-                .to_string();
-            email_source_claims = ui_claims;
-            found
+                .map(ToString::to_string);
+            (found, userinfo)
         }
     };
-
+    let email = email.ok_or_else(|| {
+        AuthError::BadData(format!(
+            "{OIDC_RESPONSE_REFUSAL} a usable '{email_claim_name}' claim"
+        ))
+    })?;
     if !is_valid_email(&email) {
-        return Err(AuthError::BadData(
-            "OIDC provider returned an invalid email address.".to_string(),
-        ));
+        return Err(AuthError::BadData(format!(
+            "{OIDC_RESPONSE_REFUSAL} a valid email address"
+        )));
     }
 
     let email_verification =
@@ -1645,6 +1645,15 @@ pub enum ProviderSignInDecision {
     },
 }
 
+/// How OIDCUtil's own refusals of an answer begin: the ones a visitor is
+/// shown as they are (`exchangeCodeAndValidate`).
+pub const OIDC_RESPONSE_REFUSAL: &str = "OIDC response did not include";
+
+/// What a sign-in that is not single sign-on is told while the server
+/// requires it (`SSO_REQUIRED_SIGN_IN_MESSAGE`).
+pub const SSO_REQUIRED_SIGN_IN_MESSAGE: &str =
+    "This server requires single sign-on (SSO). Sign in with SSO instead.";
+
 /// Enforces Google/Microsoft Sign-In rules: refuses blocked, 2FA, master-admin, SSO-required,
 /// unverified existing, signup-disabled, and awaiting-first-account sign-ins.
 pub fn evaluate_provider_sign_in_gate(
@@ -1655,7 +1664,7 @@ pub fn evaluate_provider_sign_in_gate(
     if server.is_sso_required {
         return ProviderSignInDecision::Refuse {
             title: "Sign in with SSO instead.".to_string(),
-            message: "This OneUptime server requires single sign-on.".to_string(),
+            message: SSO_REQUIRED_SIGN_IN_MESSAGE.to_string(),
         };
     }
 
@@ -1663,7 +1672,8 @@ pub fn evaluate_provider_sign_in_gate(
         if u.is_blocked {
             return ProviderSignInDecision::Refuse {
                 title: "Account blocked.".to_string(),
-                message: "Your account has been blocked. Please contact support.".to_string(),
+                message: "Your account has been blocked. Please contact your administrator."
+                    .to_string(),
             };
         }
         if u.enable_two_factor_auth || u.is_master_admin {
@@ -1696,7 +1706,7 @@ pub fn evaluate_provider_sign_in_gate(
         return ProviderSignInDecision::Refuse {
             title: "Create the admin account first.".to_string(),
             message: format!(
-                "Use the server setup link to create the first administrator account before signing in with {provider_name}."
+                "This OneUptime server has no accounts yet, and only the person who installed it can create the first one, which becomes its admin, with the sign-up link the install printed. Once that account exists, you can sign up with {provider_name}."
             ),
         };
     }
@@ -3617,7 +3627,8 @@ mod tests {
         )
         .await
         .is_err());
-        // A userinfo answer about the token's subject, without an address
+        // A userinfo answer about the token's subject, without an address:
+        // OIDCUtil's own refusal of an answer without one.
         let no_address = complete_oidc_code_exchange(
             &run_mock(
                 ok_disc.clone(),
@@ -3641,7 +3652,7 @@ mod tests {
         .await;
         assert!(matches!(
             no_address,
-            Err(AuthError::BadData(message)) if message == "OIDC userinfo missing email claim 'email'."
+            Err(AuthError::BadData(message)) if message == "OIDC response did not include a usable 'email' claim"
         ));
         // An ID token issued to another party of the provider, or naming no subject
         for (azp, sub) in [("other", json!("s1")), ("cid", Value::Null)] {

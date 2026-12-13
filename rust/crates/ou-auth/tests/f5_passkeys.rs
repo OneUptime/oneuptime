@@ -16,7 +16,7 @@ use ou_auth::passkeys::{
     MobilePasskeyExchangeRequest, MobilePasskeyLogin, RelyingPartyConfig, StoredWebAuthnCredential,
     PASSKEY_LOGIN_ERROR,
 };
-use ou_auth::router::IdentityStore;
+use ou_auth::router::{GlobalAuthSettings, IdentityStore};
 use ou_auth::{AuthError, HttpProtocol};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -217,6 +217,60 @@ async fn a_person_whose_address_is_unverified_signs_in_with_no_passkey() -> Test
     Ok(())
 }
 
+/// `SsoRequiredSignIn`: a passkey is not single sign-on, so while the server
+/// requires SSO only a master admin signs in with one - on the page, and in
+/// the mobile app with a code it was handed before SSO was turned on.
+async fn while_sso_is_required_only_a_master_admin_signs_in_with_a_passkey() -> TestResult {
+    let app = App::new()?;
+    let account = app
+        .store
+        .upsert_user(user("key@example.com", "Key-Password-1")?)
+        .await?;
+    let authenticator = Authenticator::new()?;
+    app.store
+        .save_webauthn_credential(authenticator.credential(&account.id))
+        .await?;
+    let verifier = "v".repeat(64);
+    let state = "s".repeat(48);
+    let mobile = json!({ "mobileAuth": {
+        "codeChallenge": challenge_keys::sha256_b64url(&verifier),
+        "codeChallengeMethod": "S256",
+        "state": state,
+    } });
+    let (status, handed) = sign_in(&app, (&authenticator, &account.id), mobile, 1).await?;
+    assert_eq!(status, StatusCode::OK, "{handed}");
+    let callback = handed["mobileAuth"]["callbackUrl"]
+        .as_str()
+        .ok_or("callback")?;
+    let code = url::Url::parse(callback)?
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .ok_or("code")?;
+
+    app.store.set_global_settings(GlobalAuthSettings {
+        is_sso_required: true,
+        ..GlobalAuthSettings::default()
+    });
+    let refused = json!({
+        "message": "This server requires single sign-on (SSO). Sign in with SSO instead.",
+    });
+    let exchange = json!({ "code": code, "codeVerifier": verifier, "state": state });
+    let (status, _, answer) = app
+        .post("/api/identity/mobile-passkey-exchange", exchange, &[])
+        .await?;
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused.clone()));
+    let (status, answer) = sign_in(&app, (&authenticator, &account.id), json!({}), 2).await?;
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
+
+    let mut admin = account.clone();
+    admin.is_master_admin = true;
+    app.store.upsert_user(admin).await?;
+    let (status, answer) = sign_in(&app, (&authenticator, &account.id), json!({}), 3).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
 /// A store with no room for anything new.
 #[derive(Debug)]
 struct FullStore;
@@ -326,6 +380,7 @@ async fn options_name_each_keys_transports() -> TestResult {
 ou_auth::twin_tests!(
     a_blocked_person_signs_in_with_no_passkey,
     a_person_whose_address_is_unverified_signs_in_with_no_passkey,
+    while_sso_is_required_only_a_master_admin_signs_in_with_a_passkey,
     the_mobile_hand_off_refuses_what_it_cannot_keep_or_read,
     options_name_each_keys_transports,
 );

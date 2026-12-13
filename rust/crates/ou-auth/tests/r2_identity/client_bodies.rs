@@ -235,6 +235,7 @@ async fn seed_private_user(
     app.store.seed_private_resource(PrivateResourceConfig {
         kind,
         resource_id: resource_id.to_string(),
+        project_id: resource_id.to_string(),
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: "https://private.example.com".to_string(),
@@ -247,6 +248,7 @@ async fn seed_private_user(
             id: uuid::Uuid::new_v4().to_string(),
             kind,
             resource_id: resource_id.to_string(),
+            project_id: resource_id.to_string(),
             email: ADA.to_string(),
             password_hash: PasswordHash::hash(password, &salt, SECRET)?,
             password_salt: Some(salt),
@@ -275,7 +277,7 @@ async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
     };
     let (status, _, answer) = app.post("/status-page/login", login(&password)).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert!(answer["token"].is_string(), "{answer}");
+    assert!(answer["_miscData"]["token"].is_string(), "{answer}");
 
     // Its forgot-password page, as Node writes it.
     let forgot = json!({ "data": { "statusPageId": page, "email": ADA }, "miscDataProps": {} });

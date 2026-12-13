@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha1::Sha1;
 use sha2::Sha256;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use subtle::ConstantTimeEq;
 
 // ============================================================================
@@ -1455,22 +1455,155 @@ pub fn build_form_private_user_cookies(
 /// not valid percent-encoding.
 pub fn parse_cookie_header(raw: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
-    for (key, value) in raw.split(';').filter_map(|pair| pair.split_once('=')) {
-        let key = key.trim();
-        let value = value.trim();
+    for (key, value) in cookie_pairs(raw) {
         let value = value
             .strip_prefix('"')
             .and_then(|v| v.strip_suffix('"'))
             .unwrap_or(value);
-        if !key.is_empty() {
-            map.entry(key.to_string()).or_insert_with(|| {
-                percent_decode_str(value)
-                    .decode_utf8()
-                    .map_or_else(|_| value.to_string(), |decoded| decoded.into_owned())
-            });
-        }
+        map.entry(key.to_string()).or_insert_with(|| {
+            percent_decode_str(value)
+                .decode_utf8()
+                .map_or_else(|_| value.to_string(), |decoded| decoded.into_owned())
+        });
     }
     map
+}
+
+/// A `Cookie` header's name and value pairs as sent, each trimmed; a pair
+/// without a name, or without `=`, is passed over.
+fn cookie_pairs(raw: &str) -> impl Iterator<Item = (&str, &str)> {
+    raw.split(';')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (key.trim(), value.trim()))
+        .filter(|(key, _)| !key.is_empty())
+}
+
+/// The names of the cookies a `Cookie` header sends, each once, in the
+/// order Node goes through `req.cookies` (`for ... in` over what cookie
+/// 0.7's `parse` made): names that are array indexes first, from the
+/// smallest, then the others in the order they first came.
+pub fn cookie_names_in_order(raw: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut names: Vec<&str> = cookie_pairs(raw)
+        .map(|(name, _)| name)
+        .filter(|name| seen.insert(*name))
+        .collect();
+    names.sort_by_key(|name| array_index(name).map_or((1, 0), |index| (0, index)));
+    names.into_iter().map(ToString::to_string).collect()
+}
+
+/// `name` as a JavaScript array index: digits without a leading zero, for
+/// a number below 2^32 - 1.
+fn array_index(name: &str) -> Option<u32> {
+    let is_canonical = name == "0" || !name.starts_with('0');
+    let is_digits = name.bytes().all(|b| b.is_ascii_digit());
+    let index = name.parse::<u32>().ok()?;
+    (is_canonical && is_digits && index < u32::MAX).then_some(index)
+}
+
+/// Whether express can write a cookie named `name`: cookie 0.7's
+/// `serialize` takes RFC 7230 tokens only.
+fn is_cookie_name(name: &str) -> bool {
+    let is_token_char = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+    !name.is_empty() && name.bytes().all(is_token_char)
+}
+
+/// What Node's `CookieUtil.removeAllCookies` sets: every cookie the
+/// `Cookie` header sends taken away at `/`, the session's sign-out cookie
+/// at its own path (`removeSessionSignOutCookie`), and the refresh token's
+/// always, sent or not. A name express cannot write is passed over: Node's
+/// throws on it, failing the answer with a 500.
+pub fn build_all_cookies_removal(
+    cookie_header: Option<&str>,
+    protocol: HttpProtocol,
+) -> Vec<BuiltCookie> {
+    let names = cookie_header.map(cookie_names_in_order).unwrap_or_default();
+    let mut removed: Vec<BuiltCookie> = names
+        .iter()
+        .filter(|name| is_cookie_name(name))
+        .map(|name| {
+            if name == cookie_names::USER_SIGN_OUT {
+                BuiltCookie::removal(name, cookie_names::SESSION_SIGN_OUT_PATH, protocol, true)
+                    .same_site(SameSite::Strict)
+            } else {
+                BuiltCookie::removal(name, "/", protocol, false)
+            }
+        })
+        .collect();
+    let refresh_token = cookie_names::USER_REFRESH_TOKEN;
+    removed.push(BuiltCookie::removal(refresh_token, "/", protocol, false));
+    removed
+}
+
+/// What a status page's refused refresh sets (`endRefresh`): its access
+/// and refresh token cookies taken away at `/`.
+pub fn build_status_page_session_removal(
+    status_page_id: &str,
+    protocol: HttpProtocol,
+) -> Vec<BuiltCookie> {
+    let names = [
+        cookie_names::status_page_token_cookie(status_page_id),
+        cookie_names::status_page_refresh_token_cookie(status_page_id),
+    ];
+    let removal = |name| BuiltCookie::removal(name, "/", protocol, false);
+    names.into_iter().map(removal).collect()
+}
+
+/// What `CookieUtil.removeDashboardPrivateUserCookies` sets: a dashboard's
+/// three session cookies taken away where they were set.
+pub fn build_dashboard_private_user_removal(
+    dashboard_id: &str,
+    protocol: HttpProtocol,
+) -> Vec<BuiltCookie> {
+    private_user_removal(
+        [
+            cookie_names::dashboard_private_user_token_cookie(dashboard_id),
+            cookie_names::dashboard_private_user_refresh_token_cookie(dashboard_id),
+        ],
+        cookie_names::PUBLIC_DASHBOARD_API_PATH,
+        (
+            cookie_names::dashboard_private_user_sign_out_cookie(dashboard_id),
+            cookie_names::dashboard_sign_out_path(dashboard_id),
+        ),
+        protocol,
+    )
+}
+
+/// What `CookieUtil.removeFormPrivateUserCookies` sets: a form's three
+/// session cookies taken away where they were set.
+pub fn build_form_private_user_removal(form_id: &str, protocol: HttpProtocol) -> Vec<BuiltCookie> {
+    private_user_removal(
+        [
+            cookie_names::form_private_user_token_cookie(form_id),
+            cookie_names::form_private_user_refresh_token_cookie(form_id),
+        ],
+        cookie_names::FORM_API_PATH,
+        (
+            cookie_names::form_private_user_sign_out_cookie(form_id),
+            cookie_names::form_sign_out_path(form_id),
+        ),
+        protocol,
+    )
+}
+
+/// A dashboard's or form's session cookies taken away: its tokens at
+/// `api_path`, its sign-out cookie at its own path, each `HttpOnly` and
+/// `SameSite=Strict`.
+fn private_user_removal(
+    tokens: [String; 2],
+    api_path: &str,
+    (sign_out, sign_out_path): (String, String),
+    protocol: HttpProtocol,
+) -> Vec<BuiltCookie> {
+    let removal = |name: String, path: &str| {
+        BuiltCookie::removal(name, path, protocol, true).same_site(SameSite::Strict)
+    };
+    let mut removed: Vec<BuiltCookie> = tokens
+        .into_iter()
+        .map(|name| removal(name, api_path))
+        .collect();
+    removed.push(removal(sign_out, &sign_out_path));
+    removed
 }
 
 // ============================================================================

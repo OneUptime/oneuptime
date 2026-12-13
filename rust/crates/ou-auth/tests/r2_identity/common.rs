@@ -262,6 +262,38 @@ pub fn query_value(link: &str, name: &str) -> Result<String, Box<dyn std::error:
         .ok_or("no such query parameter")?)
 }
 
+/// The log lines this thread writes while the guard [`Logs::record`] gives
+/// with it is held.
+#[derive(Debug, Clone, Default)]
+pub struct Logs(Arc<parking_lot::Mutex<Vec<u8>>>);
+
+impl Logs {
+    pub fn record() -> (Self, tracing::subscriber::DefaultGuard) {
+        let logs = Self::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        (logs, tracing::subscriber::set_default(subscriber))
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock()).into_owned()
+    }
+}
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A SAML identity provider that signs what it asserts.
 pub struct Idp {
     key: RsaKeyPair,

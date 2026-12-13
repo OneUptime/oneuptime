@@ -616,7 +616,52 @@ async fn a_session_is_renewed_and_refused_as_node_does() -> TestResult {
     Ok(())
 }
 
+/// While the server requires single sign-on, a sign-in with a password or
+/// with an emailed link is refused in Node's words for it
+/// (`SSO_REQUIRED_SIGN_IN_MESSAGE`, a `BadDataException`), and a blocked
+/// account in its own (`ExceptionMessages.UserBlocked`). Before, Rust
+/// answered 406 "This server requires single sign-on." and "Account is
+/// blocked.".
+async fn sign_ins_refused_for_sso_or_a_block_say_so_in_nodes_words() -> TestResult {
+    let app = App::new()?;
+    app.store
+        .upsert_user(user("ada@example.com", &password())?)
+        .await?;
+    let send = json!({ "data": { "email": "ada@example.com" } });
+    app.post("/api/identity/send-magic-link", send).await?;
+    let sent = app.outbox().await?;
+    let link = sent.first().and_then(|mail| mail.link.clone());
+    let link = link.ok_or("no sign-in link")?;
+    let token = link.rsplit('/').next().ok_or("no token")?;
+    let with_link = json!({ "data": { "magicLinkToken": token } });
+    let link_sign_in = "/api/identity/login-with-magic-link";
+
+    app.store.set_global_settings(GlobalAuthSettings {
+        is_sso_required: true,
+        ..GlobalAuthSettings::default()
+    });
+    let sso = "This server requires single sign-on (SSO). Sign in with SSO instead.";
+    let password_sign_in = credentials("ada@example.com");
+    let (status, _, answer) = app
+        .post("/api/identity/login", password_sign_in.clone())
+        .await?;
+    assert_eq!((status, answer), refused(sso));
+    let (status, _, answer) = app.post(link_sign_in, with_link.clone()).await?;
+    assert_eq!((status, answer), refused(sso));
+
+    let mut ada = app.account("ada@example.com").await?;
+    ada.is_blocked = true;
+    app.store.upsert_user(ada).await?;
+    let blocked = "Your account has been blocked. Please contact your administrator.";
+    let (status, _, answer) = app.post("/api/identity/login", password_sign_in).await?;
+    assert_eq!((status, answer), refused(blocked));
+    let (status, _, answer) = app.post(link_sign_in, with_link).await?;
+    assert_eq!((status, answer), refused(blocked));
+    Ok(())
+}
+
 ou_auth::twin_tests!(
+    sign_ins_refused_for_sso_or_a_block_say_so_in_nodes_words,
     a_signed_in_account_is_answered_as_node_answers_it,
     a_second_step_is_asked_for_as_node_asks_for_it,
     backup_codes_that_cannot_be_counted_are_left_out,

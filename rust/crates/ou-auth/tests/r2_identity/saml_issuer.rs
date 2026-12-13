@@ -57,6 +57,7 @@ async fn an_assertion_from_another_issuer_is_refused_in_every_scope() -> TestRes
         app.store.seed_private_resource(PrivateResourceConfig {
             kind,
             resource_id: resource.clone(),
+            project_id: resource.clone(),
             require_sign_in: true,
             allow_password_sign_in: false,
             public_url: format!("https://{path}.example.com/"),

@@ -22,7 +22,8 @@ use crate::store::{
     EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InMemoryIdentityStore,
     InvitationRecord, OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind,
     PrivateSessionRecord, PrivateUserRecord, ResellerRecord, SamlProviderConfig, SamlSessionSignIn,
-    TotpAuthenticatorRecord, UserRecord, UserSessionRecord, BACKUP_CODES_UNCOUNTED,
+    SessionRenewal, SessionTimes, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
+    BACKUP_CODES_UNCOUNTED,
 };
 use crate::{AuthConfig, AuthError};
 use async_trait::async_trait;
@@ -73,6 +74,7 @@ pub fn store(config: &AuthConfig) -> Arc<TwinStore> {
         reauthenticated: Mutex::new(HashSet::new()),
         public_urls: Mutex::new(HashMap::new()),
         authorization_endpoints: Mutex::new(HashMap::new()),
+        ending_before_renewal: Mutex::new(None),
     })
 }
 
@@ -108,6 +110,8 @@ enum Seed {
     RemoveUser(String),
     RemovePrivateUser(String),
     Picture(String),
+    SessionTimes(String, SessionTimes),
+    PrivateSessionExpiry(PrivateResourceKind, String, DateTime<Utc>),
 }
 
 /// The store of one run: in memory, or over Node's tables.
@@ -123,6 +127,7 @@ pub struct TwinStore {
     reauthenticated: Mutex<HashSet<String>>,
     public_urls: Mutex<HashMap<(PrivateResourceKind, String), String>>,
     authorization_endpoints: Mutex<HashMap<String, String>>,
+    ending_before_renewal: Mutex<Option<String>>,
 }
 
 /// What the tests seed, as the in-memory store's `seed_*` take it.
@@ -251,6 +256,35 @@ impl TwinStore {
         self.memory.mark_session_reauthenticated(session_id);
         self.reauthenticated.lock().insert(session_id.to_string());
     }
+
+    /// Moves session `session_id`'s times to `times`.
+    pub fn set_session_times(&self, session_id: &str, times: SessionTimes) {
+        if self.postgres.is_none() {
+            return self.memory.set_session_times(session_id, &times);
+        }
+        self.seed(Seed::SessionTimes(session_id.to_string(), times));
+    }
+
+    /// Moves private session `session_id`'s expiry to `expires_at`.
+    pub fn set_private_session_expiry(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+        expires_at: DateTime<Utc>,
+    ) {
+        if self.postgres.is_none() {
+            let memory = &self.memory;
+            return memory.set_private_session_expiry(session_id, expires_at);
+        }
+        let seed = Seed::PrivateSessionExpiry(kind, session_id.to_string(), expires_at);
+        self.seed(seed);
+    }
+
+    /// Ends each session just before it is renewed, for `reason`, as a
+    /// sign-out or another refresh at that moment would.
+    pub fn end_sessions_before_renewal(&self, reason: &str) {
+        *self.ending_before_renewal.lock() = Some(reason.to_string());
+    }
 }
 
 impl TwinStore {
@@ -281,6 +315,14 @@ impl TwinStore {
                 Seed::RemoveUser(user) => postgres.remove_user(&user).await,
                 Seed::RemovePrivateUser(user) => postgres.remove_private_user(&user).await,
                 Seed::Picture(file) => postgres.seed_picture(&file).await,
+                Seed::SessionTimes(session, times) => {
+                    postgres.set_session_times(&session, &times).await
+                }
+                Seed::PrivateSessionExpiry(kind, session, expires_at) => {
+                    postgres
+                        .set_private_session_expiry(kind, &session, expires_at)
+                        .await
+                }
             };
             // A record whose IDs are not UUIDs cannot be in Node's tables:
             // it is not there to be found.
@@ -316,8 +358,12 @@ impl IdentityStore for TwinStore {
         self.ready().await?.get_global_settings().await
     }
 
-    async fn count_users(&self) -> Result<usize, AuthError> {
-        self.ready().await?.count_users().await
+    async fn is_awaiting_first_account(&self) -> Result<bool, AuthError> {
+        if self.is_postgres_down(&self.is_account_store_down) {
+            let refusal = "The accounts could not be counted.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        self.ready().await?.is_awaiting_first_account().await
     }
 
     async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, AuthError> {
@@ -389,12 +435,41 @@ impl IdentityStore for TwinStore {
         }))
     }
 
-    async fn rotate_session_refresh_token(
+    async fn find_live_session_by_refresh_token(
         &self,
         refresh_token: &str,
     ) -> Result<Option<UserSessionRecord>, AuthError> {
         let store = self.ready().await?;
-        store.rotate_session_refresh_token(refresh_token).await
+        store
+            .find_live_session_by_refresh_token(refresh_token)
+            .await
+    }
+
+    async fn renew_session(
+        &self,
+        session_id: &str,
+        renewal: &SessionRenewal,
+    ) -> Result<Option<UserSessionRecord>, AuthError> {
+        let store = self.ready().await?;
+        let ending = self.ending_before_renewal.lock().clone();
+        if let Some(reason) = ending {
+            store.end_session(session_id, &reason, None).await?;
+        }
+        store.renew_session(session_id, renewal).await
+    }
+
+    async fn end_session(
+        &self,
+        session_id: &str,
+        reason: &str,
+        last_active_at: Option<DateTime<Utc>>,
+    ) -> Result<(), AuthError> {
+        let store = self.ready().await?;
+        store.end_session(session_id, reason, last_active_at).await
+    }
+
+    async fn session_end_reason(&self, refresh_token: &str) -> Result<Option<String>, AuthError> {
+        self.ready().await?.session_end_reason(refresh_token).await
     }
 
     async fn list_user_sessions(&self, user_id: &str) -> Result<Vec<UserSessionRecord>, AuthError> {
@@ -716,9 +791,13 @@ impl IdentityStore for TwinStore {
 
     async fn find_private_user_by_id(
         &self,
+        kind: PrivateResourceKind,
         user_id: &str,
     ) -> Result<Option<PrivateUserRecord>, AuthError> {
-        self.ready().await?.find_private_user_by_id(user_id).await
+        self.ready()
+            .await?
+            .find_private_user_by_id(kind, user_id)
+            .await
     }
 
     async fn find_private_user_by_reset_token(
@@ -765,16 +844,36 @@ impl IdentityStore for TwinStore {
             .await
     }
 
-    async fn rotate_private_session_refresh(
+    async fn find_live_private_session(
         &self,
         kind: PrivateResourceKind,
-        resource_id: &str,
         refresh_token: &str,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
         let store = self.ready().await?;
-        store
-            .rotate_private_session_refresh(kind, resource_id, refresh_token)
-            .await
+        store.find_live_private_session(kind, refresh_token).await
+    }
+
+    async fn renew_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+    ) -> Result<Option<PrivateSessionRecord>, AuthError> {
+        let store = self.ready().await?;
+        let ending = self.ending_before_renewal.lock().clone();
+        if let Some(reason) = ending {
+            store.end_private_session(kind, session_id, &reason).await?;
+        }
+        store.renew_private_session(kind, session_id).await
+    }
+
+    async fn end_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+        reason: &str,
+    ) -> Result<(), AuthError> {
+        let store = self.ready().await?;
+        store.end_private_session(kind, session_id, reason).await
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {

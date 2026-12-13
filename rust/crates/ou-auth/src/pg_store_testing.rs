@@ -1,12 +1,13 @@
 //! Fixtures for tests over [`PgIdentityStore`] (feature `testing`): the rows
 //! the in-memory store's `seed_*` stand for, written as Node keeps them.
 
-use super::{failed, id_of, PgIdentityStore, SYSTEM_ACTOR};
+use super::{failed, id_of, private_tables, PgIdentityStore, SYSTEM_ACTOR};
 use crate::store::{
     GlobalAuthSettings, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceKind, SamlProviderConfig,
+    PrivateResourceKind, SamlProviderConfig, SessionTimes,
 };
 use crate::AuthError;
+use chrono::{DateTime, Utc};
 use ou_db_pg::Slug;
 use serde_json::json;
 use uuid::Uuid;
@@ -44,6 +45,46 @@ impl PgIdentityStore {
         .execute(&self.pool)
         .await
         .map_err(failed)?;
+        Ok(())
+    }
+
+    /// Moves a session's `createdAt`, `lastActiveAt` and
+    /// `refreshTokenExpiresAt` to `times`.
+    pub async fn set_session_times(
+        &self,
+        session_id: &str,
+        times: &SessionTimes,
+    ) -> Result<(), AuthError> {
+        sqlx::query(
+            r#"UPDATE "UserSession" SET "createdAt" = $2, "lastActiveAt" = $3,
+               "refreshTokenExpiresAt" = $4 WHERE "_id" = $1"#,
+        )
+        .bind(uuid(session_id)?)
+        .bind(times.signed_in_at)
+        .bind(times.last_active_at)
+        .bind(times.refresh_token_expires_at)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    /// Moves a private session's `refreshTokenExpiresAt` to `expires_at`.
+    pub async fn set_private_session_expiry(
+        &self,
+        kind: PrivateResourceKind,
+        session_id: &str,
+        expires_at: DateTime<Utc>,
+    ) -> Result<(), AuthError> {
+        let sessions = private_tables(kind).sessions;
+        let sql =
+            format!(r#"UPDATE "{sessions}" SET "refreshTokenExpiresAt" = $2 WHERE "_id" = $1"#);
+        sqlx::query(&sql)
+            .bind(uuid(session_id)?)
+            .bind(expires_at)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
         Ok(())
     }
 
@@ -522,7 +563,8 @@ impl PgIdentityStore {
         config: &PrivateResourceConfig,
     ) -> Result<(), AuthError> {
         let id = uuid(&config.resource_id)?;
-        self.ensure_project(id).await?;
+        let project = uuid(&config.project_id)?;
+        self.ensure_project(project).await?;
         let require = config.require_sign_in;
         let sso_only = !config.allow_password_sign_in;
         let name = &config.name;
@@ -531,7 +573,7 @@ impl PgIdentityStore {
                 r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "pageTitle", "slug",
                    "isPublicStatusPage", "requireSsoForLogin", "enableMagicLinkLogin",
                    "version", "createdAt", "updatedAt")
-                   VALUES ($1, $1, $2, $2, $3, $4, $5, $6, 1, now(), now())
+                   VALUES ($1, $7, $2, $2, $3, $4, $5, $6, 1, now(), now())
                    ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                    "pageTitle" = EXCLUDED."pageTitle",
                    "isPublicStatusPage" = EXCLUDED."isPublicStatusPage",
@@ -548,7 +590,7 @@ impl PgIdentityStore {
                 r#"INSERT INTO "Dashboard" ("_id", "projectId", "name", "slug",
                    "dashboardViewConfig", "isPublicDashboard", "requireSignIn",
                    "requireSsoForLogin", "version", "createdAt", "updatedAt")
-                   VALUES ($1, $1, $2, $3, $4, $5, $6, $7, 1, now(), now())
+                   VALUES ($1, $8, $2, $3, $4, $5, $6, $7, 1, now(), now())
                    ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                    "isPublicDashboard" = EXCLUDED."isPublicDashboard",
                    "requireSignIn" = EXCLUDED."requireSignIn",
@@ -564,7 +606,7 @@ impl PgIdentityStore {
             PrivateResourceKind::Form => sqlx::query(
                 r#"INSERT INTO "Form" ("_id", "projectId", "name", "shareKey", "requireSignIn",
                    "requireSsoForLogin", "version", "createdAt", "updatedAt")
-                   VALUES ($1, $1, $2, $3, $4, $5, 1, now(), now())
+                   VALUES ($1, $6, $2, $3, $4, $5, 1, now(), now())
                    ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                    "requireSignIn" = EXCLUDED."requireSignIn",
                    "requireSsoForLogin" = EXCLUDED."requireSsoForLogin""#,
@@ -575,7 +617,12 @@ impl PgIdentityStore {
             .bind(require)
             .bind(sso_only),
         };
-        query.execute(&self.pool).await.map_err(failed)?;
+        // Each statement takes the project last.
+        query
+            .bind(project)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
         Ok(())
     }
 
@@ -589,6 +636,19 @@ impl PgIdentityStore {
         (is_ssl_provisioned, is_custom_certificate, is_cname_verified): (bool, bool, bool),
     ) -> Result<(), AuthError> {
         let resource = uuid(resource_id)?;
+        let (owner, table, column) = match kind {
+            PrivateResourceKind::StatusPage => ("StatusPage", "StatusPageDomain", "statusPageId"),
+            PrivateResourceKind::Dashboard => ("Dashboard", "DashboardDomain", "dashboardId"),
+            PrivateResourceKind::Form => ("Form", "FormDomain", "formId"),
+        };
+        // The domain is the project's that owns the page.
+        let project: Uuid = sqlx::query_scalar(&format!(
+            r#"SELECT "projectId" FROM "{owner}" WHERE "_id" = $1"#
+        ))
+        .bind(resource)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)?;
         let domain = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "slug",
@@ -596,23 +656,18 @@ impl PgIdentityStore {
                VALUES ($1, $2, $3, $4, $5, true, 1, now(), now())"#,
         )
         .bind(domain)
-        .bind(resource)
+        .bind(project)
         .bind(full_domain)
         .bind(Slug::get_slug(full_domain, Some(100)))
         .bind(format!("oneuptime-verification-{domain}"))
         .execute(&self.pool)
         .await
         .map_err(failed)?;
-        let (table, column) = match kind {
-            PrivateResourceKind::StatusPage => ("StatusPageDomain", "statusPageId"),
-            PrivateResourceKind::Dashboard => ("DashboardDomain", "dashboardId"),
-            PrivateResourceKind::Form => ("FormDomain", "formId"),
-        };
         let sql = format!(
             r#"INSERT INTO "{table}" ("_id", "projectId", "domainId", "{column}", "subdomain",
                "fullDomain", "cnameVerificationToken", "isSslProvisioned",
                "isCustomCertificate", "isCnameVerified", "version", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $2, '', $4, 'cname', $5, $6, $7, 1, now(), now())"#
+               VALUES ($1, $8, $3, $2, '', $4, 'cname', $5, $6, $7, 1, now(), now())"#
         );
         sqlx::query(&sql)
             .bind(Uuid::new_v4())
@@ -622,6 +677,7 @@ impl PgIdentityStore {
             .bind(is_ssl_provisioned)
             .bind(is_custom_certificate)
             .bind(is_cname_verified)
+            .bind(project)
             .execute(&self.pool)
             .await
             .map_err(failed)?;

@@ -2,7 +2,7 @@
 //! issuer its provider was configured with, and Google's and Microsoft's
 //! own rules for how theirs are signed.
 
-use crate::common::{query_value, App, TestResult, HOST, PROJECT, SECRET, TEAM};
+use crate::common::{query_value, App, Logs, TestResult, HOST, PROJECT, SECRET, TEAM};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::{
@@ -15,34 +15,35 @@ use base64::Engine as _;
 use bytes::Bytes;
 use chrono::Utc;
 use http::HeaderMap;
+use ou_auth::message_page;
 use ou_auth::oidc::{
     GoogleSignInConfig, Jwk, JwkSet, MicrosoftSignInConfig, OidcDiscoveryDocument, OidcHttpFetcher,
     OidcHttpResponse, MICROSOFT_CONSUMER_TENANT_ID,
 };
-use ou_auth::router::OidcProviderConfig;
+use ou_auth::router::{IdentityStore, OidcProviderConfig};
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
+pub type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
 const DISCOVERY: &str = "https://idp.example.com/.well-known/openid-configuration";
 const TOKEN: &str = "https://idp.example.com/token";
-const GOOGLE_TOKEN: &str = "https://oauth2.googleapis.com/token";
-const GOOGLE_KEYS: &str = "https://www.googleapis.com/oauth2/v3/certs";
-const MICROSOFT_TOKEN: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
-const MICROSOFT_KEYS: &str = "https://login.microsoftonline.com/common/discovery/v2.0/keys";
+pub const GOOGLE_TOKEN: &str = "https://oauth2.googleapis.com/token";
+pub const GOOGLE_KEYS: &str = "https://www.googleapis.com/oauth2/v3/certs";
+pub const MICROSOFT_TOKEN: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
+pub const MICROSOFT_KEYS: &str = "https://login.microsoftonline.com/common/discovery/v2.0/keys";
 
 /// Answers each URL with what was set for it, as an identity provider would.
 #[derive(Debug, Default)]
-struct Provider {
+pub struct Provider {
     routes: parking_lot::RwLock<HashMap<String, Vec<u8>>>,
 }
 
 impl Provider {
-    fn set(&self, url: &str, body: &impl serde::Serialize) -> TestResult {
+    pub fn set(&self, url: &str, body: &impl serde::Serialize) -> TestResult {
         self.routes
             .write()
             .insert(url.to_string(), serde_json::to_vec(body)?);
@@ -126,18 +127,18 @@ impl Es256 {
 }
 
 /// Google's or Microsoft's signing key `kid`.
-struct Rs256 {
+pub struct Rs256 {
     key: RsaKeyPair,
     kid: &'static str,
 }
 
 impl Rs256 {
-    fn new(kid: &'static str) -> Fallible<Self> {
+    pub fn new(kid: &'static str) -> Fallible<Self> {
         let key = RsaKeyPair::generate(KeySize::Rsa2048)?;
         Ok(Self { key, kid })
     }
 
-    fn jwks(&self) -> JwkSet {
+    pub fn jwks(&self) -> JwkSet {
         let public = self.key.public_key();
         let encode = |bytes: &[u8]| Some(URL_SAFE_NO_PAD.encode(bytes));
         JwkSet {
@@ -156,7 +157,7 @@ impl Rs256 {
     }
 
     /// A token of `claims` this key signs, its header naming `kid`.
-    fn sign_as(&self, kid: &str, claims: &Value) -> Fallible<String> {
+    pub fn sign_as(&self, kid: &str, claims: &Value) -> Fallible<String> {
         let header = json!({"alg": "RS256", "typ": "JWT", "kid": kid});
         token(&header, claims, |input| {
             let mut signature = vec![0; self.key.public_modulus_len()];
@@ -173,13 +174,13 @@ impl Rs256 {
 
 /// A sign-in under way: its state cookie, and what its redirect asked the
 /// provider to send back.
-struct Started {
-    cookie: String,
-    state: String,
-    nonce: String,
+pub struct Started {
+    pub cookie: String,
+    pub state: String,
+    pub nonce: String,
 }
 
-async fn start(app: &App, uri: &str) -> Fallible<Started> {
+pub async fn start(app: &App, uri: &str) -> Fallible<Started> {
     let request = Request::builder()
         .method(Method::GET)
         .uri(uri)
@@ -218,6 +219,22 @@ async fn finish(app: &App, callback: &str, started: &Started) -> Fallible<(Statu
         .and_then(|answer| answer["message"].as_str().map(str::to_string))
         .unwrap_or_default();
     Ok((status, refusal))
+}
+
+/// The provider's redirect back to `callback`, and the page the visitor's
+/// browser was shown, or the redirect it was sent.
+pub async fn finish_on_page(
+    app: &App,
+    callback: &str,
+    started: &Started,
+) -> Fallible<(StatusCode, HeaderMap, String)> {
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("{callback}?code=code-1&state={}", started.state))
+        .header(header::COOKIE, &started.cookie)
+        .body(Body::empty())?;
+    let (status, headers, body) = app.send(request).await?;
+    Ok((status, headers, String::from_utf8(body)?))
 }
 
 /// A project OIDC provider at `DISCOVERY`, as its administrator set it up.
@@ -332,8 +349,62 @@ async fn a_provider_set_up_only_in_part_signs_nobody_in() -> TestResult {
     Ok(())
 }
 
+/// OIDC.ts (#13940): what openid-client refuses - here an ID token signed by
+/// a key the provider does not publish - is logged, and the visitor is told
+/// only Node's sentence for it; OIDCUtil's own refusal of an answer without
+/// an address is told as it is.
+async fn a_failed_exchange_is_logged_and_told_in_nodes_words() -> TestResult {
+    let idp = Arc::new(Provider::default());
+    let es256 = Es256::new(&idp)?;
+    let stranger = Es256::new(&Provider::default())?;
+    let app = App::with_fetcher(
+        AuthConfig::new(HOST, HttpProtocol::Https, SECRET),
+        idp.clone(),
+    )?;
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], None);
+    let provider = project_provider("https://idp.example.com");
+    app.store.seed_oidc_provider(provider.clone());
+    let id = &provider.id;
+    let callback = format!("/api/identity/oidc-callback/{PROJECT}/{id}");
+    let now = Utc::now().timestamp();
+    let failed = "OIDC token exchange or validation failed. Please contact your administrator.";
+    let no_address = "OIDC response did not include a usable 'email' claim";
+    for (signer, email, told, logged) in [
+        (
+            &stranger,
+            json!("ada@example.com"),
+            failed,
+            Some("ID token cryptographic signature verification failed."),
+        ),
+        (&es256, Value::Null, no_address, None),
+    ] {
+        let started = start(&app, &format!("/api/identity/oidc/{PROJECT}/{id}")).await?;
+        let id_token = signer.sign(&json!({
+            "iss": "https://idp.example.com",
+            "sub": "ada-1",
+            "aud": "client-1",
+            "exp": now + 300,
+            "iat": now,
+            "nonce": started.nonce,
+            "email": email,
+            "email_verified": true,
+        }))?;
+        idp.set(TOKEN, &json!({ "id_token": id_token }))?;
+        let (logs, recording) = Logs::record();
+        let answer = finish(&app, &callback, &started).await?;
+        drop(recording);
+        assert_eq!(answer, (StatusCode::BAD_REQUEST, told.to_string()));
+        if let Some(detail) = logged {
+            assert!(logs.text().contains(detail), "{}", logs.text());
+        }
+    }
+    Ok(())
+}
+
 /// RemoteJwtVerifier: Continue with Google and Sign in with Microsoft take
-/// only a token signed with RS256 by the key it names.
+/// only a token signed with RS256 by the key it names. Why one is refused
+/// is logged in Node's words; the visitor is shown Node's page.
 async fn google_and_microsoft_take_rs256_tokens_by_the_key_they_name() -> TestResult {
     let idp = Arc::new(Provider::default());
     let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
@@ -376,61 +447,90 @@ async fn google_and_microsoft_take_rs256_tokens_by_the_key_they_name() -> TestRe
             "exp": now + 300,
         })
     };
+    // A server that awaits its first account makes none through a provider
+    // (`mayProviderSignInCreateAccount`): only the setup token makes it.
+    let started = start(&app, "/api/identity/google/sign-in").await?;
+    let token = google.sign_as("g1", &google_claims(&started.nonce))?;
+    idp.set(GOOGLE_TOKEN, &json!({ "id_token": token }))?;
+    let callback = "/api/identity/google/callback";
+    let (status, _, page) = finish_on_page(&app, callback, &started).await?;
+    let first = message_page::render(
+        "Create the admin account first.",
+        "This OneUptime server has no accounts yet, and only the person who installed it can create the first one, which becomes its admin, with the sign-up link the install printed. Once that account exists, you can sign up with Google.",
+    );
+    assert_eq!((status, page), (StatusCode::OK, first));
+    assert!(app
+        .store
+        .find_user_by_email("ada@gmail.com")
+        .await?
+        .is_none());
+    // Past its first account, a provider makes the accounts it signs in.
+    app.store.seed_project(PROJECT, vec![], None);
+
     type Sign<'a> = Box<dyn Fn(&str) -> Fallible<String> + 'a>;
     let cases: Vec<(&str, &str, Sign<'_>, Option<&str>)> = vec![
         (
-            "google",
+            "Google",
             GOOGLE_TOKEN,
             Box::new(|nonce| es256.sign(&google_claims(nonce))),
             Some("The Google ID token is not valid: The token is not signed with RS256."),
         ),
         (
-            "google",
+            "Google",
             GOOGLE_TOKEN,
             Box::new(|nonce| google.sign_as("", &google_claims(nonce))),
             Some("The Google ID token is not valid: The token does not name its key."),
         ),
         (
-            "google",
+            "Google",
             GOOGLE_TOKEN,
             Box::new(|nonce| microsoft.sign_as("m1", &google_claims(nonce))),
             Some("The Google ID token is not valid: The token is signed with an unknown key."),
         ),
         (
-            "google",
+            "Google",
             GOOGLE_TOKEN,
             Box::new(|nonce| google.sign_as("g1", &google_claims(nonce))),
             None,
         ),
         (
-            "microsoft",
+            "Microsoft",
             MICROSOFT_TOKEN,
             Box::new(|nonce| google.sign_as("g1", &microsoft_claims(nonce))),
             Some("The Microsoft ID token is not valid: The token is signed with an unknown key."),
         ),
         (
-            "microsoft",
+            "Microsoft",
             MICROSOFT_TOKEN,
             Box::new(|nonce| microsoft.sign_as("m1", &microsoft_claims(nonce))),
             None,
         ),
     ];
     for (name, token_url, sign, refusal) in cases {
-        let started = start(&app, &format!("/api/identity/{name}/sign-in")).await?;
+        let path = name.to_lowercase();
+        let started = start(&app, &format!("/api/identity/{path}/sign-in")).await?;
         idp.set(token_url, &json!({ "id_token": sign(&started.nonce)? }))?;
-        let callback = format!("/api/identity/{name}/callback");
-        let (status, words) = finish(&app, &callback, &started).await?;
+        let callback = format!("/api/identity/{path}/callback");
+        let (logs, recording) = Logs::record();
+        let (status, _, page) = finish_on_page(&app, &callback, &started).await?;
+        drop(recording);
         match refusal {
             Some(refusal) => {
-                assert_eq!((status, words.as_str()), (StatusCode::BAD_REQUEST, refusal))
+                let title = format!("We could not sign you in with {name}.");
+                let words =
+                    format!("{title} Please try again, or sign in with your email and password.");
+                let shown = message_page::render(&title, &words);
+                assert_eq!((status, page), (StatusCode::OK, shown));
+                assert!(logs.text().contains(refusal), "{}", logs.text());
             }
-            None => assert_eq!(status, StatusCode::SEE_OTHER, "{name}: {words}"),
+            None => assert_eq!(status, StatusCode::SEE_OTHER, "{name}: {page}"),
         }
     }
     Ok(())
 }
 
 ou_auth::twin_tests!(
+    a_failed_exchange_is_logged_and_told_in_nodes_words,
     a_token_names_the_issuer_its_provider_was_configured_with,
     a_provider_set_up_only_in_part_signs_nobody_in,
     google_and_microsoft_take_rs256_tokens_by_the_key_they_name,

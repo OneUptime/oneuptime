@@ -316,6 +316,7 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     app.store.seed_private_resource(PrivateResourceConfig {
         kind: PrivateResourceKind::StatusPage,
         resource_id: STATUS_PAGE.to_string(),
+        project_id: STATUS_PAGE.to_string(),
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: "https://status.example.com/?page=1".to_string(),
