@@ -5,7 +5,11 @@
 pub mod api_reference;
 pub mod docs;
 pub mod ingress;
+pub mod pg_resolver;
+pub mod public_pages;
 pub mod spa;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod tls;
 
 use api_reference::ApiReferenceEngine;

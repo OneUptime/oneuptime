@@ -3,12 +3,39 @@
 //! App's frontend host (packages/App/FeatureSet/Frontend, packages/App/FeatureSet/Install).
 
 use axum::http::StatusCode;
-use ou_frontend_host::spa::{
-    InMemoryFrontendResolver, RequestSession, SessionReadError, NOT_A_MASTER_ADMIN_MESSAGE,
-};
+use ou_frontend_host::spa::{FrontendDomainResolver, NOT_A_MASTER_ADMIN_MESSAGE};
+use ou_frontend_host::testing::{Dashboard, Page, Pages, Store};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Each named `async fn(Store) -> TestResult` as two tests: `name::in_memory`, over the
+/// in-memory resolver, and `name::on_postgres`, over Node's rows.
+macro_rules! over_each_store {
+    ($($name:ident),* $(,)?) => {
+        $(
+            mod $name {
+                #[tokio::test]
+                async fn in_memory() -> super::TestResult {
+                    super::$name(super::Store::Memory).await
+                }
+
+                #[tokio::test]
+                async fn on_postgres() -> super::TestResult {
+                    super::$name(super::Store::Postgres).await
+                }
+            }
+        )*
+    };
+}
+
+over_each_store!(
+    a_public_dashboard_answering_nobody_is_kept_out_of_search_results,
+    the_admin_page_is_refused_to_anyone_signed_in_who_is_not_a_master_admin,
+    feeds_and_llms_txt_answer_only_for_a_page_that_answers,
+    a_custom_domain_serves_only_its_own_pages,
+);
 
 /// nginx.conf's `$oneuptime_logged_referer` map is `~*`: a token parameter is redacted whatever
 /// its case (packages/Nginx/Tests/OnCallTokenLogRedaction.test.js redacts `?PAGETOKEN=`).
@@ -529,8 +556,7 @@ fn status_page(id: &str) -> ou_frontend_host::spa::StatusPageDocumentMeta {
         visual_theme: "modern".to_string(),
         lang: "en".to_string(),
         dir: "ltr".to_string(),
-        bootstrap_json: serde_json::json!({ "statusPageId": id }),
-        is_archived_or_missing: false,
+        ..Default::default()
     }
 }
 
@@ -545,17 +571,15 @@ fn primary_config() -> ou_frontend_host::spa::SpaHostConfig {
 /// The SPA host of `config`, its pages found by `resolver`, branded by `branding`.
 fn spa_host(
     config: ou_frontend_host::spa::SpaHostConfig,
-    resolver: ou_frontend_host::spa::InMemoryFrontendResolver,
+    resolver: Arc<dyn FrontendDomainResolver>,
     branding: Option<ou_frontend_host::spa::ProductBranding>,
 ) -> ou_frontend_host::spa::SpaHostState {
-    use std::sync::Arc;
-
     ou_frontend_host::spa::SpaHostState {
         config: Arc::new(config),
         branding: Arc::new(ou_frontend_host::spa::StaticProductBrandingProvider(
             branding,
         )),
-        resolver: Arc::new(resolver),
+        resolver,
         rss_limiter: Arc::new(ou_frontend_host::ingress::EdgeRateLimiter::default()),
     }
 }
@@ -565,7 +589,7 @@ async fn get(
     host: &ou_frontend_host::spa::SpaHostState,
     on: &str,
     uri: &str,
-    extra: &[(&'static str, &'static str)],
+    extra: &[(&'static str, &str)],
 ) -> Result<axum::response::Response, Box<dyn std::error::Error>> {
     use axum::http::{header, HeaderMap, HeaderValue, Uri};
     use std::net::{IpAddr, Ipv4Addr};
@@ -573,7 +597,7 @@ async fn get(
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_str(on)?);
     for &(name, value) in extra {
-        headers.insert(name, HeaderValue::from_static(value));
+        headers.insert(name, HeaderValue::from_str(value)?);
     }
     Ok(host
         .handle_request(
@@ -596,11 +620,16 @@ async fn json_in_a_pages_script_is_escaped_as_node_escapes_it() -> TestResult {
         "STATUS_PAGE_CNAME_RECORD".to_string(),
         "</script><script>alert(1)</script> & <!-- \u{2028}\u{2029}".to_string(),
     );
+    // A value no page's row can hold (`normalizeStatusPageHost` refuses it): in memory only.
     let mut resolver = InMemoryFrontendResolver::default();
     let mut page = status_page("sp-1");
-    page.bootstrap_json = serde_json::json!({ "host": "</script><!--" });
+    page.bootstrap = Some(ou_frontend_host::public_pages::StatusPageBootstrap {
+        status_page_id: "sp-1".to_string(),
+        host: "</script><!--".to_string(),
+        is_open_to_everyone: false,
+    });
     resolver.status_pages.insert("sp-1".to_string(), page);
-    let host = spa_host(config, resolver, None);
+    let host = spa_host(config, Arc::new(resolver), None);
 
     // Each "<", ">" and "&", and the line and paragraph separators, as its JavaScript escape.
     let escape = |c: char| format!("\\u{:04x}", u32::from(c));
@@ -615,7 +644,7 @@ async fn json_in_a_pages_script_is_escaped_as_node_escapes_it() -> TestResult {
 
     let status = body_text(get(&host, "oneuptime.test", "/status-page/sp-1", &[]).await?).await?;
     assert!(status.contains(&escaped_env));
-    let escaped_bootstrap = format!("{{\"host\":\"{lt}/script{gt}{lt}!--\"}}");
+    let escaped_bootstrap = format!("\"host\":\"{lt}/script{gt}{lt}!--\"");
     assert!(status.contains(&escaped_bootstrap), "{status}");
 
     // env.js is a script file of its own: plain JSON, as getFrontendEnvironmentScript writes it.
@@ -628,38 +657,34 @@ async fn json_in_a_pages_script_is_escaped_as_node_escapes_it() -> TestResult {
 /// A public dashboard whose link answers nobody - private, or no such dashboard - is a 404
 /// kept out of search results (`applyPublicPageNotFound`: X-Robots-Tag: noindex, nofollow), at
 /// its address under /public-dashboard and on its own domain.
-#[tokio::test]
-async fn a_public_dashboard_answering_nobody_is_kept_out_of_search_results() -> TestResult {
-    use axum::http::StatusCode;
-    use ou_frontend_host::spa::{
-        CustomDomainKind, InMemoryFrontendResolver, PublicDashboardDocumentMeta,
+async fn a_public_dashboard_answering_nobody_is_kept_out_of_search_results(
+    store: Store,
+) -> TestResult {
+    let Some(mut pages) = Pages::new(store).await? else {
+        return Ok(());
     };
-
-    let mut resolver = InMemoryFrontendResolver::default();
-    resolver.public_dashboards.insert(
-        "dash-private".to_string(),
-        PublicDashboardDocumentMeta {
-            id: "dash-private".to_string(),
-            title: "Private".to_string(),
-            description: "Shared with its project only".to_string(),
-            theme: "light".to_string(),
-            is_private_or_missing: true,
-        },
-    );
-    resolver.custom_domains.insert(
-        "gone.acme.test".to_string(),
-        CustomDomainKind::DashboardDomain {
-            dashboard_id: "dash-gone".to_string(),
-        },
-    );
-    let host = spa_host(primary_config(), resolver, None);
+    let private = pages
+        .dashboard(Dashboard {
+            public: false,
+            ..Dashboard::titled("Private", "Shared with its project only")
+        })
+        .await?;
+    let gone = pages
+        .dashboard(Dashboard::titled("Gone", "Deleted"))
+        .await?;
+    pages.dashboard_domain(&gone, "gone.acme.test").await?;
+    pages.delete_dashboard(&gone).await?;
+    let host = spa_host(primary_config(), pages.resolver().await?, None);
 
     for (on, uri) in [
-        ("oneuptime.test", "/public-dashboard/dash-private"),
-        ("oneuptime.test", "/public-dashboard/dash-unknown"),
-        ("gone.acme.test", "/"),
+        ("oneuptime.test", format!("/public-dashboard/{private}")),
+        (
+            "oneuptime.test",
+            "/public-dashboard/dash-unknown".to_string(),
+        ),
+        ("gone.acme.test", "/".to_string()),
     ] {
-        let answer = get(&host, on, uri, &[]).await?;
+        let answer = get(&host, on, &uri, &[]).await?;
         assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{on}{uri}");
         assert_eq!(
             header_of(&answer, "x-robots-tag").as_deref(),
@@ -728,7 +753,7 @@ async fn a_built_file_whose_name_is_encoded_is_served() -> TestResult {
     config
         .app_public_dirs
         .insert(SpaApp::Dashboard, dashboard.clone());
-    let host = spa_host(config, InMemoryFrontendResolver::default(), None);
+    let host = spa_host(config, Arc::new(InMemoryFrontendResolver::default()), None);
 
     let logo = get(
         &host,
@@ -1414,9 +1439,67 @@ impl ou_frontend_host::spa::FrontendDomainResolver for KnowsNoPages {
     async fn resolve_public_dashboard(
         &self,
         _id_or_host: &str,
+        _is_preview_path: bool,
     ) -> Option<ou_frontend_host::spa::PublicDashboardDocumentMeta> {
         None
     }
+}
+
+/// No page data - a lookup that failed, or nothing named - renders Node's defaults with a 200;
+/// a feed or llms.txt without its page is a 404. A resolver that reads no forms or domains
+/// names no form and serves no page's own code.
+#[tokio::test]
+async fn pages_without_page_data_are_rendered_as_node_renders_them() -> TestResult {
+    use ou_frontend_host::spa::SpaHostState;
+
+    let host = SpaHostState {
+        config: Arc::new(primary_config()),
+        branding: Arc::new(ou_frontend_host::spa::StaticProductBrandingProvider(None)),
+        resolver: Arc::new(KnowsNoPages),
+        rss_limiter: Arc::new(ou_frontend_host::ingress::EdgeRateLimiter::default()),
+    };
+    let id = "5f3c3b2a-1d4e-4f6a-8b7c-9d0e1f2a3b4c";
+    let preview = get(&host, "oneuptime.test", &format!("/status-page/{id}"), &[]).await?;
+    assert_eq!(preview.status(), StatusCode::OK);
+    assert_eq!(
+        header_of(&preview, "x-robots-tag").as_deref(),
+        Some("noindex, nofollow")
+    );
+    assert!(body_text(preview)
+        .await?
+        .contains("<title>Status Page</title>"));
+    let on_its_domain = get(&host, "status.acme.test", "/", &[]).await?;
+    assert_eq!(on_its_domain.status(), StatusCode::OK);
+    assert_eq!(header_of(&on_its_domain, "x-robots-tag"), None);
+    for (on, uri) in [
+        ("oneuptime.test", format!("/public-dashboard/{id}")),
+        ("oneuptime.test", "/public-dashboard".to_string()),
+        ("oneuptime.test", "/status-page".to_string()),
+    ] {
+        let answer = get(&host, on, &uri, &[]).await?;
+        assert_eq!(answer.status(), StatusCode::OK, "{on}{uri}");
+    }
+    for (on, uri) in [
+        ("status.acme.test", "/rss".to_string()),
+        ("status.acme.test", "/maintenance.ics".to_string()),
+        ("status.acme.test", "/llms.txt".to_string()),
+        ("oneuptime.test", format!("/public-dashboard/{id}/llms.txt")),
+    ] {
+        let answer = get(&host, on, &uri, &[]).await?;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{on}{uri}");
+    }
+    assert_eq!(
+        KnowsNoPages
+            .form_name_on_custom_domain("form.acme.test", Some("192.0.2.1"))
+            .await,
+        None
+    );
+    assert!(
+        !KnowsNoPages
+            .can_serve_status_page_customizations("status.acme.test", id)
+            .await
+    );
+    Ok(())
 }
 
 /// A resolver that says nothing of accounts or admins leaves /accounts where it is - no first
@@ -1445,37 +1528,38 @@ async fn a_resolver_saying_nothing_of_accounts_or_admins_gates_nothing() -> Test
 /// Node's `ensureMasterAdminPageAccess`: the admin dashboard's page goes to a master admin, and
 /// to anyone with no session or an expired one (the app then signs them in, or renews); anyone
 /// else signed in is turned away, and so is a session that cannot be read, with why.
-#[tokio::test]
-async fn the_admin_page_is_refused_to_anyone_signed_in_who_is_not_a_master_admin() -> TestResult {
-    let mut resolver = InMemoryFrontendResolver::default();
-    let signed = |is_master_admin| RequestSession::Signed { is_master_admin };
-    resolver
-        .sessions
-        .insert("admin-token".to_string(), signed(true));
-    resolver
-        .sessions
-        .insert("member-token".to_string(), signed(false));
-    let host = spa_host(primary_config(), resolver, None);
-    let served: [&[(&'static str, &'static str)]; 6] = [
+async fn the_admin_page_is_refused_to_anyone_signed_in_who_is_not_a_master_admin(
+    store: Store,
+) -> TestResult {
+    let Some(mut pages) = Pages::new(store).await? else {
+        return Ok(());
+    };
+    let admin = pages.session(true).await?;
+    let member = pages.session(false).await?;
+    let host = spa_host(primary_config(), pages.resolver().await?, None);
+    let admin_cookie = format!("user-token={admin}");
+    let admin_bearer = format!("Bearer {admin}");
+    let member_basic = format!("Basic {member}");
+    let served: [&[(&'static str, &str)]; 6] = [
         &[],
-        &[("cookie", "user-token=admin-token")],
-        &[("authorization", "Bearer admin-token")],
+        &[("cookie", &admin_cookie)],
+        &[("authorization", &admin_bearer)],
         &[("cookie", "theme=dark; user-token=expired-token")],
         &[("cookie", "user-token=")],
-        &[("authorization", "Basic member-token")],
+        &[("authorization", &member_basic)],
     ];
     for headers in served {
         let admin = get(&host, "oneuptime.test", "/admin", headers).await?;
         assert_eq!(admin.status(), StatusCode::OK, "{headers:?}");
         assert!(body_text(admin).await?.contains(r#"data-app="admin""#));
     }
-    let refused: [&[(&'static str, &'static str)]; 3] = [
-        &[("cookie", "theme=dark; user-token=member-token")],
-        &[("authorization", "Bearer member-token")],
-        &[
-            ("cookie", "user-token=member-token"),
-            ("authorization", "Bearer admin-token"),
-        ],
+    let member_cookies = format!("theme=dark; user-token={member}");
+    let member_bearer = format!("Bearer {member}");
+    let member_cookie = format!("user-token={member}");
+    let refused: [&[(&'static str, &str)]; 3] = [
+        &[("cookie", &member_cookies)],
+        &[("authorization", &member_bearer)],
+        &[("cookie", &member_cookie), ("authorization", &admin_bearer)],
     ];
     for headers in refused {
         let answer = get(&host, "oneuptime.test", "/admin", headers).await?;
@@ -1492,27 +1576,32 @@ async fn the_admin_page_is_refused_to_anyone_signed_in_who_is_not_a_master_admin
         assert_eq!(body, json!({ "message": NOT_A_MASTER_ADMIN_MESSAGE }));
     }
 
-    let unreadable = InMemoryFrontendResolver {
-        session_read_error: Some(SessionReadError {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: "Sessions cannot be read just now.".to_string(),
-        }),
-        ..InMemoryFrontendResolver::default()
+    // Sessions that cannot be read: in memory, the resolver says so; on PostgreSQL, the
+    // database is gone.
+    let Some(mut unreadable) = Pages::new(store).await? else {
+        return Ok(());
     };
-    let host = spa_host(primary_config(), unreadable, None);
+    let admin = unreadable.session(true).await?;
+    unreadable.sessions_unreadable().await;
+    let host = spa_host(primary_config(), unreadable.resolver().await?, None);
+    let admin_cookie = format!("user-token={admin}");
     let answer = get(
         &host,
         "oneuptime.test",
         "/admin",
-        &[("cookie", "user-token=admin-token")],
+        &[("cookie", &admin_cookie)],
     )
     .await?;
     assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body: Value = serde_json::from_str(&body_text(answer).await?)?;
-    assert_eq!(
-        body,
-        json!({ "message": "Sessions cannot be read just now." })
-    );
+    let message = body
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(!message.is_empty(), "{body}");
+    if store == Store::Memory {
+        assert_eq!(message, "Sessions cannot be read just now.");
+    }
     let admin = get(&host, "oneuptime.test", "/admin", &[]).await?;
     assert_eq!(admin.status(), StatusCode::OK);
     Ok(())
@@ -1525,7 +1614,11 @@ async fn an_apps_built_files_are_served_as_express_static_serves_them() -> TestR
     use axum::http::StatusCode;
     use ou_frontend_host::spa::{InMemoryFrontendResolver, SpaApp};
 
-    let no_folders = spa_host(primary_config(), InMemoryFrontendResolver::default(), None);
+    let no_folders = spa_host(
+        primary_config(),
+        Arc::new(InMemoryFrontendResolver::default()),
+        None,
+    );
     let missing = get(
         &no_folders,
         "oneuptime.test",
@@ -1548,7 +1641,7 @@ async fn an_apps_built_files_are_served_as_express_static_serves_them() -> TestR
     config
         .app_public_dirs
         .insert(SpaApp::StatusPage, status_page);
-    let host = spa_host(config, InMemoryFrontendResolver::default(), None);
+    let host = spa_host(config, Arc::new(InMemoryFrontendResolver::default()), None);
 
     let font = get(
         &host,
@@ -1587,43 +1680,31 @@ async fn an_apps_built_files_are_served_as_express_static_serves_them() -> TestR
 
 /// The status page's feeds and llms.txt: on its own domain at the root, under /status-page/<id>
 /// and /public-dashboard/<id>, and a 404 for a page that is gone or answers nobody.
-#[tokio::test]
-async fn feeds_and_llms_txt_answer_only_for_a_page_that_answers() -> TestResult {
-    use axum::http::StatusCode;
-    use ou_frontend_host::spa::{
-        CustomDomainKind, InMemoryFrontendResolver, PublicDashboardDocumentMeta,
+async fn feeds_and_llms_txt_answer_only_for_a_page_that_answers(store: Store) -> TestResult {
+    let Some(mut pages) = Pages::new(store).await? else {
+        return Ok(());
     };
-
-    let mut resolver = InMemoryFrontendResolver::default();
-    resolver
-        .status_pages
-        .insert("status.acme.test".to_string(), status_page("acme"));
-    resolver
-        .status_pages
-        .insert("SP-Mixed".to_string(), status_page("SP-Mixed"));
-    let mut archived = status_page("archived");
-    archived.is_archived_or_missing = true;
-    resolver
-        .status_pages
-        .insert("archived".to_string(), archived);
-    resolver.public_dashboards.insert(
-        "dash-private".to_string(),
-        PublicDashboardDocumentMeta {
-            id: "dash-private".to_string(),
-            title: "Private".to_string(),
-            description: "Shared with its project only".to_string(),
-            theme: "light".to_string(),
-            is_private_or_missing: true,
-        },
-    );
-    resolver.custom_domains.insert(
-        "form.acme.test".to_string(),
-        CustomDomainKind::FormDomain {
-            form_id: "form-1".to_string(),
-            title: "Contact".to_string(),
-        },
-    );
-    let host = spa_host(primary_config(), resolver, None);
+    let acme = pages
+        .status_page(Page::titled("acme status", "How acme is doing"))
+        .await?;
+    pages.status_page_domain(&acme, "status.acme.test").await?;
+    let mixed = pages
+        .status_page(Page::titled("SP-Mixed status", "How SP-Mixed is doing"))
+        .await?;
+    let archived = pages
+        .status_page(Page {
+            archived: true,
+            ..Page::titled("archived status", "How archived is doing")
+        })
+        .await?;
+    let private = pages
+        .dashboard(Dashboard {
+            public: false,
+            ..Dashboard::titled("Private", "Shared with its project only")
+        })
+        .await?;
+    pages.form_domain("form.acme.test", "Contact").await?;
+    let host = spa_host(primary_config(), pages.resolver().await?, None);
 
     let rss = get(&host, "status.acme.test", "/rss", &[]).await?;
     assert_eq!(rss.status(), StatusCode::OK);
@@ -1637,29 +1718,42 @@ async fn feeds_and_llms_txt_answer_only_for_a_page_that_answers() -> TestResult 
         header_of(&ics, "content-type").as_deref(),
         Some("text/calendar; charset=utf-8")
     );
-    // An id is found as it is written when no host of that name is known.
-    let mixed = get(
-        &host,
-        "oneuptime.test",
-        "/status-page/SP-Mixed/llms.txt",
-        &[],
-    )
-    .await?;
+    // An id is found in whatever case it is written.
+    let mixed_case = format!("/status-page/{}/llms.txt", mixed.to_uppercase());
+    let mixed = get(&host, "oneuptime.test", &mixed_case, &[]).await?;
     assert_eq!(mixed.status(), StatusCode::OK);
     assert!(body_text(mixed).await?.starts_with("# SP-Mixed status"));
 
     for (on, uri) in [
-        ("oneuptime.test", "/status-page/unknown/rss"),
-        ("oneuptime.test", "/status-page/archived/rss"),
-        ("oneuptime.test", "/status-page/unknown/maintenance.ics"),
-        ("oneuptime.test", "/status-page/archived/maintenance.ics"),
-        ("oneuptime.test", "/status-page/unknown/llms.txt"),
-        ("oneuptime.test", "/status-page/archived/llms.txt"),
-        ("oneuptime.test", "/public-dashboard/unknown/llms.txt"),
-        ("oneuptime.test", "/public-dashboard/dash-private/llms.txt"),
-        ("form.acme.test", "/llms.txt"),
+        ("oneuptime.test", "/status-page/unknown/rss".to_string()),
+        ("oneuptime.test", format!("/status-page/{archived}/rss")),
+        (
+            "oneuptime.test",
+            "/status-page/unknown/maintenance.ics".to_string(),
+        ),
+        (
+            "oneuptime.test",
+            format!("/status-page/{archived}/maintenance.ics"),
+        ),
+        (
+            "oneuptime.test",
+            "/status-page/unknown/llms.txt".to_string(),
+        ),
+        (
+            "oneuptime.test",
+            format!("/status-page/{archived}/llms.txt"),
+        ),
+        (
+            "oneuptime.test",
+            "/public-dashboard/unknown/llms.txt".to_string(),
+        ),
+        (
+            "oneuptime.test",
+            format!("/public-dashboard/{private}/llms.txt"),
+        ),
+        ("form.acme.test", "/llms.txt".to_string()),
     ] {
-        let answer = get(&host, on, uri, &[]).await?;
+        let answer = get(&host, on, &uri, &[]).await?;
         assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{on}{uri}");
         assert_eq!(header_of(&answer, "content-type"), None, "{on}{uri}");
     }
@@ -1685,12 +1779,47 @@ async fn feeds_and_llms_txt_answer_only_for_a_page_that_answers() -> TestResult 
 /// The primary host's apps are not served on a custom domain - neither their pages nor their
 /// env.js - while accounts' files are; a domain no page claims is the status page it names, and
 /// none answers.
-#[tokio::test]
-async fn a_custom_domain_serves_only_its_own_pages() -> TestResult {
-    use axum::http::StatusCode;
-    use ou_frontend_host::spa::InMemoryFrontendResolver;
+async fn a_custom_domain_serves_only_its_own_pages(store: Store) -> TestResult {
+    let Some(mut pages) = Pages::new(store).await? else {
+        return Ok(());
+    };
+    let page = pages
+        .status_page(Page::titled("Acme Status", "All systems operational"))
+        .await?;
+    pages.status_page_domain(&page, "status.acme.test").await?;
+    pages
+        .form_domain("form.acme.test", "Report an Issue")
+        .await?;
+    let resolver = pages.resolver().await?;
+    let host = spa_host(primary_config(), Arc::clone(&resolver), None);
 
-    let host = spa_host(primary_config(), InMemoryFrontendResolver::default(), None);
+    // Its feeds are the page's the host names, its port aside (`req.hostname`).
+    let rss = get(&host, "status.acme.test:8443", "/rss", &[]).await?;
+    assert_eq!(rss.status(), StatusCode::OK);
+    assert!(body_text(rss).await?.contains("<title>Acme Status</title>"));
+    let ics = get(&host, "status.acme.test:8443", "/maintenance.ics", &[]).await?;
+    assert_eq!(ics.status(), StatusCode::OK);
+    // A form's page is served at a Host `getRequestHost` reads; at any other, the status
+    // page's, which no page answers.
+    let form = get(&host, "form.acme.test", "/", &[]).await?;
+    assert_eq!(form.status(), StatusCode::OK);
+    assert!(body_text(form).await?.contains("Report an Issue"));
+    let form_at_no_port = get(&host, "form.acme.test:99999", "/", &[]).await?;
+    assert_eq!(form_at_no_port.status(), StatusCode::NOT_FOUND);
+    assert!(body_text(form_at_no_port)
+        .await?
+        .contains("<title>Status Page Not Found</title>"));
+    // A page's own code is served on its own domain alone.
+    assert!(
+        resolver
+            .can_serve_status_page_customizations("status.acme.test", &page)
+            .await
+    );
+    assert!(
+        !resolver
+            .can_serve_status_page_customizations("form.acme.test", &page)
+            .await
+    );
 
     for uri in [
         "/dashboard/env.js",

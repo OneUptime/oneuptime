@@ -24,9 +24,10 @@ use ou_frontend_host::spa::{
     is_frontend_static_file_path, is_route_reserved_against_spa_fallback,
     is_status_page_fallback_document_path, replace_product_name_words, served_version,
     should_skip_dashboard_fallback_route, should_skip_status_page_domain_fallback_route,
-    stamp_diagnose_script, CustomDomainKind, InMemoryFrontendResolver, ProductBranding, SpaApp,
-    SpaHostConfig, SpaHostState, StaticProductBrandingProvider, StatusPageDocumentMeta,
+    stamp_diagnose_script, ProductBranding, SpaApp, SpaHostConfig, SpaHostState,
+    StaticProductBrandingProvider,
 };
+use ou_frontend_host::testing::{Page, Pages, Store};
 use ou_frontend_host::tls::{
     acme_dns01_record_name, acme_dns01_txt_value, normalize_hostname, parse_ssl_ecdh_curve,
     AcmeChallengeStore, AcmeConfig, IngressReadiness, KeyExchangeGroup, SniCertResolver,
@@ -225,7 +226,20 @@ async fn ingress_classification_rate_limit_microcache_and_unavailable_responses(
 }
 
 #[tokio::test]
-async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling() -> TestResult {
+async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling_in_memory(
+) -> TestResult {
+    spa_host_branding_env_js_install_scripts_and_custom_domain_handling(Store::Memory).await
+}
+
+#[tokio::test]
+async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling_on_postgres(
+) -> TestResult {
+    spa_host_branding_env_js_install_scripts_and_custom_domain_handling(Store::Postgres).await
+}
+
+async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling(
+    store: Store,
+) -> TestResult {
     // Route fallback guards
     assert!(is_route_reserved_against_spa_fallback(
         &["/api", "/docs"],
@@ -279,29 +293,16 @@ async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling() -
     std::fs::create_dir_all(&sp_dir)?;
     std::fs::write(dash_dir.join("app.js"), "console.log('ok');")?;
 
-    let mut mem_resolver = InMemoryFrontendResolver::default();
-    mem_resolver.custom_domains.insert(
-        "status.acme.test".to_string(),
-        CustomDomainKind::StatusPage {
-            status_page_id: "sp-1".to_string(),
-        },
-    );
-    mem_resolver.status_pages.insert(
-        "sp-1".to_string(),
-        StatusPageDocumentMeta {
-            id: "sp-1".to_string(),
-            title: "Acme Status".to_string(),
-            description: "All systems operational".to_string(),
-            allow_search_engine_indexing: true,
-            theme: "light".to_string(),
-            visual_theme: "modern".to_string(),
-            lang: "en".to_string(),
-            dir: "ltr".to_string(),
-            bootstrap_json: json!({ "ok": true }),
-            is_archived_or_missing: false,
-        },
-    );
-    let resolver = Arc::new(mem_resolver);
+    let Some(mut pages) = Pages::new(store).await? else {
+        return Ok(());
+    };
+    let status_page = pages
+        .status_page(Page::titled("Acme Status", "All systems operational"))
+        .await?;
+    pages
+        .status_page_domain(&status_page, "status.acme.test")
+        .await?;
+    let resolver = pages.resolver().await?;
 
     let mut roots = HashMap::new();
     roots.insert(SpaApp::Dashboard, dash_dir);
@@ -363,6 +364,25 @@ async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling() -
         )
         .await;
     assert_eq!(sp_resp.status(), StatusCode::OK);
+    // A page search engines may index is sent without a robots header, as Node sends it;
+    // its preview link is kept out of search results.
+    assert_eq!(sp_resp.headers().get("x-robots-tag"), None);
+    let sp_body = sp_resp.into_body().collect().await?.to_bytes();
+    assert!(String::from_utf8_lossy(&sp_body).contains("<title>Acme Status</title>"));
+    let mut primary_hdrs = HeaderMap::new();
+    primary_hdrs.insert(header::HOST, HeaderValue::from_static("oneuptime.test"));
+    let preview_resp = spa_state
+        .handle_request(
+            &primary_hdrs,
+            &format!("/status-page/{status_page}").parse::<Uri>()?,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+        )
+        .await;
+    assert_eq!(preview_resp.status(), StatusCode::OK);
+    assert_eq!(
+        preview_resp.headers().get("x-robots-tag"),
+        Some(&HeaderValue::from_static("noindex, nofollow"))
+    );
 
     Ok(())
 }

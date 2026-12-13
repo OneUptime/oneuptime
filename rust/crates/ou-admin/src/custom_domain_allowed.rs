@@ -23,8 +23,10 @@ use ou_security::{
     ClientCounterSpec, ClientIpResolver, RateLimitStore,
 };
 use parking_lot::Mutex;
-use sqlx::PgPool;
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row};
 use tokio::sync::OnceCell;
+use uuid::Uuid;
 
 use crate::certificates::CustomDomainKind;
 use crate::clock::{Clock, TtlCache};
@@ -99,11 +101,56 @@ pub struct PgCustomDomainLookup {
     pool: PgPool,
 }
 
+/// A custom domain's row, as Node's services find one by its name: the page
+/// it opens, whether its CNAME is verified, and whether the project's
+/// `Domain` it is under is verified - a deleted `Domain` is not.
+///
+/// The one read of these rows: what each of Node's questions about a name
+/// asks of them (this route's, and the frontend's which page a name opens)
+/// is asked of the rows this reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomDomainRow {
+    /// The status page, dashboard or form the domain opens.
+    pub page_id: Uuid,
+    /// `isCnameVerified`.
+    pub is_cname_verified: bool,
+    /// Whether the `Domain` row it is under is verified (`domain.isVerified`).
+    pub is_domain_verified: bool,
+}
+
 impl PgCustomDomainLookup {
     /// The domains of the database `pool` connects to.
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+
+    /// The rows of `kind` named `domain`, as it is stored, that are not
+    /// deleted: those `findOneBy({ fullDomain })` finds its first among.
+    pub async fn rows(
+        &self,
+        kind: CustomDomainKind,
+        domain: &str,
+    ) -> Result<Vec<CustomDomainRow>, sqlx::Error> {
+        let sql = format!(
+            "SELECT c.\"{}\" AS \"pageId\", c.\"isCnameVerified\", \
+                    COALESCE(d.\"isVerified\", false) AS \"isDomainVerified\" \
+             FROM \"{}\" c LEFT JOIN \"Domain\" d \
+               ON d.\"_id\" = c.\"domainId\" AND d.\"deletedAt\" IS NULL \
+             WHERE c.\"fullDomain\" = $1 AND c.\"deletedAt\" IS NULL",
+            kind.page_column(),
+            kind.table()
+        );
+        let rows = sqlx::query(&sql).bind(domain).fetch_all(&self.pool).await?;
+        rows.iter().map(custom_domain_row).collect()
+    }
+}
+
+fn custom_domain_row(row: &PgRow) -> Result<CustomDomainRow, sqlx::Error> {
+    Ok(CustomDomainRow {
+        page_id: row.try_get("pageId")?,
+        is_cname_verified: row.try_get("isCnameVerified")?,
+        is_domain_verified: row.try_get("isDomainVerified")?,
+    })
 }
 
 fn describe(err: impl std::fmt::Display) -> String {
@@ -114,17 +161,8 @@ fn describe(err: impl std::fmt::Display) -> String {
 impl CustomDomainLookup for PgCustomDomainLookup {
     async fn is_verified_custom_domain(&self, domain: &str) -> Result<bool, String> {
         for kind in CustomDomainKind::ALL {
-            let sql = format!(
-                "SELECT EXISTS (SELECT 1 FROM \"{}\" WHERE \"fullDomain\" = $1 \
-                 AND \"isCnameVerified\" = true AND \"deletedAt\" IS NULL)",
-                kind.table()
-            );
-            let found: bool = sqlx::query_scalar(&sql)
-                .bind(domain)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(describe)?;
-            if found {
+            let rows = self.rows(kind, domain).await.map_err(describe)?;
+            if rows.iter().any(|row| row.is_cname_verified) {
                 return Ok(true);
             }
         }
