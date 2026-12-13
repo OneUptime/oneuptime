@@ -2,7 +2,8 @@
 //! (Server/Utils/Rules/EpisodeGroupingKey.ts) and the engine around it.
 
 use crate::common::{
-    at, episode, in_memory, root, three_states, AnyError, TestResult, PROJ, ST_CREATED, ST_RES,
+    at, episode, in_memory, root, state, three_states, AnyError, TestResult, PROJ, ST_CREATED,
+    ST_RES,
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_incidents::grouping::{
@@ -10,8 +11,7 @@ use ou_domain_incidents::grouping::{
     GroupableRecord, GroupingOutcome, GroupingRule, FITTED_KEY_PREFIX,
 };
 use ou_domain_incidents::state::{
-    DomainError, EpisodeKind, IncidentsDomainState, IncidentsStore, ProjectRecord,
-    StateTimelineRecordKind as Kind,
+    DomainError, EpisodeKind, IncidentsDomainState, ProjectRecord, StateTimelineRecordKind as Kind,
 };
 use ou_domain_incidents::state_timeline::{StateTransitionRequest, StateTransitionSideEffects};
 
@@ -316,9 +316,7 @@ fn an_episode_resolves_itself_when_quiet_or_once_its_members_are_resolved() -> T
 // Grouping records
 // ---------------------------------------------------------------------------
 
-async fn seeded(
-    limit_to_one: bool,
-) -> Result<ou_domain_incidents::state::InMemoryIncidentsBundle, AnyError> {
+async fn seeded(limit_to_one: bool) -> Result<ou_domain_incidents::testing::TwinBundle, AnyError> {
     let bundle = in_memory();
     let mut project = ProjectRecord::new(PROJ, "Prod");
     project.limit_incidents_to_one_episode = limit_to_one;
@@ -339,39 +337,54 @@ fn created_episode(outcome: &GroupingOutcome) -> Result<String, AnyError> {
     }
 }
 
-#[tokio::test]
+// Ids as Node keeps them, UUIDs: the rules, records, episodes and memberships of the tests
+// below, which run over Node's tables as well.
+const R: &str = "7a000000-0000-4000-8000-000000000000";
+const R1: &str = "7a000000-0000-4000-8000-000000000001";
+const R2: &str = "7a000000-0000-4000-8000-000000000002";
+const E_OTHER: &str = "e0000000-0000-4000-8000-0000000000ff";
+const E1: &str = "e0000000-0000-4000-8000-000000000001";
+const E2: &str = "e0000000-0000-4000-8000-000000000002";
+const M1: &str = "3e000000-0000-4000-8000-000000000001";
+const A1: &str = "a1000000-0000-4000-8000-000000000001";
+const A2: &str = "a1000000-0000-4000-8000-000000000002";
+const I1: &str = "1a000000-0000-4000-8000-000000000001";
+const I2: &str = "1a000000-0000-4000-8000-000000000002";
+const I3: &str = "1a000000-0000-4000-8000-000000000003";
+const I4: &str = "1a000000-0000-4000-8000-000000000004";
+const I9: &str = "1a000000-0000-4000-8000-000000000009";
+
 async fn a_record_no_rule_matches_is_left_alone() -> TestResult {
     let (domain, ..) = seeded(false).await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
-    let mut off = rule("r", 1);
+    let mut off = rule(R, 1);
     off.is_enabled = false;
     assert_eq!(
         domain
             .grouping_engine
-            .process_record(&[off], record("i1", "CPU", t0))
+            .process_record(&[off], record(I1, "CPU", t0))
             .await?,
         GroupingOutcome::NoRuleMatched
     );
     Ok(())
 }
 
-#[tokio::test]
 async fn a_record_opens_an_episode_that_later_ones_join_inside_the_window() -> TestResult {
-    let (domain, store, _, _, _, clock) = seeded(false).await?;
+    let (domain, store, _, _, _, clock, _) = seeded(false).await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
     clock.set(t0);
     let engine = &domain.grouping_engine;
     // The lower priority first; the second rule never applies.
-    let rules = [rule("r2", 2), rule("r1", 1)];
+    let rules = [rule(R2, 2), rule(R1, 1)];
 
     let first = engine
-        .process_record(&rules, record("i1", "Disk 91% full", t0))
+        .process_record(&rules, record(I1, "Disk 91% full", t0))
         .await?;
     assert_eq!(
         first,
         GroupingOutcome::CreatedEpisode {
             episode_id: created_episode(&first)?,
-            rule_id: "r1".to_string(),
+            rule_id: R1.to_string(),
             member_count: 1,
         }
     );
@@ -383,7 +396,7 @@ async fn a_record_opens_an_episode_that_later_ones_join_inside_the_window() -> T
     assert_eq!(ep.title, "Disk 91% full");
     assert_eq!(ep.episode_number_with_prefix, "IE-1");
     assert_eq!(ep.current_state_id, ST_CREATED);
-    assert_eq!(ep.grouping_rule_id.as_deref(), Some("r1"));
+    assert_eq!(ep.grouping_rule_id.as_deref(), Some(R1));
     assert_eq!(
         store
             .list_timeline_rows(Kind::IncidentEpisode, &ep_id)
@@ -396,11 +409,11 @@ async fn a_record_opens_an_episode_that_later_ones_join_inside_the_window() -> T
     clock.set(t0 + Duration::minutes(59));
     assert_eq!(
         engine
-            .process_record(&rules, record("i2", "Disk 95% full", t0))
+            .process_record(&rules, record(I2, "Disk 95% full", t0))
             .await?,
         GroupingOutcome::AddedToExistingEpisode {
             episode_id: ep_id.clone(),
-            rule_id: "r1".to_string()
+            rule_id: R1.to_string()
         }
     );
     let ep = store
@@ -419,22 +432,21 @@ async fn a_record_opens_an_episode_that_later_ones_join_inside_the_window() -> T
     // Quiet past the window (60 minutes by default): a new episode.
     clock.set(t0 + Duration::minutes(120));
     let later = engine
-        .process_record(&rules, record("i3", "Disk 99% full", t0))
+        .process_record(&rules, record(I3, "Disk 99% full", t0))
         .await?;
     assert_ne!(created_episode(&later)?, ep_id);
     Ok(())
 }
 
-#[tokio::test]
 async fn a_private_record_opens_an_episode_named_by_its_number() -> TestResult {
     let (domain, store, ..) = seeded(false).await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
-    let mut private = record("a1", "Secret thing 1", t0);
+    let mut private = record(A1, "Secret thing 1", t0);
     private.kind = EpisodeKind::Alert;
     private.is_private = true;
     let outcome = domain
         .grouping_engine
-        .process_record(&[rule("r", 1)], private)
+        .process_record(&[rule(R, 1)], private)
         .await?;
     let ep = store
         .get_episode(EpisodeKind::Alert, &created_episode(&outcome)?)
@@ -444,14 +456,13 @@ async fn a_private_record_opens_an_episode_named_by_its_number() -> TestResult {
     assert_eq!(
         ep.grouping_key,
         Some(format!(
-            "rule:r|{}",
+            "rule:{R}|{}",
             Key::get_hashed_title_part(SECRET, PROJ, "Secret thing 1")
         ))
     );
     Ok(())
 }
 
-#[tokio::test]
 async fn a_private_title_is_hashed_under_the_project_id_as_stored() -> TestResult {
     // Node hashes a private title under projectId.toString(), the id as the database
     // holds it, lower-cased; a record that names its project in capitals is in the same
@@ -461,6 +472,16 @@ async fn a_private_title_is_hashed_under_the_project_id_as_stored() -> TestResul
     store
         .upsert_project(ProjectRecord::new(project, "Prod"))
         .await?;
+    // An alert episode opens in the project's created state, as Node's tables keep one.
+    let mut created = state(
+        "abcdef01-0000-4000-8000-0000000000cd",
+        "Created",
+        Some(1),
+        true,
+        false,
+    );
+    created.project_id = project.to_string();
+    store.upsert_state(Kind::AlertEpisode, created).await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
     let engine = &domain.grouping_engine;
     let private = |id: &str, project_id: &str| {
@@ -472,7 +493,7 @@ async fn a_private_title_is_hashed_under_the_project_id_as_stored() -> TestResul
     };
     let opened = created_episode(
         &engine
-            .process_record(&[rule("r", 1)], private("a1", project))
+            .process_record(&[rule(R, 1)], private(A1, project))
             .await?,
     )?;
     let ep = store
@@ -482,46 +503,48 @@ async fn a_private_title_is_hashed_under_the_project_id_as_stored() -> TestResul
     assert_eq!(
         ep.grouping_key,
         Some(format!(
-            "rule:r|{}",
+            "rule:{R}|{}",
             Key::get_hashed_title_part(SECRET, project, "Secret 1")
         ))
     );
     assert_eq!(
         engine
-            .process_record(&[rule("r", 1)], private("a2", &project.to_uppercase()))
+            .process_record(&[rule(R, 1)], private(A2, &project.to_uppercase()))
             .await?,
         GroupingOutcome::AddedToExistingEpisode {
             episode_id: opened,
-            rule_id: "r".to_string()
+            rule_id: R.to_string()
         }
     );
     Ok(())
 }
 
-#[tokio::test]
 async fn a_record_waits_until_enough_like_it_arrive_inside_the_window() -> TestResult {
-    let (domain, store, _, _, _, clock) = seeded(false).await?;
+    let (domain, store, _, _, _, clock, _) = seeded(false).await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
     clock.set(t0);
     let engine = &domain.grouping_engine;
-    let mut pair = rule("r", 1);
+    let mut pair = rule(R, 1);
     pair.minimum_count = 2;
     pair.time_window_minutes = Some(10);
     let waiting = GroupingOutcome::WaitingForMinimumCount {
-        rule_id: "r".to_string(),
+        rule_id: R.to_string(),
         buffered_count: 1,
         minimum_count: 2,
     };
     assert_eq!(
         engine
-            .process_record(std::slice::from_ref(&pair), record("i1", "CPU 1", t0))
+            .process_record(std::slice::from_ref(&pair), record(I1, "CPU 1", t0))
             .await?,
         waiting
     );
     // The same record again is not a second one.
     assert_eq!(
         engine
-            .process_record(std::slice::from_ref(&pair), record("I1", "CPU 1", t0))
+            .process_record(
+                std::slice::from_ref(&pair),
+                record(&I1.to_uppercase(), "CPU 1", t0),
+            )
             .await?,
         waiting
     );
@@ -529,18 +552,18 @@ async fn a_record_waits_until_enough_like_it_arrive_inside_the_window() -> TestR
     clock.set(t0 + Duration::minutes(11));
     assert_eq!(
         engine
-            .process_record(std::slice::from_ref(&pair), record("i2", "CPU 2", t0))
+            .process_record(std::slice::from_ref(&pair), record(I2, "CPU 2", t0))
             .await?,
         waiting
     );
     let outcome = engine
-        .process_record(std::slice::from_ref(&pair), record("i3", "CPU 3", t0))
+        .process_record(std::slice::from_ref(&pair), record(I3, "CPU 3", t0))
         .await?;
     assert_eq!(
         outcome,
         GroupingOutcome::CreatedEpisode {
             episode_id: created_episode(&outcome)?,
-            rule_id: "r".to_string(),
+            rule_id: R.to_string(),
             member_count: 2,
         }
     );
@@ -549,7 +572,7 @@ async fn a_record_waits_until_enough_like_it_arrive_inside_the_window() -> TestR
         .await?;
     let mut ids: Vec<String> = members.into_iter().map(|m| m.record_id).collect();
     ids.sort();
-    assert_eq!(ids, vec!["i2".to_string(), "i3".to_string()]);
+    assert_eq!(ids, vec![I2.to_string(), I3.to_string()]);
     // The group's lock is let go, and so is the group, once it opened its episode (#13875).
     assert_eq!(
         format!("{engine:?}"),
@@ -560,13 +583,12 @@ async fn a_record_waits_until_enough_like_it_arrive_inside_the_window() -> TestR
 
 /// A group nobody added to while its records waited is let go as other records arrive, so
 /// groups that never reach their count do not pile up (#13875).
-#[tokio::test]
 async fn a_group_none_of_whose_records_waits_any_longer_is_let_go() -> TestResult {
-    let (domain, _, _, _, _, clock) = seeded(false).await?;
+    let (domain, _, _, _, _, clock, _) = seeded(false).await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
     clock.set(t0);
     let engine = &domain.grouping_engine;
-    let mut pair = rule("r", 1);
+    let mut pair = rule(R, 1);
     pair.minimum_count = 2;
     pair.time_window_minutes = Some(10);
     let rules = std::slice::from_ref(&pair);
@@ -575,29 +597,29 @@ async fn a_group_none_of_whose_records_waits_any_longer_is_let_go() -> TestResul
     };
 
     engine
-        .process_record(rules, record("i1", "CPU 1", t0))
+        .process_record(rules, record(I1, "CPU 1", t0))
         .await?;
     // Its window's last moment: the first still waits.
     clock.set(t0 + Duration::minutes(10));
     engine
-        .process_record(rules, record("i2", "Disk 1", t0))
+        .process_record(rules, record(I2, "Disk 1", t0))
         .await?;
     assert_eq!(format!("{engine:?}"), groups(2));
 
     // Past it, the first group is let go as the next record arrives.
     clock.set(t0 + Duration::minutes(10) + Duration::milliseconds(1));
     engine
-        .process_record(rules, record("i3", "Memory 1", t0))
+        .process_record(rules, record(I3, "Memory 1", t0))
         .await?;
     assert_eq!(format!("{engine:?}"), groups(2));
     let outcome = engine
-        .process_record(rules, record("i4", "Disk 2", t0))
+        .process_record(rules, record(I4, "Disk 2", t0))
         .await?;
     assert_eq!(
         outcome,
         GroupingOutcome::CreatedEpisode {
             episode_id: created_episode(&outcome)?,
-            rule_id: "r".to_string(),
+            rule_id: R.to_string(),
             member_count: 2,
         }
     );
@@ -625,38 +647,34 @@ async fn resolve(domain: &IncidentsDomainState, kind: Kind, ep_id: &str) -> Test
     Ok(())
 }
 
-#[tokio::test]
 async fn a_recently_resolved_episode_is_reopened_and_flaps_when_it_keeps_reopening() -> TestResult {
-    let (domain, store, _, _, _, clock) = seeded(false).await?;
+    let (domain, store, _, _, _, clock, _) = seeded(false).await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
     clock.set(t0);
     let engine = &domain.grouping_engine;
-    let mut reopening = rule("r", 1);
+    let mut reopening = rule(R, 1);
     reopening.time_window_minutes = Some(5);
     reopening.reopen_window_minutes = Some(30);
     reopening.flapping_reopen_threshold = Some(2);
     reopening.flapping_window_minutes = Some(60);
 
     let first = engine
-        .process_record(std::slice::from_ref(&reopening), record("i1", "CPU", t0))
+        .process_record(std::slice::from_ref(&reopening), record(I1, "CPU", t0))
         .await?;
     let ep_id = created_episode(&first)?;
-    for (n, minutes) in [(1, 10), (2, 20)] {
+    for (n, id, minutes) in [(1, I2, 10), (2, I3, 20)] {
         // Resolved a minute before the next record comes.
         clock.set(t0 + Duration::minutes(minutes - 1));
         resolve(&domain, Kind::IncidentEpisode, &ep_id).await?;
         clock.set(t0 + Duration::minutes(minutes));
         let outcome = engine
-            .process_record(
-                std::slice::from_ref(&reopening),
-                record(&format!("i{}", n + 1), "CPU", t0),
-            )
+            .process_record(std::slice::from_ref(&reopening), record(id, "CPU", t0))
             .await?;
         assert_eq!(
             outcome,
             GroupingOutcome::ReopenedEpisode {
                 episode_id: ep_id.clone(),
-                rule_id: "r".to_string(),
+                rule_id: R.to_string(),
                 is_flapping: n == 2,
             }
         );
@@ -673,19 +691,18 @@ async fn a_recently_resolved_episode_is_reopened_and_flaps_when_it_keeps_reopeni
     resolve(&domain, Kind::IncidentEpisode, &ep_id).await?;
     clock.set(t0 + Duration::minutes(52));
     let outcome = engine
-        .process_record(std::slice::from_ref(&reopening), record("i9", "CPU", t0))
+        .process_record(std::slice::from_ref(&reopening), record(I9, "CPU", t0))
         .await?;
     assert_ne!(created_episode(&outcome)?, ep_id);
     Ok(())
 }
 
-#[tokio::test]
 async fn an_alert_episode_is_reopened_into_its_own_created_state() -> TestResult {
-    let (domain, store, _, _, _, clock) = seeded(false).await?;
+    let (domain, store, _, _, _, clock, _) = seeded(false).await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
     clock.set(t0);
     let engine = &domain.grouping_engine;
-    let mut reopening = rule("r", 1);
+    let mut reopening = rule(R, 1);
     reopening.reopen_window_minutes = Some(30);
     let alert = |id: &str| {
         let mut rec = record(id, "CPU", t0);
@@ -694,7 +711,7 @@ async fn an_alert_episode_is_reopened_into_its_own_created_state() -> TestResult
     };
     let ep_id = created_episode(
         &engine
-            .process_record(std::slice::from_ref(&reopening), alert("a1"))
+            .process_record(std::slice::from_ref(&reopening), alert(A1))
             .await?,
     )?;
     clock.set(t0 + Duration::minutes(5));
@@ -702,11 +719,11 @@ async fn an_alert_episode_is_reopened_into_its_own_created_state() -> TestResult
     clock.set(t0 + Duration::minutes(6));
     assert_eq!(
         engine
-            .process_record(std::slice::from_ref(&reopening), alert("a2"))
+            .process_record(std::slice::from_ref(&reopening), alert(A2))
             .await?,
         GroupingOutcome::ReopenedEpisode {
             episode_id: ep_id.clone(),
-            rule_id: "r".to_string(),
+            rule_id: R.to_string(),
             is_flapping: false,
         }
     );
@@ -724,20 +741,21 @@ async fn an_alert_episode_is_reopened_into_its_own_created_state() -> TestResult
     Ok(())
 }
 
+// In memory only: Node's tables keep no episode without a state.
 #[tokio::test]
 async fn an_episode_in_a_project_without_a_created_state_has_no_timeline() -> TestResult {
-    let (domain, store, _, _, _, clock) = in_memory();
+    let (domain, store, _, _, _, clock, _) = in_memory();
     store
         .upsert_project(ProjectRecord::new(PROJ, "Prod"))
         .await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
     clock.set(t0);
     let engine = &domain.grouping_engine;
-    let mut reopening = rule("r", 1);
+    let mut reopening = rule(R, 1);
     reopening.time_window_minutes = Some(5);
     reopening.reopen_window_minutes = Some(30);
     let outcome = engine
-        .process_record(std::slice::from_ref(&reopening), record("i1", "CPU", t0))
+        .process_record(std::slice::from_ref(&reopening), record(I1, "CPU", t0))
         .await?;
     let ep_id = created_episode(&outcome)?;
     let mut ep = store
@@ -754,7 +772,7 @@ async fn an_episode_in_a_project_without_a_created_state_has_no_timeline() -> Te
     store.upsert_episode(ep).await?;
     clock.set(t0 + Duration::minutes(10));
     let reopened = engine
-        .process_record(std::slice::from_ref(&reopening), record("i2", "CPU", t0))
+        .process_record(std::slice::from_ref(&reopening), record(I2, "CPU", t0))
         .await?;
     assert!(matches!(reopened, GroupingOutcome::ReopenedEpisode { .. }));
     let ep = store
@@ -765,37 +783,36 @@ async fn an_episode_in_a_project_without_a_created_state_has_no_timeline() -> Te
     Ok(())
 }
 
-#[tokio::test]
 async fn a_record_in_another_episode_joins_no_second_one_where_the_project_allows_one() -> TestResult
 {
-    let (domain, store, _, _, _, clock) = seeded(true).await?;
+    let (domain, store, _, _, _, clock, _) = seeded(true).await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
     clock.set(t0);
     let engine = &domain.grouping_engine;
     let refusal = Err(DomainError::RecordInAnotherEpisode(
         "This incident is already in another episode, and this project allows each incident in only one episode.".to_string(),
     ));
-    let mut by_cpu = rule("r", 1);
+    let mut by_cpu = rule(R, 1);
     by_cpu.reopen_window_minutes = Some(30);
     let first = engine
-        .process_record(std::slice::from_ref(&by_cpu), record("i1", "CPU", t0))
+        .process_record(std::slice::from_ref(&by_cpu), record(I1, "CPU", t0))
         .await?;
     let cpu_episode = created_episode(&first)?;
     // i1 opens nothing new, by another title...
     assert_eq!(
         engine
-            .process_record(std::slice::from_ref(&by_cpu), record("i1", "Disk", t0))
+            .process_record(std::slice::from_ref(&by_cpu), record(I1, "Disk", t0))
             .await,
         refusal
     );
     // ... joins no other active episode ...
     let disk = engine
-        .process_record(std::slice::from_ref(&by_cpu), record("i2", "Disk", t0))
+        .process_record(std::slice::from_ref(&by_cpu), record(I2, "Disk", t0))
         .await?;
     let disk_episode = created_episode(&disk)?;
     assert_eq!(
         engine
-            .process_record(std::slice::from_ref(&by_cpu), record("i1", "Disk", t0))
+            .process_record(std::slice::from_ref(&by_cpu), record(I1, "Disk", t0))
             .await,
         refusal
     );
@@ -808,15 +825,15 @@ async fn a_record_in_another_episode_joins_no_second_one_where_the_project_allow
     store.upsert_episode(ep).await?;
     assert_eq!(
         engine
-            .process_record(std::slice::from_ref(&by_cpu), record("i1", "Disk", t0))
+            .process_record(std::slice::from_ref(&by_cpu), record(I1, "Disk", t0))
             .await,
         refusal
     );
     // Its own episode it joins again; an alert's refusal names alerts.
     engine
-        .assert_single_membership(PROJ, EpisodeKind::Incident, "i1", &cpu_episode)
+        .assert_single_membership(PROJ, EpisodeKind::Incident, I1, &cpu_episode)
         .await?;
-    let mut alert = record("a1", "CPU", t0);
+    let mut alert = record(A1, "CPU", t0);
     alert.kind = EpisodeKind::Alert;
     let alert_episode = created_episode(
         &engine
@@ -825,7 +842,7 @@ async fn a_record_in_another_episode_joins_no_second_one_where_the_project_allow
     )?;
     assert_eq!(
         engine
-            .assert_single_membership(PROJ, EpisodeKind::Alert, "a1", "e-other")
+            .assert_single_membership(PROJ, EpisodeKind::Alert, A1, E_OTHER)
             .await,
         Err(DomainError::RecordInAnotherEpisode(
             "This alert is already in another episode, and this project allows each alert in only one episode.".to_string(),
@@ -835,32 +852,44 @@ async fn a_record_in_another_episode_joins_no_second_one_where_the_project_allow
     Ok(())
 }
 
-#[tokio::test]
 async fn a_record_may_be_in_many_episodes_unless_the_project_says_otherwise() -> TestResult {
     let (domain, store, ..) = seeded(false).await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
     let engine = &domain.grouping_engine;
     engine
-        .process_record(&[rule("r", 1)], record("i1", "CPU", t0))
+        .process_record(&[rule(R, 1)], record(I1, "CPU", t0))
         .await?;
     engine
-        .assert_single_membership(PROJ, EpisodeKind::Incident, "i1", "e-other")
+        .assert_single_membership(PROJ, EpisodeKind::Incident, I1, E_OTHER)
         .await?;
     // With no project to ask, nothing is refused.
     let (bare, bare_store, ..) = in_memory();
     bare_store
         .add_episode_member(ou_domain_incidents::state::EpisodeMemberRecord {
-            id: "m1".to_string(),
+            id: M1.to_string(),
             project_id: PROJ.to_string(),
             kind: EpisodeKind::Incident,
-            episode_id: "e1".to_string(),
-            record_id: "i1".to_string(),
+            episode_id: E1.to_string(),
+            record_id: I1.to_string(),
             added_at: t0,
         })
         .await?;
     bare.grouping_engine
-        .assert_single_membership(PROJ, EpisodeKind::Incident, "i1", "e2")
+        .assert_single_membership(PROJ, EpisodeKind::Incident, I1, E2)
         .await?;
     assert!(store.get_project(PROJ).await?.is_some());
     Ok(())
 }
+
+ou_domain_incidents::twin_tests!(
+    a_record_no_rule_matches_is_left_alone,
+    a_record_opens_an_episode_that_later_ones_join_inside_the_window,
+    a_private_record_opens_an_episode_named_by_its_number,
+    a_private_title_is_hashed_under_the_project_id_as_stored,
+    a_record_waits_until_enough_like_it_arrive_inside_the_window,
+    a_group_none_of_whose_records_waits_any_longer_is_let_go,
+    a_recently_resolved_episode_is_reopened_and_flaps_when_it_keeps_reopening,
+    an_alert_episode_is_reopened_into_its_own_created_state,
+    a_record_in_another_episode_joins_no_second_one_where_the_project_allows_one,
+    a_record_may_be_in_many_episodes_unless_the_project_says_otherwise,
+);

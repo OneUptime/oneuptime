@@ -20,8 +20,8 @@ use ou_domain_incidents::schedule_math::{
     LayerConfig, RestrictionTimes, RotationInterval, RotationUnit, ScheduleLayersSaveUtil,
 };
 use ou_domain_incidents::state::{
-    schedule_layers_state_of, InMemoryOnCallStore, IncidentsDomainState, OnCallScheduleRecord,
-    OnCallStore, StoredScheduleLayer, StoredScheduleLayerUser, READ_ONLY_CREDENTIAL_MESSAGE,
+    schedule_layers_state_of, IncidentsDomainState, OnCallScheduleRecord, OnCallStore,
+    ProjectRecord, StoredScheduleLayer, StoredScheduleLayerUser, READ_ONLY_CREDENTIAL_MESSAGE,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -86,7 +86,7 @@ enum Who {
 struct World {
     app: axum::Router,
     state: Arc<IncidentsDomainState>,
-    store: Arc<InMemoryOnCallStore>,
+    store: Arc<dyn OnCallStore>,
     sessions: HashMap<Who, String>,
 }
 
@@ -225,12 +225,17 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
             can_write: false,
         },
     );
-    let (state, _incidents, store, _dispatcher, _transcripts, _clock) =
-        IncidentsDomainState::in_memory(auth, "enc-secret");
-    for member in [ALICE, BOB, CAROL, DAVE] {
-        store.add_project_member(PROJ, member);
+    let (state, incidents, store, _dispatcher, _transcripts, _clock, members) =
+        ou_domain_incidents::testing::bundle(auth, "enc-secret");
+    for (project, name) in [(PROJ, "Acme"), (OTHER_PROJ, "Other")] {
+        incidents
+            .upsert_project(ProjectRecord::new(project, name))
+            .await?;
     }
-    store.add_project_member(OTHER_PROJ, STRANGER);
+    for member in [ALICE, BOB, CAROL, DAVE] {
+        members.add(PROJ, member).await?;
+    }
+    members.add(OTHER_PROJ, STRANGER).await?;
     store.upsert_schedule(schedule()).await?;
     let app = ou_domain_incidents::build_router(Arc::clone(&state));
     Ok(World {
@@ -401,7 +406,6 @@ impl World {
     }
 }
 
-#[tokio::test]
 async fn the_layers_are_read_as_a_save_that_changes_nothing() -> TestResult {
     let w = world().await?;
     let version = w.version().await?;
@@ -476,7 +480,6 @@ async fn the_layers_are_read_as_a_save_that_changes_nothing() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_save_that_changes_nothing_asks_no_permission_to_change_the_layers() -> TestResult {
     let w = world().await?;
     let version = w.version().await?;
@@ -490,7 +493,6 @@ async fn a_save_that_changes_nothing_asks_no_permission_to_change_the_layers() -
     Ok(())
 }
 
-#[tokio::test]
 async fn layers_moved_and_deleted_take_the_permissions_to_edit_and_delete_layers() -> TestResult {
     let w = world().await?;
     // Moved: an edit of each layer's order.
@@ -532,7 +534,6 @@ async fn layers_moved_and_deleted_take_the_permissions_to_edit_and_delete_layers
     Ok(())
 }
 
-#[tokio::test]
 async fn people_taken_out_and_moved_take_the_permissions_to_delete_and_edit_them() -> TestResult {
     let w = world().await?;
     // Taken out: a delete of their row.
@@ -552,7 +553,10 @@ async fn people_taken_out_and_moved_take_the_permissions_to_delete_and_edit_them
     let version = w.version().await?;
     // Bob moves up to the first turn with Alice gone: no move of anyone's.
     assert_eq!(body, result(&version, [0, 0, 0, 1, 0]));
+    Ok(())
+}
 
+async fn people_put_in_another_turn_order_take_the_permission_to_edit_them() -> TestResult {
     // Put in another turn order: an edit of each one's order.
     let w = world().await?;
     let swapped = save(
@@ -591,7 +595,6 @@ async fn people_taken_out_and_moved_take_the_permissions_to_delete_and_edit_them
     Ok(())
 }
 
-#[tokio::test]
 async fn people_added_take_the_permission_to_add_them_and_are_members_of_the_project() -> TestResult
 {
     let w = world().await?;
@@ -700,7 +703,6 @@ async fn people_added_take_the_permission_to_add_them_and_are_members_of_the_pro
     Ok(())
 }
 
-#[tokio::test]
 async fn a_grant_limited_to_some_schedules_reaches_no_layer_here() -> TestResult {
     let w = world().await?;
     let version = w.version().await?;
@@ -792,7 +794,6 @@ async fn a_grant_limited_to_some_schedules_reaches_no_layer_here() -> TestResult
     Ok(())
 }
 
-#[tokio::test]
 async fn a_save_is_refused_before_anything_is_written() -> TestResult {
     let w = world().await?;
     let version = w.version().await?;
@@ -893,3 +894,14 @@ async fn a_save_is_refused_before_anything_is_written() -> TestResult {
     assert_eq!(w.version().await?, version);
     Ok(())
 }
+
+ou_domain_incidents::twin_tests!(
+    the_layers_are_read_as_a_save_that_changes_nothing,
+    a_save_that_changes_nothing_asks_no_permission_to_change_the_layers,
+    layers_moved_and_deleted_take_the_permissions_to_edit_and_delete_layers,
+    people_taken_out_and_moved_take_the_permissions_to_delete_and_edit_them,
+    people_put_in_another_turn_order_take_the_permission_to_edit_them,
+    people_added_take_the_permission_to_add_them_and_are_members_of_the_project,
+    a_grant_limited_to_some_schedules_reaches_no_layer_here,
+    a_save_is_refused_before_anything_is_written,
+);

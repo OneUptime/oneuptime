@@ -1,0 +1,2796 @@
+//! [`IncidentsStore`] over Node's tables: incidents, alerts and their episodes, their states
+//! and state timelines, notes and the approval of public notes, feeds, postmortem action
+//! items, video calls, and the monitors and status pages the routes read.
+
+use super::{
+    actor_of, decode, decode_all, failed, fit, id_to_write, ids_to_write, optional_id, uuid_of,
+    IN_ORDER, SYSTEM_ACTOR,
+};
+use crate::state::{
+    AffectedResourceEntry, AiActivityLogEntry, CallSummaryStatus, DomainError, EpisodeKind,
+    EpisodeMemberRecord, EpisodeRecord, FeedItemRecord, FileRecord, IncidentRecord,
+    IncidentVideoCallRecord, IncidentsStore, MonitorSummary, NoteKind, NoteRecord, NumberKind,
+    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, PublicNoteApprovalPolicy,
+    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
+    PublicNoteApprovalStepRecord, RootCauseSuggestionStatus, StateDefinition,
+    StateTimelineRecordKind, StateTimelineRow, StatusPageSummary, WhoWasToldEntry,
+};
+use crate::state::{AlertRecord, NumberSequenceConfig};
+use async_trait::async_trait;
+use chrono::{DateTime, NaiveDate, Utc};
+use ou_db_pg::Slug;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Postgres, Transaction};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// The color Node gives a feed item it has no other color for (`Gray500`).
+const FEED_COLOR: &str = "#6b7280";
+
+/// The color a state or severity this store writes is shown in, when it writes one: Node
+/// requires one (`color`), and the record of this crate carries none.
+const DEFAULT_COLOR: &str = "#6b7280";
+
+/// What a read of the records Node derives from logs of other kinds answers on Postgres:
+/// who was told (`WhoWasToldService`, from the call, SMS, email, push, WhatsApp, Telegram,
+/// webhook and workspace logs), what OneUptime AI did (`IncidentAlertAiLogsReader`) and the
+/// resources an incident can name (`AffectedResourceSearch`) are not ported yet.
+pub const NOT_PORTED_MESSAGE: &str =
+    "This is not available here yet. Please use the OneUptime dashboard served by Node.";
+
+/// [`IncidentsStore`] over Node's tables, through `pool`.
+#[derive(Debug, Clone)]
+pub struct PgIncidentsStore {
+    pool: PgPool,
+}
+
+impl PgIncidentsStore {
+    /// A store over `pool`'s database.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    async fn begin(&self) -> Result<Transaction<'static, Postgres>, DomainError> {
+        self.pool.begin().await.map_err(failed)
+    }
+
+    async fn one(&self, sql: &str, id: Uuid) -> Result<Option<Value>, DomainError> {
+        sqlx::query_scalar::<_, Value>(sql)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)
+    }
+
+    async fn all(&self, sql: &str, id: Uuid) -> Result<Vec<Value>, DomainError> {
+        sqlx::query_scalar::<_, Value>(sql)
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Tables of each kind of record
+// ---------------------------------------------------------------------------------------
+
+/// The columns of a project that number one kind of record (`ProjectService`'s counter).
+fn sequence_columns(kind: NumberKind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        NumberKind::Incident => (
+            "incidentCounter",
+            "incidentNumbersStartAt",
+            "incidentNumberPrefix",
+        ),
+        NumberKind::Alert => ("alertCounter", "alertNumbersStartAt", "alertNumberPrefix"),
+        NumberKind::ScheduledMaintenance => (
+            "scheduledMaintenanceCounter",
+            "scheduledMaintenanceNumbersStartAt",
+            "scheduledMaintenanceNumberPrefix",
+        ),
+        NumberKind::IncidentEpisode => (
+            "incidentEpisodeCounter",
+            "incidentEpisodeNumbersStartAt",
+            "incidentEpisodeNumberPrefix",
+        ),
+        NumberKind::AlertEpisode => (
+            "alertEpisodeCounter",
+            "alertEpisodeNumbersStartAt",
+            "alertEpisodeNumberPrefix",
+        ),
+        NumberKind::SecurityCase => (
+            "securityCaseCounter",
+            "securityCaseNumbersStartAt",
+            "securityCaseNumberPrefix",
+        ),
+    }
+}
+
+const NUMBER_KINDS: [(NumberKind, &str); 6] = [
+    (NumberKind::Incident, "incident"),
+    (NumberKind::Alert, "alert"),
+    (NumberKind::ScheduledMaintenance, "scheduledMaintenance"),
+    (NumberKind::IncidentEpisode, "incidentEpisode"),
+    (NumberKind::AlertEpisode, "alertEpisode"),
+    (NumberKind::SecurityCase, "securityCase"),
+];
+
+/// A kind of state: its table, and the columns its flags are read from. A scheduled
+/// maintenance's states are scheduled, ongoing and resolved where the others' are created,
+/// acknowledged and resolved.
+struct StateTable {
+    table: &'static str,
+    created: &'static str,
+    acknowledged: &'static str,
+    has_slug: bool,
+}
+
+fn state_table(kind: StateTimelineRecordKind) -> StateTable {
+    match kind {
+        StateTimelineRecordKind::Incident | StateTimelineRecordKind::IncidentEpisode => {
+            StateTable {
+                table: "IncidentState",
+                created: "isCreatedState",
+                acknowledged: "isAcknowledgedState",
+                has_slug: true,
+            }
+        }
+        StateTimelineRecordKind::Alert | StateTimelineRecordKind::AlertEpisode => StateTable {
+            table: "AlertState",
+            created: "isCreatedState",
+            acknowledged: "isAcknowledgedState",
+            has_slug: false,
+        },
+        StateTimelineRecordKind::ScheduledMaintenance => StateTable {
+            table: "ScheduledMaintenanceState",
+            created: "isScheduledState",
+            acknowledged: "isOngoingState",
+            has_slug: true,
+        },
+    }
+}
+
+/// A kind of record's state timeline: its table, its record's column, its state's column,
+/// and the record's table and current-state column.
+struct TimelineTable {
+    table: &'static str,
+    record: &'static str,
+    state: &'static str,
+    parent: &'static str,
+    parent_state: &'static str,
+}
+
+fn timeline_table(kind: StateTimelineRecordKind) -> TimelineTable {
+    match kind {
+        StateTimelineRecordKind::Incident => TimelineTable {
+            table: "IncidentStateTimeline",
+            record: "incidentId",
+            state: "incidentStateId",
+            parent: "Incident",
+            parent_state: "currentIncidentStateId",
+        },
+        StateTimelineRecordKind::Alert => TimelineTable {
+            table: "AlertStateTimeline",
+            record: "alertId",
+            state: "alertStateId",
+            parent: "Alert",
+            parent_state: "currentAlertStateId",
+        },
+        StateTimelineRecordKind::IncidentEpisode => TimelineTable {
+            table: "IncidentEpisodeStateTimeline",
+            record: "incidentEpisodeId",
+            state: "incidentStateId",
+            parent: "IncidentEpisode",
+            parent_state: "currentIncidentStateId",
+        },
+        StateTimelineRecordKind::AlertEpisode => TimelineTable {
+            table: "AlertEpisodeStateTimeline",
+            record: "alertEpisodeId",
+            state: "alertStateId",
+            parent: "AlertEpisode",
+            parent_state: "currentAlertStateId",
+        },
+        StateTimelineRecordKind::ScheduledMaintenance => TimelineTable {
+            table: "ScheduledMaintenanceStateTimeline",
+            record: "scheduledMaintenanceId",
+            state: "scheduledMaintenanceStateId",
+            parent: "ScheduledMaintenance",
+            parent_state: "currentScheduledMaintenanceStateId",
+        },
+    }
+}
+
+/// A kind of episode's tables and columns.
+struct EpisodeTable {
+    table: &'static str,
+    state: &'static str,
+    rule: &'static str,
+    last_added: &'static str,
+    count: &'static str,
+    members: &'static str,
+    member_episode: &'static str,
+    member_record: &'static str,
+    record_table: &'static str,
+    record_episode: &'static str,
+    owner_users: &'static str,
+    owner_teams: &'static str,
+    timeline: StateTimelineRecordKind,
+}
+
+fn episode_table(kind: EpisodeKind) -> EpisodeTable {
+    match kind {
+        EpisodeKind::Incident => EpisodeTable {
+            table: "IncidentEpisode",
+            state: "currentIncidentStateId",
+            rule: "incidentGroupingRuleId",
+            last_added: "lastIncidentAddedAt",
+            count: "incidentCount",
+            members: "IncidentEpisodeMember",
+            member_episode: "incidentEpisodeId",
+            member_record: "incidentId",
+            record_table: "Incident",
+            record_episode: "incidentEpisodeId",
+            owner_users: "IncidentEpisodeOwnerUser",
+            owner_teams: "IncidentEpisodeOwnerTeam",
+            timeline: StateTimelineRecordKind::IncidentEpisode,
+        },
+        EpisodeKind::Alert => EpisodeTable {
+            table: "AlertEpisode",
+            state: "currentAlertStateId",
+            rule: "alertGroupingRuleId",
+            last_added: "lastAlertAddedAt",
+            count: "alertCount",
+            members: "AlertEpisodeMember",
+            member_episode: "alertEpisodeId",
+            member_record: "alertId",
+            record_table: "Alert",
+            record_episode: "alertEpisodeId",
+            owner_users: "AlertEpisodeOwnerUser",
+            owner_teams: "AlertEpisodeOwnerTeam",
+            timeline: StateTimelineRecordKind::AlertEpisode,
+        },
+    }
+}
+
+/// A kind of note's table, its parent's column, its files' table and column, and whether it
+/// is a public note (published, and approved where the project asks for approval).
+struct NoteTable {
+    table: &'static str,
+    parent: &'static str,
+    files: &'static str,
+    file_note: &'static str,
+    is_public: bool,
+    event_type: Option<&'static str>,
+}
+
+fn note_table(kind: NoteKind) -> NoteTable {
+    match kind {
+        NoteKind::IncidentPublicNote => NoteTable {
+            table: "IncidentPublicNote",
+            parent: "incidentId",
+            files: "IncidentPublicNoteFile",
+            file_note: "incidentPublicNoteId",
+            is_public: true,
+            event_type: Some("Incident"),
+        },
+        NoteKind::IncidentInternalNote => NoteTable {
+            table: "IncidentInternalNote",
+            parent: "incidentId",
+            files: "IncidentInternalNoteFile",
+            file_note: "incidentInternalNoteId",
+            is_public: false,
+            event_type: None,
+        },
+        NoteKind::IncidentEpisodePublicNote => NoteTable {
+            table: "IncidentEpisodePublicNote",
+            parent: "incidentEpisodeId",
+            files: "IncidentEpisodePublicNoteFile",
+            file_note: "incidentEpisodePublicNoteId",
+            is_public: true,
+            event_type: Some("Incident"),
+        },
+        NoteKind::AlertInternalNote => NoteTable {
+            table: "AlertInternalNote",
+            parent: "alertId",
+            files: "AlertInternalNoteFile",
+            file_note: "alertInternalNoteId",
+            is_public: false,
+            event_type: None,
+        },
+        NoteKind::ScheduledMaintenancePublicNote => NoteTable {
+            table: "ScheduledMaintenancePublicNote",
+            parent: "scheduledMaintenanceId",
+            files: "ScheduledMaintenancePublicNoteFile",
+            file_note: "scheduledMaintenancePublicNoteId",
+            is_public: true,
+            event_type: Some("ScheduledMaintenance"),
+        },
+    }
+}
+
+/// A kind of record's feed: its table, its record's column, its event type's column, and
+/// the event type Node writes for a change of the record's state.
+struct FeedTable {
+    table: &'static str,
+    record: &'static str,
+    event_type: &'static str,
+    state_changed: &'static str,
+}
+
+/// The feed of the record kind a feed item names (`"Incident"`, `"alert"`,
+/// `"IncidentEpisode"`...), in any case and with or without separators.
+fn feed_table(record_kind: &str) -> Option<FeedTable> {
+    let kind: String = record_kind
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let table = match kind.as_str() {
+        "incident" => FeedTable {
+            table: "IncidentFeed",
+            record: "incidentId",
+            event_type: "incidentFeedEventType",
+            state_changed: "IncidentStateChanged",
+        },
+        "alert" => FeedTable {
+            table: "AlertFeed",
+            record: "alertId",
+            event_type: "alertFeedEventType",
+            state_changed: "AlertStateChanged",
+        },
+        "incidentepisode" => FeedTable {
+            table: "IncidentEpisodeFeed",
+            record: "incidentEpisodeId",
+            event_type: "incidentEpisodeFeedEventType",
+            state_changed: "EpisodeStateChanged",
+        },
+        "alertepisode" => FeedTable {
+            table: "AlertEpisodeFeed",
+            record: "alertEpisodeId",
+            event_type: "alertEpisodeFeedEventType",
+            state_changed: "EpisodeStateChanged",
+        },
+        "scheduledmaintenance" => FeedTable {
+            table: "ScheduledMaintenanceFeed",
+            record: "scheduledMaintenanceId",
+            event_type: "scheduledMaintenanceFeedEventType",
+            state_changed: "ScheduledMaintenanceStateChanged",
+        },
+        _ => return None,
+    };
+    Some(table)
+}
+
+/// The state-changed event type this crate writes (`"StateChanged"`), as each feed names it.
+const STATE_CHANGED: &str = "StateChanged";
+
+// ---------------------------------------------------------------------------------------
+// Rows as they are read
+// ---------------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectRow {
+    id: String,
+    name: String,
+    enable_ai: bool,
+    ai_context: Option<String>,
+    limit_incidents_to_one_episode: bool,
+    limit_alerts_to_one_episode: bool,
+    disable_on_call_notification_fallback: bool,
+    require_phone_method_for_on_call: bool,
+    sequences: HashMap<String, (i64, Option<i64>, Option<String>)>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PrivacyRow {
+    is_private: bool,
+    owner_user_ids: Vec<String>,
+    owner_team_ids: Vec<String>,
+}
+
+impl From<PrivacyRow> for PrivacyScope {
+    fn from(row: PrivacyRow) -> Self {
+        Self {
+            is_private: row.is_private,
+            owner_user_ids: row.owner_user_ids,
+            owner_team_ids: row.owner_team_ids,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IncidentRow {
+    id: String,
+    project_id: String,
+    title: String,
+    description: Option<String>,
+    current_incident_state_id: String,
+    incident_severity_id: Option<String>,
+    incident_number: Option<i64>,
+    incident_number_with_prefix: Option<String>,
+    declared_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    root_cause: Option<String>,
+    postmortem_note: Option<String>,
+    postmortem_attachment_ids: Vec<String>,
+    monitor_ids: Vec<String>,
+    label_ids: Vec<String>,
+    service_ids: Vec<String>,
+    status_page_ids: Vec<String>,
+    status_pages_notified_on_creation: Option<Value>,
+    privacy: PrivacyRow,
+    is_visible_on_status_page: bool,
+}
+
+/// The ids a JSON column holds as a list of strings (`statusPagesNotifiedOnCreation`):
+/// anything else in it is not an id.
+fn id_list(value: Option<Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .filter_map(|item| item.as_str().map(str::to_lowercase))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+impl From<IncidentRow> for IncidentRecord {
+    fn from(row: IncidentRow) -> Self {
+        Self {
+            id: row.id,
+            project_id: row.project_id,
+            title: row.title,
+            description: row.description.unwrap_or_default(),
+            current_incident_state_id: row.current_incident_state_id,
+            incident_severity_id: row.incident_severity_id,
+            incident_number: row.incident_number.unwrap_or_default(),
+            incident_number_with_prefix: row.incident_number_with_prefix.unwrap_or_default(),
+            declared_at: row.declared_at,
+            created_at: row.created_at,
+            root_cause: row.root_cause,
+            postmortem_note: row.postmortem_note.unwrap_or_default(),
+            postmortem_attachment_ids: row.postmortem_attachment_ids,
+            monitor_ids: row.monitor_ids,
+            label_ids: row.label_ids,
+            service_ids: row.service_ids,
+            status_page_ids: row.status_page_ids,
+            status_pages_notified_on_creation: id_list(row.status_pages_notified_on_creation),
+            privacy: row.privacy.into(),
+            is_visible_on_status_page: row.is_visible_on_status_page,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AlertRow {
+    id: String,
+    project_id: String,
+    title: String,
+    description: Option<String>,
+    current_alert_state_id: String,
+    alert_severity_id: Option<String>,
+    alert_number: Option<i64>,
+    alert_number_with_prefix: Option<String>,
+    created_at: DateTime<Utc>,
+    monitor_id: Option<String>,
+    label_ids: Vec<String>,
+    service_ids: Vec<String>,
+    affected_resource_id: Option<String>,
+    series_fingerprint: Option<String>,
+    privacy: PrivacyRow,
+}
+
+impl From<AlertRow> for AlertRecord {
+    fn from(row: AlertRow) -> Self {
+        Self {
+            id: row.id,
+            project_id: row.project_id,
+            title: row.title,
+            description: row.description.unwrap_or_default(),
+            current_alert_state_id: row.current_alert_state_id,
+            alert_severity_id: row.alert_severity_id,
+            alert_number: row.alert_number.unwrap_or_default(),
+            alert_number_with_prefix: row.alert_number_with_prefix.unwrap_or_default(),
+            created_at: row.created_at,
+            monitor_id: row.monitor_id,
+            label_ids: row.label_ids,
+            service_ids: row.service_ids,
+            affected_resource_id: row.affected_resource_id,
+            series_fingerprint: row.series_fingerprint,
+            privacy: row.privacy.into(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteRow {
+    id: String,
+    project_id: String,
+    parent_id: String,
+    note: String,
+    pending_note: Option<String>,
+    attachment_ids: Vec<String>,
+    is_published: bool,
+    created_by_user_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApprovalStepRow {
+    id: String,
+    name: Option<String>,
+    order: u32,
+    user_ids: Vec<String>,
+    team_ids: Vec<String>,
+}
+
+/// A note's approval as Node keeps it (`approvalStatus`, `approval`: the round it is in).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteApprovalRow {
+    id: String,
+    project_id: String,
+    approval_status: String,
+    approval: Option<Value>,
+}
+
+/// One step's approval of a note in a round (`PublicNoteApprovalGiven`).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApprovalGiven {
+    step_id: String,
+    user_id: String,
+    at: DateTime<Utc>,
+    comment: Option<String>,
+}
+
+/// A round's rejection (`PublicNoteApprovalRejection`).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApprovalRejection {
+    step_id: Option<String>,
+    user_id: String,
+    at: DateTime<Utc>,
+    reason: String,
+}
+
+/// A note's round (`PublicNoteApprovalRound`): what this crate reads of it.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct ApprovalRound {
+    submitted_by_user_id: Option<String>,
+    approvals: Vec<ApprovalGiven>,
+    rejection: Option<ApprovalRejection>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FeedRow {
+    id: String,
+    project_id: String,
+    record_id: String,
+    feed_info_in_markdown: String,
+    user_id: Option<String>,
+    event_type: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionItemRow {
+    id: String,
+    project_id: String,
+    incident_id: String,
+    title: String,
+    due_date: Option<DateTime<Utc>>,
+    status: Option<String>,
+}
+
+impl From<ActionItemRow> for PostmortemActionItemRecord {
+    fn from(row: ActionItemRow) -> Self {
+        Self {
+            id: row.id,
+            project_id: row.project_id,
+            incident_id: row.incident_id,
+            title: row.title,
+            due_date: row.due_date.map(|due| due.to_rfc3339()),
+            is_completed: row.status.as_deref() == Some("Done"),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VideoCallRow {
+    id: String,
+    project_id: String,
+    incident_id: String,
+    provider: String,
+    title: Option<String>,
+    transcript: Option<String>,
+    transcript_source: Option<String>,
+    call_summary_status: Option<String>,
+    call_summary: Option<Value>,
+    root_cause_suggestion_status: Option<String>,
+    root_cause_suggestion_reviewed_at: Option<DateTime<Utc>>,
+    root_cause_suggestion_reviewed_by_user_id: Option<String>,
+    call_summary_posts: Option<Value>,
+}
+
+/// The status of a call's summary as Node words it (`CallSummaryStatus`): none until one is
+/// asked for, `Pending` while it is read.
+fn call_summary_status_text(status: CallSummaryStatus) -> Option<&'static str> {
+    match status {
+        CallSummaryStatus::NotStarted => None,
+        CallSummaryStatus::Running => Some("Pending"),
+        CallSummaryStatus::Ready => Some("Ready"),
+        CallSummaryStatus::Failed => Some("Failed"),
+    }
+}
+
+fn call_summary_status_of(text: Option<&str>) -> CallSummaryStatus {
+    match text {
+        Some("Pending") => CallSummaryStatus::Running,
+        Some("Ready") => CallSummaryStatus::Ready,
+        Some("Failed") => CallSummaryStatus::Failed,
+        _ => CallSummaryStatus::NotStarted,
+    }
+}
+
+fn root_cause_status_text(status: RootCauseSuggestionStatus) -> &'static str {
+    match status {
+        RootCauseSuggestionStatus::Suggested => "Suggested",
+        RootCauseSuggestionStatus::Accepted => "Accepted",
+        RootCauseSuggestionStatus::Dismissed => "Dismissed",
+    }
+}
+
+fn root_cause_status_of(text: Option<&str>) -> Option<RootCauseSuggestionStatus> {
+    match text {
+        Some("Suggested") => Some(RootCauseSuggestionStatus::Suggested),
+        Some("Accepted") => Some(RootCauseSuggestionStatus::Accepted),
+        Some("Dismissed") => Some(RootCauseSuggestionStatus::Dismissed),
+        _ => None,
+    }
+}
+
+/// A call's summary as Node keeps it (`CallSummary`, version 1): the cause it suggests under
+/// `rootCause`, and the summary's text as its one finding.
+fn call_summary_json(call: &IncidentVideoCallRecord, generated_at: DateTime<Utc>) -> Option<Value> {
+    if call.call_summary_text.is_none() && call.suggested_root_cause.is_none() {
+        return None;
+    }
+    let root_cause = match &call.suggested_root_cause {
+        Some(cause) => json!({"outcome": "Suggested", "summary": cause, "citations": []}),
+        None => json!({"outcome": "NotEnoughDiscussion", "citations": []}),
+    };
+    let findings: Vec<Value> = call
+        .call_summary_text
+        .iter()
+        .map(|text| json!({"text": text, "citations": [], "kind": "Confirmed"}))
+        .collect();
+    Some(json!({
+        "version": 1,
+        "runId": call.id,
+        "generatedAt": generated_at.to_rfc3339(),
+        "rootCause": root_cause,
+        "findings": findings,
+        "stepsTried": [],
+        "decisions": [],
+        "actions": [],
+        "openQuestions": [],
+        "linesRead": 0,
+        "partsRead": 0,
+    }))
+}
+
+/// The workspaces a call's summary may be posted in (`WorkspaceType`).
+const WORKSPACE_TYPES: [&str; 4] = ["Slack", "MicrosoftTeams", "Mattermost", "Matrix"];
+
+/// The posts a call's column keeps (`CallSummaryPosts.read`): none unless it holds a list.
+fn posts_of(posts: Option<&Value>) -> impl Iterator<Item = &Value> {
+    posts
+        .and_then(|posts| posts.get("posts"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// A post's messages that are messages (`readWorkspacePostedMessage`): in a workspace
+/// OneUptime knows, in a channel it names.
+fn messages_of(post: &Value) -> impl Iterator<Item = &Value> {
+    post.get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|message| {
+            let text = |key: &str| message.get(key).and_then(Value::as_str);
+            text("workspaceType").is_some_and(|w| WORKSPACE_TYPES.contains(&w))
+                && text("channelId").is_some_and(|id| !id.is_empty())
+        })
+}
+
+/// The channel a message was posted in, by its name, else its id; and whether OneUptime can
+/// delete the message there, which it can only by the id the workspace gave it
+/// (`WorkspacePostedMessage.messageId`).
+fn channel_of(message: &Value) -> (String, bool) {
+    let text = |key: &str| {
+        message
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+    };
+    let channel = text("channelName").or_else(|| text("channelId"));
+    (
+        channel.unwrap_or_default().to_string(),
+        text("messageId").is_some(),
+    )
+}
+
+/// The channels of a call's posts: those OneUptime can take its message back from, and
+/// those where its message stays.
+fn channels_of_posts(posts: Option<&Value>) -> (Vec<String>, Vec<String>) {
+    let mut posted = Vec::new();
+    let mut undeletable = Vec::new();
+    for message in posts_of(posts).flat_map(messages_of) {
+        let (channel, deletable) = channel_of(message);
+        if deletable {
+            posted.push(channel);
+        } else {
+            undeletable.push(channel);
+        }
+    }
+    (posted, undeletable)
+}
+
+/// The call's posts as Node keeps them (`CallSummaryPosts`), from those `stored`. This crate
+/// posts in no workspace, so it only takes posts back: each message stays while the call
+/// names its channel among those of its kind, and a post with no message stays while the
+/// call has its transcript. None when no post is left (`CallSummaryPosts.toValue`).
+fn call_summary_posts_json(
+    call: &IncidentVideoCallRecord,
+    stored: Option<&Value>,
+) -> Option<Value> {
+    let kept = |message: &&Value| {
+        let (channel, deletable) = channel_of(message);
+        let named = if deletable {
+            &call.posted_channel_names
+        } else {
+            &call.undeletable_channel_names
+        };
+        named.contains(&channel)
+    };
+    let posts: Vec<Value> = posts_of(stored)
+        .filter_map(|post| {
+            let had_messages = messages_of(post).next().is_some();
+            let messages: Vec<Value> = messages_of(post).filter(kept).cloned().collect();
+            if messages.is_empty() && (had_messages || call.transcript.is_none()) {
+                return None;
+            }
+            let mut post = post.as_object()?.clone();
+            post.insert("messages".to_string(), Value::Array(messages));
+            Some(Value::Object(post))
+        })
+        .collect();
+    (!posts.is_empty()).then(|| json!({ "posts": posts }))
+}
+
+impl From<VideoCallRow> for IncidentVideoCallRecord {
+    fn from(row: VideoCallRow) -> Self {
+        let summary = row.call_summary.as_ref();
+        let call_summary_text = summary
+            .and_then(|s| s.pointer("/findings/0/text"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let suggested_root_cause = summary
+            .and_then(|s| s.pointer("/rootCause/summary"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let (posted_channel_names, undeletable_channel_names) =
+            channels_of_posts(row.call_summary_posts.as_ref());
+        Self {
+            id: row.id,
+            project_id: row.project_id,
+            incident_id: row.incident_id,
+            provider: row.provider,
+            title: row.title.unwrap_or_default(),
+            transcript: row.transcript,
+            transcript_source: row.transcript_source,
+            call_summary_status: call_summary_status_of(row.call_summary_status.as_deref()),
+            call_summary_text,
+            suggested_root_cause,
+            root_cause_suggestion_status: root_cause_status_of(
+                row.root_cause_suggestion_status.as_deref(),
+            ),
+            root_cause_suggestion_reviewed_at: row.root_cause_suggestion_reviewed_at,
+            root_cause_suggestion_reviewed_by_user_id: row
+                .root_cause_suggestion_reviewed_by_user_id,
+            posted_channel_names,
+            undeletable_channel_names,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Queries
+// ---------------------------------------------------------------------------------------
+
+/// The ids a join table links a record to, as a JSON list.
+fn links(table: &str, owner: &str, link: &str, alias: &str) -> String {
+    format!(
+        r#"COALESCE((SELECT jsonb_agg(l."{link}" ORDER BY l."{link}") FROM "{table}" l WHERE l."{owner}" = {alias}."_id"), '[]'::jsonb)"#
+    )
+}
+
+/// The ids an owner table (`IncidentOwnerUser`...) names for a record, as a JSON list.
+fn owners(table: &str, owner: &str, link: &str, alias: &str) -> String {
+    format!(
+        r#"COALESCE((SELECT jsonb_agg(o."{link}" ORDER BY o."createdAt", o."_id") FROM "{table}" o WHERE o."{owner}" = {alias}."_id" AND o."deletedAt" IS NULL), '[]'::jsonb)"#
+    )
+}
+
+fn incident_select(filter: &str) -> String {
+    format!(
+        r#"SELECT jsonb_build_object(
+            'id', i."_id", 'projectId', i."projectId", 'title', i."title",
+            'description', i."description", 'currentIncidentStateId', i."currentIncidentStateId",
+            'incidentSeverityId', i."incidentSeverityId", 'incidentNumber', i."incidentNumber",
+            'incidentNumberWithPrefix', i."incidentNumberWithPrefix", 'declaredAt', i."declaredAt",
+            'createdAt', i."createdAt", 'rootCause', i."rootCause", 'postmortemNote', i."postmortemNote",
+            'postmortemAttachmentIds', {attachments}, 'monitorIds', {monitors},
+            'labelIds', {labels}, 'serviceIds', {services}, 'statusPageIds', {pages},
+            'statusPagesNotifiedOnCreation', i."statusPagesNotifiedOnCreation",
+            'isVisibleOnStatusPage', i."isVisibleOnStatusPage",
+            'privacy', jsonb_build_object('isPrivate', i."isPrivate", 'ownerUserIds', {users},
+                'ownerTeamIds', {teams}))
+        FROM "Incident" i WHERE {filter} AND i."deletedAt" IS NULL"#,
+        attachments = links(
+            "IncidentPostmortemAttachmentFile",
+            "incidentId",
+            "fileId",
+            "i"
+        ),
+        monitors = links("IncidentMonitor", "incidentId", "monitorId", "i"),
+        labels = links("IncidentLabel", "incidentId", "labelId", "i"),
+        services = links("IncidentService", "incidentId", "serviceId", "i"),
+        pages = links("IncidentStatusPage", "incidentId", "statusPageId", "i"),
+        users = owners("IncidentOwnerUser", "incidentId", "userId", "i"),
+        teams = owners("IncidentOwnerTeam", "incidentId", "teamId", "i"),
+    )
+}
+
+/// The resource an alert is about, of the kinds an alert names one by (its host, network
+/// device, Kubernetes cluster, Docker host or cloud resource), the first of them.
+const ALERT_RESOURCE: &str = r#"COALESCE(
+    (SELECT r."hostId"::text FROM "AlertHost" r WHERE r."alertId" = a."_id" ORDER BY r."hostId" LIMIT 1),
+    (SELECT r."networkDeviceId"::text FROM "AlertNetworkDevice" r WHERE r."alertId" = a."_id" ORDER BY r."networkDeviceId" LIMIT 1),
+    (SELECT r."kubernetesClusterId"::text FROM "AlertKubernetesCluster" r WHERE r."alertId" = a."_id" ORDER BY r."kubernetesClusterId" LIMIT 1),
+    (SELECT r."dockerHostId"::text FROM "AlertDockerHost" r WHERE r."alertId" = a."_id" ORDER BY r."dockerHostId" LIMIT 1),
+    (SELECT r."cloudResourceId"::text FROM "AlertCloudResource" r WHERE r."alertId" = a."_id" ORDER BY r."cloudResourceId" LIMIT 1))"#;
+
+fn alert_select(filter: &str) -> String {
+    format!(
+        r#"SELECT jsonb_build_object(
+            'id', a."_id", 'projectId', a."projectId", 'title', a."title",
+            'description', a."description", 'currentAlertStateId', a."currentAlertStateId",
+            'alertSeverityId', a."alertSeverityId", 'alertNumber', a."alertNumber",
+            'alertNumberWithPrefix', a."alertNumberWithPrefix", 'createdAt', a."createdAt",
+            'monitorId', a."monitorId", 'labelIds', {labels}, 'serviceIds', {services},
+            'affectedResourceId', {ALERT_RESOURCE}, 'seriesFingerprint', a."seriesFingerprint",
+            'privacy', jsonb_build_object('isPrivate', a."isPrivate", 'ownerUserIds', {users},
+                'ownerTeamIds', {teams}))
+        FROM "Alert" a WHERE {filter} AND a."deletedAt" IS NULL"#,
+        labels = links("AlertLabel", "alertId", "labelId", "a"),
+        services = links("AlertService", "alertId", "serviceId", "a"),
+        users = owners("AlertOwnerUser", "alertId", "userId", "a"),
+        teams = owners("AlertOwnerTeam", "alertId", "teamId", "a"),
+    )
+}
+
+/// An episode as this crate reads it. Node keeps no list of the times an episode was opened
+/// again: they are the times its state timeline went back to a created state after its
+/// first row. An incident episode is on the status pages its incidents are on, and is never
+/// flapping (Node flags flapping on alert episodes only).
+fn episode_select(kind: EpisodeKind, filter: &str) -> String {
+    let t = episode_table(kind);
+    let tl = timeline_table(t.timeline);
+    let st = state_table(t.timeline);
+    let (postmortem, visible, flapping, pages) = match kind {
+        EpisodeKind::Incident => (
+            r#"COALESCE(e."postmortemNote", '')"#,
+            r#"e."isVisibleOnStatusPage""#,
+            "false",
+            r#"COALESCE((SELECT jsonb_agg(DISTINCT p."statusPageId") FROM "IncidentEpisodeMember" m
+                JOIN "IncidentStatusPage" p ON p."incidentId" = m."incidentId"
+                WHERE m."incidentEpisodeId" = e."_id" AND m."deletedAt" IS NULL), '[]'::jsonb)"#,
+        ),
+        EpisodeKind::Alert => ("''", "false", r#"e."isFlapping""#, "'[]'::jsonb"),
+    };
+    let kind_name = match kind {
+        EpisodeKind::Incident => "Incident",
+        EpisodeKind::Alert => "Alert",
+    };
+    format!(
+        r#"SELECT jsonb_build_object(
+            'id', e."_id", 'projectId', e."projectId", 'kind', '{kind_name}', 'title', e."title",
+            'currentStateId', e."{state}", 'groupingRuleId', e."{rule}",
+            'groupingKey', e."groupingKey", 'episodeNumber', COALESCE(e."episodeNumber", 0),
+            'episodeNumberWithPrefix', COALESCE(e."episodeNumberWithPrefix", ''),
+            'postmortemNote', {postmortem}, 'statusPageIds', {pages},
+            'isVisibleOnStatusPage', {visible}, 'createdAt', e."createdAt",
+            'lastActivityAt', COALESCE(e."{last}", e."createdAt"), 'resolvedAt', e."resolvedAt",
+            'reopenTimestamps', COALESCE((SELECT jsonb_agg(r."startsAt" ORDER BY r."startsAt")
+                FROM "{tl_table}" r JOIN "{st_table}" s ON s."_id" = r."{tl_state}"
+                WHERE r."{tl_record}" = e."_id" AND r."deletedAt" IS NULL AND s."{created}"
+                AND r."startsAt" > (SELECT MIN(f."startsAt") FROM "{tl_table}" f
+                    WHERE f."{tl_record}" = e."_id" AND f."deletedAt" IS NULL)), '[]'::jsonb),
+            'isFlapping', {flapping},
+            'privacy', jsonb_build_object('isPrivate', e."isPrivate", 'ownerUserIds', {users},
+                'ownerTeamIds', {teams}))
+        FROM "{table}" e WHERE {filter} AND e."deletedAt" IS NULL"#,
+        state = t.state,
+        rule = t.rule,
+        last = t.last_added,
+        table = t.table,
+        tl_table = tl.table,
+        tl_state = tl.state,
+        tl_record = tl.record,
+        st_table = st.table,
+        created = st.created,
+        users = owners(t.owner_users, t.member_episode, "userId", "e"),
+        teams = owners(t.owner_teams, t.member_episode, "teamId", "e"),
+    )
+}
+
+/// Replaces the ids a join table links a record to with `ids`.
+async fn replace_links(
+    tx: &mut Transaction<'static, Postgres>,
+    table: &str,
+    owner: &str,
+    link: &str,
+    owner_id: Uuid,
+    ids: &[Uuid],
+) -> Result<(), DomainError> {
+    sqlx::query(&format!(
+        r#"DELETE FROM "{table}" WHERE "{owner}" = $1 AND NOT ("{link}" = ANY($2))"#
+    ))
+    .bind(owner_id)
+    .bind(ids)
+    .execute(&mut **tx)
+    .await
+    .map_err(failed)?;
+    sqlx::query(&format!(
+        r#"INSERT INTO "{table}" ("{owner}", "{link}") SELECT $1, x FROM unnest($2::uuid[]) x
+           ON CONFLICT DO NOTHING"#
+    ))
+    .bind(owner_id)
+    .bind(ids)
+    .execute(&mut **tx)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
+/// Replaces the users or teams an owner table (`IncidentOwnerUser`...) names for a record
+/// with `ids`: those no longer named are deleted, as Node deletes them, and each one newly
+/// named gets its row.
+async fn replace_owners(
+    tx: &mut Transaction<'static, Postgres>,
+    table: &str,
+    owner: &str,
+    link: &str,
+    project_id: Uuid,
+    owner_id: Uuid,
+    ids: &[Uuid],
+) -> Result<(), DomainError> {
+    sqlx::query(&format!(
+        r#"DELETE FROM "{table}" WHERE "{owner}" = $1 AND NOT ("{link}" = ANY($2))"#
+    ))
+    .bind(owner_id)
+    .bind(ids)
+    .execute(&mut **tx)
+    .await
+    .map_err(failed)?;
+    sqlx::query(&format!(
+        r#"INSERT INTO "{table}" ("_id", "projectId", "{link}", "{owner}", "version",
+               "createdByActorType", "createdAt", "updatedAt")
+           SELECT gen_random_uuid(), $3, x.id, $1, 1, '{SYSTEM_ACTOR}', {IN_ORDER}, {IN_ORDER}
+           FROM unnest($2::uuid[]) WITH ORDINALITY AS x(id, n)
+           WHERE NOT EXISTS (SELECT 1 FROM "{table}" o WHERE o."{owner}" = $1 AND o."{link}" = x.id
+               AND o."deletedAt" IS NULL)"#
+    ))
+    .bind(owner_id)
+    .bind(ids)
+    .bind(project_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
+/// An action item's due date as a time: an instant, or a day (its start, in UTC).
+fn due_date_of(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, DomainError> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    if let Ok(at) = DateTime::parse_from_rfc3339(raw) {
+        return Ok(Some(at.with_timezone(&Utc)));
+    }
+    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        .ok()
+        .and_then(|day| day.and_hms_opt(0, 0, 0))
+        .map(|at| Some(at.and_utc()))
+        .ok_or_else(|| DomainError::BadData(format!("\"{raw}\" is not a valid due date.")))
+}
+
+#[async_trait]
+impl IncidentsStore for PgIncidentsStore {
+    async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError> {
+        let Some(id) = uuid_of(project_id) else {
+            return Ok(None);
+        };
+        let sequences: Vec<String> = NUMBER_KINDS
+            .iter()
+            .map(|(kind, name)| {
+                let (counter, starts_at, prefix) = sequence_columns(*kind);
+                format!(
+                    r#"'{name}', jsonb_build_array(p."{counter}", p."{starts_at}", p."{prefix}")"#
+                )
+            })
+            .collect();
+        let sql = format!(
+            r#"SELECT jsonb_build_object('id', p."_id", 'name', p."name", 'enableAi', p."enableAi",
+                'aiContext', p."aiContext",
+                'limitIncidentsToOneEpisode', p."limitIncidentsToOneEpisode",
+                'limitAlertsToOneEpisode', p."limitAlertsToOneEpisode",
+                'disableOnCallNotificationFallback', p."disableOnCallNotificationFallback",
+                'requirePhoneMethodForOnCall', COALESCE(p."requirePhoneMethodForOnCall", false),
+                'sequences', jsonb_build_object({}))
+            FROM "Project" p WHERE p."_id" = $1 AND p."deletedAt" IS NULL"#,
+            sequences.join(", ")
+        );
+        let Some(row) = self.one(&sql, id).await? else {
+            return Ok(None);
+        };
+        let row: ProjectRow = decode(row)?;
+        let sequences = NUMBER_KINDS
+            .iter()
+            .filter_map(|(kind, name)| {
+                row.sequences
+                    .get(*name)
+                    .map(|(counter, starts_at, prefix)| {
+                        let config = NumberSequenceConfig {
+                            counter: *counter,
+                            starts_at: *starts_at,
+                            prefix: prefix.clone(),
+                        };
+                        (*kind, config)
+                    })
+            })
+            .collect();
+        Ok(Some(ProjectRecord {
+            id: row.id,
+            name: row.name,
+            enable_ai: row.enable_ai,
+            ai_context: row.ai_context,
+            limit_incidents_to_one_episode: row.limit_incidents_to_one_episode,
+            limit_alerts_to_one_episode: row.limit_alerts_to_one_episode,
+            sequences,
+            is_on_call_fallback_enabled: !row.disable_on_call_notification_fallback,
+            require_phone_method_for_on_call: row.require_phone_method_for_on_call,
+        }))
+    }
+
+    async fn upsert_project(&self, project: ProjectRecord) -> Result<(), DomainError> {
+        let id = id_to_write(&project.id)?;
+        let mut tx = self.begin().await?;
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "enableAi", "aiContext",
+                   "limitIncidentsToOneEpisode", "limitAlertsToOneEpisode",
+                   "disableOnCallNotificationFallback", "requirePhoneMethodForOnCall", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                   "enableAi" = EXCLUDED."enableAi", "aiContext" = EXCLUDED."aiContext",
+                   "limitIncidentsToOneEpisode" = EXCLUDED."limitIncidentsToOneEpisode",
+                   "limitAlertsToOneEpisode" = EXCLUDED."limitAlertsToOneEpisode",
+                   "disableOnCallNotificationFallback" = EXCLUDED."disableOnCallNotificationFallback",
+                   "requirePhoneMethodForOnCall" = EXCLUDED."requirePhoneMethodForOnCall",
+                   "version" = "Project"."version" + 1, "updatedAt" = now()"#,
+        )
+        .bind(id)
+        .bind(fit(&project.name, 100))
+        .bind(Slug::get_slug(&project.name, Some(100)))
+        .bind(project.enable_ai)
+        .bind(&project.ai_context)
+        .bind(project.limit_incidents_to_one_episode)
+        .bind(project.limit_alerts_to_one_episode)
+        .bind(!project.is_on_call_fallback_enabled)
+        .bind(project.require_phone_method_for_on_call)
+        .bind(SYSTEM_ACTOR)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        // A kind the project keeps no counter for is a counter at 0 with no prefix, as its
+        // columns are kept for every project.
+        let none = NumberSequenceConfig {
+            counter: 0,
+            starts_at: None,
+            prefix: None,
+        };
+        for (kind, _) in NUMBER_KINDS {
+            let config = project.sequences.get(&kind).unwrap_or(&none);
+            let (counter, starts_at, prefix) = sequence_columns(kind);
+            sqlx::query(&format!(
+                r#"UPDATE "Project" SET "{counter}" = $2, "{starts_at}" = $3, "{prefix}" = $4
+                   WHERE "_id" = $1"#
+            ))
+            .bind(id)
+            .bind(i32::try_from(config.counter).unwrap_or(i32::MAX))
+            .bind(
+                config
+                    .starts_at
+                    .map(|n| i32::try_from(n).unwrap_or(i32::MAX)),
+            )
+            .bind(&config.prefix)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        }
+        tx.commit().await.map_err(failed)
+    }
+
+    /// `ProjectService`'s counter: one statement takes the next number of a kind, so two
+    /// records made at once never share one.
+    async fn take_next_number(
+        &self,
+        project_id: &str,
+        kind: NumberKind,
+    ) -> Result<(i64, Option<String>), DomainError> {
+        let not_found = || DomainError::NotFound("Project not found.".to_string());
+        let id = uuid_of(project_id).ok_or_else(not_found)?;
+        let (counter, starts_at, prefix) = sequence_columns(kind);
+        let taken: Option<(i32, Option<String>)> = sqlx::query_as(&format!(
+            r#"UPDATE "Project" SET "{counter}" = GREATEST("{counter}" + 1, COALESCE("{starts_at}", 0))
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
+               RETURNING "{counter}" AS "counter", "{prefix}" AS "prefix""#
+        ))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let (number, prefix) = taken.ok_or_else(not_found)?;
+        Ok((i64::from(number), prefix))
+    }
+
+    async fn list_states(
+        &self,
+        project_id: &str,
+        record_kind: StateTimelineRecordKind,
+    ) -> Result<Vec<StateDefinition>, DomainError> {
+        let Some(id) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let t = state_table(record_kind);
+        let sql = format!(
+            r#"SELECT jsonb_build_object('id', s."_id", 'projectId', s."projectId", 'name', s."name",
+                   'order', s."order", 'isCreatedState', s."{created}",
+                   'isAcknowledgedState', s."{acknowledged}", 'isResolvedState', s."isResolvedState")
+               FROM "{table}" s WHERE s."projectId" = $1 AND s."deletedAt" IS NULL
+               ORDER BY s."order", s."_id""#,
+            created = t.created,
+            acknowledged = t.acknowledged,
+            table = t.table,
+        );
+        decode_all(self.all(&sql, id).await?)
+    }
+
+    async fn upsert_state(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        state: StateDefinition,
+    ) -> Result<(), DomainError> {
+        let id = id_to_write(&state.id)?;
+        let project_id = id_to_write(&state.project_id)?;
+        let t = state_table(record_kind);
+        let (slug_column, slug_value) = if t.has_slug {
+            (r#", "slug""#, ", $9")
+        } else {
+            ("", "")
+        };
+        sqlx::query(&format!(
+            r#"INSERT INTO "{table}" ("_id", "projectId", "name", "color", "order", "{created}",
+                   "{acknowledged}", "isResolvedState", "version", "createdByActorType",
+                   "createdAt", "updatedAt"{slug_column})
+               VALUES ($1, $2, $3, $4, COALESCE($5, (SELECT COALESCE(MAX(o."order"), 0) + 1
+                   FROM "{table}" o WHERE o."projectId" = $2)), $6, $7, $8, 1, '{SYSTEM_ACTOR}',
+                   now(), now(){slug_value})
+               ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                   "order" = EXCLUDED."order", "{created}" = EXCLUDED."{created}",
+                   "{acknowledged}" = EXCLUDED."{acknowledged}",
+                   "isResolvedState" = EXCLUDED."isResolvedState",
+                   "version" = "{table}"."version" + 1, "updatedAt" = now()"#,
+            table = t.table,
+            created = t.created,
+            acknowledged = t.acknowledged,
+        ))
+        .bind(id)
+        .bind(project_id)
+        .bind(fit(&state.name, 100))
+        .bind(DEFAULT_COLOR)
+        .bind(
+            state
+                .order
+                .map(|order| i16::try_from(order).unwrap_or(i16::MAX)),
+        )
+        .bind(state.is_created_state)
+        .bind(state.is_acknowledged_state)
+        .bind(state.is_resolved_state)
+        .bind(Slug::get_slug(&state.name, Some(100)))
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn list_timeline_rows(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        record_id: &str,
+    ) -> Result<Vec<StateTimelineRow>, DomainError> {
+        let Some(id) = uuid_of(record_id) else {
+            return Ok(Vec::new());
+        };
+        let tl = timeline_table(record_kind);
+        let st = state_table(record_kind);
+        let kind = serde_json::to_value(record_kind).map_err(super::undecodable)?;
+        let sql = format!(
+            r#"SELECT jsonb_build_object('id', t."_id", 'projectId', t."projectId",
+                   'recordKind', $2::jsonb, 'recordId', t."{record}", 'stateId', t."{state}",
+                   'stateName', COALESCE(s."name", ''),
+                   'isCreatedState', COALESCE(s."{created}", false),
+                   'isResolvedState', COALESCE(s."isResolvedState", false),
+                   'startsAt', COALESCE(t."startsAt", t."createdAt"), 'endsAt', t."endsAt",
+                   'deletedAt', t."deletedAt")
+               FROM "{table}" t LEFT JOIN "{states}" s ON s."_id" = t."{state}"
+               WHERE t."{record}" = $1 AND t."deletedAt" IS NULL
+               ORDER BY COALESCE(t."startsAt", t."createdAt"), t."endsAt" NULLS LAST, t."_id""#,
+            record = tl.record,
+            state = tl.state,
+            table = tl.table,
+            states = st.table,
+            created = st.created,
+        );
+        let rows = sqlx::query_scalar::<_, Value>(&sql)
+            .bind(id)
+            .bind(kind)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        decode_all(rows)
+    }
+
+    async fn save_timeline_row(&self, row: StateTimelineRow) -> Result<(), DomainError> {
+        let tl = timeline_table(row.record_kind);
+        sqlx::query(&format!(
+            r#"INSERT INTO "{table}" ("_id", "projectId", "{record}", "{state}", "startsAt",
+                   "endsAt", "deletedAt", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, 1, '{SYSTEM_ACTOR}', now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "{state}" = EXCLUDED."{state}",
+                   "startsAt" = EXCLUDED."startsAt", "endsAt" = EXCLUDED."endsAt",
+                   "deletedAt" = EXCLUDED."deletedAt", "version" = "{table}"."version" + 1,
+                   "updatedAt" = now()"#,
+            table = tl.table,
+            record = tl.record,
+            state = tl.state,
+        ))
+        .bind(id_to_write(&row.id)?)
+        .bind(id_to_write(&row.project_id)?)
+        .bind(id_to_write(&row.record_id)?)
+        .bind(id_to_write(&row.state_id)?)
+        .bind(row.starts_at)
+        .bind(row.ends_at)
+        .bind(row.deleted_at)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn delete_timeline_row(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        record_id: &str,
+        row_id: &str,
+    ) -> Result<bool, DomainError> {
+        let (Some(record_id), Some(row_id)) = (uuid_of(record_id), uuid_of(row_id)) else {
+            return Ok(false);
+        };
+        let tl = timeline_table(record_kind);
+        let done = sqlx::query(&format!(
+            r#"DELETE FROM "{table}" WHERE "_id" = $1 AND "{record}" = $2"#,
+            table = tl.table,
+            record = tl.record,
+        ))
+        .bind(row_id)
+        .bind(record_id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn set_record_current_state(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        record_id: &str,
+        state_id: &str,
+        resolved_at: Option<DateTime<Utc>>,
+    ) -> Result<(), DomainError> {
+        let tl = timeline_table(record_kind);
+        let is_episode = matches!(
+            record_kind,
+            StateTimelineRecordKind::IncidentEpisode | StateTimelineRecordKind::AlertEpisode
+        );
+        let resolved = if is_episode {
+            r#", "resolvedAt" = $3"#
+        } else {
+            ""
+        };
+        let sql = format!(
+            r#"UPDATE "{parent}" SET "{column}" = $2{resolved}, "updatedAt" = now(),
+                   "version" = "version" + 1 WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            parent = tl.parent,
+            column = tl.parent_state,
+        );
+        let query = sqlx::query(&sql)
+            .bind(id_to_write(record_id)?)
+            .bind(id_to_write(state_id)?);
+        let query = if is_episode {
+            query.bind(resolved_at)
+        } else {
+            query
+        };
+        query.execute(&self.pool).await.map_err(failed)?;
+        Ok(())
+    }
+
+    async fn get_incident(&self, incident_id: &str) -> Result<Option<IncidentRecord>, DomainError> {
+        let Some(id) = uuid_of(incident_id) else {
+            return Ok(None);
+        };
+        let row = self.one(&incident_select(r#"i."_id" = $1"#), id).await?;
+        row.map(|row| decode::<IncidentRow>(row).map(Into::into))
+            .transpose()
+    }
+
+    async fn list_incidents(&self, project_id: &str) -> Result<Vec<IncidentRecord>, DomainError> {
+        let Some(id) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let sql = format!(
+            "{} ORDER BY i.\"createdAt\" DESC, i.\"_id\"",
+            incident_select(r#"i."projectId" = $1"#)
+        );
+        let rows: Vec<IncidentRow> = decode_all(self.all(&sql, id).await?)?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    /// Writes the incident's own columns, and its monitors, labels, services, status pages,
+    /// postmortem attachments and owners. A new incident takes a slug from its title, as
+    /// `IncidentService` makes one, and needs a severity, as Node's does.
+    async fn upsert_incident(&self, incident: IncidentRecord) -> Result<(), DomainError> {
+        let id = id_to_write(&incident.id)?;
+        let project_id = id_to_write(&incident.project_id)?;
+        let notified: Vec<String> = incident
+            .status_pages_notified_on_creation
+            .iter()
+            .map(|page| page.to_lowercase())
+            .collect();
+        let mut tx = self.begin().await?;
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "projectId", "title", "description", "slug",
+                   "currentIncidentStateId", "incidentSeverityId", "incidentNumber",
+                   "incidentNumberWithPrefix", "declaredAt", "rootCause", "postmortemNote",
+                   "isVisibleOnStatusPage", "statusPagesNotifiedOnCreation", "isPrivate",
+                   "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, (SELECT x."incidentSeverityId"
+                   FROM "Incident" x WHERE x."_id" = $1)), $8, $9, COALESCE($10, $16), $11, $12,
+                   $13, $14, $15, 1, '{SYSTEM}', $16, $16)
+               ON CONFLICT ("_id") DO UPDATE SET "title" = EXCLUDED."title",
+                   "description" = EXCLUDED."description",
+                   "currentIncidentStateId" = EXCLUDED."currentIncidentStateId",
+                   "incidentSeverityId" = EXCLUDED."incidentSeverityId",
+                   "incidentNumber" = EXCLUDED."incidentNumber",
+                   "incidentNumberWithPrefix" = EXCLUDED."incidentNumberWithPrefix",
+                   "declaredAt" = EXCLUDED."declaredAt", "rootCause" = EXCLUDED."rootCause",
+                   "postmortemNote" = EXCLUDED."postmortemNote",
+                   "isVisibleOnStatusPage" = EXCLUDED."isVisibleOnStatusPage",
+                   "statusPagesNotifiedOnCreation" = EXCLUDED."statusPagesNotifiedOnCreation",
+                   "isPrivate" = EXCLUDED."isPrivate", "version" = "Incident"."version" + 1,
+                   "updatedAt" = now()"#
+                .replace("{SYSTEM}", SYSTEM_ACTOR)
+                .as_str(),
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(fit(&incident.title, 500))
+        .bind(&incident.description)
+        .bind(Slug::get_slug(&incident.title, Some(100)))
+        .bind(id_to_write(&incident.current_incident_state_id)?)
+        .bind(optional_id(incident.incident_severity_id.as_deref())?)
+        .bind(i32::try_from(incident.incident_number).unwrap_or(i32::MAX))
+        .bind(&incident.incident_number_with_prefix)
+        .bind(incident.declared_at)
+        .bind(&incident.root_cause)
+        .bind(&incident.postmortem_note)
+        .bind(incident.is_visible_on_status_page)
+        .bind(json!(notified))
+        .bind(incident.privacy.is_private)
+        .bind(incident.created_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let attachments = ids_to_write(&incident.postmortem_attachment_ids)?;
+        replace_links(
+            &mut tx,
+            "IncidentPostmortemAttachmentFile",
+            "incidentId",
+            "fileId",
+            id,
+            &attachments,
+        )
+        .await?;
+        let monitors = ids_to_write(&incident.monitor_ids)?;
+        replace_links(
+            &mut tx,
+            "IncidentMonitor",
+            "incidentId",
+            "monitorId",
+            id,
+            &monitors,
+        )
+        .await?;
+        let labels = ids_to_write(&incident.label_ids)?;
+        replace_links(
+            &mut tx,
+            "IncidentLabel",
+            "incidentId",
+            "labelId",
+            id,
+            &labels,
+        )
+        .await?;
+        let services = ids_to_write(&incident.service_ids)?;
+        replace_links(
+            &mut tx,
+            "IncidentService",
+            "incidentId",
+            "serviceId",
+            id,
+            &services,
+        )
+        .await?;
+        let pages = ids_to_write(&incident.status_page_ids)?;
+        replace_links(
+            &mut tx,
+            "IncidentStatusPage",
+            "incidentId",
+            "statusPageId",
+            id,
+            &pages,
+        )
+        .await?;
+        let users = ids_to_write(&incident.privacy.owner_user_ids)?;
+        replace_owners(
+            &mut tx,
+            "IncidentOwnerUser",
+            "incidentId",
+            "userId",
+            project_id,
+            id,
+            &users,
+        )
+        .await?;
+        let teams = ids_to_write(&incident.privacy.owner_team_ids)?;
+        replace_owners(
+            &mut tx,
+            "IncidentOwnerTeam",
+            "incidentId",
+            "teamId",
+            project_id,
+            id,
+            &teams,
+        )
+        .await?;
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn get_alert(&self, alert_id: &str) -> Result<Option<AlertRecord>, DomainError> {
+        let Some(id) = uuid_of(alert_id) else {
+            return Ok(None);
+        };
+        let row = self.one(&alert_select(r#"a."_id" = $1"#), id).await?;
+        row.map(|row| decode::<AlertRow>(row).map(Into::into))
+            .transpose()
+    }
+
+    async fn list_alerts(&self, project_id: &str) -> Result<Vec<AlertRecord>, DomainError> {
+        let Some(id) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let sql = format!(
+            "{} ORDER BY a.\"createdAt\" DESC, a.\"_id\"",
+            alert_select(r#"a."projectId" = $1"#)
+        );
+        let rows: Vec<AlertRow> = decode_all(self.all(&sql, id).await?)?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    /// Writes the alert's own columns, labels, services and owners. The resource it is about
+    /// is read from the resources it names (`AlertHost` and the others), which this does not
+    /// write: an alert names them as its monitor finds them.
+    async fn upsert_alert(&self, alert: AlertRecord) -> Result<(), DomainError> {
+        let id = id_to_write(&alert.id)?;
+        let project_id = id_to_write(&alert.project_id)?;
+        let mut tx = self.begin().await?;
+        sqlx::query(&format!(
+            r#"INSERT INTO "Alert" ("_id", "projectId", "title", "description",
+                   "currentAlertStateId", "alertSeverityId", "alertNumber",
+                   "alertNumberWithPrefix", "monitorId", "seriesFingerprint", "isPrivate",
+                   "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, COALESCE($6, (SELECT x."alertSeverityId"
+                   FROM "Alert" x WHERE x."_id" = $1)), $7, $8, $9, $10, $11, 1, '{SYSTEM_ACTOR}',
+                   $12, $12)
+               ON CONFLICT ("_id") DO UPDATE SET "title" = EXCLUDED."title",
+                   "description" = EXCLUDED."description",
+                   "currentAlertStateId" = EXCLUDED."currentAlertStateId",
+                   "alertSeverityId" = EXCLUDED."alertSeverityId",
+                   "alertNumber" = EXCLUDED."alertNumber",
+                   "alertNumberWithPrefix" = EXCLUDED."alertNumberWithPrefix",
+                   "monitorId" = EXCLUDED."monitorId",
+                   "seriesFingerprint" = EXCLUDED."seriesFingerprint",
+                   "isPrivate" = EXCLUDED."isPrivate", "version" = "Alert"."version" + 1,
+                   "updatedAt" = now()"#
+        ))
+        .bind(id)
+        .bind(project_id)
+        .bind(fit(&alert.title, 500))
+        .bind(&alert.description)
+        .bind(id_to_write(&alert.current_alert_state_id)?)
+        .bind(optional_id(alert.alert_severity_id.as_deref())?)
+        .bind(i32::try_from(alert.alert_number).unwrap_or(i32::MAX))
+        .bind(&alert.alert_number_with_prefix)
+        .bind(optional_id(alert.monitor_id.as_deref())?)
+        .bind(&alert.series_fingerprint)
+        .bind(alert.privacy.is_private)
+        .bind(alert.created_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let labels = ids_to_write(&alert.label_ids)?;
+        replace_links(&mut tx, "AlertLabel", "alertId", "labelId", id, &labels).await?;
+        let services = ids_to_write(&alert.service_ids)?;
+        replace_links(
+            &mut tx,
+            "AlertService",
+            "alertId",
+            "serviceId",
+            id,
+            &services,
+        )
+        .await?;
+        let users = ids_to_write(&alert.privacy.owner_user_ids)?;
+        replace_owners(
+            &mut tx,
+            "AlertOwnerUser",
+            "alertId",
+            "userId",
+            project_id,
+            id,
+            &users,
+        )
+        .await?;
+        let teams = ids_to_write(&alert.privacy.owner_team_ids)?;
+        replace_owners(
+            &mut tx,
+            "AlertOwnerTeam",
+            "alertId",
+            "teamId",
+            project_id,
+            id,
+            &teams,
+        )
+        .await?;
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn get_episode(
+        &self,
+        kind: EpisodeKind,
+        episode_id: &str,
+    ) -> Result<Option<EpisodeRecord>, DomainError> {
+        let Some(id) = uuid_of(episode_id) else {
+            return Ok(None);
+        };
+        let row = self
+            .one(&episode_select(kind, r#"e."_id" = $1"#), id)
+            .await?;
+        row.map(decode).transpose()
+    }
+
+    async fn list_episodes(
+        &self,
+        project_id: &str,
+        kind: EpisodeKind,
+    ) -> Result<Vec<EpisodeRecord>, DomainError> {
+        let Some(id) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let sql = format!(
+            "{} ORDER BY e.\"createdAt\" DESC, e.\"_id\"",
+            episode_select(kind, r#"e."projectId" = $1"#)
+        );
+        decode_all(self.all(&sql, id).await?)
+    }
+
+    /// Writes the episode's own columns and owners. Node keeps an alert episode's flapping,
+    /// how many times it was opened again and when it started flapping; an incident
+    /// episode's postmortem and whether it shows on status pages. The times it was opened
+    /// again are read from its state timeline, and its status pages from its incidents'.
+    async fn upsert_episode(&self, episode: EpisodeRecord) -> Result<(), DomainError> {
+        let t = episode_table(episode.kind);
+        let id = id_to_write(&episode.id)?;
+        let project_id = id_to_write(&episode.project_id)?;
+        let (columns, values, updates) = match episode.kind {
+            EpisodeKind::Incident => (
+                r#", "postmortemNote", "isVisibleOnStatusPage""#,
+                ", $13, $14",
+                r#", "postmortemNote" = EXCLUDED."postmortemNote",
+                   "isVisibleOnStatusPage" = EXCLUDED."isVisibleOnStatusPage""#,
+            ),
+            EpisodeKind::Alert => (
+                r#", "isFlapping", "reopenCount", "flappingDetectedAt""#,
+                ", $13, $14, CASE WHEN $13 THEN now() END",
+                r#", "isFlapping" = EXCLUDED."isFlapping", "reopenCount" = EXCLUDED."reopenCount",
+                   "flappingDetectedAt" = CASE WHEN EXCLUDED."isFlapping"
+                       THEN COALESCE("AlertEpisode"."flappingDetectedAt", now()) END"#,
+            ),
+        };
+        let mut tx = self.begin().await?;
+        let sql = format!(
+            r#"INSERT INTO "{table}" ("_id", "projectId", "title", "{state}", "{rule}",
+                   "groupingKey", "episodeNumber", "episodeNumberWithPrefix", "createdAt",
+                   "{last}", "resolvedAt", "isPrivate", "version", "createdByActorType",
+                   "updatedAt"{columns})
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, '{SYSTEM_ACTOR}',
+                   now(){values})
+               ON CONFLICT ("_id") DO UPDATE SET "title" = EXCLUDED."title",
+                   "{state}" = EXCLUDED."{state}", "{rule}" = EXCLUDED."{rule}",
+                   "groupingKey" = EXCLUDED."groupingKey",
+                   "episodeNumber" = EXCLUDED."episodeNumber",
+                   "episodeNumberWithPrefix" = EXCLUDED."episodeNumberWithPrefix",
+                   "{last}" = EXCLUDED."{last}", "resolvedAt" = EXCLUDED."resolvedAt",
+                   "isPrivate" = EXCLUDED."isPrivate", "version" = "{table}"."version" + 1,
+                   "updatedAt" = now(){updates}"#,
+            table = t.table,
+            state = t.state,
+            rule = t.rule,
+            last = t.last_added,
+        );
+        let query = sqlx::query(&sql)
+            .bind(id)
+            .bind(project_id)
+            .bind(fit(&episode.title, 500))
+            .bind(id_to_write(&episode.current_state_id)?)
+            .bind(optional_id(episode.grouping_rule_id.as_deref())?)
+            .bind(&episode.grouping_key)
+            .bind(i32::try_from(episode.episode_number).unwrap_or(i32::MAX))
+            .bind(&episode.episode_number_with_prefix)
+            .bind(episode.created_at)
+            .bind(episode.last_activity_at)
+            .bind(episode.resolved_at)
+            .bind(episode.privacy.is_private);
+        let query = match episode.kind {
+            EpisodeKind::Incident => query
+                .bind(&episode.postmortem_note)
+                .bind(episode.is_visible_on_status_page),
+            EpisodeKind::Alert => query
+                .bind(episode.is_flapping)
+                .bind(i32::try_from(episode.reopen_timestamps.len()).unwrap_or(i32::MAX)),
+        };
+        query.execute(&mut *tx).await.map_err(failed)?;
+        let users = ids_to_write(&episode.privacy.owner_user_ids)?;
+        replace_owners(
+            &mut tx,
+            t.owner_users,
+            t.member_episode,
+            "userId",
+            project_id,
+            id,
+            &users,
+        )
+        .await?;
+        let teams = ids_to_write(&episode.privacy.owner_team_ids)?;
+        replace_owners(
+            &mut tx,
+            t.owner_teams,
+            t.member_episode,
+            "teamId",
+            project_id,
+            id,
+            &teams,
+        )
+        .await?;
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn list_memberships_for_record(
+        &self,
+        project_id: &str,
+        kind: EpisodeKind,
+        record_id: &str,
+    ) -> Result<Vec<EpisodeMemberRecord>, DomainError> {
+        let (Some(project_id), Some(record_id)) = (uuid_of(project_id), uuid_of(record_id)) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query_scalar::<_, Value>(&member_select(
+            kind,
+            r#"m."projectId" = $1 AND m."{record}" = $2"#,
+        ))
+        .bind(project_id)
+        .bind(record_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        decode_all(rows)
+    }
+
+    async fn list_members_of_episode(
+        &self,
+        kind: EpisodeKind,
+        episode_id: &str,
+    ) -> Result<Vec<EpisodeMemberRecord>, DomainError> {
+        let Some(id) = uuid_of(episode_id) else {
+            return Ok(Vec::new());
+        };
+        decode_all(
+            self.all(&member_select(kind, r#"m."{episode}" = $1"#), id)
+                .await?,
+        )
+    }
+
+    /// Adds the record to the episode, once, as `IncidentEpisodeMemberService` does: the
+    /// record names its episode, and the episode counts its records and keeps when the last
+    /// one was added. Node's feed items about the add and its raise of the episode's
+    /// severity are not written here.
+    async fn add_episode_member(&self, member: EpisodeMemberRecord) -> Result<(), DomainError> {
+        let t = episode_table(member.kind);
+        let episode_id = id_to_write(&member.episode_id)?;
+        let record_id = id_to_write(&member.record_id)?;
+        let mut tx = self.begin().await?;
+        let added = sqlx::query(&format!(
+            r#"INSERT INTO "{members}" ("_id", "projectId", "{episode}", "{record}", "addedAt",
+                   "isFirstMembership", "version", "createdByActorType", "createdAt", "updatedAt")
+               SELECT $1, $2, $3, $4, $5, NOT EXISTS (SELECT 1 FROM "{members}" f
+                   WHERE f."{record}" = $4 AND f."deletedAt" IS NULL), 1, '{SYSTEM_ACTOR}', $5, $5
+               WHERE NOT EXISTS (SELECT 1 FROM "{members}" m WHERE m."{episode}" = $3
+                   AND m."{record}" = $4 AND m."deletedAt" IS NULL)"#,
+            members = t.members,
+            episode = t.member_episode,
+            record = t.member_record,
+        ))
+        .bind(id_to_write(&member.id)?)
+        .bind(id_to_write(&member.project_id)?)
+        .bind(episode_id)
+        .bind(record_id)
+        .bind(member.added_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if added.rows_affected() > 0 {
+            sqlx::query(&format!(
+                r#"UPDATE "{records}" SET "{record_episode}" = $1, "updatedAt" = now(),
+                       "version" = "version" + 1 WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+                records = t.record_table,
+                record_episode = t.record_episode,
+            ))
+            .bind(episode_id)
+            .bind(record_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+            sqlx::query(&format!(
+                r#"UPDATE "{table}" SET "{count}" = (SELECT COUNT(*) FROM "{members}" m
+                       WHERE m."{episode}" = $1 AND m."deletedAt" IS NULL),
+                       "{last}" = GREATEST(COALESCE("{last}", $2), $2), "updatedAt" = now(),
+                       "version" = "version" + 1
+                   WHERE "_id" = $1"#,
+                table = t.table,
+                count = t.count,
+                members = t.members,
+                episode = t.member_episode,
+                last = t.last_added,
+            ))
+            .bind(episode_id)
+            .bind(member.added_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        }
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn get_file(&self, file_id: &str) -> Result<Option<FileRecord>, DomainError> {
+        let Some(id) = uuid_of(file_id) else {
+            return Ok(None);
+        };
+        let row: Option<(Uuid, Option<Uuid>, String, String, Vec<u8>)> = sqlx::query_as(
+            r#"SELECT "_id", "projectId", "name", "fileType", "file" FROM "File"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(
+            row.map(|(id, project_id, name, file_type, bytes)| FileRecord {
+                id: id.to_string(),
+                project_id: project_id.map(|p| p.to_string()).unwrap_or_default(),
+                name,
+                file_type,
+                bytes,
+            }),
+        )
+    }
+
+    async fn upsert_file(&self, file: FileRecord) -> Result<(), DomainError> {
+        sqlx::query(&format!(
+            r#"INSERT INTO "File" ("_id", "projectId", "name", "fileType", "file", "slug",
+                   "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, 1, '{SYSTEM_ACTOR}', now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "projectId" = EXCLUDED."projectId",
+                   "name" = EXCLUDED."name", "fileType" = EXCLUDED."fileType",
+                   "file" = EXCLUDED."file", "version" = "File"."version" + 1,
+                   "updatedAt" = now()"#
+        ))
+        .bind(id_to_write(&file.id)?)
+        .bind(optional_id(Some(&file.project_id))?)
+        .bind(fit(&file.name, 100))
+        .bind(fit(&file.file_type, 100))
+        .bind(&file.bytes)
+        .bind(Slug::get_slug(&file.name, Some(100)))
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn get_note(
+        &self,
+        kind: NoteKind,
+        note_id: &str,
+    ) -> Result<Option<NoteRecord>, DomainError> {
+        let Some(id) = uuid_of(note_id) else {
+            return Ok(None);
+        };
+        let t = note_table(kind);
+        let (pending, published) = if t.is_public {
+            (r#"n."pendingNote""#, r#"n."isPublished""#)
+        } else {
+            ("NULL::text", "true")
+        };
+        let sql = format!(
+            r#"SELECT jsonb_build_object('id', n."_id", 'projectId', n."projectId",
+                   'parentId', n."{parent}", 'note', n."note", 'pendingNote', {pending},
+                   'attachmentIds', {files}, 'isPublished', {published},
+                   'createdByUserId', n."createdByUserId")
+               FROM "{table}" n WHERE n."_id" = $1 AND n."deletedAt" IS NULL"#,
+            parent = t.parent,
+            files = links(t.files, t.file_note, "fileId", "n"),
+            table = t.table,
+        );
+        let Some(row) = self.one(&sql, id).await? else {
+            return Ok(None);
+        };
+        let row: NoteRow = decode(row)?;
+        Ok(Some(NoteRecord {
+            id: row.id,
+            project_id: row.project_id,
+            kind,
+            parent_id: row.parent_id,
+            note: row.note,
+            pending_edit_note: row.pending_note,
+            attachment_ids: row.attachment_ids,
+            is_published: row.is_published,
+            created_by_user_id: row.created_by_user_id,
+        }))
+    }
+
+    /// Writes the note and its files. A public note published here for the first time is
+    /// posted now (`postedAt`), as Node posts a note its last approval publishes.
+    async fn upsert_note(&self, note: NoteRecord) -> Result<(), DomainError> {
+        let t = note_table(note.kind);
+        let id = id_to_write(&note.id)?;
+        let (columns, values, updates) = if t.is_public {
+            (
+                r#", "pendingNote", "isPublished", "postedAt""#,
+                ", $7, $8, CASE WHEN $8 THEN now() END",
+                format!(
+                    r#", "pendingNote" = EXCLUDED."pendingNote", "isPublished" = EXCLUDED."isPublished",
+                       "postedAt" = CASE WHEN EXCLUDED."isPublished" AND NOT "{table}"."isPublished"
+                           THEN now() ELSE "{table}"."postedAt" END"#,
+                    table = t.table
+                ),
+            )
+        } else {
+            (r#", "postedAt""#, ", now()", String::new())
+        };
+        let mut tx = self.begin().await?;
+        let sql = format!(
+            r#"INSERT INTO "{table}" ("_id", "projectId", "{parent}", "note", "createdByUserId",
+                   "version", "createdByActorType", "createdAt", "updatedAt"{columns})
+               VALUES ($1, $2, $3, $4, $5, 1, $6, now(), now(){values})
+               ON CONFLICT ("_id") DO UPDATE SET "note" = EXCLUDED."note",
+                   "version" = "{table}"."version" + 1, "updatedAt" = now(){updates}"#,
+            table = t.table,
+            parent = t.parent,
+        );
+        let query = sqlx::query(&sql)
+            .bind(id)
+            .bind(id_to_write(&note.project_id)?)
+            .bind(id_to_write(&note.parent_id)?)
+            .bind(&note.note)
+            .bind(optional_id(note.created_by_user_id.as_deref())?)
+            .bind(actor_of(note.created_by_user_id.as_deref()));
+        let query = if t.is_public {
+            query.bind(&note.pending_edit_note).bind(note.is_published)
+        } else {
+            query
+        };
+        query.execute(&mut *tx).await.map_err(failed)?;
+        let files = ids_to_write(&note.attachment_ids)?;
+        replace_links(&mut tx, t.files, t.file_note, "fileId", id, &files).await?;
+        tx.commit().await.map_err(failed)
+    }
+
+    /// The project's approval steps for the note's kind (`PublicNoteApprovalStep`, with its
+    /// users and teams), in their order: approval is on while there is a step.
+    async fn get_approval_policy(
+        &self,
+        project_id: &str,
+        note_kind: NoteKind,
+    ) -> Result<Option<PublicNoteApprovalPolicy>, DomainError> {
+        let (Some(id), Some(event_type)) = (uuid_of(project_id), note_table(note_kind).event_type)
+        else {
+            return Ok(None);
+        };
+        let steps: Vec<ApprovalStepRow> = decode_all(
+            sqlx::query_scalar::<_, Value>(APPROVAL_STEPS)
+                .bind(id)
+                .bind(event_type)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?,
+        )?;
+        if steps.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(PublicNoteApprovalPolicy {
+            project_id: id.to_string(),
+            is_enabled: true,
+            steps: steps
+                .into_iter()
+                .map(|step| PublicNoteApprovalPolicyStep {
+                    order: step.order,
+                    name: step.name.unwrap_or_default(),
+                    approver_user_ids: step.user_ids,
+                    approver_team_ids: step.team_ids,
+                })
+                .collect(),
+        }))
+    }
+
+    /// Replaces the project's approval steps for the note's kind. Node has no switch apart
+    /// from the steps: a policy that is not enabled is kept as no steps.
+    async fn upsert_approval_policy(
+        &self,
+        note_kind: NoteKind,
+        policy: PublicNoteApprovalPolicy,
+    ) -> Result<(), DomainError> {
+        let event_type = note_table(note_kind)
+            .event_type
+            .ok_or_else(|| DomainError::BadData("Only public notes are approved.".to_string()))?;
+        let project_id = id_to_write(&policy.project_id)?;
+        let mut tx = self.begin().await?;
+        sqlx::query(
+            r#"DELETE FROM "PublicNoteApprovalStep" WHERE "projectId" = $1 AND "eventType" = $2"#,
+        )
+        .bind(project_id)
+        .bind(event_type)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let steps = if policy.is_enabled {
+            policy.steps
+        } else {
+            Vec::new()
+        };
+        for step in steps {
+            let step_id = Uuid::new_v4();
+            sqlx::query(&format!(
+                r#"INSERT INTO "PublicNoteApprovalStep" ("_id", "projectId", "eventType", "name",
+                       "order", "version", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, 1, '{SYSTEM_ACTOR}', now(), now())"#
+            ))
+            .bind(step_id)
+            .bind(project_id)
+            .bind(event_type)
+            .bind(Some(step.name.as_str()).filter(|name| !name.is_empty()))
+            .bind(i32::try_from(step.order).unwrap_or(i32::MAX))
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+            let users = ids_to_write(&step.approver_user_ids)?;
+            replace_links(
+                &mut tx,
+                "PublicNoteApprovalStepUser",
+                "publicNoteApprovalStepId",
+                "userId",
+                step_id,
+                &users,
+            )
+            .await?;
+            let teams = ids_to_write(&step.approver_team_ids)?;
+            replace_links(
+                &mut tx,
+                "PublicNoteApprovalStepTeam",
+                "publicNoteApprovalStepId",
+                "teamId",
+                step_id,
+                &teams,
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(failed)
+    }
+
+    /// A public note's approval, from its columns (`approvalStatus`, `approval`): the round it
+    /// is in, its approvals and its rejection, each at the place of its step now.
+    async fn get_approval_request(
+        &self,
+        note_kind: NoteKind,
+        note_id: &str,
+    ) -> Result<Option<PublicNoteApprovalRequestRecord>, DomainError> {
+        let t = note_table(note_kind);
+        let (Some(id), Some(event_type)) = (uuid_of(note_id), t.event_type) else {
+            return Ok(None);
+        };
+        let sql = format!(
+            r#"SELECT jsonb_build_object('id', n."_id", 'projectId', n."projectId",
+                   'approvalStatus', n."approvalStatus", 'approval', n."approval")
+               FROM "{table}" n WHERE n."_id" = $1 AND n."deletedAt" IS NULL
+                   AND n."approvalStatus" IS NOT NULL"#,
+            table = t.table
+        );
+        let Some(row) = self.one(&sql, id).await? else {
+            return Ok(None);
+        };
+        let row: NoteApprovalRow = decode(row)?;
+        let project_id = id_to_write(&row.project_id)?;
+        let steps: Vec<ApprovalStepRow> = decode_all(
+            sqlx::query_scalar::<_, Value>(APPROVAL_STEPS)
+                .bind(project_id)
+                .bind(event_type)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?,
+        )?;
+        let round: ApprovalRound = row
+            .approval
+            .clone()
+            .map(decode)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Some(request_of(row, note_kind, &steps, round)))
+    }
+
+    /// Writes a public note's approval as Node keeps it: its status, and the round it is in
+    /// (`PublicNoteApprovalRound`) - who sent it, whether it is an edit, and the approvals and
+    /// rejection since it was last sent. A round sent again starts with none.
+    async fn upsert_approval_request(
+        &self,
+        req: PublicNoteApprovalRequestRecord,
+    ) -> Result<(), DomainError> {
+        let t = note_table(req.note_kind);
+        let event_type = t
+            .event_type
+            .ok_or_else(|| DomainError::BadData("Only public notes are approved.".to_string()))?;
+        let note_id = id_to_write(&req.note_id)?;
+        let project_id = id_to_write(&req.project_id)?;
+        let steps: Vec<ApprovalStepRow> = decode_all(
+            sqlx::query_scalar::<_, Value>(APPROVAL_STEPS)
+                .bind(project_id)
+                .bind(event_type)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?,
+        )?;
+        let round = round_of(&req, &steps);
+        let status = match req.status {
+            PublicNoteApprovalStatus::PendingApproval => "WaitingForApproval",
+            PublicNoteApprovalStatus::Approved => "Approved",
+            PublicNoteApprovalStatus::Rejected => "Rejected",
+        };
+        let done = sqlx::query(&format!(
+            r#"UPDATE "{table}" SET "approvalStatus" = $2,
+                   "approval" = jsonb_set($3::jsonb, '{{submittedAt}}', COALESCE(
+                       CASE WHEN "approval"->>'submittedByUserId' IS NOT DISTINCT FROM $4
+                           THEN "approval"->'submittedAt' END, to_jsonb(now()))),
+                   "updatedAt" = now(), "version" = "version" + 1
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            table = t.table
+        ))
+        .bind(note_id)
+        .bind(status)
+        .bind(round)
+        .bind(req.submitted_by_user_id.as_deref().map(str::to_lowercase))
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        if done.rows_affected() == 0 {
+            return Err(DomainError::NotFound("Public note not found.".to_string()));
+        }
+        Ok(())
+    }
+
+    async fn append_feed_items(&self, items: Vec<FeedItemRecord>) -> Result<(), DomainError> {
+        let mut tx = self.begin().await?;
+        for item in items {
+            let feed = feed_table(&item.record_kind).ok_or_else(|| {
+                DomainError::BadData(format!("{} has no feed.", item.record_kind))
+            })?;
+            let event_type = if item.event_type == STATE_CHANGED {
+                feed.state_changed.to_string()
+            } else {
+                item.event_type.clone()
+            };
+            sqlx::query(&format!(
+                r#"INSERT INTO "{table}" ("_id", "projectId", "{record}", "feedInfoInMarkdown",
+                       "{event}", "displayColor", "userId", "postedAt", "version",
+                       "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $8, $8)"#,
+                table = feed.table,
+                record = feed.record,
+                event = feed.event_type,
+            ))
+            .bind(id_to_write(&item.id)?)
+            .bind(id_to_write(&item.project_id)?)
+            .bind(id_to_write(&item.record_id)?)
+            .bind(&item.feed_info_in_markdown)
+            .bind(fit(&event_type, 100))
+            .bind(FEED_COLOR)
+            .bind(optional_id(item.user_id.as_deref())?)
+            .bind(item.created_at)
+            .bind(SYSTEM_ACTOR)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        }
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn list_feed_items(
+        &self,
+        record_kind: &str,
+        record_id: &str,
+    ) -> Result<Vec<FeedItemRecord>, DomainError> {
+        let (Some(feed), Some(id)) = (feed_table(record_kind), uuid_of(record_id)) else {
+            return Ok(Vec::new());
+        };
+        let sql = format!(
+            r#"SELECT jsonb_build_object('id', f."_id", 'projectId', f."projectId",
+                   'recordId', f."{record}", 'feedInfoInMarkdown', f."feedInfoInMarkdown",
+                   'userId', f."userId", 'eventType', f."{event}",
+                   'createdAt', COALESCE(f."postedAt", f."createdAt"))
+               FROM "{table}" f WHERE f."{record}" = $1 AND f."deletedAt" IS NULL
+               ORDER BY f."createdAt", f.xmin::text::bigint, f."_id""#,
+            record = feed.record,
+            event = feed.event_type,
+            table = feed.table,
+        );
+        let rows: Vec<FeedRow> = decode_all(self.all(&sql, id).await?)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| FeedItemRecord {
+                id: row.id,
+                project_id: row.project_id,
+                record_kind: record_kind.to_string(),
+                record_id: row.record_id,
+                feed_info_in_markdown: row.feed_info_in_markdown,
+                user_id: row.user_id,
+                event_type: if row.event_type == feed.state_changed {
+                    STATE_CHANGED.to_string()
+                } else {
+                    row.event_type
+                },
+                created_at: row.created_at,
+            })
+            .collect())
+    }
+
+    async fn list_action_items(
+        &self,
+        incident_id: &str,
+    ) -> Result<Vec<PostmortemActionItemRecord>, DomainError> {
+        let Some(id) = uuid_of(incident_id) else {
+            return Ok(Vec::new());
+        };
+        let sql = format!("{ACTION_ITEMS} WHERE a.\"incidentId\" = $1 AND a.\"deletedAt\" IS NULL ORDER BY a.\"_id\"");
+        let rows: Vec<ActionItemRow> = decode_all(self.all(&sql, id).await?)?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    async fn get_action_item(
+        &self,
+        action_item_id: &str,
+    ) -> Result<Option<PostmortemActionItemRecord>, DomainError> {
+        let Some(id) = uuid_of(action_item_id) else {
+            return Ok(None);
+        };
+        let sql = format!("{ACTION_ITEMS} WHERE a.\"_id\" = $1 AND a.\"deletedAt\" IS NULL");
+        let row = self.one(&sql, id).await?;
+        row.map(|row| decode::<ActionItemRow>(row).map(Into::into))
+            .transpose()
+    }
+
+    /// Writes the action item: done is `Done` and closed now, open is `Open`
+    /// (`PostmortemActionItemStatus`).
+    async fn upsert_action_item(
+        &self,
+        item: PostmortemActionItemRecord,
+    ) -> Result<(), DomainError> {
+        let status = if item.is_completed { "Done" } else { "Open" };
+        sqlx::query(&format!(
+            r#"INSERT INTO "IncidentPostmortemActionItem" ("_id", "projectId", "incidentId",
+                   "title", "dueDate", "status", "closedAt", "version", "createdByActorType",
+                   "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 = 'Done' THEN now() END, 1,
+                   '{SYSTEM_ACTOR}', now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "title" = EXCLUDED."title",
+                   "dueDate" = EXCLUDED."dueDate", "status" = EXCLUDED."status",
+                   "closedAt" = CASE WHEN EXCLUDED."status" = 'Done'
+                       THEN COALESCE("IncidentPostmortemActionItem"."closedAt", now()) END,
+                   "version" = "IncidentPostmortemActionItem"."version" + 1, "updatedAt" = now()"#
+        ))
+        .bind(id_to_write(&item.id)?)
+        .bind(id_to_write(&item.project_id)?)
+        .bind(id_to_write(&item.incident_id)?)
+        .bind(fit(&item.title, 500))
+        .bind(due_date_of(item.due_date.as_deref())?)
+        .bind(status)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn get_video_call(
+        &self,
+        call_id: &str,
+    ) -> Result<Option<IncidentVideoCallRecord>, DomainError> {
+        let Some(id) = uuid_of(call_id) else {
+            return Ok(None);
+        };
+        let row = self
+            .one(
+                r#"SELECT jsonb_build_object('id', c."_id", 'projectId', c."projectId",
+                       'incidentId', c."incidentId", 'provider', c."provider", 'title', c."title",
+                       'transcript', c."transcript", 'transcriptSource', c."transcriptSource",
+                       'callSummaryStatus', c."callSummaryStatus", 'callSummary', c."callSummary",
+                       'rootCauseSuggestionStatus', c."rootCauseSuggestionStatus",
+                       'rootCauseSuggestionReviewedAt', c."rootCauseSuggestionReviewedAt",
+                       'rootCauseSuggestionReviewedByUserId', c."rootCauseSuggestionReviewedByUserId",
+                       'callSummaryPosts', c."callSummaryPosts")
+                   FROM "IncidentVideoCall" c WHERE c."_id" = $1 AND c."deletedAt" IS NULL"#,
+                id,
+            )
+            .await?;
+        row.map(|row| decode::<VideoCallRow>(row).map(Into::into))
+            .transpose()
+    }
+
+    /// Writes the call as Node keeps it: its summary as a `CallSummary`, the channels it was
+    /// posted in as `callSummaryPosts`. A call this crate starts has no meeting link yet
+    /// (`joinUrl`): it is written empty.
+    async fn upsert_video_call(&self, call: IncidentVideoCallRecord) -> Result<(), DomainError> {
+        let now = Utc::now();
+        let id = id_to_write(&call.id)?;
+        let mut tx = self.begin().await?;
+        let stored: Option<Value> = sqlx::query_scalar::<_, Option<Value>>(
+            r#"SELECT "callSummaryPosts" FROM "IncidentVideoCall" WHERE "_id" = $1 FOR UPDATE"#,
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(failed)?
+        .flatten();
+        sqlx::query(&format!(
+            r#"INSERT INTO "IncidentVideoCall" ("_id", "projectId", "incidentId", "provider",
+                   "title", "joinUrl", "transcript", "transcriptSource", "transcriptAddedAt",
+                   "callSummaryStatus", "callSummary", "callSummaryUpdatedAt",
+                   "rootCauseSuggestionStatus", "rootCauseSuggestionReviewedAt",
+                   "rootCauseSuggestionReviewedByUserId", "callSummaryPosts", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, '', $6, $7, CASE WHEN $6 IS NOT NULL THEN now() END,
+                   $8, $9, CASE WHEN $9 IS NOT NULL THEN now() END, $10, $11, $12, $13, 1,
+                   '{SYSTEM_ACTOR}', now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "provider" = EXCLUDED."provider",
+                   "title" = EXCLUDED."title", "transcript" = EXCLUDED."transcript",
+                   "transcriptSource" = EXCLUDED."transcriptSource",
+                   "transcriptAddedAt" = CASE WHEN EXCLUDED."transcript" IS NULL THEN NULL
+                       WHEN "IncidentVideoCall"."transcript" IS NOT DISTINCT FROM EXCLUDED."transcript"
+                       THEN "IncidentVideoCall"."transcriptAddedAt" ELSE now() END,
+                   "callSummaryStatus" = EXCLUDED."callSummaryStatus",
+                   "callSummary" = EXCLUDED."callSummary",
+                   "callSummaryUpdatedAt" = EXCLUDED."callSummaryUpdatedAt",
+                   "rootCauseSuggestionStatus" = EXCLUDED."rootCauseSuggestionStatus",
+                   "rootCauseSuggestionReviewedAt" = EXCLUDED."rootCauseSuggestionReviewedAt",
+                   "rootCauseSuggestionReviewedByUserId" = EXCLUDED."rootCauseSuggestionReviewedByUserId",
+                   "callSummaryPosts" = EXCLUDED."callSummaryPosts",
+                   "version" = "IncidentVideoCall"."version" + 1, "updatedAt" = now()"#
+        ))
+        .bind(id)
+        .bind(id_to_write(&call.project_id)?)
+        .bind(id_to_write(&call.incident_id)?)
+        .bind(fit(&call.provider, 100))
+        .bind(fit(&call.title, 100))
+        .bind(&call.transcript)
+        .bind(&call.transcript_source)
+        .bind(call_summary_status_text(call.call_summary_status))
+        .bind(call_summary_json(&call, now))
+        .bind(call.root_cause_suggestion_status.map(root_cause_status_text))
+        .bind(call.root_cause_suggestion_reviewed_at)
+        .bind(optional_id(call.root_cause_suggestion_reviewed_by_user_id.as_deref())?)
+        .bind(call_summary_posts_json(&call, stored.as_ref()))
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn list_affected_resources(
+        &self,
+        _project_id: &str,
+    ) -> Result<Vec<AffectedResourceEntry>, DomainError> {
+        Err(not_ported())
+    }
+
+    async fn upsert_affected_resource(
+        &self,
+        _entry: AffectedResourceEntry,
+    ) -> Result<(), DomainError> {
+        Err(not_ported())
+    }
+
+    async fn get_monitor(&self, monitor_id: &str) -> Result<Option<MonitorSummary>, DomainError> {
+        let Some(id) = uuid_of(monitor_id) else {
+            return Ok(None);
+        };
+        let row = self.one(&monitor_select(r#"m."_id" = $1"#), id).await?;
+        row.map(decode).transpose()
+    }
+
+    async fn list_monitors(&self, project_id: &str) -> Result<Vec<MonitorSummary>, DomainError> {
+        let Some(id) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let sql = format!(
+            "{} ORDER BY m.\"name\", m.\"_id\"",
+            monitor_select(r#"m."projectId" = $1"#)
+        );
+        decode_all(self.all(&sql, id).await?)
+    }
+
+    /// Writes the monitor's name and type, the status pages it is shown on
+    /// (`StatusPageResource`), its monitor groups (`MonitorGroupResource`), and the on-call
+    /// policies and severity its incidents are declared with, in its criteria
+    /// (`monitorSteps`). A new monitor starts in the project's first monitor status.
+    async fn upsert_monitor(&self, monitor: MonitorSummary) -> Result<(), DomainError> {
+        let id = id_to_write(&monitor.id)?;
+        let project_id = id_to_write(&monitor.project_id)?;
+        let steps = monitor_steps_json(&monitor)?;
+        let mut tx = self.begin().await?;
+        sqlx::query(&format!(
+            r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType",
+                   "monitorSteps", "currentMonitorStatusId", "version", "createdByActorType",
+                   "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, (SELECT s."_id" FROM "MonitorStatus" s
+                   WHERE s."projectId" = $2 AND s."deletedAt" IS NULL ORDER BY s."priority" LIMIT 1),
+                   1, '{SYSTEM_ACTOR}', now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                   "monitorType" = EXCLUDED."monitorType", "monitorSteps" = EXCLUDED."monitorSteps",
+                   "version" = "Monitor"."version" + 1, "updatedAt" = now()"#
+        ))
+        .bind(id)
+        .bind(project_id)
+        .bind(fit(&monitor.name, 100))
+        .bind(Slug::get_slug(&monitor.name, Some(100)))
+        .bind(fit(&monitor.monitor_type, 100))
+        .bind(steps)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let pages = ids_to_write(&monitor.status_page_ids)?;
+        sqlx::query(
+            r#"DELETE FROM "StatusPageResource" WHERE "monitorId" = $1 AND NOT ("statusPageId" = ANY($2))"#,
+        )
+        .bind(id)
+        .bind(&pages)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        sqlx::query(&format!(
+            r#"INSERT INTO "StatusPageResource" ("_id", "projectId", "statusPageId", "monitorId",
+                   "displayName", "order", "version", "createdByActorType", "createdAt", "updatedAt")
+               SELECT gen_random_uuid(), $2, x, $1, $3, (SELECT COALESCE(MAX(r."order"), 0) + 1
+                   FROM "StatusPageResource" r WHERE r."statusPageId" = x), 1, '{SYSTEM_ACTOR}',
+                   now(), now()
+               FROM unnest($4::uuid[]) x WHERE NOT EXISTS (SELECT 1 FROM "StatusPageResource" r
+                   WHERE r."statusPageId" = x AND r."monitorId" = $1 AND r."deletedAt" IS NULL)"#
+        ))
+        .bind(id)
+        .bind(project_id)
+        .bind(fit(&monitor.name, 100))
+        .bind(&pages)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let groups = ids_to_write(&monitor.monitor_group_ids)?;
+        replace_owners(
+            &mut tx,
+            "MonitorGroupResource",
+            "monitorId",
+            "monitorGroupId",
+            project_id,
+            id,
+            &groups,
+        )
+        .await?;
+        tx.commit().await.map_err(failed)
+    }
+
+    /// The project's status pages, each with how many subscribers it tells by email, by SMS
+    /// and by webhook, Slack or Microsoft Teams: confirmed subscribers who have not
+    /// unsubscribed.
+    async fn list_status_pages(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StatusPageSummary>, DomainError> {
+        let Some(id) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = self
+            .all(
+                r#"SELECT jsonb_build_object('id', p."_id", 'projectId', p."projectId",
+                       'name', p."name", 'enableNotifications', p."sendSubscriberNotifications",
+                       'emailSubscriberCount', (SELECT COUNT(*) FROM "StatusPageSubscriber" s
+                           WHERE s."statusPageId" = p."_id" AND s."deletedAt" IS NULL
+                           AND NOT s."isUnsubscribed" AND s."isSubscriptionConfirmed"
+                           AND s."subscriberEmail" IS NOT NULL),
+                       'smsSubscriberCount', (SELECT COUNT(*) FROM "StatusPageSubscriber" s
+                           WHERE s."statusPageId" = p."_id" AND s."deletedAt" IS NULL
+                           AND NOT s."isUnsubscribed" AND s."isSubscriptionConfirmed"
+                           AND s."subscriberPhone" IS NOT NULL),
+                       'webhookSubscriberCount', (SELECT COUNT(*) FROM "StatusPageSubscriber" s
+                           WHERE s."statusPageId" = p."_id" AND s."deletedAt" IS NULL
+                           AND NOT s."isUnsubscribed" AND (s."subscriberWebhook" IS NOT NULL
+                               OR s."slackIncomingWebhookUrl" IS NOT NULL
+                               OR s."microsoftTeamsIncomingWebhookUrl" IS NOT NULL)))
+                   FROM "StatusPage" p WHERE p."projectId" = $1 AND p."deletedAt" IS NULL
+                   ORDER BY p."name", p."_id""#,
+                id,
+            )
+            .await?;
+        decode_all(rows)
+    }
+
+    /// Writes the status page's name and whether it tells its subscribers. Its subscriber
+    /// counts are read from its subscribers (`StatusPageSubscriber`), which this does not
+    /// write.
+    async fn upsert_status_page(&self, page: StatusPageSummary) -> Result<(), DomainError> {
+        sqlx::query(&format!(
+            r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug",
+                   "sendSubscriberNotifications", "version", "createdByActorType", "createdAt",
+                   "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, 1, '{SYSTEM_ACTOR}', now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                   "sendSubscriberNotifications" = EXCLUDED."sendSubscriberNotifications",
+                   "version" = "StatusPage"."version" + 1, "updatedAt" = now()"#
+        ))
+        .bind(id_to_write(&page.id)?)
+        .bind(id_to_write(&page.project_id)?)
+        .bind(fit(&page.name, 100))
+        .bind(Slug::get_slug(&page.name, Some(100)))
+        .bind(page.enable_notifications)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn list_who_was_told(
+        &self,
+        _project_id: &str,
+        _record_kind: &str,
+        _record_id: &str,
+    ) -> Result<Vec<WhoWasToldEntry>, DomainError> {
+        Err(not_ported())
+    }
+
+    async fn add_who_was_told(&self, _entry: WhoWasToldEntry) -> Result<(), DomainError> {
+        Err(not_ported())
+    }
+
+    async fn list_ai_activity_logs(
+        &self,
+        _project_id: &str,
+    ) -> Result<Vec<AiActivityLogEntry>, DomainError> {
+        Err(not_ported())
+    }
+
+    async fn add_ai_activity_log(&self, _entry: AiActivityLogEntry) -> Result<(), DomainError> {
+        Err(not_ported())
+    }
+}
+
+/// A read this store does not answer on Postgres yet.
+fn not_ported() -> DomainError {
+    DomainError::ServiceUnavailable(NOT_PORTED_MESSAGE.to_string())
+}
+
+/// An episode's members of a kind, in the order they were added.
+fn member_select(kind: EpisodeKind, filter: &str) -> String {
+    let t = episode_table(kind);
+    let kind_name = match kind {
+        EpisodeKind::Incident => "Incident",
+        EpisodeKind::Alert => "Alert",
+    };
+    let filter = filter
+        .replace("{record}", t.member_record)
+        .replace("{episode}", t.member_episode);
+    format!(
+        r#"SELECT jsonb_build_object('id', m."_id", 'projectId', m."projectId",
+               'kind', '{kind_name}', 'episodeId', m."{episode}", 'recordId', m."{record}",
+               'addedAt', COALESCE(m."addedAt", m."createdAt"))
+           FROM "{members}" m WHERE {filter} AND m."deletedAt" IS NULL
+           ORDER BY COALESCE(m."addedAt", m."createdAt"), m."_id""#,
+        episode = t.member_episode,
+        record = t.member_record,
+        members = t.members,
+    )
+}
+
+/// The project's approval steps of an event type (`PublicNoteApprovalStep`), in their order:
+/// those with none last, the older first of two at one place (`Utils/ListOrder`).
+const APPROVAL_STEPS: &str = r#"SELECT jsonb_build_object('id', s."_id", 'name', s."name",
+        'order', s."order",
+        'userIds', COALESCE((SELECT jsonb_agg(u."userId" ORDER BY u."userId")
+            FROM "PublicNoteApprovalStepUser" u WHERE u."publicNoteApprovalStepId" = s."_id"), '[]'::jsonb),
+        'teamIds', COALESCE((SELECT jsonb_agg(t."teamId" ORDER BY t."teamId")
+            FROM "PublicNoteApprovalStepTeam" t WHERE t."publicNoteApprovalStepId" = s."_id"), '[]'::jsonb))
+    FROM "PublicNoteApprovalStep" s
+    WHERE s."projectId" = $1 AND s."eventType" = $2 AND s."deletedAt" IS NULL
+    ORDER BY s."order" NULLS LAST, s."createdAt", s."_id""#;
+
+const ACTION_ITEMS: &str = r#"SELECT jsonb_build_object('id', a."_id", 'projectId', a."projectId",
+        'incidentId', a."incidentId", 'title', a."title", 'dueDate', a."dueDate",
+        'status', a."status")
+    FROM "IncidentPostmortemActionItem" a"#;
+
+/// A note's approval as this crate reads it, from the round Node keeps: the approvals and
+/// rejection of the round, each at its step's place; the step it waits on next, the one
+/// after the last approved (the first when none is), or the rejected one.
+fn request_of(
+    row: NoteApprovalRow,
+    note_kind: NoteKind,
+    steps: &[ApprovalStepRow],
+    round: ApprovalRound,
+) -> PublicNoteApprovalRequestRecord {
+    let order_of = |step_id: &str| {
+        steps
+            .iter()
+            .find(|step| step.id.eq_ignore_ascii_case(step_id))
+            .map_or(0, |step| step.order)
+    };
+    let mut step_records: Vec<PublicNoteApprovalStepRecord> = round
+        .approvals
+        .iter()
+        .map(|given| PublicNoteApprovalStepRecord {
+            order: order_of(&given.step_id),
+            status: "Approved".to_string(),
+            decided_by_user_id: Some(given.user_id.to_lowercase()),
+            text: given.comment.clone(),
+            decided_at: Some(given.at),
+        })
+        .collect();
+    let status = match row.approval_status.as_str() {
+        "Approved" => PublicNoteApprovalStatus::Approved,
+        "Rejected" => PublicNoteApprovalStatus::Rejected,
+        _ => PublicNoteApprovalStatus::PendingApproval,
+    };
+    let last_approved = step_records.iter().map(|record| record.order).max();
+    let mut current_step_order = match last_approved {
+        Some(last) => steps
+            .iter()
+            .map(|step| step.order)
+            .find(|order| *order > last)
+            .unwrap_or(last),
+        None => steps.first().map_or(0, |step| step.order),
+    };
+    if let Some(rejection) = round.rejection {
+        current_step_order = rejection
+            .step_id
+            .as_deref()
+            .map_or(current_step_order, order_of);
+        step_records.push(PublicNoteApprovalStepRecord {
+            order: current_step_order,
+            status: "Rejected".to_string(),
+            decided_by_user_id: Some(rejection.user_id.to_lowercase()),
+            text: Some(rejection.reason),
+            decided_at: Some(rejection.at),
+        });
+    }
+    PublicNoteApprovalRequestRecord {
+        id: row.id.clone(),
+        project_id: row.project_id,
+        note_kind,
+        note_id: row.id,
+        status,
+        current_step_order,
+        step_records,
+        submitted_by_user_id: round.submitted_by_user_id.map(|id| id.to_lowercase()),
+    }
+}
+
+/// The round a note's approval is in, as Node keeps it (`PublicNoteApprovalRound`): the
+/// decisions since it was last rejected and sent again - a rejected round keeps its
+/// rejection - each named by its step.
+fn round_of(req: &PublicNoteApprovalRequestRecord, steps: &[ApprovalStepRow]) -> Value {
+    let records = &req.step_records;
+    let last_rejection = records
+        .iter()
+        .rposition(|record| record.status == "Rejected");
+    let round: &[PublicNoteApprovalStepRecord] = match (req.status, last_rejection) {
+        (PublicNoteApprovalStatus::Rejected, Some(at)) => {
+            let start = records[..at]
+                .iter()
+                .rposition(|record| record.status == "Rejected")
+                .map_or(0, |earlier| earlier + 1);
+            &records[start..=at]
+        }
+        (_, Some(at)) => &records[at + 1..],
+        (_, None) => records,
+    };
+    let step_of = |order: u32| steps.iter().find(|step| step.order == order);
+    let approvals: Vec<Value> = round
+        .iter()
+        .filter(|record| record.status == "Approved")
+        .map(|record| {
+            let step = step_of(record.order);
+            json!({
+                "stepId": step.map(|s| s.id.clone()).unwrap_or_default(),
+                "stepName": step.and_then(|s| s.name.clone()),
+                "userId": record.decided_by_user_id.clone().unwrap_or_default(),
+                "at": record.decided_at.unwrap_or_else(Utc::now).to_rfc3339(),
+                "comment": record.text,
+            })
+        })
+        .collect();
+    let rejection = round
+        .iter()
+        .filter(|record| record.status == "Rejected")
+        .map(|record| {
+            let step = step_of(record.order);
+            json!({
+                "stepId": step.map(|s| s.id.clone()),
+                "stepName": step.and_then(|s| s.name.clone()),
+                "userId": record.decided_by_user_id.clone().unwrap_or_default(),
+                "at": record.decided_at.unwrap_or_else(Utc::now).to_rfc3339(),
+                "reason": record.text.clone().unwrap_or_default(),
+            })
+        })
+        .next_back();
+    let mut value = json!({
+        "submittedByUserId": req.submitted_by_user_id.as_deref().map(str::to_lowercase),
+        "isEdit": false,
+        "approvals": approvals,
+    });
+    if let (Some(rejection), Some(object)) = (rejection, value.as_object_mut()) {
+        object.insert("rejection".to_string(), rejection);
+    }
+    value
+}
+
+/// A monitor as this crate reads it: the status pages it is shown on, its monitor groups,
+/// and the on-call policies and first severity its criteria declare incidents with.
+fn monitor_select(filter: &str) -> String {
+    format!(
+        r#"SELECT jsonb_build_object('id', m."_id", 'projectId', m."projectId", 'name', m."name",
+               'monitorType', m."monitorType",
+               'statusPageIds', COALESCE((SELECT jsonb_agg(DISTINCT r."statusPageId")
+                   FROM "StatusPageResource" r WHERE r."monitorId" = m."_id"
+                   AND r."deletedAt" IS NULL), '[]'::jsonb),
+               'onCallPolicyIds', COALESCE((SELECT jsonb_agg(DISTINCT lower(v #>> '{{}}'))
+                   FROM jsonb_path_query(COALESCE(m."monitorSteps", '{{}}'::jsonb),
+                       'lax $.**.incidents[*].onCallPolicyIds[*].value') v), '[]'::jsonb),
+               'defaultSeverityId', (SELECT lower(v #>> '{{}}') FROM jsonb_path_query(
+                   COALESCE(m."monitorSteps", '{{}}'::jsonb),
+                   'lax $.**.incidents[*].incidentSeverityId.value') v LIMIT 1),
+               'monitorGroupIds', COALESCE((SELECT jsonb_agg(DISTINCT g."monitorGroupId")
+                   FROM "MonitorGroupResource" g WHERE g."monitorId" = m."_id"
+                   AND g."deletedAt" IS NULL), '[]'::jsonb))
+           FROM "Monitor" m WHERE {filter} AND m."deletedAt" IS NULL"#
+    )
+}
+
+/// A monitor's criteria as Node keeps them (`MonitorSteps`), holding what this crate reads
+/// of them: one step whose one criteria declares an incident with the monitor's severity and
+/// on-call policies, with what Node's reader asks of a step, a criteria and an incident
+/// (`MonitorCriteriaInstance.fromJSON`: its ids, how its filters combine, and its filters).
+fn monitor_steps_json(monitor: &MonitorSummary) -> Result<Value, DomainError> {
+    let object_id = |id: &str| -> Result<Value, DomainError> {
+        Ok(json!({"_type": "ObjectID", "value": id_to_write(id)?.to_string()}))
+    };
+    let policies: Vec<Value> = monitor
+        .on_call_policy_ids
+        .iter()
+        .map(|id| object_id(id))
+        .collect::<Result<_, _>>()?;
+    let mut incident = json!({
+        "id": Uuid::new_v4().to_string(),
+        "title": format!("{} is offline", monitor.name),
+        "description": "",
+        "onCallPolicyIds": policies,
+    });
+    if let (Some(severity), Some(object)) = (
+        monitor.default_severity_id.as_deref(),
+        incident.as_object_mut(),
+    ) {
+        object.insert("incidentSeverityId".to_string(), object_id(severity)?);
+    }
+    Ok(json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": Uuid::new_v4().to_string(),
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": Uuid::new_v4().to_string(),
+                                    "filterCondition": "Any",
+                                    "filters": [],
+                                    "createIncidents": true,
+                                    "incidents": [incident],
+                                    "alerts": [],
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    }))
+}

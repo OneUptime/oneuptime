@@ -6,9 +6,9 @@ use chrono::{DateTime, TimeZone, Utc};
 use ou_base_api::InMemoryAuthResolver;
 use ou_db_pg::{InteractionProps, UserPermission, UserTenantAccessPermission, UserType};
 use ou_domain_incidents::state::{
-    AlertRecord, EpisodeKind, EpisodeRecord, InMemoryIncidentsBundle, IncidentRecord,
-    IncidentsDomainState, PrivacyScope, StateDefinition,
+    AlertRecord, EpisodeKind, EpisodeRecord, IncidentRecord, PrivacyScope, StateDefinition,
 };
+use ou_domain_incidents::testing::TwinBundle;
 use std::sync::Arc;
 
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -22,6 +22,8 @@ pub const USER_C: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 pub const TEAM_1: &str = "7eae0001-0000-4000-8000-000000000001";
 pub const TEAM_2: &str = "7eae0002-0000-4000-8000-000000000002";
 
+/// A severity, as every incident and alert in Node's tables has one.
+pub const SEV_1: &str = "5e7e0001-0000-4000-8000-000000000001";
 pub const ST_CREATED: &str = "c1111111-1111-4111-8111-111111111111";
 pub const ST_ACK: &str = "c2222222-2222-4222-8222-222222222222";
 pub const ST_RES: &str = "c3333333-3333-4333-8333-333333333333";
@@ -115,7 +117,7 @@ pub fn incident(id: &str, created_at: DateTime<Utc>) -> IncidentRecord {
         title: "Checkout is down".to_string(),
         description: "Customers cannot pay.".to_string(),
         current_incident_state_id: ST_CREATED.to_string(),
-        incident_severity_id: None,
+        incident_severity_id: Some(SEV_1.to_string()),
         incident_number: 1,
         incident_number_with_prefix: "INC-1".to_string(),
         declared_at: Some(created_at),
@@ -140,7 +142,7 @@ pub fn alert(id: &str, created_at: DateTime<Utc>) -> AlertRecord {
         title: "CPU 91% on web-1".to_string(),
         description: String::new(),
         current_alert_state_id: ST_CREATED.to_string(),
-        alert_severity_id: None,
+        alert_severity_id: Some(SEV_1.to_string()),
         alert_number: 1,
         alert_number_with_prefix: "ALT-1".to_string(),
         created_at,
@@ -176,9 +178,9 @@ pub fn episode(id: &str, kind: EpisodeKind, created_at: DateTime<Utc>) -> Episod
     }
 }
 
-/// The in-memory domain with an auth resolver that knows nobody.
-pub fn in_memory() -> InMemoryIncidentsBundle {
-    IncidentsDomainState::in_memory(
+/// The domain over the stores of the run, with an auth resolver that knows nobody.
+pub fn in_memory() -> TwinBundle {
+    ou_domain_incidents::testing::bundle(
         Arc::new(InMemoryAuthResolver::new("test-jwt-secret")),
         "test-encryption-secret",
     )

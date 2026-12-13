@@ -1022,6 +1022,23 @@ impl EscalationEngine {
                     ),
                 ),
             };
+            // The run's line comes first: a page names the line that paged the person
+            // (`UserOnCallLog.onCallDutyPolicyExecutionLogTimelineId`).
+            self.oncall_store
+                .add_execution_log_timeline(ExecutionLogTimelineRecord {
+                    id: Uuid::new_v4().to_string(),
+                    execution_log_id: log.id.clone(),
+                    project_id: log.project_id.clone(),
+                    on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),
+                    escalation_rule_id: Some(rule.id.clone()),
+                    escalation_rule_order: Some(rule.order),
+                    alerted_user_id: Some(uid.clone()),
+                    status: line_status.to_string(),
+                    status_message: line_message,
+                    is_skipped: false,
+                    created_at: now,
+                })
+                .await?;
             let user_log_id = Uuid::new_v4().to_string();
             self.oncall_store
                 .upsert_user_on_call_log(UserOnCallLogRecord {
@@ -1057,21 +1074,6 @@ impl EscalationEngine {
                     })
                     .await?;
             }
-            self.oncall_store
-                .add_execution_log_timeline(ExecutionLogTimelineRecord {
-                    id: Uuid::new_v4().to_string(),
-                    execution_log_id: log.id.clone(),
-                    project_id: log.project_id.clone(),
-                    on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),
-                    escalation_rule_id: Some(rule.id.clone()),
-                    escalation_rule_order: Some(rule.order),
-                    alerted_user_id: Some(uid.clone()),
-                    status: line_status.to_string(),
-                    status_message: line_message,
-                    is_skipped: false,
-                    created_at: now,
-                })
-                .await?;
             match (cover, delivered) {
                 (Some(_), _) => merged_user_ids.push(uid),
                 (None, true) => {

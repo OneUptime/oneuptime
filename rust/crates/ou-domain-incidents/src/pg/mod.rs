@@ -1,0 +1,191 @@
+//! The crate's stores over the tables Node's release keeps, in PostgreSQL: what
+//! `ou-app` mounts the routers on, so a record written by either release is read by the
+//! other.
+//!
+//! Each store reads and writes the columns Node's services do (`IncidentService`,
+//! `OnCallDutyPolicyService` and the rest), with the columns every Node row carries:
+//! `version`, `createdAt`/`updatedAt`, `createdByActorType`, `slug` where the table has one.
+//! A delete is a hard delete, as `DatabaseService.deleteBy` makes it. What a record of this
+//! crate holds that Node keeps in no column is derived from the rows Node does keep, where it
+//! can be (an episode's reopenings from its state timeline, a run's passed-on people from its
+//! pages); each such field says so where it is read.
+
+mod incidents;
+mod oncall;
+mod twilio;
+
+pub use incidents::{PgIncidentsStore, NOT_PORTED_MESSAGE};
+pub use oncall::{PgOnCallStore, READINESS_NOT_PORTED_MESSAGE};
+pub use twilio::{PgTwilioAccounts, ServerTwilioEnvironment};
+
+use crate::state::DomainError;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use uuid::Uuid;
+
+/// What a request is told when the database cannot be read or written.
+pub const STORE_UNAVAILABLE_MESSAGE: &str =
+    "Your request could not be completed right now. Please try again in a few minutes.";
+
+/// What a request is told when a row the database holds cannot be read as its record.
+pub const ROW_UNREADABLE_MESSAGE: &str =
+    "A record could not be read. Please try again, or contact support if this persists.";
+
+/// When the `n`th of a list's link rows is written: a microsecond after the one before it,
+/// so that the list is read back in its order, as Node writes the rows one by one.
+const IN_ORDER: &str = "now() + x.n * interval '1 microsecond'";
+
+/// Who a row OneUptime writes on its own is created by (`RecordActorType.System`).
+const SYSTEM_ACTOR: &str = "System";
+
+/// Who a row a person's request writes is created by (`RecordActorType.User`).
+const USER_ACTOR: &str = "User";
+
+/// The database could not be read or written: the request is told to try again. A write
+/// that leaves out a column Node requires is told so, as Node's required-field check tells
+/// it (`DatabaseService.getRequiredFieldMessage`, with the column for its title).
+fn failed(err: sqlx::Error) -> DomainError {
+    if let Some(column) = required_column(&err) {
+        return DomainError::BadData(format!(
+            "{column} is required. Fill in {column}, then try again."
+        ));
+    }
+    tracing::error!(error = %err, "incidents store: the database could not be read or written");
+    DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+}
+
+/// The column a write left empty that the table requires (`not_null_violation`).
+fn required_column(err: &sqlx::Error) -> Option<String> {
+    let err = err.as_database_error()?;
+    if err.code().as_deref() != Some("23502") {
+        return None;
+    }
+    err.try_downcast_ref::<sqlx::postgres::PgDatabaseError>()?
+        .column()
+        .map(str::to_string)
+}
+
+/// A row that is not what its record reads.
+fn undecodable(err: serde_json::Error) -> DomainError {
+    tracing::error!(error = %err, "incidents store: a row could not be read as its record");
+    DomainError::Internal(ROW_UNREADABLE_MESSAGE.to_string())
+}
+
+/// A row, read as JSON by its query, as its record.
+fn decode<T: DeserializeOwned>(value: Value) -> Result<T, DomainError> {
+    serde_json::from_value(value).map_err(undecodable)
+}
+
+/// Each row, read as JSON by its query, as its record.
+fn decode_all<T: DeserializeOwned>(values: Vec<Value>) -> Result<Vec<T>, DomainError> {
+    values.into_iter().map(decode).collect()
+}
+
+/// A record id as Node keeps it, a UUID; none for one that is not, which no row has.
+fn uuid_of(raw: &str) -> Option<Uuid> {
+    Uuid::parse_str(raw.trim()).ok()
+}
+
+/// An id a write names: Node keeps only UUIDs.
+fn id_to_write(raw: &str) -> Result<Uuid, DomainError> {
+    uuid_of(raw).ok_or_else(|| DomainError::BadData(format!("\"{raw}\" is not a valid id.")))
+}
+
+/// The ids a write names.
+fn ids_to_write(raw: &[String]) -> Result<Vec<Uuid>, DomainError> {
+    raw.iter().map(|id| id_to_write(id)).collect()
+}
+
+/// An id a write may leave out: none, or empty, is none.
+fn optional_id(raw: Option<&str>) -> Result<Option<Uuid>, DomainError> {
+    match raw.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => id_to_write(id).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Who created a row (`createdByActorType`): the person who wrote it, else OneUptime.
+fn actor_of(user_id: Option<&str>) -> &'static str {
+    if user_id.is_some_and(|id| !id.trim().is_empty()) {
+        USER_ACTOR
+    } else {
+        SYSTEM_ACTOR
+    }
+}
+
+/// How each value Node keeps encrypted begins (`ENCRYPTED_VALUE_PREFIX`: `Salted__`, in
+/// base64).
+const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
+
+/// A column Node keeps encrypted, as it was written (`EncryptedColumnValue`): a value written
+/// before the column was encrypted is read as it is, and one no secret opens is empty.
+fn decrypted(stored: Option<String>, secret: &str, previous: Option<&str>) -> Option<String> {
+    stored.map(|value| {
+        if value.starts_with(ENCRYPTED_VALUE_PREFIX) {
+            ou_crypto::decrypt_with_rotation(&value, secret, previous).unwrap_or_default()
+        } else {
+            value
+        }
+    })
+}
+
+/// `text` cut to the `max` characters its column holds.
+fn fit(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_that_is_not_its_record_is_an_internal_error() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let read: Result<Uuid, DomainError> = decode(Value::Bool(true));
+        assert_eq!(
+            read,
+            Err(DomainError::Internal(ROW_UNREADABLE_MESSAGE.to_string()))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ids_are_uuids_and_an_empty_one_is_none() -> Result<(), Box<dyn std::error::Error>> {
+        assert!(id_to_write("not-an-id").is_err());
+        assert_eq!(optional_id(Some(" ")), Ok(None));
+        assert_eq!(optional_id(None), Ok(None));
+        assert!(optional_id(Some("x")).is_err());
+        assert_eq!(actor_of(Some("")), SYSTEM_ACTOR);
+        assert_eq!(
+            actor_of(Some("6f1b8c2e-3d4a-4b5c-8d6e-7f8091a2b3c4")),
+            USER_ACTOR
+        );
+        assert_eq!(fit("abcdef", 3), "abc");
+        Ok(())
+    }
+
+    #[test]
+    fn an_encrypted_column_is_read_with_the_secret_and_a_plain_one_as_it_is(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let secret = "first-secret";
+        let stored = ou_crypto::encrypt("https://calendar.example/feed.ics", secret);
+        assert_eq!(
+            decrypted(Some(stored.clone()), secret, None).as_deref(),
+            Some("https://calendar.example/feed.ics")
+        );
+        assert_eq!(
+            decrypted(Some(stored.clone()), "new-secret", Some(secret)).as_deref(),
+            Some("https://calendar.example/feed.ics")
+        );
+        assert_eq!(
+            decrypted(Some(stored), "other-secret", None).as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            decrypted(Some("plain".to_string()), secret, None).as_deref(),
+            Some("plain")
+        );
+        assert_eq!(decrypted(None, secret, None), None);
+        Ok(())
+    }
+}
