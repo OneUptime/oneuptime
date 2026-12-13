@@ -1,0 +1,62 @@
+{
+  "defaultProjectVersion": "0",
+  "configKeptWhileUnchangedMs": 600000,
+  "resendAfterMs": [
+    2000,
+    10000,
+    60000,
+    300000
+  ],
+  "generationTtlSeconds": 86400,
+  "project": " 5D2B8C9E-0F1A-4B3C-8D7E-6F5A4B3C2D1E ",
+  "kinds": [
+    {
+      "kind": "log-pipelines",
+      "kindGenerationKey": "telemetry-config-generation-log-pipelines",
+      "everyProjectGenerationKey": "telemetry-config-generation-log-pipelines:*",
+      "projectVersionKey": "telemetry-config-version-log-pipelines:5d2b8c9e-0f1a-4b3c-8d7e-6f5a4b3c2d1e"
+    },
+    {
+      "kind": "log-drop-filters",
+      "kindGenerationKey": "telemetry-config-generation-log-drop-filters",
+      "everyProjectGenerationKey": "telemetry-config-generation-log-drop-filters:*",
+      "projectVersionKey": "telemetry-config-version-log-drop-filters:5d2b8c9e-0f1a-4b3c-8d7e-6f5a4b3c2d1e"
+    },
+    {
+      "kind": "log-scrub-rules",
+      "kindGenerationKey": "telemetry-config-generation-log-scrub-rules",
+      "everyProjectGenerationKey": "telemetry-config-generation-log-scrub-rules:*",
+      "projectVersionKey": "telemetry-config-version-log-scrub-rules:5d2b8c9e-0f1a-4b3c-8d7e-6f5a4b3c2d1e"
+    },
+    {
+      "kind": "trace-pipelines",
+      "kindGenerationKey": "telemetry-config-generation-trace-pipelines",
+      "everyProjectGenerationKey": "telemetry-config-generation-trace-pipelines:*",
+      "projectVersionKey": "telemetry-config-version-trace-pipelines:5d2b8c9e-0f1a-4b3c-8d7e-6f5a4b3c2d1e"
+    },
+    {
+      "kind": "trace-drop-filters",
+      "kindGenerationKey": "telemetry-config-generation-trace-drop-filters",
+      "everyProjectGenerationKey": "telemetry-config-generation-trace-drop-filters:*",
+      "projectVersionKey": "telemetry-config-version-trace-drop-filters:5d2b8c9e-0f1a-4b3c-8d7e-6f5a4b3c2d1e"
+    },
+    {
+      "kind": "trace-scrub-rules",
+      "kindGenerationKey": "telemetry-config-generation-trace-scrub-rules",
+      "everyProjectGenerationKey": "telemetry-config-generation-trace-scrub-rules:*",
+      "projectVersionKey": "telemetry-config-version-trace-scrub-rules:5d2b8c9e-0f1a-4b3c-8d7e-6f5a4b3c2d1e"
+    },
+    {
+      "kind": "metric-pipeline-rules",
+      "kindGenerationKey": "telemetry-config-generation-metric-pipeline-rules",
+      "everyProjectGenerationKey": "telemetry-config-generation-metric-pipeline-rules:*",
+      "projectVersionKey": "telemetry-config-version-metric-pipeline-rules:5d2b8c9e-0f1a-4b3c-8d7e-6f5a4b3c2d1e"
+    },
+    {
+      "kind": "llm-model-prices",
+      "kindGenerationKey": "telemetry-config-generation-llm-model-prices",
+      "everyProjectGenerationKey": "telemetry-config-generation-llm-model-prices:*",
+      "projectVersionKey": "telemetry-config-version-llm-model-prices:5d2b8c9e-0f1a-4b3c-8d7e-6f5a4b3c2d1e"
+    }
+  ]
+}
