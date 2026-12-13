@@ -8,6 +8,7 @@ pub mod baseline;
 pub mod hooks;
 pub mod metadata;
 pub mod migration_lock;
+pub mod owned_scope;
 pub mod project_reference_json;
 mod project_reference_tables;
 pub mod project_references;
@@ -32,6 +33,10 @@ pub use hooks::{
     ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy, WriteStep,
 };
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
+pub use owned_scope::{
+    has_owners, leaves_reads_alone, narrows_records, owned_through, tables_owned_through,
+    team_ids_of_owned_rows, OwnedThrough, RecordOwners, TableOwnedThrough, OWNED_THROUGH,
+};
 pub use project_references::{
     describe_references, project_reference_table, project_reference_tables, refusal_message,
     resolve_reference_id, resolve_reference_ids, unavailable_references,

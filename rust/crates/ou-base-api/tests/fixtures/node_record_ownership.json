@@ -1,0 +1,491 @@
+{
+  "cases": [
+    {
+      "name": "Owen, who reads every monitor, and is given monitors he owns through two teams",
+      "userId": "a1000000-0000-4000-8000-000000000001",
+      "sessionId": "61000000-0000-4000-8000-000000000001",
+      "isMasterAdmin": false,
+      "tenantId": "b1000000-0000-4000-8000-000000000001",
+      "ids": [
+        "A7000000-0000-4000-8000-000000000001",
+        "a7000000-0000-4000-8000-000000000002",
+        "a7000000-0000-4000-8000-000000000003",
+        "a7000000-0000-4000-8000-000000000004",
+        "a7000000-0000-4000-8000-000000000005",
+        "a7000000-0000-4000-8000-000000000006",
+        "a7000000-0000-4000-8000-000000000007",
+        "a7000000-0000-4000-8000-000000000008",
+        "a7000000-0000-4000-8000-000000000009",
+        "a7000000-0000-4000-8000-00000000000a",
+        "a7000000-0000-4000-8000-00000000000b",
+        "a7000000-0000-4000-8000-00000000000c",
+        "a7000000-0000-4000-8000-0000000000ff",
+        "a7000000-0000-4000-8000-000000000002",
+        "not-an-id"
+      ],
+      "status": 200,
+      "cacheControl": "no-store, no-cache, must-revalidate",
+      "pragma": "no-cache",
+      "expires": "0",
+      "body": {
+        "tableName": "Monitor",
+        "tables": [
+          {
+            "tableName": "Monitor",
+            "key": "_id",
+            "operations": [
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorStatusTimeline",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorProbe",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorOwnerTeam",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorOwnerUser",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorTest",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorFeed",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          }
+        ],
+        "records": {
+          "a7000000-0000-4000-8000-00000000000b": {
+            "isOwnedByCaller": true,
+            "teamIds": [
+              "d1000000-0000-4000-8000-000000000002",
+              "d1000000-0000-4000-8000-000000000001"
+            ]
+          },
+          "a7000000-0000-4000-8000-00000000000a": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000009": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000008": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000006": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000005": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000004": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000003": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000002": {
+            "isOwnedByCaller": false,
+            "teamIds": [
+              "d1000000-0000-4000-8000-000000000001",
+              "d1000000-0000-4000-8000-000000000002"
+            ]
+          },
+          "a7000000-0000-4000-8000-000000000001": {
+            "isOwnedByCaller": true,
+            "teamIds": []
+          }
+        }
+      }
+    },
+    {
+      "name": "Olive, whose only grant on monitors is scoped to Owned",
+      "userId": "a1000000-0000-4000-8000-000000000002",
+      "sessionId": "61000000-0000-4000-8000-000000000002",
+      "isMasterAdmin": false,
+      "tenantId": "b1000000-0000-4000-8000-000000000001",
+      "ids": [
+        "A7000000-0000-4000-8000-000000000001",
+        "a7000000-0000-4000-8000-000000000002",
+        "a7000000-0000-4000-8000-000000000003",
+        "a7000000-0000-4000-8000-000000000004",
+        "a7000000-0000-4000-8000-000000000005",
+        "a7000000-0000-4000-8000-000000000006",
+        "a7000000-0000-4000-8000-000000000007",
+        "a7000000-0000-4000-8000-000000000008",
+        "a7000000-0000-4000-8000-000000000009",
+        "a7000000-0000-4000-8000-00000000000a",
+        "a7000000-0000-4000-8000-00000000000b",
+        "a7000000-0000-4000-8000-00000000000c",
+        "a7000000-0000-4000-8000-0000000000ff",
+        "a7000000-0000-4000-8000-000000000002",
+        "not-an-id"
+      ],
+      "status": 200,
+      "cacheControl": "no-store, no-cache, must-revalidate",
+      "pragma": "no-cache",
+      "expires": "0",
+      "body": {
+        "tableName": "Monitor",
+        "tables": [
+          {
+            "tableName": "Monitor",
+            "key": "_id",
+            "operations": [
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorStatusTimeline",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorProbe",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorOwnerTeam",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorOwnerUser",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorTest",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorFeed",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          }
+        ],
+        "records": {
+          "a7000000-0000-4000-8000-000000000006": {
+            "isOwnedByCaller": true,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000005": {
+            "isOwnedByCaller": false,
+            "teamIds": [
+              "d1000000-0000-4000-8000-000000000007"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "Mia, a master admin",
+      "userId": "a1000000-0000-4000-8000-000000000004",
+      "sessionId": "61000000-0000-4000-8000-000000000004",
+      "isMasterAdmin": true,
+      "tenantId": "b1000000-0000-4000-8000-000000000001",
+      "ids": [
+        "A7000000-0000-4000-8000-000000000001",
+        "a7000000-0000-4000-8000-000000000002",
+        "a7000000-0000-4000-8000-000000000003",
+        "a7000000-0000-4000-8000-000000000004",
+        "a7000000-0000-4000-8000-000000000005",
+        "a7000000-0000-4000-8000-000000000006",
+        "a7000000-0000-4000-8000-000000000007",
+        "a7000000-0000-4000-8000-000000000008",
+        "a7000000-0000-4000-8000-000000000009",
+        "a7000000-0000-4000-8000-00000000000a",
+        "a7000000-0000-4000-8000-00000000000b",
+        "a7000000-0000-4000-8000-00000000000c",
+        "a7000000-0000-4000-8000-0000000000ff",
+        "a7000000-0000-4000-8000-000000000002",
+        "not-an-id"
+      ],
+      "status": 200,
+      "cacheControl": "no-store, no-cache, must-revalidate",
+      "pragma": "no-cache",
+      "expires": "0",
+      "body": {
+        "tableName": "Monitor",
+        "tables": [
+          {
+            "tableName": "Monitor",
+            "key": "_id",
+            "operations": [
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorStatusTimeline",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorProbe",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorOwnerTeam",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorOwnerUser",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorTest",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorFeed",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          }
+        ],
+        "records": {
+          "a7000000-0000-4000-8000-00000000000b": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-00000000000a": {
+            "isOwnedByCaller": true,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000009": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000008": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000006": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000005": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000004": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000003": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000002": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          },
+          "a7000000-0000-4000-8000-000000000001": {
+            "isOwnedByCaller": false,
+            "teamIds": []
+          }
+        }
+      }
+    },
+    {
+      "name": "Owen, naming no records",
+      "userId": "a1000000-0000-4000-8000-000000000001",
+      "sessionId": "61000000-0000-4000-8000-000000000001",
+      "isMasterAdmin": false,
+      "tenantId": "b1000000-0000-4000-8000-000000000001",
+      "ids": [],
+      "status": 200,
+      "cacheControl": "no-store, no-cache, must-revalidate",
+      "pragma": "no-cache",
+      "expires": "0",
+      "body": {
+        "tableName": "Monitor",
+        "tables": [
+          {
+            "tableName": "Monitor",
+            "key": "_id",
+            "operations": [
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorStatusTimeline",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorProbe",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorOwnerTeam",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorOwnerUser",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorTest",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          },
+          {
+            "tableName": "MonitorFeed",
+            "key": "monitorId",
+            "operations": [
+              "create",
+              "read",
+              "update",
+              "delete"
+            ]
+          }
+        ],
+        "records": {}
+      }
+    }
+  ]
+}

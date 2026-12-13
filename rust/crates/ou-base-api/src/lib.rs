@@ -7,6 +7,7 @@
 pub mod auth;
 mod js;
 pub mod pg_auth;
+pub mod record_ownership;
 pub mod router;
 pub mod session_length;
 pub mod session_token;
