@@ -1,0 +1,17 @@
+//! ou-app's tests: the pure rules on their own, and the composed app on the
+//! test datastores (`OU_TEST_PG_URL`, `OU_TEST_VALKEY_URL`,
+//! `OU_TEST_CLICKHOUSE_URL`), each test skipping when they are not set.
+
+mod boot;
+mod compose;
+mod database;
+mod datastores;
+mod files;
+mod frontend;
+mod health;
+mod healthcheck;
+mod http;
+mod identity;
+mod ingress;
+mod keys;
+mod support;

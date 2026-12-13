@@ -3,13 +3,10 @@
 mod migrate;
 mod ops;
 
-use axum::{routing::get, Json, Router};
+use axum::Router;
 use clap::{Parser, Subcommand};
 use ou_config::{AppConfig, AppRole, EnvSource};
-use ou_runtime::{
-    build_runtime_router, init_tracing_on, LogStream, RuntimeState, ShutdownController,
-};
-use serde_json::json;
+use ou_runtime::{init_tracing_on, LogStream, RuntimeState, ShutdownController};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -60,8 +57,15 @@ pub enum Command {
     Ops(ou_ops::OpsCommand),
 }
 
-/// Builds the Axum router for the configured `oneuptime` server role.
-pub fn build_app_router(config: &AppConfig, state: RuntimeState) -> Result<Router, String> {
+/// Builds the Axum router for the configured `oneuptime` server role: the
+/// home role's site, or the routers `ou_app` composes for the role's
+/// feature sets on the datastores `env` names, applying the schema
+/// migrations first when `RUN_DATABASE_MIGRATIONS_ON_BOOT` asks for it.
+pub async fn build_app_router(
+    config: &AppConfig,
+    env: &EnvSource,
+    state: RuntimeState,
+) -> Result<Router, String> {
     if config.role == AppRole::Home {
         let home_cfg = ou_home::HomeServerConfig {
             host: config.host.clone(),
@@ -71,31 +75,49 @@ pub fn build_app_router(config: &AppConfig, state: RuntimeState) -> Result<Route
         let home_state = ou_home::HomeState::new(home_cfg)?;
         return Ok(ou_home::build_home_router(home_state, state));
     }
-    let role_name = config.role.as_str().to_string();
-    let features: Vec<&'static str> = config.enabled_features.iter().map(|f| f.as_str()).collect();
-    let base = Router::new().route(
-        "/api/runtime-info",
-        get(move || {
-            let role_val = role_name.clone();
-            let features_val = features.clone();
-            async move {
-                Json(json!({
-                    "role": role_val,
-                    "features": features_val,
-                }))
-            }
-        }),
-    );
-    Ok(build_runtime_router(state, base))
+    let mut boot_steps = Vec::new();
+    if config.run_database_migrations_on_boot {
+        let migrate_env = env.clone();
+        boot_steps.push(ou_app::BootStep::new(
+            "the database migrations",
+            move || {
+                let env = migrate_env.clone();
+                async move {
+                    let options = migrate::MigrateOptions {
+                        dry_run: false,
+                        allow_major_skip: false,
+                    };
+                    migrate::run_migrate(&env, options).await
+                }
+            },
+        ));
+    }
+    let server = ou_app::compose(ou_app::ServerInputs {
+        config,
+        env,
+        env_names: std::env::vars_os()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect(),
+        runtime: state,
+        files: ou_app::AppFiles::from_env(env),
+        boot_steps,
+        boot_policy: ou_app::BootPolicy::default(),
+        datastore_wait: std::time::Duration::from_secs(300),
+        health_interval: std::time::Duration::from_secs(5),
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(server.router)
 }
 
 /// Binds and serves the `oneuptime` HTTP server until `shutdown_signal` fires.
 pub async fn serve_with_shutdown(
     config: &AppConfig,
+    env: &EnvSource,
     state: RuntimeState,
     shutdown_signal: ou_runtime::ShutdownSignal,
 ) -> Result<String, String> {
-    let router = build_app_router(config, state.clone())?;
+    let router = build_app_router(config, env, state.clone()).await?;
     let addr = format!("{}:{}", config.bind_host, config.port);
     let listener = TcpListener::bind(&addr)
         .await
@@ -205,7 +227,7 @@ async fn run_args(
         .await;
     }
 
-    serve_with_shutdown(&config, state, signal).await
+    serve_with_shutdown(&config, env, state, signal).await
 }
 
 /// Parses CLI + environment and executes `oneuptime` wired to OS Ctrl-C shutdown.
@@ -247,7 +269,9 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use axum::Json;
     use http_body_util::BodyExt;
+    use serde_json::json;
     use std::future::IntoFuture;
     use tempfile::tempdir;
     use tower::ServiceExt;
@@ -391,7 +415,7 @@ mod tests {
         let cfg = AppConfig::from_env(&EnvSource::new(), Some(AppRole::StatusPage), None)?;
         let state = RuntimeState::new("api", "OneUptime", "18.7.0", "dev");
         state.gate().open();
-        let app = build_app_router(&cfg, state)?;
+        let app = build_app_router(&cfg, &EnvSource::new(), state).await?;
 
         let resp = app
             .oneshot(
@@ -409,25 +433,23 @@ mod tests {
         let home_cfg = AppConfig::from_env(&EnvSource::new(), Some(AppRole::Home), None)?;
         let home_state = RuntimeState::new("home", "OneUptime", "18.7.0", "dev");
         home_state.gate().open();
-        let home_app = build_app_router(&home_cfg, home_state)?;
+        let home_app = build_app_router(&home_cfg, &EnvSource::new(), home_state).await?;
         let home_resp = home_app
             .oneshot(Request::builder().uri("/robots.txt").body(Body::empty())?)
             .await?;
         assert_eq!(home_resp.status(), StatusCode::OK);
 
         // Exercise serve_with_shutdown on an ephemeral port
-        let mut live_cfg = AppConfig::from_env(
-            &EnvSource::from_pairs([("BIND_HOST", "127.0.0.1")]),
-            Some(AppRole::Api),
-            None,
-        )?;
+        let live_env = EnvSource::from_pairs([("BIND_HOST", "127.0.0.1")]);
+        let mut live_cfg = AppConfig::from_env(&live_env, Some(AppRole::Api), None)?;
         live_cfg.port = 0;
         let live_state = RuntimeState::new("api", "OneUptime", "18.7.0", "dev");
         let shutdown = ShutdownController::new();
         let gate = live_state.gate().clone();
         let signal = shutdown.subscribe();
-        let task =
-            tokio::spawn(async move { serve_with_shutdown(&live_cfg, live_state, signal).await });
+        let task = tokio::spawn(async move {
+            serve_with_shutdown(&live_cfg, &live_env, live_state, signal).await
+        });
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         shutdown.trigger(&gate);
         let res = task.await??;

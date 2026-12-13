@@ -1,0 +1,90 @@
+//! The identity feature set's configuration, as Node reads it.
+
+use ou_app::identity::{auth_config, first_account_setup_token, SETUP_TOKEN_LABEL};
+use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::HttpProtocol;
+use ou_config::EnvSource;
+
+use crate::support::{config, TestResult};
+
+fn operator_key() -> TokenSigningKey {
+    TokenSigningKey::from_encryption_secret(Some(concat!("an-operator-", "chosen-secret")))
+}
+
+#[test]
+fn sign_in_is_configured_from_node_s_environment() -> TestResult {
+    let previous = concat!("previous-", "secret");
+    let env = EnvSource::from_pairs([
+        ("HOST", "oneuptime.example.com"),
+        ("HTTP_PROTOCOL", "https"),
+        ("ENCRYPTION_SECRET_PREVIOUS", previous),
+        ("BILLING_ENABLED", "true"),
+        ("GOOGLE_SIGN_IN_CLIENT_ID", "google-id"),
+        ("GOOGLE_SIGN_IN_CLIENT_SECRET", "google-value"),
+        ("MICROSOFT_SIGN_IN_CLIENT_ID", "microsoft-id"),
+        ("MICROSOFT_SIGN_IN_CLIENT_SECRET", "microsoft-value"),
+    ]);
+    let key = operator_key();
+    let auth = auth_config(&config(&env)?, &env, &key);
+    assert_eq!(auth.protocol, HttpProtocol::Https);
+    assert_eq!(auth.encryption_secret, "secret");
+    assert_eq!(auth.previous_encryption_secret.as_deref(), Some(previous));
+    assert!(auth.is_billing_enabled);
+    assert_eq!(auth.token_signing_key.active_key(), key.active_key());
+    let google = auth.google_sign_in.ok_or("Google sign-in is configured")?;
+    assert_eq!(
+        google.redirect_uri,
+        "https://oneuptime.example.com/identity/google/callback"
+    );
+    let microsoft = auth
+        .microsoft_sign_in
+        .ok_or("Microsoft sign-in is configured")?;
+    assert_eq!(
+        microsoft.redirect_uri,
+        "https://oneuptime.example.com/identity/microsoft/callback"
+    );
+
+    let plain = EnvSource::from_pairs([("HOST", "localhost"), ("GOOGLE_SIGN_IN_CLIENT_ID", "id")]);
+    let auth = auth_config(&config(&plain)?, &plain, &key);
+    assert_eq!(auth.protocol, HttpProtocol::Http);
+    assert!(auth.google_sign_in.is_none());
+    assert!(auth.microsoft_sign_in.is_none());
+    Ok(())
+}
+
+#[test]
+fn the_first_account_s_setup_token_is_node_s() -> TestResult {
+    let key = operator_key();
+    let derived: String = key
+        .derive_key(SETUP_TOKEN_LABEL)
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let token = |pairs: &[(&str, &str)]| -> TestResult<Option<String>> {
+        let env = EnvSource::from_pairs(pairs.iter().copied());
+        Ok(first_account_setup_token(
+            &env,
+            &auth_config(&config(&env)?, &env, &key),
+        ))
+    };
+    assert_eq!(token(&[("BILLING_ENABLED", "true")])?, None);
+    assert_eq!(
+        token(&[("ONEUPTIME_SETUP_TOKEN", "  own-token  ")])?,
+        Some("own-token".into())
+    );
+    assert_eq!(token(&[])?, Some(derived.clone()));
+    assert_eq!(
+        token(&[(
+            "ONEUPTIME_SETUP_TOKEN",
+            "please-change-this-to-random-value"
+        )])?,
+        Some(derived.clone())
+    );
+    let long = "x".repeat(513);
+    assert_eq!(
+        token(&[("ONEUPTIME_SETUP_TOKEN", long.as_str())])?,
+        Some(derived)
+    );
+    Ok(())
+}

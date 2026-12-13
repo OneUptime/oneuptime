@@ -1112,6 +1112,20 @@ impl fmt::Debug for ApiReferenceEngine {
     }
 }
 
+/// The reference pages written in every language (Seo.ts's
+/// `TRANSLATED_REFERENCE_PAGES`): each is its own canonical page in each
+/// language. Any other page - a resource's, a data type's - names its English
+/// page canonical, and lists no alternates.
+pub const TRANSLATED_REFERENCE_PAGES: [&str; 7] = [
+    "introduction",
+    "authentication",
+    "pagination",
+    "errors",
+    "openapi",
+    "data-types",
+    "master-admin-apis",
+];
+
 const REFERENCE_PAGE_TEMPLATE: &str = r#"<!DOCTYPE html>
 <html lang="{{ lang }}" dir="{{ dir }}">
 <head>
@@ -1119,8 +1133,8 @@ const REFERENCE_PAGE_TEMPLATE: &str = r#"<!DOCTYPE html>
 <title>{{ title }} | OneUptime API Reference</title>
 <link rel="canonical" href="{{ canonical_url }}">
 {% for alt in hreflang_alternates %}<link rel="alternate" hreflang="{{ alt.code }}" href="{{ alt.href }}">
-{% endfor %}<link rel="alternate" hreflang="x-default" href="{{ x_default_url }}">
-</head>
+{% endfor %}{% if hreflang_alternates %}<link rel="alternate" hreflang="x-default" href="{{ x_default_url }}">
+{% endif %}</head>
 <body data-page="{{ page }}" data-billing="{{ is_billing_enabled }}">
 <nav aria-label="API Reference">
 <section data-section="featured">
@@ -1302,10 +1316,23 @@ impl ApiReferenceEngine {
                 (res.name.clone(), desc, Some(ex))
             };
 
-        let canonical_url = format!("{}/reference/{lang}/{page}", self.public_origin);
-        let x_default_url = format!("{}/reference/en/{page}", self.public_origin);
+        // Seo.ts: a page written in every language is its own canonical page
+        // in each, with the others as alternates; any other page's canonical
+        // is its English page, with no alternates.
+        let translated = TRANSLATED_REFERENCE_PAGES.contains(&page);
+        let canonical_lang = if translated && is_supported_docs_language(lang) {
+            lang
+        } else {
+            DEFAULT_DOCS_LANGUAGE
+        };
+        let canonical_url = format!("{}/reference/{canonical_lang}/{page}", self.public_origin);
+        let x_default_url = format!(
+            "{}/reference/{DEFAULT_DOCS_LANGUAGE}/{page}",
+            self.public_origin
+        );
         let hreflang_alternates: Vec<BTreeMap<&str, String>> = SUPPORTED_DOCS_LANGUAGES
             .iter()
+            .filter(|_| translated)
             .map(|l| {
                 BTreeMap::from([
                     ("code", l.code.to_string()),

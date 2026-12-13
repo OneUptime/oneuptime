@@ -1,0 +1,9 @@
+# The Rust app image in place of oneuptime/app, for Scripts/RustE2E/run.sh.
+# The image is distroless (no shell, no curl), so its health check is the
+# exec form of its own oneuptime-healthcheck, which asks /status/ready on
+# PORT as the base file's curl does.
+services:
+  app:
+    image: ${RUST_APP_IMAGE:?Scripts/RustE2E/run.sh sets RUST_APP_IMAGE}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]

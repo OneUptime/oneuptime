@@ -1,0 +1,351 @@
+//! The React frontends, served as Node's Frontend feature set serves them.
+
+use std::path::Path;
+
+use axum::http::{HeaderMap, HeaderValue, Method, Uri};
+use axum::response::Response;
+use http_body_util::BodyExt;
+use ou_app::frontend::env::FrontendEnvironment;
+use ou_app::frontend::{
+    is_sign_in_page_path, page_file, FirstAccount, Frontend, FrontendHost, FrontendSettings, Page,
+    NOINDEX_ROBOTS_DIRECTIVE, REGISTER_PAGE_PATH,
+};
+use ou_config::EnvSource;
+use sqlx::PgPool;
+
+use crate::support::{image, insert_unchecked, unreachable_pool, write, TestResult, PLACEHOLDER};
+
+#[test]
+fn the_pages_and_frontends_are_named_as_node_names_them() {
+    assert_eq!(page_file(false, false), "index.html");
+    assert_eq!(page_file(true, false), "index.gtm.html");
+    assert_eq!(page_file(false, true), "index.noindex.html");
+    assert_eq!(page_file(true, true), "index.gtm.noindex.html");
+    for path in [
+        "/accounts",
+        "/accounts/",
+        "/accounts/login",
+        "/accounts/login/",
+    ] {
+        assert!(is_sign_in_page_path(path), "{path}");
+    }
+    for path in ["/", "/accounts/register", "/dashboard"] {
+        assert!(!is_sign_in_page_path(path), "{path}");
+    }
+    let named: Vec<(&str, &str)> = Frontend::ALL
+        .iter()
+        .map(|frontend| (frontend.route_prefix(), frontend.folder()))
+        .collect();
+    assert_eq!(
+        named,
+        vec![
+            ("/accounts", "Accounts"),
+            ("/dashboard", "Dashboard"),
+            ("/admin", "AdminDashboard"),
+            ("/status-page", "StatusPage"),
+            ("/public-dashboard", "PublicDashboard"),
+        ]
+    );
+    assert_eq!(Page::read(Path::new("/nonexistent/index.html")), None);
+}
+
+async fn add_project(pool: &PgPool) -> TestResult {
+    insert_unchecked(
+        pool,
+        r#"INSERT INTO "Project" ("version", "name", "slug") VALUES (1, 'First', 'first')"#,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_server_waits_for_its_first_account_until_it_has_one() -> TestResult {
+    assert!(
+        !FirstAccount::new(unreachable_pool()?, false)
+            .is_waiting()
+            .await
+    );
+    assert!(
+        !FirstAccount::new(unreachable_pool()?, true)
+            .is_waiting()
+            .await
+    );
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let first = FirstAccount::new(pool.clone(), false);
+    assert!(first.is_waiting().await);
+    add_project(&pool).await?;
+    assert!(!first.is_waiting().await);
+    assert!(!first.is_waiting().await);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_environment_carries_the_stored_browser_push_key() -> TestResult {
+    let names = vec![
+        "VAPID_PUBLIC_KEY".to_string(),
+        "VAPID_PRIVATE_KEY".to_string(),
+        "HOST".to_string(),
+    ];
+    let configured = FrontendEnvironment::new(
+        &EnvSource::from_pairs([
+            ("VAPID_PUBLIC_KEY", "configured-public"),
+            ("VAPID_PRIVATE_KEY", concat!("configured-", "private")),
+            ("HOST", "localhost"),
+        ]),
+        &names,
+        unreachable_pool()?,
+    );
+    assert!(configured.script().await.contains("configured-public"));
+    let unread = FrontendEnvironment::new(&EnvSource::new(), &names, unreachable_pool()?);
+    assert!(!unread.inline_script().await.contains("VAPID_PUBLIC_KEY"));
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let none = FrontendEnvironment::new(&EnvSource::new(), &names, pool.clone());
+    assert!(!none.script().await.contains("VAPID_PUBLIC_KEY"));
+    sqlx::query(
+        r#"INSERT INTO "InstanceVapidKey" ("_id", "version", "publicKey", "privateKey")
+           VALUES ('00000000-0000-0000-0000-000000000000', 1, 'stored-public', 'stored-private')"#,
+    )
+    .execute(&pool)
+    .await?;
+    let stored = FrontendEnvironment::new(&EnvSource::new(), &names, pool);
+    let script = stored.inline_script().await;
+    assert!(script.contains("stored-public"));
+    assert!(!script.contains("stored-private"));
+    Ok(())
+}
+
+/// What a frontend answered.
+struct Sent {
+    status: u16,
+    headers: HeaderMap,
+    body: String,
+}
+
+impl Sent {
+    fn header(&self, name: &str) -> &str {
+        self.headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+    }
+}
+
+async fn sent(response: Option<Response>) -> TestResult<Option<Sent>> {
+    let Some(response) = response else {
+        return Ok(None);
+    };
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let body = response.into_body().collect().await?.to_bytes();
+    Ok(Some(Sent {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&body).to_string(),
+    }))
+}
+
+async fn ask(host: &FrontendHost, method: Method, uri: &str, on: &str) -> TestResult<Option<Sent>> {
+    let mut headers = HeaderMap::new();
+    headers.insert("host", HeaderValue::from_str(on)?);
+    let uri: Uri = uri.parse()?;
+    sent(host.answer(&method, &uri, &headers).await).await
+}
+
+fn host(root: &Path, pool: PgPool, billing: bool) -> FrontendHost {
+    FrontendHost::new(
+        FrontendSettings {
+            app_root: root.join("app"),
+            host: "oneuptime.example.com".into(),
+            billing_enabled: billing,
+            tag_manager: billing,
+        },
+        FrontendEnvironment::new(
+            &EnvSource::from_pairs([("HOST", "oneuptime.example.com")]),
+            &["HOST".to_string()],
+            pool.clone(),
+        ),
+        FirstAccount::new(pool, billing),
+    )
+}
+
+#[tokio::test]
+async fn each_frontend_is_served_as_node_serves_it() -> TestResult {
+    let files = image()?;
+    let root = files.path();
+    // A page without the environment's placeholder is sent as it is.
+    write(
+        root,
+        "app/FeatureSet/PublicDashboard/views/index.html",
+        "<html>no environment</html>",
+    )?;
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let frontends = host(root, pool.clone(), false);
+    assert!(frontends.missing_pages().is_empty());
+    let own = "oneuptime.example.com";
+    let other = "status.customer.com";
+
+    let first = ask(
+        &frontends,
+        Method::GET,
+        "/accounts/login?next=%2Fdashboard",
+        own,
+    )
+    .await?
+    .ok_or("answered")?;
+    assert_eq!(
+        (first.status, first.header("location")),
+        (302, "/accounts/register?next=%2Fdashboard")
+    );
+    let bare = ask(&frontends, Method::GET, "/accounts", own)
+        .await?
+        .ok_or("answered")?;
+    assert_eq!(bare.header("location"), REGISTER_PAGE_PATH);
+    add_project(&pool).await?;
+    let sign_in = ask(&frontends, Method::GET, "/accounts/login", own)
+        .await?
+        .ok_or("answered")?;
+    assert_eq!(sign_in.status, 200);
+    assert!(
+        sign_in.body.contains("<title>Accounts</title>") && !sign_in.body.contains(PLACEHOLDER)
+    );
+    assert!(sign_in.body.contains("window.process.env"));
+    assert!(sign_in.header("cache-control").contains("no-store"));
+
+    let bundle = ask(
+        &frontends,
+        Method::GET,
+        "/accounts/dist/Index-ABCD1234.js",
+        other,
+    )
+    .await?
+    .ok_or("answered")?;
+    assert_eq!(
+        (bundle.status, bundle.header("cache-control")),
+        (200, "public, max-age=31536000, immutable")
+    );
+    let env_js = ask(&frontends, Method::GET, "/dashboard/env.js", own)
+        .await?
+        .ok_or("answered")?;
+    assert_eq!(
+        (env_js.status, env_js.header("content-type")),
+        (200, "text/javascript")
+    );
+    assert_eq!(env_js.header("pragma"), "no-cache");
+    let missing = ask(
+        &frontends,
+        Method::GET,
+        "/dashboard/dist/Missing-ABCD1234.js",
+        own,
+    )
+    .await?
+    .ok_or("answered")?;
+    assert_eq!(
+        (missing.status, missing.header("cache-control")),
+        (404, "no-store")
+    );
+    let dashboard = ask(&frontends, Method::GET, "/dashboard/project/1", own)
+        .await?
+        .ok_or("answered")?;
+    assert!(dashboard.body.contains("<title>Dashboard</title>"));
+    assert_eq!(
+        ask(&frontends, Method::GET, "/dashboard/project/1", other)
+            .await?
+            .map(|s| s.status),
+        None
+    );
+    assert_eq!(
+        ask(&frontends, Method::POST, "/dashboard", own)
+            .await?
+            .map(|s| s.status),
+        None
+    );
+    let admin = ask(&frontends, Method::HEAD, "/admin", own)
+        .await?
+        .ok_or("answered")?;
+    assert_eq!(admin.status, 200);
+
+    let status_page = ask(&frontends, Method::GET, "/status-page/abc", other)
+        .await?
+        .ok_or("answered")?;
+    assert!(status_page.body.contains("StatusPage noindex"));
+    assert_eq!(status_page.header("x-robots-tag"), NOINDEX_ROBOTS_DIRECTIVE);
+    assert!(!status_page.header("content-security-policy").is_empty());
+    let public = ask(&frontends, Method::GET, "/public-dashboard/abc", other)
+        .await?
+        .ok_or("answered")?;
+    assert_eq!(
+        (public.body.as_str(), public.header("cache-control")),
+        ("<html>no environment</html>", "")
+    );
+
+    let manifest = ask(&frontends, Method::GET, "/manifest.json", own)
+        .await?
+        .ok_or("answered")?;
+    assert_eq!(
+        (manifest.status, manifest.header("cache-control")),
+        (200, "public, max-age=0")
+    );
+    let root_page = ask(&frontends, Method::GET, "/home/anything", own)
+        .await?
+        .ok_or("answered")?;
+    assert!(root_page.body.contains("<title>Dashboard</title>"));
+    assert_eq!(
+        ask(&frontends, Method::GET, "/accountsx", other)
+            .await?
+            .map(|s| s.status),
+        None
+    );
+    assert_eq!(
+        ask(&frontends, Method::GET, "/api/unknown", own)
+            .await?
+            .map(|s| s.status),
+        None
+    );
+    assert_eq!(
+        ask(&frontends, Method::GET, "/home/anything", other)
+            .await?
+            .map(|s| s.status),
+        None
+    );
+
+    // With billing, Tag Manager's pages are sent and the root is the website's.
+    let hosted = host(root, pool.clone(), true);
+    let tagged = ask(&hosted, Method::GET, "/accounts/login", own)
+        .await?
+        .ok_or("answered")?;
+    assert!(tagged.body.contains("<title>Accounts gtm</title>"));
+    let tagged_status = ask(&hosted, Method::GET, "/status-page/abc", own)
+        .await?
+        .ok_or("answered")?;
+    assert!(tagged_status.body.contains("StatusPage noindex"));
+    assert_eq!(
+        ask(&hosted, Method::GET, "/manifest.json", own)
+            .await?
+            .map(|s| s.status),
+        None
+    );
+
+    // An image without the pages serves none, and says which are missing.
+    let empty = tempfile::tempdir()?;
+    let bare_host = host(empty.path(), pool, false);
+    assert_eq!(bare_host.missing_pages().len(), 5);
+    assert_eq!(
+        ask(&bare_host, Method::GET, "/accounts/register", own)
+            .await?
+            .map(|s| s.status),
+        None
+    );
+    assert_eq!(
+        ask(&bare_host, Method::GET, "/somewhere", own)
+            .await?
+            .map(|s| s.status),
+        None
+    );
+    Ok(())
+}

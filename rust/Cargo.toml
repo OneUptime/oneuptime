@@ -44,6 +44,7 @@ members = [
     "crates/ou-codegen",
     "crates/ou-testkit",
     "crates/ou-setup",
+    "crates/ou-app",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
