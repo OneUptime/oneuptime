@@ -286,6 +286,27 @@ describe("SVG", () => {
       expect(isUnsafeSvg(svg)).toBe(false);
     },
   );
+
+  test.each([
+    [
+      "character references that only draw",
+      "<svg><text>&#169; 2026 &#x41;cme&#160;on top</text></svg>",
+    ],
+    [
+      "character references that stand for no character",
+      "<svg><text>&#xD800; &#1114112; &#; &#x; &#xffffffffff;</text></svg>",
+    ],
+    [
+      "a closing tag with a namespace prefix and nothing it closes",
+      "<svg><text>a</text></svg:text></svg>",
+    ],
+    [
+      "a namespace prefix on an element that only draws",
+      '<svg xmlns:svg="http://www.w3.org/2000/svg"><svg:rect width="1"/></svg>',
+    ],
+  ])("takes an SVG with %s", (_label: string, svg: string) => {
+    expect(isUnsafeSvg(svg)).toBe(false);
+  });
 });
 
 describe("parseStoredImage", () => {

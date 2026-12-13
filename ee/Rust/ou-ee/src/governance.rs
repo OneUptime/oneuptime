@@ -152,6 +152,12 @@ fn is_svg_text(bytes: &[u8]) -> bool {
 /// `javascript:` URIs, embedded HTML (`<html`, `<iframe`, `<object`, `<embed`), entity
 /// declarations (`<!ENTITY`) and stylesheets pulled in by `<?xml-stylesheet`.
 ///
+/// Read as Node's `isUnsafeSvg` reads it: as written, and with its character
+/// references (`&#97;`, `&#x61;`) read as the characters they stand for, so
+/// `href="jav&#x61;script:..."` is the `javascript:` link it is; a link without
+/// the tabs and line breaks a URL parser drops; and an element by its name
+/// after any namespace prefix, so `<svg:script>` is a script.
+///
 /// Deliberately stricter than Node's `isUnsafeSvg`, which it otherwise follows:
 /// - a NUL refuses the SVG: XML allows none, and an SVG in UTF-16 (its markup
 ///   NUL-separated) would hide a `<script>` from a check that reads UTF-8;
@@ -162,27 +168,80 @@ pub fn is_safe_svg(bytes: &[u8]) -> bool {
     if bytes.contains(&0) {
         return false;
     }
-    let lower = String::from_utf8_lossy(bytes).to_lowercase();
-    for forbidden in [
-        "<script",
-        "<foreignobject",
-        "<iframe",
-        "<object",
-        "<embed",
-        "<html",
-        "<body",
-        "javascript:",
-        "data:text/html",
-        // Entity expansion and external entities (`isUnsafeSvg`).
-        "<!entity",
-        // A stylesheet (CSS or XSLT) from anywhere (`isUnsafeSvg`).
-        "<?xml-stylesheet",
-    ] {
-        if lower.contains(forbidden) {
-            return false;
+    let text = String::from_utf8_lossy(bytes);
+    [
+        text.to_lowercase(),
+        decode_character_references(&text).to_lowercase(),
+    ]
+    .iter()
+    .all(|lower| !has_active_content(lower))
+}
+
+/// What an SVG may not hold anywhere in its lower-cased text, read as a link
+/// is read.
+const FORBIDDEN_SVG_PARTS: [&str; 4] = [
+    "javascript:",
+    "data:text/html",
+    // Entity expansion and external entities (`isUnsafeSvg`).
+    "<!entity",
+    // A stylesheet (CSS or XSLT) from anywhere (`isUnsafeSvg`).
+    "<?xml-stylesheet",
+];
+
+/// The elements an SVG may not hold, by their name after any namespace
+/// prefix; a name that starts with one counts.
+const FORBIDDEN_SVG_ELEMENTS: [&str; 7] = [
+    "script",
+    "foreignobject",
+    "iframe",
+    "object",
+    "embed",
+    "html",
+    "body",
+];
+
+/// Whether `lower`, an SVG's text in lower case, holds anything that does
+/// more than draw.
+fn has_active_content(lower: &str) -> bool {
+    // As a URL parser reads a link: it drops tabs and line breaks wherever
+    // they are.
+    let as_link: String = lower
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    FORBIDDEN_SVG_PARTS
+        .iter()
+        .any(|part| as_link.contains(part))
+        || has_forbidden_element(lower)
+        || has_event_handler(lower)
+}
+
+/// Whether `lower` has an element that is one of [`FORBIDDEN_SVG_ELEMENTS`],
+/// whatever its namespace prefix: `<svg:script>`, with the prefix bound to
+/// SVG's namespace, is as much a script element as `<script>`. Each
+/// character is read once.
+fn has_forbidden_element(lower: &str) -> bool {
+    let mut rest = lower;
+    while let Some(at) = rest.find('<') {
+        let after = &rest[at + 1..];
+        let end = after
+            .find([' ', '\t', '\n', '\r', '/', '>', '<'])
+            .unwrap_or(after.len());
+        let name = &after[..end];
+        let local_name = name.rsplit_once(':').map_or(name, |(_, local)| local);
+        if FORBIDDEN_SVG_ELEMENTS
+            .iter()
+            .any(|element| local_name.starts_with(element))
+        {
+            return true;
         }
+        rest = &after[end..];
     }
-    // Reject inline DOM event handler attributes (`on*=`)
+    false
+}
+
+/// Whether `lower` has an inline DOM event handler attribute (`on*=`).
+fn has_event_handler(lower: &str) -> bool {
     let bytes_lc = lower.as_bytes();
     for i in 0..bytes_lc.len().saturating_sub(3) {
         if bytes_lc[i] == b'o'
@@ -198,12 +257,55 @@ pub fn is_safe_svg(bytes: &[u8]) -> bool {
                     j += 1;
                 }
                 if bytes_lc.get(j) == Some(&b'=') {
-                    return false;
+                    return true;
                 }
             }
         }
     }
-    true
+    false
+}
+
+/// One past the largest Unicode code point.
+const CODE_POINT_LIMIT: u32 = 0x11_0000;
+
+/// `text` with its character references, decimal (`&#97;`) and hexadecimal
+/// (`&#x61;`), read as the characters they stand for, as an SVG's parser
+/// reads them in a value. The `;` that ends one may be left out, as HTML
+/// reads them; a reference to no Unicode scalar value (past U+10FFFF, or a
+/// surrogate) is left as written.
+fn decode_character_references(text: &str) -> String {
+    let mut decoded = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("&#") {
+        decoded.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        let (radix, digits) = match after.strip_prefix(['x', 'X']) {
+            Some(hex) => (16, hex),
+            None => (10, after),
+        };
+        let length = digits
+            .find(|c: char| !c.is_digit(radix))
+            .unwrap_or(digits.len());
+        let code_point = digits[..length]
+            .chars()
+            .filter_map(|c| c.to_digit(radix))
+            .fold(0_u32, |value, digit| {
+                (value * radix + digit).min(CODE_POINT_LIMIT)
+            });
+        match char::from_u32(code_point).filter(|_| length > 0) {
+            Some(character) => {
+                decoded.push(character);
+                let tail = &digits[length..];
+                rest = tail.strip_prefix(';').unwrap_or(tail);
+            }
+            None => {
+                decoded.push_str("&#");
+                rest = after;
+            }
+        }
+    }
+    decoded.push_str(rest);
+    decoded
 }
 
 /// Decodes and validates a `data:` image URL for logo/darkLogo (`allow_ico = false`, `<= 512 KiB`)

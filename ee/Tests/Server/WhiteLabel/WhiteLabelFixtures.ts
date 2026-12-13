@@ -70,6 +70,38 @@ export const UNSAFE_SVGS: ReadonlyArray<[string, string]> = [
     "a script in upper case",
     '<SVG xmlns="http://www.w3.org/2000/svg"><SCRIPT>alert(1)</SCRIPT></SVG>',
   ],
+  [
+    "a script element with a namespace prefix",
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg>',
+  ],
+  [
+    "embedded HTML with a namespace prefix",
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg"><s:foreignObject><div>x</div></s:foreignObject></svg>',
+  ],
+  [
+    "a javascript: link written with a hexadecimal character reference",
+    '<svg xmlns="http://www.w3.org/2000/svg"><a href="jav&#x61;script:alert(1)"><rect/></a></svg>',
+  ],
+  [
+    "a javascript: link written with decimal character references",
+    '<svg xmlns="http://www.w3.org/2000/svg"><a href="&#106;&#0000097;vascript:alert(1)"><rect/></a></svg>',
+  ],
+  [
+    "a javascript: link with its colon as a character reference",
+    '<svg xmlns="http://www.w3.org/2000/svg"><a href="JAVASCRIPT&#X3A;alert(1)"><rect/></a></svg>',
+  ],
+  [
+    "a javascript: link with a character reference that has no semicolon",
+    '<svg xmlns="http://www.w3.org/2000/svg"><a href="jav&#x61script:alert(1)"><rect/></a></svg>',
+  ],
+  [
+    "a javascript: link with a tab in it, as a character reference",
+    '<svg xmlns="http://www.w3.org/2000/svg"><a href="java&#9;script:alert(1)"><rect/></a></svg>',
+  ],
+  [
+    "a javascript: link with a line break in it",
+    '<svg xmlns="http://www.w3.org/2000/svg"><a href="java\nscript:alert(1)"><rect/></a></svg>',
+  ],
 ];
 
 export const toDataUrlOf: (type: string, bytes: Buffer | string) => string = (

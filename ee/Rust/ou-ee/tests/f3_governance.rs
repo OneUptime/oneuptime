@@ -357,6 +357,52 @@ fn svg_check_refuses_more_than_node_where_it_is_safer() -> TestResult {
     Ok(())
 }
 
+/// Node's `isUnsafeSvg` (`WhiteLabelImages.ts`, #13906) reads an element by
+/// its name after any namespace prefix, and a value with its character
+/// references read as the characters they stand for, a link without the tabs
+/// and line breaks a URL parser drops: the same SVGs as Node's tests.
+#[test]
+fn svgs_that_hide_a_script_behind_a_prefix_or_references_are_refused() -> TestResult {
+    let svg = |inside: &str| {
+        format!("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:svg=\"http://www.w3.org/2000/svg\">{inside}</svg>")
+    };
+    for refused in [
+        svg("<svg:script>alert(1)</svg:script>"),
+        svg("<s:foreignObject><div>x</div></s:foreignObject>"),
+        svg("<h:IFRAME src=\"x\"/>"),
+        svg("<a href=\"jav&#x61;script:alert(1)\"><rect/></a>"),
+        svg("<a href=\"&#106;&#0000097;vascript:alert(1)\"><rect/></a>"),
+        svg("<a href=\"JAVASCRIPT&#X3A;alert(1)\"><rect/></a>"),
+        svg("<a href=\"jav&#x61script:alert(1)\"><rect/></a>"),
+        svg("<a href=\"java&#9;script:alert(1)\"><rect/></a>"),
+        svg("<a href=\"java\nscript:alert(1)\"><rect/></a>"),
+        svg("<a href=\"data&#58;text/html,x\"/>"),
+    ] {
+        assert!(!is_safe_svg(refused.as_bytes()), "{refused}");
+        assert!(
+            validate_branding_image_data_url(&svg_data_url(&refused), false).is_err(),
+            "{refused}"
+        );
+    }
+    for taken in [
+        "<svg><text>&#169; 2026 &#x41;cme&#160;on top</text></svg>",
+        "<svg><text>&#xD800; &#1114112; &#; &#x; &#xffffffffff;</text></svg>",
+        "<svg><text>a</text></svg:text></svg>",
+        "<svg xmlns:svg=\"http://www.w3.org/2000/svg\"><svg:rect width=\"1\"/></svg>",
+    ] {
+        assert!(is_safe_svg(taken.as_bytes()), "{taken}");
+    }
+    assert_eq!(
+        validate_branding_image_data_url(
+            &svg_data_url("<svg><text>&#169; Acme</text></svg>"),
+            false
+        )?
+        .kind,
+        SniffedImageKind::Svg
+    );
+    Ok(())
+}
+
 fn svg_data_url_bytes(bytes: &[u8]) -> String {
     format!("data:image/svg+xml;base64,{}", BASE64_STD.encode(bytes))
 }
