@@ -1,5 +1,6 @@
-//! The memory limit counts what a script holds: every copy of a value that is
-//! alive, and nothing that has been dropped.
+//! The memory limit counts what a script holds: every value that is alive,
+//! what copies of a value share counted once, and nothing that has been
+//! dropped.
 
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::json;
@@ -23,27 +24,46 @@ fn ran_out_of_memory(result: &SandboxResult) -> bool {
         .is_some_and(|error| error.starts_with("Script memory limit exceeded ("))
 }
 
+const FOUR_MIB: usize = 4 * 1024 * 1024;
+
 #[tokio::test]
-async fn copies_of_a_value_count_towards_the_limit() {
-    // Reading `s` copies it, so the array holds twenty strings of 4 MiB:
-    // 80 MiB, past the 64 MiB limit. Only the 24 bytes of each slot used to
-    // be counted, so a short script could hold any number of copies.
+async fn copies_of_a_value_share_what_it_holds() {
+    // V8 holds a string once, however many variables and slots refer to it,
+    // and so does the interpreter: twenty copies of 4 MiB are 4 MiB, where
+    // each copy used to be a string of its own, 80 MiB past the 64 MiB limit
+    // (#14098).
     let copies = run(&format!(
         "const s = 'x'.repeat(4 * 1024 * 1024); const copies = [{}]; return copies.length;",
         vec!["s"; 20].join(", ")
     ))
     .await;
-    assert!(ran_out_of_memory(&copies), "{:?}", copies.script_error);
-    assert_eq!(copies.return_value, json!(null));
+    assert_eq!(copies.script_error, None);
+    assert_eq!(copies.return_value, json!(20));
+    assert!(
+        copies.peak_memory_bytes < 2 * FOUR_MIB,
+        "{}",
+        copies.peak_memory_bytes
+    );
 
-    // A closure keeps the scope it was made in, and every copy bound there.
+    // A closure keeps the scope it was made in, and the copy bound there.
     let closures = run("const s = 'x'.repeat(4 * 1024 * 1024); const keep = [];
          for (let i = 0; i < 20; i++) { const copy = s; keep.push(() => copy.length); }
          return keep.length;")
     .await;
-    assert!(ran_out_of_memory(&closures), "{:?}", closures.script_error);
+    assert_eq!(closures.script_error, None);
+    assert_eq!(closures.return_value, json!(20));
+    assert!(
+        closures.peak_memory_bytes < 2 * FOUR_MIB,
+        "{}",
+        closures.peak_memory_bytes
+    );
+}
 
-    // Iterating a string makes a string of each character.
+#[tokio::test]
+async fn each_character_iterated_is_a_string_of_its_own() {
+    // Iterating a string makes a string of each character, each in a slot
+    // and a holder of its own: 4 Mi of them are past the limit. V8, which
+    // keeps one string for each such character, takes this loop.
     let characters = run(
         "const s = 'x'.repeat(4 * 1024 * 1024); let n = 0; for (const c of s) { n++; } return n;",
     )

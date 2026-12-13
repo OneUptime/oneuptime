@@ -16,7 +16,7 @@ use crate::js::ast::{
 };
 use crate::js::axios;
 use crate::js::date;
-use crate::js::heap::{Tracked, OBJECT_ENTRY_BYTES};
+use crate::js::heap::{Shared, Tracked, OBJECT_ENTRY_BYTES};
 use crate::js::json;
 use crate::js::value::{
     check_nesting_at, string_to_number, Builtin, EnvFrame, HashData, HashInput, HashState,
@@ -728,7 +728,7 @@ impl Evaluator {
                 }
                 Expr::Ident(name) => EnvFrame::get(&env, name).ok_or_else(|| not_defined(name)),
                 Expr::Array(items) => {
-                    let mut out = Tracked::new(Vec::new());
+                    let mut out = Shared::new(Vec::new());
                     for item in items {
                         match item {
                             ArrayItem::Item(e) => {
@@ -746,12 +746,12 @@ impl Evaluator {
                     Ok(JsValue::Array(out))
                 }
                 Expr::Object(entries) => {
-                    let mut map = Tracked::new(BTreeMap::new());
+                    let mut map = Shared::new(BTreeMap::new());
                     for entry in entries {
                         match entry {
                             ObjEntry::Prop(k, e) => {
                                 let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
-                                map.edit(|map| map.insert(k.clone(), v));
+                                map.insert(k.clone(), v);
                             }
                             ObjEntry::Spread(e) => {
                                 // An array or string spreads its elements
@@ -1008,10 +1008,59 @@ impl Evaluator {
             None if op == AssignOp::Assign => JsValue::Undefined,
             _ => self.read_place(root, &keys, true, &env)?,
         };
+        // Added to a string, the string grows where it is.
+        if let (AssignOp::AddAssign, JsValue::String(text)) = (op, &current) {
+            let text = text.clone();
+            drop(current);
+            let added = self.eval_expr(value_expr, Arc::clone(&env), depth).await?;
+            return self.append_in_place(root, &keys, text, &added, &env);
+        }
         let next = self
             .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
             .await?;
         self.write_place(root, &keys, next.clone(), &env)?;
+        Ok(next)
+    }
+
+    /// `place += added` for a place that held `text`: `added` appended to
+    /// the string where it is, so that building a string piece by piece
+    /// does not copy it each time (a string another value shares is copied
+    /// first).
+    fn append_in_place(
+        &self,
+        root: &str,
+        keys: &[JsValue],
+        text: Shared<String>,
+        added: &JsValue,
+        env: &Arc<Mutex<EnvFrame>>,
+    ) -> Result<JsValue, SandboxError> {
+        let suffix = added.to_js_string();
+        // Room for the whole sum: a string that grows may move.
+        self.host
+            .memory
+            .ensure_room(text.len().saturating_add(suffix.len()))?;
+        let append =
+            |slot: Option<&mut JsValue>| match slot.and_then(|value| place_mut(value, keys)) {
+                Some(JsValue::String(place)) if Shared::ptr_eq(place, &text) => {
+                    // Let go of the copy read before: the place's string is
+                    // then its own, and grows where it is.
+                    drop(text);
+                    place.edit(|place| place.push_str(&suffix));
+                    Ok(JsValue::String(place.clone()))
+                }
+                // What was added put another value where the string was.
+                _ => Err(text),
+            };
+        let next = match EnvFrame::with_slot(env, root, append) {
+            Ok(next) => next,
+            // The sum is of the string read, as V8 adds them.
+            Err(text) => {
+                let next = self.apply_binary_op(BinOp::Add, &JsValue::String(text), added)?;
+                self.write_place(root, keys, next.clone(), env)?;
+                next
+            }
+        };
+        self.host.memory.check()?;
         Ok(next)
     }
 
@@ -1102,14 +1151,16 @@ impl Evaluator {
         match value {
             JsValue::Object(map) => {
                 let name = key.to_js_string();
-                map.edit(|map| match map.get_mut(&name) {
-                    Some(child) => self.write_within(child, rest, next),
-                    None if rest.is_empty() => {
+                if let Some(child) = map.entry_mut(&name) {
+                    return self.write_within(child, rest, next);
+                }
+                match rest.first() {
+                    None => {
                         map.insert(name, next);
                         Ok(())
                     }
-                    None => Err(cannot_set(&JsValue::Undefined, &rest[0])),
-                })
+                    Some(first) => Err(cannot_set(&JsValue::Undefined, first)),
+                }
             }
             JsValue::Array(items) => {
                 // Other properties of an array are not kept.
@@ -1435,9 +1486,13 @@ impl Evaluator {
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
         let fn_env = EnvFrame::child(Arc::clone(&func.closure));
-        for (idx, (param_name, default_expr)) in func.params.iter().enumerate() {
-            let val = match args.get(idx) {
-                Some(v) if !matches!(v, JsValue::Undefined) => v.clone(),
+        // Each argument is moved into its parameter, which is then its only
+        // holder: a function that changes an argument it was given (a
+        // `reduce` callback adding to its accumulator) changes it in place.
+        let mut args = args.into_iter();
+        for (param_name, default_expr) in func.params.iter() {
+            let val = match args.next() {
+                Some(v) if !matches!(v, JsValue::Undefined) => v,
                 _ => match default_expr {
                     Some(def) => self.eval_expr(def, Arc::clone(&fn_env), depth + 1).await?,
                     None => JsValue::Undefined,
@@ -1584,23 +1639,25 @@ impl Evaluator {
             JsValue::Bytes(_) => {
                 self.call_bytes_method(&target, method, Callee::Method(object_expr, method))
             }
-            JsValue::Array(arr) => {
-                let mut items = arr.into_inner();
-                let mut mutated = false;
-                let res = self
-                    .call_array_method(
-                        &mut items,
-                        method,
-                        args,
-                        &mut mutated,
-                        depth,
-                        Callee::Method(object_expr, method),
-                    )
-                    .await?;
-                if let (true, Some((root, keys))) = (mutated, place) {
-                    self.write_place(root, keys, JsValue::array(items), &env)?;
+            JsValue::Array(mut arr) if CHANGING_ARRAY_METHODS.contains(&method) => match place {
+                // The array is changed where it is, as JavaScript changes the
+                // array itself.
+                Some((root, keys)) => {
+                    self.change_array_in_place(root, keys, arr, method, args, &env)
                 }
-                Ok(res)
+                // An array in no variable: only what the method returns is
+                // seen of the change.
+                None => self.change_array(&mut arr, method, args),
+            },
+            JsValue::Array(arr) => {
+                self.call_array_method(
+                    &arr,
+                    method,
+                    args,
+                    depth,
+                    Callee::Method(object_expr, method),
+                )
+                .await
             }
             JsValue::Object(map) => {
                 if let Some(JsValue::Function(func)) = map.get(method) {
@@ -1916,7 +1973,7 @@ impl Evaluator {
                     if let Some(map_fn) = &map_fn {
                         callback(Some(map_fn))?;
                     }
-                    let mut items = match source {
+                    let items: Vec<JsValue> = match source {
                         JsValue::Null | JsValue::Undefined => {
                             return Err(not_iterable_value(&source));
                         }
@@ -1945,13 +2002,11 @@ impl Evaluator {
                     };
                     match map_fn {
                         Some(map_fn) => {
-                            let mut mutated = false;
                             // Boxed: the map function may call back into here.
                             Box::pin(self.call_array_method(
-                                &mut items,
+                                &items,
                                 "map",
                                 vec![map_fn],
-                                &mut mutated,
                                 depth,
                                 callee,
                             ))
@@ -2318,12 +2373,14 @@ impl Evaluator {
         Ok(s.chars().map(|c| JsValue::string(c.to_string())).collect())
     }
 
-    /// Fails unless `count` new strings of `bytes` characters in all, and the
-    /// array slots holding them, fit in the memory limit.
+    /// Fails unless `count` new strings of `bytes` characters in all, each
+    /// in its holder, and the array slots holding them, fit in the memory
+    /// limit.
     fn ensure_room_for_strings(&self, bytes: usize, count: usize) -> Result<(), SandboxError> {
+        let each = size_of::<JsValue>().saturating_add(Tracked::<String>::HOLDER_BYTES);
         self.host
             .memory
-            .ensure_room(bytes.saturating_add(count.saturating_mul(size_of::<JsValue>())))
+            .ensure_room(bytes.saturating_add(count.saturating_mul(each)))
     }
 
     fn call_string_method(
@@ -2444,28 +2501,69 @@ impl Evaluator {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn call_array_method(
+    /// Changes `arr`, the array read at `root[k1][k2]...`, by `method` (one
+    /// of [`CHANGING_ARRAY_METHODS`]) where it is, as JavaScript changes the
+    /// array itself: pushing onto an array does not copy it.
+    fn change_array_in_place(
         &self,
-        arr: &mut Vec<JsValue>,
+        root: &str,
+        keys: &[JsValue],
+        arr: Shared<Vec<JsValue>>,
         method: &str,
         args: Vec<JsValue>,
-        mutated: &mut bool,
+        env: &Arc<Mutex<EnvFrame>>,
+    ) -> Result<JsValue, SandboxError> {
+        // What is pushed sits one level below the array.
+        for value in &args {
+            check_nesting_at(value, keys.len().saturating_add(1))?;
+        }
+        let change = |slot: Option<&mut JsValue>| {
+            let mut arr = arr;
+            match slot.and_then(|value| place_mut(value, keys)) {
+                Some(JsValue::Array(place)) if Shared::ptr_eq(place, &arr) => {
+                    // Let go of the copy read before: the place's array is
+                    // then its own, and is changed without being copied.
+                    drop(arr);
+                    self.change_array(place, method, args)
+                }
+                // The arguments put another value where the array was: the
+                // array read changes, as V8 changes it, where nothing holds
+                // it any more.
+                _ => self.change_array(&mut arr, method, args),
+            }
+        };
+        let changed = EnvFrame::with_slot(env, root, change)?;
+        self.host.memory.check()?;
+        Ok(changed)
+    }
+
+    /// Changes `arr` by `method`, one of [`CHANGING_ARRAY_METHODS`].
+    fn change_array(
+        &self,
+        arr: &mut Shared<Vec<JsValue>>,
+        method: &str,
+        args: Vec<JsValue>,
+    ) -> Result<JsValue, SandboxError> {
+        Ok(match method {
+            "push" => JsValue::Number(arr.push_all(args) as f64),
+            "pop" => arr.edit(Vec::pop).unwrap_or(JsValue::Undefined),
+            // "reverse": the array, reversed.
+            _ => {
+                arr.edit(|items| items.reverse());
+                JsValue::Array(arr.clone())
+            }
+        })
+    }
+
+    async fn call_array_method(
+        &self,
+        arr: &[JsValue],
+        method: &str,
+        args: Vec<JsValue>,
         depth: usize,
         callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
         match method {
-            "push" => {
-                for v in args {
-                    arr.push(v);
-                }
-                *mutated = true;
-                Ok(JsValue::Number(arr.len() as f64))
-            }
-            "pop" => {
-                *mutated = true;
-                Ok(arr.pop().unwrap_or(JsValue::Undefined))
-            }
             "join" => {
                 let sep = args
                     .first()
@@ -2511,10 +2609,10 @@ impl Evaluator {
                 Ok(JsValue::array(slice))
             }
             "concat" => {
-                let mut out = arr.clone();
+                let mut out = arr.to_vec();
                 for a in args {
                     match a {
-                        JsValue::Array(items) => out.extend(items.into_inner()),
+                        JsValue::Array(items) => out.extend(items.iter().cloned()),
                         other => out.push(other),
                     }
                 }
@@ -2522,11 +2620,6 @@ impl Evaluator {
                     .memory
                     .ensure_room(out.len().saturating_mul(size_of::<JsValue>()))?;
                 Ok(JsValue::array(out))
-            }
-            "reverse" => {
-                arr.reverse();
-                *mutated = true;
-                Ok(JsValue::array(arr.clone()))
             }
             "flat" => {
                 // As deep as asked, 1 if not; NaN and below 1 not at all.
@@ -3130,6 +3223,24 @@ pub(crate) fn place_of(expr: &Expr) -> Option<(&str, Vec<PlaceStep<'_>>)> {
         }
         _ => None,
     }
+}
+
+/// The array methods that change the array they are called on.
+const CHANGING_ARRAY_METHODS: [&str; 3] = ["push", "pop", "reverse"];
+
+/// The value at `value[k1][k2]...`, to change in place: each object or array
+/// on the way becomes its holder's own (see [`Shared`]). `None` if a key
+/// names nothing there.
+fn place_mut<'v>(value: &'v mut JsValue, keys: &[JsValue]) -> Option<&'v mut JsValue> {
+    let Some((key, rest)) = keys.split_first() else {
+        return Some(value);
+    };
+    let child = match value {
+        JsValue::Object(map) => map.entry_mut(&key.to_js_string()),
+        JsValue::Array(items) => items.item_mut(array_index(key)?),
+        _ => None,
+    }?;
+    place_mut(child, rest)
 }
 
 /// V8's error for assigning to what is no variable, property or element.

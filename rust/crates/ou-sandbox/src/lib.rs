@@ -56,9 +56,11 @@ pub struct SandboxOptions {
     pub script_timeout_ms: u64,
     /// Optional remaining workflow budget in milliseconds (`min(script, remaining)` applies).
     pub remaining_workflow_ms: Option<u64>,
-    /// Maximum interpreter instruction/step fuel budget.
+    /// Maximum interpreter instruction/step fuel budget (`u64::MAX`: none).
     pub fuel_limit: u64,
-    /// Per-invocation heap memory ceiling in bytes (`32..=64 MiB` in production).
+    /// Per-invocation heap memory ceiling in bytes: `32..=64 MiB` for a
+    /// workflow's or a monitor's script (ADR-004); a Runner's JavaScript
+    /// step has Node's 128 MiB.
     pub memory_limit_bytes: usize,
     /// SSRF policy applied by the default `PinnedHttpBridge`.
     pub http_policy: SsrfPolicy,

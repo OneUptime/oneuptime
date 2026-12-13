@@ -7,7 +7,7 @@
 use crate::error::SandboxError;
 use crate::host::MemoryTracker;
 use crate::http_bridge::SanitizedAxiosConfig;
-use crate::js::heap::Tracked;
+use crate::js::heap::Shared;
 use crate::js::json::{self, ParseError};
 use crate::js::value::JsValue;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -131,7 +131,7 @@ pub fn response_data(
         text.replace_range(..'\u{feff}'.len_utf8(), "");
     }
     // Held while it is read, as the script's own text would be.
-    let text = Tracked::new(text);
+    let text = Shared::new(text);
     let parse_json = response_type == Some("json")
         || (config.forced_json_parsing && response_type.is_none_or(str::is_empty));
     if parse_json && !text.is_empty() {

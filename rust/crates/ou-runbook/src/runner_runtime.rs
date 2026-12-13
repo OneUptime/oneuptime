@@ -1373,15 +1373,21 @@ const OWN_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT: &str = " A JavaScript step rea
 /// The same, on a global Runner (`GLOBAL_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT`).
 const GLOBAL_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT: &str = " Global Runners reach the internet only, and so do JavaScript steps on your own Runners. Use a Bash step on one of your own Runners to call an address on your network.";
 
+/// The memory a JavaScript step may hold: Node's isolate's
+/// (`new ivm.Isolate({ memoryLimit: 128 })`, in MiB).
+const JAVASCRIPT_STEP_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
+
 /// The JavaScript step as Node's Runner runs one (`runJavaScriptLocally`,
 /// `getJavaScriptSandboxPolicy`, `getJavaScriptStepOutcome`): the script in
-/// the `ou-sandbox` interpreter, which reaches public addresses only, a
-/// refusal of a private network address saying what does reach one (a
-/// global Runner's errors say no more than that a target could not be
-/// reached, never what DNS answered); its `console.log` lines and, when it
-/// returned a value, null included, "Return: " and the value (text as it
-/// is, anything else as indented JSON) as the output, cut to
-/// `MAX_BASH_OUTPUT_BYTES`; what it threw as the error, the output kept.
+/// the `ou-sandbox` interpreter, bounded as Node bounds it by the step's
+/// timeout and 128 MiB, with no limit on how many statements it runs; it
+/// reaches public addresses only, a refusal of a private network address
+/// saying what does reach one (a global Runner's errors say no more than
+/// that a target could not be reached, never what DNS answered); its
+/// `console.log` lines and, when it returned a value, null included,
+/// "Return: " and the value (text as it is, anything else as indented JSON)
+/// as the output, cut to `MAX_BASH_OUTPUT_BYTES`; what it threw as the
+/// error, the output kept.
 #[derive(Debug, Default)]
 pub struct DefaultJsStepEvaluator;
 
@@ -1402,6 +1408,8 @@ impl JsStepEvaluator for DefaultJsStepEvaluator {
         let options = SandboxOptions {
             args: args.clone(),
             script_timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            fuel_limit: u64::MAX,
+            memory_limit_bytes: JAVASCRIPT_STEP_MEMORY_LIMIT_BYTES,
             http_policy: SsrfPolicy {
                 opaque_errors: is_global_runner,
                 ..SsrfPolicy::default()

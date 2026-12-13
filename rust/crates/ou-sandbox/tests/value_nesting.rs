@@ -52,3 +52,20 @@ async fn values_nested_up_to_the_limit_work_and_the_error_can_be_caught() {
         json!([1000, "Value nesting exceeds the maximum depth (1000) / 999"])
     );
 }
+
+#[tokio::test]
+async fn a_value_made_in_one_go_is_walked_to_see_how_deep_it_nests() {
+    // JSON.parse makes a value nested 1,000 deep at once. One level down, in
+    // a property, it is past the limit, as an `a = [a]` loop's value would
+    // be. V8 keeps it ("kept").
+    let result = run_unbounded(
+        "const text = '['.repeat(1000) + ']'.repeat(1000); const o = {};
+         try { o.deep = JSON.parse(text); } catch (e) { return e.message; } return 'kept';",
+    )
+    .await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(
+        result.return_value,
+        json!("Value nesting exceeds the maximum depth (1000)")
+    );
+}
