@@ -1,5 +1,6 @@
 //! Runtime value representation and ECMAScript coercions for `ou-sandbox`.
 
+use crate::crypto_host::Hasher;
 use crate::error::SandboxError;
 use crate::host::{MemoryTracker, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::js::ast::{Expr, Stmt};
@@ -459,12 +460,54 @@ pub enum NativeHandle {
 /// checked only when `digest` hands it to the host.
 #[derive(Debug)]
 pub struct HashState {
-    /// The algorithm's name, as given.
-    pub algorithm: String,
-    /// An HMAC's key, as given; `None` for a hash.
+    /// An HMAC's key, as given; `None` for a hash. The host's size limit
+    /// counts it.
     pub key: Option<HashInput>,
-    /// What `update` was last given (the shim keeps only that).
-    pub data: Mutex<HashInput>,
+    /// Every chunk `update` was given, in order.
+    pub data: Mutex<HashData>,
+}
+
+/// What a hash's `update` calls gave it, as VMRunner's host hashes them: in
+/// turn, every one (#13960: the shim once kept the last one only). Each
+/// chunk goes into the hasher as it comes, so none is held. The host's size
+/// limit counts their length across them all, in UTF-16 code units, and the
+/// digest fails on the first chunk Node's crypto refuses.
+#[derive(Debug)]
+pub struct HashData {
+    /// The hasher, or why the host's crypto refuses the algorithm or key.
+    pub hasher: Result<Hasher, SandboxError>,
+    /// The chunks' length in UTF-16 code units, every chunk counted.
+    pub units: usize,
+    /// The first chunk Node's crypto refuses, as its TypeError says it
+    /// received it.
+    pub refused: Option<String>,
+}
+
+impl HashData {
+    /// No chunk yet, for `hasher`.
+    pub fn new(hasher: Result<Hasher, SandboxError>) -> Self {
+        Self {
+            hasher,
+            units: 0,
+            refused: None,
+        }
+    }
+
+    /// Takes the next chunk `update` was given.
+    pub fn append(&mut self, chunk: &JsValue) {
+        let (bytes, units): (&[u8], usize) = match chunk {
+            JsValue::String(text) => (text.as_bytes(), text.encode_utf16().count()),
+            JsValue::Bytes(bytes) => (bytes, bytes.len()),
+            other => {
+                self.refused.get_or_insert_with(|| received_type(other));
+                return;
+            }
+        };
+        self.units = self.units.saturating_add(units);
+        if let (None, Ok(hasher)) = (&self.refused, &mut self.hasher) {
+            hasher.update(bytes);
+        }
+    }
 }
 
 /// The data or key a hash or HMAC is given, as VMRunner's host crypto takes
@@ -489,11 +532,6 @@ impl HashInput {
             JsValue::Bytes(bytes) => Self::Text(Tracked::new(bytes.to_vec()), bytes.len()),
             other => Self::Refused(received_type(other)),
         }
-    }
-
-    /// The empty string, which the shim starts from.
-    pub fn empty() -> Self {
-        Self::Text(Tracked::new(Vec::new()), 0)
     }
 }
 

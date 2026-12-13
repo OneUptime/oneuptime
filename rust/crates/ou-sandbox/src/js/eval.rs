@@ -2,8 +2,8 @@
 //! memory budgets, recursion limits, and host capability bridges.
 
 use crate::crypto_host::{
-    compute_hash_bytes, compute_hmac_bytes, random_bytes, random_bytes_size_error, random_int,
-    random_uuid, HashAlgorithm, MAX_CRYPTO_INPUT_CHARS, MAX_RANDOM_BYTES,
+    random_bytes, random_bytes_size_error, random_int, random_uuid, HashAlgorithm, Hasher,
+    MAX_CRYPTO_INPUT_CHARS, MAX_RANDOM_BYTES,
 };
 use crate::error::SandboxError;
 use crate::host::{HostRuntime, MAX_LOG_MESSAGE_CHARACTERS};
@@ -19,8 +19,8 @@ use crate::js::date;
 use crate::js::heap::{Tracked, OBJECT_ENTRY_BYTES};
 use crate::js::json;
 use crate::js::value::{
-    check_nesting_at, string_to_number, Builtin, EnvFrame, HashInput, HashState, JsFunction,
-    JsValue, NativeHandle,
+    check_nesting_at, string_to_number, Builtin, EnvFrame, HashData, HashInput, HashState,
+    JsFunction, JsValue, NativeHandle,
 };
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -1706,10 +1706,11 @@ impl Evaluator {
                 "createHash" | "createHmac" => {
                     let key = (method == "createHmac")
                         .then(|| HashInput::of(args.get(1).unwrap_or(&JsValue::Undefined)));
+                    let algorithm = args.first().unwrap_or(&JsValue::Undefined).to_js_string();
+                    let hasher = host_hasher(&algorithm, key.as_ref());
                     Ok(JsValue::Native(NativeHandle::Hash(Arc::new(HashState {
-                        algorithm: args.first().unwrap_or(&JsValue::Undefined).to_js_string(),
                         key,
-                        data: Mutex::new(HashInput::empty()),
+                        data: Mutex::new(HashData::new(hasher)),
                     }))))
                 }
                 // The host reads the size as `Number(String(size))` when the
@@ -1734,14 +1735,16 @@ impl Evaluator {
                 _ => Err(callee.not_a_function()),
             },
             NativeHandle::Hash(state) => match method {
-                // The shim keeps what `update` was last given.
+                // The shim keeps every chunk, hashed in turn by the digest.
                 "update" => {
-                    *state.data.lock() = HashInput::of(args.first().unwrap_or(&JsValue::Undefined));
+                    state
+                        .data
+                        .lock()
+                        .append(args.first().unwrap_or(&JsValue::Undefined));
                     Ok(JsValue::Native(handle.clone()))
                 }
                 "digest" => {
-                    let digest =
-                        host_digest(&state.algorithm, state.key.as_ref(), &state.data.lock())?;
+                    let digest = host_digest(state.key.as_ref(), &state.data.lock())?;
                     Ok(digest_value(digest, args.first()))
                 }
                 _ => Err(callee.not_a_function()),
@@ -2785,35 +2788,16 @@ fn not_iterable(expr: &Expr) -> SandboxError {
     SandboxError::RuntimeError(format!("TypeError: {message}"))
 }
 
-/// The digest VMRunner's host makes of `data` (`hostCrypto`), with `key` for
-/// an HMAC, checking what it is given in the host's order: its size limit,
-/// then the algorithm and the key and data as Node's crypto takes them.
-fn host_digest(
-    algorithm: &str,
-    key: Option<&HashInput>,
-    data: &HashInput,
-) -> Result<Vec<u8>, SandboxError> {
-    let kind = if key.is_some() {
-        "createHmac"
-    } else {
-        "createHash"
-    };
-    let too_long = |input: &HashInput| matches!(input, HashInput::Text(_, units) if *units > MAX_CRYPTO_INPUT_CHARS);
-    if key.is_some_and(too_long) || too_long(data) {
-        return Err(SandboxError::RuntimeError(format!(
-            "crypto.{kind} input exceeds maximum allowed size ({MAX_CRYPTO_INPUT_CHARS} characters)."
-        )));
-    }
-    let data_types = "Buffer, TypedArray, or DataView";
+/// The hasher for a hash (no `key`) or an HMAC, as the host's crypto makes
+/// one when the digest is asked for: Node's error for an algorithm or a key
+/// it refuses, the key's first.
+fn host_hasher(algorithm: &str, key: Option<&HashInput>) -> Result<Hasher, SandboxError> {
     match key {
         None => {
             let algorithm = HashAlgorithm::parse(algorithm).map_err(|_| {
                 SandboxError::RuntimeError("Digest method not supported".to_string())
             })?;
-            Ok(compute_hash_bytes(
-                algorithm,
-                taken(data, "data", data_types)?,
-            ))
+            Ok(Hasher::hash(algorithm))
         }
         Some(key) => {
             let key = taken(
@@ -2824,8 +2808,34 @@ fn host_digest(
             let algorithm = HashAlgorithm::parse(algorithm).map_err(|_| {
                 SandboxError::RuntimeError(format!("TypeError: Invalid digest: {algorithm}"))
             })?;
-            compute_hmac_bytes(algorithm, key, taken(data, "data", data_types)?)
+            Hasher::hmac(algorithm, key)
         }
+    }
+}
+
+/// The digest VMRunner's host makes of every chunk a hash was given: the
+/// size limit first, across the key and all the chunks, then the algorithm
+/// and key, then the first chunk Node's crypto refuses.
+fn host_digest(key: Option<&HashInput>, data: &HashData) -> Result<Vec<u8>, SandboxError> {
+    let kind = if key.is_some() {
+        "createHmac"
+    } else {
+        "createHash"
+    };
+    let too_long = |input: &HashInput| matches!(input, HashInput::Text(_, units) if *units > MAX_CRYPTO_INPUT_CHARS);
+    if key.is_some_and(too_long) || data.units > MAX_CRYPTO_INPUT_CHARS {
+        return Err(SandboxError::RuntimeError(format!(
+            "crypto.{kind} input exceeds maximum allowed size ({MAX_CRYPTO_INPUT_CHARS} characters)."
+        )));
+    }
+    let hasher = data.hasher.as_ref().map_err(Clone::clone)?;
+    match &data.refused {
+        Some(received) => Err(refused_argument(
+            "data",
+            "Buffer, TypedArray, or DataView",
+            received,
+        )),
+        None => Ok(hasher.clone().finish()),
     }
 }
 
@@ -2834,10 +2844,15 @@ fn host_digest(
 fn taken<'a>(input: &'a HashInput, argument: &str, types: &str) -> Result<&'a [u8], SandboxError> {
     match input {
         HashInput::Text(bytes, _) => Ok(bytes),
-        HashInput::Refused(received) => Err(SandboxError::RuntimeError(format!(
-            "TypeError: The \"{argument}\" argument must be of type string or an instance of {types}. Received {received}"
-        ))),
+        HashInput::Refused(received) => Err(refused_argument(argument, types, received)),
     }
+}
+
+/// Node's ERR_INVALID_ARG_TYPE for a hash's data or key.
+fn refused_argument(argument: &str, types: &str, received: &str) -> SandboxError {
+    SandboxError::RuntimeError(format!(
+        "TypeError: The \"{argument}\" argument must be of type string or an instance of {types}. Received {received}"
+    ))
 }
 
 /// A digest as Node's `digest(encoding)` writes it: a string in a Buffer

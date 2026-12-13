@@ -134,6 +134,9 @@ export default class VMRunner {
 
     const pendingHostTimeouts: Set<ReturnType<typeof global.setTimeout>> =
       new Set<ReturnType<typeof global.setTimeout>>();
+    // The script's setTimeout and sleep timers, which the timer cap counts.
+    const pendingSleepTimeouts: Set<ReturnType<typeof global.setTimeout>> =
+      new Set<ReturnType<typeof global.setTimeout>>();
     const pendingAxiosControllers: Set<AbortController> =
       new Set<AbortController>();
     let acceptingHostOperations: boolean = true;
@@ -1083,45 +1086,88 @@ export default class VMRunner {
       // crypto (createHash, createHmac, randomBytes, randomUUID, randomInt)
       const MAX_SANDBOX_RANDOM_BYTES: number = 1_000_000;
       const MAX_SANDBOX_CRYPTO_INPUT_CHARS: number = 10 * 1024 * 1024;
+
+      /*
+       * What a hash's update() calls gave it, every chunk in order (#13960):
+       * the shim used to keep the last one only. The size limit counts the
+       * text across them all.
+       */
+      const textLength: (value: unknown) => number = (
+        value: unknown,
+      ): number => {
+        return typeof value === "string" ? value.length : 0;
+      };
+      const chunksOf: (inputChunks: unknown) => Array<unknown> = (
+        inputChunks: unknown,
+      ): Array<unknown> => {
+        return Array.isArray(inputChunks) ? inputChunks : [inputChunks];
+      };
+      const totalTextLength: (chunks: Array<unknown>) => number = (
+        chunks: Array<unknown>,
+      ): number => {
+        let characters: number = 0;
+        for (const chunk of chunks) {
+          characters += textLength(chunk);
+        }
+        return characters;
+      };
+
       const cryptoCallback: ivm.Callback<
-        (op: string, ...args: string[]) => string
+        (op: string, ...args: Array<unknown>) => string
       > = new ivm.Callback(
-        (op: string, ...args: string[]): string => {
+        (op: string, ...args: Array<unknown>): string => {
           switch (op) {
             case "createHash": {
-              const [algorithm, inputData, encoding] = args;
-              if (
-                typeof inputData === "string" &&
-                inputData.length > MAX_SANDBOX_CRYPTO_INPUT_CHARS
-              ) {
+              const [algorithm, inputChunks, encoding] = args as [
+                string,
+                unknown,
+                string | undefined,
+              ];
+              const chunks: Array<unknown> = chunksOf(inputChunks);
+              if (totalTextLength(chunks) > MAX_SANDBOX_CRYPTO_INPUT_CHARS) {
                 throw new Error(
                   `crypto.createHash input exceeds maximum allowed size (${MAX_SANDBOX_CRYPTO_INPUT_CHARS} characters).`,
                 );
               }
-              return crypto
-                .createHash(algorithm!)
-                .update(inputData!)
-                .digest((encoding as crypto.BinaryToTextEncoding) || "hex");
+              const hash: crypto.Hash = crypto.createHash(algorithm);
+              for (const chunk of chunks) {
+                // Node's crypto refuses a chunk of any other type itself.
+                hash.update(chunk as string | NodeJS.ArrayBufferView);
+              }
+              return hash.digest(
+                (encoding as crypto.BinaryToTextEncoding) || "hex",
+              );
             }
             case "createHmac": {
-              const [algorithm, key, inputData, encoding] = args;
+              const [algorithm, key, inputChunks, encoding] = args as [
+                string,
+                unknown,
+                unknown,
+                string | undefined,
+              ];
+              const chunks: Array<unknown> = chunksOf(inputChunks);
               if (
-                (typeof key === "string" &&
-                  key.length > MAX_SANDBOX_CRYPTO_INPUT_CHARS) ||
-                (typeof inputData === "string" &&
-                  inputData.length > MAX_SANDBOX_CRYPTO_INPUT_CHARS)
+                textLength(key) > MAX_SANDBOX_CRYPTO_INPUT_CHARS ||
+                totalTextLength(chunks) > MAX_SANDBOX_CRYPTO_INPUT_CHARS
               ) {
                 throw new Error(
                   `crypto.createHmac input exceeds maximum allowed size (${MAX_SANDBOX_CRYPTO_INPUT_CHARS} characters).`,
                 );
               }
-              return crypto
-                .createHmac(algorithm!, key!)
-                .update(inputData!)
-                .digest((encoding as crypto.BinaryToTextEncoding) || "hex");
+              const hmac: crypto.Hmac = crypto.createHmac(
+                algorithm,
+                key as crypto.BinaryLike,
+              );
+              for (const chunk of chunks) {
+                // Node's crypto refuses a chunk of any other type itself.
+                hmac.update(chunk as string | NodeJS.ArrayBufferView);
+              }
+              return hmac.digest(
+                (encoding as crypto.BinaryToTextEncoding) || "hex",
+              );
             }
             case "randomBytes": {
-              const [size] = args;
+              const [size] = args as [string];
               const parsedSize: number = Number(size);
               if (
                 !Number.isInteger(parsedSize) ||
@@ -1138,7 +1184,7 @@ export default class VMRunner {
               return crypto.randomUUID();
             }
             case "randomInt": {
-              const [min, max] = args;
+              const [min, max] = args as [string, string];
               return String(crypto.randomInt(parseInt(min!), parseInt(max!)));
             }
             default:
@@ -1156,14 +1202,15 @@ export default class VMRunner {
         delete globalThis.__oneuptimeHostCryptoCallback;
 
         const sandboxCrypto = {
+          // Every chunk update() is given, hashed in turn when the digest is made.
           createHash: (algorithm) => ({
-            _alg: algorithm, _data: '',
-            update(d) { this._data = d; return this; },
+            _alg: algorithm, _data: [],
+            update(d) { this._data.push(d); return this; },
             digest(enc) { return hostCrypto('createHash', this._alg, this._data, enc || 'hex'); }
           }),
           createHmac: (algorithm, key) => ({
-            _alg: algorithm, _key: key, _data: '',
-            update(d) { this._data = d; return this; },
+            _alg: algorithm, _key: key, _data: [],
+            update(d) { this._data.push(d); return this; },
             digest(enc) { return hostCrypto('createHmac', this._alg, this._key, this._data, enc || 'hex'); }
           }),
           randomBytes: (size) => ({
@@ -1197,7 +1244,12 @@ export default class VMRunner {
               return operationId;
             }
 
-            if (pendingHostTimeouts.size >= MAX_CONCURRENT_SLEEP_OPERATIONS) {
+            /*
+             * The script's own timers only: the run's deadline timer is in
+             * pendingHostTimeouts too, and counted there it left the script
+             * 99 (#13960).
+             */
+            if (pendingSleepTimeouts.size >= MAX_CONCURRENT_SLEEP_OPERATIONS) {
               throw new Error(
                 `Exceeded maximum concurrent timers (${MAX_CONCURRENT_SLEEP_OPERATIONS}) in script execution.`,
               );
@@ -1216,9 +1268,11 @@ export default class VMRunner {
                   operation.settled = true;
                 }
                 pendingHostTimeouts.delete(timeoutHandle);
+                pendingSleepTimeouts.delete(timeoutHandle);
               }, boundedDelay);
 
             pendingHostTimeouts.add(timeoutHandle);
+            pendingSleepTimeouts.add(timeoutHandle);
             pendingSleepOperations.set(operationId, {
               settled: false,
             });
@@ -1424,6 +1478,7 @@ export default class VMRunner {
         abortController.abort();
       }
       pendingHostTimeouts.clear();
+      pendingSleepTimeouts.clear();
       pendingAxiosControllers.clear();
       pendingSleepOperations.clear();
       pendingAxiosOperations.clear();
