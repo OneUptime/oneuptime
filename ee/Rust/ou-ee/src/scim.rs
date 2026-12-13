@@ -12,9 +12,9 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
-use base64::Engine as _;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
+use ou_auth::crypto_tokens::{DecodeOptions, JsonWebToken, TokenSigningKey};
+use ou_auth::AuthError;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DatabaseRequestType, DbError, RbacEngine};
 use parking_lot::RwLock;
@@ -30,8 +30,20 @@ use uuid::Uuid;
 /// Hard length limit for SCIM `filter` query parameters (bytes).
 pub const MAX_SCIM_FILTER_LENGTH: usize = 4096;
 
-/// OAuth 2.0 SCIM access token TTL (`3600` seconds = 1 hour).
+/// How long a SCIM access token lasts (`SCIM_ACCESS_TOKEN_EXPIRES_IN_SECONDS`):
+/// an hour, as Microsoft Entra ID requires one to live 60 minutes to 6 hours.
 pub const SCIM_OAUTH_TOKEN_TTL_SECS: i64 = 3600;
+
+/// What a SCIM access token says it is for (`SCIM_ACCESS_TOKEN_PURPOSE`), so it
+/// is never any other kind of token, and nothing else is ever one.
+pub const SCIM_ACCESS_TOKEN_PURPOSE: &str = "scim-access-token";
+
+/// How long a client secret works (`SCIM_CLIENT_SECRET_LIFETIME_IN_DAYS`):
+/// Microsoft Entra ID requires one to expire after one to three years.
+pub const SCIM_CLIENT_SECRET_LIFETIME_DAYS: i64 = 365;
+
+/// No token OneUptime signs is anywhere near this long (`MAX_TOKEN_LENGTH`).
+const MAX_ACCESS_TOKEN_LENGTH: usize = 4096;
 
 /// RFC 7644 SCIM error schema URN.
 pub const SCIM_ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
@@ -275,8 +287,10 @@ pub enum BelowPlanDecision {
 /// - ALL `GET` lookups,
 /// - ALL `DELETE` user/group requests,
 /// - Deactivating `PUT`/`PATCH` on Users (`active == false`), stripping profile edits,
-/// - Member-removing `PATCH` on Groups (`op == "remove"` on `members`),
-/// - DELETE-only `Bulk` operations.
+/// - DELETE-only `Bulk` operations (`isBulkOfDeletesOnly`).
+///
+/// A group `PATCH` is judged against the group it changes
+/// ([`scim_group_patch_below_plan`]), so on its own it is refused here.
 pub fn evaluate_below_plan_scim(
     below_plan: bool,
     method: &Method,
@@ -307,34 +321,6 @@ pub fn evaluate_below_plan_scim(
                 BelowPlanDecision::Reject402
             }
         }
-        "Groups" if *method == Method::PATCH => {
-            let ops = payload
-                .get("Operations")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let removal_ops: Vec<serde_json::Value> = ops
-                .into_iter()
-                .filter(|op| {
-                    let is_remove = op
-                        .get("op")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|s| s.eq_ignore_ascii_case("remove"));
-                    let on_members = op
-                        .get("path")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|p| p.to_ascii_lowercase().starts_with("members"));
-                    is_remove && on_members
-                })
-                .collect();
-            if removal_ops.is_empty() {
-                BelowPlanDecision::Reject402
-            } else {
-                BelowPlanDecision::AllowDeprovisionOnly(serde_json::json!({
-                    "Operations": removal_ops
-                }))
-            }
-        }
         "Bulk" if *method == Method::POST => {
             let ops = payload
                 .get("Operations")
@@ -345,7 +331,7 @@ pub fn evaluate_below_plan_scim(
                 && ops.iter().all(|op| {
                     op.get("method")
                         .and_then(|v| v.as_str())
-                        .is_some_and(|m| m.eq_ignore_ascii_case("DELETE"))
+                        .is_some_and(|m| js_trim(m).eq_ignore_ascii_case("DELETE"))
                 })
             {
                 BelowPlanDecision::Allow
@@ -427,49 +413,398 @@ fn read_scim_active(value: &serde_json::Value) -> Option<bool> {
 }
 
 // ============================================================================
-// Diff-Only Group Membership Sync & Auto-Managed "Unassigned" Team
+// Group PATCH: What It Asks, and What Goes Through Below the Plan
 // ============================================================================
 
-/// Exact minimal membership delta produced by `compute_group_member_diff`.
-/// NEVER wipes and re-adds unchanged members (preserving on-call & incident bindings).
+/// What one operation of a group PATCH asks, as the group handlers apply it
+/// (`ScimGroupPatchAction`, `planScimGroupPatch`). Members are the user ids
+/// they name, trimmed, as `getScimMemberUserId` reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GroupMemberDiff {
-    /// Member IDs to remove.
-    pub to_remove: Vec<String>,
-    /// Member IDs unchanged (untouched in DB).
-    pub to_keep: Vec<String>,
-    /// New member IDs to add (filtered strictly to `allowed_tenant_users`).
-    pub to_add: Vec<String>,
+pub enum ScimGroupPatchAction {
+    /// `remove` on `members` with the members as its value (Microsoft Entra
+    /// ID), or on `members[value eq "<id>"]` (Okta; RFC 7644 §3.5.2.2).
+    RemoveMembers(Vec<String>),
+    /// `add` on `members`.
+    AddMembers(Vec<String>),
+    /// `replace` on `members`: the members become exactly the ones named.
+    ReplaceMembers(Vec<String>),
+    /// `replace` on `displayName`.
+    Rename(String),
+    /// Anything else: another attribute, another op, a filter it cannot
+    /// read. Left alone on every plan.
+    Ignored,
 }
 
-/// Computes an exact membership diff with cross-tenant isolation:
-/// any desired member UUID not present in `allowed_tenant_users` is silently skipped
-/// (identical to nonexistent UUIDs — zero cross-tenant leakage).
-pub fn compute_group_member_diff(
-    current_members: &BTreeSet<String>,
-    desired_members: &[String],
-    allowed_tenant_users: &BTreeSet<String>,
-) -> GroupMemberDiff {
-    let desired_valid: BTreeSet<String> = desired_members
+/// What a group PATCH's `Operations` ask, in order (`planScimGroupPatch`).
+/// Anything but a list asks nothing.
+///
+/// An `add` or `replace` with no path names its attributes in its value
+/// (RFC 7644 §3.5.2.1 and §3.5.2.3), as Okta renames a pushed group:
+/// `{"op":"replace","value":{"id":...,"displayName":...}}`. Its
+/// `displayName` is a rename, and its `members` are added, or replace the
+/// group's. Node reads those attributes in the order they were sent, and
+/// serde_json in its own: the two differ only for a value that names one
+/// attribute twice, in two cases.
+pub fn plan_scim_group_patch(operations: Option<&serde_json::Value>) -> Vec<ScimGroupPatchAction> {
+    let Some(serde_json::Value::Array(operations)) = operations else {
+        return Vec::new();
+    };
+    operations
         .iter()
-        .filter(|id| allowed_tenant_users.contains(*id))
-        .cloned()
-        .collect();
-    let to_remove = current_members
-        .difference(&desired_valid)
-        .cloned()
-        .collect();
-    let to_keep = current_members
-        .intersection(&desired_valid)
-        .cloned()
-        .collect();
-    let to_add = desired_valid.difference(current_members).cloned().collect();
-    GroupMemberDiff {
-        to_remove,
-        to_keep,
-        to_add,
+        .flat_map(plan_group_patch_operation)
+        .collect()
+}
+
+/// What one group PATCH operation asks: its op in lower case, its path
+/// trimmed, either of them not text read as empty.
+fn plan_group_patch_operation(operation: &serde_json::Value) -> Vec<ScimGroupPatchAction> {
+    let op = operation
+        .get("op")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    let path = operation
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .map_or("", js_trim);
+    let value = operation.get("value");
+    match value {
+        Some(serde_json::Value::Object(attributes))
+            if path.is_empty() && (op == "replace" || op == "add") =>
+        {
+            let mut actions = Vec::new();
+            for (key, attribute) in attributes {
+                let key = key.to_lowercase();
+                match attribute {
+                    serde_json::Value::String(name) if key == "displayname" && !name.is_empty() => {
+                        actions.push(ScimGroupPatchAction::Rename(name.clone()));
+                    }
+                    serde_json::Value::Array(members) if key == "members" => {
+                        let ids = member_ids_of(members);
+                        actions.push(if op == "replace" {
+                            ScimGroupPatchAction::ReplaceMembers(ids)
+                        } else {
+                            ScimGroupPatchAction::AddMembers(ids)
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            if actions.is_empty() {
+                actions.push(ScimGroupPatchAction::Ignored);
+            }
+            actions
+        }
+        _ => vec![plan_group_patch_path(&op, path, value)],
     }
 }
+
+/// One group PATCH operation with a path (`planGroupPatchOperation`).
+fn plan_group_patch_path(
+    op: &str,
+    path: &str,
+    value: Option<&serde_json::Value>,
+) -> ScimGroupPatchAction {
+    let lower_path = path.to_lowercase();
+    if lower_path == "members" {
+        match op {
+            "remove" => return ScimGroupPatchAction::RemoveMembers(member_ids(value)),
+            "add" => return ScimGroupPatchAction::AddMembers(member_ids(value)),
+            "replace" => return ScimGroupPatchAction::ReplaceMembers(member_ids(value)),
+            _ => {}
+        }
+    }
+    if op == "remove" {
+        if let Some(ids) = member_ids_from_member_filter(path) {
+            return ScimGroupPatchAction::RemoveMembers(ids);
+        }
+    }
+    match value {
+        Some(serde_json::Value::String(name))
+            if lower_path == "displayname" && op == "replace" && !name.is_empty() =>
+        {
+            ScimGroupPatchAction::Rename(name.clone())
+        }
+        _ => ScimGroupPatchAction::Ignored,
+    }
+}
+
+/// The user ids a member list names (`toMemberList`): a list of members, or
+/// one member on its own.
+fn member_ids(value: Option<&serde_json::Value>) -> Vec<String> {
+    match value {
+        Some(serde_json::Value::Array(members)) => member_ids_of(members),
+        Some(member @ serde_json::Value::Object(_)) => member_ids_of(std::slice::from_ref(member)),
+        _ => Vec::new(),
+    }
+}
+
+/// The user ids `members` name (`getScimMemberUserId`): each member's
+/// `value`, trimmed, when it is text that is not blank.
+fn member_ids_of(members: &[serde_json::Value]) -> Vec<String> {
+    members
+        .iter()
+        .filter_map(|member| member.get("value")?.as_str())
+        .map(js_trim)
+        .filter(|id| !id.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// The user ids a filtered members path names, `members[value eq "<id>"]` or
+/// several such conditions joined with `or`, or `None` for any other path or
+/// filter (`getMemberIdsFromMemberFilter`). Read as Node's regular
+/// expressions read it: words in any case, JavaScript's white space, and no
+/// line break inside the brackets.
+pub fn member_ids_from_member_filter(path: &str) -> Option<Vec<String>> {
+    let after_name = strip_prefix_ignoring_ascii_case(js_trim(path), "members")?;
+    let filter = after_name
+        .trim_start_matches(is_js_space)
+        .strip_prefix('[')?
+        .strip_suffix(']')?;
+    if filter.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        return None;
+    }
+    or_conditions(js_trim(filter))
+        .into_iter()
+        .map(member_value_condition)
+        .collect()
+}
+
+/// `filter` split at each `or` with white space on both sides, that white
+/// space taken whole (`/(?<!\s)\s+or\s+/i`).
+fn or_conditions(filter: &str) -> Vec<&str> {
+    let mut conditions = Vec::new();
+    let mut start = 0;
+    let mut from = 0;
+    while let Some(found) = filter[from..].find(is_js_space) {
+        let space = from + found;
+        let after_space = filter[space..].trim_start_matches(is_js_space);
+        match strip_prefix_ignoring_ascii_case(after_space, "or").and_then(strip_js_spaces) {
+            Some(next) => {
+                conditions.push(&filter[start..space]);
+                start = filter.len() - next.len();
+                from = start;
+            }
+            None => from = filter.len() - after_space.len(),
+        }
+    }
+    conditions.push(&filter[start..]);
+    conditions
+}
+
+/// The user id one condition names, `value eq "<id>"`, trimmed
+/// (`/^value\s+eq\s+"([^"]+)"$/i`).
+fn member_value_condition(condition: &str) -> Option<String> {
+    let after_value = strip_js_spaces(strip_prefix_ignoring_ascii_case(
+        js_trim(condition),
+        "value",
+    )?)?;
+    let quoted = strip_js_spaces(strip_prefix_ignoring_ascii_case(after_value, "eq")?)?;
+    let id = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    (!id.is_empty() && !id.contains('"')).then(|| js_trim(id).to_string())
+}
+
+/// Whether `c` is white space to JavaScript (`\s`, `String.prototype.trim`):
+/// Unicode's white space and line terminators, U+FEFF among them and U+0085
+/// not.
+fn is_js_space(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+/// `text` without the white space JavaScript's `trim` takes off it.
+fn js_trim(text: &str) -> &str {
+    text.trim_matches(is_js_space)
+}
+
+/// `text` after the white space it starts with, or `None` when it starts
+/// with none.
+fn strip_js_spaces(text: &str) -> Option<&str> {
+    let rest = text.trim_start_matches(is_js_space);
+    (rest.len() < text.len()).then_some(rest)
+}
+
+/// `text` after `word`, in any ASCII case: how a case-insensitive regular
+/// expression of ASCII letters matches.
+fn strip_prefix_ignoring_ascii_case<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let (head, tail) = text.split_at_checked(word.len())?;
+    head.eq_ignore_ascii_case(word).then_some(tail)
+}
+
+/// A user id as the group handlers compare them (`toComparableUserId`): an
+/// identity provider may echo one back in another case.
+fn comparable_user_id(id: &str) -> String {
+    js_trim(id).to_lowercase()
+}
+
+/// What an update below the plan SCIM needs comes to (`ScimUpdateBelowPlan`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScimUpdateBelowPlan {
+    /// It gives access, or only renames: refused whole, with `402`.
+    Refused,
+    /// It takes access away: it goes through, without its renames.
+    Removal,
+    /// It changes nothing OneUptime keeps: answered as on every plan.
+    NoChange,
+}
+
+/// A group PATCH below the plan SCIM needs (`getScimGroupPatchBelowPlan`),
+/// its operations played through in order against the group's members and
+/// name:
+/// - adding someone the group does not have at that point, or replacing the
+///   members with a list that names anyone it does not have, gives access:
+///   the whole PATCH is refused, its removals included (RFC 7644: a PATCH is
+///   all or nothing). Adding someone it has already adds no one;
+/// - removing a member, or replacing the members with a list that leaves out
+///   some it has, takes access away: the PATCH goes through, without its
+///   renames;
+/// - another name, with nothing taken away, is a profile change on its own:
+///   refused;
+/// - anything else changes nothing.
+///
+/// Answers the verdict and the operations to apply: all but the renames,
+/// and none when it is refused.
+pub fn scim_group_patch_below_plan(
+    actions: &[ScimGroupPatchAction],
+    current_name: &str,
+    current_member_ids: &BTreeSet<String>,
+) -> (ScimUpdateBelowPlan, Vec<ScimGroupPatchAction>) {
+    let refused = (ScimUpdateBelowPlan::Refused, Vec::new());
+    let before: BTreeSet<String> = current_member_ids
+        .iter()
+        .map(|id| comparable_user_id(id))
+        .collect();
+    // The members as the operations so far leave them: nothing that goes
+    // through adds anyone.
+    let mut members = before.clone();
+    let mut removed = BTreeSet::new();
+    let mut takes_access_away = false;
+    let mut renames = false;
+    for action in actions {
+        match action {
+            ScimGroupPatchAction::RemoveMembers(ids) => {
+                for id in ids {
+                    let id = comparable_user_id(id);
+                    members.remove(&id);
+                    removed.insert(id);
+                }
+            }
+            ScimGroupPatchAction::AddMembers(ids) => {
+                if ids
+                    .iter()
+                    .any(|id| !members.contains(&comparable_user_id(id)))
+                {
+                    return refused;
+                }
+            }
+            ScimGroupPatchAction::ReplaceMembers(ids) => {
+                let listed: BTreeSet<String> =
+                    ids.iter().map(|id| comparable_user_id(id)).collect();
+                if !listed.is_subset(&members) {
+                    return refused;
+                }
+                takes_access_away |= !members.is_subset(&listed);
+                members = listed;
+            }
+            ScimGroupPatchAction::Rename(name) => renames |= name != current_name,
+            ScimGroupPatchAction::Ignored => {}
+        }
+    }
+    // A removal takes access away when it names someone the group had: no
+    // operation that goes through adds anyone.
+    takes_access_away = takes_access_away || removed.iter().any(|id| before.contains(id));
+    if !takes_access_away && renames {
+        return refused;
+    }
+    let verdict = if takes_access_away {
+        ScimUpdateBelowPlan::Removal
+    } else {
+        ScimUpdateBelowPlan::NoChange
+    };
+    let actions = actions
+        .iter()
+        .filter(|action| !matches!(action, ScimGroupPatchAction::Rename(_)))
+        .cloned()
+        .collect();
+    (verdict, actions)
+}
+
+/// Applies a group PATCH's operations to `group`, in order
+/// (`applyGroupPatchActions`). `remove_only`, below the plan: a replace
+/// writes its removals only, no one is added, and the group keeps its name.
+fn apply_group_patch_actions(
+    group: &mut ScimGroupRecord,
+    users: Option<&BTreeMap<String, ScimUserRecord>>,
+    actions: &[ScimGroupPatchAction],
+    remove_only: bool,
+) {
+    for action in actions {
+        match action {
+            ScimGroupPatchAction::RemoveMembers(ids) => {
+                let removed: BTreeSet<String> =
+                    ids.iter().map(|id| comparable_user_id(id)).collect();
+                group
+                    .members
+                    .retain(|member| !removed.contains(&comparable_user_id(member)));
+            }
+            ScimGroupPatchAction::AddMembers(ids) if !remove_only => {
+                add_group_members(group, users, ids);
+            }
+            ScimGroupPatchAction::ReplaceMembers(ids) => {
+                replace_group_members(group, users, ids, remove_only);
+            }
+            ScimGroupPatchAction::Rename(name) if !remove_only => {
+                group.display_name.clone_from(name);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Adds to `group` the connection's users `ids` names
+/// (`addGroupMembersToTeam`): an id that is not a UUID, or not one of the
+/// connection's users, adds no one.
+fn add_group_members(
+    group: &mut ScimGroupRecord,
+    users: Option<&BTreeMap<String, ScimUserRecord>>,
+    ids: &[String],
+) {
+    group
+        .members
+        .extend(ids.iter().filter_map(|id| connection_user_id(users, id)));
+}
+
+/// The id of the connection's user `id` names, as it is kept, or `None`.
+fn connection_user_id(
+    users: Option<&BTreeMap<String, ScimUserRecord>>,
+    id: &str,
+) -> Option<String> {
+    let user_id = hyphenated_uuid(id)?.to_string();
+    users?.contains_key(&user_id).then_some(user_id)
+}
+
+/// Makes the members `ids` names `group`'s, writing only the difference
+/// (`replaceGroupMembersOfTeam`): the members it leaves out are removed, and
+/// the ones the group lacks are added, unless `remove_only`. A member it
+/// keeps is never taken out and put back.
+fn replace_group_members(
+    group: &mut ScimGroupRecord,
+    users: Option<&BTreeMap<String, ScimUserRecord>>,
+    ids: &[String],
+    remove_only: bool,
+) {
+    let listed: BTreeSet<String> = ids.iter().map(|id| comparable_user_id(id)).collect();
+    group
+        .members
+        .retain(|member| listed.contains(&comparable_user_id(member)));
+    if !remove_only {
+        add_group_members(group, users, ids);
+    }
+}
+
+// ============================================================================
+// Auto-Managed "Unassigned" Team
+// ============================================================================
 
 /// Computes whether a user belongs in the auto-managed `"Unassigned"` zero-permission team:
 /// `true` iff the user belongs to zero real (non-`"Unassigned"`) groups.
@@ -484,7 +819,8 @@ pub fn should_be_in_unassigned_team(real_group_ids: &BTreeSet<String>) -> bool {
 /// Stored SCIM connection credentials with dual-secret rotation support (Entra ID zero-downtime).
 #[derive(Debug, Clone)]
 pub struct ScimConnectionConfig {
-    /// SCIM connection UUID.
+    /// SCIM connection UUID, which is also its OAuth 2.0 client ID, as in Node
+    /// (`SCIMOAuthToken.ts`, `findClient`).
     pub id: Uuid,
     /// Owning project ID. A status page's connection names its status page's
     /// project, as Node's `StatusPageSCIM.projectId` does: only that project's
@@ -494,12 +830,16 @@ pub struct ScimConnectionConfig {
     pub below_plan: bool,
     /// Hashed legacy bearer token (`SHA-256 hex`).
     pub bearer_token_hash: Option<String>,
-    /// OAuth 2.0 client ID.
-    pub oauth_client_id: Option<String>,
-    /// Current hashed OAuth client secret (`SHA-256 hex`).
+    /// Current hashed OAuth client secret (`SHA-256 hex`, `oauthClientSecretHash`).
     pub oauth_client_secret_hash: Option<String>,
+    /// When the current client secret stops working (`oauthClientSecretExpiresAt`).
+    /// A secret without one never works, as in Node.
+    pub oauth_client_secret_expires_at: Option<DateTime<Utc>>,
     /// Previous hashed OAuth client secret kept during rotation window (`DELETE .../previous` revokes immediately).
     pub oauth_previous_client_secret_hash: Option<String>,
+    /// When the previous client secret stops working
+    /// (`oauthPreviousClientSecretExpiresAt`).
+    pub oauth_previous_client_secret_expires_at: Option<DateTime<Utc>>,
 }
 
 impl ScimConnectionConfig {
@@ -523,112 +863,202 @@ impl ScimConnectionConfig {
         bool::from(candidate.as_bytes().ct_eq(stored_hash.as_bytes()))
     }
 
-    /// Verifies an OAuth client secret against current OR previous secret hash, returning the
-    /// matched secret fingerprint (bound into issued 1h access tokens for instant revocation).
-    pub fn verify_oauth_client_secret(&self, presented: &str) -> Option<String> {
-        let candidate = Self::hash_secret(presented);
-        if let Some(ref curr) = self.oauth_client_secret_hash {
-            if bool::from(candidate.as_bytes().ct_eq(curr.as_bytes())) {
-                return Some(curr[..16].to_string());
-            }
-        }
-        if let Some(ref prev) = self.oauth_previous_client_secret_hash {
-            if bool::from(candidate.as_bytes().ct_eq(prev.as_bytes())) {
-                return Some(prev[..16].to_string());
-            }
-        }
-        None
+    /// The hashes of the connection's client secrets that have not expired at
+    /// `now`, current first (`getLiveSecretHashes`).
+    fn live_secret_hashes(&self, now: DateTime<Utc>) -> Vec<&str> {
+        [
+            (
+                &self.oauth_client_secret_hash,
+                self.oauth_client_secret_expires_at,
+            ),
+            (
+                &self.oauth_previous_client_secret_hash,
+                self.oauth_previous_client_secret_expires_at,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, expires_at)| expires_at.is_some_and(|at| at > now))
+        .filter_map(|(hash, _)| hash.as_deref())
+        .collect()
     }
 
-    /// Rotates current OAuth secret -> previous and stores new secret hash.
-    pub fn rotate_oauth_secret(&mut self, new_plain_secret: &str) {
-        self.oauth_previous_client_secret_hash = self.oauth_client_secret_hash.take();
+    /// The current client secret's hash and expiry, while it has not expired.
+    fn live_current_secret(&self, now: DateTime<Utc>) -> Option<(String, DateTime<Utc>)> {
+        let hash = self.oauth_client_secret_hash.clone()?;
+        let expires_at = self.oauth_client_secret_expires_at.filter(|at| *at > now)?;
+        Some((hash, expires_at))
+    }
+
+    /// The hash of the connection's client secret `presented` is, when it is
+    /// one of its secrets and has not expired at `now` - or `None`
+    /// (`matchScimClientSecret`). An expired secret gets no access token, and
+    /// neither does a deleted or an empty one.
+    pub fn match_oauth_client_secret(&self, presented: &str, now: DateTime<Utc>) -> Option<String> {
+        if presented.is_empty() {
+            return None;
+        }
+        let candidate = Self::hash_secret(presented);
+        self.live_secret_hashes(now)
+            .into_iter()
+            .find(|live| bool::from(candidate.as_bytes().ct_eq(live.as_bytes())))
+            .map(str::to_string)
+    }
+
+    /// Whether an access token's secret `fingerprint` is still one of the
+    /// connection's live secrets at `now`, current or previous
+    /// (`isLiveScimClientSecretFingerprint`): deleted, expired, or pushed out
+    /// by two newer secrets, a secret ends the tokens it gave.
+    pub fn is_live_secret_fingerprint(&self, fingerprint: &str, now: DateTime<Utc>) -> bool {
+        self.live_secret_hashes(now).into_iter().any(|hash| {
+            bool::from(
+                scim_client_secret_fingerprint(hash)
+                    .as_bytes()
+                    .ct_eq(fingerprint.as_bytes()),
+            )
+        })
+    }
+
+    /// Makes `new_plain_secret` the current client secret at `now`, for
+    /// `SCIM_CLIENT_SECRET_LIFETIME_DAYS` (`SCIMOAuthClientSecret.ts`). The
+    /// current secret, while it still works, stays on as the previous one until
+    /// it expires or is deleted, so the identity provider can be moved to the
+    /// new one without a gap; an expired one is dropped.
+    pub fn rotate_oauth_secret(&mut self, new_plain_secret: &str, now: DateTime<Utc>) {
+        let previous = self.live_current_secret(now);
+        self.oauth_previous_client_secret_hash = previous.as_ref().map(|(hash, _)| hash.clone());
+        self.oauth_previous_client_secret_expires_at = previous.map(|(_, at)| at);
         self.oauth_client_secret_hash = Some(Self::hash_secret(new_plain_secret));
+        self.oauth_client_secret_expires_at =
+            Some(now + Duration::days(SCIM_CLIENT_SECRET_LIFETIME_DAYS));
     }
 
     /// Immediately revokes the previous OAuth secret (invalidating tokens bound to its fingerprint).
     pub fn clear_previous_oauth_secret(&mut self) {
         self.oauth_previous_client_secret_hash = None;
-    }
-
-    /// Returns `true` iff `fingerprint` still matches either live current or previous secret hash.
-    pub fn is_fingerprint_live(&self, fingerprint: &str) -> bool {
-        let matches_curr = self.oauth_client_secret_hash.as_deref().is_some_and(|h| {
-            h.len() >= 16 && bool::from(h.as_bytes()[..16].ct_eq(fingerprint.as_bytes()))
-        });
-        let matches_prev = self
-            .oauth_previous_client_secret_hash
-            .as_deref()
-            .is_some_and(|h| {
-                h.len() >= 16 && bool::from(h.as_bytes()[..16].ct_eq(fingerprint.as_bytes()))
-            });
-        matches_curr || matches_prev
+        self.oauth_previous_client_secret_expires_at = None;
     }
 }
 
-/// The key SCIM access tokens are signed and checked with: HMAC-SHA256, which
-/// takes a key of any length.
-fn access_token_key(signing_key: &[u8]) -> aws_lc_rs::hmac::Key {
-    aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, signing_key)
+/// Which kind of connection a SCIM access token was issued to
+/// (`ScimConnectionType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScimConnectionType {
+    /// A project's connection (`ProjectSCIM`), served under `/scim/v2`.
+    Project,
+    /// A status page's connection (`StatusPageSCIM`), served under
+    /// `/status-page-scim/v2`.
+    StatusPage,
 }
 
-/// Issues a 1-hour HMAC-SHA256 signed OAuth access token bound to `scim_id` and live secret `fingerprint`.
-pub fn issue_scim_oauth_access_token(
-    signing_key: &[u8],
-    scim_id: Uuid,
-    fingerprint: &str,
-    now_unix: i64,
-) -> String {
-    let payload = serde_json::json!({
-        "sub": scim_id.to_string(),
-        "fp": fingerprint,
-        "exp": now_unix + SCIM_OAUTH_TOKEN_TTL_SECS
-    });
-    let payload_b64 = BASE64_URL.encode(payload.to_string());
-    let signature = aws_lc_rs::hmac::sign(&access_token_key(signing_key), payload_b64.as_bytes());
-    format!(
-        "ou_scim.{payload_b64}.{}",
-        BASE64_URL.encode(signature.as_ref())
-    )
+impl ScimConnectionType {
+    /// The token's `scimConnectionType` claim.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::StatusPage => "status-page",
+        }
+    }
+
+    /// The type a `scimConnectionType` claim names, when it names one.
+    fn of_claim(claim: &serde_json::Value) -> Option<Self> {
+        [Self::Project, Self::StatusPage]
+            .into_iter()
+            .find(|connection_type| *claim == connection_type.as_str())
+    }
 }
 
-/// The secret fingerprint of an access token `signing_key` signed for
-/// connection `scim_id` that has not expired, or `None` when `token` is no such
-/// token (Node's `readScimAccessToken`).
-fn read_scim_access_token(
-    signing_key: &[u8],
+/// What a SCIM access token says (`ScimAccessTokenClaims`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScimAccessTokenClaims {
+    /// The kind of connection it was issued to.
+    pub connection_type: ScimConnectionType,
+    /// `scim_client_secret_fingerprint` of the secret it was issued with.
+    pub secret_fingerprint: String,
+}
+
+/// What an access token says of the secret it was issued with
+/// (`getScimClientSecretFingerprint`): a digest of the secret's hash, so a
+/// token, which travels with every SCIM request, carries nothing the hash
+/// could be read from.
+pub fn scim_client_secret_fingerprint(secret_hash: &str) -> String {
+    hex::encode(Sha256::digest(format!("scim-access-token:{secret_hash}")))
+}
+
+/// An access token for the connection `connection_id` of `connection_type`,
+/// issued at `now` with the secret whose hash is `secret_hash`
+/// (`signScimAccessToken`). It is signed as every other token OneUptime signs
+/// is (`JsonWebToken::sign_json_payload`, with the installation's
+/// `TokenSigningKey`), lasts an hour, and names its purpose, its connection,
+/// lowercased, the connection's type and the secret's fingerprint, so a token
+/// Node issued works here and one issued here works in Node.
+pub fn sign_scim_access_token(
+    key: &TokenSigningKey,
+    connection_id: &str,
+    connection_type: ScimConnectionType,
+    secret_hash: &str,
+    now: DateTime<Utc>,
+) -> Result<String, AuthError> {
+    let claims = serde_json::Map::from_iter([
+        ("purpose".to_string(), SCIM_ACCESS_TOKEN_PURPOSE.into()),
+        (
+            "scimConnectionId".to_string(),
+            connection_id.to_lowercase().into(),
+        ),
+        (
+            "scimConnectionType".to_string(),
+            connection_type.as_str().into(),
+        ),
+        (
+            "secret".to_string(),
+            scim_client_secret_fingerprint(secret_hash).into(),
+        ),
+    ]);
+    JsonWebToken::sign_json_payload(key, claims, SCIM_OAUTH_TOKEN_TTL_SECS, Some(now))
+}
+
+/// What `token` says, when OneUptime signed it as a SCIM access token for the
+/// connection `connection_id` and it has not expired at `now` - or `None`
+/// (`readScimAccessToken`). A token longer than any OneUptime signs or not
+/// in three parts, one that does not verify, one for another purpose, for
+/// another connection or for a type of connection there is not, and one whose
+/// secret is not text are none.
+pub fn read_scim_access_token(
+    key: &TokenSigningKey,
     token: &str,
-    scim_id: Uuid,
-    now_unix: i64,
-) -> Option<String> {
-    let (payload_b64, sig_b64) = token.strip_prefix("ou_scim.")?.split_once('.')?;
-    let signature = BASE64_URL.decode(sig_b64).ok()?;
-    // Compares the signatures in constant time.
-    aws_lc_rs::hmac::verify(
-        &access_token_key(signing_key),
-        payload_b64.as_bytes(),
-        &signature,
-    )
-    .ok()?;
-    let claims: serde_json::Value =
-        serde_json::from_slice(&BASE64_URL.decode(payload_b64).ok()?).ok()?;
-    let for_connection = claims["sub"].as_str() == Some(scim_id.to_string().as_str());
-    let unexpired = claims["exp"].as_i64().is_some_and(|exp| now_unix < exp);
-    let fingerprint = claims["fp"]
-        .as_str()
-        .filter(|_| for_connection && unexpired)?;
-    Some(fingerprint.to_string())
+    connection_id: &str,
+    now: DateTime<Utc>,
+) -> Option<ScimAccessTokenClaims> {
+    // `isSignedTokenShaped`. Every token that verifies is ASCII, so its bytes
+    // count as Node counts its length.
+    if token.len() > MAX_ACCESS_TOKEN_LENGTH || token.split('.').count() != 3 {
+        return None;
+    }
+    let options = DecodeOptions {
+        accept_expired: false,
+        now: Some(now),
+    };
+    let claims =
+        serde_json::Value::Object(JsonWebToken::decode_json_payload(key, token, options).ok()?);
+    let connection_type = ScimConnectionType::of_claim(&claims["scimConnectionType"])?;
+    let secret_fingerprint = claims["secret"].as_str()?.to_string();
+    (claims["purpose"] == SCIM_ACCESS_TOKEN_PURPOSE
+        && claims["scimConnectionId"] == connection_id.to_lowercase().as_str())
+    .then_some(ScimAccessTokenClaims {
+        connection_type,
+        secret_fingerprint,
+    })
 }
 
-/// Verifies a signed SCIM OAuth access token against `signing_key`, `conn` live secret hashes, and expiry.
-pub fn verify_scim_oauth_access_token(
-    signing_key: &[u8],
-    token: &str,
-    conn: &ScimConnectionConfig,
-    now_unix: i64,
-) -> bool {
-    read_scim_access_token(signing_key, token, conn.id, now_unix)
-        .is_some_and(|fingerprint| conn.is_fingerprint_live(&fingerprint))
+/// `ObjectID.isValidUUID` takes a UUID only in its hyphenated form.
+const HYPHENATED_UUID_LENGTH: usize = 36;
+
+/// The UUID `raw` is, written as `ObjectID.isValidUUID` takes one: hyphenated,
+/// in either case. The bare, braced and `urn:uuid:` forms `Uuid` also reads
+/// name no connection in Node.
+fn hyphenated_uuid(raw: &str) -> Option<Uuid> {
+    Uuid::try_parse(raw)
+        .ok()
+        .filter(|_| raw.len() == HYPHENATED_UUID_LENGTH)
 }
 
 // ============================================================================
@@ -667,8 +1097,12 @@ pub struct ScimGroupRecord {
 pub struct ScimApiState {
     /// Enterprise license provider checked FIRST on every SCIM route (`LicensedFeatureGate.forScim`).
     pub license: Arc<LicenseProvider>,
-    /// HMAC signing key for 1h SCIM OAuth access tokens.
-    pub oauth_signing_key: Vec<u8>,
+    /// The key OneUptime signs its own tokens with (`TokenSigningKey`): SCIM
+    /// access tokens are signed and read with it, as in Node.
+    pub token_signing_key: TokenSigningKey,
+    /// OneUptime's public URL, `{HTTP_PROTOCOL}{HOST}` with no trailing
+    /// slash: what a SCIM user's location is built on (`getScimBaseUrl`).
+    pub public_url: String,
     /// Project SCIM connections (`uuid -> config`).
     pub project_connections: RwLock<HashMap<Uuid, ScimConnectionConfig>>,
     /// StatusPage SCIM connections (`uuid -> config`).
@@ -696,6 +1130,17 @@ impl fmt::Debug for ScimApiState {
 
 /// Formats an RFC 7644 SCIM error response with `application/scim+json`.
 pub fn scim_error_response(status: StatusCode, scim_type: Option<&str>, detail: &str) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, SCIM_CONTENT_TYPE)],
+        Json(scim_error_body(status, scim_type, detail)),
+    )
+        .into_response()
+}
+
+/// An RFC 7644 SCIM error (`generateSCIMErrorResponse`): what a refused
+/// request answers, and what a failed Bulk operation carries.
+fn scim_error_body(status: StatusCode, scim_type: Option<&str>, detail: &str) -> serde_json::Value {
     let mut body = serde_json::json!({
         "schemas": [SCIM_ERROR_SCHEMA],
         "status": status.as_u16().to_string(),
@@ -704,12 +1149,54 @@ pub fn scim_error_response(status: StatusCode, scim_type: Option<&str>, detail: 
     if let Some(st) = scim_type {
         body["scimType"] = serde_json::Value::String(st.to_string());
     }
-    (
-        status,
-        [(header::CONTENT_TYPE, SCIM_CONTENT_TYPE)],
-        Json(body),
-    )
-        .into_response()
+    body
+}
+
+/// A SCIM operation that failed, as Node answers the error it failed with
+/// (`getScimErrorStatus`): a route answers it, and a Bulk operation carries
+/// it as its result.
+#[derive(Debug)]
+struct ScimFailure {
+    status: StatusCode,
+    scim_type: Option<&'static str>,
+    detail: String,
+}
+
+impl ScimFailure {
+    /// `BadRequestException`: `400`, `invalidValue`.
+    fn bad_request(detail: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            scim_type: Some("invalidValue"),
+            detail: detail.into(),
+        }
+    }
+
+    /// `NotFoundException`: `404`.
+    fn not_found(detail: &str) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            scim_type: None,
+            detail: detail.to_string(),
+        }
+    }
+
+    /// A refusal below the plan SCIM needs: `402`.
+    fn below_plan(detail: &str) -> Self {
+        Self {
+            status: StatusCode::PAYMENT_REQUIRED,
+            scim_type: None,
+            detail: detail.to_string(),
+        }
+    }
+
+    fn body(&self) -> serde_json::Value {
+        scim_error_body(self.status, self.scim_type, &self.detail)
+    }
+
+    fn into_response(self) -> Response {
+        scim_error_response(self.status, self.scim_type, &self.detail)
+    }
 }
 
 fn scim_json_response(status: StatusCode, body: serde_json::Value) -> Response {
@@ -838,20 +1325,34 @@ async fn gate_and_auth_scim(
     else {
         return Err(scim_unauthorized(BEARER_REQUIRED));
     };
-    let connections = if is_status_page {
-        &state.status_page_connections
+    let (connections, route_type) = if is_status_page {
+        (
+            &state.status_page_connections,
+            ScimConnectionType::StatusPage,
+        )
     } else {
-        &state.project_connections
+        (&state.project_connections, ScimConnectionType::Project)
     };
-    let conn = Uuid::parse_str(scim_id_raw)
-        .ok()
-        .and_then(|scim_id| connections.read().get(&scim_id).cloned())
-        .ok_or_else(|| scim_unauthorized(NO_CONNECTION_TAKES_THEM))?;
-    match read_scim_access_token(&state.oauth_signing_key, bearer, conn.id, now.timestamp()) {
-        Some(fingerprint) if conn.is_fingerprint_live(&fingerprint) => Ok(conn),
-        Some(_) => Err(scim_unauthorized(ACCESS_TOKEN_SECRET_ENDED)),
-        None if conn.verify_bearer_token(bearer) => Ok(conn),
-        None => Err(scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
+    // Connection ids are UUIDs: anything else names no connection.
+    let connection = hyphenated_uuid(scim_id_raw)
+        .ok_or_else(|| scim_unauthorized(NO_CONNECTION_TAKES_THEM))
+        .map(|scim_id| connections.read().get(&scim_id).cloned())?;
+    // An access token names its connection, the connection's type and the
+    // secret it was issued with: the connection is found by id alone, only as
+    // a connection of that type, and held to that secret still being one of its
+    // own. Anything else, a token shaped like an access token that is not one
+    // included, is tried as the connection's own bearer token.
+    match read_scim_access_token(&state.token_signing_key, bearer, scim_id_raw, now) {
+        Some(claims) => match connection.filter(|_| claims.connection_type == route_type) {
+            Some(conn) if conn.is_live_secret_fingerprint(&claims.secret_fingerprint, now) => {
+                Ok(conn)
+            }
+            Some(_) => Err(scim_unauthorized(ACCESS_TOKEN_SECRET_ENDED)),
+            None => Err(scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
+        },
+        None => connection
+            .filter(|conn| conn.verify_bearer_token(bearer))
+            .ok_or_else(|| scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
     }
 }
 
@@ -889,61 +1390,95 @@ async fn scim_oauth_token_handler(
     token_response(grant_scim_access_token(&state, &headers, &params))
 }
 
-/// Why a token request is refused (RFC 6749 §5.2), as Node's `TokenRequestError`.
+/// Why a token request is refused (RFC 6749 §5.2), as Node's `TokenRequestError`,
+/// and with which status: `401` for a client that is not one, `400` for a
+/// request that is not one.
 #[derive(Debug)]
 struct TokenRefusal {
+    status: StatusCode,
     error: &'static str,
     description: &'static str,
 }
 
+/// A request that is not one (`400`).
+const fn bad_token_request(error: &'static str, description: &'static str) -> TokenRefusal {
+    TokenRefusal {
+        status: StatusCode::BAD_REQUEST,
+        error,
+        description,
+    }
+}
+
 /// One description for every client that is not one: it tells a guesser nothing.
 const INVALID_CLIENT: TokenRefusal = TokenRefusal {
+    status: StatusCode::UNAUTHORIZED,
     error: "invalid_client",
     description: "The client ID is not a SCIM connection's, or the client secret is not one of its secrets, or that secret has expired.",
 };
 
+/// What Node answers when issuing the token itself fails (`500`).
+const SERVER_ERROR: TokenRefusal = TokenRefusal {
+    status: StatusCode::INTERNAL_SERVER_ERROR,
+    error: "server_error",
+    description: "OneUptime could not issue an access token. Try again.",
+};
+
 /// Issues an access token to the client a token request authenticates, or says
-/// why not and whether the client used HTTP Basic (`SCIMOAuthToken.ts`).
+/// why not and whether the client used HTTP Basic (`SCIMOAuthToken.ts`). The
+/// client ID is the connection's id: a project's connection first, as the
+/// routes look, then a status page's.
 fn grant_scim_access_token(
     state: &ScimApiState,
     headers: &HeaderMap,
     params: &HashMap<String, String>,
 ) -> Result<String, (TokenRefusal, bool)> {
-    let refused = |error, description| Err((TokenRefusal { error, description }, false));
     match params.get("grant_type").map(String::as_str) {
         None | Some("") => {
-            return refused(
-                "invalid_request",
-                "grant_type is required: client_credentials.",
-            )
+            return Err((
+                bad_token_request(
+                    "invalid_request",
+                    "grant_type is required: client_credentials.",
+                ),
+                false,
+            ))
         }
         Some("client_credentials") => {}
         Some(_) => {
-            return refused(
-                "unsupported_grant_type",
-                "SCIM connections take the client_credentials grant only.",
-            )
+            return Err((
+                bad_token_request(
+                    "unsupported_grant_type",
+                    "SCIM connections take the client_credentials grant only.",
+                ),
+                false,
+            ))
         }
     }
     let (client_id, client_secret, via_basic) =
         token_client_credentials(headers, params).map_err(|refusal| (refusal, false))?;
-    let projects = state.project_connections.read();
-    let status_pages = state.status_page_connections.read();
-    let connection = projects
-        .values()
-        .chain(status_pages.values())
-        .find(|c| c.oauth_client_id.as_deref() == Some(client_id.as_str()));
-    let Some((scim_id, fingerprint)) =
-        connection.and_then(|c| Some((c.id, c.verify_oauth_client_secret(&client_secret)?)))
-    else {
+    let now = Utc::now();
+    let client = hyphenated_uuid(&client_id).and_then(|id| {
+        let project = state.project_connections.read().get(&id).cloned();
+        project
+            .map(|conn| (ScimConnectionType::Project, conn))
+            .or_else(|| {
+                let status_page = state.status_page_connections.read().get(&id).cloned();
+                status_page.map(|conn| (ScimConnectionType::StatusPage, conn))
+            })
+    });
+    let Some((connection_type, conn, secret_hash)) = client.and_then(|(connection_type, conn)| {
+        let secret_hash = conn.match_oauth_client_secret(&client_secret, now)?;
+        Some((connection_type, conn, secret_hash))
+    }) else {
         return Err((INVALID_CLIENT, via_basic));
     };
-    Ok(issue_scim_oauth_access_token(
-        &state.oauth_signing_key,
-        scim_id,
-        &fingerprint,
-        Utc::now().timestamp(),
-    ))
+    sign_scim_access_token(
+        &state.token_signing_key,
+        &conn.id.to_string(),
+        connection_type,
+        &secret_hash,
+        now,
+    )
+    .or(Err((SERVER_ERROR, false)))
 }
 
 /// The client's credentials, and whether they came by HTTP Basic, read as
@@ -969,16 +1504,17 @@ fn token_client_credentials(
                 Ok((client_id.clone(), client_secret.clone(), false))
             }
             _ => Err(TokenRefusal {
+                status: StatusCode::UNAUTHORIZED,
                 error: "invalid_client",
                 description: "Authenticate the client: HTTP Basic with the client ID and secret, or client_id and client_secret in the body.",
             }),
         };
     };
     if body_client_secret.is_some() {
-        return Err(TokenRefusal {
-            error: "invalid_request",
-            description: "Authenticate the client with HTTP Basic or with client_id and client_secret in the body, not both.",
-        });
+        return Err(bad_token_request(
+            "invalid_request",
+            "Authenticate the client with HTTP Basic or with client_id and client_secret in the body, not both.",
+        ));
     }
     let decoded = String::from_utf8_lossy(&node_base64_decode(encoded)).into_owned();
     let (client_id, client_secret) = decoded
@@ -986,10 +1522,10 @@ fn token_client_credentials(
         .and_then(|(id, secret)| Some((form_decode(id)?, form_decode(secret)?)))
         .ok_or(INVALID_CLIENT)?;
     if body_client_id.is_some_and(|id| *id != client_id) {
-        return Err(TokenRefusal {
-            error: "invalid_request",
-            description: "The client_id in the body is not the one HTTP Basic names.",
-        });
+        return Err(bad_token_request(
+            "invalid_request",
+            "The client_id in the body is not the one HTTP Basic names.",
+        ));
     }
     Ok((client_id, client_secret, true))
 }
@@ -1042,8 +1578,8 @@ fn form_decode(value: &str) -> Option<String> {
 }
 
 /// A token response (RFC 6749 §5.1, §5.2), never cached: the token, or the
-/// refusal's error and why, `invalid_client` as a `401` that names the Basic
-/// scheme to a client that authenticated with it.
+/// refusal's error and why, a `401` naming the Basic scheme to a client that
+/// authenticated with it.
 fn token_response(result: Result<String, (TokenRefusal, bool)>) -> Response {
     let (status, body, basic_challenge) = match result {
         Ok(token) => (
@@ -1055,21 +1591,14 @@ fn token_response(result: Result<String, (TokenRefusal, bool)>) -> Response {
             }),
             false,
         ),
-        Err((refusal, via_basic)) => {
-            let status = if refusal.error == INVALID_CLIENT.error {
-                StatusCode::UNAUTHORIZED
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            (
-                status,
-                serde_json::json!({
-                    "error": refusal.error,
-                    "error_description": refusal.description
-                }),
-                via_basic && status == StatusCode::UNAUTHORIZED,
-            )
-        }
+        Err((refusal, via_basic)) => (
+            refusal.status,
+            serde_json::json!({
+                "error": refusal.error,
+                "error_description": refusal.description
+            }),
+            via_basic && refusal.status == StatusCode::UNAUTHORIZED,
+        ),
     };
     let mut response = (status, Json(body)).into_response();
     let headers = response.headers_mut();
@@ -1097,7 +1626,11 @@ async fn project_scim_spc(
         serde_json::json!({
             "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
             "patch": { "supported": true },
-            "bulk": { "supported": true, "maxOperations": 100, "maxPayloadSize": 1048576 },
+            "bulk": {
+                "supported": true,
+                "maxOperations": SCIM_BULK_MAX_OPERATIONS,
+                "maxPayloadSize": 1048576
+            },
             "filter": { "supported": true, "maxResults": 200 }
         }),
     )
@@ -1305,18 +1838,25 @@ async fn create_user_inner(
             "Upgrade your plan to provision new SCIM users",
         );
     }
-    let Some(user_name) = body
+    match create_user(state, conn.id, &body) {
+        Ok(user) => scim_json_response(StatusCode::CREATED, user_to_scim_json(&user)),
+        Err(failure) => failure.into_response(),
+    }
+}
+
+/// Provisions the user `body` describes on the connection `connection`: what
+/// a Users POST does, on its own or in a Bulk request.
+fn create_user(
+    state: &ScimApiState,
+    connection: Uuid,
+    body: &serde_json::Value,
+) -> Result<ScimUserRecord, ScimFailure> {
+    let user_name = body
         .get("userName")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    else {
-        return scim_error_response(
-            StatusCode::BAD_REQUEST,
-            Some("invalidValue"),
-            "userName is required",
-        );
-    };
+        .ok_or_else(|| ScimFailure::bad_request("userName is required"))?;
     let user = ScimUserRecord {
         id: Uuid::new_v4().to_string(),
         user_name: user_name.to_string(),
@@ -1325,17 +1865,16 @@ async fn create_user_inner(
             .and_then(|v| v.as_str())
             .unwrap_or(user_name)
             .to_string(),
-        active: requested_user_active(&body, true).unwrap_or(true),
+        active: requested_user_active(body, true).unwrap_or(true),
         groups: BTreeSet::new(),
     };
-    let out = user_to_scim_json(&user);
     state
         .users
         .write()
-        .entry(conn.id)
+        .entry(connection)
         .or_default()
-        .insert(user.id.clone(), user);
-    scim_json_response(StatusCode::CREATED, out)
+        .insert(user.id.clone(), user.clone());
+    Ok(user)
 }
 
 /// Node's 404 for a user the project's connection does not hold.
@@ -1382,17 +1921,7 @@ async fn project_scim_put_user(
                 );
             }
         };
-    let mut guard = state.users.write();
-    let Some(u) = guard.get_mut(&conn.id).and_then(|m| m.get_mut(&user_id)) else {
-        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_USER_NOT_FOUND);
-    };
-    if let Some(active) = requested_user_active(&effective, true) {
-        u.active = active;
-    }
-    if let Some(dn) = effective.get("displayName").and_then(|v| v.as_str()) {
-        u.display_name = dn.to_string();
-    }
-    scim_json_response(StatusCode::OK, user_to_scim_json(u))
+    scim_answer(update_user(&state, conn.id, &user_id, &effective, true))
 }
 
 async fn project_scim_patch_user(
@@ -1417,14 +1946,44 @@ async fn project_scim_patch_user(
                 );
             }
         };
-    let mut guard = state.users.write();
-    let Some(u) = guard.get_mut(&conn.id).and_then(|m| m.get_mut(&user_id)) else {
-        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_USER_NOT_FOUND);
-    };
-    if let Some(active) = requested_user_active(&effective, false) {
-        u.active = active;
+    scim_answer(update_user(&state, conn.id, &user_id, &effective, false))
+}
+
+/// A resource, `200`, or the failure that kept it from being one.
+fn scim_answer(outcome: Result<serde_json::Value, ScimFailure>) -> Response {
+    match outcome {
+        Ok(resource) => scim_json_response(StatusCode::OK, resource),
+        Err(failure) => failure.into_response(),
     }
-    scim_json_response(StatusCode::OK, user_to_scim_json(u))
+}
+
+/// Updates the connection's user `user_id` as a PUT (`is_put`) or a PATCH
+/// `body` asks, alone or in a Bulk request: whether they are active, and a
+/// PUT's display name.
+fn update_user(
+    state: &ScimApiState,
+    connection: Uuid,
+    user_id: &str,
+    body: &serde_json::Value,
+    is_put: bool,
+) -> Result<serde_json::Value, ScimFailure> {
+    let mut guard = state.users.write();
+    let user = guard
+        .get_mut(&connection)
+        .and_then(|m| m.get_mut(user_id))
+        .ok_or_else(|| ScimFailure::not_found(PROJECT_USER_NOT_FOUND))?;
+    if let Some(active) = requested_user_active(body, is_put) {
+        user.active = active;
+    }
+    let display_name = if is_put {
+        body.get("displayName")
+    } else {
+        None
+    };
+    if let Some(name) = display_name.and_then(|v| v.as_str()) {
+        user.display_name = name.to_string();
+    }
+    Ok(user_to_scim_json(user))
 }
 
 async fn project_scim_delete_user(
@@ -1436,15 +1995,12 @@ async fn project_scim_delete_user(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let removed = state
-        .users
-        .write()
-        .get_mut(&conn.id)
-        .and_then(|m| m.remove(&user_id));
-    if removed.is_none() {
-        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_USER_NOT_FOUND);
-    }
-    StatusCode::NO_CONTENT.into_response()
+    scim_deleted(delete_user(
+        &state,
+        conn.id,
+        &user_id,
+        PROJECT_USER_NOT_FOUND,
+    ))
 }
 
 async fn status_page_scim_delete_user(
@@ -1456,15 +2012,31 @@ async fn status_page_scim_delete_user(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let removed = state
+    scim_deleted(delete_user(&state, conn.id, &user_id, "User not found"))
+}
+
+/// `204`, or the failure that kept a deletion from happening.
+fn scim_deleted(outcome: Result<(), ScimFailure>) -> Response {
+    match outcome {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(failure) => failure.into_response(),
+    }
+}
+
+/// Deletes the connection's user `user_id`, or fails with `not_found`.
+fn delete_user(
+    state: &ScimApiState,
+    connection: Uuid,
+    user_id: &str,
+    not_found: &str,
+) -> Result<(), ScimFailure> {
+    state
         .users
         .write()
-        .get_mut(&conn.id)
-        .and_then(|m| m.remove(&user_id));
-    if removed.is_none() {
-        return scim_error_response(StatusCode::NOT_FOUND, None, "User not found");
-    }
-    StatusCode::NO_CONTENT.into_response()
+        .get_mut(&connection)
+        .and_then(|m| m.remove(user_id))
+        .map(drop)
+        .ok_or_else(|| ScimFailure::not_found(not_found))
 }
 
 async fn project_scim_list_groups(
@@ -1513,44 +2085,66 @@ async fn project_scim_create_group(
             "Upgrade your plan to create SCIM groups",
         );
     }
+    match create_group(&state, conn.id, &body) {
+        Ok(group) => scim_json_response(StatusCode::CREATED, group_to_scim_json(&group)),
+        Err(failure) => failure.into_response(),
+    }
+}
+
+/// Why a group's members are refused when they are not a list. Node reads a
+/// truthy `members` that is not one as if it were: an object, a number or
+/// `true` fails with a `500`, and text is read a character at a time, so a
+/// PUT with `"members": "x"` takes every member out.
+const MEMBERS_NOT_A_LIST: &str =
+    "members must be a list of members, as in [{\"value\": \"<user id>\"}]";
+
+/// The user ids a group's POST or PUT lists (`data["members"] || []`): a
+/// list of members, or no members when it sends none.
+fn listed_member_ids(members: Option<&serde_json::Value>) -> Result<Vec<String>, ScimFailure> {
+    match members {
+        Some(serde_json::Value::Array(members)) => Ok(member_ids_of(members)),
+        Some(value) if js_truthy(value) => Err(ScimFailure::bad_request(MEMBERS_NOT_A_LIST)),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// Whether JavaScript reads `value` as true (`Boolean(value)`).
+fn js_truthy(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(flag) => *flag,
+        serde_json::Value::Number(number) => number.as_f64() != Some(0.0),
+        serde_json::Value::String(text) => !text.is_empty(),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => true,
+    }
+}
+
+/// Makes the group `body` describes, with the connection's users it lists as
+/// its members: what a Groups POST does, on its own or in a Bulk request.
+fn create_group(
+    state: &ScimApiState,
+    connection: Uuid,
+    body: &serde_json::Value,
+) -> Result<ScimGroupRecord, ScimFailure> {
     let display_name = body
         .get("displayName")
         .and_then(|v| v.as_str())
-        .unwrap_or("Group")
-        .to_string();
-    let allowed: BTreeSet<String> = state
-        .users
-        .read()
-        .get(&conn.id)
-        .map(|m| m.keys().cloned().collect())
-        .unwrap_or_default();
-    let requested: Vec<String> = body
-        .get("members")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|m| {
-                    m.get("value")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let diff = compute_group_member_diff(&BTreeSet::new(), &requested, &allowed);
-    let group = ScimGroupRecord {
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| ScimFailure::bad_request("displayName is required"))?;
+    let member_ids = listed_member_ids(body.get("members"))?;
+    let mut group = ScimGroupRecord {
         id: Uuid::new_v4().to_string(),
-        display_name,
-        members: diff.to_add.into_iter().collect(),
+        display_name: display_name.to_string(),
+        members: BTreeSet::new(),
     };
-    let out = group_to_scim_json(&group);
+    add_group_members(&mut group, state.users.read().get(&connection), &member_ids);
     state
         .groups
         .write()
-        .entry(conn.id)
+        .entry(connection)
         .or_default()
-        .insert(group.id.clone(), group);
-    scim_json_response(StatusCode::CREATED, out)
+        .insert(group.id.clone(), group.clone());
+    Ok(group)
 }
 
 async fn project_scim_get_group(
@@ -1579,107 +2173,73 @@ async fn project_scim_patch_group(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let effective =
-        match evaluate_below_plan_scim(conn.below_plan, &Method::PATCH, "Groups", Some(&body)) {
-            BelowPlanDecision::Allow => body,
-            BelowPlanDecision::AllowDeprovisionOnly(stripped) => stripped,
-            BelowPlanDecision::Reject402 => {
-                return scim_error_response(
-                    StatusCode::PAYMENT_REQUIRED,
-                    None,
-                    "Upgrade your plan to modify SCIM groups",
-                );
-            }
-        };
-    let mut guard = state.groups.write();
-    let Some(g) = guard.get_mut(&conn.id).and_then(|m| m.get_mut(&group_id)) else {
-        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_GROUP_NOT_FOUND);
-    };
-    let removed = removed_member_ids(&effective);
-    g.members
-        .retain(|member| !removed.contains(&member.trim().to_lowercase()));
-    scim_json_response(StatusCode::OK, group_to_scim_json(g))
+    scim_answer(patch_group(
+        &state,
+        conn.id,
+        &group_id,
+        body.get("Operations"),
+        conn.below_plan,
+    ))
 }
 
-/// The members a group PATCH removes, as Node plans them
-/// (`planScimGroupPatch`): a `remove` of `members` names them as values (a list
-/// of members or one), and a `remove` of `members[value eq "..."]` names them
-/// in its filter (`getMemberIdsFromMemberFilter`, how Okta removes a member).
-/// Ids are trimmed and lower-cased, as `toComparableUserId` compares them.
-fn removed_member_ids(body: &serde_json::Value) -> BTreeSet<String> {
-    let mut removed = BTreeSet::new();
-    let operations = body.get("Operations").and_then(|v| v.as_array());
-    for operation in operations.into_iter().flatten() {
-        let is_remove = operation
-            .get("op")
-            .and_then(|v| v.as_str())
-            .is_some_and(|op| op.eq_ignore_ascii_case("remove"));
-        if !is_remove {
-            continue;
+/// Applies a group PATCH's `operations` to the connection's group
+/// `group_id`, in order, alone or in a Bulk request. Below the plan it is
+/// first judged against the group ([`scim_group_patch_below_plan`]): refused
+/// whole, or let through without its additions and renames.
+fn patch_group(
+    state: &ScimApiState,
+    connection: Uuid,
+    group_id: &str,
+    operations: Option<&serde_json::Value>,
+    below_plan: bool,
+) -> Result<serde_json::Value, ScimFailure> {
+    let users = state.users.read();
+    let mut groups = state.groups.write();
+    let group = groups
+        .get_mut(&connection)
+        .and_then(|m| m.get_mut(group_id))
+        .ok_or_else(|| ScimFailure::not_found(PROJECT_GROUP_NOT_FOUND))?;
+    let mut actions = plan_scim_group_patch(operations);
+    if below_plan {
+        let (verdict, allowed) =
+            scim_group_patch_below_plan(&actions, &group.display_name, &group.members);
+        if verdict == ScimUpdateBelowPlan::Refused {
+            return Err(ScimFailure::below_plan(
+                "Upgrade your plan to modify SCIM groups",
+            ));
         }
-        let path = operation
-            .get("path")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        if path.eq_ignore_ascii_case("members") {
-            let value = operation.get("value").unwrap_or(&serde_json::Value::Null);
-            let members = match value {
-                serde_json::Value::Array(members) => members.iter().collect(),
-                serde_json::Value::Object(_) => vec![value],
-                _ => Vec::new(),
-            };
-            removed.extend(
-                members
-                    .into_iter()
-                    .filter_map(|m| m.get("value")?.as_str())
-                    .map(|id| id.trim().to_lowercase())
-                    .filter(|id| !id.is_empty()),
-            );
-        } else if let Some(ids) = member_filter_ids(path) {
-            removed.extend(ids);
-        }
+        actions = allowed;
     }
-    removed
+    apply_group_patch_actions(group, users.get(&connection), &actions, below_plan);
+    Ok(group_to_scim_json(group))
 }
 
-/// The member ids a `members[value eq "..." or value eq "..."]` path names, or
-/// `None` when it is not such a path (`getMemberIdsFromMemberFilter`).
-fn member_filter_ids(path: &str) -> Option<Vec<String>> {
-    let (name, rest) = path.split_at_checked("members".len())?;
-    if !name.eq_ignore_ascii_case("members") {
-        return None;
+/// Replaces the connection's group `group_id` with the one `body` describes,
+/// as a Bulk PUT does (Node's Groups PUT): its name, when it sends one, and
+/// exactly the members it lists. Below the plan the door lets no Bulk PUT
+/// through, so a replace here is a whole one.
+fn replace_group(
+    state: &ScimApiState,
+    connection: Uuid,
+    group_id: &str,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, ScimFailure> {
+    let users = state.users.read();
+    let mut groups = state.groups.write();
+    let group = groups
+        .get_mut(&connection)
+        .and_then(|m| m.get_mut(group_id))
+        .ok_or_else(|| ScimFailure::not_found(PROJECT_GROUP_NOT_FOUND))?;
+    let member_ids = listed_member_ids(body.get("members"))?;
+    if let Some(name) = body
+        .get("displayName")
+        .and_then(|v| v.as_str())
+        .filter(|name| !name.is_empty())
+    {
+        group.display_name = name.to_string();
     }
-    let mut rest = rest
-        .trim_start()
-        .strip_prefix('[')?
-        .strip_suffix(']')?
-        .trim();
-    let mut ids = Vec::new();
-    loop {
-        let quoted = after_keyword(after_keyword(rest, "value")?, "eq")?.strip_prefix('"')?;
-        let (id, tail) = quoted.split_once('"')?;
-        if id.is_empty() {
-            return None;
-        }
-        ids.push(id.trim().to_lowercase());
-        let next = tail.trim_start();
-        if next.is_empty() {
-            return Some(ids);
-        }
-        if next.len() == tail.len() {
-            return None;
-        }
-        rest = after_keyword(next, "or")?;
-    }
-}
-
-/// `text` after its leading `word` (in any case) and the whitespace that must
-/// follow it, or `None` when it does not start so.
-fn after_keyword<'a>(text: &'a str, word: &str) -> Option<&'a str> {
-    let (head, tail) = text.split_at_checked(word.len())?;
-    let rest = tail.trim_start();
-    (head.eq_ignore_ascii_case(word) && rest.len() < tail.len()).then_some(rest)
+    replace_group_members(group, users.get(&connection), &member_ids, false);
+    Ok(group_to_scim_json(group))
 }
 
 async fn project_scim_delete_group(
@@ -1691,15 +2251,64 @@ async fn project_scim_delete_group(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let removed = state
+    scim_deleted(delete_group(&state, conn.id, &group_id))
+}
+
+/// Deletes the connection's group `group_id`.
+fn delete_group(state: &ScimApiState, connection: Uuid, group_id: &str) -> Result<(), ScimFailure> {
+    state
         .groups
         .write()
-        .get_mut(&conn.id)
-        .and_then(|m| m.remove(&group_id));
-    if removed.is_none() {
-        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_GROUP_NOT_FOUND);
-    }
-    StatusCode::NO_CONTENT.into_response()
+        .get_mut(&connection)
+        .and_then(|m| m.remove(group_id))
+        .map(drop)
+        .ok_or_else(|| ScimFailure::not_found(PROJECT_GROUP_NOT_FOUND))
+}
+
+// ============================================================================
+// SCIM Bulk (RFC 7644 §3.7)
+// ============================================================================
+
+/// The most operations one Bulk request may hold (`validateBulkRequest(body,
+/// 1000)`), as the ServiceProviderConfig says.
+pub const SCIM_BULK_MAX_OPERATIONS: usize = 1000;
+
+/// The schema a Bulk request names.
+const SCIM_BULK_REQUEST_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:BulkRequest";
+
+/// The schema a Bulk response names.
+const SCIM_BULK_RESPONSE_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:BulkResponse";
+
+/// The methods a Bulk operation may have, as Node lists them.
+const SCIM_BULK_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
+
+/// What one Bulk operation does, and to which resource.
+#[derive(Debug, Clone, Copy)]
+enum BulkAction<'a> {
+    Create,
+    Replace(&'a str),
+    Patch(&'a str),
+    Delete(&'a str),
+}
+
+/// One operation of a Bulk request, as `validateBulkRequest` and
+/// `parseBulkOperationPath` read it.
+#[derive(Debug)]
+struct BulkOperation<'a> {
+    /// Its method, in upper case, as its result names it.
+    method: &'static str,
+    resource_type: &'a str,
+    action: BulkAction<'a>,
+    bulk_id: Option<&'a serde_json::Value>,
+    data: &'a serde_json::Value,
+}
+
+/// What a Bulk operation that succeeded answers.
+#[derive(Debug)]
+struct BulkDone {
+    status: &'static str,
+    location: String,
+    response: Option<serde_json::Value>,
 }
 
 async fn project_scim_bulk(
@@ -1721,13 +2330,221 @@ async fn project_scim_bulk(
             "Upgrade your plan for non-DELETE SCIM bulk operations",
         );
     }
+    let operations = match read_bulk_request(&body) {
+        Ok(operations) => operations,
+        Err(detail) => {
+            return scim_error_response(StatusCode::BAD_REQUEST, Some("invalidValue"), &detail);
+        }
+    };
+    // RFC 7644 §3.7.3: stop once this many operations have failed; none, or
+    // anything but a number, never stops.
+    let fail_on_errors = body
+        .get("failOnErrors")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0);
+    let mut results = Vec::with_capacity(operations.len());
+    let mut errors = 0_u32;
+    for operation in &operations {
+        let mut result = serde_json::Map::new();
+        result.insert("method".into(), operation.method.into());
+        if let Some(bulk_id) = operation.bulk_id {
+            result.insert("bulkId".into(), bulk_id.clone());
+        }
+        let stops = match run_bulk_operation(&state, &conn, &scim_id, operation) {
+            Ok(done) => {
+                result.insert("status".into(), done.status.into());
+                result.insert("location".into(), done.location.into());
+                if let Some(response) = done.response {
+                    result.insert("response".into(), response);
+                }
+                false
+            }
+            Err(failure) => {
+                errors += 1;
+                result.insert("status".into(), failure.status.as_u16().to_string().into());
+                result.insert("response".into(), failure.body());
+                fail_on_errors > 0.0 && f64::from(errors) >= fail_on_errors
+            }
+        };
+        results.push(serde_json::Value::Object(result));
+        if stops {
+            break;
+        }
+    }
     scim_json_response(
         StatusCode::OK,
         serde_json::json!({
-            "schemas": ["urn:ietf:params:scim:api:messages:2.0:BulkResponse"],
-            "Operations": []
+            "schemas": [SCIM_BULK_RESPONSE_SCHEMA],
+            "Operations": results,
         }),
     )
+}
+
+/// A Bulk request's operations, or why it is refused (`validateBulkRequest`),
+/// in Node's words. Node fails with a `500` on an operation that is not an
+/// object, or whose method or path is something other than text: those are
+/// refused here as having no method or path, or an invalid one.
+fn read_bulk_request(body: &serde_json::Value) -> Result<Vec<BulkOperation<'_>>, String> {
+    let names_bulk_request = match body.get("schemas") {
+        Some(serde_json::Value::Array(schemas)) => schemas
+            .iter()
+            .any(|schema| schema.as_str() == Some(SCIM_BULK_REQUEST_SCHEMA)),
+        Some(serde_json::Value::String(schemas)) => schemas.contains(SCIM_BULK_REQUEST_SCHEMA),
+        _ => false,
+    };
+    if !names_bulk_request {
+        return Err(format!(
+            "Invalid or missing schema. Expected {SCIM_BULK_REQUEST_SCHEMA}"
+        ));
+    }
+    let Some(serde_json::Value::Array(operations)) = body.get("Operations") else {
+        return Err("Operations array is required".to_string());
+    };
+    if operations.is_empty() {
+        return Err("At least one operation is required".to_string());
+    }
+    if operations.len() > SCIM_BULK_MAX_OPERATIONS {
+        return Err(format!(
+            "Too many operations. Maximum allowed is {SCIM_BULK_MAX_OPERATIONS}"
+        ));
+    }
+    operations
+        .iter()
+        .zip(1..)
+        .map(|(operation, number)| read_bulk_operation(operation, number))
+        .collect()
+}
+
+/// The `number`th operation of a Bulk request, or why it is refused.
+fn read_bulk_operation(
+    operation: &serde_json::Value,
+    number: usize,
+) -> Result<BulkOperation<'_>, String> {
+    let Some(method) = operation.get("method").filter(|method| js_truthy(method)) else {
+        return Err(format!("Operation {number}: method is required"));
+    };
+    let written = method
+        .as_str()
+        .map_or_else(|| method.to_string(), ToString::to_string);
+    let upper = method.as_str().map(str::to_uppercase);
+    let Some(name) = SCIM_BULK_METHODS
+        .into_iter()
+        .find(|name| upper.as_deref() == Some(*name))
+    else {
+        return Err(format!(
+            "Operation {number}: invalid method '{written}'. Must be one of: {}",
+            SCIM_BULK_METHODS.join(", ")
+        ));
+    };
+    let Some(path) = operation
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .filter(|path| !path.is_empty())
+    else {
+        return Err(format!("Operation {number}: path is required"));
+    };
+    let data = operation.get("data").filter(|data| js_truthy(data));
+    if name != "DELETE" && data.is_none() {
+        return Err(format!(
+            "Operation {number}: data is required for {name} operations"
+        ));
+    }
+    let (resource_type, resource_id) = parse_bulk_operation_path(path);
+    let action = match (name, resource_id) {
+        ("POST", _) => BulkAction::Create,
+        (_, None) => {
+            return Err(format!(
+                "Operation {number}: resource ID is required in path for {written} operations"
+            ));
+        }
+        ("PUT", Some(id)) => BulkAction::Replace(id),
+        ("PATCH", Some(id)) => BulkAction::Patch(id),
+        (_, Some(id)) => BulkAction::Delete(id),
+    };
+    Ok(BulkOperation {
+        method: name,
+        resource_type,
+        action,
+        bulk_id: operation.get("bulkId"),
+        data: data.unwrap_or(&serde_json::Value::Null),
+    })
+}
+
+/// A Bulk operation's path, `/<resource type>/<id>`: its resource type and
+/// id (`parseBulkOperationPath`), an empty id being none.
+fn parse_bulk_operation_path(path: &str) -> (&str, Option<&str>) {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    match path.split_once('/') {
+        None => (path, None),
+        Some((resource_type, rest)) => {
+            let id = rest.split_once('/').map_or(rest, |(id, _)| id);
+            (resource_type, Some(id).filter(|id| !id.is_empty()))
+        }
+    }
+}
+
+/// Runs one Bulk operation as the route it stands for runs it, and answers
+/// as Node does: a user's location from OneUptime's public URL, a group's as
+/// the path under the identity routes Node writes.
+fn run_bulk_operation(
+    state: &ScimApiState,
+    connection: &ScimConnectionConfig,
+    scim_id: &str,
+    operation: &BulkOperation<'_>,
+) -> Result<BulkDone, ScimFailure> {
+    let users = format!("{}/identity/scim/v2/{scim_id}/Users", state.public_url);
+    let groups = format!("/scim/v2/{scim_id}/Groups");
+    let data = operation.data;
+    let done = |status, location, response| BulkDone {
+        status,
+        location,
+        response,
+    };
+    match (operation.resource_type, operation.action) {
+        ("Users", BulkAction::Create) => {
+            let user = create_user(state, connection.id, data)?;
+            let location = format!("{users}/{}", user.id);
+            Ok(done("201", location, Some(user_to_scim_json(&user))))
+        }
+        ("Users", BulkAction::Replace(id)) => {
+            let user = update_user(state, connection.id, id, data, true)?;
+            Ok(done("200", format!("{users}/{id}"), Some(user)))
+        }
+        ("Users", BulkAction::Patch(id)) => {
+            let user = update_user(state, connection.id, id, data, false)?;
+            Ok(done("200", format!("{users}/{id}"), Some(user)))
+        }
+        ("Users", BulkAction::Delete(id)) => {
+            delete_user(state, connection.id, id, PROJECT_USER_NOT_FOUND)?;
+            Ok(done("204", format!("{users}/{id}"), None))
+        }
+        ("Groups", BulkAction::Create) => {
+            let group = create_group(state, connection.id, data)?;
+            let location = format!("{groups}/{}", group.id);
+            Ok(done("201", location, Some(group_to_scim_json(&group))))
+        }
+        ("Groups", BulkAction::Replace(id)) => {
+            let group = replace_group(state, connection.id, id, data)?;
+            Ok(done("200", format!("{groups}/{id}"), Some(group)))
+        }
+        ("Groups", BulkAction::Patch(id)) => {
+            let group = patch_group(
+                state,
+                connection.id,
+                id,
+                data.get("Operations"),
+                connection.below_plan,
+            )?;
+            Ok(done("200", format!("{groups}/{id}"), Some(group)))
+        }
+        ("Groups", BulkAction::Delete(id)) => {
+            delete_group(state, connection.id, id)?;
+            Ok(done("204", format!("{groups}/{id}"), None))
+        }
+        (resource_type, _) => Err(ScimFailure::bad_request(format!(
+            "Unknown resource type: {resource_type}"
+        ))),
+    }
 }
 
 async fn rotate_project_scim_secret(
@@ -1768,16 +2585,11 @@ fn callers_connection<'a>(
     id: &str,
     project: &str,
 ) -> Result<&'a mut ScimConnectionConfig, Response> {
-    Uuid::try_parse(id)
-        .ok()
-        .filter(|_| id.len() == HYPHENATED_UUID_LENGTH)
+    hyphenated_uuid(id)
         .and_then(|uuid| connections.get_mut(&uuid))
         .filter(|conn| conn.scope_id.eq_ignore_ascii_case(project))
         .ok_or_else(|| thrown(StatusCode::UNPROCESSABLE_ENTITY, NOT_YOUR_PROJECTS_DATA))
 }
-
-/// `ObjectID.isValidUUID` takes a UUID only in its hyphenated form.
-const HYPHENATED_UUID_LENGTH: usize = 36;
 
 /// What writing `columns` to connection `id` takes of the caller: Node's route
 /// writes through the connection's service with the caller's props
@@ -1821,11 +2633,12 @@ fn may_update(
 }
 
 /// The columns a rotation writes as the person (`SCIMOAuthClientSecret.ts`): the new
-/// secret's hash, and the current one's as the previous. When each stops working is
-/// OneUptime's to write (`ServerSetColumns`), so not asked of the person.
+/// secret's hash, and the current one's as the previous while it still works. When
+/// each stops working is OneUptime's to write (`ServerSetColumns`), so not asked of
+/// the person.
 fn rotated_secret_columns(
     new_hash: &str,
-    current_hash: Option<&String>,
+    live_current_hash: Option<String>,
 ) -> serde_json::Map<String, serde_json::Value> {
     serde_json::Map::from_iter([
         (
@@ -1834,9 +2647,7 @@ fn rotated_secret_columns(
         ),
         (
             "oauthPreviousClientSecretHash".to_string(),
-            current_hash.map_or(serde_json::Value::Null, |hash| {
-                serde_json::Value::String(hash.clone())
-            }),
+            live_current_hash.map_or(serde_json::Value::Null, serde_json::Value::String),
         ),
     ])
 }
@@ -1861,14 +2672,15 @@ async fn rotate_secret_inner(
         Ok(conn) => conn,
         Err(resp) => return resp,
     };
+    let now = Utc::now();
     let columns = rotated_secret_columns(
         &ScimConnectionConfig::hash_secret(&new_secret),
-        conn.oauth_client_secret_hash.as_ref(),
+        conn.live_current_secret(now).map(|(hash, _)| hash),
     );
     if let Err(refusal) = may_update(&session, is_status_page, conn.id, columns) {
         return refusal;
     }
-    conn.rotate_oauth_secret(&new_secret);
+    conn.rotate_oauth_secret(&new_secret, now);
     (
         StatusCode::OK,
         [(header::CACHE_CONTROL, "no-store")],

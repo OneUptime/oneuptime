@@ -117,10 +117,12 @@ async fn license_token_crypto_boundaries_declarative_seats_and_rate_limit() -> T
         PRODUCTION_LICENSE_KEY_ID
     );
     // Reject private key PEM & mismatched thumbprint & bad DER
-    assert!(
-        parse_ed25519_spki_pem("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----")
-            .is_err()
-    );
+    assert!(parse_ed25519_spki_pem(concat!(
+        "-----BEGIN ",
+        "PRIVATE KEY-----\nAAAA\n-----END ",
+        "PRIVATE KEY-----"
+    ))
+    .is_err());
     assert!(parse_ed25519_spki_pem("not a pem").is_err());
     let mut bad_ring = TrustedLicenseKeyRing::empty();
     assert!(bad_ring

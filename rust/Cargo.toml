@@ -39,7 +39,6 @@ members = [
     "crates/ou-domain-incidents",
     "crates/ou-domain-platform",
     "crates/ou-frontend-host",
-    "crates/ou-ee",
     "crates/ou-codegen",
     "crates/ou-testkit",
     "crates/ou-setup",

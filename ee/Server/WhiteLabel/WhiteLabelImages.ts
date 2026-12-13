@@ -186,15 +186,148 @@ const readSvgText: (bytes: Buffer) => string | null = (
  * over an upload.
  */
 const UNSAFE_SVG_PARTS: ReadonlyArray<string> = [
-  "<script",
   "javascript:",
-  "<foreignobject",
-  "<iframe",
-  "<embed",
-  "<object",
   "<!entity",
   "<?xml-stylesheet",
 ];
+
+/*
+ * The elements an SVG may not hold, by their name after any namespace
+ * prefix: <svg:script>, with the prefix bound to SVG's namespace, is as much
+ * a script element as <script>. A name that starts with one counts.
+ */
+const UNSAFE_SVG_ELEMENTS: ReadonlyArray<string> = [
+  "script",
+  "foreignobject",
+  "iframe",
+  "embed",
+  "object",
+];
+
+// What ends an element's name: white space, "/", ">", or the next "<".
+const ELEMENT_NAME_ENDS: ReadonlyArray<string> = [
+  " ",
+  "\t",
+  "\n",
+  "\r",
+  "/",
+  ">",
+  "<",
+];
+
+// Whether the text has an element that is one of UNSAFE_SVG_ELEMENTS, whatever its prefix.
+const hasUnsafeElement: (lowerCaseText: string) => boolean = (
+  lowerCaseText: string,
+): boolean => {
+  let index: number = lowerCaseText.indexOf("<");
+
+  while (index !== -1) {
+    let cursor: number = index + 1;
+    let localNameStart: number = cursor;
+
+    while (
+      cursor < lowerCaseText.length &&
+      !ELEMENT_NAME_ENDS.includes(lowerCaseText.charAt(cursor))
+    ) {
+      if (lowerCaseText.charAt(cursor) === ":") {
+        localNameStart = cursor + 1;
+      }
+
+      cursor++;
+    }
+
+    const localName: string = lowerCaseText.slice(localNameStart, cursor);
+
+    if (
+      UNSAFE_SVG_ELEMENTS.some((element: string): boolean => {
+        return localName.startsWith(element);
+      })
+    ) {
+      return true;
+    }
+
+    // On from where the name ended, so each character is read once.
+    index = lowerCaseText.indexOf("<", cursor);
+  }
+
+  return false;
+};
+
+// The value of a digit in a character reference, or -1 when it is none.
+const referenceDigit: (character: string, radix: number) => number = (
+  character: string,
+  radix: number,
+): number => {
+  const value: number = "0123456789abcdef".indexOf(character.toLowerCase());
+
+  return character.length === 1 && value !== -1 && value < radix ? value : -1;
+};
+
+// One past the largest code point.
+const CODE_POINT_LIMIT: number = 0x110000;
+
+/*
+ * The text with its character references - &#97; and &#x61; - read as the
+ * characters they stand for, as an SVG's parser reads them in a value: so
+ * href="jav&#x61;script:..." is the javascript: link it is. The ";" that
+ * ends one may be left out, as HTML reads them. A reference to no Unicode
+ * scalar value (past U+10FFFF, or a surrogate) is left as written.
+ */
+const decodeCharacterReferences: (text: string) => string = (
+  text: string,
+): string => {
+  let decoded: string = "";
+  let written: number = 0;
+  let index: number = text.indexOf("&#");
+
+  while (index !== -1) {
+    let cursor: number = index + 2;
+    const radix: number =
+      text.charAt(cursor) === "x" || text.charAt(cursor) === "X" ? 16 : 10;
+
+    if (radix === 16) {
+      cursor++;
+    }
+
+    const digitsStart: number = cursor;
+    let codePoint: number = 0;
+
+    while (
+      cursor < text.length &&
+      referenceDigit(text.charAt(cursor), radix) !== -1
+    ) {
+      codePoint = Math.min(
+        codePoint * radix + referenceDigit(text.charAt(cursor), radix),
+        CODE_POINT_LIMIT,
+      );
+      cursor++;
+    }
+
+    const isScalarValue: boolean =
+      codePoint < CODE_POINT_LIMIT &&
+      (codePoint < 0xd800 || codePoint > 0xdfff);
+
+    if (cursor > digitsStart && isScalarValue) {
+      if (text.charAt(cursor) === ";") {
+        cursor++;
+      }
+
+      decoded += text.slice(written, index) + String.fromCodePoint(codePoint);
+      written = cursor;
+    }
+
+    index = text.indexOf("&#", cursor);
+  }
+
+  return decoded + text.slice(written);
+};
+
+// The text as a URL parser reads a link in it: without tabs and line breaks, which it drops wherever they are.
+const withoutTabsAndLineBreaks: (text: string) => string = (
+  text: string,
+): string => {
+  return text.split("\t").join("").split("\n").join("").split("\r").join("");
+};
 
 // An event handler attribute: whitespace, "on", letters, optional spaces, "=".
 const hasEventHandlerAttribute: (lowerCaseText: string) => boolean = (
@@ -246,16 +379,27 @@ const hasEventHandlerAttribute: (lowerCaseText: string) => boolean = (
   return false;
 };
 
+/*
+ * Whether the SVG holds anything that does more than draw, read as written
+ * and with its character references read as the characters they stand for.
+ */
 export const isUnsafeSvg: (svgText: string) => boolean = (
   svgText: string,
 ): boolean => {
-  const lowerCaseText: string = svgText.toLowerCase();
+  return [
+    svgText.toLowerCase(),
+    decodeCharacterReferences(svgText).toLowerCase(),
+  ].some((lowerCaseText: string): boolean => {
+    const asLink: string = withoutTabsAndLineBreaks(lowerCaseText);
 
-  return (
-    UNSAFE_SVG_PARTS.some((part: string): boolean => {
-      return lowerCaseText.includes(part);
-    }) || hasEventHandlerAttribute(lowerCaseText)
-  );
+    return (
+      UNSAFE_SVG_PARTS.some((part: string): boolean => {
+        return asLink.includes(part);
+      }) ||
+      hasUnsafeElement(lowerCaseText) ||
+      hasEventHandlerAttribute(lowerCaseText)
+    );
+  });
 };
 
 /*

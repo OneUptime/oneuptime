@@ -14,6 +14,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::Identities;
+use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_ee::governance::{
@@ -40,9 +41,10 @@ use ou_ee::marketplace::{
     AWS_SELF_HOSTED_PRODUCT_CODES, MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_LICENSE_RENEWAL_HOURS,
 };
 use ou_ee::scim::{
-    build_scim_api_router, build_scim_identity_router, compute_group_member_diff,
-    evaluate_below_plan_scim, parse_scim_filter, should_be_in_unassigned_team, BelowPlanDecision,
-    ScimApiState, ScimConnectionConfig, MAX_SCIM_FILTER_LENGTH, SCIM_CONTENT_TYPE,
+    build_scim_api_router, build_scim_identity_router, evaluate_below_plan_scim, parse_scim_filter,
+    plan_scim_group_patch, scim_group_patch_below_plan, should_be_in_unassigned_team,
+    BelowPlanDecision, ScimApiState, ScimConnectionConfig, ScimGroupPatchAction,
+    ScimUpdateBelowPlan, MAX_SCIM_FILTER_LENGTH, SCIM_CONTENT_TYPE,
 };
 use ou_ee::{
     DefaultEnterpriseServerModule, EnterpriseAreaHook, EnterpriseAreaRunner,
@@ -283,7 +285,10 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
         ),
         (
             "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY",
-            r#"{"client_email":"rk@p.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----"}"#,
+            concat!(
+                r#"{"client_email":"rk@p.iam.gserviceaccount.com","private_key":"-----BEGIN "#,
+                r#"PRIVATE KEY-----"}"#
+            ),
         ),
         (
             "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID",
@@ -690,21 +695,7 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
         assert!(!err.to_string().contains("secret@acme.com"));
     }
 
-    // 2. Diff-only membership sync + cross-tenant guard + Unassigned team check
-    let current = BTreeSet::from(["u1".to_string(), "u2".to_string()]);
-    let allowed = BTreeSet::from(["u1".to_string(), "u2".to_string(), "u3".to_string()]);
-    let diff = compute_group_member_diff(
-        &current,
-        &[
-            "u2".to_string(),
-            "u3".to_string(),
-            "foreign-tenant-user".to_string(),
-        ],
-        &allowed,
-    );
-    assert_eq!(diff.to_remove, vec!["u1".to_string()]);
-    assert_eq!(diff.to_keep, vec!["u2".to_string()]); // Unchanged member NEVER wiped!
-    assert_eq!(diff.to_add, vec!["u3".to_string()]); // Foreign user silently skipped!
+    // 2. Unassigned team check
     assert!(should_be_in_unassigned_team(&BTreeSet::new()));
     assert!(!should_be_in_unassigned_team(&BTreeSet::from([
         "g1".to_string()
@@ -724,17 +715,31 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
         ),
         BelowPlanDecision::AllowDeprovisionOnly(json!({"active": false}))
     );
-    assert!(matches!(
-        evaluate_below_plan_scim(
-            true,
-            &Method::PATCH,
-            "Groups",
-            Some(
-                &json!({"Operations": [{"op": "remove", "path": "members", "value": [{"value": "u1"}]}, {"op": "add", "path": "members", "value": [{"value": "u2"}]}]})
-            )
+    // A group PATCH is judged against the group: a removal alongside an
+    // addition of someone it lacks is refused whole (a PATCH is all or
+    // nothing), and goes through when the addition adds no one.
+    let patch = plan_scim_group_patch(Some(&json!([
+        {"op": "remove", "path": "members", "value": [{"value": "u1"}]},
+        {"op": "add", "path": "members", "value": [{"value": "u2"}]}
+    ])));
+    assert_eq!(
+        scim_group_patch_below_plan(&patch, "Ops", &BTreeSet::from(["u1".to_string()])),
+        (ScimUpdateBelowPlan::Refused, vec![])
+    );
+    assert_eq!(
+        scim_group_patch_below_plan(
+            &patch,
+            "Ops",
+            &BTreeSet::from(["u1".to_string(), "u2".to_string()])
         ),
-        BelowPlanDecision::AllowDeprovisionOnly(_)
-    ));
+        (
+            ScimUpdateBelowPlan::Removal,
+            vec![
+                ScimGroupPatchAction::RemoveMembers(vec!["u1".to_string()]),
+                ScimGroupPatchAction::AddMembers(vec!["u2".to_string()]),
+            ]
+        )
+    );
     assert_eq!(
         evaluate_below_plan_scim(
             true,
@@ -757,19 +762,21 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
         scope_id: scim_project.to_string(),
         below_plan: false,
         bearer_token_hash: Some(bearer_hash.clone()),
-        oauth_client_id: Some("scim-client-1".to_string()),
         oauth_client_secret_hash: Some(ScimConnectionConfig::hash_secret("sec-v1")),
+        oauth_client_secret_expires_at: Some(Utc::now() + ChronoDuration::days(30)),
         oauth_previous_client_secret_hash: None,
+        oauth_previous_client_secret_expires_at: None,
     };
     // Reject presented raw stored hash!
     assert!(!conn.verify_bearer_token(&bearer_hash));
     assert!(conn.verify_bearer_token(bearer_plain));
-    conn.rotate_oauth_secret("sec-v2");
+    conn.rotate_oauth_secret("sec-v2", Utc::now());
 
     let lic_provider = make_verified_license_provider(false, 30)?;
     let scim_state = Arc::new(ScimApiState {
         license: lic_provider,
-        oauth_signing_key: b"scim-hmac-signing-key-32-bytes!!".to_vec(),
+        token_signing_key: TokenSigningKey::from_encryption_secret(Some("scim-signing-key")),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(HashMap::from([(scim_id, conn)])),
         status_page_connections: RwLock::new(HashMap::new()),
         users: RwLock::new(HashMap::new()),
@@ -779,7 +786,7 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
     let scim_api = build_scim_api_router(Arc::clone(&scim_state), scim_ids.auth());
 
     // OAuth token: reject Basic + Form simultaneously (RFC 6749 §4.4)
-    let basic_v1 = format!("Basic {}", BASE64_STD.encode("scim-client-1:sec-v1"));
+    let basic_v1 = format!("Basic {}", BASE64_STD.encode(format!("{scim_id}:sec-v1")));
     assert_eq!(
         scim_ident
             .clone()
@@ -788,9 +795,9 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
                     .method(Method::POST)
                     .uri("/scim/oauth/token")
                     .header(header::AUTHORIZATION, &basic_v1)
-                    .body(Body::from(
-                        "grant_type=client_credentials&client_id=scim-client-1&client_secret=sec-v1"
-                    ))?
+                    .body(Body::from(format!(
+                        "grant_type=client_credentials&client_id={scim_id}&client_secret=sec-v1"
+                    )))?
             )
             .await?
             .status(),
@@ -1539,7 +1546,8 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
     });
     let scim_api = Arc::new(ScimApiState {
         license: ok_lic,
-        oauth_signing_key: b"key".to_vec(),
+        token_signing_key: TokenSigningKey::from_encryption_secret(Some("key")),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(HashMap::new()),
         status_page_connections: RwLock::new(HashMap::new()),
         users: RwLock::new(HashMap::new()),

@@ -51,6 +51,7 @@ covered in [CONTRIBUTING](../.github/CONTRIBUTING.md#licensing-of-contributions)
 | `Server/CloudMarketplace/` | OneUptime Cloud sold on AWS Marketplace, Microsoft Marketplace and Vercel Marketplace (its Google Cloud Marketplace integration is built but not listed): routes, purchases, the hourly usage report and the jobs. Only with billing on. See [OneUptime Cloud billing](#oneuptime-cloud-billing). |
 | `Dashboard/`, `AdminDashboard/` | The Enterprise UI plugins for the two frontends, each assembled from per-area `Plugins.ts(x)` files. `Dashboard/TelemetryRetention/` holds the retention override cards (retention by telemetry type on Settings > Telemetry, and the retention cards of every service and resource Settings page) and the form and summary they share. `Dashboard/Identity/` holds the SCIM screens, their license banner and the one read-only incident action (**Reset Bearer Token**); its license-mode hooks are also used by `Dashboard/AuditLogs/` and `Dashboard/AuditLogExport/`. `Dashboard/AuditLogExport/` holds Settings > Audit Logs > Export (a project's exports), and its table, form and test are shared with `AdminDashboard/AuditLogExport/`, Settings > Audit Log Export (the instance's exports). `Dashboard/CustomRoles/` holds the custom role screens (Teams > Settings > Roles, a role's page, and the custom roles of a team and of an API key), `Dashboard/IpAllowlists/` the IP allowlist card that status pages, public dashboards and forms share, `Dashboard/StatusPageAccessControls/` a status page's reader session limit and subscriber restrictions, and `Dashboard/StatusPageBranding/` its Powered by OneUptime switch; `Dashboard/EnterpriseSettings/` holds the license notice those four show. Core keeps a shell for each (the Roles pages, `IpAllowlistSettings`, `StatusPageSessionLengthSettings`, `SubscriberRestrictionsSettings`, `StatusPagePoweredBySettings`, `TeamCustomRolesSettings`, `ApiKeyCustomRolesSettings`), which draws the upsell and, while a record still holds the setting, a card with the one move every edition allows: removing it. One area is shared across the frontends by relative import: the license details (`AdminDashboard/License/LicenseDetails.tsx`, also used by the Dashboard). `AdminDashboard/WhiteLabel/` holds Settings > White Label, `AdminDashboard/HelpAndSupport/` holds Settings > Help and Support, and `AdminDashboard/CustomChannels/` Settings > Notifications > Custom Channels (its menu entry is drawn through `SettingsNotificationSideMenuItems`, at the end of the folded Notifications section, rather than `SettingsSideMenuItems`, which draws Basic's). |
 | `Scripts/` | Operator scripts, such as `GenerateLicenseSigningKey.ts`. |
+| `Rust/` | The Rust release's port of `Server/` (#13706): the `ou-ee` crate, in a Cargo workspace of its own. See [The Rust port](#the-rust-port). |
 | `Tests/Server`, `Tests/UI` | The two jest projects in `jest.config.js`. |
 
 Models, migrations, CRUD services, the audit-log table, the license columns
@@ -318,6 +319,26 @@ npm run compile           # tsc for the server, then the Dashboard and Admin Das
   pin every test exercises the OneUptime Cloud path. The helpers are in
   `packages/Common/Tests/Server/Enterprise/` (`FakeEnterpriseModule.ts`,
   `TestBillingFlag.ts`).
+
+### The Rust port
+
+`Rust/` holds the Rust release's port of `Server/`, under this directory's
+license like the rest of `ee/`: its crate's `Cargo.toml` names `LICENSE` as
+its `license-file`, as `package.json` does. `Rust/` is a Cargo workspace of
+its own, with its own `Cargo.lock` and `deny.toml`, and depends on the
+Community Edition's crates in `rust/crates` by path, as `package.json` links
+Common and App. Nothing in `rust/` depends on it, so a Community Edition
+build of `rust/` never needs `ee/`. No binary mounts it yet.
+
+```bash
+cd ee/Rust
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo deny check bans licenses sources
+cargo nextest run --workspace   # with the OU_TEST_* datastores rust/crates/ou-testkit reads
+```
+
+The `ee-lint` and `ee-test` jobs of `.github/workflows/rust.yml` run these,
+and hold the crate's source to full line coverage.
 
 ### Running the Enterprise Edition from a checkout
 

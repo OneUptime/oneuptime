@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
+use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::LocalCacheBackend;
 use ou_ee::billing::{BillingApiState, StripeBillingProvider};
@@ -90,7 +91,8 @@ fn cloud_module() -> Result<DefaultEnterpriseServerModule, Box<dyn std::error::E
     });
     let scim_api = Arc::new(ScimApiState {
         license: Arc::clone(&license),
-        oauth_signing_key: b"scim-key".to_vec(),
+        token_signing_key: TokenSigningKey::from_encryption_secret(Some("scim-key")),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(HashMap::new()),
         status_page_connections: RwLock::new(HashMap::new()),
         users: RwLock::new(HashMap::new()),

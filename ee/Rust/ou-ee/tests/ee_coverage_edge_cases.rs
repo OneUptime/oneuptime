@@ -10,6 +10,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::Identities;
+use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_ee::billing::{
@@ -210,9 +211,10 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
         scope_id: scim_project.to_string(),
         below_plan: false,
         bearer_token_hash: Some(ScimConnectionConfig::hash_secret(bearer)),
-        oauth_client_id: Some("cid".to_string()),
         oauth_client_secret_hash: Some(ScimConnectionConfig::hash_secret("csec")),
+        oauth_client_secret_expires_at: Some(now + ChronoDuration::days(30)),
         oauth_previous_client_secret_hash: None,
+        oauth_previous_client_secret_expires_at: None,
     };
     let sp_conn = ScimConnectionConfig {
         id: sp_scim_id,
@@ -221,7 +223,8 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
 
     let gated_state = Arc::new(ScimApiState {
         license: expired_lic,
-        oauth_signing_key: b"secret".to_vec(),
+        token_signing_key: TokenSigningKey::from_encryption_secret(Some("secret-for-tests")),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(HashMap::from([(scim_id, conn.clone())])),
         status_page_connections: RwLock::new(HashMap::from([(sp_scim_id, sp_conn.clone())])),
         users: RwLock::new(HashMap::new()),
@@ -255,7 +258,8 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
     ));
     let state = Arc::new(ScimApiState {
         license: active_lic,
-        oauth_signing_key: b"secret".to_vec(),
+        token_signing_key: TokenSigningKey::from_encryption_secret(Some("secret-for-tests")),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(HashMap::from([(scim_id, conn)])),
         status_page_connections: RwLock::new(HashMap::from([(sp_scim_id, sp_conn)])),
         users: RwLock::new(HashMap::new()),
@@ -286,9 +290,9 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
                 Request::builder()
                     .method(Method::POST)
                     .uri("/scim/oauth/token")
-                    .body(Body::from(
-                        "grant_type=client_credentials&client_id=cid&client_secret=wrong"
-                    ))?
+                    .body(Body::from(format!(
+                        "grant_type=client_credentials&client_id={scim_id}&client_secret=wrong"
+                    )))?
             )
             .await?
             .status(),
@@ -301,9 +305,9 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
                 Request::builder()
                     .method(Method::POST)
                     .uri("/scim/oauth/token")
-                    .body(Body::from(
-                        "grant_type=client_credentials&client_id=cid&client_secret=csec"
-                    ))?
+                    .body(Body::from(format!(
+                        "grant_type=client_credentials&client_id={scim_id}&client_secret=csec"
+                    )))?
             )
             .await?
             .status(),
@@ -483,7 +487,7 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
             )
             .await?
             .status(),
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
 
     // StatusPage SCIM create/delete user + status-page secret rotate/revoke
@@ -1036,7 +1040,8 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
     });
     let scim_api = Arc::new(ScimApiState {
         license: trial_lic,
-        oauth_signing_key: b"k".to_vec(),
+        token_signing_key: TokenSigningKey::from_encryption_secret(Some("k")),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(HashMap::new()),
         status_page_connections: RwLock::new(HashMap::new()),
         users: RwLock::new(HashMap::new()),
