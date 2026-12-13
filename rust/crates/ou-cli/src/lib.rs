@@ -6,6 +6,7 @@
 
 pub mod client;
 pub mod color;
+pub mod commandline;
 pub mod commands;
 pub mod config;
 pub mod dsym;

@@ -5,6 +5,7 @@
 
 use crate::client::{AdminDoctorHealthResponse, ApiClient};
 use crate::color::color_enabled;
+use crate::commandline::read_root_options;
 use crate::config::{
     mask_api_key, validate_instance_url, CliContext, ConfigManager, CredentialFlags,
 };
@@ -492,7 +493,27 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
     // Read from the whole command line, as Node reads `process.argv`: it holds even when the
     // command line itself could not be read.
     let use_color = color_enabled(args, &runtime.env, runtime.stdout_is_tty);
-    let parsed = match RootCli::try_parse_from(args) {
+    // The root program's options, wherever they stand: commander refuses a bad one before
+    // anything else, in its own words, on standard error alone.
+    let line = match read_root_options(args) {
+        Ok(line) => line,
+        Err(message) => {
+            return CliOutput {
+                stdout: String::new(),
+                stderr: message,
+                exit_code: CliExitCode::GeneralError,
+            }
+        }
+    };
+    if line.options.version {
+        return CliOutput {
+            stdout: runtime.cli_version.clone(),
+            stderr: String::new(),
+            exit_code: CliExitCode::Success,
+        };
+    }
+    let command_args: Vec<String> = args.iter().take(1).cloned().chain(line.rest).collect();
+    let parsed = match RootCli::try_parse_from(&command_args) {
         Ok(cli) => cli,
         Err(e) => {
             use clap::error::ErrorKind;
@@ -512,28 +533,19 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
         }
     };
 
-    let display = match DisplayOptions::resolve(
-        parsed.output.as_deref(),
-        parsed.json,
-        parsed.quiet,
+    let options = line.options;
+    let display = DisplayOptions::resolve(
+        options.output,
+        options.json,
+        options.quiet,
         use_color,
         runtime.stdout_is_tty,
-    ) {
-        Ok(d) => d,
-        Err(msg) => {
-            let err = CliError::new(msg);
-            return CliOutput {
-                stdout: String::new(),
-                stderr: err.format_stderr(raw_json_err, false),
-                exit_code: err.exit_code(),
-            };
-        }
-    };
+    );
 
     let cred_flags = CredentialFlags {
-        api_key: parsed.api_key.clone(),
-        url: parsed.url.clone(),
-        context: parsed.context.clone(),
+        api_key: options.api_key,
+        url: options.url,
+        context: options.context,
     };
 
     let mut stderr_lines: Vec<String> = Vec::new();
@@ -1860,14 +1872,9 @@ async fn cmd_dynamic_resource(
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let (tokens, effective_creds, effective_display) =
-        extract_trailing_global_flags(raw_tokens, cred_flags, display, runtime)?;
-    let cred_flags = &effective_creds;
-    let display = effective_display;
-
-    let Some(resource_name) = tokens.first() else {
-        return Err(CliError::new("Missing command."));
-    };
+    let tokens = raw_tokens;
+    // The command's name: clap puts it first.
+    let resource_name = tokens.first().map(String::as_str).unwrap_or_default();
     let catalog = build_resource_catalog();
     let resource = find_resource(&catalog, resource_name).ok_or_else(|| {
         CliError::new(format!(
@@ -1922,97 +1929,6 @@ async fn cmd_dynamic_resource(
     // Each operation and action reports its errors as the resource's: `operation` is its
     // name, as Node's `CliOperation` and `CliAction` name them.
     result.map_err(|error| error.in_command(&resource.name, subcmd))
-}
-
-fn extract_trailing_global_flags(
-    raw_tokens: &[String],
-    base_creds: &CredentialFlags,
-    base_display: DisplayOptions,
-    runtime: &CliRuntime,
-) -> Result<(Vec<String>, CredentialFlags, DisplayOptions), CliError> {
-    let mut kept = Vec::with_capacity(raw_tokens.len());
-    let mut creds = base_creds.clone();
-    let mut output_flag: Option<String> = if base_display.explicit_output {
-        Some(match base_display.format {
-            OutputFormat::Json => "json".to_string(),
-            OutputFormat::Table => "table".to_string(),
-            OutputFormat::Wide => "wide".to_string(),
-            OutputFormat::Yaml => "yaml".to_string(),
-        })
-    } else {
-        None
-    };
-    let mut json_flag = base_display.explicit_json;
-    let mut quiet = base_display.quiet;
-
-    let mut i = 0;
-    while i < raw_tokens.len() {
-        let tok = raw_tokens[i].as_str();
-        if tok == "--json" {
-            json_flag = true;
-        } else if tok == "-q" || tok == "--quiet" {
-            quiet = true;
-        } else if tok == "--no-color" {
-            // Already read with the whole command line, by `color_enabled`.
-        } else if tok == "-o" || tok == "--output" {
-            i += 1;
-            output_flag = Some(
-                raw_tokens
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --output."))?
-                    .clone(),
-            );
-        } else if let Some(val) = tok
-            .strip_prefix("--output=")
-            .or_else(|| tok.strip_prefix("-o="))
-        {
-            output_flag = Some(val.to_string());
-        } else if tok == "--api-key" {
-            i += 1;
-            creds.api_key = Some(
-                raw_tokens
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --api-key."))?
-                    .clone(),
-            );
-        } else if let Some(val) = tok.strip_prefix("--api-key=") {
-            creds.api_key = Some(val.to_string());
-        } else if tok == "--url" {
-            i += 1;
-            creds.url = Some(
-                raw_tokens
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --url."))?
-                    .clone(),
-            );
-        } else if let Some(val) = tok.strip_prefix("--url=") {
-            creds.url = Some(val.to_string());
-        } else if tok == "--context" {
-            i += 1;
-            creds.context = Some(
-                raw_tokens
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --context."))?
-                    .clone(),
-            );
-        } else if let Some(val) = tok.strip_prefix("--context=") {
-            creds.context = Some(val.to_string());
-        } else {
-            kept.push(tok.to_string());
-        }
-        i += 1;
-    }
-
-    let resolved_display = DisplayOptions::resolve(
-        output_flag.as_deref(),
-        json_flag,
-        quiet,
-        base_display.use_color,
-        runtime.stdout_is_tty,
-    )
-    .map_err(CliError::new)?;
-
-    Ok((kept, creds, resolved_display))
 }
 
 fn cmd_resource_fields(
@@ -4055,7 +3971,7 @@ mod tests {
                 "--api-key=pos-key-123456",
                 "--context=default",
                 "--no-color",
-                "-o=json",
+                "-ojson",
             ]),
             &rt,
         )
@@ -4703,7 +4619,10 @@ mod tests {
         let dir = tempdir()?;
         let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
         let cases: &[(&[&str], &str)] = &[
-            (&["--", "--json"], "Missing command."),
+            (
+                &["--", "--json"],
+                "Unknown command \"--json\". Run `oneuptime resources` to see all available resources.",
+            ),
             (
                 &["incident", "list", "--query"],
                 "Missing value for --query.",
@@ -4729,16 +4648,6 @@ mod tests {
             (
                 &["span", "list", "--all"],
                 "--all is only supported on database resources.",
-            ),
-            (&["incident", "list", "-o"], "Missing value for --output."),
-            (
-                &["incident", "list", "--api-key"],
-                "Missing value for --api-key.",
-            ),
-            (&["incident", "list", "--url"], "Missing value for --url."),
-            (
-                &["incident", "list", "--context"],
-                "Missing value for --context.",
             ),
             (
                 &["incident", "get", "--fields"],
@@ -6137,6 +6046,78 @@ mod tests {
         let wide = list_with_root_format(&rt, "wide").await;
         let wide_header = wide.lines().next().ok_or("empty table")?;
         assert!(wide_header.contains("zeta5"), "{wide}");
+        Ok(())
+    }
+
+    /// `-o` takes exactly one of its choices, read as commander reads it wherever it stands:
+    /// `-o=json` is the value `=json`. A refusal is commander's own, on standard error alone,
+    /// never as JSON nor painted, exit 1; and no request is sent.
+    #[tokio::test]
+    async fn output_takes_only_its_choices_in_commanders_words(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![(
+            Method::POST,
+            "/api/incident/get-list",
+            vec![Reply::ok(json!({ "data": [wide_incident_row()] }))],
+        )])
+        .await?;
+        let dir = tempdir()?;
+        let mut rt = CliRuntime {
+            stdout_is_tty: true,
+            ..env_runtime(dir.path(), &base_url)?
+        };
+        rt.env.set("TERM", "xterm-256color");
+        let invalid = |value: &str| {
+            format!("error: option '-o, --output <format>' argument '{value}' is invalid. Allowed choices are json, table, wide, yaml.")
+        };
+        let cases: Vec<(&[&str], String)> = vec![
+            (&["-o=json", "version"], invalid("=json")),
+            (&["--json", "incident", "list", "-o=json"], invalid("=json")),
+            (&["incident", "list", "-o", "yml"], invalid("yml")),
+            (
+                &["incident", "list", "--output=JSON", "--json"],
+                invalid("JSON"),
+            ),
+            (
+                &["incident", "list", "-o"],
+                "error: option '-o, --output <format>' argument missing".to_string(),
+            ),
+            (
+                &["incident", "list", "--api-key"],
+                "error: option '--api-key <key>' argument missing".to_string(),
+            ),
+            (
+                &["incident", "list", "--url"],
+                "error: option '--url <url>' argument missing".to_string(),
+            ),
+            (
+                &["incident", "list", "--context"],
+                "error: option '--context <name>' argument missing".to_string(),
+            ),
+        ];
+        for (tokens, stderr) in &cases {
+            assert_fails(&rt, tokens, CliExitCode::GeneralError, stderr).await;
+        }
+        assert!(fake
+            .bodies(Method::POST, "/api/incident/get-list")
+            .await
+            .is_empty());
+
+        // `-ojson` after the resource is JSON; `-V` prints the version alone.
+        let out = run_cli(&args(&["oneuptime", "incident", "list", "-ojson"]), &rt).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&out.stdout)?,
+            json!([wide_incident_row()])
+        );
+        let version = run_cli(&args(&["oneuptime", "-V", "-o", "nope"]), &rt).await;
+        assert_eq!(
+            (
+                version.exit_code,
+                version.stdout.as_str(),
+                version.stderr.as_str()
+            ),
+            (CliExitCode::Success, "18.7.0", "")
+        );
         Ok(())
     }
 

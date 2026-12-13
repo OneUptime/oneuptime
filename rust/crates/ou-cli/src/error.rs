@@ -309,7 +309,9 @@ impl From<String> for CliError {
 }
 
 /// Checks raw argv before `--` to determine whether JSON output was explicitly requested
-/// (`--json`, `-o json`, `--output json`, `-ojson`, `--output=json`).
+/// (`--json`, `-o json`, `--output json`, `-ojson`, `--output=json`), as `isJsonRequested` in
+/// `OutputFormatter.ts` reads it. `-o=json` is not among them: commander reads its value as
+/// `=json`, which `-o` refuses.
 pub fn is_json_requested(args: &[String]) -> bool {
     let mut i = 0;
     while i < args.len() {
@@ -317,7 +319,7 @@ pub fn is_json_requested(args: &[String]) -> bool {
         if arg == "--" {
             break;
         }
-        if arg == "--json" || arg == "-ojson" || arg == "--output=json" || arg == "-o=json" {
+        if arg == "--json" || arg == "-ojson" || arg == "--output=json" {
             return true;
         }
         if (arg == "-o" || arg == "--output") && args.get(i + 1).map(String::as_str) == Some("json")
@@ -676,23 +678,37 @@ mod tests {
 
     #[test]
     fn json_requested_argv_scanner_respects_double_dash() {
-        let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
-        assert!(is_json_requested(&s(&["oneuptime", "version", "--json"])));
-        assert!(is_json_requested(&s(&[
-            "oneuptime",
-            "-o",
-            "json",
-            "version"
-        ])));
-        assert!(is_json_requested(&s(&["oneuptime", "--output", "json"])));
-        assert!(is_json_requested(&s(&["oneuptime", "-ojson"])));
-        assert!(is_json_requested(&s(&["oneuptime", "--output=json"])));
-        assert!(!is_json_requested(&s(&[
-            "oneuptime",
-            "version",
-            "--",
-            "--json"
-        ])));
-        assert!(!is_json_requested(&s(&["oneuptime", "-o", "table"])));
+        // `JsonEverywhere.test.ts`'s cases for `isJsonRequested`, then `-o=json`, whose
+        // value commander reads as `=json`.
+        let cases: &[(&[&str], bool)] = &[
+            (&["node", "oneuptime", "incident", "list", "--json"], true),
+            (
+                &["node", "oneuptime", "-o", "json", "incident", "list"],
+                true,
+            ),
+            (
+                &["node", "oneuptime", "incident", "list", "--output", "json"],
+                true,
+            ),
+            (
+                &["node", "oneuptime", "incident", "list", "--output=json"],
+                true,
+            ),
+            (&["node", "oneuptime", "incident", "list", "-ojson"], true),
+            (
+                &["node", "oneuptime", "incident", "list", "-o", "table"],
+                false,
+            ),
+            (&["node", "oneuptime", "incident", "list"], false),
+            (
+                &["node", "oneuptime", "incident", "create", "--", "--json"],
+                false,
+            ),
+            (&["node", "oneuptime", "incident", "list", "-o=json"], false),
+        ];
+        for (argv, expected) in cases {
+            let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+            assert_eq!(is_json_requested(&argv), *expected, "{argv:?}");
+        }
     }
 }

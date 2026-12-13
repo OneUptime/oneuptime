@@ -18,16 +18,15 @@ pub enum OutputFormat {
 }
 
 impl OutputFormat {
-    /// Parses `-o/--output` value (`json`, `table`, `wide`, `yaml`, `yml`).
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "json" => Ok(Self::Json),
-            "table" => Ok(Self::Table),
-            "wide" => Ok(Self::Wide),
-            "yaml" | "yml" => Ok(Self::Yaml),
-            other => Err(format!(
-                "Invalid output format \"{other}\". Valid formats: json, table, wide, yaml."
-            )),
+    /// The format `-o, --output <format>` names: exactly one of its choices, as commander
+    /// takes them (`yml`, `JSON` or ` json` are none).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "json" => Some(Self::Json),
+            "table" => Some(Self::Table),
+            "wide" => Some(Self::Wide),
+            "yaml" => Some(Self::Yaml),
+            _ => None,
         }
     }
 }
@@ -50,33 +49,34 @@ pub struct DisplayOptions {
 }
 
 impl DisplayOptions {
-    /// Resolves display options from raw flags, TTY status, and whether output is painted,
-    /// which `crate::color::color_enabled` decides from the whole command line.
+    /// Resolves display options from the root options commander read (`crate::commandline`),
+    /// TTY status, and whether output is painted, which `crate::color::color_enabled` decides
+    /// from the whole command line: `--json` wins, then `-o`, then table on a terminal and
+    /// JSON in a pipe (`resolveOutputFormat`).
     pub fn resolve(
-        output_flag: Option<&str>,
+        output: Option<OutputFormat>,
         json_flag: bool,
         quiet: bool,
         use_color: bool,
         stdout_is_tty: bool,
-    ) -> Result<Self, String> {
-        let explicit_output = output_flag.is_some();
+    ) -> Self {
         let format = if json_flag {
             OutputFormat::Json
-        } else if let Some(raw) = output_flag {
-            OutputFormat::parse(raw)?
+        } else if let Some(format) = output {
+            format
         } else if stdout_is_tty {
             OutputFormat::Table
         } else {
             OutputFormat::Json
         };
-        Ok(Self {
+        Self {
             format,
             explicit_json: json_flag,
-            explicit_output,
+            explicit_output: output.is_some(),
             quiet,
             use_color,
             stdout_is_tty,
-        })
+        }
     }
 
     /// True when the user explicitly asked for JSON (`--json` or `-o json`).
@@ -502,43 +502,49 @@ mod tests {
     #[test]
     fn display_options_resolution() -> Result<(), Box<dyn std::error::Error>> {
         // TTY defaults to table
-        let d1 = DisplayOptions::resolve(None, false, false, true, true)?;
+        let d1 = DisplayOptions::resolve(None, false, false, true, true);
         assert_eq!(d1.format, OutputFormat::Table);
         assert!(d1.use_color);
         assert!(!d1.is_json_requested());
         assert!(!d1.is_structured_requested());
 
         // Piped defaults to JSON
-        let d2 = DisplayOptions::resolve(None, false, false, false, false)?;
+        let d2 = DisplayOptions::resolve(None, false, false, false, false);
         assert_eq!(d2.format, OutputFormat::Json);
         assert!(!d2.use_color);
         assert!(!d2.is_json_requested());
 
         // --json beats -o table
-        let d3 = DisplayOptions::resolve(Some("table"), true, false, false, true)?;
+        let d3 = DisplayOptions::resolve(Some(OutputFormat::Table), true, false, false, true);
         assert_eq!(d3.format, OutputFormat::Json);
         assert!(d3.is_json_requested());
         assert!(d3.is_structured_requested());
 
         // -o yaml is structured, not json
-        let d4 = DisplayOptions::resolve(Some("yaml"), false, false, false, true)?;
+        let d4 = DisplayOptions::resolve(Some(OutputFormat::Yaml), false, false, false, true);
         assert_eq!(d4.format, OutputFormat::Yaml);
         assert!(!d4.use_color);
         assert!(!d4.is_json_requested());
         assert!(d4.is_structured_requested());
 
-        let d5 = DisplayOptions::resolve(Some("wide"), false, false, false, true)?;
+        let d5 = DisplayOptions::resolve(Some(OutputFormat::Wide), false, false, false, true);
         assert_eq!(d5.format, OutputFormat::Wide);
 
-        assert!(OutputFormat::parse("xml").is_err());
-        assert_eq!(OutputFormat::parse("yml")?, OutputFormat::Yaml);
+        // Exactly the choices of `-o`.
+        assert_eq!(OutputFormat::parse("json"), Some(OutputFormat::Json));
+        assert_eq!(OutputFormat::parse("table"), Some(OutputFormat::Table));
+        for refused in ["xml", "yml", "JSON", " json", "=json"] {
+            assert_eq!(OutputFormat::parse(refused), None, "{refused}");
+        }
         Ok(())
     }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     fn display(format: &str) -> Result<DisplayOptions, String> {
-        DisplayOptions::resolve(Some(format), false, false, false, true)
+        OutputFormat::parse(format)
+            .map(|format| DisplayOptions::resolve(Some(format), false, false, false, true))
+            .ok_or_else(|| format!("no format {format}"))
     }
 
     fn incident_row() -> Value {
@@ -665,7 +671,7 @@ mod tests {
 
     #[test]
     fn quiet_prints_one_identifier_per_item_like_output_formatter_ts() -> TestResult {
-        let quiet = DisplayOptions::resolve(None, false, true, false, true)?;
+        let quiet = DisplayOptions::resolve(None, false, true, false, true);
         let items = json!([
             null,
             "",
