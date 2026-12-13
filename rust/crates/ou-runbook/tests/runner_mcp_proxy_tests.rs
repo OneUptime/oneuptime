@@ -1408,6 +1408,44 @@ async fn a_server_or_token_url_that_answers_badly_is_described_as_node_does() ->
     Ok(())
 }
 
+#[tokio::test]
+async fn a_token_request_under_way_at_the_deadline_ends_as_node_ends_it() -> TestResult {
+    let tmp = TempDir::new()?;
+    let executor = runner(tmp.path(), &[])?;
+    // The token URL refuses the client's Basic sign-in 400 ms into the
+    // call's 1000, then never answers the request made the other way, whose
+    // own timeout ends 400 ms after the call's deadline. Node's call timer
+    // does not cut a token request short, so Node describes how that
+    // request ended (measured on Node, which waited 1405 ms).
+    let asked = Arc::new(AtomicUsize::new(0));
+    let port = raw_server(move |mut socket| {
+        let first = asked.fetch_add(1, Ordering::SeqCst) == 0;
+        async move {
+            use tokio::io::AsyncWriteExt as _;
+            if first {
+                read_head(&mut socket).await;
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let body = r#"{"error":"invalid_client"}"#;
+                let refusal = format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(refusal.as_bytes()).await;
+            }
+            Some(socket)
+        }
+    })
+    .await?;
+    let (mut payload, _) = http_scenario("initialize", port);
+    if let Value::Object(payload) = &mut payload {
+        payload.insert("timeoutMs".to_string(), json!(1000));
+    }
+    let credential = json!({"credentialType": "McpProxyHeaders", "oauth": {"tokenUrl": format!("http://127.0.0.1:{port}/t"), "clientId": "id", "clientSecret": "secret-9"}});
+    let result = executor.execute(&job(payload, Some(credential))).await;
+    assert_eq!(recorded(&result).0, NODE_TOKEN_HANG);
+    Ok(())
+}
+
 /// An HTTPS server on 127.0.0.1 presenting `chain`, signed with `key`, that
 /// answers nothing; its port.
 async fn tls_server(
