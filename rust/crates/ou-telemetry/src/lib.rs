@@ -10,6 +10,7 @@ pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;
 pub mod pipelines;
+pub mod service_resolution;
 pub mod wal_writer;
 
 pub use auth::{
@@ -92,5 +93,10 @@ pub use pipelines::{
     ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars, SeverityMapping, SpanKindMapping,
     SpanNameMapping, SpanStatusMapping, TraceDropFilterService, TracePipeline,
     TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
+};
+pub use service_resolution::{
+    rum_client_kind_of_resource, service_name_header, PgTelemetryServiceStore, PrimaryEntity,
+    RequestFiling, RumClientKind, ServiceResolution, ServiceResolutionError,
+    TelemetryServiceResolver, TelemetryServiceStore, SERVICE_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE,
 };
 pub use wal_writer::{WalBatchWriter, WalBatcherConfig, WalBatcherStats, WalWriterError};

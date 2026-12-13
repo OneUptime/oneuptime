@@ -3995,7 +3995,7 @@ pub struct RowMaterializeContext {
     pub project_id: String,
     /// Resolved primary entity ID.
     pub primary_entity_id: String,
-    /// Primary entity type discriminator (e.g. `"Service"`).
+    /// Primary entity type discriminator (Node's `ServiceType`, e.g. `"OpenTelemetry"`).
     pub primary_entity_type: String,
     /// Resource-level entity keys.
     pub entity_keys: Vec<String>,

@@ -26,7 +26,9 @@ use crate::decompress::{
 };
 use crate::otlp_http::{
     IngestProcessError, OtlpIngestService, SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
+    SERVICE_UNRESOLVED_MESSAGE,
 };
+use crate::service_resolution::service_name_header;
 use base64::engine::general_purpose::STANDARD_NO_PAD as BASE64_GRPC_BIN;
 use base64::Engine as _;
 use bytes::Bytes;
@@ -338,8 +340,15 @@ pub async fn handle_grpc_request(
     }
 
     // Decode protobuf -> drop -> fail-closed scrub -> pipelines -> correlation -> WAL
+    let service_name_header = service_name_header(&headers);
     match svc
-        .ingest_decoded_signal(&authorized, signal, true, &payload)
+        .ingest_decoded_signal(
+            &authorized,
+            signal,
+            true,
+            &payload,
+            service_name_header.as_deref(),
+        )
         .await
     {
         Ok(_) => grpc_ok_response(),
@@ -351,11 +360,13 @@ pub async fn handle_grpc_request(
             "Telemetry scrub rules temporarily unavailable. Please retry.",
             Some(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
         ),
-        Err(IngestProcessError::Wal(_)) => grpc_error_response(
-            GRPC_STATUS_UNAVAILABLE,
-            "Telemetry ingest temporarily unavailable. Please retry.",
-            Some(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
-        ),
+        Err(IngestProcessError::Wal(_) | IngestProcessError::ServiceUnresolved(_)) => {
+            grpc_error_response(
+                GRPC_STATUS_UNAVAILABLE,
+                SERVICE_UNRESOLVED_MESSAGE,
+                Some(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
+            )
+        }
     }
 }
 

@@ -41,6 +41,9 @@ use crate::pipelines::{
     ScrubRulesUnreadableError, ScrubSidecars, TraceDropFilterService, TracePipeline,
     TracePipelineService, TraceScrubRuleService,
 };
+use crate::service_resolution::{
+    service_name_header, RequestFiling, ServiceResolutionError, TelemetryServiceResolver,
+};
 use crate::wal_writer::{WalBatchWriter, WalWriterError};
 use axum::body::Body;
 use axum::extract::State;
@@ -48,13 +51,12 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use thiserror::Error;
-use uuid::Uuid;
 
 /// Retry-After seconds returned on `503 Service Unavailable` (fail-closed scrub or WAL full).
 pub const SERVICE_UNAVAILABLE_RETRY_AFTER_SECS: u64 = 5;
@@ -129,7 +131,15 @@ pub enum IngestProcessError {
     /// Bounded WAL / memory backpressure -> HTTP 503/429 + Retry-After: 5 / gRPC UNAVAILABLE.
     #[error("{0}")]
     Wal(#[from] WalWriterError),
+    /// A resource's service could not be found or created -> HTTP 503 + Retry-After: 5 /
+    /// gRPC UNAVAILABLE: nothing is written, so a retry loses nothing.
+    #[error("{0}")]
+    ServiceUnresolved(#[from] ServiceResolutionError),
 }
+
+/// What an ingest answers when it could not file a resource under its service.
+pub const SERVICE_UNRESOLVED_MESSAGE: &str =
+    "Telemetry ingest temporarily unavailable. Please retry.";
 
 /// Shared OTLP ingestion service used by both `otlp_http` and `otlp_grpc`.
 pub struct OtlpIngestService {
@@ -155,6 +165,8 @@ pub struct OtlpIngestService {
     pub max_wire_bytes: usize,
     /// Decompressed body cap (defaults to `MAX_DECOMPRESSED_OTLP_BODY_BYTES` = 64 MiB).
     pub max_decompressed_bytes: usize,
+    /// Finds or creates the `Service` row each resource's telemetry is filed under.
+    pub service_resolver: Arc<TelemetryServiceResolver>,
 }
 
 impl std::fmt::Debug for OtlpIngestService {
@@ -195,40 +207,50 @@ fn resource_attr_map(
     map
 }
 
-fn primary_entity_id_for_resource(
-    project_id: &str,
-    res_attrs: &BTreeMap<String, String>,
-) -> String {
-    let name = res_attrs
-        .get("service.name")
-        .or_else(|| res_attrs.get("host.name"))
-        .map(String::as_str)
-        .unwrap_or("unknown-service");
-    let mut hasher = sha2::Sha256::new();
-    use sha2::Digest;
-    hasher.update(project_id.as_bytes());
-    hasher.update(b":");
-    hasher.update(name.as_bytes());
-    let digest = hasher.finalize();
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    bytes[6] = (bytes[6] & 0x0f) | 0x50;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Uuid::from_bytes(bytes).to_string()
-}
-
 impl OtlpIngestService {
+    /// What the rows of `resource` are materialized with: its entity keys, and the entity
+    /// they are filed under.
+    async fn row_context(
+        &self,
+        project_id: &str,
+        resource: Option<&OtlpResource>,
+        filing: &RequestFiling<'_>,
+        retention_days: i64,
+        now: DateTime<Utc>,
+    ) -> Result<RowMaterializeContext, IngestProcessError> {
+        let res_map = resource_attr_map(resource, filing.pinned_service_name);
+        let (entity_keys, scalar_entity_keys) = extract_resource_entity_keys(project_id, &res_map);
+        let attributes = resource.map_or(&[][..], |r| r.attributes.as_slice());
+        let entity = self
+            .service_resolver
+            .primary_entity(project_id, attributes, filing)
+            .await?;
+        Ok(RowMaterializeContext {
+            project_id: project_id.to_string(),
+            primary_entity_id: entity.id,
+            primary_entity_type: entity.entity_type.to_string(),
+            entity_keys,
+            scalar_entity_keys,
+            retention_days,
+            now,
+        })
+    }
+
     /// Decodes, processes (drop -> fail-closed scrub -> pipelines -> correlation -> exceptions),
     /// and stages rows + sidecars into `WalBatchWriter` for one OTLP signal payload.
+    /// `service_name_header` is the request's `x-oneuptime-service-name` header, as
+    /// `service_resolution::service_name_header` reads it: it names the service of resources
+    /// that name none.
     pub async fn ingest_decoded_signal(
         &self,
         authorized: &AuthorizedIngest,
         signal: BudgetSignal,
         is_protobuf: bool,
         decompressed: &[u8],
+        service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
-        let pinned_service = authorized.policy.pinned_service_name.as_deref();
+        let filing = RequestFiling::new(&authorized.policy, service_name_header);
         let cfg = self.pipeline_config.get_project_config(project_id);
         let retention_days = if cfg.retention_days > 0 {
             cfg.retention_days
@@ -259,19 +281,15 @@ impl OtlpIngestService {
                 let mut exc_rows = Vec::new();
 
                 for rl in &req.resource_logs {
-                    let res_map = resource_attr_map(rl.resource.as_ref(), pinned_service);
-                    let (entity_keys, scalar_entity_keys) =
-                        extract_resource_entity_keys(project_id, &res_map);
-                    let primary_entity_id = primary_entity_id_for_resource(project_id, &res_map);
-                    let ctx = RowMaterializeContext {
-                        project_id: project_id.clone(),
-                        primary_entity_id,
-                        primary_entity_type: "Service".to_string(),
-                        entity_keys,
-                        scalar_entity_keys,
-                        retention_days,
-                        now,
-                    };
+                    let ctx = self
+                        .row_context(
+                            project_id,
+                            rl.resource.as_ref(),
+                            &filing,
+                            retention_days,
+                            now,
+                        )
+                        .await?;
 
                     for sl in &rl.scope_logs {
                         for rec in &sl.log_records {
@@ -340,19 +358,15 @@ impl OtlpIngestService {
                 let mut exc_rows = Vec::new();
 
                 for rs in &req.resource_spans {
-                    let res_map = resource_attr_map(rs.resource.as_ref(), pinned_service);
-                    let (entity_keys, scalar_entity_keys) =
-                        extract_resource_entity_keys(project_id, &res_map);
-                    let primary_entity_id = primary_entity_id_for_resource(project_id, &res_map);
-                    let ctx = RowMaterializeContext {
-                        project_id: project_id.clone(),
-                        primary_entity_id,
-                        primary_entity_type: "Service".to_string(),
-                        entity_keys,
-                        scalar_entity_keys,
-                        retention_days,
-                        now,
-                    };
+                    let ctx = self
+                        .row_context(
+                            project_id,
+                            rs.resource.as_ref(),
+                            &filing,
+                            retention_days,
+                            now,
+                        )
+                        .await?;
 
                     for ss in &rs.scope_spans {
                         for sp in &ss.spans {
@@ -418,19 +432,15 @@ impl OtlpIngestService {
                 let mut metric_rows = Vec::new();
 
                 for rm in &req.resource_metrics {
-                    let res_map = resource_attr_map(rm.resource.as_ref(), pinned_service);
-                    let (entity_keys, scalar_entity_keys) =
-                        extract_resource_entity_keys(project_id, &res_map);
-                    let primary_entity_id = primary_entity_id_for_resource(project_id, &res_map);
-                    let ctx = RowMaterializeContext {
-                        project_id: project_id.clone(),
-                        primary_entity_id,
-                        primary_entity_type: "Service".to_string(),
-                        entity_keys,
-                        scalar_entity_keys,
-                        retention_days,
-                        now,
-                    };
+                    let ctx = self
+                        .row_context(
+                            project_id,
+                            rm.resource.as_ref(),
+                            &filing,
+                            retention_days,
+                            now,
+                        )
+                        .await?;
 
                     for sm in &rm.scope_metrics {
                         for m in &sm.metrics {
@@ -470,19 +480,15 @@ impl OtlpIngestService {
                 let mut stack_rows = Vec::new();
 
                 for rp in &req.resource_profiles {
-                    let res_map = resource_attr_map(rp.resource.as_ref(), pinned_service);
-                    let (entity_keys, scalar_entity_keys) =
-                        extract_resource_entity_keys(project_id, &res_map);
-                    let primary_entity_id = primary_entity_id_for_resource(project_id, &res_map);
-                    let ctx = RowMaterializeContext {
-                        project_id: project_id.clone(),
-                        primary_entity_id,
-                        primary_entity_type: "Service".to_string(),
-                        entity_keys,
-                        scalar_entity_keys,
-                        retention_days,
-                        now,
-                    };
+                    let ctx = self
+                        .row_context(
+                            project_id,
+                            rp.resource.as_ref(),
+                            &filing,
+                            retention_days,
+                            now,
+                        )
+                        .await?;
 
                     for sp in &rp.scope_profiles {
                         for prof in &sp.profiles {
@@ -702,8 +708,15 @@ async fn handle_otlp_post(
     }
 
     let is_pb = is_protobuf_request(&headers);
+    let service_name_header = service_name_header(&headers);
     match svc
-        .ingest_decoded_signal(&authorized, signal, is_pb, &decompressed)
+        .ingest_decoded_signal(
+            &authorized,
+            signal,
+            is_pb,
+            &decompressed,
+            service_name_header.as_deref(),
+        )
         .await
     {
         Ok(_) => {
@@ -761,6 +774,19 @@ async fn handle_otlp_post(
             });
             build_response(
                 status,
+                "application/json",
+                retry_hdr,
+                serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+        }
+        Err(IngestProcessError::ServiceUnresolved(_)) => {
+            let retry_hdr = vec![(header::RETRY_AFTER, HeaderValue::from_static("5"))];
+            let payload = serde_json::json!({
+                "error": "service-unresolved",
+                "message": SERVICE_UNRESOLVED_MESSAGE,
+            });
+            build_response(
+                StatusCode::SERVICE_UNAVAILABLE,
                 "application/json",
                 retry_hdr,
                 serde_json::to_vec(&payload).unwrap_or_default(),
