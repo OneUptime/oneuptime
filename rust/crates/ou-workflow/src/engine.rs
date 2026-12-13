@@ -981,8 +981,10 @@ impl WorkflowEngine {
                 let mut run_ctx = ComponentRunContext {
                     project_id: &workflow.project_id,
                     workflow_id: &workflow.id,
+                    workflow_name: Some(&workflow.name),
                     workflow_log_id: &log_id,
                     node_id: &node.id,
+                    is_resume,
                     started_by_user_id: log_record.started_by_user_id.as_deref(),
                     remaining_workflow_ms: remaining_ms,
                     script_timeout_ms: self.config.script_timeout_ms,
@@ -1265,10 +1267,10 @@ impl WorkflowEngine {
         decision: ApprovalDecision<'_>,
     ) -> Result<ApprovalRecord, WorkflowError> {
         let now = Utc::now();
-        let record = self.approval_store.record_decision(&decision, now)?;
+        let record = self.approval_store.record_decision(&decision, now).await?;
         if matches!(
             record.status,
-            ApprovalStatus::Approved | ApprovalStatus::Rejected
+            ApprovalStatus::Approved | ApprovalStatus::Dismissed
         ) {
             if let Err(err) = self.queue_approval_resume(&record, now).await {
                 let log_id = &record.workflow_log_id;
@@ -1287,7 +1289,7 @@ impl WorkflowEngine {
     ) -> Result<(), WorkflowError> {
         let log = self.store.get_log(&record.workflow_log_id).await?;
         let status = match record.status {
-            ApprovalStatus::Rejected => "dismissed",
+            ApprovalStatus::Dismissed => "dismissed",
             _ => "approved",
         };
         self.queue

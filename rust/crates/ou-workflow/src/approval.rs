@@ -3,35 +3,33 @@
 //! (`WorkflowApprovalStore.ts`, with `evaluateApprovalEligibility` from
 //! `UnifiedApproval.ts`).
 //!
-//! Not ported:
-//! - Node keeps the records in Redis until a day after they can no longer be
-//!   decided, with a list of each project's pending ones for the Approval
-//!   Inbox, and a link to the run's logs, the workflow's name and when the
-//!   request was made for the Inbox to show. Here the records are kept in
-//!   memory while the engine runs, with what the step and decisions use.
-//! - Node builds the Slack, Microsoft Teams and Mattermost cards and the
-//!   mail for the targets in Notify Channels itself, and sends them. Here
-//!   the targets are read as Node reads them, and each is handed a plain
-//!   card through the integration backend (`request-approval-notify`),
-//!   which delivers it; the step reports what it delivered, as Node's does.
+//! Requests are kept where [`ApprovalStorage`] keeps them: in Valkey in a
+//! server, under Node's keys and in Node's shape, until a day after they can no
+//! longer be decided, with each project's pending ones listed for the Approval
+//! Inbox. A request made on one replica, or before a restart, is decided and
+//! resumed on any other, Node's or this one.
 //!
-//! A run that resumes and finds no record of its request takes the Timed
-//! Out port in Node. Node tells every step of a resumed run that it
-//! resumed, so a second Request Approval step reached after resuming times
-//! out before anyone is asked; records here do not vanish while the engine
-//! runs, so a step with no record makes its request.
+//! A run that resumes and finds no record of its request takes the Timed Out
+//! port, as Node's does. Node tells every step of a resumed run that it
+//! resumed, so a second Request Approval step reached after a resume also
+//! times out before anyone is asked. That is kept here as it is in Node.
+//!
+//! Not ported: Node builds the Slack, Microsoft Teams and Mattermost cards
+//! and the mail for the targets in Notify Channels itself, and sends them.
+//! Here the targets are read as Node reads them, and each is handed a plain
+//! card through the integration backend (`request-approval-notify`), which
+//! delivers it. The step reports what it delivered, as Node's does.
 
+use crate::approval_storage::{ApprovalStorage, InMemoryApprovalStorage, StoredApproval};
 use crate::components::{ComponentRunContext, ComponentRunOutcome, IntegrationBackend};
 use crate::js;
 use crate::types::WorkflowError;
 use chrono::{DateTime, SecondsFormat, Utc};
-use parking_lot::Mutex;
 use regex_automata::meta::Regex;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 const DEFAULT_TIMEOUT_MINUTES: f64 = 60.0;
 const MIN_TIMEOUT_MINUTES: f64 = 1.0;
@@ -47,10 +45,25 @@ const MAX_PREVIEW_LENGTH: usize = 2_000;
 const MAX_REASON_LENGTH: usize = 2_000;
 const FINGERPRINT_LENGTH: usize = 16;
 const TIMED_OUT_REASON: &str = "Approval request timed out before enough approvals were received.";
+/// Why a resumed run whose request is no longer kept takes the Timed Out port.
+const GONE_ON_RESUME_REASON: &str =
+    "Approval request timed out and expired before a decision was recorded.";
 
-/// The state of an approval request (`UnifiedApprovalStatus`), named as the
-/// step's Status output names it: Node's `Dismissed` is `Rejected` here, and
-/// its `Expired` is `TimedOut`.
+/// How long a request is kept after it can no longer be decided, so a late
+/// resume still finds its verdict (`WORKFLOW_APPROVAL_RETENTION_GRACE_SECONDS`).
+pub const RETENTION_GRACE_SECONDS: u64 = 24 * 60 * 60;
+/// How long a project's list of pending requests is kept after it last
+/// changed (`WORKFLOW_APPROVAL_INDEX_TTL_SECONDS`).
+pub const INDEX_TTL_SECONDS: u64 = 31 * 24 * 60 * 60;
+/// The most pending requests a project's list keeps
+/// (`MAX_PENDING_WORKFLOW_APPROVALS_PER_PROJECT`).
+pub const MAX_PENDING_PER_PROJECT: usize = 500;
+/// How often a change is tried against a request that keeps changing under it
+/// (`MAX_CAS_ATTEMPTS`).
+const MAX_CAS_ATTEMPTS: usize = 5;
+
+/// The state of an approval request (`UnifiedApprovalStatus`), kept as Node
+/// keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ApprovalStatus {
     /// No one has approved yet.
@@ -60,9 +73,9 @@ pub enum ApprovalStatus {
     /// Approved by as many distinct people as it needs.
     Approved,
     /// Rejected by someone.
-    Rejected,
+    Dismissed,
     /// Not decided before it expired.
-    TimedOut,
+    Expired,
 }
 
 impl ApprovalStatus {
@@ -70,9 +83,23 @@ impl ApprovalStatus {
     fn is_actionable(self) -> bool {
         matches!(self, Self::Pending | Self::AwaitingSecondApproval)
     }
+
+    /// The step's Status output (`buildReturnValues`): `Rejected` for a
+    /// dismissed request, `TimedOut` for an expired one.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::AwaitingSecondApproval => "AwaitingSecondApproval",
+            Self::Approved => "Approved",
+            Self::Dismissed => "Rejected",
+            Self::Expired => "TimedOut",
+        }
+    }
 }
 
-/// One approval request a Request Approval step made (`WorkflowApprovalRecord`).
+/// One approval request a Request Approval step made, in the shape Node keeps
+/// it (`WorkflowApprovalRecord`), dates as `Date.prototype.toISOString` writes
+/// them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalRecord {
@@ -82,6 +109,9 @@ pub struct ApprovalRecord {
     pub project_id: String,
     /// Workflow ID.
     pub workflow_id: String,
+    /// The workflow's name, for the Approval Inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_name: Option<String>,
     /// The run waiting on the request.
     pub workflow_log_id: String,
     /// The step that made the request.
@@ -92,42 +122,87 @@ pub struct ApprovalRecord {
     pub summary: String,
     /// `Low`, `Medium`, `High` or `Critical`.
     pub risk_level: String,
-    /// First 16 hex digits of the SHA-256 of what was asked (`computeApprovalFingerprint`).
-    pub plan_fingerprint: String,
-    /// Distinct approvals needed (1 to 5).
-    pub required_approvals: u32,
-    /// Whether the person who asked may not approve.
-    pub enforce_separation_of_duties: bool,
-    /// The person the request was made for, when the step names one.
-    pub requested_by_user_id: Option<String>,
-    /// Who approved so far, in order.
-    pub approver_user_ids: Vec<String>,
-    /// Who made the final decision.
-    pub decided_by_user_id: Option<String>,
-    /// The reason last given with a decision, or why it timed out.
-    pub decision_reason: Option<String>,
-    /// Targets an approval card was delivered to.
-    pub notified_channels: Vec<String>,
-    /// The command, payload or diff the request shows.
-    pub action_preview: Option<String>,
     /// Where the request stands.
     pub status: ApprovalStatus,
+    /// Distinct approvals needed (1 to 5).
+    pub required_approvals: u32,
+    /// How many have approved.
+    pub received_approvals: u32,
+    /// Who approved so far, in order.
+    pub approver_user_ids: Vec<String>,
+    /// The person the request was made for, when the step names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by_user_id: Option<String>,
+    /// Whether the person who asked may not approve.
+    pub enforce_separation_of_duties: bool,
+    /// First 16 hex digits of the SHA-256 of what was asked (`computeApprovalFingerprint`).
+    pub plan_fingerprint: String,
+    /// The command, payload or diff the request shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_preview: Option<String>,
+    /// The run's logs in the dashboard, for the Approval Inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deep_link_path: Option<String>,
+    /// When the request was made.
+    #[serde(serialize_with = "iso_date")]
+    pub created_at: DateTime<Utc>,
     /// When it can no longer be decided.
+    #[serde(serialize_with = "iso_date")]
     pub expires_at: DateTime<Utc>,
     /// When it was decided or timed out.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "iso_date_if_set"
+    )]
     pub decided_at: Option<DateTime<Utc>>,
+    /// Who made the final decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by_user_id: Option<String>,
+    /// The reason last given with a decision, or why it timed out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_reason: Option<String>,
+    /// Targets an approval card was delivered to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notified_channels: Option<Vec<String>>,
+    /// How many times the request was written: each change adds one.
+    pub revision: u64,
+    /// What else Node keeps with the request, kept as it is.
+    #[serde(flatten)]
+    pub other_fields: Map<String, Value>,
+}
+
+/// A date as Node keeps it (`Date.prototype.toISOString`).
+fn iso_date<S: Serializer>(at: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&iso_string(*at))
+}
+
+/// A date that may not be set, as Node keeps it.
+fn iso_date_if_set<S: Serializer>(
+    at: &Option<DateTime<Utc>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    at.map(iso_string).serialize(serializer)
+}
+
+/// `now` to the millisecond, as a JavaScript date holds it.
+fn to_millis(now: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now)
 }
 
 impl ApprovalRecord {
-    /// How many have approved (`receivedApprovals`).
-    pub fn received_approvals(&self) -> usize {
-        self.approver_user_ids.len()
-    }
-
     /// `isUnifiedApprovalExpired`.
     fn is_expired(&self, now: DateTime<Utc>) -> bool {
-        self.status == ApprovalStatus::TimedOut || self.expires_at <= now
+        self.status == ApprovalStatus::Expired || self.expires_at <= now
     }
+}
+
+/// `computeRemainingTtlSeconds`: how long to keep a request that can be
+/// decided until `expires_at`: what is left of it, then a day.
+fn remaining_ttl_seconds(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> u64 {
+    let remaining_ms = expires_at.timestamp_millis() - now.timestamp_millis();
+    let remaining = remaining_ms.max(0).unsigned_abs().div_ceil(1_000);
+    (remaining + RETENTION_GRACE_SECONDS).max(60)
 }
 
 /// A person's decision on an approval request (`recordDecision`'s input).
@@ -147,19 +222,18 @@ pub struct ApprovalDecision<'a> {
     pub plan_fingerprint: Option<&'a str>,
 }
 
-/// The approval requests of every run, by project and approval ID.
-#[derive(Debug, Default)]
+/// The approval requests of every run (`WorkflowApprovalStore`), kept where
+/// its [`ApprovalStorage`] keeps them.
+#[derive(Debug)]
 pub struct ApprovalStore {
-    records: Mutex<BTreeMap<String, ApprovalRecord>>,
+    storage: Arc<dyn ApprovalStorage>,
 }
 
-/// Where a record is kept: Node's `buildScopedRecordKey`.
-fn record_key(project_id: &str, approval_id: &str) -> String {
-    format!(
-        "{}:{}",
-        js::js_trim(project_id).to_lowercase(),
-        js::js_trim(approval_id)
-    )
+impl Default for ApprovalStore {
+    /// Requests kept in this process only.
+    fn default() -> Self {
+        Self::new(Arc::new(InMemoryApprovalStorage::default()))
+    }
 }
 
 /// `normalizeApprovalUserId`.
@@ -177,87 +251,223 @@ const ALREADY_APPROVED: [&str; 2] = [
     "You have already approved this item.",
     "You already approved this item. A different approver must provide the remaining approval.",
 ];
+const NOT_FOUND: &str = "Workflow approval request not found in this project.";
+const CONCURRENT_UPDATES: &str =
+    "Could not record workflow approval decision due to concurrent updates. Please try again.";
 
 impl ApprovalStore {
-    /// The request `approval_id` of `project_id` (`getApproval`).
-    pub fn get(&self, project_id: &str, approval_id: &str) -> Option<ApprovalRecord> {
-        self.records
-            .lock()
-            .get(&record_key(project_id, approval_id))
-            .cloned()
+    /// Requests kept in `storage`.
+    pub fn new(storage: Arc<dyn ApprovalStorage>) -> Self {
+        Self { storage }
     }
 
-    /// Keeps `record`, replacing any of the same project and ID.
-    pub fn insert(&self, record: ApprovalRecord) {
-        let key = record_key(&record.project_id, &record.approval_id);
-        self.records.lock().insert(key, record);
+    /// The request as kept, with the JSON it was kept as, when it belongs to
+    /// `project_id`: a request kept under one project's key that names another
+    /// is not one of its requests (Node's tenant check).
+    async fn entry(
+        &self,
+        project_id: &str,
+        approval_id: &str,
+    ) -> Result<Option<StoredApproval>, WorkflowError> {
+        let project_id = js::js_trim(project_id);
+        let entry = self
+            .storage
+            .get_entry(project_id, js::js_trim(approval_id))
+            .await?;
+        Ok(entry
+            .filter(|entry| entry.record.project_id.to_lowercase() == project_id.to_lowercase()))
+    }
+
+    /// The request `approval_id` of `project_id` (`getApproval`).
+    pub async fn get(
+        &self,
+        project_id: &str,
+        approval_id: &str,
+    ) -> Result<Option<ApprovalRecord>, WorkflowError> {
+        Ok(self
+            .entry(project_id, approval_id)
+            .await?
+            .map(|entry| entry.record))
+    }
+
+    /// Keeps a new request (`createApproval`'s writes): until a day after it
+    /// expires, listed first among its project's pending ones.
+    pub async fn create(&self, record: &ApprovalRecord) -> Result<(), WorkflowError> {
+        let ttl_seconds = remaining_ttl_seconds(record.expires_at, record.created_at);
+        self.storage.put_record(record, ttl_seconds).await?;
+        let mut pending = self.storage.get_pending_ids(&record.project_id).await?;
+        pending.retain(|id| *id != record.approval_id);
+        pending.insert(0, record.approval_id.clone());
+        pending.truncate(MAX_PENDING_PER_PROJECT);
+        self.storage
+            .set_pending_ids(&record.project_id, &pending, INDEX_TTL_SECONDS)
+            .await
+    }
+
+    /// Writes `next` over the request `approval_id` of `project_id`, kept for
+    /// `ttl_seconds`, if it is still `read`.
+    async fn swap(
+        &self,
+        (project_id, approval_id): (&str, &str),
+        read: &StoredApproval,
+        next: &ApprovalRecord,
+        ttl_seconds: u64,
+    ) -> Result<bool, WorkflowError> {
+        let (project_id, approval_id) = (js::js_trim(project_id), js::js_trim(approval_id));
+        self.storage
+            .compare_and_swap(project_id, approval_id, &read.raw_json, next, ttl_seconds)
+            .await
+    }
+
+    /// Takes a request that can no longer be decided off its project's list
+    /// of pending ones (`removeIdFromPendingIndex`). A list that cannot be
+    /// changed is logged, not returned: the decision stands, and the list
+    /// drops the request when the Approval Inbox next reads it.
+    async fn unlist(&self, project_id: &str, approval_id: &str) {
+        let unlisted = async {
+            let pending = self.storage.get_pending_ids(project_id).await?;
+            if !pending.iter().any(|id| id == approval_id) {
+                return Ok(());
+            }
+            let left: Vec<String> = pending.into_iter().filter(|id| id != approval_id).collect();
+            self.storage
+                .set_pending_ids(project_id, &left, INDEX_TTL_SECONDS)
+                .await
+        };
+        if let Err(error) = unlisted.await {
+            tracing::warn!(%error, "Could not unlist workflow approval {approval_id}");
+        }
+    }
+
+    /// Notes the targets a card was delivered to (`updateNotifiedChannels`):
+    /// the request as it is then, `None` when it is no longer kept.
+    pub async fn update_notified_channels(
+        &self,
+        project_id: &str,
+        approval_id: &str,
+        notified_channels: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<Option<ApprovalRecord>, WorkflowError> {
+        for _ in 0..MAX_CAS_ATTEMPTS {
+            let Some(entry) = self.entry(project_id, approval_id).await? else {
+                return Ok(None);
+            };
+            let mut next = entry.record.clone();
+            next.notified_channels = Some(notified_channels.to_vec());
+            next.revision += 1;
+            let ttl_seconds = remaining_ttl_seconds(entry.record.expires_at, now);
+            if self
+                .swap((project_id, approval_id), &entry, &next, ttl_seconds)
+                .await?
+            {
+                return Ok(Some(next));
+            }
+        }
+        self.get(project_id, approval_id).await
     }
 
     /// Times out a request that can no longer be decided
     /// (`markExpiredIfPending`): the record as it is when it is decided or
     /// has time left, `None` when there is none.
-    pub fn mark_expired_if_pending(
+    pub async fn mark_expired_if_pending(
         &self,
         project_id: &str,
         approval_id: &str,
         now: DateTime<Utc>,
-    ) -> Option<ApprovalRecord> {
-        let mut records = self.records.lock();
-        let record = records.get_mut(&record_key(project_id, approval_id))?;
-        if record.status.is_actionable() && record.is_expired(now) {
-            record.status = ApprovalStatus::TimedOut;
-            record.decided_at = Some(now);
-            record
+    ) -> Result<Option<ApprovalRecord>, WorkflowError> {
+        let now = to_millis(now);
+        for _ in 0..MAX_CAS_ATTEMPTS {
+            let Some(entry) = self.entry(project_id, approval_id).await? else {
+                return Ok(None);
+            };
+            let current = &entry.record;
+            if !current.status.is_actionable() || !current.is_expired(now) {
+                return Ok(Some(entry.record));
+            }
+            let reason = current
                 .decision_reason
-                .get_or_insert_with(|| TIMED_OUT_REASON.to_string());
+                .clone()
+                .filter(|reason| !reason.is_empty());
+            let next = ApprovalRecord {
+                status: ApprovalStatus::Expired,
+                decided_at: Some(now),
+                decision_reason: Some(reason.unwrap_or_else(|| TIMED_OUT_REASON.to_string())),
+                revision: current.revision + 1,
+                ..current.clone()
+            };
+            let ids = (project_id, approval_id);
+            if self
+                .swap(ids, &entry, &next, RETENTION_GRACE_SECONDS)
+                .await?
+            {
+                self.unlist(project_id, js::js_trim(approval_id)).await;
+                return Ok(Some(next));
+            }
         }
-        Some(record.clone())
+        self.get(project_id, approval_id).await
     }
 
     /// Records a decision (`recordDecision`), refused as Node's
     /// `evaluateApprovalEligibility` refuses it. Returns the record as it
-    /// is after the decision.
-    pub fn record_decision(
+    /// is after the decision. A decision that ends the request takes it off
+    /// its project's list of pending ones.
+    pub async fn record_decision(
         &self,
         decision: &ApprovalDecision<'_>,
         now: DateTime<Utc>,
     ) -> Result<ApprovalRecord, WorkflowError> {
-        let mut records = self.records.lock();
-        let Some(record) = records.get_mut(&record_key(decision.project_id, decision.approval_id))
-        else {
-            return Err(WorkflowError::NotFound(
-                "Workflow approval request not found in this project.".to_string(),
-            ));
-        };
-        if let Some(problem) = Self::eligibility_problem(record, decision, now) {
-            return Err(WorkflowError::BadData(problem));
-        }
-
+        let now = to_millis(now);
         let actor = js::js_trim(decision.actor_user_id).to_string();
         let reason = decision
             .reason
             .map(|reason| js::utf16_prefix(js::js_trim(reason), MAX_REASON_LENGTH))
             .filter(|reason| !reason.is_empty());
-        let is_final = if decision.approve {
-            record.approver_user_ids.push(actor.clone());
-            let enough = record.received_approvals() >= record.required_approvals as usize;
-            record.status = [
-                ApprovalStatus::AwaitingSecondApproval,
-                ApprovalStatus::Approved,
-            ][usize::from(enough)];
-            enough
-        } else {
-            record.status = ApprovalStatus::Rejected;
-            true
-        };
-        if is_final {
-            record.decided_at = Some(now);
-            record.decided_by_user_id = Some(actor);
+        for _ in 0..MAX_CAS_ATTEMPTS {
+            let Some(entry) = self
+                .entry(decision.project_id, decision.approval_id)
+                .await?
+            else {
+                return Err(WorkflowError::NotFound(NOT_FOUND.to_string()));
+            };
+            let current = &entry.record;
+            if let Some(problem) = Self::eligibility_problem(current, decision, now) {
+                return Err(WorkflowError::BadData(problem));
+            }
+
+            let mut next = current.clone();
+            let is_final = if decision.approve {
+                next.approver_user_ids.push(actor.clone());
+                next.received_approvals =
+                    u32::try_from(next.approver_user_ids.len()).unwrap_or(u32::MAX);
+                let enough = next.received_approvals >= next.required_approvals;
+                next.status = [
+                    ApprovalStatus::AwaitingSecondApproval,
+                    ApprovalStatus::Approved,
+                ][usize::from(enough)];
+                enough
+            } else {
+                next.status = ApprovalStatus::Dismissed;
+                true
+            };
+            if is_final {
+                next.decided_at = Some(now);
+                next.decided_by_user_id = Some(actor.clone());
+            }
+            if let Some(reason) = reason {
+                next.decision_reason = Some(reason.to_string());
+            }
+            next.revision += 1;
+            let ttl_seconds = remaining_ttl_seconds(current.expires_at, now);
+            let ids = (decision.project_id, decision.approval_id);
+            if !self.swap(ids, &entry, &next, ttl_seconds).await? {
+                continue;
+            }
+            if is_final {
+                self.unlist(ids.0, js::js_trim(ids.1)).await;
+            }
+            return Ok(next);
         }
-        if let Some(reason) = reason {
-            record.decision_reason = Some(reason.to_string());
-        }
-        Ok(record.clone())
+        Err(WorkflowError::BadData(CONCURRENT_UPDATES.to_string()))
     }
 
     /// Why `decision` cannot be taken on `record`, if it cannot.
@@ -276,13 +486,9 @@ impl ApprovalStore {
             );
         }
         if !record.status.is_actionable() {
-            // Approved or Rejected: Node's record says Dismissed for the latter.
-            let status = match record.status {
-                ApprovalStatus::Rejected => "Dismissed".to_string(),
-                other => format!("{other:?}"),
-            };
             return Some(format!(
-                "This approval is no longer pending (current status: {status})."
+                "This approval is no longer pending (current status: {:?}).",
+                record.status
             ));
         }
         let is_requester = record
@@ -353,8 +559,10 @@ fn build_approval_id(workflow_log_id: &str, node_id: &str) -> String {
 pub(crate) struct ApprovalStep<'a> {
     pub(crate) project_id: &'a str,
     pub(crate) workflow_id: &'a str,
+    pub(crate) workflow_name: Option<&'a str>,
     pub(crate) workflow_log_id: &'a str,
     pub(crate) node_id: &'a str,
+    pub(crate) is_resume: bool,
     pub(crate) now: DateTime<Utc>,
     pub(crate) store: &'a ApprovalStore,
     pub(crate) notifier: &'a dyn IntegrationBackend,
@@ -368,35 +576,25 @@ pub(crate) async fn run_request_approval(
     let step = ApprovalStep {
         project_id: ctx.project_id,
         workflow_id: ctx.workflow_id,
+        workflow_name: ctx.workflow_name,
         workflow_log_id: ctx.workflow_log_id,
         node_id: ctx.node_id,
-        now: ctx.now,
+        is_resume: ctx.is_resume,
+        now: to_millis(ctx.now),
         store: &ctx.approval_store,
         notifier: ctx.integration_backend.as_ref(),
     };
     request_approval(args, &step, ctx.logs).await
 }
 
-/// The step: the request's outcome when it was made before (the run
-/// resumed), else a new request, or the reason it could not be made.
+/// The step: its outcome, or the Rejected port with the reason it could not
+/// go on (Node's `catch`), a store that cannot be reached included.
 async fn request_approval(
     args: &Map<String, Value>,
     step: &ApprovalStep<'_>,
     logs: &mut Vec<String>,
 ) -> ComponentRunOutcome {
-    let node_id = match js::js_trim(step.node_id) {
-        "" => "request-approval",
-        node_id => node_id,
-    };
-    let approval_id = build_approval_id(step.workflow_log_id, node_id);
-    if let Some(existing) = step.store.get(step.project_id, &approval_id) {
-        let record = step
-            .store
-            .mark_expired_if_pending(step.project_id, &approval_id, step.now)
-            .unwrap_or(existing);
-        return route(&record, step.now, logs);
-    }
-    match make_request(args, step, approval_id, node_id, logs).await {
+    match decide(args, step, logs).await {
         Ok(outcome) => outcome,
         Err(message) => {
             let message = js::utf16_prefix(&message, MAX_REASON_LENGTH).to_string();
@@ -421,17 +619,66 @@ async fn request_approval(
     }
 }
 
+/// The request's outcome when it was made before (the run resumed); the
+/// Timed Out port when a resumed run finds it no longer kept; else a new
+/// request.
+async fn decide(
+    args: &Map<String, Value>,
+    step: &ApprovalStep<'_>,
+    logs: &mut Vec<String>,
+) -> Result<ComponentRunOutcome, String> {
+    let node_id = match js::js_trim(step.node_id) {
+        "" => "request-approval",
+        node_id => node_id,
+    };
+    let approval_id = build_approval_id(step.workflow_log_id, node_id);
+    let store = step.store;
+    let existing = store.get(step.project_id, &approval_id).await;
+    if let Some(mut record) = existing.map_err(|error| error.to_string())? {
+        if record.status.is_actionable() && record.is_expired(step.now) {
+            let expired = store.mark_expired_if_pending(step.project_id, &approval_id, step.now);
+            // Gone in the meantime: Node routes the request as it read it.
+            record = expired
+                .await
+                .map_err(|error| error.to_string())?
+                .unwrap_or(record);
+        }
+        return Ok(route(&record, step.now, logs));
+    }
+    if step.is_resume {
+        // Its time ran out a day ago or more, and with it the request.
+        logs.push(GONE_ON_RESUME_REASON.to_string());
+        return Ok(ComponentRunOutcome {
+            return_values: json!({
+                "approval-id": approval_id,
+                "status": "TimedOut",
+                "approved-by-user-id": "",
+                "approver-user-ids": [],
+                "decision-reason": GONE_ON_RESUME_REASON,
+                "decided-at": iso_string(step.now),
+                "plan-fingerprint": "",
+                "notified-channels": [],
+            }),
+            execute_port: "timed-out".to_string(),
+            execute_port_reason: Some(GONE_ON_RESUME_REASON.to_string()),
+            suspend_for_ms: None,
+            reenter_current_component_on_resume: false,
+        });
+    }
+    make_request(args, step, approval_id, node_id, logs).await
+}
+
 /// `buildReturnValues`.
 fn return_values(record: &ApprovalRecord) -> Value {
     json!({
         "approval-id": record.approval_id,
-        "status": format!("{:?}", record.status),
+        "status": record.status.label(),
         "approved-by-user-id": record.decided_by_user_id.clone().unwrap_or_default(),
         "approver-user-ids": record.approver_user_ids,
         "decision-reason": record.decision_reason.clone().unwrap_or_default(),
         "decided-at": record.decided_at.map(iso_string).unwrap_or_default(),
         "plan-fingerprint": record.plan_fingerprint,
-        "notified-channels": record.notified_channels,
+        "notified-channels": record.notified_channels.clone().unwrap_or_default(),
     })
 }
 
@@ -461,18 +708,17 @@ fn route(
             "approved",
             format!(
                 "Approved by {decider} ({}/{} approvals).",
-                record.received_approvals(),
-                record.required_approvals
+                record.received_approvals, record.required_approvals
             ),
             logs,
         ),
-        (ApprovalStatus::Rejected, Some(reason)) => {
+        (ApprovalStatus::Dismissed, Some(reason)) => {
             decided("rejected", format!("Rejected by {decider}: {reason}"), logs)
         }
-        (ApprovalStatus::Rejected, None) => {
+        (ApprovalStatus::Dismissed, None) => {
             decided("rejected", format!("Rejected by {decider}."), logs)
         }
-        (ApprovalStatus::TimedOut, reason) => decided(
+        (ApprovalStatus::Expired, reason) => decided(
             "timed-out",
             reason.unwrap_or(TIMED_OUT_REASON).to_string(),
             logs,
@@ -484,7 +730,7 @@ fn route(
             logs.push(format!(
                 "Approval {} is {status:?} ({}/{} approvals). Waiting up to {}s.",
                 record.approval_id,
-                record.received_approvals(),
+                record.received_approvals,
                 record.required_approvals,
                 remaining_ms.div_ceil(1_000)
             ));
@@ -659,34 +905,50 @@ async fn make_request(
     // Whole milliseconds, as JavaScript dates are.
     let timeout_ms = (timeout_minutes * 60.0 * 1000.0).round();
     let now_ms = step.now.timestamp_millis();
+    let project_id = js::js_trim(step.project_id).to_string();
+    let workflow_id = js::js_trim(step.workflow_id).to_string();
     let mut record = ApprovalRecord {
         approval_id,
-        project_id: js::js_trim(step.project_id).to_string(),
-        workflow_id: js::js_trim(step.workflow_id).to_string(),
+        deep_link_path: Some(format!(
+            "/dashboard/{project_id}/workflows/{workflow_id}/logs"
+        )),
+        project_id,
+        workflow_id,
+        workflow_name: step
+            .workflow_name
+            .filter(|name| !name.is_empty())
+            .map(str::to_string),
         workflow_log_id: js::js_trim(step.workflow_log_id).to_string(),
         node_id: node_id.to_string(),
         title,
         summary,
         risk_level: risk_level.to_string(),
-        plan_fingerprint: String::new(),
-        required_approvals: required_approvals as u32,
-        enforce_separation_of_duties,
-        requested_by_user_id: Some(requested_by).filter(|id| !id.is_empty()),
-        approver_user_ids: Vec::new(),
-        decided_by_user_id: None,
-        decision_reason: None,
-        notified_channels: Vec::new(),
-        action_preview: Some(action_preview).filter(|preview| !preview.is_empty()),
         status: ApprovalStatus::Pending,
+        required_approvals: required_approvals as u32,
+        received_approvals: 0,
+        approver_user_ids: Vec::new(),
+        requested_by_user_id: Some(requested_by).filter(|id| !id.is_empty()),
+        enforce_separation_of_duties,
+        plan_fingerprint: String::new(),
+        action_preview: Some(action_preview).filter(|preview| !preview.is_empty()),
+        created_at: step.now,
         expires_at: DateTime::from_timestamp_millis(now_ms + timeout_ms as i64).unwrap_or(step.now),
         decided_at: None,
+        decided_by_user_id: None,
+        decision_reason: None,
+        notified_channels: None,
+        revision: 1,
+        other_fields: Map::new(),
     };
     record.plan_fingerprint = plan_fingerprint(&record);
+    step.store
+        .create(&record)
+        .await
+        .map_err(|error| error.to_string())?;
 
     if let Some(raw) = args.get("notify-channels").filter(|raw| js::is_truthy(raw)) {
-        notify(raw, &mut record, step, logs).await;
+        notify(raw, &mut record, step, logs).await?;
     }
-    step.store.insert(record.clone());
 
     logs.push(format!(
         "Created workflow approval {} (risk: {risk_level}, required approvals: {}, timeout: {}m, fingerprint: {}). Pausing workflow until decision or timeout.",
@@ -805,7 +1067,7 @@ async fn notify(
     record: &mut ApprovalRecord,
     step: &ApprovalStep<'_>,
     logs: &mut Vec<String>,
-) {
+) -> Result<(), String> {
     let mut delivered: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     for target in parse_notify_targets(raw) {
@@ -825,7 +1087,14 @@ async fn notify(
         }
     }
     if !delivered.is_empty() {
-        record.notified_channels = delivered.clone();
+        let updated = step
+            .store
+            .update_notified_channels(step.project_id, &record.approval_id, &delivered, step.now)
+            .await
+            .map_err(|error| error.to_string())?;
+        if let Some(updated) = updated {
+            *record = updated;
+        }
     }
     if !failed.is_empty() {
         logs.push(format!(
@@ -840,6 +1109,7 @@ async fn notify(
             delivered.join(", ")
         ));
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -848,7 +1118,9 @@ mod tests {
     //! settings, decisions and times, run with Node's own code.
 
     use super::*;
+    use crate::approval_storage::{CACHE_NOT_CONNECTED, CANNOT_SAVE};
     use async_trait::async_trait;
+    use parking_lot::Mutex;
 
     const PROJECT: &str = "DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd";
     const SAME_PROJECT: &str = " dddddddd-dddd-4ddd-8ddd-dddddddddddd ";
@@ -901,19 +1173,21 @@ mod tests {
         args
     }
 
-    /// Runs the step of node `node_id` `ms` into the run.
-    async fn run_node(
+    /// Runs the step of node `node_id` `ms` into the run, which `resumed` or not.
+    async fn run_step(
         args: &Value,
         node_id: &str,
         store: &ApprovalStore,
         notifier: &Notifier,
-        ms: i64,
+        (ms, resumed): (i64, bool),
     ) -> (ComponentRunOutcome, Vec<String>) {
         let step = ApprovalStep {
             project_id: PROJECT,
             workflow_id: WORKFLOW,
+            workflow_name: Some("Deploy"),
             workflow_log_id: LOG,
             node_id,
+            is_resume: resumed,
             now: at(ms),
             store,
             notifier,
@@ -922,6 +1196,94 @@ mod tests {
         let args = args.as_object().cloned().unwrap_or_default();
         let outcome = request_approval(&args, &step, &mut logs).await;
         (outcome, logs)
+    }
+
+    /// Runs the step of node `node_id` `ms` into a run that did not resume.
+    async fn run_node(
+        args: &Value,
+        node_id: &str,
+        store: &ApprovalStore,
+        notifier: &Notifier,
+        ms: i64,
+    ) -> (ComponentRunOutcome, Vec<String>) {
+        run_step(args, node_id, store, notifier, (ms, false)).await
+    }
+
+    /// Keeps requests in this process, except where `broken` says the
+    /// storage cannot be reached.
+    #[derive(Debug, Default)]
+    struct Broken {
+        kept: InMemoryApprovalStorage,
+        broken: Mutex<Vec<&'static str>>,
+    }
+
+    impl Broken {
+        fn breaking(calls: &[&'static str]) -> Arc<Self> {
+            let storage = Self::default();
+            storage.broken.lock().extend(calls);
+            Arc::new(storage)
+        }
+
+        fn reach(&self, call: &str) -> Result<(), WorkflowError> {
+            if self.broken.lock().contains(&call) {
+                let message = if call == "swap" {
+                    CANNOT_SAVE
+                } else {
+                    CACHE_NOT_CONNECTED
+                };
+                return Err(WorkflowError::Internal(message.to_string()));
+            }
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl ApprovalStorage for Broken {
+        async fn get_entry(
+            &self,
+            project_id: &str,
+            approval_id: &str,
+        ) -> Result<Option<StoredApproval>, WorkflowError> {
+            self.reach("get")?;
+            self.kept.get_entry(project_id, approval_id).await
+        }
+
+        async fn put_record(&self, record: &ApprovalRecord, ttl: u64) -> Result<(), WorkflowError> {
+            self.reach("put")?;
+            if self.broken.lock().contains(&"lose") {
+                return Ok(());
+            }
+            self.kept.put_record(record, ttl).await
+        }
+
+        async fn compare_and_swap(
+            &self,
+            project_id: &str,
+            approval_id: &str,
+            expected: &str,
+            next: &ApprovalRecord,
+            ttl: u64,
+        ) -> Result<bool, WorkflowError> {
+            self.reach("swap")?;
+            let kept = &self.kept;
+            kept.compare_and_swap(project_id, approval_id, expected, next, ttl)
+                .await
+        }
+
+        async fn get_pending_ids(&self, project_id: &str) -> Result<Vec<String>, WorkflowError> {
+            self.reach("list")?;
+            self.kept.get_pending_ids(project_id).await
+        }
+
+        async fn set_pending_ids(
+            &self,
+            project_id: &str,
+            ids: &[String],
+            ttl: u64,
+        ) -> Result<(), WorkflowError> {
+            self.reach("list")?;
+            self.kept.set_pending_ids(project_id, ids, ttl).await
+        }
     }
 
     async fn run(
@@ -1081,7 +1443,7 @@ mod tests {
                 })
             );
             assert_eq!(logs, [format!("Request Approval failed: {message}")]);
-            assert_eq!(store.get(PROJECT, APPROVAL), None);
+            assert_eq!(store.get(PROJECT, APPROVAL).await, Ok(None));
         }
 
         // Node keeps the first 2000 UTF-16 units of a refusal.
@@ -1124,29 +1486,35 @@ mod tests {
             )]
         );
         assert_eq!(
-            store.get(SAME_PROJECT, &format!(" {APPROVAL} ")),
-            Some(ApprovalRecord {
+            store.get(SAME_PROJECT, &format!(" {APPROVAL} ")).await,
+            Ok(Some(ApprovalRecord {
                 approval_id: APPROVAL.to_string(),
                 project_id: PROJECT.to_string(),
                 workflow_id: WORKFLOW.to_string(),
+                workflow_name: Some("Deploy".to_string()),
                 workflow_log_id: LOG.to_string(),
                 node_id: "approval-1".to_string(),
                 title: "Deploy".to_string(),
                 summary: "Roll out 1.5".to_string(),
                 risk_level: "Medium".to_string(),
-                plan_fingerprint: FINGERPRINT.to_string(),
-                required_approvals: 1,
-                enforce_separation_of_duties: false,
-                requested_by_user_id: None,
-                approver_user_ids: Vec::new(),
-                decided_by_user_id: None,
-                decision_reason: None,
-                notified_channels: Vec::new(),
-                action_preview: None,
                 status: ApprovalStatus::Pending,
+                required_approvals: 1,
+                received_approvals: 0,
+                approver_user_ids: Vec::new(),
+                requested_by_user_id: None,
+                enforce_separation_of_duties: false,
+                plan_fingerprint: FINGERPRINT.to_string(),
+                action_preview: None,
+                deep_link_path: Some(format!("/dashboard/{PROJECT}/workflows/{WORKFLOW}/logs")),
+                created_at: at(0),
                 expires_at: at(60 * MINUTE),
                 decided_at: None,
-            })
+                decided_by_user_id: None,
+                decision_reason: None,
+                notified_channels: None,
+                revision: 1,
+                other_fields: Map::new(),
+            }))
         );
     }
 
@@ -1257,7 +1625,7 @@ mod tests {
                     "Created workflow approval {APPROVAL} (risk: {risk}, required approvals: {approvals}, timeout: {minutes}m, fingerprint: {fingerprint}). Pausing workflow until decision or timeout."
                 )]
             );
-            let record = store.get(PROJECT, APPROVAL);
+            let record = store.get(PROJECT, APPROVAL).await.ok().flatten();
             assert_eq!(
                 record.map(|record| (
                     record.risk_level,
@@ -1281,6 +1649,9 @@ mod tests {
         assert_eq!(
             store
                 .get(PROJECT, APPROVAL)
+                .await
+                .ok()
+                .flatten()
                 .and_then(|record| record.action_preview),
             Some("kubectl rollout".to_string())
         );
@@ -1318,7 +1689,7 @@ mod tests {
         for (more, requester, enforced) in cases {
             let store = ApprovalStore::default();
             run(&settings(more.clone()), &store, 0).await;
-            let record = store.get(PROJECT, APPROVAL);
+            let record = store.get(PROJECT, APPROVAL).await.ok().flatten();
             assert_eq!(
                 record.map(|record| (
                     record.requested_by_user_id,
@@ -1347,7 +1718,7 @@ mod tests {
             let approval_id = format!("{LOG}:{approval_id}");
             assert_eq!(outcome.return_values["approval-id"], approval_id);
             assert_eq!(outcome.return_values["plan-fingerprint"], fingerprint);
-            let record = store.get(PROJECT, &approval_id);
+            let record = store.get(PROJECT, &approval_id).await.ok().flatten();
             assert_eq!(
                 record.map(|record| record.node_id),
                 Some(kept_as.to_string())
@@ -1373,7 +1744,9 @@ mod tests {
 
         let store = ApprovalStore::default();
         run(&args, &store, 0).await;
-        let record = store.record_decision(&decision(FIRST, true), at(MINUTE));
+        let record = store
+            .record_decision(&decision(FIRST, true), at(MINUTE))
+            .await;
         assert_eq!(
             record.map(|record| (record.status, record.decided_by_user_id, record.decided_at)),
             Ok((
@@ -1401,7 +1774,7 @@ mod tests {
             plan_fingerprint: Some(FINGERPRINT),
             ..decision(FIRST, true)
         };
-        assert!(store.record_decision(&shown, at(MINUTE)).is_ok());
+        assert!(store.record_decision(&shown, at(MINUTE)).await.is_ok());
         let (outcome, logs) = run(&args, &store, MINUTE).await;
         let reason = format!("Approved by {FIRST}: LGTM");
         assert_eq!(
@@ -1424,10 +1797,10 @@ mod tests {
                 reason: given,
                 ..decision(FIRST, false)
             };
-            let record = store.record_decision(&rejection, at(MINUTE));
+            let record = store.record_decision(&rejection, at(MINUTE)).await;
             assert_eq!(
                 record.map(|record| (record.status, record.approver_user_ids, record.decided_at)),
-                Ok((ApprovalStatus::Rejected, Vec::new(), Some(at(MINUTE))))
+                Ok((ApprovalStatus::Dismissed, Vec::new(), Some(at(MINUTE))))
             );
             let (outcome, logs) = run(&args, &store, MINUTE).await;
             assert_eq!(
@@ -1449,7 +1822,9 @@ mod tests {
             );
             assert_eq!(logs, [reason]);
             assert_eq!(
-                store.record_decision(&decision(SECOND, true), at(MINUTE)),
+                store
+                    .record_decision(&decision(SECOND, true), at(MINUTE))
+                    .await,
                 refusal("This approval is no longer pending (current status: Dismissed).")
             );
         }
@@ -1475,11 +1850,18 @@ mod tests {
         // Too late to decide: the request is left as it was.
         let expired = "This approval request has expired and can no longer be decided.";
         assert_eq!(
-            store.record_decision(&decision(FIRST, true), at(MINUTE)),
+            store
+                .record_decision(&decision(FIRST, true), at(MINUTE))
+                .await,
             refusal(expired)
         );
         assert_eq!(
-            store.get(PROJECT, APPROVAL).map(|record| record.status),
+            store
+                .get(PROJECT, APPROVAL)
+                .await
+                .ok()
+                .flatten()
+                .map(|record| record.status),
             Some(ApprovalStatus::Pending)
         );
 
@@ -1510,7 +1892,9 @@ mod tests {
             assert_eq!(logs, [TIMED_OUT_REASON]);
         }
         assert_eq!(
-            store.record_decision(&decision(FIRST, true), at(2 * MINUTE)),
+            store
+                .record_decision(&decision(FIRST, true), at(2 * MINUTE))
+                .await,
             refusal(expired)
         );
 
@@ -1523,7 +1907,7 @@ mod tests {
             reason: Some("half"),
             ..decision(FIRST, true)
         };
-        assert!(store.record_decision(&first, at(1_000)).is_ok());
+        assert!(store.record_decision(&first, at(1_000)).await.is_ok());
         let (outcome, logs) = run(&args, &store, 59_500).await;
         assert_eq!(routed(&outcome), (String::new(), None, Some(1_000), true));
         assert_eq!(
@@ -1558,12 +1942,14 @@ mod tests {
             "Workflow approval request not found in this project.".to_string(),
         ));
         assert_eq!(
-            store.record_decision(&decision(FIRST, true), at(0)),
+            store.record_decision(&decision(FIRST, true), at(0)).await,
             not_found
         );
         assert_eq!(
-            store.mark_expired_if_pending(PROJECT, APPROVAL, at(0)),
-            None
+            store
+                .mark_expired_if_pending(PROJECT, APPROVAL, at(0))
+                .await,
+            Ok(None)
         );
 
         let args = settings(json!({ "required-approvals": 2, "requested-by-user-id": REQUESTER }));
@@ -1572,13 +1958,15 @@ mod tests {
             project_id: "99999999-9999-4999-8999-999999999999",
             ..decision(FIRST, true)
         };
-        assert_eq!(store.record_decision(&elsewhere, at(0)), not_found);
+        assert_eq!(store.record_decision(&elsewhere, at(0)).await, not_found);
         assert_eq!(
-            store.record_decision(&decision("  ", true), at(0)),
+            store.record_decision(&decision("  ", true), at(0)).await,
             refusal("Only a signed-in person can act on an approval.")
         );
         assert_eq!(
-            store.record_decision(&decision(&REQUESTER.to_uppercase(), true), at(MINUTE)),
+            store
+                .record_decision(&decision(&REQUESTER.to_uppercase(), true), at(MINUTE))
+                .await,
             refusal("You initiated this request, so someone else must approve it.")
         );
 
@@ -1586,7 +1974,7 @@ mod tests {
             reason: Some("first"),
             ..decision(FIRST, true)
         };
-        let record = store.record_decision(&first, at(MINUTE));
+        let record = store.record_decision(&first, at(MINUTE)).await;
         assert_eq!(
             record.map(|record| (
                 record.status,
@@ -1605,7 +1993,7 @@ mod tests {
         );
         let again = format!(" {} ", FIRST.to_uppercase());
         assert_eq!(
-            store.record_decision(&decision(&again, true), at(2 * MINUTE)),
+            store.record_decision(&decision(&again, true), at(2 * MINUTE)).await,
             refusal("You already approved this item. A different approver must provide the remaining approval.")
         );
         let changed = ApprovalDecision {
@@ -1613,7 +2001,7 @@ mod tests {
             ..decision(SECOND, true)
         };
         assert_eq!(
-            store.record_decision(&changed, at(2 * MINUTE)),
+            store.record_decision(&changed, at(2 * MINUTE)).await,
             refusal("The underlying action changed since this approval was shown. Refresh and review the latest version before deciding.")
         );
         let shown = format!(" {} ", "41bd26f07852b379");
@@ -1622,7 +2010,7 @@ mod tests {
             reason: Some("   "),
             ..decision(SECOND, true)
         };
-        let record = store.record_decision(&second, at(3 * MINUTE));
+        let record = store.record_decision(&second, at(3 * MINUTE)).await;
         assert_eq!(
             record.map(|record| (
                 record.status,
@@ -1640,7 +2028,9 @@ mod tests {
             ))
         );
         assert_eq!(
-            store.record_decision(&decision(REQUESTER, false), at(3 * MINUTE)),
+            store
+                .record_decision(&decision(REQUESTER, false), at(3 * MINUTE))
+                .await,
             refusal("This approval is no longer pending (current status: Approved).")
         );
 
@@ -1651,7 +2041,7 @@ mod tests {
             reason: Some("mine"),
             ..decision(REQUESTER, false)
         };
-        let record = store.record_decision(&mine, at(MINUTE));
+        let record = store.record_decision(&mine, at(MINUTE)).await;
         assert_eq!(
             record.map(|record| (
                 record.status,
@@ -1659,7 +2049,7 @@ mod tests {
                 record.decision_reason
             )),
             Ok((
-                ApprovalStatus::Rejected,
+                ApprovalStatus::Dismissed,
                 Some(REQUESTER.to_string()),
                 Some("mine".to_string())
             ))
@@ -1675,7 +2065,7 @@ mod tests {
             reason: Some(&long),
             ..decision(REQUESTER, true)
         };
-        let record = store.record_decision(&own, at(MINUTE));
+        let record = store.record_decision(&own, at(MINUTE)).await;
         assert_eq!(
             record.map(|record| (record.status, record.decision_reason)),
             Ok((ApprovalStatus::Approved, Some("r".repeat(2_000))))
@@ -1684,11 +2074,16 @@ mod tests {
         // A request kept with an approval already on it.
         let store = ApprovalStore::default();
         run(&settings(json!({})), &store, 0).await;
-        let mut record = store.get(PROJECT, APPROVAL).ok_or("no request kept")?;
+        let mut record = store
+            .get(PROJECT, APPROVAL)
+            .await?
+            .ok_or("no request kept")?;
         record.approver_user_ids.push(FIRST.to_string());
-        store.insert(record);
+        store.create(&record).await?;
         assert_eq!(
-            store.record_decision(&decision(FIRST, true), at(MINUTE)),
+            store
+                .record_decision(&decision(FIRST, true), at(MINUTE))
+                .await,
             refusal("You have already approved this item.")
         );
         Ok(())
@@ -1765,7 +2160,10 @@ mod tests {
             assert_eq!(logs, notices, "{channels}");
             let kept = store
                 .get(PROJECT, APPROVAL)
-                .map(|record| json!(record.notified_channels));
+                .await
+                .ok()
+                .flatten()
+                .map(|record| json!(record.notified_channels.unwrap_or_default()));
             assert_eq!(kept, Some(notified));
         }
 
@@ -1794,6 +2192,224 @@ mod tests {
                 })
             )]
         );
+    }
+
+    /// What Node's own store kept for the same requests and decisions
+    /// (`WorkflowApprovalStore` over its in-memory backend, run with Node's code).
+    const NODE_STORE: &str = include_str!("../tests/fixtures/node_workflow_approval_store.json");
+
+    /// The JSON kept for node `node_id`'s request.
+    async fn kept(
+        storage: &InMemoryApprovalStorage,
+        node_id: &str,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
+        let entry = storage
+            .get_entry(PROJECT, &format!("{LOG}:{node_id}"))
+            .await?;
+        let raw = entry.map(|entry| entry.raw_json).unwrap_or_default();
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    #[tokio::test]
+    async fn requests_and_decisions_are_kept_as_nodes_store_keeps_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let node: Value = serde_json::from_str(NODE_STORE)?;
+        let storage = Arc::new(InMemoryApprovalStorage::default());
+        let store = ApprovalStore::new(Arc::clone(&storage) as Arc<dyn ApprovalStorage>);
+        let notifier = Notifier::default();
+        let id = |node_id: &str| format!("{LOG}:{node_id}");
+
+        // Asked for the requester, of two others, with its cards delivered.
+        let deploy = json!({
+            "title": "Deploy",
+            "summary": "Roll out 1.5",
+            "risk-level": "High",
+            "timeout-minutes": 90,
+            "required-approvals": 2,
+            "requested-by-user-id": REQUESTER,
+            "action-preview": "kubectl apply -f deploy.yaml",
+            "notify-channels": "slack:#ops, email:ops@example.com",
+        });
+        run_node(&deploy, "approval-1", &store, &notifier, 0).await;
+        assert_eq!(
+            kept(&storage, "approval-1").await?,
+            node["notified"]["json"]
+        );
+
+        let first = ApprovalDecision {
+            reason: Some("  LGTM  "),
+            ..decision(FIRST, true)
+        };
+        store.record_decision(&first, at(MINUTE)).await?;
+        assert_eq!(
+            kept(&storage, "approval-1").await?,
+            node["firstApproval"]["json"]
+        );
+
+        // A second request, listed before the first.
+        let restart = json!({
+            "title": "Restart",
+            "summary": "Restart the API",
+            "risk-level": "Low",
+            "timeout-minutes": 1,
+            "enforce-separation-of-duties": false,
+        });
+        run_node(&restart, "approval-2", &store, &notifier, MINUTE).await;
+        assert_eq!(
+            kept(&storage, "approval-2").await?,
+            node["secondCreated"]["json"]
+        );
+        assert_eq!(
+            json!(storage.get_pending_ids(PROJECT).await?),
+            node["indexWithBoth"]
+        );
+
+        store
+            .record_decision(&decision(SECOND, true), at(2 * MINUTE))
+            .await?;
+        assert_eq!(
+            kept(&storage, "approval-1").await?,
+            node["approved"]["json"]
+        );
+        assert_eq!(
+            json!(storage.get_pending_ids(PROJECT).await?),
+            node["indexAfterApproved"]
+        );
+
+        // The second runs out of time.
+        let (outcome, _) =
+            run_node(&restart, "approval-2", &store, &notifier, MINUTE + 61_000).await;
+        assert_eq!(outcome.execute_port, "timed-out");
+        assert_eq!(kept(&storage, "approval-2").await?, node["expired"]["json"]);
+        assert_eq!(
+            json!(storage.get_pending_ids(PROJECT).await?),
+            node["indexAfterExpired"]
+        );
+
+        // A third, rejected with a reason.
+        let drop = json!({
+            "title": "Drop table",
+            "summary": "Drop the old table",
+            "risk-level": "Critical",
+            "timeout-minutes": 30,
+        });
+        run_node(&drop, "approval-3", &store, &notifier, MINUTE + 61_000).await;
+        let third = id("approval-3");
+        let rejection = ApprovalDecision {
+            approval_id: &third,
+            reason: Some("Not today"),
+            ..decision(FIRST, false)
+        };
+        store
+            .record_decision(&rejection, at(MINUTE + 66_000))
+            .await?;
+        assert_eq!(
+            kept(&storage, "approval-3").await?,
+            node["dismissed"]["json"]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_resumed_run_whose_request_is_gone_times_out_as_nodes_does() {
+        let store = ApprovalStore::default();
+        let (outcome, logs) = run_step(
+            &settings(json!({})),
+            "approval-1",
+            &store,
+            &Notifier::default(),
+            (MINUTE, true),
+        )
+        .await;
+        assert_eq!(
+            routed(&outcome),
+            (
+                "timed-out".to_string(),
+                Some(GONE_ON_RESUME_REASON.to_string()),
+                None,
+                false
+            )
+        );
+        assert_eq!(
+            outcome.return_values,
+            json!({
+                "approval-id": APPROVAL,
+                "status": "TimedOut",
+                "approved-by-user-id": "",
+                "approver-user-ids": [],
+                "decision-reason": GONE_ON_RESUME_REASON,
+                "decided-at": "2026-01-01T00:01:00.000Z",
+                "plan-fingerprint": "",
+                "notified-channels": [],
+            })
+        );
+        assert_eq!(logs, [GONE_ON_RESUME_REASON]);
+        // Nothing is asked of anyone.
+        assert_eq!(store.get(PROJECT, APPROVAL).await, Ok(None));
+
+        // A request still kept is routed as it stands.
+        run(&settings(json!({})), &store, 0).await;
+        let (outcome, _) = run_step(
+            &settings(json!({})),
+            "approval-1",
+            &store,
+            &Notifier::default(),
+            (MINUTE, true),
+        )
+        .await;
+        assert_eq!(outcome.return_values["status"], "Pending");
+    }
+
+    #[tokio::test]
+    async fn a_store_that_cannot_be_reached_takes_the_rejected_port() -> Result<(), WorkflowError> {
+        let rejected = |message: &str| {
+            (
+                "rejected".to_string(),
+                Some(message.to_string()),
+                None,
+                false,
+            )
+        };
+        let args = settings(json!({ "notify-channels": "slack:#ops" }));
+        for (broken, message, cards) in [
+            (&["get"][..], CACHE_NOT_CONNECTED, 0),
+            (&["put"][..], CACHE_NOT_CONNECTED, 0),
+            (&["list"][..], CACHE_NOT_CONNECTED, 0),
+            // Delivered, but not noted: Node's step fails here too.
+            (&["swap"][..], CANNOT_SAVE, 1),
+        ] {
+            let notifier = Notifier::default();
+            let store = ApprovalStore::new(Broken::breaking(broken));
+            let (outcome, logs) = run_node(&args, "approval-1", &store, &notifier, 0).await;
+            assert_eq!(routed(&outcome), rejected(message), "{broken:?}");
+            assert_eq!(logs, [format!("Request Approval failed: {message}")]);
+            assert_eq!(notifier.cards.lock().len(), cards, "{broken:?}");
+        }
+
+        // Gone before the targets its cards reached are noted: the step
+        // waits on the request as it made it, as Node's does.
+        let notifier = Notifier::default();
+        let store = ApprovalStore::new(Broken::breaking(&["lose"]));
+        let (outcome, logs) = run_node(&args, "approval-1", &store, &notifier, 0).await;
+        assert_eq!(outcome.execute_port, "");
+        assert_eq!(outcome.return_values["notified-channels"], json!([]));
+        assert_eq!(notifier.cards.lock().len(), 1);
+        assert!(logs.contains(&"Approval notification cards delivered to: slack:#ops.".to_string()));
+
+        // A request whose time ran out cannot be marked so.
+        let storage = Broken::breaking(&[]);
+        let store = ApprovalStore::new(Arc::clone(&storage) as Arc<dyn ApprovalStorage>);
+        run(&settings(json!({ "timeout-minutes": 1 })), &store, 0).await;
+        storage.broken.lock().push("swap");
+        let (outcome, _) = run(&settings(json!({})), &store, 2 * MINUTE).await;
+        assert_eq!(routed(&outcome), rejected(CANNOT_SAVE));
+        storage.broken.lock().clear();
+        let pending = store
+            .get(PROJECT, APPROVAL)
+            .await?
+            .map(|record| record.status);
+        assert_eq!(pending, Some(ApprovalStatus::Pending));
+        Ok(())
     }
 
     #[test]

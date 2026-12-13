@@ -798,6 +798,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
     let approval_rec = engine
         .approval_store
         .get("proj-1", &format!("{}:appr", appr_wait.id))
+        .await?
         .ok_or("missing approval record")?;
     let decision = |actor, reason| ApprovalDecision {
         project_id: "proj-1",

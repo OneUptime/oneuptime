@@ -344,8 +344,10 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
     let mut ctx = ComponentRunContext {
         project_id: "project",
         workflow_id: "unknown",
+        workflow_name: None,
         workflow_log_id: "log",
         node_id: "x",
+        is_resume: false,
         started_by_user_id: None,
         remaining_workflow_ms: 1_000,
         script_timeout_ms: 1_000,

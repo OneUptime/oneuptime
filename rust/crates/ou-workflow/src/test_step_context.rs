@@ -91,8 +91,10 @@ impl StepHarness {
         ComponentRunContext {
             project_id: "proj-1",
             workflow_id: "wf-1",
+            workflow_name: None,
             workflow_log_id: "log-1",
             node_id: "step-1",
+            is_resume: false,
             started_by_user_id: None,
             remaining_workflow_ms: self.remaining_ms,
             script_timeout_ms: self.script_timeout_ms,

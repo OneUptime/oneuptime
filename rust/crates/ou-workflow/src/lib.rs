@@ -5,6 +5,7 @@
 pub mod api;
 mod api_step;
 mod approval;
+pub mod approval_storage;
 mod base_model;
 mod child_workflow;
 pub mod components;
@@ -35,6 +36,7 @@ pub use api::{
     HuntressDeliveryStore, WebhookHandshakeAnswer, WorkflowState, HUNTRESS_MAX_BODY_BYTES,
     PUBLIC_WEBHOOK_MAX_BODY_BYTES, SIGNED_WEBHOOK_TRIGGER_IDS,
 };
+pub use approval_storage::{ApprovalStorage, InMemoryApprovalStorage, ValkeyApprovalStorage};
 pub use components::{
     base_model_descriptors_for_table, default_dns_lookup, pascal_case_to_dashes,
     static_builtin_descriptors, workflow_private_record_refusal, ApprovalDecision, ApprovalRecord,

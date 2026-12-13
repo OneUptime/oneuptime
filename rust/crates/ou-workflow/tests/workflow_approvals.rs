@@ -3,10 +3,13 @@
 //! registers (`FeatureSet/Workflow/Index.ts`) queues the run.
 
 use async_trait::async_trait;
+use fred::prelude::KeysInterface;
+use ou_cache::ValkeyCacheBackend;
 use ou_workflow::{
-    ApprovalDecision, ApprovalStatus, ExecuteWorkflowRequest, InMemoryWorkflowQueue,
-    InMemoryWorkflowStore, QueuedWorkflowJob, WorkflowDefinition, WorkflowEdge, WorkflowEngine,
-    WorkflowError, WorkflowGraph, WorkflowNode, WorkflowQueue, WorkflowRunAs, WorkflowStatus,
+    ApprovalDecision, ApprovalStatus, ApprovalStore, ExecuteWorkflowRequest, InMemoryWorkflowQueue,
+    InMemoryWorkflowStore, QueuedWorkflowJob, ValkeyApprovalStorage, WorkflowDefinition,
+    WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowNode, WorkflowQueue,
+    WorkflowRunAs, WorkflowStatus,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -187,7 +190,7 @@ async fn a_rejected_test_run_resumes_as_a_test_run() -> Result<(), Box<dyn std::
         ..decision(&approval_id, REQUESTER, false)
     };
     let rejected = engine.decide_approval(rejection).await?;
-    assert_eq!(rejected.status, ApprovalStatus::Rejected);
+    assert_eq!(rejected.status, ApprovalStatus::Dismissed);
     let resume = queue.pop_front().ok_or("no resume job")?;
     assert!(
         is_resume_of(&resume, &waiting.id, "dismissed"),
@@ -251,5 +254,83 @@ async fn a_decision_stands_when_its_run_cannot_be_resumed_at_once(
     let done = engine.execute(timeout.request).await?;
     assert_eq!(done.workflow_status, WorkflowStatus::Success);
     assert!(done.logs.contains("went ahead"));
+    Ok(())
+}
+
+/// A Valkey of this test's own connection, or `None` when there is none to test against.
+async fn valkey() -> Result<Option<ValkeyCacheBackend>, Box<dyn std::error::Error>> {
+    match ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? {
+        Some(url) => Ok(Some(ValkeyCacheBackend::connect(&url).await?)),
+        None => Ok(None),
+    }
+}
+
+// Node keeps approval requests in Valkey (WorkflowApprovalStore), which every
+// replica shares and a restart keeps: a request made on one replica is decided
+// on another, started after the first went away, and its run resumes there.
+#[tokio::test]
+async fn a_request_made_on_one_replica_is_decided_and_resumed_on_another(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(first_valkey) = valkey().await? else {
+        return Ok(());
+    };
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let replica = |valkey: &ValkeyCacheBackend| {
+        let mut engine =
+            WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+        let storage = Arc::new(ValkeyApprovalStorage::new(valkey));
+        engine.approval_store = Arc::new(ApprovalStore::new(storage));
+        engine
+    };
+    // A project of this run's own: suites share the Valkey they run against.
+    let project = uuid::Uuid::new_v4().to_string();
+    let mut workflow = approval_workflow(true);
+    workflow.project_id = project.clone();
+    store.upsert_workflow(workflow);
+
+    let asking = replica(&first_valkey);
+    let waiting = asking.execute(start(false)).await?;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    queue.pop_front().ok_or("no job for the wait's end")?;
+    drop(asking);
+
+    // Kept where Node's replicas look for it, as Node keeps it.
+    let approval_id = format!("{}:appr", waiting.id);
+    let key = format!("workflow-approval-{project}:{approval_id}");
+    let index = format!("workflow-approval-index-{project}");
+    let raw: Option<String> = first_valkey.client().get(&key).await?;
+    let kept: Value = serde_json::from_str(&raw.unwrap_or_default())?;
+    assert_eq!(kept["status"], "Pending");
+    assert_eq!(kept["workflowName"], "Deploy");
+    assert_eq!(
+        kept["deepLinkPath"],
+        format!("/dashboard/{project}/workflows/{WORKFLOW}/logs")
+    );
+    let listed: Option<String> = first_valkey.client().get(&index).await?;
+    assert_eq!(listed, Some(json!([approval_id]).to_string()));
+    drop(first_valkey);
+
+    let Some(second_valkey) = valkey().await? else {
+        return Ok(());
+    };
+    let deciding = replica(&second_valkey);
+    let decide = |actor| ApprovalDecision {
+        project_id: &project,
+        ..decision(&approval_id, actor, true)
+    };
+    deciding.decide_approval(decide(FIRST)).await?;
+    let approved = deciding.decide_approval(decide(SECOND)).await?;
+    assert_eq!(approved.status, ApprovalStatus::Approved);
+    let resume = queue.pop_front().ok_or("no resume job")?;
+    assert!(is_resume_of(&resume, &waiting.id, "approved"), "{resume:?}");
+
+    let done = deciding.execute(resume.request).await?;
+    assert_eq!(done.workflow_status, WorkflowStatus::Success);
+    assert!(done
+        .logs
+        .contains(&format!("Approved by {SECOND} (2/2 approvals).")));
+    assert!(done.logs.contains("went ahead"));
+    let _: i64 = second_valkey.client().del(vec![key, index]).await?;
     Ok(())
 }
