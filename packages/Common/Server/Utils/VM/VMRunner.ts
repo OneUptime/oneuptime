@@ -588,6 +588,16 @@ export default class VMRunner {
           }
         }
 
+        // axios calls a truthy validateStatus that is no function, and on the
+        // host that TypeError stopped the whole server (#13960): it is thrown
+        // here, as V8 throws it, before anything is sent. A falsy one accepts
+        // every status, as axios reads it.
+        function assertValidateStatus(config) {
+          if (config.validateStatus && typeof config.validateStatus !== 'function') {
+            throw new TypeError('validateStatus is not a function');
+          }
+        }
+
         function assertNoFunctions(obj, path) {
           if (!obj || typeof obj !== 'object') return;
           if (Array.isArray(obj)) {
@@ -967,7 +977,10 @@ export default class VMRunner {
 
           async function _request(config) {
             const merged = mergeConfig(config);
-            if (merged) assertNoFunctions(merged, 'config');
+            if (merged) {
+              assertNoFunctions(merged, 'config');
+              assertValidateStatus(merged);
+            }
             const r = await hostAxios('request', '', merged ? JSON.stringify(merged) : undefined);
             return parseAxiosResult(r);
           }
@@ -983,46 +996,67 @@ export default class VMRunner {
           instance.request = _request;
           instance.get = async (url, config) => {
             const merged = mergeConfig(config);
-            if (merged) assertNoFunctions(merged, 'config');
+            if (merged) {
+              assertNoFunctions(merged, 'config');
+              assertValidateStatus(merged);
+            }
             const r = await hostAxios('get', url, merged ? JSON.stringify(merged) : undefined);
             return parseAxiosResult(r);
           };
           instance.head = async (url, config) => {
             const merged = mergeConfig(config);
-            if (merged) assertNoFunctions(merged, 'config');
+            if (merged) {
+              assertNoFunctions(merged, 'config');
+              assertValidateStatus(merged);
+            }
             const r = await hostAxios('head', url, merged ? JSON.stringify(merged) : undefined);
             return parseAxiosResult(r);
           };
           instance.options = async (url, config) => {
             const merged = mergeConfig(config);
-            if (merged) assertNoFunctions(merged, 'config');
+            if (merged) {
+              assertNoFunctions(merged, 'config');
+              assertValidateStatus(merged);
+            }
             const r = await hostAxios('options', url, merged ? JSON.stringify(merged) : undefined);
             return parseAxiosResult(r);
           };
           instance.post = async (url, data, config) => {
             const merged = mergeConfig(config);
             if (data) assertNoFunctions(data, 'data');
-            if (merged) assertNoFunctions(merged, 'config');
+            if (merged) {
+              assertNoFunctions(merged, 'config');
+              assertValidateStatus(merged);
+            }
             const r = await hostAxios('post', url, data ? JSON.stringify(data) : undefined, merged ? JSON.stringify(merged) : undefined);
             return parseAxiosResult(r);
           };
           instance.put = async (url, data, config) => {
             const merged = mergeConfig(config);
             if (data) assertNoFunctions(data, 'data');
-            if (merged) assertNoFunctions(merged, 'config');
+            if (merged) {
+              assertNoFunctions(merged, 'config');
+              assertValidateStatus(merged);
+            }
             const r = await hostAxios('put', url, data ? JSON.stringify(data) : undefined, merged ? JSON.stringify(merged) : undefined);
             return parseAxiosResult(r);
           };
           instance.patch = async (url, data, config) => {
             const merged = mergeConfig(config);
             if (data) assertNoFunctions(data, 'data');
-            if (merged) assertNoFunctions(merged, 'config');
+            if (merged) {
+              assertNoFunctions(merged, 'config');
+              assertValidateStatus(merged);
+            }
             const r = await hostAxios('patch', url, data ? JSON.stringify(data) : undefined, merged ? JSON.stringify(merged) : undefined);
             return parseAxiosResult(r);
           };
           instance.delete = async (url, config) => {
             const merged = mergeConfig(config);
-            if (merged) assertNoFunctions(merged, 'config');
+            if (merged) {
+              assertNoFunctions(merged, 'config');
+              assertValidateStatus(merged);
+            }
             const r = await hostAxios('delete', url, merged ? JSON.stringify(merged) : undefined);
             return parseAxiosResult(r);
           };
