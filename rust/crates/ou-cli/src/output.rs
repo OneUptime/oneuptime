@@ -541,10 +541,10 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    fn display(format: &str) -> Result<DisplayOptions, String> {
+    fn display(format: &str) -> Result<DisplayOptions, &'static str> {
         OutputFormat::parse(format)
             .map(|format| DisplayOptions::resolve(Some(format), false, false, false, true))
-            .ok_or_else(|| format!("no format {format}"))
+            .ok_or("no such format")
     }
 
     fn incident_row() -> Value {

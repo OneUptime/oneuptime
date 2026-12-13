@@ -89,10 +89,10 @@ impl RootOptions {
     /// A flag that takes no value.
     fn set_flag(&mut self, option: RootOption) {
         match option {
-            RootOption::Version => self.version = true,
             RootOption::Json => self.json = true,
             RootOption::Quiet => self.quiet = true,
-            // `--no-color` is read with the whole command line (`crate::color`).
+            // `--version` ends the reading before this; `--no-color` is read with the whole
+            // command line (`crate::color`).
             _ => {}
         }
     }

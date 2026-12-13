@@ -5123,6 +5123,23 @@ mod tests {
                 .len(),
             4
         );
+        // Unverified: no project.
+        let out = run_cli(
+            &args(&[
+                "oneuptime",
+                "login",
+                "key-5",
+                &base_url,
+                "--skip-verify",
+                "--json",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&out.stdout)?,
+            json!({ "name": "default", "apiUrl": base_url, "isCurrent": true, "verified": false })
+        );
         Ok(())
     }
 

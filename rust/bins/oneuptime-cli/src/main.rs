@@ -26,10 +26,10 @@ async fn main() -> ExitCode {
     if args.iter().any(|a| a == "--api-key-stdin") {
         // `readStdinTrimmed`: all of standard input, to its end, read as UTF-8 with U+FFFD for
         // what is not, as a stream set to the utf8 encoding reads it.
+        // A read that fails keeps what came before the failure.
         let mut bytes = Vec::new();
-        if std::io::stdin().read_to_end(&mut bytes).is_ok() {
-            runtime.stdin_data = Some(String::from_utf8_lossy(&bytes).into_owned());
-        }
+        let _ = std::io::stdin().read_to_end(&mut bytes);
+        runtime.stdin_data = Some(String::from_utf8_lossy(&bytes).into_owned());
     }
     let output = run_oneuptime_cli_with_runtime(&args, &runtime).await;
     if !output.stdout.is_empty() {
