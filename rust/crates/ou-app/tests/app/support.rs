@@ -6,17 +6,21 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use ou_app::database::AppDatabase;
+use ou_app::features::{Composition, Started};
 use ou_app::frontend::admin::AdminPageAccess;
-use ou_app::{AppFiles, AppServer, BootPolicy, BootStep, ServerInputs};
+use ou_app::{edition, AppFiles, AppServer, BootPolicy, BootStep, Datastores, ServerInputs};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::{AuthConfig, HttpProtocol};
+use ou_cache::{CacheBackend, CacheError, PubSubBackend};
 use ou_config::{AppConfig, EnvSource};
-use ou_runtime::RuntimeState;
+use ou_runtime::{RuntimeState, StartupGate};
 use ou_testkit::{service_url, TestPgDatabase};
 use percent_encoding::percent_decode_str;
 use tempfile::TempDir;
@@ -203,6 +207,16 @@ pub fn image() -> TestResult<TempDir> {
     )?;
     write(
         root,
+        &format!("{docs}/Locales/en.json"),
+        r#"{"ui":{},"navSections":{},"navGroups":{},"navLinks":{"Intro":"Getting started"}}"#,
+    )?;
+    write(
+        root,
+        &format!("{docs}/build/tailwind/tailwind.0123456789ab.css"),
+        "body{}",
+    )?;
+    write(
+        root,
         "app/FeatureSet/APIReference/Static/style.css",
         "body{}",
     )?;
@@ -248,6 +262,59 @@ pub fn config(env: &EnvSource) -> TestResult<AppConfig> {
     Ok(AppConfig::from_env(env, None, None)?)
 }
 
+/// What the boot hands the feature sets, on the test's datastores with
+/// `extra` set too, and the routes being served.
+pub async fn composition(services: &Services, extra: &[(&str, &str)]) -> TestResult<Composition> {
+    let env = services.env(extra);
+    let datastores = Datastores::connect(&env, Duration::from_secs(5)).await?;
+    let database = AppDatabase::new(&env, &datastores)?;
+    let gate = StartupGate::new("OneUptime", "the routes");
+    gate.open();
+    Ok(Composition {
+        config: config(&env)?,
+        edition: edition::decide(&env, None)?,
+        env,
+        env_names: Vec::new(),
+        files: AppFiles {
+            root: std::path::PathBuf::from("/nonexistent"),
+        },
+        datastores,
+        database,
+        gate,
+        started: Started::default(),
+    })
+}
+
+/// A Valkey that keeps nothing and lets no one listen.
+#[derive(Debug)]
+pub struct Deaf;
+
+#[async_trait]
+impl CacheBackend for Deaf {
+    async fn get(&self, _: &str) -> Result<Option<String>, CacheError> {
+        Ok(None)
+    }
+
+    async fn set(&self, _: &str, _: String, _: Duration) -> Result<(), CacheError> {
+        Ok(())
+    }
+
+    async fn delete(&self, _: &str) -> Result<(), CacheError> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl PubSubBackend for Deaf {
+    async fn publish(&self, _: &str, _: String) -> Result<(), CacheError> {
+        Ok(())
+    }
+
+    async fn subscribe(&self, _: &str) -> Result<tokio::sync::mpsc::Receiver<String>, CacheError> {
+        Err(CacheError::Backend("no listening here".into()))
+    }
+}
+
 /// Composes the app on `env`, with `files`, after `steps`, retried quickly.
 /// Takes every log event, at every level, and writes it nowhere: tracing
 /// builds an event's fields only for a subscriber that wants it, so without
@@ -282,6 +349,7 @@ pub async fn compose(env: &EnvSource, files: &Path, steps: Vec<BootStep>) -> Tes
         },
         datastore_wait: Duration::from_secs(5),
         health_interval: Duration::from_millis(50),
+        enterprise: None,
     })
     .await?;
     Ok(server)

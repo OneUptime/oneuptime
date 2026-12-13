@@ -13,23 +13,31 @@
 //! replica sees them, never on an in-memory store: its data would vanish on
 //! restart and differ between replicas. What a role cannot mount yet is
 //! listed with the store it lacks ([`NotMounted`]), in the log and at
-//! `/api/runtime-info`.
+//! `/api/runtime-info`. So is what a mounted router still keeps in this
+//! process or stands in for (the scheduled runs' history, the incidents
+//! routes' notification dispatcher and AI provider), with what replaces it.
 
 pub mod assets;
+pub mod auth;
 pub mod boot;
 pub mod database;
 pub mod datastores;
+pub mod edition;
 pub mod features;
 pub mod frontend;
 pub mod health;
 pub mod healthcheck;
 pub mod http;
 pub mod identity;
-pub mod ingress;
+pub mod incidents;
+pub mod ingest;
 pub mod keys;
 pub mod probes;
+pub mod realtime;
+pub mod workers;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -38,6 +46,7 @@ use ou_runtime::{build_runtime_router, RuntimeState};
 
 pub use boot::{BootPolicy, BootStep};
 pub use datastores::Datastores;
+pub use edition::{Edition, EnterpriseModule};
 pub use features::{FeatureMounts, Mounted, NotMounted, Routes};
 
 /// Why a server role could not be composed.
@@ -50,6 +59,10 @@ pub enum AppError {
     /// whose hooks another crate registered.
     #[error("the models' hooks could not be registered: {0}")]
     ModelHooks(#[from] ou_db_pg::HookRegistryError),
+    /// The server refuses to run as the edition it would run as, as Node's
+    /// boot refuses (`EnterpriseLoader`).
+    #[error("{0}")]
+    Edition(#[from] edition::EditionRefusal),
 }
 
 /// Where the image keeps the files the app serves, as the Node image keeps
@@ -87,6 +100,25 @@ impl AppFiles {
     }
 }
 
+/// The variables of `env` named in `names`, the names the server was
+/// started with, as `process.env` lists them for Node: what a setting read
+/// by its prefix (`SUBSCRIPTION_PLAN_`, `GLOBAL_TWILIO_`) is read from.
+pub fn env_vars<'a>(
+    env: &'a EnvSource,
+    names: &'a [String],
+) -> impl Iterator<Item = (String, String)> + 'a {
+    names
+        .iter()
+        .filter_map(|name| Some((name.clone(), env.get(name)?.to_string())))
+}
+
+/// Whether the server bills its projects (`BILLING_ENABLED`, Node's
+/// `IsBillingEnabled`). What a setting that is no switch says is logged as
+/// the edition is decided.
+pub fn billing_enabled(env: &EnvSource) -> bool {
+    env.parse_switch("BILLING_ENABLED", false, false, &mut Vec::new())
+}
+
 /// What the binary hands over to compose one server role.
 pub struct ServerInputs<'a> {
     /// The role, its feature sets, and the datastores' settings.
@@ -110,6 +142,10 @@ pub struct ServerInputs<'a> {
     pub datastore_wait: Duration,
     /// How often the datastores are checked for `/status/ready`.
     pub health_interval: Duration,
+    /// The Enterprise Edition's module, which an Enterprise build of the
+    /// server hands over: with it the server runs the Enterprise Edition,
+    /// unless `ONEUPTIME_EDITION=community`. The Community build has none.
+    pub enterprise: Option<Arc<dyn EnterpriseModule>>,
 }
 
 impl std::fmt::Debug for ServerInputs<'_> {
@@ -118,6 +154,7 @@ impl std::fmt::Debug for ServerInputs<'_> {
             .field("role", &self.config.role)
             .field("files", &self.files)
             .field("boot_steps", &self.boot_steps)
+            .field("enterprise", &self.enterprise)
             .finish_non_exhaustive()
     }
 }
@@ -131,10 +168,12 @@ pub struct AppServer {
     pub routes: Routes,
 }
 
-/// Composes the server role `inputs.config` names: its datastores, its boot,
-/// the runtime probes, and the routers of its feature sets that have real
-/// stores, behind Node's middleware.
+/// Composes the server role `inputs.config` names: its edition, its
+/// datastores, its boot, the runtime probes, and the routers of its feature
+/// sets that have real stores, behind Node's middleware. A server that would
+/// run as an edition Node refuses to run as is not composed.
 pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
+    let edition = edition::decide(inputs.env, inputs.enterprise)?;
     let datastores = Datastores::connect(inputs.env, inputs.datastore_wait).await?;
     let database = database::AppDatabase::new(inputs.env, &datastores)?;
     let health = health::Health::new(&datastores);
@@ -147,6 +186,9 @@ pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
         files: inputs.files,
         datastores,
         database,
+        edition,
+        gate: inputs.runtime.gate().clone(),
+        started: features::Started::default(),
     }));
     let boot = boot::start(
         steps,

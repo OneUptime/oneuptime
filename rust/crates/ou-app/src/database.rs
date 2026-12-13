@@ -3,8 +3,10 @@
 //! from (`BaseApiConfig::service_config` included), and one shared
 //! [`PgService`] for the stores that take one. The config holds Node's
 //! encryption secrets, the RBAC engine with OneUptime's billing gates, the
-//! realtime emitter on Valkey, and every crate's model hooks in one
-//! [`PgHookRegistry`], run where Node's `DatabaseService` runs them (#14041).
+//! live updates' emitter on the realtime bus (`RealtimeModelEventEmitter`,
+//! the bus the `/realtime` socket listens to, through Valkey), and every
+//! crate's model hooks in one [`PgHookRegistry`], run where Node's
+//! `DatabaseService` runs them (#14041).
 //!
 //! Not there yet, each for want of a Rust port: an audit log emitter (the
 //! audit log of Node's `@EnableAuditLog` models), a workflow trigger emitter
@@ -15,18 +17,28 @@ use std::sync::Arc;
 
 use ou_config::EnvSource;
 use ou_db_pg::{
-    HookRegistryError, PgHookRegistry, PgService, PgServiceConfig, PubSubRealtimeEmitter,
-    RbacEngine, ReadReplicaRouter, RealtimeEventEmitter, SqlxPgExecutor,
+    HookRegistryError, PgHookRegistry, PgService, PgServiceConfig, RbacEngine, ReadReplicaRouter,
+    RealtimeEventEmitter, SqlxPgExecutor,
 };
+use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
 
 use crate::datastores::Datastores;
 use crate::keys;
 
 /// Registers every crate's model hooks into `registry`, the one the app
-/// hands every `PgService`. A crate that ports its models' hooks adds its
-/// line here; a crate without any yet registers nothing.
-pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
+/// hands every `PgService`, for a server that bills its projects when
+/// `billing_enabled` (`BILLING_ENABLED`: only then do a plan's limits
+/// hold). A crate that ports its models' hooks adds its line here; a crate
+/// without any yet registers nothing.
+pub fn register_model_hooks(
+    registry: &mut PgHookRegistry,
+    billing_enabled: bool,
+) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, &ou_model_hooks::ModelHookDeps::default())?;
+    ou_domain_incidents::hooks::register_model_hooks(
+        registry,
+        &ou_domain_incidents::hooks::IncidentsHookDeps::new(billing_enabled),
+    )?;
     Ok(())
 }
 
@@ -36,19 +48,24 @@ pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookReg
 pub struct AppDatabase {
     config: PgServiceConfig,
     service: Arc<PgService>,
+    realtime_bus: Option<RealtimeBus>,
 }
 
 impl AppDatabase {
     /// The database layer on `datastores`, set up from `env` as Node's
     /// `DatabaseService` is: `ENCRYPTION_SECRET` for the encrypted and hashed
     /// columns, with `ENCRYPTION_SECRET_PREVIOUS` read too during a rotation,
-    /// model changes published on Valkey when there is one, and every crate's
-    /// model hooks.
+    /// model changes published on the realtime bus when there is a Valkey,
+    /// and every crate's model hooks.
     pub fn new(env: &EnvSource, datastores: &Datastores) -> Result<Self, HookRegistryError> {
         let mut hooks = PgHookRegistry::new();
-        register_model_hooks(&mut hooks)?;
-        let realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>> = match &datastores.cache {
-            Some(valkey) => Some(Arc::new(PubSubRealtimeEmitter::new(valkey.clone()))),
+        register_model_hooks(&mut hooks, crate::billing_enabled(env))?;
+        let realtime_bus = datastores
+            .cache
+            .clone()
+            .map(|valkey| RealtimeBus::with_pubsub(valkey));
+        let realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>> = match &realtime_bus {
+            Some(bus) => Some(Arc::new(RealtimeModelEventEmitter::new(bus))),
             None => None,
         };
         let config = PgServiceConfig {
@@ -63,7 +80,11 @@ impl AppDatabase {
         };
         let executor = Arc::new(SqlxPgExecutor::new(datastores.postgres.clone(), None));
         let service = Arc::new(PgService::new(executor, config.clone()));
-        Ok(Self { config, service })
+        Ok(Self {
+            config,
+            service,
+            realtime_bus,
+        })
     }
 
     /// The config every `PgService` the app builds is built from.
@@ -74,5 +95,12 @@ impl AppDatabase {
     /// The `PgService` the app's stores share, on the app's PostgreSQL pool.
     pub fn service(&self) -> Arc<PgService> {
         Arc::clone(&self.service)
+    }
+
+    /// The bus the model events go out on, and the `/realtime` socket
+    /// listens to: through Valkey, so every replica hears every other.
+    /// `None` without a Valkey.
+    pub fn realtime_bus(&self) -> Option<RealtimeBus> {
+        self.realtime_bus.clone()
     }
 }

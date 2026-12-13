@@ -14,18 +14,25 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use flate2::read::GzDecoder;
-use minijinja::{context, Environment};
 use moka::future::Cache as FutureCache;
 use parking_lot::RwLock;
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
+
+pub mod translations;
+pub mod views;
+
+use views::{
+    AlternateLink, DocsPageView, DocsStaticUrls, DocsTailwindStylesheet, DocsViews, PageCategory,
+    PageFeedback, PageLink, PagerCategory, PagerLink,
+};
 
 // ============================================================================
 // 17 Docs Locales (exact parity with Common/Types/Docs/DocsLanguage.ts)
@@ -582,6 +589,20 @@ pub struct DocsLocaleStrings {
     /// Nav link titles.
     #[serde(default)]
     pub nav_links: HashMap<String, String>,
+}
+
+/// Each docs language's strings, from `directory` (`Docs/Locales/<lang>.json`); a
+/// language whose file is missing or unreadable has none, and reads English's.
+pub fn load_docs_locales(directory: &Path) -> HashMap<String, DocsLocaleStrings> {
+    SUPPORTED_DOCS_LANGUAGES
+        .iter()
+        .filter_map(|language| {
+            let file = directory.join(format!("{}.json", language.code));
+            let raw = std::fs::read_to_string(file).ok()?;
+            let strings = serde_json::from_str::<DocsLocaleStrings>(&raw).ok()?;
+            Some((language.code.to_string(), strings))
+        })
+        .collect()
 }
 
 // ============================================================================
@@ -2301,8 +2322,8 @@ pub struct DocsEngine {
     pub placeholders: DocsPlaceholderContext,
     /// Screenshot manifest for `screen:<shot>`.
     pub screens: DocsScreenManifest,
-    /// Per-locale UI/nav dictionaries.
-    pub locales: HashMap<String, DocsLocaleStrings>,
+    /// Per-locale UI/nav dictionaries, shared with the views' `t`.
+    pub locales: Arc<HashMap<String, DocsLocaleStrings>>,
     /// Optional glossary entries per language (`lang -> Vec<DocsGlossaryEntry>`).
     pub glossaries: HashMap<String, Vec<DocsGlossaryEntry>>,
     /// Feedback mode (`"send"`, `"keep"`, `"local"`).
@@ -2313,6 +2334,9 @@ pub struct DocsEngine {
     pub help_links_key: String,
     /// Whether analytics sink is configured (when false, accepted reports are dropped silently).
     pub analytics_configured: bool,
+    /// Whether the pages load Google Tag Manager (`GoogleTagManagerEnabled`: billing on, and
+    /// `GOOGLE_TAG_MANAGER_ENABLED` not off).
+    pub google_tag_manager: bool,
     /// Recorded valid feedback items (only populated when `analytics_configured == true`).
     pub recorded_feedback: RwLock<Vec<DocsFeedbackAnswer>>,
     /// Recorded valid scrubbed found-nothing reports (only populated when `analytics_configured == true`).
@@ -2323,8 +2347,10 @@ pub struct DocsEngine {
     page_cache: FutureCache<String, String>,
     /// Lazy per-language full-text search index cache.
     search_indexes: RwLock<HashMap<String, Arc<DocsLanguageSearchIndex>>>,
-    /// Compiled `minijinja` template environment.
-    jinja: Environment<'static>,
+    /// The pages' views (`Views/`), ported to minijinja.
+    views: DocsViews,
+    /// The compiled Tailwind stylesheet the pages link, where the image has one.
+    tailwind: Option<DocsTailwindStylesheet>,
 }
 
 impl fmt::Debug for DocsEngine {
@@ -2337,28 +2363,6 @@ impl fmt::Debug for DocsEngine {
     }
 }
 
-const DOCS_PAGE_TEMPLATE: &str = r#"<!DOCTYPE html>
-<html lang="{{ lang }}" dir="{{ dir }}">
-<head>
-<meta charset="utf-8">
-<title>{{ title }} | OneUptime Docs</title>
-<link rel="canonical" href="{{ canonical_url }}">
-{% for alt in hreflang_alternates %}<link rel="alternate" hreflang="{{ alt.code }}" href="{{ alt.href }}">
-{% endfor %}<link rel="alternate" hreflang="x-default" href="{{ x_default_url }}">
-</head>
-<body data-feedback-mode="{{ feedback_mode }}" data-search-reported="{{ is_search_reported }}">
-<nav aria-label="Docs navigation">
-{% for group in nav %}  <section><h2>{{ group.title }}</h2><ul>{% for link in group.links %}<li><a href="{{ link.url }}">{{ link.title }}</a></li>{% endfor %}</ul></section>
-{% endfor %}</nav>
-<main>
-<article lang="{{ content_lang }}" dir="{{ content_dir }}">
-<h1>{{ title }}</h1>
-{{ article_html | safe }}
-</article>
-</main>
-</body>
-</html>"#;
-
 impl DocsEngine {
     /// Creates a new `DocsEngine` with compiled `minijinja` templates, 10m `llms.txt` cache,
     /// and rendered `DocsPageCache`.
@@ -2370,8 +2374,9 @@ impl DocsEngine {
         screens: DocsScreenManifest,
         locales: HashMap<String, DocsLocaleStrings>,
     ) -> Self {
-        let mut jinja = Environment::new();
-        let _ = jinja.add_template("docs_page", DOCS_PAGE_TEMPLATE);
+        let locales = Arc::new(locales);
+        let statics = Arc::new(DocsStaticUrls::new(content.static_root.clone()));
+        let views = DocsViews::new(Arc::clone(&locales), statics);
         Self {
             public_origin: public_origin.into().trim_end_matches('/').to_string(),
             nav,
@@ -2384,6 +2389,7 @@ impl DocsEngine {
             is_search_reported: false,
             help_links_key: "default".to_string(),
             analytics_configured: false,
+            google_tag_manager: false,
             recorded_feedback: RwLock::new(Vec::new()),
             recorded_found_nothing: RwLock::new(Vec::new()),
             llms_cache: FutureCache::builder()
@@ -2395,8 +2401,17 @@ impl DocsEngine {
                 .time_to_live(Duration::from_secs(600))
                 .build(),
             search_indexes: RwLock::new(HashMap::new()),
-            jinja,
+            views,
+            tailwind: None,
         }
+    }
+
+    /// Links the pages to the compiled Tailwind stylesheet the image's build wrote in
+    /// `directory` (`mountTailwindStylesheet`), and serves it at `/docs/tailwind/`; where it
+    /// wrote none, the pages build their styles in the browser as before.
+    pub fn with_tailwind_directory(mut self, directory: &Path) -> Self {
+        self.tailwind = DocsTailwindStylesheet::find(directory);
+        self
     }
 
     /// The first page of `category` in the nav, as `"category/page"`, as Redirects.ts's
@@ -2414,16 +2429,6 @@ impl DocsEngine {
                 let (cat, page) = url.strip_prefix("/docs/")?.split_once('/')?;
                 (is_name(cat) && is_name(page) && cat == target).then(|| format!("{cat}/{page}"))
             })
-    }
-
-    /// Whether DocsNav lists the page `"category/page"`, in any case, as Node's page
-    /// handler matches it: `link.url.toLocaleLowerCase() === "/docs/" + fullPath`.
-    fn nav_lists_page(&self, page_key: &str) -> bool {
-        let page_url = format!("/docs/{}", page_key.to_lowercase());
-        self.nav
-            .iter()
-            .flat_map(|g| g.links.iter())
-            .any(|l| l.url.to_lowercase() == page_url)
     }
 
     /// The pages a reader may answer "Was this page helpful?" for, as DocsFeedback.ts's
@@ -2596,34 +2601,106 @@ impl DocsEngine {
         }
     }
 
-    /// Renders a docs HTML page with `DocsPageCache`, `contentLang`/`contentDir` fallback,
-    /// canonical URL, and `hreflang` alternates.
+    /// What every docs view is drawn with, for a page in `lang` at `current_path`.
+    fn page_view(&self, lang: &str, current_path: String) -> DocsPageView {
+        DocsPageView {
+            lang: lang.to_string(),
+            dir: docs_language_direction(lang),
+            nav_runs: views::nav_runs(&self.nav, &self.locales, lang),
+            supported_languages: SUPPORTED_DOCS_LANGUAGES,
+            current_path,
+            search_report: self.is_search_reported,
+            enable_google_tag_manager: self.google_tag_manager,
+            tailwind_stylesheet_href: self.tailwind.as_ref().map(DocsTailwindStylesheet::href),
+            ..DocsPageView::default()
+        }
+    }
+
+    /// The docs' 404 page in `lang` (Index.ts renderNotFound): the sidebar and the search
+    /// box, so the reader can find the page they were after, at `current_path`.
+    pub fn render_not_found_page(&self, lang: &str, current_path: &str) -> String {
+        let page = self.page_view(lang, current_path.to_string());
+        self.views
+            .render("not_found.html", &page)
+            .unwrap_or_default()
+    }
+
+    /// The languages the page `page_key` is written in (Translations.ts getLanguages):
+    /// English, then each language whose own copy is a translation, not the English page
+    /// left in its folder, in the docs' order; none without an English page.
+    fn written_languages(&self, page_key: &str) -> Vec<&'static str> {
+        let own_copy = |code: &str| {
+            let (markdown, found) = self.content.read_page(code, page_key)?;
+            (found == code).then_some(markdown)
+        };
+        let Some(english) = own_copy(DEFAULT_DOCS_LANGUAGE) else {
+            return Vec::new();
+        };
+        let english = translations::EnglishPage::read(&english);
+        SUPPORTED_DOCS_LANGUAGES
+            .iter()
+            .map(|language| language.code)
+            .filter(|code| {
+                *code == DEFAULT_DOCS_LANGUAGE
+                    || own_copy(code).is_some_and(|copy| !english.is_copied_by(&copy))
+            })
+            .collect()
+    }
+
+    /// The page's canonical address and its translations' (Utils/Seo.ts getDocsPageSeo): a
+    /// page served in English under another language's prefix names the English page, and
+    /// a page written in one language alone names no translations.
+    fn page_seo(&self, lang: &str, page_key: &str) -> (String, Vec<AlternateLink>) {
+        let languages = self.written_languages(page_key);
+        let url = |code: &str| format!("{}/docs/{code}/{page_key}", self.public_origin);
+        let is_written = languages.contains(&lang);
+        let canonical = url(if is_written {
+            lang
+        } else {
+            DEFAULT_DOCS_LANGUAGE
+        });
+        if !is_written || languages.len() < 2 {
+            return (canonical, Vec::new());
+        }
+        let mut alternates: Vec<AlternateLink> = languages
+            .iter()
+            .map(|code| AlternateLink {
+                hreflang: code.to_string(),
+                href: url(code),
+            })
+            .collect();
+        alternates.push(AlternateLink {
+            hreflang: "x-default".to_string(),
+            href: url(DEFAULT_DOCS_LANGUAGE),
+        });
+        (canonical, alternates)
+    }
+
+    /// Renders a docs page with `DocsPageCache` as Index.ts's page handler draws `Index`:
+    /// only a page DocsNav lists (a page with no `currentCategory` or `currentNavLink` is
+    /// the docs' 404), with its category, its neighbours in the nav, "Was this page
+    /// helpful?", and its canonical and translated addresses. An untranslated page shows
+    /// the English copy, marked as English.
     pub async fn render_html_page(&self, lang: &str, page_key: &str) -> Option<String> {
         let cache_key = format!(
-            "{lang}|{page_key}|{}|{}|{}",
-            self.help_links_key, self.feedback_mode, self.is_search_reported
+            "{lang}|{page_key}|{}|{}|{}|{}",
+            self.help_links_key,
+            self.feedback_mode,
+            self.is_search_reported,
+            self.google_tag_manager
         );
         if let Some(cached) = self.page_cache.get(&cache_key).await {
             return Some(cached);
         }
 
-        // Node draws only a page DocsNav lists (Index.ts: a page with no
-        // currentCategory or currentNavLink is the docs' 404), though its
-        // Markdown is there: a draft, or a page taken out of the nav.
-        if !self.nav_lists_page(page_key) {
-            return None;
-        }
+        let page_url = format!("/docs/{}", page_key.to_lowercase());
+        let is_current = |link: &DocsNavLink| link.url.to_lowercase() == page_url;
+        let category = self
+            .nav
+            .iter()
+            .find(|group| group.links.iter().any(is_current))?;
+        let current = category.links.iter().find(|link| is_current(link))?;
         let (raw_md, content_lang) = self.content.read_page(lang, page_key)?;
-        let content_dir = docs_language_direction(content_lang);
-        let dir = docs_language_direction(lang);
-        let title = raw_md
-            .lines()
-            .next()
-            .and_then(|l| l.trim().strip_prefix("# "))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(page_key)
-            .to_string();
 
         let english_md = if content_lang != DEFAULT_DOCS_LANGUAGE {
             self.content
@@ -2632,85 +2709,70 @@ impl DocsEngine {
         } else {
             None
         };
-        let locale_strings = self.locales.get(content_lang);
         let article_html = render_docs_markdown(
             &raw_md,
             lang,
             content_lang,
             &self.placeholders,
             &self.screens,
-            locale_strings,
+            self.locales.get(content_lang),
             english_md.as_deref(),
         );
 
-        // Canonical URL points to English when page is untranslated!
-        let canonical_lang = if content_lang == lang {
-            lang
-        } else {
-            DEFAULT_DOCS_LANGUAGE
+        let t = |key: String| views::translate(&self.locales, lang, &key);
+        let localized = |link: &DocsNavLink| PageLink {
+            title: t(format!("navLinks.{}", link.title)),
+            url: views::localize_docs_url(&link.url, lang),
         };
-        let canonical_url = format!("{}/docs/{canonical_lang}/{page_key}", self.public_origin);
-        let x_default_url = format!("{}/docs/en/{page_key}", self.public_origin);
-        let hreflang_alternates: Vec<BTreeMap<&str, String>> = SUPPORTED_DOCS_LANGUAGES
-            .iter()
-            .map(|l| {
-                BTreeMap::from([
-                    ("code", l.code.to_string()),
-                    (
-                        "href",
-                        format!("{}/docs/{}/{page_key}", self.public_origin, l.code),
-                    ),
-                ])
-            })
-            .collect();
-
-        let localized_nav: Vec<serde_json::Value> = self
+        // The pager walks the English nav, leaving out the links that leave the docs.
+        let flat: Vec<(&DocsNavLink, &DocsNavGroup)> = self
             .nav
             .iter()
-            .map(|g| {
-                let g_title = self
-                    .locales
-                    .get(lang)
-                    .and_then(|loc| loc.nav_groups.get(&g.title))
-                    .cloned()
-                    .unwrap_or_else(|| g.title.clone());
-                let links: Vec<serde_json::Value> = g
-                    .links
-                    .iter()
-                    .map(|l| {
-                        let l_title = self
-                            .locales
-                            .get(lang)
-                            .and_then(|loc| loc.nav_links.get(&l.title))
-                            .cloned()
-                            .unwrap_or_else(|| l.title.clone());
-                        serde_json::json!({
-                            "title": l_title,
-                            "url": localize_docs_href(&l.url, lang)
-                        })
-                    })
-                    .collect();
-                serde_json::json!({ "title": g_title, "links": links })
-            })
+            .flat_map(|group| group.links.iter().map(move |link| (link, group)))
+            .filter(|(link, _)| !link.url.starts_with("http") || link.url.contains("/docs/"))
             .collect();
-
-        let page = context! {
-                lang => lang,
-                dir => dir,
-                content_lang => content_lang,
-                content_dir => content_dir,
-                title => title,
-                canonical_url => canonical_url,
-                x_default_url => x_default_url,
-                hreflang_alternates => hreflang_alternates,
-                feedback_mode => self.feedback_mode,
-                is_search_reported => self.is_search_reported,
-                nav => localized_nav,
-                article_html => article_html,
+        let at = flat.iter().position(|(link, _)| is_current(link));
+        let pager = |index: Option<usize>| {
+            let (link, group) = flat.get(index?)?;
+            Some(PagerLink {
+                link: localized(link),
+                category: PagerCategory {
+                    title: t(format!("navGroups.{}", group.title)),
+                },
+            })
         };
-        // The template is this file's own, added in `new`: it is there and renders.
-        let template = self.jinja.get_template("docs_page").ok()?;
-        let rendered = template.render(page).ok()?;
+        let link = localized(current);
+        let url = link.url.strip_suffix('/').unwrap_or(&link.url);
+        let is_docs_hub = page_key == "introduction/getting-started"
+            || url.ends_with("/introduction/getting-started");
+        let (canonical_url, alternate_links) = self.page_seo(lang, page_key);
+        let issue = views::docs_github_issue_url(page_key, &current.title, lang);
+
+        let mut page = self.page_view(lang, format!("/docs/{lang}/{page_key}"));
+        page.category = Some(PageCategory {
+            title: t(format!("navGroups.{}", category.title)),
+            url: category
+                .links
+                .first()
+                .map(|first| views::localize_docs_url(&first.url, lang)),
+        });
+        page.link = Some(link);
+        page.canonical_url = Some(canonical_url);
+        page.alternate_links = alternate_links;
+        page.content = Some(article_html);
+        page.content_lang = Some(content_lang.to_string());
+        page.content_dir = Some(docs_language_direction(content_lang));
+        page.markdown_url = Some(format!("/docs/as-markdown/{lang}/{page_key}"));
+        page.github_path = Some(page_key.to_string());
+        page.is_docs_hub = is_docs_hub;
+        page.feedback = Some(PageFeedback {
+            page: page_key.to_string(),
+            mode: self.feedback_mode.clone(),
+            github_issue_url: Some(issue),
+        });
+        page.prev_link = pager(at.and_then(|index| index.checked_sub(1)));
+        page.next_link = pager(at.map(|index| index + 1));
+        let rendered = self.views.render("index.html", &page)?;
 
         self.page_cache.insert(cache_key, rendered.clone()).await;
         Some(rendered)
@@ -2739,6 +2801,7 @@ impl DocsEngine {
                 post(docs_post_found_nothing).get(docs_wildcard_dispatch),
             )
             .route("/docs/static/{*path}", get(docs_static_asset))
+            .route("/docs/tailwind/{name}", get(docs_tailwind_stylesheet))
             .route("/docs/as-markdown/{*rest}", get(docs_as_markdown_dispatch))
             .route("/docs/{*rest}", get(docs_wildcard_dispatch))
             .with_state(self)
@@ -3318,7 +3381,7 @@ async fn docs_wildcard_dispatch(State(engine): State<Arc<DocsEngine>>, uri: Uri)
                     false,
                 );
             }
-            docs_not_found_html(DEFAULT_DOCS_LANGUAGE)
+            docs_not_found(&engine, DEFAULT_DOCS_LANGUAGE, &uri)
         }
         // GET /docs/:lang/:category OR legacy GET /docs/:category/:page
         [first, second] => {
@@ -3331,7 +3394,7 @@ async fn docs_wildcard_dispatch(State(engine): State<Arc<DocsEngine>>, uri: Uri)
                         false,
                     );
                 }
-                return docs_not_found_html(first);
+                return docs_not_found(&engine, first, &uri);
             }
             let cat_lower = first.to_lowercase();
             let page_lower = second.to_lowercase();
@@ -3339,7 +3402,7 @@ async fn docs_wildcard_dispatch(State(engine): State<Arc<DocsEngine>>, uri: Uri)
                 || matches!(cat_lower.as_str(), "." | "..")
                 || matches!(page_lower.as_str(), "." | "..")
             {
-                return docs_not_found_html(DEFAULT_DOCS_LANGUAGE);
+                return docs_not_found(&engine, DEFAULT_DOCS_LANGUAGE, &uri);
             }
             // Redirects.ts getLegacyDocsPageTarget: each name encodeURIComponent'd.
             let target = format!(
@@ -3363,22 +3426,56 @@ async fn docs_wildcard_dispatch(State(engine): State<Arc<DocsEngine>>, uri: Uri)
                     html,
                 )
                     .into_response(),
-                None => docs_not_found_html(lang),
+                None => docs_not_found(&engine, lang, &uri),
             }
         }
-        _ => docs_not_found_html(DEFAULT_DOCS_LANGUAGE),
+        _ => docs_not_found(&engine, DEFAULT_DOCS_LANGUAGE, &uri),
     }
 }
 
-fn docs_not_found_html(lang: &str) -> Response {
-    let dir = docs_language_direction(lang);
-    let html = format!(
-        r#"<!DOCTYPE html><html lang="{lang}" dir="{dir}"><head><meta charset="utf-8"><title>Page not found | OneUptime Docs</title></head><body><h1>404 - Page not found</h1></body></html>"#
-    );
+/// The docs' 404 page in `lang`, for the request at `uri` (its `req.originalUrl`).
+fn docs_not_found(engine: &DocsEngine, lang: &str, uri: &Uri) -> Response {
+    let current_path = uri
+        .path_and_query()
+        .map_or(uri.path(), |path| path.as_str());
     (
         StatusCode::NOT_FOUND,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        html,
+        engine.render_not_found_page(lang, current_path),
     )
         .into_response()
+}
+
+/// The docs' compiled Tailwind stylesheet (TailwindStylesheet.ts serveTailwindStylesheet):
+/// the current build's address for a year, another build's (a page a browser kept from
+/// before a deploy) with the current file and no caching. Any other address under the
+/// prefix is the docs' to answer.
+async fn docs_tailwind_stylesheet(
+    State(engine): State<Arc<DocsEngine>>,
+    AxumPath(name): AxumPath<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let sheet = engine
+        .tailwind
+        .as_ref()
+        .filter(|_| views::is_tailwind_stylesheet_name(&name));
+    let Some(sheet) = sheet else {
+        return docs_wildcard_dispatch(State(engine.clone()), uri).await;
+    };
+    let cache_control = if uri.path() == sheet.href() {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-store"
+    };
+    let accept_encoding = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
+    serve_precompressed_file(
+        &sheet.directory,
+        &sheet.name,
+        accept_encoding,
+        cache_control,
+    )
+    .unwrap_or(StatusCode::NOT_FOUND.into_response())
 }

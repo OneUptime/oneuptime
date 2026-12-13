@@ -1,0 +1,73 @@
+{#
+    The page's navigation, drawn once, in the sidebar: the mobile drawer shows
+    the same nav while it is open (Static/js/docs.js, #12600), so its ids
+    ("sidebar-...") each name one element. Consecutive groups of one section
+    are listed together under the section's title (navRuns, built with each
+    localized group's icon by the server, Utils/NavIcons.ts).
+#}
+<nav class="docs-nav text-sm" data-docs-nav aria-label="{{ t("ui.documentation") }}">
+    <div class="docs-nav-filter mb-4">
+        <svg class="docs-nav-filter__icon h-3.5 w-3.5 flex-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+        </svg>
+        <input type="search"
+               id="sidebar-nav-filter"
+               data-nav-filter
+               aria-label="{{ t("ui.filterNavigation") }}"
+               placeholder="{{ t("ui.filterNavigation") }}"
+               autocomplete="off"
+               spellcheck="false"
+               class="docs-nav-filter__input">
+        <button type="button" data-nav-filter-clear hidden aria-label="{{ t("ui.clearSearch") }}" class="docs-nav-filter__clear">
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+        </button>
+    </div>
+    <p class="docs-nav-filter__empty" data-nav-filter-empty hidden>{{ t("ui.filterNoMatches")|safe }}</p>
+    <ul role="list" class="docs-nav__sections">
+        {% for run in navRuns %}
+        {% set sectionId = "sidebar-section-" ~ loop.index0 %}
+        <li class="docs-nav__section" data-nav-section>
+            {% if run.title %}
+            <p class="docs-nav__section-title" id="{{ sectionId }}">{{ run.title|safe }}</p>
+            {% endif %}
+            <ul role="list" class="space-y-px"{% if run.title %} aria-labelledby="{{ sectionId }}"{% endif %}>
+                {% for group in run.groups %}
+                {% set isActiveCategory = category and category.title == group.title %}
+                {% set listId = "sidebar-group-" ~ group.index %}
+                <li class="docs-nav__group" data-nav-group data-nav-group-key="{{ group.key }}">
+                    <button type="button"
+                            class="docs-nav__toggle {{ "is-current" if isActiveCategory else "" }}"
+                            data-nav-toggle
+                            aria-controls="{{ listId }}"
+                            aria-expanded="{{ "true" if isActiveCategory else "false" }}">
+                        <svg class="docs-nav__icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">{{ group.icon|safe }}</svg>
+                        <span class="flex-1 truncate" data-nav-group-title>{{ group.title|safe }}</span>
+                        <svg class="docs-nav__chevron" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9 5l7 7-7 7"/>
+                        </svg>
+                    </button>
+                    <div class="docs-nav__links {{ "is-open" if isActiveCategory else "" }}" id="{{ listId }}">
+                        <div>
+                            <ul role="list" class="py-0.5">
+                                {% for item in group.links %}
+                                {% set isActiveLink = link and link.url == item.url %}
+                                <li data-nav-item>
+                                    <a class="docs-nav__link {{ "is-active" if isActiveLink else "" }}"
+                                       {{ 'aria-current="page" data-nav-active'|safe if isActiveLink else "" }}
+                                       href="{{ item.url|safe }}">
+                                        {{ item.title|safe -}}
+                                    </a>
+                                </li>
+                                {% endfor %}
+                            </ul>
+                        </div>
+                    </div>
+                </li>
+                {% endfor %}
+            </ul>
+        </li>
+        {% endfor %}
+    </ul>
+</nav>

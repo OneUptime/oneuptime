@@ -163,6 +163,7 @@ COPY --from=frontends /usr/src/app/FeatureSet/PublicDashboard/views /usr/src/app
 COPY --from=frontends /usr/src/app/FeatureSet/BrowserRecorder/public /usr/src/app/FeatureSet/BrowserRecorder/public
 # The docs and the API reference.
 COPY --from=frontends /usr/src/app/FeatureSet/Docs/Content /usr/src/app/FeatureSet/Docs/Content
+COPY --from=frontends /usr/src/app/FeatureSet/Docs/Locales /usr/src/app/FeatureSet/Docs/Locales
 COPY --from=frontends /usr/src/app/FeatureSet/Docs/Static /usr/src/app/FeatureSet/Docs/Static
 COPY --from=frontends /usr/src/app/FeatureSet/Docs/build /usr/src/app/FeatureSet/Docs/build
 COPY --from=frontends /usr/src/app/FeatureSet/Docs/nav.json /usr/src/app/FeatureSet/Docs/nav.json

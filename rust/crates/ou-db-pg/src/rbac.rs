@@ -9,7 +9,7 @@ use crate::metadata::{
 };
 use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PlanType, UserPermission,
-    UserTenantAccessPermission,
+    UserTenantAccessPermission, UserType,
 };
 use crate::query::{
     extract_uuid, sanitize_retired_query, validate_uuid, ScopePredicate, ScopedQueryBranch,
@@ -444,11 +444,19 @@ impl RbacEngine {
                     .to_string(),
             ));
         }
-        if props.is_anonymous() {
+        // Node's condition (PublicPermission.isRefusedAsNotSignedIn): no
+        // person (no userId), and no project principal without one either:
+        // an API key or a workflow step is signed in though not as a person,
+        // and its permission rows decide the rest.
+        let is_project_principal_without_person =
+            matches!(props.user_type, UserType::Api | UserType::Workflow);
+        if props.user_id.is_none() && !is_project_principal_without_person {
             let table_perms = Self::table_permissions(table, op);
             if !table_perms.contains(&"Public") {
+                // Node's words (PublicPermission.checkIfUserIsLoggedIn), which
+                // name an API key as well as a session.
                 return Err(DbError::NotAuthenticated(format!(
-                    "A user must be logged in to {} records of {}.",
+                    "Authenticated user or a valid API key is needed to {} record of {}.",
                     op.verb(),
                     table.singular_name
                 )));

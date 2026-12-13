@@ -17,37 +17,50 @@
 //! Express calls `next()` there), and [`crate::http::not_found`] what the
 //! frontends do not.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::Request;
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, get_service};
 use axum::{Json, Router};
+use ou_admin::certificates::EncryptionSecrets;
+use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
+use ou_analytics_api::caller::AuthenticatedCallers;
+use ou_analytics_api::read_scope::PgResourceScopeStore;
+use ou_analytics_api::scope::SnappedWindowCache;
+use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
+use ou_base_api::{AuthResolver, BaseApiConfig, BaseApiRouter, PgAuthResolver};
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{AppConfig, EnvSource, FeatureSet};
+use ou_db_pg::SqlxPgExecutor;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
-use ou_frontend_host::docs::{DocsContentStore, DocsEngine, DocsNavGroup};
+use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::spa::InstallScriptHost;
+use ou_runtime::StartupGate;
 use ou_security::{
-    CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
+    CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, RateLimitStore,
+    WrongClusterKeyLimit,
 };
-use ou_workers::{build_metrics_router, PgQueueBackend, QueueBacklogProvider, WorkerConfig};
+use ou_workers::{
+    build_metrics_router, PgQueueBackend, QueueBacklogProvider, WorkerConfig, WorkerRuntime,
+};
 use serde_json::{json, Value};
-use tokio::sync::watch;
+use tokio::sync::{watch, OnceCell};
 use tower::ServiceExt;
 
 use crate::assets::VendorAssets;
 use crate::boot::BootStep;
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
+use crate::edition::Edition;
 use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings};
-use crate::ingress::CertificateReader;
-use crate::{http, identity, keys, probes, AppFiles};
+use crate::{auth, http, identity, ingest, keys, probes, realtime, workers, AppFiles};
 
 /// What the feature sets are built from.
 #[derive(Debug)]
@@ -67,6 +80,15 @@ pub struct Context<'a> {
     /// The config every `PgService` is built from, and the service the
     /// stores share.
     pub database: &'a AppDatabase,
+    /// The edition the server runs.
+    pub edition: &'a Edition,
+    /// Who a request is: the one resolver every router that tells callers
+    /// apart shares.
+    pub auth: &'a Arc<PgAuthResolver>,
+    /// The background jobs, running, for a role that runs them on a Valkey.
+    pub workers: Option<&'a Arc<WorkerRuntime>>,
+    /// The `/realtime` socket's routes, listening to the bus, with a Valkey.
+    pub realtime: Option<&'a Router>,
 }
 
 /// What the feature sets are built from, kept until the boot mounts them.
@@ -84,14 +106,75 @@ pub struct Composition {
     pub datastores: Datastores,
     /// The config every `PgService` is built from, and the shared service.
     pub database: AppDatabase,
+    /// The edition the server runs, decided as it booted.
+    pub edition: Edition,
+    /// The runtime's gate, which the binary turns to `ShuttingDown` as the
+    /// server begins to shut down: the background jobs stop at it.
+    pub gate: StartupGate,
+    /// What the boot's tries started.
+    pub started: Started,
+}
+
+/// What the boot's tries started, kept across them: a try that fails after
+/// one of these started does not start it again, as Node's boot is one try.
+#[derive(Debug, Clone, Default)]
+pub struct Started {
+    /// The resolver, hearing the access changes other servers announce.
+    auth: OnceCell<Arc<PgAuthResolver>>,
+    /// The `/realtime` socket's routes, hearing the bus; `None` without one.
+    realtime: OnceCell<Option<Router>>,
+    /// The background jobs, running; `None` for a role without them, or
+    /// without a Valkey.
+    workers: OnceCell<Option<Arc<WorkerRuntime>>>,
 }
 
 impl Composition {
-    /// The feature sets' routers, with the installation's signing key.
+    /// The feature sets' routers, with the installation's signing key and
+    /// the resolver that signs with it; the `/realtime` socket; and the
+    /// background jobs, started for a role that runs them.
     pub async fn mount(&self) -> Result<(Router, FeatureMounts), String> {
         let signing_key = keys::token_signing_key(&self.datastores.postgres, &self.env).await?;
         let hooked = self.database.config().hooks.table_names();
         tracing::info!(tables = ?hooked, "the models' hooks are registered");
+        workers::ensure_queue(&self.datastores.postgres).await?;
+        let auth = self
+            .started
+            .auth
+            .get_or_try_init(|| async {
+                let settings = auth::auth_settings(&self.env, &self.env_names, &self.edition);
+                let (postgres, valkey) = (
+                    self.datastores.postgres.clone(),
+                    self.datastores.cache.clone(),
+                );
+                auth::resolver(settings, postgres, valkey, &signing_key).await
+            })
+            .await?;
+        let realtime = self
+            .started
+            .realtime
+            .get_or_try_init(|| async {
+                match self.database.realtime_bus() {
+                    Some(bus) => realtime::router(self, &signing_key, auth, bus)
+                        .await
+                        .map(Some),
+                    None => Ok(None),
+                }
+            })
+            .await?;
+        let background_jobs = self
+            .started
+            .workers
+            .get_or_try_init(|| async {
+                match self.datastores.cache.clone() {
+                    Some(valkey) if self.config.enabled_features.contains(&FeatureSet::Workers) => {
+                        workers::start(self, valkey)
+                            .await
+                            .map(|jobs| Some(jobs.runtime))
+                    }
+                    _ => Ok(None),
+                }
+            })
+            .await?;
         Ok(mount(&Context {
             config: &self.config,
             env: &self.env,
@@ -100,6 +183,10 @@ impl Composition {
             datastores: &self.datastores,
             signing_key: &signing_key,
             database: &self.database,
+            edition: &self.edition,
+            auth,
+            workers: background_jobs.as_ref(),
+            realtime: realtime.as_ref(),
         }))
     }
 }
@@ -207,6 +294,9 @@ pub struct FeatureMounts {
     pub mounted: Vec<Mounted>,
     /// The routers not mounted, with the stores they lack.
     pub not_mounted: Vec<NotMounted>,
+    /// What else `/api/runtime-info` says: the background jobs' queues, and
+    /// the jobs they cannot run yet.
+    pub runtime_info: serde_json::Map<String, Value>,
 }
 
 /// What the log says of a router a feature set cannot mount yet.
@@ -232,17 +322,31 @@ impl FeatureMounts {
 
     /// The same, for `/api/runtime-info`.
     pub fn to_json(&self) -> Value {
-        json!({
-            "mounted": self.mounted.iter().map(|m| json!({
-                "featureSet": feature_set_name(m.feature_set),
-                "router": m.router,
-            })).collect::<Vec<_>>(),
-            "notMounted": self.not_mounted.iter().map(|n| json!({
-                "featureSet": feature_set_name(n.feature_set),
-                "router": n.router,
-                "lacks": n.lacks,
-            })).collect::<Vec<_>>(),
-        })
+        let mut body = self.runtime_info.clone();
+        body.insert(
+            "mounted".to_string(),
+            json!(self
+                .mounted
+                .iter()
+                .map(|m| json!({
+                    "featureSet": feature_set_name(m.feature_set),
+                    "router": m.router,
+                }))
+                .collect::<Vec<_>>()),
+        );
+        body.insert(
+            "notMounted".to_string(),
+            json!(self
+                .not_mounted
+                .iter()
+                .map(|n| json!({
+                    "featureSet": feature_set_name(n.feature_set),
+                    "router": n.router,
+                    "lacks": n.lacks,
+                }))
+                .collect::<Vec<_>>()),
+        );
+        Value::Object(body)
     }
 }
 
@@ -262,6 +366,31 @@ impl Builder {
             feature_set,
             router: name,
         });
+    }
+
+    /// Mounts what `built` holds for `feature_set` as `router`; when it
+    /// could not be built, logs why and notes that `router` lacks `lacks`.
+    pub fn mount_built<E: std::fmt::Display>(
+        &mut self,
+        feature_set: Option<FeatureSet>,
+        router: &'static str,
+        built: Result<Router, E>,
+        lacks: &'static str,
+    ) {
+        match built {
+            Ok(built) => self.mount(feature_set, router, built),
+            Err(error) => {
+                tracing::error!(%error, router, "a router cannot be built");
+                self.lacks(feature_set, router, lacks);
+            }
+        }
+    }
+
+    /// Adds `info`'s fields to what `/api/runtime-info` says: an object's
+    /// fields, and nothing for anything else.
+    pub fn runtime_info(&mut self, info: Value) {
+        let fields = serde_json::from_value::<serde_json::Map<String, Value>>(info);
+        self.report.runtime_info.extend(fields.unwrap_or_default());
     }
 
     /// Notes that `router` is not mounted: it lacks `lacks`.
@@ -370,58 +499,99 @@ fn every_role(context: &Context<'_>, builder: &mut Builder) {
         "ou_app::assets::VendorAssets (/oneuptime-assets: fonts, highlighter, Tailwind, brand images, mermaid)",
         VendorAssets::new(context.files.common()).into_router(),
     );
-    builder.lacks(
+    builder.mount(
         None,
-        "the App's own APIs: AppMetricsAPI, /api/admin/health, /api/admin/log-level, /api/admin/configuration, /api/admin/self-monitoring",
-        "a Rust port, and a master-admin session reader on ou-auth's PostgreSQL IdentityStore (#13896)",
-    );
-    ingress(context, builder);
-    builder.lacks(
-        None,
-        "/api/status-page/custom-domain-allowed (CustomDomainAllowed, the ingress's on-demand TLS check)",
-        "a Rust port: its reads are a StatusPageDomain, DashboardDomain or FormDomain row with a verified CNAME, and a Valkey rate limit",
+        QUEUE_SIZE_ROUTER,
+        queue_size_route("/metrics/queue-size", queue_backlog(context)),
     );
     builder.lacks(
         None,
-        "ou_realtime (the /realtime socket)",
-        "a PostgreSQL PostmortemDocumentStore (only InMemoryPostmortemDocumentStore exists) and ou-auth's session reader",
+        "the App's own APIs: /metrics/probe-scheduling, /api/admin/health, /api/admin/log-level, /api/admin/configuration, /api/admin/self-monitoring",
+        "a Rust port (of ProbeSchedulingFleetMetrics, for the first), and a master-admin session reader on ou-auth's PostgreSQL IdentityStore (#13896)",
     );
+    admin(context, builder);
+    match context.realtime {
+        Some(socket) => builder.mount(None, REALTIME_ROUTER, socket.clone()),
+        None => builder.lacks(
+            None,
+            REALTIME_ROUTER,
+            "a Valkey (VALKEY_HOST): the live updates reach every replica through it",
+        ),
+    }
 }
 
-/// The ingress certificates route's name in the report.
-const INGRESS_ROUTER: &str =
-    "ou_app::ingress (/api/ingress/certificates, behind the cluster key) on PostgreSQL";
+/// The root queue size's name in the report.
+const QUEUE_SIZE_ROUTER: &str = "ou_workers::build_metrics_router (/metrics/queue-size: the backlog of the queues this process takes jobs from, WORKER_QUEUES or its role's, as Node's AppMetricsAPI counts it for KEDA) on the PostgreSQL job queue";
 
-/// `/api/ingress/certificates`, behind the cluster key: wrong keys are
-/// counted in Valkey, as Node counts them in Redis.
-fn ingress(context: &Context<'_>, builder: &mut Builder) {
+/// The backlog of the queues this process takes jobs from: the background
+/// jobs' own count where they run (it leaves out the ClickHouse insert
+/// queues while ClickHouse pushes back), and else the queue's.
+fn queue_backlog(context: &Context<'_>) -> Arc<dyn QueueBacklogProvider> {
+    match context.workers {
+        Some(runtime) => Arc::clone(runtime) as Arc<dyn QueueBacklogProvider>,
+        None => Arc::new(QueueBacklog::new(
+            PgQueueBackend::new(context.datastores.postgres.clone()),
+            WorkerConfig::from_env(context.env),
+        )),
+    }
+}
+
+/// `path`, answering GET with `provider`'s backlog as
+/// `ou_workers::build_metrics_router` answers it. Any other method is left
+/// to the routes behind it, as Express's `router.get` leaves it.
+fn queue_size_route(path: &'static str, provider: Arc<dyn QueueBacklogProvider>) -> Router {
+    Router::new().route(path, get_service(build_metrics_router(provider)))
+}
+
+/// The `/realtime` socket's name in the report.
+const REALTIME_ROUTER: &str = "ou_realtime::RealtimeServer (/realtime/socket: the dashboard's live updates and the postmortems' shared documents, every replica hearing every other through Valkey)";
+
+/// The routes `ou_admin` serves, in the report.
+const ADMIN_ROUTER: &str = "ou_admin::build_admin_router (/api/ingress/certificates behind the cluster key, /api/status-page/custom-domain-allowed, /status/health) on PostgreSQL";
+
+/// What the Node app serves whatever its role for the ingress and the
+/// monitors outside the installation (`IngressCertificates`,
+/// `CustomDomainAllowed`, `StatusHealth`): the wrong cluster keys and the
+/// custom domains' asks are counted in Valkey, as Node counts them in Redis.
+fn admin(context: &Context<'_>, builder: &mut Builder) {
     let Some(valkey) = context.datastores.cache.clone() else {
         builder.lacks(
             None,
-            INGRESS_ROUTER,
-            "a Valkey (VALKEY_HOST): the wrong cluster keys are counted there, the same for every replica",
+            ADMIN_ROUTER,
+            "a Valkey (VALKEY_HOST): the wrong cluster keys and the custom domains' asks are counted there, the same for every replica",
         );
         return;
     };
     let env = context.env;
+    let client_ip = ClientIpResolver::from_env(env);
+    let limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(valkey));
     let cluster_key = ClusterKeyAuthorization::new(
         env.get_non_empty("ONEUPTIME_SECRET"),
         context.signing_key.active_key(),
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(
-            CacheRateLimitStore::new(valkey),
-        ))),
-        ClientIpResolver::from_env(env),
+        Arc::new(WrongClusterKeyLimit::new(Arc::clone(&limits))),
+        client_ip,
     );
-    let reader = CertificateReader::new(
+    let state = AdminState::new(
         context.datastores.postgres.clone(),
-        context.config.host.clone(),
-        keys::encryption_secret(env),
-        env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        AdminSettings {
+            host: context.config.host.clone(),
+            encryption: EncryptionSecrets::new(
+                keys::encryption_secret(env),
+                env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            ),
+        },
+        AdminServices {
+            cluster_key: Arc::new(cluster_key),
+            rate_limit_store: Some(limits),
+            client_ip,
+            installation_health: None,
+        },
     );
-    builder.mount(
+    builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
+    builder.lacks(
         None,
-        INGRESS_ROUTER,
-        crate::ingress::router(reader, Arc::new(cluster_key)),
+        "OneUptime Health's findings, which /status/health sums up in a word",
+        "a Rust port of the installation's health findings (ou_admin::status_health::InstallationHealthFindings): until then it answers unknown",
     );
 }
 
@@ -436,23 +606,18 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
             IDENTITY_ROUTER,
             "a Valkey (VALKEY_HOST): the passkey challenges and the sign-in attempt counts are kept there, the same for every replica",
         ),
-        Some(valkey) => match crate::identity::router(
-            context.config,
-            context.env,
-            context.signing_key,
-            context.datastores.postgres.clone(),
-            valkey,
-        ) {
-            Ok(router) => builder.mount(feature_set, IDENTITY_ROUTER, router),
-            Err(error) => {
-                tracing::error!(%error, "the identity routes cannot be built");
-                builder.lacks(
-                    feature_set,
-                    IDENTITY_ROUTER,
-                    "a HOST a passkey's relying party can be named for",
-                );
-            }
-        },
+        Some(valkey) => builder.mount_built(
+            feature_set,
+            IDENTITY_ROUTER,
+            crate::identity::router(
+                context.config,
+                context.env,
+                context.signing_key,
+                context.datastores.postgres.clone(),
+                valkey,
+            ),
+            "a HOST a passkey's relying party can be named for",
+        ),
     }
     builder.lacks(
         feature_set,
@@ -469,45 +634,107 @@ fn notification(_: &Context<'_>, builder: &mut Builder) {
     );
 }
 
+/// The CRUD API's name in the report.
+const BASE_API_ROUTER: &str = "ou_base_api::BaseApiRouter (every model's CRUD under /api) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+
+/// The incidents, alerts and on-call routes' name in the report.
+const INCIDENTS_ROUTER: &str = "ou_domain_incidents::build_router (incidents, alerts, on-call, who is told; under /api) on PgIncidentsStore, PgOnCallStore and PgTwilioAccounts, telling callers apart with the shared PgAuthResolver";
+
+/// The analytics API's name in the report.
+const ANALYTICS_ROUTER: &str = "ou_analytics_api::analytics_router (the ClickHouse models' API, /api/telemetry, PromQL, LogQL) on ClickHouse, telling callers apart with the shared PgAuthResolver";
+
 fn base_api(context: &Context<'_>, builder: &mut Builder) {
+    let feature_set = Some(FeatureSet::BaseApi);
     let openapi = OpenApiHttpState::new(
         app_version(context.env),
         format!("{}/api", context.config.base_url()),
         OpenApiVersion::V3_1,
     );
     builder.mount(
-        Some(FeatureSet::BaseApi),
+        feature_set,
         "ou_codegen::openapi::OpenApiHttpState (/api/openapi/spec)",
         Arc::new(openapi).into_router(),
     );
+    let resolver: Arc<dyn AuthResolver> = context.auth.clone();
+    let crud = BaseApiConfig {
+        executor: Arc::new(SqlxPgExecutor::new(
+            context.datastores.postgres.clone(),
+            None,
+        )),
+        auth_resolver: Arc::clone(&resolver),
+        service_config: context.database.config(),
+        hooks: HashMap::new(),
+        markdown_files_resolver: None,
+        mount_prefix: "/api".to_string(),
+    };
+    builder.mount(feature_set, BASE_API_ROUTER, BaseApiRouter::build(crud));
+    builder.lacks(
+        feature_set,
+        "the inline images ou_base_api's /api/<model>/:id/markdown-files hands out",
+        "an ou_base_api::MarkdownFilesResolver on the file store: without one each image is answered as left out",
+    );
+    builder.mount_built(
+        feature_set,
+        INCIDENTS_ROUTER,
+        crate::incidents::router(context, Arc::clone(&resolver)),
+        "its token signing key, set once as the server starts",
+    );
+    analytics(context, builder, resolver);
     for (router, lacks) in [
         (
-            "ou_base_api::BaseApiRouter (every model's CRUD under /api)",
-            "a PostgreSQL ou_base_api AuthResolver for sessions and API keys: only InMemoryAuthResolver exists (its PgServiceConfig is ou_app::database::AppDatabase::config)",
-        ),
-        (
-            "ou_analytics_api::analytics_router (ClickHouse models, /telemetry, PromQL, LogQL)",
-            "the same AuthResolver: its AuthenticatedCallers tells callers apart through it",
-        ),
-        (
             "ou_domain_core::build_router (projects, monitors, teams, domains and the rest of the core APIs)",
-            "the rest of PgCoreStore: it covers projects, users and server settings, and the other four areas come with #14036",
+            "the rest of PgCoreStore: it covers projects, teams, users, the server's settings and monitors, and the last three areas come with #14036",
         ),
         (
-            "ou_domain_incidents::build_router (incidents, alerts, on-call)",
-            "PostgreSQL IncidentsStore and OnCallStore (#13930)",
+            "the on-call pages, setup reminders and holiday calendar refreshes the incidents routes send (test pages, paging ladders)",
+            "an ou_domain_incidents NotificationDispatcher that sends them (#14048): RecordingNotificationDispatcher sends nothing, answers that each page was delivered, and keeps each in memory",
+        ),
+        (
+            "the AI drafts, call summaries and code tasks of the incidents routes",
+            "an ou_domain_incidents AiDraftProvider on the projects' LLM providers (#14087): ReferenceAiDraftProvider answers a fixed text",
+        ),
+        (
+            "the incident video calls' transcripts from Zoom, Google Meet and Teams",
+            "an ou_domain_incidents TranscriptProvider that reads them (#14087): ReferenceTranscriptProvider answers that none is ready",
+        ),
+        (
+            "the products a server admin switched off (Admin Dashboard > Settings > Products), on the incidents routes",
+            "a reader of the server's product switches (#14090): every product is on",
         ),
         (
             "ou_domain_platform::build_router (status pages, dashboards, forms, workspaces)",
-            "the same AuthResolver: PlatformAuth tells callers apart through it (its PgPlatformStore is there, #14034)",
+            "real DataSourceExecutor, OAuthProvider, HealthProbe and ImporterClient (only in-memory ones exist) and a shared store for its rate limits (PlatformDomainState keeps them in an InMemoryRateLimitStore); its PgPlatformStore (#14034) and PlatformAuth on the shared PgAuthResolver are there",
         ),
         (
             "ou_ai::build_router (AI agents, LLM providers and logs)",
             "PostgreSQL stores for AI billing, daily usage and LLM logs (#13951)",
         ),
     ] {
-        builder.lacks(Some(FeatureSet::BaseApi), router, lacks);
+        builder.lacks(feature_set, router, lacks);
     }
+}
+
+/// The ClickHouse models' API, its aggregates cached in Valkey as Node
+/// caches them in Redis (`SnappedWindowCache`).
+fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolver>) {
+    let feature_set = Some(FeatureSet::BaseApi);
+    let Some(valkey) = context.datastores.cache.clone() else {
+        builder.lacks(
+            feature_set,
+            ANALYTICS_ROUTER,
+            "a Valkey (VALKEY_HOST): the aggregates' cache is kept there, the same for every replica, as Node keeps it in Redis",
+        );
+        return;
+    };
+    let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
+    let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
+    let state = AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
+        .with_cache(SnappedWindowCache::new(valkey));
+    builder.mount(
+        feature_set,
+        ANALYTICS_ROUTER,
+        analytics_router(Arc::new(state)),
+    );
 }
 
 fn mcp(_: &Context<'_>, builder: &mut Builder) {
@@ -516,6 +743,14 @@ fn mcp(_: &Context<'_>, builder: &mut Builder) {
         "ou_mcp::build_router (/mcp)",
         "a PostgreSQL McpToolBackend and ApiKeyVerifier: only InMemoryMcpBackend and InMemoryApiKeyVerifier exist",
     );
+}
+
+/// Whether the pages load Google Tag Manager (Node's `GoogleTagManagerEnabled`): only
+/// where billing is on, and `GOOGLE_TAG_MANAGER_ENABLED` does not turn it off.
+fn google_tag_manager(env: &EnvSource) -> bool {
+    let mut warnings = Vec::new();
+    env.parse_switch("BILLING_ENABLED", false, false, &mut warnings)
+        && env.parse_switch("GOOGLE_TAG_MANAGER_ENABLED", true, false, &mut warnings)
 }
 
 /// What the log says of a frontend whose page the image lacks.
@@ -530,15 +765,15 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
         app_root: context.files.app(),
         host: context.config.host.clone(),
         billing_enabled,
-        tag_manager: billing_enabled
-            && env.parse_switch("GOOGLE_TAG_MANAGER_ENABLED", true, false, &mut warnings),
+        tag_manager: google_tag_manager(env),
     };
     let postgres = context.datastores.postgres.clone();
     let auth = identity::auth_config(context.config, env, context.signing_key);
     let sessions = Arc::new(PgIdentityStore::new(postgres.clone(), &auth));
     let host = FrontendHost::new(
         settings,
-        FrontendEnvironment::new(env, context.env_names, postgres.clone()),
+        FrontendEnvironment::new(env, context.env_names, postgres.clone())
+            .with_edition(env, context.edition),
         FirstAccount::new(postgres, billing_enabled),
         AdminPageAccess::new(sessions, context.signing_key.clone()),
     );
@@ -581,7 +816,7 @@ fn docs(context: &Context<'_>, builder: &mut Builder) {
         );
         return;
     };
-    let engine = DocsEngine::new(
+    let mut engine = DocsEngine::new(
         context.config.base_url(),
         nav,
         DocsContentStore {
@@ -591,8 +826,10 @@ fn docs(context: &Context<'_>, builder: &mut Builder) {
         },
         Default::default(),
         Default::default(),
-        Default::default(),
-    );
+        load_docs_locales(&docs.join("Locales")),
+    )
+    .with_tailwind_directory(&docs.join("build").join("tailwind"));
+    engine.google_tag_manager = google_tag_manager(context.env);
     builder.mount(
         Some(FeatureSet::Docs),
         "ou_frontend_host::docs::DocsEngine (/docs)",
@@ -659,20 +896,34 @@ impl QueueBacklogProvider for QueueBacklog {
     }
 }
 
+/// The background jobs' name in the report.
+const WORKER_RUNTIME: &str = "ou_workers::WorkerRuntime (Node's queue workers and cron jobs, on Node's queues and schedules in PostgreSQL, #14114), with its queue size (/worker/metrics/queue-size)";
+
+/// The background jobs, started as the routes are mounted, and their queue
+/// size, which is the root's (Node's `WorkerQueueService` reads the App's
+/// count); without a Valkey, only the queue size.
 fn workers(context: &Context<'_>, builder: &mut Builder) {
-    let backlog = QueueBacklog::new(
-        PgQueueBackend::new(context.datastores.postgres.clone()),
-        WorkerConfig::from_env(context.env),
-    );
-    builder.mount(
-        Some(FeatureSet::Workers),
-        "ou_workers::build_metrics_router (/worker/metrics/queue-size, /metrics/queue-size) on the PostgreSQL job queue",
-        build_metrics_router(Arc::new(backlog)),
-    );
+    let feature_set = Some(FeatureSet::Workers);
+    let size = queue_size_route("/worker/metrics/queue-size", queue_backlog(context));
+    let Some(runtime) = context.workers else {
+        builder.mount(
+            feature_set,
+            "ou_workers::build_metrics_router (/worker/metrics/queue-size) on the PostgreSQL job queue",
+            size,
+        );
+        builder.lacks(
+            feature_set,
+            WORKER_RUNTIME,
+            "a Valkey (VALKEY_HOST): which runs of the jobs that start with the server are done, and the caches the jobs clear, are kept there, the same for every replica",
+        );
+        return;
+    };
+    builder.runtime_info(runtime.runtime_info());
+    builder.mount(feature_set, WORKER_RUNTIME, size);
     builder.lacks(
-        Some(FeatureSet::Workers),
-        "ou_workers::WorkerRuntime with register_executors (the queue workers and cron jobs; scheduled maintenance and on-call log recovery run on Node's tables, #14059)",
-        "a loop that works each queue (process_next_job) and a scheduler that enqueues each cron job when it falls due, neither of which ou-workers has; a PostgreSQL ProcessRegistry and ScheduledJobRunRecorder (only in-memory ones exist); and a default executor that leaves the jobs not ported yet on the queue (InMemoryDomainExecutor reports each one done)",
+        feature_set,
+        "the scheduled jobs' run history, which OneUptime Health reads",
+        "ou_workers::ValkeyRunRecorder on Valkey's client (ValkeyCacheBackend::client(), the workers agent's next wave): until then InMemoryRunRecorder keeps it in this process",
     );
 }
 
@@ -685,19 +936,43 @@ fn telemetry(context: &Context<'_>, builder: &mut Builder) {
     builder.lacks(
         Some(FeatureSet::Telemetry),
         "the probes' results: their ProbeIngest jobs wait on the PostgreSQL job queue",
-        "the probe-ingest job's consumer (ou-monitor's PgMonitorEvaluator) and a worker runtime that runs it",
+        "the probe-ingest job's consumer (ou-monitor's PgMonitorEvaluator), registered on the worker runtime with its queue worked (WorkerRuntime::also_work)",
     );
-    builder.lacks(
-        Some(FeatureSet::Telemetry),
-        "ou_telemetry::otlp_http::build_otlp_http_router and the OTLP gRPC service (/otlp)",
-        "PostgreSQL KeyLookup, RpmRateLimiter, QueueShedder, IngestionBudgetGate, ScrubRuleStore and PipelineConfigProvider: only in-memory ones exist",
-    );
-    builder.lacks(
-        Some(FeatureSet::Telemetry),
-        "ou_ingest's other routers (monitor, server-monitor and incoming-request ingest, session replay, source maps, compatible ingest)",
-        "a PostgreSQL TelemetryKeyStore: only InMemoryTelemetryKeyStore exists",
-    );
+    match ingest::compatible_router(context) {
+        Ok(router) => builder.mount(Some(FeatureSet::Telemetry), COMPATIBLE_ROUTER, router),
+        Err(lacks) => builder.lacks(Some(FeatureSet::Telemetry), COMPATIBLE_ROUTER, lacks),
+    }
+    for (router, lacks) in TELEMETRY_LACKS {
+        builder.lacks(Some(FeatureSet::Telemetry), router, lacks);
+    }
 }
+
+/// The compatible ingest routes' name in the report.
+const COMPATIBLE_ROUTER: &str = "ou_ingest::compatible::router (/telemetry and the root: Prometheus remote write, Loki, Splunk HEC, Datadog and Sentry) on Node's ingestion keys and ClickHouse";
+
+/// The telemetry routes not mounted yet, each with the stores it lacks.
+const TELEMETRY_LACKS: [(&str, &str); 5] = [
+    (
+        "ou_telemetry::otlp_http::build_otlp_http_router and the OTLP gRPC service (/otlp)",
+        "PostgreSQL scrub rules, pipelines and ingestion budgets, and a rate limiter and shedder scoped as Node scopes them: only in-memory ones exist, and users' scrub rules would not be applied",
+    ),
+    (
+        "ou_ingest::secondary::router (Fluentd, syslog, Firehose, Pub/Sub, Vercel, Pyroscope, change and security events, OpenLineage, dbt, Kubernetes cost, product analytics, Fivetran, Airbyte, OpAMP, dSYMs, Android log sessions, MQTT)",
+        "a variant without the root GET /metrics/queue-size, which the App's own metrics answer in Node, in every role; and PostgreSQL stores for dSYMs, product analytics apps and the OpenLineage, dbt, Fivetran, Airbyte and Android feeds: only in-memory ones exist",
+    ),
+    (
+        "ou_ingest::session_replay::router (/session-replay)",
+        "the session replay apps' policies from PostgreSQL, and the BrowserRecorder bundle the image builds: its recorder.js and loader.js are stand-ins",
+    ),
+    (
+        "ou_ingest::source_maps::router (/source-maps/v1/upload)",
+        "Node's Service rows and source maps' releases in PostgreSQL: its service ids and releases are kept in memory",
+    ),
+    (
+        "ou_ingest::monitor_ingest::router (server monitors' reports and incoming requests)",
+        "the server and incoming-request monitors read from Node's Monitor rows: MonitorIngestState holds them in in-memory lists",
+    ),
+];
 
 fn workflow(_: &Context<'_>, builder: &mut Builder) {
     builder.lacks(

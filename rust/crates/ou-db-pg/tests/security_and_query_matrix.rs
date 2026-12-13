@@ -8,7 +8,7 @@ use ou_db_pg::{
     InteractionProps, NoopPgHooks, ParamBinder, PermissionScope, PgDriverErrorInfo, PgHooks, PgRow,
     PgService, PgServiceConfig, PlanType, PostgresErrorTranslator, PubSubRealtimeEmitter,
     RbacEngine, ReadReplicaDecision, ReadReplicaRouter, ScopePredicate, ScopedQueryBranch, Slug,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -2956,6 +2956,82 @@ fn query_default_sort_uses_list_order_column_and_id_tiebreaker(
     let net_rule = find_table("NetworkDeviceNamingRule").ok_or("NetworkDeviceNamingRule")?;
     let (_, sql_desc) = ou_db_pg::compile_sort(net_rule, "t0", None)?;
     assert_eq!(sql_desc, "t0.\"priority\" DESC, t0.\"_id\" ASC");
+    Ok(())
+}
+
+#[test]
+fn an_anonymous_caller_is_refused_in_node_s_words() -> Result<(), Box<dyn std::error::Error>> {
+    // PublicPermission.checkIfUserIsLoggedIn: the verb of the request and the
+    // model's singular name, naming an API key as well as a session.
+    let rbac = RbacEngine::new();
+    let anonymous = InteractionProps::public();
+    for (model, op, words) in [
+        (
+            "Monitor",
+            DatabaseRequestType::Read,
+            "Authenticated user or a valid API key is needed to read record of Monitor.",
+        ),
+        (
+            "MonitorGroup",
+            DatabaseRequestType::Create,
+            "Authenticated user or a valid API key is needed to create record of Monitor Group.",
+        ),
+    ] {
+        let table = find_table(model).ok_or(model)?;
+        assert_eq!(
+            rbac.check_public_and_credential_rules(table, &anonymous, op),
+            Err(DbError::NotAuthenticated(words.to_string()))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_project_principal_without_a_person_is_signed_in_as_node_reads_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // PublicPermission.isRefusedAsNotSignedIn: an API key or a workflow step
+    // has no userId and is no less signed in for that; a caller that is
+    // neither a person nor such a principal is refused, whatever ids it
+    // carries.
+    let rbac = RbacEngine::new();
+    let monitor = find_table("Monitor").ok_or("Monitor")?;
+    let read = DatabaseRequestType::Read;
+    let project = "6f1a3c2e-0000-4000-8000-000000000001";
+    let key = "6f1a3c2e-0000-4000-8000-000000000002";
+    let api_key = InteractionProps::for_api_key(project, key, None::<String>);
+    assert_eq!(
+        rbac.check_public_and_credential_rules(monitor, &api_key, read),
+        Ok(())
+    );
+    let workflow = InteractionProps {
+        user_type: UserType::Workflow,
+        tenant_id: Some(project.to_string()),
+        workflow_id: Some(key.to_string()),
+        ..InteractionProps::public()
+    };
+    assert_eq!(
+        rbac.check_public_and_credential_rules(monitor, &workflow, read),
+        Ok(())
+    );
+    let refused = Err(DbError::NotAuthenticated(
+        "Authenticated user or a valid API key is needed to read record of Monitor.".to_string(),
+    ));
+    let key_without_principal = InteractionProps {
+        api_key_id: Some(key.to_string()),
+        ..InteractionProps::public()
+    };
+    assert_eq!(
+        rbac.check_public_and_credential_rules(monitor, &key_without_principal, read),
+        refused
+    );
+    let no_person = InteractionProps {
+        user_type: UserType::User,
+        ..InteractionProps::public()
+    };
+    assert_eq!(
+        rbac.check_public_and_credential_rules(monitor, &no_person, read),
+        refused
+    );
     Ok(())
 }
 

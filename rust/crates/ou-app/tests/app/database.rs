@@ -13,17 +13,26 @@ use crate::support::{Services, TestResult, LIMIT};
 #[test]
 fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     let mut app = PgHookRegistry::new();
-    register_model_hooks(&mut app)?;
-    let mut model_hooks = PgHookRegistry::new();
+    register_model_hooks(&mut app, false)?;
+    let mut each_crates = PgHookRegistry::new();
     ou_model_hooks::register_model_hooks(
-        &mut model_hooks,
+        &mut each_crates,
         &ou_model_hooks::ModelHookDeps::default(),
     )?;
-    assert_eq!(app.table_names(), model_hooks.table_names());
+    ou_domain_incidents::hooks::register_model_hooks(
+        &mut each_crates,
+        &ou_domain_incidents::hooks::IncidentsHookDeps::new(false),
+    )?;
+    assert_eq!(app.table_names(), each_crates.table_names());
+    // The incidents' and the on-call policies' hooks are Node's too.
+    let tables = app.table_names();
+    for table in ["IncidentMember", "OnCallDutyPolicy"] {
+        assert!(tables.contains(&table), "{tables:?}");
+    }
     // A model's hooks have one owner: registering a crate's again is refused
     // for every table it hooks.
     let mut again = app.clone();
-    match register_model_hooks(&mut again) {
+    match register_model_hooks(&mut again, true) {
         Ok(()) => assert!(app.is_empty()),
         Err(error) => assert!(matches!(error, HookRegistryError::AlreadyRegistered(_))),
     }
@@ -51,7 +60,7 @@ async fn every_service_is_built_from_one_config_on_the_apps_pool() -> TestResult
     assert!(config.audit_emitter.is_none());
     assert!(config.workflow_emitter.is_none());
     let mut hooks = PgHookRegistry::new();
-    register_model_hooks(&mut hooks)?;
+    register_model_hooks(&mut hooks, false)?;
     assert_eq!(config.hooks.table_names(), hooks.table_names());
 
     // The shared service runs the same hooks, on the app's database.

@@ -104,6 +104,10 @@ pub async fn build_app_router(
         boot_policy: ou_app::BootPolicy::default(),
         datastore_wait: std::time::Duration::from_secs(300),
         health_interval: std::time::Duration::from_secs(5),
+        // The Community build: nothing in ee/ is linked in, so it runs the
+        // Community Edition, and refuses to start where Node's Community
+        // image does.
+        enterprise: None,
     })
     .await
     .map_err(|e| e.to_string())?;
