@@ -1635,18 +1635,19 @@ describe.each(deployments)("on $label", ({ hosted }: { hosted: boolean }) => {
    * down: as long whether or not the address had an account. A read more
    * for one of them would show as a whole read's time; what is left is the
    * one write making an account is, beside the hash an existing account's
-   * create spends in its place. The fastest of three runs each, so a busy
-   * machine's pauses do not decide it.
+   * create spends in its place. The fastest of five runs each, so a busy
+   * machine's pauses do not decide it, and a read slow enough that half of
+   * one is more than a busy runner's hash takes from one run to the next.
    */
   test("takes as long whether or not the address had an account, with every read slowed down", async () => {
-    const READ_DELAY_MS: number = 80;
+    const READ_DELAY_MS: number = 120;
 
     const fastestIn: (history: AddressHistory) => Promise<number> = async (
       history: AddressHistory,
     ): Promise<number> => {
       const durations: Array<number> = [];
 
-      for (let attempt: number = 0; attempt < 3; attempt++) {
+      for (let attempt: number = 0; attempt < 5; attempt++) {
         const timed: { ms: number } = { ms: Number.POSITIVE_INFINITY };
 
         await runIn(history, async (): Promise<Array<HttpResult>> => {
