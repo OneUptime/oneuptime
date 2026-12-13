@@ -2,12 +2,16 @@
 //! (#13897): every address gets the same answer, and then the email its
 //! case calls for.
 
-use crate::common::{user, App, TestResult};
+use crate::common::{user, App, TestResult, HOST, SECRET};
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_mail::{AccountMail, AccountMailKind};
 use ou_auth::router::{EmailVerificationTokenRecord, IdentityStore};
+use ou_auth::{
+    exposes_verification_code_for_e2e, AuthConfig, HttpProtocol, EXPOSE_VERIFICATION_CODE_SETTING,
+};
+use ou_config::EnvSource;
 use serde_json::{json, Value};
 
 const SERVER: &str = "https://oneuptime.example.com";
@@ -486,7 +490,156 @@ async fn a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_not
     Ok(())
 }
 
+/// OneUptime's cloud as the end-to-end stack runs it, with Node's test-only
+/// seam on (`EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E=true`).
+fn cloud_for_e2e() -> Result<App, Box<dyn std::error::Error>> {
+    let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    config.is_billing_enabled = true;
+    config.exposes_verification_code_for_e2e = true;
+    App::with_config(config)
+}
+
+/// The end-to-end stack's sign-up (`submitSignup`): the answer hands it the
+/// welcome's token, kept already, which it follows as the email's link
+/// would, and then it signs in.
+async fn with_the_test_seam_on_a_new_address_is_handed_its_kept_welcome_token() -> TestResult {
+    let app = cloud_for_e2e()?;
+    let (status, _, answer) = app
+        .post("/api/identity/signup", sign_up("Ada@Example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let token = answer["_miscData"]["emailVerificationToken"]
+        .as_str()
+        .ok_or("no token handed out")?
+        .to_string();
+    assert_eq!(
+        answer,
+        json!({ "_miscData": {
+            "emailVerificationRequired": true,
+            "emailVerificationToken": token,
+        } })
+    );
+    // Kept before the answer: nothing has waited for work after it.
+    let link = app
+        .store
+        .find_email_verification_token(&token)
+        .await?
+        .ok_or("the token was not kept before the answer")?;
+    assert_eq!(link.email, "ada@example.com");
+    assert!(is_in(link.expires_at, Duration::days(1)));
+    let sent = app.outbox().await?;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].kind, AccountMailKind::SignUpWelcome);
+    let mailed = token_after(&sent[0], &format!("{SERVER}/accounts/verify-email/"))?;
+    assert_eq!(mailed, token);
+
+    let verify = json!({ "data": { "token": { "_type": "ObjectID", "value": token } } });
+    let (status, _, answer) = app.post("/api/identity/verify-email", verify).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let login = json!({ "data": { "email": "ada@example.com", "password": password() } });
+    let (status, _, answer) = app.post("/api/identity/login", login).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
+/// An address that has an account is acted on before the answer too, and
+/// is handed nothing: its answer is every address's.
+async fn with_the_test_seam_on_an_address_with_an_account_is_handed_nothing() -> TestResult {
+    let app = cloud_for_e2e()?;
+    app.store
+        .upsert_user(user("taken@example.com", "Existing-Password-1")?)
+        .await?;
+    let mut invited = user("invited@example.com", "unused")?;
+    invited.password_hash = String::new();
+    invited.password_salt = None;
+    app.store.upsert_user(invited).await?;
+
+    for (email, kind) in [
+        ("taken@example.com", AccountMailKind::AccountAlreadyExists),
+        ("invited@example.com", AccountMailKind::CompleteRegistration),
+    ] {
+        let (status, _, answer) = app.post("/api/identity/signup", sign_up(email)).await?;
+        assert_eq!(
+            (status, answer),
+            (
+                StatusCode::OK,
+                json!({ "_miscData": { "emailVerificationRequired": true } })
+            )
+        );
+        // Mailed before the answer, without waiting for work after it.
+        let sent = app.mailer.sent();
+        assert_eq!(sent.last().map(|mail| &mail.kind), Some(&kind), "{sent:?}");
+    }
+    Ok(())
+}
+
+/// Off, as in every shipped configuration: the answer carries no token, and
+/// the address is acted on only after it.
+async fn with_the_test_seam_off_no_token_leaves_in_the_answer() -> TestResult {
+    let app = App::cloud()?;
+    let (status, _, bytes) = answer_bytes(&app, &sign_up("ada@example.com")).await?;
+    assert_eq!(status, StatusCode::OK);
+    let answer: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(
+        answer,
+        json!({ "_miscData": { "emailVerificationRequired": true } })
+    );
+    let sent = app.outbox().await?;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let token = token_after(&sent[0], &format!("{SERVER}/accounts/verify-email/"))?;
+    assert!(!String::from_utf8_lossy(&bytes).contains(&token));
+    Ok(())
+}
+
+/// A server that does not prove addresses signs the account in at once, and
+/// hands out no token, even with the seam on.
+async fn a_self_hosted_server_hands_out_no_token_even_with_the_seam_on() -> TestResult {
+    let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    config.exposes_verification_code_for_e2e = true;
+    let app = App::with_config(config)?;
+    let (status, _, bytes) = answer_bytes(&app, &sign_up("ada@example.com")).await?;
+    assert_eq!(status, StatusCode::OK);
+    let answer: Value = serde_json::from_slice(&bytes)?;
+    assert!(answer.get("_miscData").is_none(), "{answer}");
+    assert!(!String::from_utf8_lossy(&bytes).contains("emailVerificationToken"));
+    Ok(())
+}
+
+/// The seam is on only for `true` written exactly so, as Node's
+/// `parseBooleanEnvVar(..., false, { isExact: true })` reads it; any other
+/// value keeps it off and says so in Node's words.
+#[test]
+fn the_test_seam_is_on_only_for_true_written_exactly() {
+    let read = |value: Option<&str>| {
+        let env = match value {
+            Some(value) => EnvSource::from_pairs([(EXPOSE_VERIFICATION_CODE_SETTING, value)]),
+            None => EnvSource::new(),
+        };
+        let mut warnings = Vec::new();
+        let is_on = exposes_verification_code_for_e2e(&env, &mut warnings);
+        let said: Vec<String> = warnings
+            .into_iter()
+            .map(|warning| warning.message)
+            .collect();
+        (is_on, said)
+    };
+    assert_eq!(read(Some("true")), (true, vec![]));
+    for quiet in [None, Some(""), Some("  "), Some("false")] {
+        assert_eq!(read(quiet), (false, vec![]), "{quiet:?}");
+    }
+    for refused in ["TRUE", "True", " true", "1", "yes", "on"] {
+        let said = format!(
+            "Invalid environment variable EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E=\"{refused}\" (expected true or false, exactly as written). Falling back to default false. Set EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E=true or EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E=false."
+        );
+        assert_eq!(read(Some(refused)), (false, vec![said]), "{refused:?}");
+    }
+}
+
 ou_auth::twin_tests!(
+    with_the_test_seam_on_a_new_address_is_handed_its_kept_welcome_token,
+    with_the_test_seam_on_an_address_with_an_account_is_handed_nothing,
+    with_the_test_seam_off_no_token_leaves_in_the_answer,
+    a_self_hosted_server_hands_out_no_token_even_with_the_seam_on,
     a_new_and_a_taken_address_get_the_same_answer,
     a_new_address_gets_an_unverified_account_and_its_welcome,
     a_taken_address_is_told_someone_tried_to_sign_up_with_it,

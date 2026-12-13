@@ -4,7 +4,7 @@
 //! sign-in left - and the IDs Node's tables cannot hold, which it refuses
 //! to write.
 
-use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
 use ou_auth::router::{
     IdentityStore, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord, UserRecord,
 };
@@ -364,6 +364,22 @@ async fn ids_nodes_tables_cannot_hold_are_refused() -> TestResult {
     {
         Err(AuthError::NotFound(why)) => assert_eq!(why, "Resource not found."),
         other => return Err(format!("a session of no page: {other:?}").into()),
+    }
+    Ok(())
+}
+
+/// A database that cannot be reached answers no request: the store says the
+/// request could not be completed right now, a 503, rather than failing it.
+#[tokio::test]
+async fn a_database_that_cannot_be_reached_is_unavailable() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    pool.close().await;
+    match store.find_user_by_email("ada@example.com").await {
+        Err(AuthError::ServiceUnavailable(why)) => {
+            assert_eq!(why, IDENTITY_STORE_UNAVAILABLE_MESSAGE);
+        }
+        other => return Err(format!("a closed database answered {other:?}").into()),
     }
     Ok(())
 }

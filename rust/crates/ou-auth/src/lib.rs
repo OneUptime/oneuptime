@@ -30,6 +30,7 @@ pub mod xml_dsig;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_config::{ConfigWarning, EnvSource};
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -82,6 +83,11 @@ pub struct AuthConfig {
     pub token_signing_key: crypto_tokens::TokenSigningKey,
     /// Whether this is OneUptime Cloud (billing enabled -> project SSO confirmation required).
     pub is_billing_enabled: bool,
+    /// Whether a sign-up that proves its address by email hands the welcome's
+    /// verification token back in its answer: Node's test-only seam for the
+    /// end-to-end stack, which has no mailbox (see
+    /// [`exposes_verification_code_for_e2e`]). Off unless switched on.
+    pub exposes_verification_code_for_e2e: bool,
     /// Optional Google Sign-In OAuth client credentials.
     pub google_sign_in: Option<oidc::GoogleSignInConfig>,
     /// Optional Microsoft Sign-In OAuth client credentials.
@@ -98,6 +104,10 @@ impl std::fmt::Debug for AuthConfig {
             .field("protocol", &self.protocol)
             .field("token_signing_key", &self.token_signing_key)
             .field("is_billing_enabled", &self.is_billing_enabled)
+            .field(
+                "exposes_verification_code_for_e2e",
+                &self.exposes_verification_code_for_e2e,
+            )
             .field("google_sign_in", &self.google_sign_in)
             .field("microsoft_sign_in", &self.microsoft_sign_in)
             .field("saml_signing_key", &self.saml_signing_key)
@@ -122,6 +132,7 @@ impl AuthConfig {
             previous_encryption_secret: None,
             token_signing_key,
             is_billing_enabled: false,
+            exposes_verification_code_for_e2e: false,
             google_sign_in: None,
             microsoft_sign_in: None,
             saml_signing_key: None,
@@ -137,6 +148,24 @@ impl AuthConfig {
     pub fn identity_address(&self) -> String {
         format!("{}/identity", self.server_address())
     }
+}
+
+/// The setting that turns on Node's test-only seam: a sign-up on a server
+/// that proves addresses by email acts on its address before it answers, and
+/// hands a new address its welcome's verification token, which the
+/// end-to-end stack follows as the email's link would. Unset in every
+/// shipped configuration.
+pub const EXPOSE_VERIFICATION_CODE_SETTING: &str =
+    "EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E";
+
+/// Whether `env` switches the test-only seam on, read as Node reads it
+/// (`parseBooleanEnvVar(..., false, { isExact: true })`): only `true`,
+/// written exactly so. Any other value keeps it off, and `warnings` says so.
+pub fn exposes_verification_code_for_e2e(
+    env: &EnvSource,
+    warnings: &mut Vec<ConfigWarning>,
+) -> bool {
+    env.parse_switch(EXPOSE_VERIFICATION_CODE_SETTING, false, true, warnings)
 }
 
 /// Unified authentication, authorization, OIDC, WebAuthn, and SAML error type.
