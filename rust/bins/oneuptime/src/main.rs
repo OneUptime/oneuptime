@@ -1,6 +1,7 @@
 //! Unified multi-role `oneuptime` server & migration CLI binary.
 
 mod migrate;
+mod ops;
 
 use axum::{routing::get, Json, Router};
 use clap::{Parser, Subcommand};
@@ -54,6 +55,9 @@ pub enum Command {
     /// Generate (or `--check`) the OpenAPI spec, Terraform & Crossplane providers, MCP tool
     /// schemas and TypeScript SDK from ou-schema-ir (`ou_codegen::generate`).
     Generate(ou_codegen::GenerateArgs),
+    /// `oneuptime doctor`, `backup` and `restore`: what a self-hoster runs on a Docker Compose install.
+    #[command(flatten)]
+    Ops(ou_ops::OpsCommand),
 }
 
 /// Builds the Axum router for the configured `oneuptime` server role.
@@ -129,6 +133,9 @@ async fn run_args(
     shutdown: Arc<ShutdownController>,
 ) -> Result<String, String> {
     let cli = Cli::try_parse_from(args).map_err(|e| e.to_string())?;
+    if cli.command.as_ref().is_some_and(ops::is_ops_command) {
+        return Err(ops::refused());
+    }
     let _ = format!("{cli:?}");
     if let Some(Command::Generate(ref args)) = cli.command {
         return ou_codegen::run_generate(args).map_err(|e| e.to_string());
@@ -213,6 +220,9 @@ where
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if let Some(code) = ops::run_ops_command(std::env::args_os().collect()).await {
+        return ExitCode::from(code);
+    }
     let mut env = EnvSource::from_process_env();
     match &mut env {
         Ok(env) => match run_cli(std::env::args_os(), env).await {

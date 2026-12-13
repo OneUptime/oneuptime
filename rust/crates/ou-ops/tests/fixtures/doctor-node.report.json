@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "tool": "npm-run-doctor",
+  "version": null,
+  "checkedAt": "2026-12-12T00:00:00.000Z",
+  "target": {
+    "kind": "docker-compose",
+    "context": null,
+    "namespace": null,
+    "release": null,
+    "folder": "FOLDER",
+    "host": "oneuptime.mycompany.org"
+  },
+  "findings": [
+    {
+      "id": "lets-encrypt-email-invalid",
+      "level": "warn",
+      "source": "host",
+      "component": null,
+      "title": "PROVISION_SSL=true, but LETS_ENCRYPT_NOTIFICATION_EMAIL in config.env is ops@example.com, which Let's Encrypt rejects as an invalid contact address.",
+      "fix": "Set LETS_ENCRYPT_NOTIFICATION_EMAIL in config.env to a real email address you monitor, then run npm start.",
+      "details": []
+    },
+    {
+      "id": "secrets-placeholder",
+      "level": "fix",
+      "source": "host",
+      "component": null,
+      "title": "ONEUPTIME_SECRET, REGISTER_PROBE_KEY, CLICKHOUSE_PASSWORD in config.env are still the placeholder config.example.env ships, which everybody knows.",
+      "fix": "Run npm start: it gives each its own random value and restarts OneUptime with it.",
+      "details": []
+    },
+    {
+      "id": "database-password-placeholder",
+      "level": "warn",
+      "source": "host",
+      "component": null,
+      "title": "DATABASE_PASSWORD in config.env is still the placeholder config.example.env ships, which everybody knows.",
+      "fix": "Change it in PostgreSQL and in config.env together: https://oneuptime.com/docs/installation/docker-compose#change-the-database-password",
+      "details": []
+    },
+    {
+      "id": "shipped-encryption-secret",
+      "level": "warn",
+      "source": "host",
+      "component": null,
+      "title": "ENCRYPTION_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
+      "fix": "On a brand-new install before creating data, set ENCRYPTION_SECRET to a long random value (openssl rand -hex 32) and run npm start. On an install that already stores credentials, rotate it with npm run rotate-encryption-secret: changing the value alone makes stored credentials unreadable. https://oneuptime.com/docs/self-hosted/secrets#rotate-encryption_secret",
+      "details": []
+    },
+    {
+      "id": "custom-domain-cname-placeholder",
+      "level": "warn",
+      "source": "host",
+      "component": null,
+      "title": "STATUS_PAGE_CNAME_RECORD in config.env still points at the example placeholder oneuptime.yourcompany.com, so custom domain verification will instruct users to point at the wrong target.",
+      "fix": "Run npm run doctor -- --fix (or set STATUS_PAGE_CNAME_RECORD to oneuptime.mycompany.org in config.env) and run npm start.",
+      "details": []
+    },
+    {
+      "id": "backup-password-placeholder",
+      "level": "warn",
+      "source": "host",
+      "component": null,
+      "title": "DATABASE_BACKUP_PASSWORD in config.env holds an unexpanded or placeholder password.",
+      "fix": "Run npm run doctor -- --fix (or leave DATABASE_BACKUP_PASSWORD empty in config.env so backup.sh and restore.sh inherit DATABASE_PASSWORD automatically).",
+      "details": []
+    },
+    {
+      "id": "probe-workers-fetch-limit",
+      "level": "warn",
+      "source": "host",
+      "component": null,
+      "title": "GLOBAL_PROBE_1_MONITORING_WORKERS=20 is paired with GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=5 in config.env: many probe workers with a tiny fetch batch size multiply poll round-trips and starve classic-monitor throughput.",
+      "fix": "Lower GLOBAL_PROBE_1_MONITORING_WORKERS (for example 5-10) and raise GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT (for example 20-100) in config.env, then run npm start.",
+      "details": []
+    },
+    {
+      "id": "setting-not-an-integer",
+      "level": "warn",
+      "source": "host",
+      "component": null,
+      "title": "Non-integer numeric setting in config.env: DATABASE_STATEMENT_TIMEOUT_MS=30s. Timeouts and pool/worker limits must be plain integers without units.",
+      "fix": "Replace unit suffixes or invalid characters with plain integers (for example milliseconds like DATABASE_STATEMENT_TIMEOUT_MS=30000 or counts like DATABASE_MAX_OPEN_CONNECTIONS=25) in config.env, then run npm start.",
+      "details": []
+    },
+    {
+      "id": "docker-unavailable",
+      "level": "fix",
+      "source": "host",
+      "component": null,
+      "title": "Docker is installed but not running. Start it, and have it start at every boot, with sudo systemctl enable --now docker, or open Docker Desktop, then run npm start again.",
+      "fix": null,
+      "details": []
+    },
+    {
+      "id": "ingress-not-ready",
+      "level": "fix",
+      "source": "host",
+      "component": null,
+      "title": "OneUptime does not answer at http://127.0.0.1:1 on this server (connection refused), so nobody can use it.",
+      "fix": "Check the services above. While OneUptime starts, this takes a few minutes; then run npm run doctor again.",
+      "details": []
+    },
+    {
+      "id": "https-not-answering",
+      "level": "fix",
+      "source": "host",
+      "component": null,
+      "title": "PROVISION_SSL=true, but oneuptime.mycompany.org does not answer over HTTPS on port 443 (the name does not resolve).",
+      "fix": "Check that HOST's DNS record points at this server and port 80 is open to the internet, so Let's Encrypt can check the domain.",
+      "details": []
+    }
+  ],
+  "skipped": [],
+  "summary": "4 things to fix, and 7 worth a look.",
+  "exitCode": 1
+}

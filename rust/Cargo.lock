@@ -1872,6 +1872,7 @@ dependencies = [
  "ou-db-pg",
  "ou-home",
  "ou-jobs",
+ "ou-ops",
  "ou-probe",
  "ou-runtime",
  "ou-testkit",
@@ -2666,6 +2667,27 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "ou-ops"
+version = "18.7.0"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "hex",
+ "ou-http-kit",
+ "ou-testkit",
+ "rand 0.8.8",
+ "regex-automata",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

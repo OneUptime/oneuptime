@@ -123,10 +123,13 @@ jobs:
           docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 \
             mirror.gcr.io/valkey/valkey:9.1-alpine
 
+      # postgresql-client: pg_dump, pg_restore and psql, which ou-ops' tests
+      # run oneuptime backup and restore with (OU_TEST_PG_TOOLS).
       - name: Install native linker and Rust components
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mold pkg-config libssl-dev
+          sudo apt-get install -y -qq mold pkg-config libssl-dev postgresql-client
+          echo "OU_TEST_PG_TOOLS=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" >> "$GITHUB_ENV"
           rustup toolchain install stable --component llvm-tools-preview
           rustup default stable
 
@@ -233,6 +236,56 @@ jobs:
           node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (r.postgres.baseline.kind !== "alreadyApplied" || r.clickhouse.missing.length) { console.error(r); process.exit(1); }' "$RUNNER_TEMP/migrate-again.json"
           docker exec ou-test-postgres pg_dump -U postgres -d migrate_check --schema-only --no-owner --no-privileges > "$RUNNER_TEMP/migrate_check.sql"
           node ../Scripts/RustCodegen/GenerateDatabaseBaseline.js --compare-postgres "$RUNNER_TEMP/migrate_check.sql"
+
+      # oneuptime backup and oneuptime restore on a database oneuptime migrate
+      # made: a backup (checked in a scratch PostgreSQL), the data changed,
+      # the restore, and the data checked. Then across the scripts they
+      # replace, both ways: a backup backup.sh made restores with oneuptime
+      # restore, and one oneuptime backup made restores with restore.sh.
+      # PostgreSQL's tools run from the postgres image, as the scripts run
+      # them. config.env names another DATABASE_NAME, so that the restores
+      # leave Docker Compose alone: there is no install to stop and start.
+      - name: oneuptime backup and restore round-trip, and with backup.sh and restore.sh
+        if: ${{ !cancelled() }}
+        env:
+          DATABASE_HOST: 127.0.0.1
+          DATABASE_PORT: "5432"
+          DATABASE_USERNAME: postgres
+          DATABASE_PASSWORD: postgres
+          DATABASE_NAME: backup_check
+          CLICKHOUSE_HOST: 127.0.0.1
+          CLICKHOUSE_PORT: "8123"
+          CLICKHOUSE_USER: default
+          CLICKHOUSE_PASSWORD: password
+          CLICKHOUSE_DATABASE: backup_check
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/backup-%p.profraw
+        run: |
+          oneuptime="$GITHUB_WORKSPACE/rust/target/llvm-cov-target/debug/oneuptime"
+          sql() { docker exec ou-test-postgres psql -U postgres -d backup_check -v ON_ERROR_STOP=1 -At -c "$1"; }
+          expect() { said="$(sql 'SELECT string_agg(id::text, '"','"' ORDER BY id) FROM "BackupCheck"')"; [ "$said" = "$1" ] || { echo "BackupCheck holds $said, not $1"; exit 1; }; }
+          docker exec ou-test-postgres psql -U postgres -c "CREATE DATABASE backup_check"
+          "$oneuptime" migrate > /dev/null
+          sql 'CREATE TABLE "BackupCheck" (id int); INSERT INTO "BackupCheck" VALUES (1), (2)'
+          printf '%s\n' DATABASE_PASSWORD=postgres DATABASE_NAME=oneuptimedb \
+            DATABASE_BACKUP_PORT=5432 DATABASE_BACKUP_NAME=backup_check \
+            DATABASE_RESTORE_PORT=5432 DATABASE_RESTORE_NAME=backup_check DATABASE_RESTORE_ASSUME_YES=1 \
+            "DATABASE_BACKUP_DIRECTORY=$RUNNER_TEMP/backups" "DATABASE_RESTORE_DIRECTORY=$RUNNER_TEMP/backups" \
+            IMAGE_REGISTRY=mirror.gcr.io/library > config.env
+          "$oneuptime" backup --verify
+          sql 'DELETE FROM "BackupCheck"; INSERT INTO "BackupCheck" VALUES (3)'
+          "$oneuptime" restore
+          expect 1,2
+          # Across the scripts, a database of one table: it restores in seconds.
+          sql 'SET client_min_messages = warning; DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE TABLE "BackupCheck" (id int); INSERT INTO "BackupCheck" VALUES (1), (2), (4)'
+          bash ./backup.sh
+          sql 'DELETE FROM "BackupCheck"'
+          "$oneuptime" restore
+          expect 1,2,4
+          sql 'INSERT INTO "BackupCheck" VALUES (5)'
+          "$oneuptime" backup
+          sql 'DELETE FROM "BackupCheck"'
+          bash ./restore.sh
+          expect 1,2,4,5
 
   cross-compile-check:
     name: Cross-Target Compile Check (amd64 & arm64)

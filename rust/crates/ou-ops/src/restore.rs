@@ -1,0 +1,1111 @@
+//! `oneuptime restore`: restore.sh's restore of a Docker Compose install.
+//! The backup is restored into a new database beside the current one, which
+//! is saved first, and takes its place only once restored (and, for the
+//! database OneUptime runs on, brought up to this release); a step that
+//! fails leaves the current one as it was. Nothing is changed before the
+//! operator says yes, or DATABASE_RESTORE_ASSUME_YES=1.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use clap::Args;
+
+use crate::clickhouse::{
+    databases_there, drop_database, export_holds_tables, is_name, restore_export, switch,
+    switch_back, ClickHouse, Switched,
+};
+use crate::compose::{compose, words};
+use crate::console::Console;
+use crate::dumps::{
+    clickhouse_folder, describe, dump_name, have_room, newest_first, stamp_of, version_is_newer,
+    version_of,
+};
+use crate::install::{Context, Install};
+use crate::postgres::{PgTarget, PgTools};
+use crate::runner::{Input, Output};
+
+/// Scripts/Install/ClearPermissionCaches.sh, run in the Valkey container:
+/// the permissions OneUptime cached from the data before, deleted.
+pub const CLEAR_PERMISSION_CACHES: &str = r#"set -e
+if [ -n "${VALKEY_PASSWORD:-}" ]; then
+    REDISCLI_AUTH="$VALKEY_PASSWORD"
+    export REDISCLI_AUTH
+fi
+database="${RESTORE_VALKEY_DB:-0}"
+if [ "$(valkey-cli -n "$database" PING 2>/dev/null)" != "PONG" ]; then
+    echo "Valkey did not answer PING." >&2
+    exit 1
+fi
+{
+    valkey-cli -n "$database" --scan --pattern 'project-permissions-*' |
+        grep -E '^project-permissions-[A-Za-z0-9_:.-]+$' || true
+    valkey-cli -n "$database" --scan --pattern 'user-*' |
+        grep -E '^user-[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$' || true
+} | xargs -r -n 500 valkey-cli -n "$database" UNLINK | awk '{ deleted += $1 } END { print deleted + 0 }'
+"#;
+
+/// The services a restore leaves running: the datastores.
+const DATASTORES: [&str; 4] = ["postgres", "valkey", "clickhouse", "clamav"];
+
+/// `oneuptime restore`'s options: restore.sh's, and where its tools are.
+#[derive(Debug, Clone, Default, Args)]
+pub struct RestoreArgs {
+    /// The backup to restore: a file in the backup folder, or its path. The newest when left out.
+    pub dump: Option<String>,
+    /// The install's folder, where config.env is.
+    #[arg(long, default_value = ".")]
+    pub folder: PathBuf,
+    /// Do not save the current database first.
+    #[arg(long)]
+    pub no_safety_backup: bool,
+    /// Restore ClickHouse too, from the export beside the backup.
+    #[arg(long)]
+    pub with_clickhouse: bool,
+    /// ClickHouse's native backup, which oneuptime restore does not restore yet.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "", value_name = "DESTINATION")]
+    pub clickhouse_native_restore: Option<String>,
+    /// Keep the backup's schema, and leave OneUptime stopped for the release that made it.
+    #[arg(long)]
+    pub rollback: bool,
+    /// Run pg_restore, pg_dump and psql from this folder, not from the postgres image in Docker.
+    #[arg(long, value_name = "FOLDER")]
+    pub postgres_tools: Option<PathBuf>,
+    /// Ask ClickHouse at this URL of its HTTP interface, not with docker compose exec.
+    #[arg(long, value_name = "URL")]
+    pub clickhouse_url: Option<String>,
+}
+
+/// `restore_check_name`: a database name restore.sh takes.
+pub fn is_database_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    name.len() <= 63
+        && chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// `restore_suffixed_name`: `name` cut so that it ends with `suffix` in 63 characters.
+pub fn suffixed_name(name: &str, suffix: &str) -> String {
+    let kept: String = name
+        .chars()
+        .take(63usize.saturating_sub(suffix.len()))
+        .collect();
+    format!("{kept}{suffix}")
+}
+
+/// `restore_end_connections_sql`: every other session on `names` ended, within 30 seconds.
+pub fn end_connections_sql(names: &[&str]) -> String {
+    let list = names
+        .iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("DO $$ DECLARE deadline timestamptz := clock_timestamp() + interval '30 seconds'; BEGIN LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ({list}) AND pid <> pg_backend_pid(); PERFORM pg_stat_clear_snapshot(); EXIT WHEN NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname IN ({list}) AND pid <> pg_backend_pid()); IF clock_timestamp() > deadline THEN RAISE EXCEPTION 'Connections to {} did not close within 30 seconds.'; END IF; PERFORM pg_sleep(0.25); END LOOP; END $$", names.first().copied().unwrap_or_default())
+}
+
+/// `docker compose exec clickhouse clickhouse-client --query '<sql>'`.
+fn clickhouse_command(sql: &str) -> String {
+    format!("docker compose exec clickhouse clickhouse-client --query '{sql}'")
+}
+
+/// What a restore changed, to undo when a step fails.
+struct Restore<'a, 'c> {
+    context: &'a Context<'c>,
+    install: &'a Install,
+    tools: PgTools,
+    target: PgTarget,
+    maintenance: String,
+    step: String,
+    stopped: Vec<String>,
+    created: Option<String>,
+    safety_partial: Option<PathBuf>,
+    clickhouse: Option<ClickHouseRestore>,
+    /// CLICKHOUSE_DATABASE, when the restore restores ClickHouse.
+    clickhouse_database: Option<String>,
+}
+
+/// ClickHouse's part of a restore.
+struct ClickHouseRestore {
+    ch: ClickHouse,
+    live: String,
+    restored: String,
+    aside: String,
+    views: PathBuf,
+    state: &'static str,
+}
+
+impl Restore<'_, '_> {
+    /// `restore_psql`: the statements run on `database`; what psql said, or why not.
+    fn psql(&self, database: &str, statements: &[String]) -> Result<String, String> {
+        let said = self
+            .context
+            .runner
+            .run(&self.tools.psql(&self.target, database, statements));
+        if said.succeeded() {
+            Ok(said.stdout.trim().to_string())
+        } else {
+            Err(said.stderr.trim().to_string())
+        }
+    }
+
+    /// `restore_step`.
+    fn step(&mut self, step: &str, console: &mut Console<'_>) {
+        self.step = step.to_string();
+        console.say("");
+        console.say(&format!("==> {step}"));
+    }
+
+    /// `restore_drop_database`.
+    fn drop_database(&self, name: &str) -> bool {
+        self.psql(
+            &self.maintenance,
+            &[
+                end_connections_sql(&[name]),
+                format!("DROP DATABASE IF EXISTS \"{name}\""),
+            ],
+        )
+        .is_ok()
+    }
+
+    /// `restore_switch`: `incoming` named `live`, and `live` kept as `aside`, at once.
+    fn switch(&self, live: &str, incoming: &str, aside: &str) -> bool {
+        let statements = [
+            format!("ALTER DATABASE \"{live}\" WITH ALLOW_CONNECTIONS false"),
+            end_connections_sql(&[live, incoming]),
+            format!("ALTER DATABASE \"{live}\" RENAME TO \"{aside}\"; ALTER DATABASE \"{incoming}\" RENAME TO \"{live}\""),
+            format!("ALTER DATABASE \"{aside}\" WITH ALLOW_CONNECTIONS true"),
+        ];
+        if self.psql(&self.maintenance, &statements).is_ok() {
+            return true;
+        }
+        let _ = self.psql(
+            &self.maintenance,
+            &[format!(
+                "ALTER DATABASE \"{live}\" WITH ALLOW_CONNECTIONS true"
+            )],
+        );
+        let _ = self.psql(
+            &self.maintenance,
+            &[format!(
+                "ALTER DATABASE \"{aside}\" WITH ALLOW_CONNECTIONS true"
+            )],
+        );
+        self.psql(
+            &self.maintenance,
+            &[format!(
+                "SELECT NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '{incoming}')::text"
+            )],
+        )
+        .is_ok_and(|said| said == "true")
+    }
+
+    /// `restore_running_services`: OneUptime's running services, not its datastores.
+    fn running_services(&self) -> Vec<String> {
+        let said = self.context.runner.run(&compose(
+            &self.install.folder,
+            &self.install.env,
+            &words(&["ps", "--services", "--status", "running"]),
+        ));
+        let listed = if said.succeeded() {
+            said.stdout
+        } else {
+            String::new()
+        };
+        listed
+            .split_whitespace()
+            .filter(|service| !DATASTORES.contains(service))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// `restore_start_stopped`.
+    fn start_stopped(&self, console: &mut Console<'_>) {
+        if self.stopped.is_empty() {
+            return;
+        }
+        let mut args = vec!["start".to_string()];
+        args.extend(self.stopped.iter().cloned());
+        if !self
+            .context
+            .runner
+            .run(&compose(&self.install.folder, &self.install.env, &args).stdout(Output::Inherit))
+            .succeeded()
+        {
+            console.warn(&format!(
+                "Could not start {} again: run npm start.",
+                self.stopped.join(" ")
+            ));
+        }
+    }
+
+    /// `restore_clickhouse_stuck`.
+    fn clickhouse_stuck(part: &ClickHouseRestore, console: &mut Console<'_>) {
+        let (live, restored, aside) = (&part.live, &part.restored, &part.aside);
+        console.warn(&format!("ClickHouse did not switch back: its error is above. See which databases it has with {}", clickhouse_command("SHOW DATABASES")));
+        console.warn(&format!(
+            "While {aside} is there, it is ClickHouse's database from before the restore. To put it back, with OneUptime stopped, run {}, then {}, then {}, and npm start: OneUptime makes its views again. Without {aside}, {live} is the one from before: npm start makes its views again.",
+            clickhouse_command(&format!("RENAME DATABASE `{live}` TO `{restored}`")),
+            clickhouse_command(&format!("RENAME DATABASE `{aside}` TO `{live}`")),
+            clickhouse_command(&format!("DROP DATABASE `{restored}` SYNC")),
+        ));
+    }
+
+    /// `restore_clickhouse_undo`.
+    async fn undo_clickhouse(&mut self, console: &mut Console<'_>) {
+        let runner = self.context.runner;
+        let Some(part) = self.clickhouse.as_mut() else {
+            if let Some(database) = &self.clickhouse_database {
+                console.warn(&format!("ClickHouse's {database} was not changed."));
+            }
+            return;
+        };
+        let (live, restored) = (part.live.clone(), part.restored.clone());
+        let dropped = format!("DROP DATABASE `{restored}` SYNC");
+        match part.state {
+            "restoring" if drop_database(&part.ch, runner, &restored).await.is_ok() => console.warn(&format!("The new ClickHouse database {restored} was dropped. ClickHouse's {live} was not changed.")),
+            "restoring" => console.warn(&format!("ClickHouse's {live} was not changed, but the new ClickHouse database {restored} could not be dropped. Drop it yourself: {}", clickhouse_command(&dropped))),
+            "switched" if !switch_back(&part.ch, runner, &live, &restored, &part.aside, &part.views).await => Self::clickhouse_stuck(part, console),
+            "switched" => {
+                let _ = fs::remove_file(&part.views);
+                if drop_database(&part.ch, runner, &restored).await.is_ok() {
+                    console.warn(&format!("ClickHouse's {live} is back as it was, with its views, and the restored one was dropped."));
+                } else {
+                    console.warn(&format!("ClickHouse's {live} is back as it was, with its views. The restored one, {restored}, could not be dropped. Drop it yourself: {}", clickhouse_command(&dropped)));
+                }
+            }
+            "stuck" => Self::clickhouse_stuck(part, console),
+            _ => console.warn(&format!("ClickHouse's {live} was not changed.")),
+        }
+        part.state = "";
+    }
+
+    /// `restore_fail`: why, undone, and the exit status.
+    async fn fail(&mut self, message: &str, code: i32, console: &mut Console<'_>) -> i32 {
+        console.warn("");
+        console.warn(&format!("Restore failed at: {}.", self.step));
+        console.warn(message);
+        self.undo_clickhouse(console).await;
+        if let Some(created) = self.created.take() {
+            if self.drop_database(&created) {
+                console.warn(&format!("The new database {created} was dropped."));
+            } else {
+                console.warn(&format!("Could not drop the new database {created}. Drop it yourself: DROP DATABASE \"{created}\";"));
+            }
+        }
+        if let Some(partial) = &self.safety_partial {
+            let _ = fs::remove_file(partial);
+        }
+        self.start_stopped(console);
+        console.warn(&format!("{} was not changed.", self.target.name));
+        code
+    }
+}
+
+/// How the dump to restore was chosen.
+struct Chosen {
+    folder: PathBuf,
+    name: String,
+    as_: String,
+}
+
+/// The dump the operator named, or config.env's, or the newest.
+fn choose(args: &RestoreArgs, install: &Install, backups: &Path) -> Result<Chosen, String> {
+    let env = &install.env;
+    let mut filename = env.or("DATABASE_RESTORE_FILENAME", "");
+    let shipped = args.dump.is_none() && filename == "db-31.backup";
+    if shipped {
+        filename.clear();
+    }
+    let given = args
+        .dump
+        .clone()
+        .map(|dump| match dump.contains('/') && !dump.starts_with('/') {
+            true => std::path::absolute(&dump).map_or(dump, |path| path.display().to_string()),
+            false => dump,
+        });
+    let mut name = given.clone().unwrap_or(filename);
+    let mut folder = backups.to_path_buf();
+    if let Some((parent, base)) = name.rsplit_once('/') {
+        folder = install.directory(if parent.is_empty() { "/" } else { parent });
+        name = base.to_string();
+    }
+    let as_ = if given.is_some() {
+        "named on the command line".to_string()
+    } else if !name.is_empty() {
+        "DATABASE_RESTORE_FILENAME in config.env".to_string()
+    } else {
+        name = newest_first(&folder).into_iter().next().ok_or_else(|| {
+            format!("Restore failed: there is no backup in {}. npm run backup writes them there; to restore one kept somewhere else, run npm run restore -- <its path>.", folder.display())
+        })?;
+        if shipped {
+            "the newest backup in the folder: DATABASE_RESTORE_FILENAME=db-31.backup is the default older releases shipped, not a choice (npm run restore -- db-31.backup restores that one)".to_string()
+        } else {
+            "the newest backup in the folder, as DATABASE_RESTORE_FILENAME is empty".to_string()
+        }
+    };
+    Ok(Chosen { folder, name, as_ })
+}
+
+/// `list_backups`: the five newest backups of `folder`.
+fn list_backups(folder: &Path, context: &Context<'_>, console: &mut Console<'_>) {
+    let newest: Vec<String> = newest_first(folder).into_iter().take(5).collect();
+    if newest.is_empty() {
+        return;
+    }
+    console.say(&format!("The newest backups in {}:", folder.display()));
+    for name in &newest {
+        console.say(&format!(
+            "  {name}: {}",
+            describe(folder, name, context.now)
+        ));
+    }
+    console.say("To restore another one, run npm run restore -- <its file name>.");
+}
+
+/// The restore.
+pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Console<'_>) -> i32 {
+    let install = Install::load(&args.folder, context.process.clone());
+    let env = &install.env;
+    let with_clickhouse = args.with_clickhouse
+        || args.clickhouse_native_restore.is_some()
+        || env.get("RESTORE_CLICKHOUSE") == Some("true");
+    let target = install.target("RESTORE", "host.docker.internal");
+    let backups = install.directory(&env.or("DATABASE_RESTORE_DIRECTORY", "./Backups"));
+    let chosen = match choose(args, &install, &backups) {
+        Ok(chosen) => chosen,
+        Err(message) => {
+            console.warn(&message);
+            return 1;
+        }
+    };
+    let (folder, dump) = (chosen.folder.clone(), chosen.name.clone());
+    let dump_path = folder.join(&dump);
+    if fs::metadata(&dump_path).map_or(true, |meta| meta.len() == 0) {
+        console.warn(&format!(
+            "Restore failed: backup file not found or empty: {}",
+            dump_path.display()
+        ));
+        list_backups(&folder, context, console);
+        return 1;
+    }
+    let oneuptime = target.name == env.or("DATABASE_NAME", "oneuptimedb");
+    let owner = env.or("DATABASE_USERNAME", "");
+    let owner = (oneuptime && !owner.is_empty() && owner != target.user).then_some(owner);
+    let bad_name = [
+        ("DATABASE_RESTORE_NAME", Some(&target.name)),
+        ("DATABASE_USERNAME", owner.as_ref()),
+    ]
+    .into_iter()
+    .find_map(|(setting, value)| {
+        value
+            .filter(|value| !is_database_name(value))
+            .map(|value| (setting, value))
+    });
+    if let Some((setting, value)) = bad_name
+        .filter(|(setting, _)| *setting == "DATABASE_RESTORE_NAME" || !args.rollback || oneuptime)
+    {
+        console.warn(&format!("Restore aborted: {setting} is \"{value}\". restore.sh takes a name of letters, digits, _, . and - only, 63 at most. Nothing was changed."));
+        return 1;
+    }
+    if args.rollback && !oneuptime {
+        console.warn(&format!("Restore aborted: --rollback restores the database OneUptime runs on, {}, and DATABASE_RESTORE_NAME is {}. Nothing was changed.", env.or("DATABASE_NAME", "oneuptimedb"), target.name));
+        return 1;
+    }
+    let time = context.now.format("%Y%m%d%H%M%S").to_string();
+    let restored = suffixed_name(&target.name, &format!("_restore_{time}"));
+    let aside = suffixed_name(&target.name, &format!("_old_{time}"));
+    let installed = install.installed_version(context.runner);
+    let dump_version = version_of(&dump);
+    let newest = newest_first(&folder).into_iter().next();
+    console.say(&format!(
+        "WARNING: this restore replaces the database {} with the backup.",
+        target.name
+    ));
+    console.say(&format!(
+        "  Target database : {} on {}:{}",
+        target.name, target.host, target.port
+    ));
+    console.say(&format!("  Dump file       : {}", dump_path.display()));
+    console.say(&format!(
+        "  Made            : {}",
+        describe(&folder, &dump, context.now)
+    ));
+    console.say(&format!("  Chosen          : {}", chosen.as_));
+    if let Some(newest) = newest.filter(|newest| *newest != dump) {
+        console.say(&format!(
+            "  Not the newest  : {newest} is newer: {}",
+            describe(&folder, &newest, context.now)
+        ));
+    }
+    console.say("");
+    list_backups(&folder, context, console);
+    let mut restore = Restore {
+        context,
+        install: &install,
+        tools: PgTools::of(env, args.postgres_tools.as_deref()),
+        target,
+        maintenance: String::new(),
+        step: String::new(),
+        stopped: Vec::new(),
+        created: None,
+        safety_partial: None,
+        clickhouse: None,
+        clickhouse_database: with_clickhouse.then(|| env.or("CLICKHOUSE_DATABASE", "oneuptime")),
+    };
+    let r = &mut restore;
+    r.step("Checking the backup", console);
+    let listed = context.runner.run(&r.tools.list(&folder, &dump));
+    if !listed.succeeded() {
+        console.relay(&listed.stderr);
+        return r.fail(&format!("pg_restore cannot read {}: it is no dump backup.sh made (pg_dump --format=custom), or it is damaged.", dump_path.display()), 1, console).await;
+    }
+    if let Some(version) = dump_version
+        .as_deref()
+        .filter(|version| !installed.is_empty() && version_is_newer(version, &installed))
+    {
+        return r.fail(&format!("OneUptime {version} made this backup, which is newer than this installation ({installed}). Update OneUptime first (set APP_TAG in config.env and run npm run update), then restore."), 1, console).await;
+    }
+    console.say("pg_restore reads it.");
+    match &dump_version {
+        Some(version) if args.rollback => console.say(&format!(
+            "OneUptime {version} made it, and goes back on it as it is."
+        )),
+        None if args.rollback => console.say("The release that made it goes back on it as it is."),
+        Some(version)
+            if !installed.is_empty() && version_is_newer(&installed, version) && oneuptime =>
+        {
+            console.say(&format!(
+                "OneUptime {version} made it. The restore brings its data up to {installed}."
+            ))
+        }
+        _ => {}
+    }
+    console.say("oneuptime restore does not check this backup's ENCRYPTION_SECRET yet (npm run restore does), so it was not checked.");
+    r.step("Checking PostgreSQL", console);
+    let mut error = String::new();
+    for candidate in ["postgres", "template1"]
+        .into_iter()
+        .filter(|candidate| *candidate != r.target.name)
+    {
+        match r.psql(candidate, &["SELECT 1".to_string()]) {
+            Ok(_) => {
+                r.maintenance = candidate.to_string();
+                break;
+            }
+            Err(said) => error = said,
+        }
+    }
+    let (host, port, user, live) = (
+        r.target.host.clone(),
+        r.target.port.clone(),
+        r.target.user.clone(),
+        r.target.name.clone(),
+    );
+    if r.maintenance.is_empty() {
+        let error = if error.is_empty() {
+            "no answer".to_string()
+        } else {
+            error
+        };
+        return r.fail(&format!("Could not connect to PostgreSQL at {host}:{port} as {user}: {error}. Check DATABASE_RESTORE_* in config.env, and that PostgreSQL is running (docker compose up -d postgres)."), 1, console).await;
+    }
+    let facts_sql = format!("SELECT (SELECT (rolsuper OR rolcreatedb)::text FROM pg_roles WHERE rolname = current_user) || '|' || COALESCE((SELECT pg_encoding_to_char(encoding) FROM pg_database WHERE datname = '{live}'), '') || '|' || (SELECT count(*) FROM pg_database WHERE datname IN ('{restored}', '{aside}'))::text || '|' || COALESCE((SELECT pg_has_role(current_user, datdba, 'USAGE')::text || '|' || pg_get_userbyid(datdba) FROM pg_database WHERE datname = '{live}'), 'true|')");
+    let Ok(facts) = r.psql(&r.maintenance.clone(), &[facts_sql]) else {
+        return r
+            .fail(
+                &format!("Could not read the databases PostgreSQL holds at {host}:{port}."),
+                1,
+                console,
+            )
+            .await;
+    };
+    let mut facts = facts.splitn(5, '|').map(str::to_string);
+    let mut fact = || facts.next().unwrap_or_default();
+    let (can_create, live_encoding, taken, may_rename, live_owner) =
+        (fact(), fact(), fact(), fact(), fact());
+    if can_create != "true" {
+        return r.fail(&format!("The database user {user} may not create databases, which a restore needs: it restores into a new database beside the current one. Run ALTER USER {user} CREATEDB; and try again."), 1, console).await;
+    }
+    if may_rename != "true" {
+        let owner_text = if live_owner.is_empty() {
+            "another user".to_string()
+        } else {
+            live_owner
+        };
+        return r.fail(&format!("The database user {user} may not rename {live}, which a restore needs: it puts the restored database in its place. {live} belongs to {owner_text}: set DATABASE_RESTORE_USERNAME and DATABASE_RESTORE_PASSWORD in config.env to that user, or to a superuser, and try again."), 1, console).await;
+    }
+    if taken != "0" {
+        return r.fail(&format!("A database named {restored} or {aside} is there already. Run the restore again."), 1, console).await;
+    }
+    let live_exists = !live_encoding.is_empty();
+    let encoding = if live_exists
+        && live_encoding
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        live_encoding
+    } else {
+        "UTF8".to_string()
+    };
+    let safety = !args.no_safety_backup && live_exists;
+    console.say(&format!(
+        "PostgreSQL at {host}:{port} answers, and {user} may create databases."
+    ));
+    let ch_db = env.or("CLICKHOUSE_DATABASE", "oneuptime");
+    let export_dir = PathBuf::from(env.or(
+        "CLICKHOUSE_RESTORE_DIRECTORY",
+        &folder.join(clickhouse_folder(&dump)).display().to_string(),
+    ));
+    let mut ch_live_exists = false;
+    if with_clickhouse {
+        r.step("Checking ClickHouse", console);
+        if !oneuptime {
+            return r.fail(&format!("--with-clickhouse restores ClickHouse with the database OneUptime runs on, {}, and DATABASE_RESTORE_NAME is {live}. Restore it without --with-clickhouse.", env.or("DATABASE_NAME", "oneuptimedb")), 1, console).await;
+        }
+        if !is_name(&ch_db) {
+            return r.fail(&format!("CLICKHOUSE_DATABASE is \"{ch_db}\" in config.env, and restore.sh takes a name of letters, digits and _ only."), 1, console).await;
+        }
+        let holds = export_holds_tables(&export_dir);
+        if args.clickhouse_native_restore.is_some()
+            || !holds && export_dir.join("native-backup.txt").is_file()
+        {
+            return r.fail("The backup's ClickHouse part is a native ClickHouse backup, which oneuptime restore does not restore yet: restore it with npm run restore -- --with-clickhouse, or restore the backup without ClickHouse.", 1, console).await;
+        }
+        if !holds {
+            return r.fail(&format!("There is no ClickHouse export beside the backup: {} holds none. npm run backup -- --with-clickhouse writes it with the dump. To restore the backup without ClickHouse, run the restore without --with-clickhouse.", export_dir.display()), 1, console).await;
+        }
+        let ch = match ClickHouse::of(env, &install.folder, args.clickhouse_url.as_deref()) {
+            Ok(ch) => ch,
+            Err(error) => return r.fail(&error, 1, console).await,
+        };
+        let part_restored = format!("{ch_db}_restore_{time}");
+        let part_aside = format!("{ch_db}_old_{time}");
+        let there = databases_there(&ch, context.runner, &[&ch_db]).await;
+        let taken = databases_there(&ch, context.runner, &[&part_restored, &part_aside]).await;
+        let (Some(there), Some(taken)) = (there, taken) else {
+            return r.fail("ClickHouse does not answer. Check that it is running (docker compose up -d clickhouse), and CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env.", 1, console).await;
+        };
+        if taken != 0 {
+            return r.fail(&format!("A ClickHouse database named {part_restored} or {part_aside} is there already. Run the restore again."), 1, console).await;
+        }
+        ch_live_exists = there == 1;
+        console.say(&format!(
+            "ClickHouse answers, and {} holds its export.",
+            export_dir.display()
+        ));
+        let views = std::env::temp_dir().join(format!(
+            "oneuptime-clickhouse-views.{time}.{}",
+            std::process::id()
+        ));
+        r.clickhouse = Some(ClickHouseRestore {
+            ch,
+            live: ch_db.clone(),
+            restored: part_restored,
+            aside: part_aside,
+            views,
+            state: "",
+        });
+    }
+    let safety_name = dump_name(&stamp_of(context.now), &installed, "before-restore");
+    let as_installed = if installed.is_empty() {
+        "as installed here".to_string()
+    } else {
+        installed.clone()
+    };
+    console.say("");
+    console.say("How it restores:");
+    if oneuptime {
+        console.say("  - OneUptime stops: its app, ingress, probes and runner. PostgreSQL, Valkey and ClickHouse keep running.");
+    }
+    if safety {
+        console.say(&format!(
+            "  - The current database is saved to {}.",
+            backups.join(&safety_name).display()
+        ));
+    }
+    console.say(&format!(
+        "  - The backup is restored into a new database, {restored}."
+    ));
+    if let Some(part) = &r.clickhouse {
+        console.say(&format!("  - ClickHouse's tables are restored from the export beside the backup into a new ClickHouse database, {}, each table that holds rows once.", part.restored));
+        if ch_live_exists {
+            console.say(&format!("  - That takes the place of ClickHouse's {ch_db}, which is kept as {}, without its materialized views.", part.aside));
+        } else {
+            console.say(&format!(
+                "  - That is named {ch_db}: ClickHouse has no such database now."
+            ));
+        }
+    }
+    if args.rollback {
+        console.say(&format!("  - It keeps the schema of the release that made it: nothing brings it up to OneUptime {as_installed}."));
+        if with_clickhouse {
+            console.say("  - ClickHouse's Distributed tables and views are made again by that release, when it starts.");
+        }
+    } else if oneuptime && with_clickhouse {
+        console.say(&format!("  - It is brought up to OneUptime {as_installed}, with npm run migrate, which makes ClickHouse's Distributed tables and views again."));
+    } else if oneuptime {
+        console.say(&format!(
+            "  - It is brought up to OneUptime {as_installed}, with npm run migrate."
+        ));
+    }
+    if live_exists {
+        console.say(&format!(
+            "  - Only then does it take the place of {live}, which is kept as {aside}."
+        ));
+    } else {
+        console.say(&format!(
+            "  - Only then is it named {live}: there is no such database now."
+        ));
+    }
+    if args.rollback {
+        console.say(
+            "  - OneUptime stays stopped, for the release that made the backup to start on it.",
+        );
+    } else if oneuptime {
+        console.say("  - OneUptime starts again.");
+    }
+    if with_clickhouse {
+        console.say(&format!(
+            "If a step fails, {live} and ClickHouse's {ch_db} stay as they are."
+        ));
+    } else {
+        console.say(&format!("If a step fails, {live} stays as it is."));
+    }
+    console.say("Check that ENCRYPTION_SECRET in config.env is the one of the installation that made the backup.");
+    console.say("");
+    if env.get("DATABASE_RESTORE_ASSUME_YES") == Some("1") {
+        console.say("DATABASE_RESTORE_ASSUME_YES=1 is set, skipping confirmation.");
+    } else {
+        let answer = console
+            .ask(&format!("Do you want to restore into {live}? [y/N] "))
+            .unwrap_or_default();
+        if !is_yes(&answer) {
+            console.say("Restore aborted. Nothing was changed.");
+            return 1;
+        }
+        console.say("OK!");
+    }
+    console.say("Starting restore....");
+    if oneuptime {
+        r.step("Stopping OneUptime", console);
+        r.stopped = r.running_services();
+        if r.stopped.is_empty() {
+            console.say("OneUptime is not running: nothing to stop.");
+        } else {
+            let mut stop = vec!["stop".to_string()];
+            stop.extend(r.stopped.iter().cloned());
+            let stopped = r.stopped.join(" ");
+            if !context
+                .runner
+                .run(&compose(&install.folder, env, &stop).stdout(Output::Inherit))
+                .succeeded()
+            {
+                return r
+                    .fail(
+                        &format!("docker compose stop did not stop {stopped}."),
+                        1,
+                        console,
+                    )
+                    .await;
+            }
+            console.say(&format!("Stopped {stopped}."));
+        }
+    }
+    r.safety_partial = Some(backups.join(format!("{safety_name}.partial")));
+    if safety {
+        r.step(
+            &format!("Saving the current database to {safety_name}"),
+            console,
+        );
+        let _ = fs::create_dir_all(&backups);
+        if let Err(room) = have_room(context.runner, &backups, 0, None) {
+            return r.fail(&format!("{room} Free some space there, or run npm run restore -- --no-safety-backup to restore without saving it: the current database is kept beside the restored one either way."), 1, console).await;
+        }
+        let saved = context.runner.run(&r.tools.safety_dump(
+            &r.target,
+            &backups,
+            &format!("{safety_name}.partial"),
+        ));
+        console.relay(&saved.stderr);
+        let partial = backups.join(format!("{safety_name}.partial"));
+        let kept = saved.succeeded()
+            && fs::metadata(&partial).is_ok_and(|meta| meta.len() > 0)
+            && fs::rename(&partial, backups.join(&safety_name)).is_ok();
+        if !kept {
+            return r
+                .fail(
+                    &format!(
+                        "pg_dump did not save the current database (it exited with {}).",
+                        saved.code()
+                    ),
+                    1,
+                    console,
+                )
+                .await;
+        }
+        console.say(&format!("Saved: {}", backups.join(&safety_name).display()));
+    }
+    r.step(
+        &format!("Restoring the backup into a new database, {restored}"),
+        console,
+    );
+    let owner_clause = owner
+        .as_ref()
+        .map(|owner| format!(" OWNER \"{owner}\""))
+        .unwrap_or_default();
+    if r.psql(
+        &r.maintenance.clone(),
+        &[format!(
+            "CREATE DATABASE \"{restored}\"{owner_clause} TEMPLATE template0 ENCODING '{encoding}'"
+        )],
+    )
+    .is_err()
+    {
+        return r
+            .fail(
+                &format!("PostgreSQL did not create the database {restored}."),
+                1,
+                console,
+            )
+            .await;
+    }
+    r.created = Some(restored.clone());
+    let pg_restored = context.runner.run(&r.tools.restore(
+        &r.target,
+        &restored,
+        &folder,
+        &dump,
+        owner.as_deref(),
+    ));
+    console.relay(&pg_restored.stderr);
+    if !pg_restored.succeeded() {
+        let code = pg_restored.code();
+        return r
+            .fail(
+                &format!("pg_restore exited with {code}: its error is above."),
+                code,
+                console,
+            )
+            .await;
+    }
+    console.say(&format!("Restored into {restored}."));
+    if let Some(part) = r.clickhouse.take() {
+        r.step(
+            &format!(
+                "Restoring ClickHouse into a new database, {}",
+                part.restored
+            ),
+            console,
+        );
+        let (ch, part_restored, part_aside, views) = (
+            part.ch.clone(),
+            part.restored.clone(),
+            part.aside.clone(),
+            part.views.clone(),
+        );
+        r.clickhouse = Some(ClickHouseRestore {
+            state: "restoring",
+            ..part
+        });
+        if !restore_export(&ch, context.runner, &export_dir, &part_restored, console).await {
+            return r
+                .fail(
+                    &format!(
+                        "ClickHouse did not restore the export in {}: its error is above.",
+                        export_dir.display()
+                    ),
+                    1,
+                    console,
+                )
+                .await;
+        }
+        r.step(
+            &format!("Switching ClickHouse's {ch_db} to the restored database"),
+            console,
+        );
+        let switched = switch(
+            &ch,
+            context.runner,
+            &ch_db,
+            &part_restored,
+            &part_aside,
+            &views,
+        )
+        .await;
+        let state = match switched {
+            Switched::Done => "switched",
+            Switched::Undone => "restoring",
+            Switched::Stuck => "stuck",
+        };
+        r.clickhouse.iter_mut().for_each(|part| part.state = state);
+        match switched {
+            Switched::Stuck => return r.fail(&format!("ClickHouse did not rename the databases, and did not put its {ch_db} back as it was."), 1, console).await,
+            Switched::Undone => return r.fail("ClickHouse did not rename the databases: its error is above.", 1, console).await,
+            Switched::Done if ch_live_exists => console.say(&format!("ClickHouse's {ch_db} is the restored database. The one before is kept as {part_aside}, without its materialized views.")),
+            Switched::Done => console.say(&format!("ClickHouse's {ch_db} is the restored database.")),
+        }
+    }
+    if oneuptime && !args.rollback {
+        r.step(
+            &format!("Bringing {restored} up to OneUptime {as_installed}"),
+            console,
+        );
+        let migrate = compose(
+            &install.folder,
+            env,
+            &words(&[
+                "run",
+                "--rm",
+                "-T",
+                "-e",
+                &format!("DATABASE_NAME={restored}"),
+                "app",
+                "npm",
+                "run",
+                "migrate",
+            ]),
+        )
+        .stdout(Output::Inherit);
+        if !context.runner.run(&migrate).succeeded() {
+            return r.fail("npm run migrate did not bring the restored database up to this OneUptime: its output above says why.", 1, console).await;
+        }
+    }
+    if live_exists {
+        r.step(
+            &format!("Switching {live} to the restored database"),
+            console,
+        );
+        if !r.switch(&live, &restored, &aside) {
+            return r
+                .fail(
+                    "PostgreSQL did not rename the databases: its error is above.",
+                    1,
+                    console,
+                )
+                .await;
+        }
+        console.say(&format!(
+            "{live} is the restored database. The one before is kept as {aside}."
+        ));
+    } else {
+        r.step(&format!("Naming the restored database {live}"), console);
+        if r.psql(
+            &r.maintenance.clone(),
+            &[format!(
+                "ALTER DATABASE \"{restored}\" RENAME TO \"{live}\""
+            )],
+        )
+        .is_err()
+        {
+            return r
+                .fail(
+                    &format!("PostgreSQL did not rename {restored} to {live}."),
+                    1,
+                    console,
+                )
+                .await;
+        }
+    }
+    r.created = None;
+    if oneuptime {
+        r.step(
+            "Clearing the permissions OneUptime cached from the data before",
+            console,
+        );
+        clear_caches(r, console);
+    }
+    if !r.stopped.is_empty() && !args.rollback {
+        r.step("Starting OneUptime", console);
+        let started = context.runner.run(
+            &compose(
+                &install.folder,
+                env,
+                &words(&["up", "--remove-orphans", "-d", "--wait"]),
+            )
+            .stdout(Output::Inherit),
+        );
+        if !started.succeeded() {
+            return not_started(r, started.code(), live_exists, &restored, &aside, console).await;
+        }
+    }
+    console.say("");
+    console.say(&format!(
+        "Restore Completed: {live} holds the backup {dump}."
+    ));
+    if args.rollback {
+        let release = dump_version.clone().unwrap_or("<its version>".to_string());
+        let tag = if env.or("APP_TAG", "").starts_with("enterprise-") {
+            format!("enterprise-{release}")
+        } else {
+            release.clone()
+        };
+        let made_by = dump_version
+            .clone()
+            .unwrap_or("the release that made the backup".to_string());
+        let installed_text = if installed.is_empty() {
+            "the release installed here".to_string()
+        } else {
+            installed.clone()
+        };
+        console.say(&format!("OneUptime is stopped. npm run rollback starts {made_by} on it next. To start it yourself, check out the tag {release}, set APP_TAG in config.env to {tag}, and run npm start. npm start alone would start {installed_text} on it, and bring the data up to it."));
+    } else if oneuptime && r.stopped.is_empty() {
+        console.say("OneUptime was not running: start it with npm start.");
+    }
+    if live_exists {
+        console.say(&format!("The database from before the restore is kept as {aside}. Once you are satisfied with the restored data, drop it:"));
+        match host.as_str() {
+            "host.docker.internal" | "localhost" | "127.0.0.1" => console.say(&format!("  docker compose exec postgres psql -U {user} -d postgres -c 'DROP DATABASE \"{aside}\"'")),
+            _ => console.say(&format!("  DROP DATABASE \"{aside}\";")),
+        }
+    }
+    if safety {
+        console.say(&format!(
+            "It is also saved in {}: npm run restore -- {safety_name} restores it.",
+            backups.join(&safety_name).display()
+        ));
+    }
+    if let Some(part) = r
+        .clickhouse
+        .as_ref()
+        .filter(|part| part.state == "switched")
+    {
+        let _ = fs::remove_file(&part.views);
+        let from = format!(
+            "the export {}",
+            export_dir
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        );
+        if ch_live_exists {
+            console.say(&format!("ClickHouse's {ch_db} holds {from}. Its database from before the restore is kept as {}, without its materialized views. Once you are satisfied with the restored data, drop it:", part.aside));
+            console.say(&format!(
+                "  {}",
+                clickhouse_command(&format!("DROP DATABASE `{}` SYNC", part.aside))
+            ));
+        } else {
+            console.say(&format!("ClickHouse's {ch_db} holds {from}."));
+        }
+    }
+    console.say("Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup.");
+    0
+}
+
+/// restore.sh's `^([yY][eE][sS]|[yY])+$`.
+pub fn is_yes(answer: &str) -> bool {
+    let mut rest = answer;
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        rest = if lower.starts_with("yes") {
+            &rest[3..]
+        } else if lower.starts_with('y') {
+            &rest[1..]
+        } else {
+            return false;
+        };
+    }
+    !answer.is_empty()
+}
+
+/// `restore_clear_caches`.
+fn clear_caches(r: &Restore<'_, '_>, console: &mut Console<'_>) {
+    let env = &r.install.env;
+    let host = env.or("VALKEY_HOST", &env.or("REDIS_HOST", "valkey"));
+    let database = env.or("VALKEY_DB", &env.or("REDIS_DB", "0"));
+    if host != "valkey" && host != "redis" {
+        console.say(&format!("Valkey is at {host}, not in this Docker Compose, so the cached permissions were not cleared. They expire on their own within a day. To clear them sooner, delete from Valkey each key that starts with project-permissions-, and each user-<user id> key."));
+        return;
+    }
+    let cleared = r.context.runner.run(
+        &compose(
+            &r.install.folder,
+            env,
+            &words(&[
+                "exec",
+                "-T",
+                "-e",
+                &format!("RESTORE_VALKEY_DB={database}"),
+                "valkey",
+                "sh",
+                "-s",
+            ]),
+        )
+        .stdin(Input::Bytes(CLEAR_PERMISSION_CACHES.as_bytes().to_vec())),
+    );
+    console.relay(&cleared.stderr);
+    if cleared.succeeded() {
+        let count = cleared.stdout.trim();
+        console.say(&format!(
+            "Cleared {} cached permission sets.",
+            if count.is_empty() { "0" } else { count }
+        ));
+    } else {
+        console.say("Valkey did not answer, so the cached permissions were not cleared. They expire on their own within a day. To clear them sooner, delete from Valkey each key that starts with project-permissions-, and each user-<user id> key.");
+    }
+}
+
+/// OneUptime did not start on the restored data: the database before put back.
+async fn not_started(
+    r: &mut Restore<'_, '_>,
+    code: i32,
+    live_exists: bool,
+    restored: &str,
+    aside: &str,
+    console: &mut Console<'_>,
+) -> i32 {
+    let live = r.target.name.clone();
+    console.warn("");
+    console.warn(&format!("Restore failed at: {}.", r.step));
+    console.warn(&format!("OneUptime did not start on the restored data (exit status {code}): the output above says why."));
+    if !live_exists {
+        console.warn(&format!("{live} is the restored database: there was none before it. Run npm run doctor to see why OneUptime does not start."));
+        return 1;
+    }
+    let running = r.running_services();
+    if !running.is_empty() {
+        let mut stop = vec!["stop".to_string()];
+        stop.extend(running);
+        let _ = r
+            .context
+            .runner
+            .run(&compose(&r.install.folder, &r.install.env, &stop).stdout(Output::Inherit));
+    }
+    if !r.switch(&live, aside, restored) {
+        console.warn(&format!("The database from before the restore could not be put back: it is kept as {aside}, and {live} is the restored one. Run npm run doctor."));
+        return 1;
+    }
+    if let Some(part) = r
+        .clickhouse
+        .as_ref()
+        .filter(|part| part.state == "switched")
+    {
+        if switch_back(
+            &part.ch,
+            r.context.runner,
+            &part.live,
+            &part.restored,
+            &part.aside,
+            &part.views,
+        )
+        .await
+        {
+            let _ = fs::remove_file(&part.views);
+            console.warn(&format!("ClickHouse's {} from before the restore is back too, with its views. The restored one is kept as {}.", part.live, part.restored));
+        } else {
+            Restore::clickhouse_stuck(part, console);
+        }
+    }
+    clear_caches(r, console);
+    r.start_stopped(console);
+    console.warn(&format!("The database from before the restore is back as {live}, and OneUptime was started on it. The restored one is kept as {restored}. Run npm run doctor to see why OneUptime did not start on it."));
+    1
+}
+
+/// `oneuptime restore` on this server's terminal.
+pub async fn main(args: &RestoreArgs) -> i32 {
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let mut input = std::io::stdin().lock();
+    let mut console = Console::new(&mut out, &mut err, &mut input);
+    run(args, &Context::of_this_server(), &mut console).await
+}

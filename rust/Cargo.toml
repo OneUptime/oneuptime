@@ -34,6 +34,7 @@ members = [
     "crates/ou-mcp",
     "crates/ou-markdown",
     "crates/ou-notifications",
+    "crates/ou-ops",
     "crates/ou-domain-core",
     "crates/ou-domain-incidents",
     "crates/ou-domain-platform",
@@ -143,6 +144,7 @@ ou-i18n = { version = "18.7.0", path = "crates/ou-i18n" }
 ou-jobs = { version = "18.7.0", path = "crates/ou-jobs" }
 ou-markdown = { version = "18.7.0", path = "crates/ou-markdown" }
 ou-mcp = { version = "18.7.0", path = "crates/ou-mcp" }
+ou-ops = { version = "18.7.0", path = "crates/ou-ops" }
 ou-probe = { version = "18.7.0", path = "crates/ou-probe" }
 ou-runbook = { version = "18.7.0", path = "crates/ou-runbook" }
 ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }

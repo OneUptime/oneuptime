@@ -1,0 +1,28 @@
+[package]
+name = "ou-ops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "oneuptime init, doctor, backup and restore: what a self-hoster runs on a Docker Compose install, ported from Scripts/Install."
+
+[lints]
+workspace = true
+
+[dependencies]
+aws-lc-rs.workspace = true
+base64.workspace = true
+chrono.workspace = true
+clap.workspace = true
+hex.workspace = true
+ou-http-kit.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+ou-testkit.workspace = true
+regex-automata.workspace = true
+tempfile.workspace = true
