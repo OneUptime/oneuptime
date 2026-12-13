@@ -13,8 +13,7 @@ use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::oidc::{OidcHttpFetcher, OidcHttpResponse};
 use ou_auth::passkeys::InMemoryChallengeStore;
 use ou_auth::router::{
-    build_identity_router, IdentityAppState, InMemoryIdentityStore, PrivateResourceKind,
-    PrivateUserRecord, UserRecord,
+    build_identity_router, IdentityAppState, PrivateResourceKind, PrivateUserRecord, UserRecord,
 };
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use serde_json::Value;
@@ -49,7 +48,7 @@ impl OidcHttpFetcher for NoFetcher {
 pub struct App {
     pub router: axum::Router,
     pub state: Arc<IdentityAppState>,
-    pub store: Arc<InMemoryIdentityStore>,
+    pub store: Arc<ou_auth::testing::TwinStore>,
     pub challenges: Arc<InMemoryChallengeStore>,
 }
 
@@ -59,7 +58,7 @@ impl App {
     }
 
     pub fn with_config(cfg: AuthConfig) -> Result<Self, Box<dyn std::error::Error>> {
-        let store = Arc::new(InMemoryIdentityStore::new());
+        let store = ou_auth::testing::store(&cfg);
         let challenges = Arc::new(InMemoryChallengeStore::new());
         let state = Arc::new(IdentityAppState::new(
             cfg,

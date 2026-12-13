@@ -271,7 +271,6 @@ async fn project_sign_in(
 
 /// OIDC.ts: the token names the issuer the provider's administrator
 /// configured, exactly as written, on top of its discovery document's.
-#[tokio::test]
 async fn a_token_names_the_issuer_its_provider_was_configured_with() -> TestResult {
     let idp = Arc::new(Provider::default());
     let es256 = Es256::new(&idp)?;
@@ -298,7 +297,6 @@ async fn a_token_names_the_issuer_its_provider_was_configured_with() -> TestResu
 
 /// OIDC.ts: a provider without its discovery address, issuer, client ID
 /// or secret signs nobody in.
-#[tokio::test]
 async fn a_provider_set_up_only_in_part_signs_nobody_in() -> TestResult {
     let idp = Arc::new(Provider::default());
     let es256 = Es256::new(&idp)?;
@@ -336,7 +334,6 @@ async fn a_provider_set_up_only_in_part_signs_nobody_in() -> TestResult {
 
 /// RemoteJwtVerifier: Continue with Google and Sign in with Microsoft take
 /// only a token signed with RS256 by the key it names.
-#[tokio::test]
 async fn google_and_microsoft_take_rs256_tokens_by_the_key_they_name() -> TestResult {
     let idp = Arc::new(Provider::default());
     let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
@@ -432,3 +429,9 @@ async fn google_and_microsoft_take_rs256_tokens_by_the_key_they_name() -> TestRe
     }
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    a_token_names_the_issuer_its_provider_was_configured_with,
+    a_provider_set_up_only_in_part_signs_nobody_in,
+    google_and_microsoft_take_rs256_tokens_by_the_key_they_name,
+);

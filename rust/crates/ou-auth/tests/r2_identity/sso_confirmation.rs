@@ -97,7 +97,6 @@ fn new_account_claim(
 /// email" for every address and never carries it. Before, the answer
 /// carried a token that, posted back, let whoever held the provider's
 /// assertion confirm in the account owner's place.
-#[tokio::test]
 async fn a_cloud_sign_in_mails_the_link_and_never_answers_it() -> TestResult {
     let app = App::cloud()?;
     let idp = Idp::new()?;
@@ -181,7 +180,6 @@ async fn a_cloud_sign_in_mails_the_link_and_never_answers_it() -> TestResult {
 
 /// A blocked account and a OneUptime administrator get the same answer,
 /// and no email.
-#[tokio::test]
 async fn blocked_and_administrator_accounts_get_the_answer_and_no_email() -> TestResult {
     let app = App::cloud()?;
     let idp = Idp::new()?;
@@ -204,7 +202,6 @@ async fn blocked_and_administrator_accounts_get_the_answer_and_no_email() -> Tes
 
 /// At most one email per account and project, and per new address and
 /// project, in five minutes (`takeEmailSlot`).
-#[tokio::test]
 async fn one_email_per_account_and_project_in_five_minutes() -> TestResult {
     let app = App::cloud()?;
     let idp = Idp::new()?;
@@ -221,14 +218,15 @@ async fn one_email_per_account_and_project_in_five_minutes() -> TestResult {
         let (status, _, _) = app.saml_sign_in(&idp, email).await?;
         assert_eq!(status, StatusCode::OK);
     }
-    let sent: Vec<String> = app.outbox().await?.into_iter().map(|m| m.to).collect();
+    // The emails are sent after the answers, in no set order.
+    let mut sent: Vec<String> = app.outbox().await?.into_iter().map(|m| m.to).collect();
+    sent.sort();
     assert_eq!(sent, vec!["ada@example.com", "new@example.com"]);
     Ok(())
 }
 
 /// A failure while asking (here, the store that keeps the five-minute
 /// slots) sends nothing and reaches no answer: Node logs it.
-#[tokio::test]
 async fn a_failure_while_asking_sends_nothing() -> TestResult {
     let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
     config.is_billing_enabled = true;
@@ -250,7 +248,6 @@ async fn a_failure_while_asking_sends_nothing() -> TestResult {
 
 /// The account's link is checked in Node's order, and each refusal ends on
 /// Node's page; only a confirmation spends it.
-#[tokio::test]
 async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
     let app = App::new()?;
     let idp = Idp::new()?;
@@ -388,7 +385,6 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
 /// An OIDC provider's link confirms the same way, and continues to its own
 /// sign-in; an account already in the project joins no team again, and an
 /// unverified one is verified by the link.
-#[tokio::test]
 async fn an_oidc_providers_link_confirms_too() -> TestResult {
     let app = App::new()?;
     app.store
@@ -433,7 +429,6 @@ async fn an_oidc_providers_link_confirms_too() -> TestResult {
 /// An address with no account gets a signed claim instead of a stored
 /// token: it sets the account up, works until it expires, and is read only
 /// for its own kind, project and provider.
-#[tokio::test]
 async fn an_address_with_no_account_confirms_with_a_signed_claim() -> TestResult {
     let app = App::cloud()?;
     let idp = Idp::new()?;
@@ -530,7 +525,6 @@ async fn an_address_with_no_account_confirms_with_a_signed_claim() -> TestResult
 /// spends it: only the first lets the account in, as Node's `deleteOneBy`
 /// answering 1 lets only one in. And teams removed between the checks and
 /// the join leave none to add the account to.
-#[tokio::test]
 async fn a_link_spent_since_it_was_checked_is_one_already_used() -> TestResult {
     let app = App::new()?;
     let idp = Idp::new()?;
@@ -557,8 +551,10 @@ async fn a_link_spent_since_it_was_checked_is_one_already_used() -> TestResult {
         stored_link(&app, "lin@example.com", "saml", PROVIDER, in_an_hour).await?;
     let checked = check_link(&app.state, &token, &signature, "saml", PROJECT, PROVIDER).await?;
     let checked = checked.map_err(|o| format!("{o:?}"))?;
+    // The project's teams are now another, and none of the provider's.
+    let another_team = "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a".to_string();
     app.store
-        .seed_project(PROJECT, vec!["a-new-team".to_string()], Some(10));
+        .seed_project(PROJECT, vec![another_team], Some(10));
     let outcome = spend_and_join(&app.state, checked).await?;
     assert_eq!(outcome, ProjectSsoConfirmationOutcome::NoDefaultTeams);
     Ok(())
@@ -566,7 +562,6 @@ async fn a_link_spent_since_it_was_checked_is_one_already_used() -> TestResult {
 
 /// A server with no mail delivery set up sends nothing, and says so in its
 /// log without the link; the stored link names its account, not its token.
-#[tokio::test]
 async fn a_server_that_cannot_email_sends_nothing() -> TestResult {
     let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
     config.is_billing_enabled = true;
@@ -599,7 +594,6 @@ async fn a_server_that_cannot_email_sends_nothing() -> TestResult {
 /// list, which reads as no text, so the link is not valid and stays unspent;
 /// a body that is neither a form nor JSON has no fields; a JSON body that
 /// does not parse is refused.
-#[tokio::test]
 async fn a_posted_form_is_read_as_express_reads_it() -> TestResult {
     let app = App::new()?;
     let idp = Idp::new()?;
@@ -654,3 +648,16 @@ async fn a_posted_form_is_read_as_express_reads_it() -> TestResult {
     assert_eq!(page_of(page)?["title"], "Single sign-on confirmed.");
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    a_cloud_sign_in_mails_the_link_and_never_answers_it,
+    blocked_and_administrator_accounts_get_the_answer_and_no_email,
+    one_email_per_account_and_project_in_five_minutes,
+    a_failure_while_asking_sends_nothing,
+    an_accounts_link_is_checked_as_node_checks_it,
+    an_oidc_providers_link_confirms_too,
+    an_address_with_no_account_confirms_with_a_signed_claim,
+    a_link_spent_since_it_was_checked_is_one_already_used,
+    a_server_that_cannot_email_sends_nothing,
+    a_posted_form_is_read_as_express_reads_it,
+);

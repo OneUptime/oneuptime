@@ -65,7 +65,6 @@ fn message(text: &str) -> Value {
     json!({ "message": text })
 }
 
-#[tokio::test]
 async fn a_new_and_a_taken_address_get_the_same_answer() -> TestResult {
     let app = App::cloud()?;
     app.store
@@ -85,7 +84,6 @@ async fn a_new_and_a_taken_address_get_the_same_answer() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_new_address_gets_an_unverified_account_and_its_welcome() -> TestResult {
     let app = App::cloud()?;
     let (status, _, _) = app
@@ -143,7 +141,6 @@ async fn a_new_address_gets_an_unverified_account_and_its_welcome() -> TestResul
     Ok(())
 }
 
-#[tokio::test]
 async fn a_taken_address_is_told_someone_tried_to_sign_up_with_it() -> TestResult {
     let app = App::cloud()?;
     let before = user("ada@example.com", "Existing-Password-1")?;
@@ -168,7 +165,6 @@ async fn a_taken_address_is_told_someone_tried_to_sign_up_with_it() -> TestResul
     Ok(())
 }
 
-#[tokio::test]
 async fn an_unclaimed_account_gets_its_link_to_finish_setting_up() -> TestResult {
     let app = App::cloud()?;
     let mut invited = user("ada+ops@example.com", "unused")?;
@@ -202,7 +198,6 @@ async fn an_unclaimed_account_gets_its_link_to_finish_setting_up() -> TestResult
     Ok(())
 }
 
-#[tokio::test]
 async fn a_self_hosted_server_still_signs_a_new_account_in_at_once() -> TestResult {
     let app = App::new()?;
     let (status, _, answer) = app
@@ -215,7 +210,6 @@ async fn a_self_hosted_server_still_signs_a_new_account_in_at_once() -> TestResu
     Ok(())
 }
 
-#[tokio::test]
 async fn a_verification_link_works_while_it_is_live_and_for_its_account() -> TestResult {
     let app = App::cloud()?;
     let mut account = user("ada@example.com", &password())?;
@@ -265,11 +259,11 @@ async fn a_verification_link_works_while_it_is_live_and_for_its_account() -> Tes
         .await?;
     assert_eq!((status, answer), refused(invalid));
 
-    let someone_else = link(
-        "8e9f0a1b-2c3d-4e5f-9a6b-7c8d9e0f1a2b",
-        "ada@example.com",
-        live,
-    );
+    // Another account's link to change its address to Ada's.
+    let mut grace = user("grace@example.com", &password())?;
+    grace.id = "8e9f0a1b-2c3d-4e5f-9a6b-7c8d9e0f1a2b".to_string();
+    let grace = app.store.upsert_user(grace).await?;
+    let someone_else = link(&grace.id, "ada@example.com", live);
     app.store
         .save_email_verification_token(someone_else)
         .await?;
@@ -288,7 +282,6 @@ async fn a_verification_link_works_while_it_is_live_and_for_its_account() -> Tes
     Ok(())
 }
 
-#[tokio::test]
 async fn signing_in_before_verifying_mails_a_fresh_link() -> TestResult {
     let app = App::cloud()?;
     let mut account = user("ada@example.com", &password())?;
@@ -330,7 +323,6 @@ async fn signing_in_before_verifying_mails_a_fresh_link() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_link_is_resent_for_no_address_alone() -> TestResult {
     let app = App::cloud()?;
     let mut account = user("ada@example.com", &password())?;
@@ -354,7 +346,6 @@ async fn a_link_is_resent_for_no_address_alone() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_nothing() -> TestResult
 {
     let app = App::cloud()?;
@@ -378,3 +369,15 @@ async fn a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_not
         .is_none());
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    a_new_and_a_taken_address_get_the_same_answer,
+    a_new_address_gets_an_unverified_account_and_its_welcome,
+    a_taken_address_is_told_someone_tried_to_sign_up_with_it,
+    an_unclaimed_account_gets_its_link_to_finish_setting_up,
+    a_self_hosted_server_still_signs_a_new_account_in_at_once,
+    a_verification_link_works_while_it_is_live_and_for_its_account,
+    signing_in_before_verifying_mails_a_fresh_link,
+    a_link_is_resent_for_no_address_alone,
+    a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_nothing,
+);

@@ -856,6 +856,25 @@ impl std::fmt::Debug for OidcCallbackOutcome {
     }
 }
 
+/// The provider's discovery document, fetched from its `discoveryURL` as
+/// openid-client's `Issuer.discover` does (SSRF-guarded by `fetcher`).
+pub async fn discover_oidc_provider(
+    fetcher: &dyn OidcHttpFetcher,
+    discovery_url: &str,
+) -> Result<OidcDiscoveryDocument, AuthError> {
+    let disc_resp = fetcher
+        .fetch(Method::GET, discovery_url, HeaderMap::new(), None)
+        .await?;
+    if !(200..300).contains(&disc_resp.status) {
+        return Err(AuthError::BadData(format!(
+            "OIDC discovery failed with HTTP {}.",
+            disc_resp.status
+        )));
+    }
+    serde_json::from_slice(&disc_resp.body)
+        .map_err(|_| AuthError::BadData("Invalid OIDC discovery JSON document.".to_string()))
+}
+
 /// Executes OIDC discovery, code exchange, strict asymmetric ID token verification, and userinfo lookup.
 #[allow(clippy::too_many_arguments)]
 pub async fn complete_oidc_code_exchange(
@@ -871,17 +890,7 @@ pub async fn complete_oidc_code_exchange(
     now: Option<DateTime<Utc>>,
 ) -> Result<OidcCallbackOutcome, AuthError> {
     // 1. Discovery (SSRF-guarded)
-    let disc_resp = fetcher
-        .fetch(Method::GET, discovery_url, HeaderMap::new(), None)
-        .await?;
-    if !(200..300).contains(&disc_resp.status) {
-        return Err(AuthError::BadData(format!(
-            "OIDC discovery failed with HTTP {}.",
-            disc_resp.status
-        )));
-    }
-    let discovery: OidcDiscoveryDocument = serde_json::from_slice(&disc_resp.body)
-        .map_err(|_| AuthError::BadData("Invalid OIDC discovery JSON document.".to_string()))?;
+    let discovery = discover_oidc_provider(fetcher, discovery_url).await?;
 
     let allowed_algs = resolve_allowed_id_token_algorithms(
         discovery.id_token_signing_alg_values_supported.as_deref(),

@@ -20,7 +20,6 @@ const ELSEWHERE: &str = "https://elsewhere.example.com";
 /// same assertion signs in once the provider's Issuer URL is the one it
 /// names. Before, the Issuer was never compared, so any issuer the
 /// certificate's holder named was taken.
-#[tokio::test]
 async fn an_assertion_from_another_issuer_is_refused_in_every_scope() -> TestResult {
     let app = App::new()?;
     let idp = Idp::new()?;
@@ -108,3 +107,5 @@ async fn an_assertion_from_another_issuer_is_refused_in_every_scope() -> TestRes
     }
     Ok(())
 }
+
+ou_auth::twin_tests!(an_assertion_from_another_issuer_is_refused_in_every_scope,);

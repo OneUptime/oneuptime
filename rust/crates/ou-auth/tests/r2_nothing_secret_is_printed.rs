@@ -9,12 +9,14 @@ use ou_auth::oidc::{
     OidcAuthParameters, OidcCallbackOutcome, OidcStateCookiePayload, ProviderEmailVerification,
 };
 use ou_auth::passkeys::MobilePasskeyExchangeRequest;
+use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::store::{
     GlobalAuthSettings, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
     PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord, ResellerRecord,
     TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
 };
 use ou_auth::{AuthConfig, HttpProtocol};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 /// A secret no output should contain.
 const SECRET: &str = "never-print-this-secret-9b2e4a";
@@ -267,5 +269,18 @@ fn nothing_secret_is_printed() {
     assert_eq!(
         format!("{store:?}"),
         "InMemoryIdentityStore { users: 0, sessions: 0, invitations: 1, .. }"
+    );
+}
+
+/// The store over Node's tables holds the encryption secret and the first
+/// sign-up's token, and prints neither, nor its pool.
+#[tokio::test]
+async fn the_postgres_store_prints_no_secret() {
+    let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new());
+    let config = AuthConfig::new("oneuptime.example", HttpProtocol::Https, SECRET);
+    let store = PgIdentityStore::new(pool, &config).with_first_account_setup_token(Some(secret()));
+    assert_eq!(
+        format!("{store:?}"),
+        r#"PgIdentityStore { host: "oneuptime.example", protocol: Https, .. }"#
     );
 }

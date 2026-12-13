@@ -145,7 +145,6 @@ async fn reset(
     Ok((status, answer))
 }
 
-#[tokio::test]
 async fn a_reset_link_is_emailed_and_kept_only_as_its_hash() -> TestResult {
     let app = App::new()?;
     let cases = [
@@ -201,7 +200,6 @@ async fn a_reset_link_is_emailed_and_kept_only_as_its_hash() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_reset_link_works_once_while_it_is_live_and_for_its_own_page() -> TestResult {
     let app = App::new()?;
     let invalid =
@@ -282,7 +280,6 @@ async fn sign_in_with_link(
     Ok((status, answer))
 }
 
-#[tokio::test]
 async fn a_status_page_sign_in_link_is_kept_as_its_hash_and_works_once() -> TestResult {
     let app = App::new()?;
     let kind = PrivateResourceKind::StatusPage;
@@ -347,7 +344,6 @@ async fn a_status_page_sign_in_link_is_kept_as_its_hash_and_works_once() -> Test
     Ok(())
 }
 
-#[tokio::test]
 async fn a_status_page_offers_sign_in_links_only_when_turned_on() -> TestResult {
     let app = App::new()?;
     let kind = PrivateResourceKind::StatusPage;
@@ -424,7 +420,6 @@ async fn send(
     Ok((status, answer, cached))
 }
 
-#[tokio::test]
 async fn dashboard_and_form_sign_ins_refuse_what_their_own_page_did_not_send() -> TestResult {
     let app = App::new()?;
     let json_type = "application/json";
@@ -503,7 +498,6 @@ async fn dashboard_and_form_sign_ins_refuse_what_their_own_page_did_not_send() -
     Ok(())
 }
 
-#[tokio::test]
 async fn an_http2_request_names_its_host_in_its_authority() -> TestResult {
     let app = App::new()?;
     let kind = PrivateResourceKind::Dashboard;
@@ -533,3 +527,12 @@ async fn an_http2_request_names_its_host_in_its_authority() -> TestResult {
     }
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    a_reset_link_is_emailed_and_kept_only_as_its_hash,
+    a_reset_link_works_once_while_it_is_live_and_for_its_own_page,
+    a_status_page_sign_in_link_is_kept_as_its_hash_and_works_once,
+    a_status_page_offers_sign_in_links_only_when_turned_on,
+    dashboard_and_form_sign_ins_refuse_what_their_own_page_did_not_send,
+    an_http2_request_names_its_host_in_its_authority,
+);

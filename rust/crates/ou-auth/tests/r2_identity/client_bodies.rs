@@ -63,7 +63,6 @@ fn is_signed_in(body: &Value) -> bool {
         .is_some_and(|token| !token.is_empty())
 }
 
-#[tokio::test]
 async fn every_client_signs_in_with_what_it_sends() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -84,7 +83,6 @@ async fn every_client_signs_in_with_what_it_sends() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_password_is_read_as_it_was_typed() -> TestResult {
     let app = App::new()?;
     let spaced = format!(" {} ", password());
@@ -104,7 +102,6 @@ async fn a_password_is_read_as_it_was_typed() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_field_holds_text_or_its_own_type_and_nothing_else() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -125,7 +122,6 @@ async fn a_field_holds_text_or_its_own_type_and_nothing_else() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn sign_up_reads_the_registration_form() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -161,7 +157,6 @@ async fn sign_up_reads_the_registration_form() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn reset_and_sign_in_links_are_asked_for_and_used_with_typed_fields() -> TestResult {
     let app = App::new()?;
     app.store.upsert_user(user(ADA, &password())?).await?;
@@ -204,7 +199,6 @@ async fn reset_and_sign_in_links_are_asked_for_and_used_with_typed_fields() -> T
     Ok(())
 }
 
-#[tokio::test]
 async fn the_verification_page_sends_its_token_as_an_object_id() -> TestResult {
     let app = App::new()?;
     let mut account = user(ADA, &password())?;
@@ -263,7 +257,6 @@ async fn seed_private_user(
     Ok(())
 }
 
-#[tokio::test]
 async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -317,7 +310,6 @@ async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_dashboard_or_form_sign_in_reads_text_alone() -> TestResult {
     let app = App::new()?;
     let spaced = format!("{} ", password());
@@ -378,7 +370,6 @@ async fn seed_two_factor_account(
     Ok(id)
 }
 
-#[tokio::test]
 async fn second_steps_read_their_codes_by_the_names_the_clients_send() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -430,7 +421,6 @@ async fn second_steps_read_their_codes_by_the_names_the_clients_send() -> TestRe
     Ok(())
 }
 
-#[tokio::test]
 async fn an_enrolment_reads_its_code_by_the_name_the_clients_send() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -575,7 +565,6 @@ impl SecurityKey {
     }
 }
 
-#[tokio::test]
 async fn a_security_key_is_set_up_and_signs_in_with_what_the_browser_answers() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -614,3 +603,17 @@ async fn a_security_key_is_set_up_and_signs_in_with_what_the_browser_answers() -
     assert!(is_signed_in(&answer), "{answer}");
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    every_client_signs_in_with_what_it_sends,
+    a_password_is_read_as_it_was_typed,
+    a_field_holds_text_or_its_own_type_and_nothing_else,
+    sign_up_reads_the_registration_form,
+    reset_and_sign_in_links_are_asked_for_and_used_with_typed_fields,
+    the_verification_page_sends_its_token_as_an_object_id,
+    a_status_page_reads_what_its_sign_in_pages_send,
+    a_dashboard_or_form_sign_in_reads_text_alone,
+    second_steps_read_their_codes_by_the_names_the_clients_send,
+    an_enrolment_reads_its_code_by_the_name_the_clients_send,
+    a_security_key_is_set_up_and_signs_in_with_what_the_browser_answers,
+);

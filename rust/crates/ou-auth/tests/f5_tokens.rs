@@ -1,10 +1,7 @@
 //! Token signing keys, password verification under a rotated secret, purpose
 //! bound JWTs and the session cookies, as `crypto_tokens` offers them.
 
-mod f5_common;
-
 use chrono::{Duration, TimeZone, Utc};
-use f5_common::TestResult;
 use ou_auth::crypto_tokens::{
     build_user_session_cookies, cookie_names, DashboardPrivateUserSessionClaims, DecodeOptions,
     FormPrivateUserSessionClaims, JsonWebToken, JsonWebTokenPurpose, PasswordHash, TokenSigningKey,
@@ -12,6 +9,8 @@ use ou_auth::crypto_tokens::{
 };
 use ou_auth::{AuthError, HttpProtocol};
 use serde_json::{json, Map, Value};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const DASHBOARD: &str = "1f6b0c2d-3e4a-4b5c-8d6e-7f8091a2b3c4";
 const FORM: &str = "2a7c1d3e-4f5b-4c6d-9e7f-8091a2b3c4d5";

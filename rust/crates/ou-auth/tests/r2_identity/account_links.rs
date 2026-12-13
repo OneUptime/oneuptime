@@ -41,7 +41,6 @@ fn message(text: &str) -> Value {
     json!({ "message": text })
 }
 
-#[tokio::test]
 async fn a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day() -> TestResult {
     let app = App::new()?;
     app.store
@@ -113,7 +112,6 @@ async fn a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day() -> T
     Ok(())
 }
 
-#[tokio::test]
 async fn an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing() -> TestResult {
     let app = App::new()?;
     let mut invited = user("invited@example.com", "unused")?;
@@ -164,7 +162,6 @@ async fn an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing(
     Ok(())
 }
 
-#[tokio::test]
 async fn a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once() -> TestResult {
     let app = App::new()?;
     let mut ada = user("ada@example.com", "Ada-Password-1")?;
@@ -249,7 +246,6 @@ async fn a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once() -> TestRe
     Ok(())
 }
 
-#[tokio::test]
 async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResult {
     let app = App::new()?;
     let secret = generate_totp_secret();
@@ -315,3 +311,10 @@ async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResul
     assert_eq!(app.post(step, right).await?.0, StatusCode::BAD_REQUEST);
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day,
+    an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing,
+    a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once,
+    a_sign_in_link_is_spent_only_once_its_second_step_passes,
+);

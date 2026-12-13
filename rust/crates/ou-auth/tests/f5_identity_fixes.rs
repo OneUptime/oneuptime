@@ -16,12 +16,12 @@ use ou_auth::router::{
 };
 use ou_auth::{AuthConfig, HttpProtocol};
 use serde_json::json;
+use uuid::Uuid;
 
 /// Node's forgot-password and send-magic-link answer every address with the
 /// same empty success and mail the token (`Authentication.ts`,
 /// `StatusPageAuthentication.ts`); a sign-up's verification token goes to the
 /// inbox too. A token in the answer lets anyone take over the account.
-#[tokio::test]
 async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> TestResult {
     let app = App::new()?;
     app.store
@@ -188,7 +188,6 @@ const NODE_BACKUP_CODE_HASH: &str =
 
 /// A code Node issued (and hashed) signs in once, typed as the user reads it
 /// off the list Node showed (`7KQ2M-Z9XA4`, any case), and never again.
-#[tokio::test]
 async fn backup_codes_node_issued_sign_in_once() -> TestResult {
     let app = App::new()?;
     let mut account = user("backup@example.com", "Backup-Password-1")?;
@@ -290,7 +289,6 @@ fn sha256_totp(
 /// Node's `TotpAuth.verifyToken` takes a code from three steps either side
 /// of now (`TotpValidationWindow`), computed with SHA-1 or SHA-256
 /// (`SupportedTotpAlgorithms`), and reads only its digits ("123 456").
-#[tokio::test]
 async fn authenticator_codes_are_taken_as_node_takes_them() -> TestResult {
     use ou_auth::crypto_tokens::generate_totp_code;
     let app = App::new()?;
@@ -396,7 +394,6 @@ fn authenticator_codes_match_otpauth_within_three_steps() -> TestResult {
 /// password as Node keeps it (`Reseller.password`) compared in constant
 /// time, the partner's token answered as `access` and good for a year, and
 /// every wrong answer the same refusal.
-#[tokio::test]
 async fn a_reseller_signs_in_as_node_answers_it() -> TestResult {
     use ou_auth::crypto_tokens::{DecodeOptions, JsonWebToken, JsonWebTokenPurpose};
     let app = App::new()?;
@@ -470,7 +467,6 @@ async fn a_reseller_signs_in_as_node_answers_it() -> TestResult {
 /// invitation, `/signup` makes a new account). Redeeming one for an address
 /// that already has an account must not replace that account's password and
 /// sign the holder in as it.
-#[tokio::test]
 async fn an_invitation_never_takes_over_an_existing_account() -> TestResult {
     let app = App::new()?;
     let mut admin = user("admin@example.com", "Admin-Password-1")?;
@@ -520,9 +516,14 @@ async fn an_invitation_never_takes_over_an_existing_account() -> TestResult {
 /// purpose and the project, and the project - as the mailbox's consent, on
 /// OneUptime Cloud only, and spends it (`InvitationSsoSignIn.confirm`). An
 /// invitation's own token, which the route took before, is no such link.
-#[tokio::test]
 async fn an_invitation_sso_sign_in_is_answered_alike_and_takes_only_a_signed_link() -> TestResult {
     const PROJECT: &str = "5f1c1b9e-6a0e-4a8e-9d55-0b6c8a3e2f10";
+    // Each server's invitation, in a database the two may share.
+    const LIVE_INVITATIONS: [&str; 2] = [
+        "1e2f3a4b-5c6d-4e7f-8a9b-0c1d2e3f4a5b",
+        "2f3a4b5c-6d7e-4f8a-9b0c-1d2e3f4a5b6c",
+    ];
+    const EMAILS: [&str; 2] = ["live@example.com", "live.too@example.com"];
 
     let mut hosted = AuthConfig::new(f5_common::HOST, HttpProtocol::Https, f5_common::SECRET);
     hosted.is_billing_enabled = true;
@@ -530,36 +531,42 @@ async fn an_invitation_sso_sign_in_is_answered_alike_and_takes_only_a_signed_lin
     let self_hosted = App::new()?;
 
     let mut links = Vec::new();
-    for app in [&cloud, &self_hosted] {
+    for ((app, invitation), email) in [&cloud, &self_hosted]
+        .into_iter()
+        .zip(LIVE_INVITATIONS)
+        .zip(EMAILS)
+    {
         app.store.seed_project_managing_sign_in_with_sso(PROJECT);
         app.store.seed_oidc_provider(project_oidc_provider(PROJECT));
-        let mut account = user("live@example.com", "Account-Password-1")?;
+        let mut account = user(email, "Account-Password-1")?;
         account.is_email_verified = false;
         let account = app.store.upsert_user(account).await?;
         app.store.seed_invitation(InvitationRecord {
-            token: "live-invitation".to_string(),
+            token: invitation.to_string(),
             project_id: PROJECT.to_string(),
-            team_id: "team".to_string(),
-            email: "live@example.com".to_string(),
+            team_id: Uuid::new_v4().to_string(),
+            email: email.to_string(),
             accepted: false,
         });
         let page = mint_invitation_sso_sign_in_link(
             app.store.as_ref(),
             &app.state.config,
             &account.id,
-            "live@example.com",
+            email,
             PROJECT,
         )
         .await?;
-        links.push((account.id, link_of(&page)?));
+        links.push((invitation, account.id, link_of(&page)?));
     }
 
-    for (app, (account, (token, signature))) in [&cloud, &self_hosted].into_iter().zip(&links) {
+    for (app, (invitation, account, (token, signature))) in
+        [&cloud, &self_hosted].into_iter().zip(&links)
+    {
         let link = json!({ "token": token, "signature": signature, "projectId": PROJECT });
         for body in [
             json!({}),
-            json!({ "token": "live-invitation" }),
-            json!({ "invitationToken": "live-invitation", "projectId": PROJECT }),
+            json!({ "token": invitation }),
+            json!({ "invitationToken": invitation, "projectId": PROJECT }),
             json!({ "token": token, "projectId": PROJECT }),
             json!({ "token": token, "signature": "0".repeat(64), "projectId": PROJECT }),
             // Node reads the link from the top of the body, as the page sends it.
@@ -600,7 +607,7 @@ async fn an_invitation_sso_sign_in_is_answered_alike_and_takes_only_a_signed_lin
         );
         let invitation = app
             .store
-            .find_invitation("live-invitation")
+            .find_invitation(invitation)
             .await?
             .ok_or("no invitation")?;
         assert_eq!(invitation.accepted, is_cloud);
@@ -616,7 +623,6 @@ async fn an_invitation_sso_sign_in_is_answered_alike_and_takes_only_a_signed_lin
 
 /// Every way `InvitationSsoSignIn.confirm` ends, as Node reads the link and
 /// `SignUpInvitationUtil.confirmProjectSsoForAccount` the account.
-#[tokio::test]
 async fn an_invitation_link_confirms_only_what_node_confirms() -> TestResult {
     const PROJECT: &str = "5f1c1b9e-6a0e-4a8e-9d55-0b6c8a3e2f10";
     const UNMANAGED: &str = "7d3e2f1a-0b9c-4d8e-a7f6-5e4d3c2b1a09";
@@ -642,9 +648,9 @@ async fn an_invitation_link_confirms_only_what_node_confirms() -> TestResult {
                 .await?;
             for project in projects {
                 store.seed_invitation(InvitationRecord {
-                    token: format!("{name}-{project}"),
+                    token: Uuid::new_v4().to_string(),
                     project_id: (*project).to_string(),
-                    team_id: "team".to_string(),
+                    team_id: Uuid::new_v4().to_string(),
                     email: format!("{name}@example.com"),
                     accepted: false,
                 });
@@ -704,26 +710,33 @@ async fn an_invitation_link_confirms_only_what_node_confirms() -> TestResult {
         Outcome::LinkNotLive
     );
     let (expired_account, _, _) = invited("expired", &[PROJECT]).await?;
-    for (token, user_id, expires_at) in [
+    let (gone_account, _, _) = invited("gone", &[PROJECT]).await?;
+    for (token, account, expires_at) in [
         (
             "3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a",
-            expired_account.id.clone(),
+            &expired_account,
             Utc::now() - Duration::seconds(1),
         ),
         (
             "4e5f6a7b-8c9d-4e0f-9a1b-2c3d4e5f6a7b",
-            "no-such-account".to_string(),
+            &gone_account,
             Utc::now() + Duration::days(1),
         ),
     ] {
         app.store
             .save_email_verification_token(EmailVerificationTokenRecord {
                 token: token.to_string(),
-                user_id,
-                email: "expired@example.com".to_string(),
+                user_id: account.id.clone(),
+                email: account.email.clone(),
                 expires_at,
             })
             .await?;
+    }
+    app.store.remove_user(&gone_account.id);
+    for token in [
+        "3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a",
+        "4e5f6a7b-8c9d-4e0f-9a1b-2c3d4e5f6a7b",
+    ] {
         let signed = invitation_sso_sign_in_signature(key, token, PROJECT);
         assert_eq!(
             confirm(state, token, &signed, PROJECT).await,
@@ -733,7 +746,7 @@ async fn an_invitation_link_confirms_only_what_node_confirms() -> TestResult {
 
     // The account behind the link.
     let (mut moved, token, signature) = invited("moved", &[PROJECT]).await?;
-    moved.email = "elsewhere@example.com".to_string();
+    moved.email = "moved.away@example.com".to_string();
     app.store.upsert_user(moved).await?;
     assert_eq!(
         confirm(state, &token, &signature, PROJECT).await,
@@ -890,7 +903,7 @@ fn an_invitation_links_outcomes_read_as_nodes() {
 /// An enabled OIDC provider of `project`'s own.
 fn project_oidc_provider(project: &str) -> OidcProviderConfig {
     OidcProviderConfig {
-        id: format!("oidc-{project}"),
+        id: Uuid::new_v4().to_string(),
         owner_id: Some(project.to_string()),
         name: "Okta".to_string(),
         description: String::new(),
@@ -921,3 +934,13 @@ fn link_of(page: &str) -> Result<(String, String), Box<dyn std::error::Error>> {
         .ok_or("no link on the page")?;
     Ok((token.to_string(), signature.to_string()))
 }
+
+ou_auth::twin_tests!(
+    reset_sign_in_link_and_verification_tokens_reach_only_the_inbox,
+    backup_codes_node_issued_sign_in_once,
+    authenticator_codes_are_taken_as_node_takes_them,
+    a_reseller_signs_in_as_node_answers_it,
+    an_invitation_never_takes_over_an_existing_account,
+    an_invitation_sso_sign_in_is_answered_alike_and_takes_only_a_signed_link,
+    an_invitation_link_confirms_only_what_node_confirms,
+);

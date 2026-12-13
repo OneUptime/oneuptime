@@ -539,19 +539,22 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<Option<UserSessionRecord>, AuthError>;
     /// Lists non-revoked sessions for `user_id`.
     async fn list_user_sessions(&self, user_id: &str) -> Result<Vec<UserSessionRecord>, AuthError>;
-    /// Revokes a single session (if owned by `user_id`, or unconditionally when `user_id` is `None`).
+    /// Ends a live session (if owned by `user_id`, or whoever's it is when
+    /// `user_id` is `None`), as a sign-out ends it; `false` when there was
+    /// no such live session.
     async fn revoke_session(
         &self,
         session_id: &str,
         user_id: Option<&str>,
     ) -> Result<bool, AuthError>;
-    /// Revokes all active sessions of `user_id` except `except_session_id`.
+    /// Ends all live sessions of `user_id` but `except_session_id`, as a
+    /// sign-out ends them.
     async fn revoke_other_sessions(
         &self,
         user_id: &str,
         except_session_id: &str,
     ) -> Result<usize, AuthError>;
-    /// Revokes all active sessions of `user_id` (e.g. password reset).
+    /// Ends all live sessions of `user_id`, as a reset password ends them.
     async fn revoke_all_sessions(&self, user_id: &str) -> Result<usize, AuthError>;
     /// Keeps on session `session_id` the SAML sign-in that gave it.
     async fn record_session_saml_sign_in(
@@ -882,6 +885,18 @@ impl InMemoryIdentityStore {
         self.inner.write().is_account_store_down = is_down;
     }
 
+    /// Removes an account and nothing else that names it (for tests of
+    /// what is left behind by an account that is gone).
+    pub fn remove_user(&self, user_id: &str) {
+        self.inner.write().users.remove(user_id);
+    }
+
+    /// Removes a private user and nothing else that names them (for tests
+    /// of what is left behind by a person who is gone).
+    pub fn remove_private_user(&self, user_id: &str) {
+        self.inner.write().private_users.remove(user_id);
+    }
+
     /// Marks an existing session as recently re-authenticated (for WebAuthn registration tests).
     pub fn mark_session_reauthenticated(&self, session_id: &str) {
         if let Some(s) = self.inner.write().sessions.get_mut(session_id) {
@@ -1072,7 +1087,7 @@ impl IdentityStore for InMemoryIdentityStore {
             ));
         }
         if let Some(s) = guard.sessions.get_mut(session_id) {
-            if user_id.is_none_or(|uid| s.user_id == uid) {
+            if !s.is_revoked && user_id.is_none_or(|uid| s.user_id == uid) {
                 s.is_revoked = true;
                 return Ok(true);
             }

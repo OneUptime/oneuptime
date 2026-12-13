@@ -227,7 +227,6 @@ fn answers(xml: &str, id: &str, status: &str) -> bool {
 /// provider's sign-out only while "Sign Out of the Identity Provider Too"
 /// is on, with a Sign Out URL a browser may be sent to, an Issuer and a
 /// certificate, and only when the path names it and its project by UUIDs.
-#[tokio::test]
 async fn only_a_provider_that_signs_out_takes_a_sign_out() -> TestResult {
     let app = saml_app()?;
     let idp = Idp::new()?;
@@ -337,7 +336,6 @@ fn logout_response_xml(
 /// `SamlSingleLogout.readMessage` refuses it) ends nothing, and is answered
 /// with the page that says the identity provider did not confirm the
 /// sign-out: what it was cannot be told.
-#[tokio::test]
 async fn a_message_that_cannot_be_read_ends_nothing() -> TestResult {
     let (app, idp, sp, logout) = signed_in().await?;
     let request = STANDARD.encode(idp.logout_request(&sp, "_lo_both", MEMBER)?);
@@ -371,7 +369,6 @@ async fn a_message_that_cannot_be_read_ends_nothing() -> TestResult {
 /// sign-out of its other apps goes on (Node's `takeLogoutRequest`). Its
 /// RelayState goes back with the answer when it is 1 to 1024 characters
 /// (`relayStateToEcho`).
-#[tokio::test]
 async fn a_request_not_taken_is_answered_requester() -> TestResult {
     let (app, idp, sp, logout) = signed_in().await?;
     let unsigned = STANDARD.encode(idp.logout_request_xml(&sp, "_lo_unsigned", MEMBER)?);
@@ -443,7 +440,6 @@ async fn a_request_not_taken_is_answered_requester() -> TestResult {
 /// `LogoutRequest`, or one whose ID is missing, blank or longer than 256
 /// characters - ends nothing, and is answered with the page that says it
 /// was refused (Node's `peekRequestId`).
-#[tokio::test]
 async fn a_request_with_no_id_to_answer_is_refused_with_a_page() -> TestResult {
     let (app, idp, sp, logout) = signed_in().await?;
     let xml = idp.logout_request_xml(&sp, "_lo_id", MEMBER)?;
@@ -483,7 +479,6 @@ async fn a_request_with_no_id_to_answer_is_refused_with_a_page() -> TestResult {
 /// confirm it; one that does sends the browser to the sign-in page (Node's
 /// `takeLogoutResponse`). Neither ends a session: the browser's ended before
 /// it left.
-#[tokio::test]
 async fn only_a_response_that_confirms_our_sign_out_reaches_the_sign_in_page() -> TestResult {
     let (app, _idp, sp, logout) = signed_in().await?;
     let key = app
@@ -529,7 +524,6 @@ async fn only_a_response_that_confirms_our_sign_out_reaches_the_sign_in_page() -
 /// database is down - is answered `Responder`, so the identity provider
 /// knows the person was not signed out here (Node's `takeLogoutRequest`);
 /// once it can, the same person is signed out.
-#[tokio::test]
 async fn a_request_whose_sessions_cannot_be_ended_is_answered_responder() -> TestResult {
     let (app, idp, sp, logout) = signed_in().await?;
     app.store.simulate_session_revocation_outage(true);
@@ -556,3 +550,12 @@ async fn a_request_whose_sessions_cannot_be_ended_is_answered_responder() -> Tes
     assert_eq!(live_sessions(&app, MEMBER).await?, 0);
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    only_a_provider_that_signs_out_takes_a_sign_out,
+    a_message_that_cannot_be_read_ends_nothing,
+    a_request_not_taken_is_answered_requester,
+    a_request_with_no_id_to_answer_is_refused_with_a_page,
+    only_a_response_that_confirms_our_sign_out_reaches_the_sign_in_page,
+    a_request_whose_sessions_cannot_be_ended_is_answered_responder,
+);

@@ -116,7 +116,6 @@ async fn live_sessions(app: &App, email: &str) -> Result<usize, Box<dyn std::err
     Ok(app.store.list_user_sessions(&account.id).await?.len())
 }
 
-#[tokio::test]
 async fn a_providers_sign_out_ends_only_the_sessions_it_gave() -> TestResult {
     let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
     config.saml_signing_key = Some(SamlSigningKey::generate(HOST)?);
@@ -229,13 +228,13 @@ fn saml_app(is_billing_enabled: bool) -> Result<App, Box<dyn std::error::Error>>
     App::with_config(config)
 }
 
-#[tokio::test]
 async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     use ou_auth::router::{PrivateResourceConfig, PrivateResourceKind};
     use ou_auth::saml::GlobalSsoAttachment;
     const GLOBAL: &str = "8a3c7d9e-0f1b-4c2d-9e4f-5a6b7c8d9e01";
     const FULL: &str = "9b4d8e0f-1a2c-4d3e-8f5a-6b7c8d9e0f12";
     const FULL_SSO: &str = "0c5e9f1a-2b3d-4e4f-9a6b-7c8d9e0f1a23";
+    const FULL_TEAM: &str = "1d6f0a2b-3c4e-4f5a-8b7c-8d9e0f1a2b34";
     const STATUS_PAGE: &str = "1d6f0a2b-3c4e-4f5a-8b7c-8d9e0f1a2b34";
     const STATUS_PAGE_SSO: &str = "2e7a1b3c-4d5f-4a6b-9c8d-9e0f1a2b3c45";
     let app = saml_app(false)?;
@@ -291,9 +290,9 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
 
     // A project with no seat left lets no newcomer in.
     app.store
-        .seed_project(FULL, vec![TEAM.to_string()], Some(0));
+        .seed_project(FULL, vec![FULL_TEAM.to_string()], Some(0));
     app.store
-        .seed_saml_provider(provider(FULL_SSO, Some(FULL), &idp, &[TEAM]));
+        .seed_saml_provider(provider(FULL_SSO, Some(FULL), &idp, &[FULL_TEAM]));
     let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, FULL, FULL_SSO);
     let response = STANDARD.encode(idp.response(&sp, "newcomer@example.com")?);
     let acs = format!("/api/identity/idp-login/{FULL}/{FULL_SSO}");
@@ -375,7 +374,6 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
 /// as every other SAML route here holds it: a provider that is off, another
 /// project's, or a project's under the global route is answered with the
 /// page that says sign-out is not set up, and ends nothing.
-#[tokio::test]
 async fn a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project() -> TestResult {
     const OTHER_PROJECT: &str = "8a3c7d9e-0f1b-4c2d-be4f-5a6b7c8d9e0f";
     let app = saml_app(false)?;
@@ -432,3 +430,9 @@ async fn a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project() -
     assert_eq!(live_sessions(&app, "member@example.com").await?, 0);
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    a_providers_sign_out_ends_only_the_sessions_it_gave,
+    saml_sign_ins_reach_each_outcome,
+    a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project,
+);

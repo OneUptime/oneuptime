@@ -20,6 +20,7 @@ use ou_auth::{AuthError, HttpProtocol};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
+use uuid::Uuid;
 
 const ORIGIN: &str = "https://oneuptime.example.com";
 const PERSON: &str = "3c8e2f4a-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
@@ -46,7 +47,7 @@ impl Authenticator {
         cose.extend([0x22, 0x58, 0x20]);
         cose.extend(point.iter().skip(33));
         StoredWebAuthnCredential {
-            id: "f5-credential".to_string(),
+            id: Uuid::new_v4().to_string(),
             user_id: user_id.to_string(),
             credential_id: self.credential_id.clone(),
             public_key_cose_b64: URL_SAFE_NO_PAD.encode(cose),
@@ -124,7 +125,6 @@ async fn sign_in(
     Ok((status, answer))
 }
 
-#[tokio::test]
 async fn a_blocked_person_signs_in_with_no_passkey() -> TestResult {
     let app = App::new()?;
     let account = app
@@ -188,7 +188,6 @@ impl ChallengeStore for FullStore {
     }
 }
 
-#[tokio::test]
 async fn the_mobile_hand_off_refuses_what_it_cannot_keep_or_read() -> TestResult {
     let rp = RelyingPartyConfig::from_host(HttpProtocol::Https, HOST)?;
     let context = MobilePasskeyContext {
@@ -252,7 +251,6 @@ fn cose_keys_that_cannot_be_read_are_refused() {
     }
 }
 
-#[tokio::test]
 async fn options_name_each_keys_transports() -> TestResult {
     let rp = RelyingPartyConfig::from_host(HttpProtocol::Https, HOST)?;
     let store = InMemoryChallengeStore::new();
@@ -271,3 +269,9 @@ async fn options_name_each_keys_transports() -> TestResult {
     }
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    a_blocked_person_signs_in_with_no_passkey,
+    the_mobile_hand_off_refuses_what_it_cannot_keep_or_read,
+    options_name_each_keys_transports,
+);

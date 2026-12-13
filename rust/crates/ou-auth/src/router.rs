@@ -41,11 +41,12 @@ use crate::invitation_sso_sign_in;
 use crate::message_page;
 use crate::oidc::{
     build_oidc_authorization_url, build_oidc_state_cookie, complete_oidc_code_exchange,
-    evaluate_provider_sign_in_gate, is_valid_email, verify_oidc_state_cookie, ExistingProviderUser,
-    GoogleSignIn, MicrosoftSignIn, MobileSsoExchangeRequest, MobileSsoHandOff,
-    MobileSsoHandOffRequest, MobileSsoSignIn, OidcAuthParameters, OidcEmailVerificationGate,
-    OidcHttpFetcher, OidcScope, OidcStateCookiePayload, ProviderSignInAccountCheck,
-    ProviderSignInDecision, MOBILE_SSO_HAND_OFF_EXPIRED_ERROR, MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE,
+    discover_oidc_provider, evaluate_provider_sign_in_gate, is_valid_email,
+    verify_oidc_state_cookie, ExistingProviderUser, GoogleSignIn, MicrosoftSignIn,
+    MobileSsoExchangeRequest, MobileSsoHandOff, MobileSsoHandOffRequest, MobileSsoSignIn,
+    OidcAuthParameters, OidcEmailVerificationGate, OidcHttpFetcher, OidcScope,
+    OidcStateCookiePayload, ProviderSignInAccountCheck, ProviderSignInDecision,
+    MOBILE_SSO_HAND_OFF_EXPIRED_ERROR, MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE,
     OIDC_STATE_COOKIE_TTL_SECONDS,
 };
 use crate::passkeys::{
@@ -3589,6 +3590,16 @@ async fn start_oidc_redirect(
     if !provider.is_enabled {
         return Err(AuthError::BadData("OIDC provider is disabled.".to_string()));
     }
+    // Node keeps no authorization endpoint: it reads the provider's
+    // discovery document for it each time (`Issuer.discover`).
+    let endpoint = if provider.authorization_endpoint.is_empty() {
+        let fetcher = state.oidc_fetcher.as_ref();
+        discover_oidc_provider(fetcher, &provider.discovery_url)
+            .await?
+            .authorization_endpoint
+    } else {
+        provider.authorization_endpoint.clone()
+    };
     let params = OidcAuthParameters::generate();
     let is_mobile = query.get("mobile").map(String::as_str) == Some("true");
     let is_again = query.get("signInAgain").map(String::as_str) == Some("true");
@@ -3628,7 +3639,7 @@ async fn start_oidc_redirect(
     let state_cookie = build_oidc_state_cookie(key, scope, &provider.id, &payload, protocol, None)?;
 
     let auth_url = build_oidc_authorization_url(
-        &provider.authorization_endpoint,
+        &endpoint,
         &provider.client_id,
         redirect_uri,
         &provider.scopes,

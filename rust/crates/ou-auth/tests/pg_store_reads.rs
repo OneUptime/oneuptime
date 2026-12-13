@@ -1,0 +1,282 @@
+//! What the PostgreSQL store reads as Node reads it beyond a row's own
+//! columns (#13896) - the address a page is linked at, the server's
+//! sign-in settings, a session's provider sign-out - and the IDs Node's
+//! tables cannot hold, which it refuses to write.
+
+use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::router::{IdentityStore, PrivateResourceConfig, PrivateResourceKind, UserRecord};
+use ou_auth::{AuthConfig, AuthError, HttpProtocol};
+use ou_testkit::or_skip;
+use serde_json::json;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const HOST: &str = "oneuptime.example.com";
+const SECRET: &str = "pg-store-reads-secret";
+
+fn config() -> AuthConfig {
+    AuthConfig::new(HOST, HttpProtocol::Http, SECRET)
+}
+
+fn page(kind: PrivateResourceKind, id: &str) -> PrivateResourceConfig {
+    PrivateResourceConfig {
+        kind,
+        resource_id: id.to_string(),
+        require_sign_in: true,
+        allow_password_sign_in: true,
+        public_url: String::new(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: false,
+    }
+}
+
+async fn address(
+    store: &PgIdentityStore,
+    kind: PrivateResourceKind,
+    id: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let found = store.find_private_resource(kind, id).await?;
+    Ok(found.ok_or("no such page")?.public_url)
+}
+
+/// Node's `UsableCustomDomain`: a page is linked at its newest domain with a
+/// certificate in, else at one with its own certificate and its name
+/// pointing here, else - on a server that orders no certificates itself - at
+/// one whose name points here, over the server's protocol; else at the
+/// server's own address for it.
+#[tokio::test]
+async fn a_page_is_linked_at_the_domain_node_links_it_at() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let ordering =
+        PgIdentityStore::new(pool.clone(), &config()).with_free_custom_domain_certificates(true);
+    let status_page = Uuid::new_v4().to_string();
+    let kind = PrivateResourceKind::StatusPage;
+    store
+        .seed_private_resource(&page(kind, &status_page))
+        .await?;
+    let own = format!("http://{HOST}/status-page/{status_page}");
+    assert_eq!(address(&store, kind, &status_page).await?, own);
+
+    let steps = [
+        (
+            "unverified.example.com",
+            (false, false, false),
+            own.clone(),
+            own.clone(),
+        ),
+        (
+            "cname.example.com",
+            (false, false, true),
+            "http://cname.example.com".to_string(),
+            own.clone(),
+        ),
+        (
+            "own-certificate.example.com",
+            (false, true, true),
+            "https://own-certificate.example.com".to_string(),
+            "https://own-certificate.example.com".to_string(),
+        ),
+        (
+            "ssl.example.com",
+            (true, false, false),
+            "https://ssl.example.com".to_string(),
+            "https://ssl.example.com".to_string(),
+        ),
+        (
+            "newer-ssl.example.com",
+            (true, false, true),
+            "https://newer-ssl.example.com".to_string(),
+            "https://newer-ssl.example.com".to_string(),
+        ),
+    ];
+    for (domain, state, linked, linked_when_ordering) in steps {
+        store
+            .seed_custom_domain(kind, &status_page, domain, state)
+            .await?;
+        assert_eq!(
+            address(&store, kind, &status_page).await?,
+            linked,
+            "{domain}"
+        );
+        assert_eq!(
+            address(&ordering, kind, &status_page).await?,
+            linked_when_ordering,
+            "{domain}"
+        );
+    }
+
+    // A dashboard's and a form's own addresses, and a dashboard's domain.
+    let dashboard = Uuid::new_v4().to_string();
+    let kind = PrivateResourceKind::Dashboard;
+    store.seed_private_resource(&page(kind, &dashboard)).await?;
+    let own = format!("http://{HOST}/public-dashboard/{dashboard}");
+    assert_eq!(address(&store, kind, &dashboard).await?, own);
+    store
+        .seed_custom_domain(kind, &dashboard, "dash.example.com", (true, false, true))
+        .await?;
+    assert_eq!(
+        address(&store, kind, &dashboard).await?,
+        "https://dash.example.com"
+    );
+    let form = Uuid::new_v4().to_string();
+    let kind = PrivateResourceKind::Form;
+    store.seed_private_resource(&page(kind, &form)).await?;
+    let share_key: Uuid = sqlx::query_scalar(r#"SELECT "shareKey" FROM "Form" WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(&form)?)
+        .fetch_one(&pool)
+        .await?;
+    let own = format!("http://{HOST}/accounts/form/{share_key}");
+    assert_eq!(address(&store, kind, &form).await?, own);
+    store
+        .seed_custom_domain(kind, &form, "form.example.com", (false, false, true))
+        .await?;
+    assert_eq!(
+        address(&store, kind, &form).await?,
+        "http://form.example.com"
+    );
+    Ok(())
+}
+
+/// The server's sign-in settings are `GlobalConfig`'s, read as unset when
+/// it has no row; the first sign-up's token is the one the server was set
+/// up with (`FirstAdminSetupToken`), which no table keeps.
+#[tokio::test]
+async fn settings_are_read_as_node_reads_them() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config())
+        .with_first_account_setup_token(Some("set-up-with-this".to_string()));
+    // As a master admin's settings page writes them.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "disableSignup" = true, "requireSsoForLogin" = true,
+           "requireTwoFactorAuthForMasterAdmins" = true"#,
+    )
+    .execute(&pool)
+    .await?;
+    let settings = store.get_global_settings().await?;
+    assert!(settings.disable_signup && settings.is_sso_required);
+    assert!(settings.require_two_factor_for_master_admins);
+    assert_eq!(
+        settings.first_account_setup_token.as_deref(),
+        Some("set-up-with-this")
+    );
+
+    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+        .execute(&pool)
+        .await?;
+    let settings = PgIdentityStore::new(pool, &config())
+        .get_global_settings()
+        .await?;
+    assert!(!settings.disable_signup && !settings.is_sso_required);
+    assert!(!settings.require_two_factor_for_master_admins);
+    assert_eq!(settings.first_account_setup_token, None);
+    Ok(())
+}
+
+/// A session Node signed in through an OpenID Connect provider keeps that
+/// provider's sign-out (`OidcIdentityProviderSignOutRecord`): no SAML
+/// sign-in is read from it.
+#[tokio::test]
+async fn an_oidc_sign_out_record_is_no_saml_sign_in() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let ada = store.upsert_user(account()).await?;
+    let session = store.create_session(&ada.id, false, None, None).await?;
+    set_sign_out(
+        &pool,
+        &session.id,
+        json!({
+            "providerType": "ProjectOIDC",
+            "providerId": Uuid::new_v4().to_string(),
+            "endSessionEndpoint": "https://idp.example.com/logout",
+            "idToken": ou_crypto::encrypt("an-id-token", SECRET),
+        }),
+    )
+    .await?;
+    let read = store
+        .find_session_by_id(&session.id)
+        .await?
+        .ok_or("no session")?;
+    assert!(read.saml_sign_in.is_none());
+    Ok(())
+}
+
+async fn set_sign_out(pool: &PgPool, session: &str, record: serde_json::Value) -> TestResult {
+    sqlx::query(r#"UPDATE "UserSession" SET "identityProviderSignOut" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(session)?)
+        .bind(record)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+fn account() -> UserRecord {
+    UserRecord {
+        id: Uuid::new_v4().to_string(),
+        email: "ada@example.com".to_string(),
+        name: "Ada Lovelace".to_string(),
+        timezone: None,
+        profile_pic_id: None,
+        password_hash: String::new(),
+        password_salt: None,
+        is_password_generated: false,
+        is_email_verified: true,
+        is_blocked: false,
+        is_master_admin: false,
+        enable_two_factor_auth: false,
+        reset_password_token: None,
+        reset_password_expires_at: None,
+        magic_link_token: None,
+        magic_link_expires_at: None,
+    }
+}
+
+/// Node's tables key every row by a UUID: an account, a session or backup
+/// codes named otherwise are refused, and a private session of a page that
+/// is not there is no session.
+#[tokio::test]
+async fn ids_nodes_tables_cannot_hold_are_refused() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool, &config());
+    let named_otherwise = UserRecord {
+        id: "ada".to_string(),
+        ..account()
+    };
+    let refused = |outcome: Result<(), AuthError>| match outcome {
+        Err(AuthError::BadData(why)) => why,
+        other => format!("not refused: {other:?}"),
+    };
+    let account_id = "An account's ID must be a UUID.";
+    assert_eq!(
+        refused(store.upsert_user(named_otherwise).await.map(drop)),
+        account_id
+    );
+    assert_eq!(
+        refused(
+            store
+                .create_session("ada", true, None, None)
+                .await
+                .map(drop)
+        ),
+        account_id
+    );
+    let codes = ["a-code-hash".to_string()];
+    assert_eq!(
+        refused(store.add_backup_codes("ada", &codes).await),
+        account_id
+    );
+
+    let ada = store.upsert_user(account()).await?;
+    let missing_page = Uuid::new_v4().to_string();
+    let kind = PrivateResourceKind::Dashboard;
+    match store
+        .create_private_session(kind, &missing_page, &ada.id)
+        .await
+    {
+        Err(AuthError::NotFound(why)) => assert_eq!(why, "Resource not found."),
+        other => return Err(format!("a session of no page: {other:?}").into()),
+    }
+    Ok(())
+}
