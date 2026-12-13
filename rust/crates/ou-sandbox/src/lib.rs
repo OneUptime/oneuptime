@@ -30,7 +30,7 @@ pub use http_bridge::{
 pub use js::eval::{MAX_RECURSION_DEPTH, NO_TOTP_CODES_MESSAGE};
 
 use async_trait::async_trait;
-use ou_http_kit::SsrfPolicy;
+use ou_http_kit::{SsrfPolicy, TrustRoots};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fmt::Debug;
@@ -75,6 +75,9 @@ pub struct SandboxOptions {
     /// `privateNetworkHint`, decided by the caller; it starts with a space).
     /// Empty, the refusal ends at "is not allowed."
     pub private_network_hint: String,
+    /// The certificates the default bridge's HTTPS servers must chain to:
+    /// the web PKI's roots, or a Runner's, which are Node's Runner's.
+    pub trust_roots: TrustRoots,
 }
 
 impl Default for SandboxOptions {
@@ -89,6 +92,7 @@ impl Default for SandboxOptions {
             http_bridge: None,
             totp_provider: None,
             private_network_hint: String::new(),
+            trust_roots: TrustRoots::web_pki(),
         }
     }
 }
@@ -186,7 +190,8 @@ impl ScriptEngineDriver for BoundedJsDriver {
         let http_bridge = options.http_bridge.unwrap_or_else(|| {
             Arc::new(
                 PinnedHttpBridge::new(options.http_policy.clone())
-                    .with_private_network_hint(options.private_network_hint),
+                    .with_private_network_hint(options.private_network_hint)
+                    .with_trust_roots(options.trust_roots),
             )
         });
         let host = Arc::new(HostRuntime::new(

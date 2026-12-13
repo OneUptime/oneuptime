@@ -113,6 +113,8 @@ rustls-pki-types = "1"
 # The ingress's sidecar: whether it runs as root (to give a private key to nginx's
 # workers) and whether nginx's master process runs (oneuptime-ingress).
 rustix = { version = "1", features = ["process"] }
+# The system's certificate store, as OpenSSL finds it (`SSL_CERT_FILE`, `SSL_CERT_DIR`).
+rustls-native-certs = "0.8"
 scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

@@ -9,7 +9,7 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
     classify_ip, is_forbidden_hostname, AddressTier, CertificateCheck, PinnedRequest,
-    PinnedRequestError, RetryConfig, SsrfPolicy,
+    PinnedRequestError, RetryConfig, SsrfPolicy, TrustRoots,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -161,6 +161,7 @@ pub struct PinnedHttpBridge {
     policy: SsrfPolicy,
     dns: Arc<dyn DnsLookup>,
     private_network_hint: String,
+    trust_roots: TrustRoots,
 }
 
 impl PinnedHttpBridge {
@@ -175,7 +176,15 @@ impl PinnedHttpBridge {
             policy,
             dns,
             private_network_hint: String::new(),
+            trust_roots: TrustRoots::web_pki(),
         }
+    }
+
+    /// The certificates an HTTPS server's must chain to (the web PKI's
+    /// roots, unless given others).
+    pub fn with_trust_roots(mut self, roots: TrustRoots) -> Self {
+        self.trust_roots = roots;
+        self
     }
 
     /// The sentence a refusal of a private network address ends with, saying
@@ -321,7 +330,10 @@ impl HttpBridge for PinnedHttpBridge {
 
         // Never through a proxy, as VMHttpBridge's own agents never are: a proxy
         // would look the name up again, past the addresses checked above (#13957).
-        match pinned.send_direct(&self.policy, &retry).await {
+        match pinned
+            .send_direct_trusting(&self.policy, &retry, &self.trust_roots)
+            .await
+        {
             Ok(response) => Ok(bridge_response(
                 response.status,
                 &response.headers,

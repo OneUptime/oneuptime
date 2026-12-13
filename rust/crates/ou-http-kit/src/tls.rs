@@ -3,15 +3,17 @@
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
-use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, Der, ServerName, TrustAnchor, UnixTime};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, OtherError, RootCertStore,
     SignatureScheme,
 };
 use std::fmt::Display;
+use std::io;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 
 /// Whether a pinned request checks the certificate an HTTPS server presents.
@@ -102,6 +104,92 @@ pub fn node_tls_config_trusting(check: CertificateCheck, ca: &str) -> Result<Cli
         roots.roots.push(NO_ANCHOR);
     }
     client_config(check, Arc::new(roots))
+}
+
+/// The TLS config of a client of its own that trusts `roots`, checking an
+/// HTTPS server's certificate as [`node_tls_config`] does.
+pub fn node_tls_config_with(
+    check: CertificateCheck,
+    roots: &TrustRoots,
+) -> Result<ClientConfig, String> {
+    client_config(check, roots.store())
+}
+
+/// The certificates a client trusts (see [`node_tls_config_with`] and
+/// [`crate::PinnedRequest::send_direct_trusting`]).
+#[derive(Debug, Clone)]
+pub struct TrustRoots(Arc<RootCertStore>);
+
+impl TrustRoots {
+    /// The web PKI roots, which reqwest's own check trusts.
+    pub fn web_pki() -> Self {
+        static ROOTS: OnceLock<Arc<RootCertStore>> = OnceLock::new();
+        Self(Arc::clone(ROOTS.get_or_init(web_pki_roots)))
+    }
+
+    /// What Node trusts when started with `--use-openssl-ca`, as Node's
+    /// Runner is: the certificates of OpenSSL's store (the file
+    /// `SSL_CERT_FILE` names and the directories `SSL_CERT_DIR` name, else
+    /// the system's own) and, as `NODE_EXTRA_CA_CERTS` adds them, those of
+    /// the PEM file `extra`, read up to the first that cannot be. A store
+    /// that holds none trusts nothing, as Node's does. With them, the
+    /// warning Node prints when `extra` could not be read through.
+    pub fn openssl_store(extra: Option<&Path>) -> (Self, Option<String>) {
+        let mut roots = RootCertStore::empty();
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        let warning = extra.and_then(|path| {
+            add_extra_certificates(&mut roots, path).map(|reason| {
+                format!(
+                    "Warning: Ignoring extra certs from `{}`, load failed: {reason}",
+                    path.display()
+                )
+            })
+        });
+        if roots.is_empty() {
+            roots.roots.push(NO_ANCHOR);
+        }
+        (Self(Arc::new(roots)), warning)
+    }
+
+    pub(crate) fn store(&self) -> Arc<RootCertStore> {
+        Arc::clone(&self.0)
+    }
+}
+
+/// Adds the certificates of the PEM file `path` to `roots` as Node adds
+/// `NODE_EXTRA_CA_CERTS`'s, up to the first that cannot be read, and says
+/// why that one could not, in OpenSSL's words. A directory reads as a file
+/// with none.
+fn add_extra_certificates(roots: &mut RootCertStore, path: &Path) -> Option<String> {
+    let pem = match std::fs::read(path) {
+        Ok(pem) => pem,
+        Err(error) if error.kind() == io::ErrorKind::IsADirectory => Vec::new(),
+        Err(error) => return Some(system_error(&error)),
+    };
+    for item in CertificateDer::pem_slice_iter(&pem) {
+        let reason = match item.map(|certificate| roots.add(certificate)) {
+            Ok(Ok(())) => continue,
+            Ok(Err(_)) => "error:0488000D:PEM routines::ASN1 lib",
+            Err(pem::Error::Base64Decode(_)) => "error:04800064:PEM routines::bad base64 decode",
+            Err(pem::Error::MissingSectionEnd { .. }) => {
+                "error:04800066:PEM routines::bad end line"
+            }
+            // A line OpenSSL does not take for a certificate's start: what
+            // follows is not read, and nothing is said.
+            Err(_) => return None,
+        };
+        return Some(reason.to_string());
+    }
+    None
+}
+
+/// OpenSSL's words for a file it could not open: its system error, with the
+/// operating system's own.
+fn system_error(error: &io::Error) -> String {
+    let code = error.raw_os_error().unwrap_or_default().unsigned_abs();
+    let words = error.to_string();
+    let words = words.split(" (os error").next().unwrap_or_default();
+    format!("error:{:08X}:system library::{words}", 0x8000_0000 | code)
 }
 
 /// A trust anchor no chain ends at, for a store that trusts nothing (one

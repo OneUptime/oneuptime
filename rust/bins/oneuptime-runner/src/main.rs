@@ -456,9 +456,8 @@ mod tests {
         let (tx, rx) = watch::channel(false);
         let stop_once_connected = async {
             let _ = calls.recv().await;
-            // Half a request on the runner's own port, which its server waits
-            // for at the stop as long as it may: with the sign-off nobody
-            // answers, the stop takes 10 s.
+            // Half a request on the runner's own port, and a sign-off nobody
+            // answers, which the runner waits 30 s for, as Node's does.
             let mut held = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}")).await?;
             held.write_all(b"GET /metrics HTTP/1.1\r\nHost: runner\r\n")
                 .await?;

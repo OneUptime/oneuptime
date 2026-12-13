@@ -13,7 +13,7 @@
 //! them, whatever made the error.
 
 use async_trait::async_trait;
-use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy, TrustRoots};
 use ou_sandbox::{
     DnsLookup, HttpBridge, PinnedHttpBridge, SandboxError, SandboxOptions, SandboxRunner,
 };
@@ -718,6 +718,55 @@ async fn a_certificate_is_refused_in_nodes_words_unless_the_agent_says_not_to() 
     assert_eq!(
         unchecked,
         json!({ "ok": true, "status": 200, "statusText": "OK", "data": "tls ok" })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_certificate_a_root_the_runner_trusts_signed_is_taken() -> TestResult {
+    // A Runner trusts what Node's did (#14099): a private CA in its
+    // NODE_EXTRA_CA_CERTS is trusted by the script's requests too.
+    let root = ca("Private Root", None)?;
+    let by_root = leaf(Some(&root), (2000, 3000))?;
+    let (port, _server) = tls_server(vec![by_root.0], &by_root.1).await?;
+    let extra = std::env::temp_dir().join(format!(
+        "ou-sandbox-trusted-root-{}-{port}.pem",
+        std::process::id()
+    ));
+    std::fs::write(&extra, root.pem())?;
+    let (trusted, warning) = TrustRoots::openssl_store(Some(&extra));
+    std::fs::remove_file(&extra)?;
+    assert_eq!(warning, None);
+
+    let script =
+        format!("{PROBE}\nreturn await probe(() => axios.get('https://127.0.0.1:{port}/'));");
+    let options = |trust_roots: TrustRoots| SandboxOptions {
+        http_policy: SsrfPolicy {
+            allowlist: AllowlistEntry::parse("127.0.0.0/8").into_iter().collect(),
+            ..SsrfPolicy::default()
+        },
+        trust_roots,
+        ..SandboxOptions::default()
+    };
+    let taken = SandboxRunner::new()
+        .run_code(&script, options(trusted))
+        .await;
+    assert_eq!(taken.script_error, None);
+    assert_eq!(
+        taken.return_value,
+        json!({ "ok": true, "status": 200, "statusText": "OK", "data": "tls ok" })
+    );
+
+    // The web PKI's roots, the default, do not hold it.
+    let refused = SandboxRunner::new()
+        .run_code(&script, options(TrustRoots::web_pki()))
+        .await;
+    let hint = "; if the root CA is installed locally, try running Node.js with --use-system-ca";
+    assert_eq!(
+        comparable(refused.return_value),
+        comparable(plain(&format!(
+            "unable to verify the first certificate{hint}"
+        )))
     );
     Ok(())
 }

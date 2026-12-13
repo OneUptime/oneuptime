@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
 use ou_http_kit::{
-    certificate_name_mismatch, node_dial_order, node_tls_config, node_tls_config_trusting,
-    unanswered_reason, CertificateCheck, PinnedDnsResolver, ProxyConfig,
+    certificate_name_mismatch, node_dial_order, node_tls_config_trusting, node_tls_config_with,
+    unanswered_reason, CertificateCheck, PinnedDnsResolver, ProxyConfig, TrustRoots,
 };
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::Value;
@@ -33,15 +33,18 @@ const MAX_FAILURE_BODY_BYTES: usize = 1024 * 1024;
 
 /// A step written as an action, on the credential the server resolved for
 /// it, its PATCH answered within `timeout_ms` of quiet on the connection
-/// (none for 0), as Node's `KubernetesExecutor.execute` runs it.
+/// (none for 0), as Node's `KubernetesExecutor.execute` runs it. An API
+/// server whose credential names no CA must chain to `trust_roots`, the
+/// Runner's, as Node's default agent's must.
 pub(crate) async fn execute(
     payload: &Value,
     credential: &Value,
     timeout_ms: u64,
     base_env: &BTreeMap<String, String>,
+    trust_roots: &TrustRoots,
 ) -> RunnerJobResult {
     let (success, output, error_message) =
-        match act(payload, credential, timeout_ms, base_env).await {
+        match act(payload, credential, timeout_ms, base_env, trust_roots).await {
             Ok(output) => (true, output, None),
             Err(message) => (false, String::new(), Some(message)),
         };
@@ -77,6 +80,7 @@ struct Workload<'a> {
     name: String,
     timeout_ms: u64,
     base_env: &'a BTreeMap<String, String>,
+    trust_roots: &'a TrustRoots,
 }
 
 /// What the step did, or why it did not, in Node's words.
@@ -85,6 +89,7 @@ async fn act(
     credential: &Value,
     timeout_ms: u64,
     base_env: &BTreeMap<String, String>,
+    trust_roots: &TrustRoots,
 ) -> Result<String, String> {
     let text = |value: &Value, name: &str| js_text_or_empty(value.get(name));
     let api_server_url = text(credential, "apiServerUrl");
@@ -107,6 +112,7 @@ async fn act(
         name: text(payload, "workloadName"),
         timeout_ms,
         base_env,
+        trust_roots,
     };
     match action.as_str() {
         "RestartWorkload" => restart(&workload).await,
@@ -180,7 +186,7 @@ async fn patch(workload: &Workload<'_>, url: &str, body: String) -> Result<(), S
     }
     let tls = match &workload.ca_certificate {
         Some(ca) => node_tls_config_trusting(CertificateCheck::Required, ca)?,
-        None => node_tls_config(CertificateCheck::Required)?,
+        None => node_tls_config_with(CertificateCheck::Required, workload.trust_roots)?,
     };
     // Through the proxy, the proxy is what is dialled, and it looks the API
     // server up itself.

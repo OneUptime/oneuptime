@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
-use ou_http_kit::AllowlistEntry;
+use ou_http_kit::{AllowlistEntry, TrustRoots};
 use serde_json::{Map, Value};
 
 use crate::governance::RunnerJobResult;
@@ -340,6 +340,8 @@ pub(crate) struct ProxyContext<'a> {
     /// Addresses let through the egress check whatever it says (a test's
     /// own server; none in production).
     pub egress_allowlist: &'a [AllowlistEntry],
+    /// The certificates an HTTPS server's must chain to: the Runner's.
+    pub trust_roots: &'a TrustRoots,
 }
 
 /// Runs the proxied call `payload` with `credential`, within the job's

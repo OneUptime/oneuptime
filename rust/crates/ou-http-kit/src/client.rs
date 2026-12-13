@@ -2,7 +2,9 @@
 //! and bounded response reading (`WEBHOOK_MAX_RESPONSE_BYTES = 1 MiB`).
 
 use crate::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
-use crate::tls::{self, web_pki_roots, CertificateCheck, CertificateProblem, NameMismatch};
+use crate::tls::{
+    self, web_pki_roots, CertificateCheck, CertificateProblem, NameMismatch, TrustRoots,
+};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, Method, StatusCode};
@@ -193,6 +195,24 @@ impl PinnedRequest<'_> {
             self,
             Route::Direct,
             Tls::Checked(web_pki_roots()),
+        )
+        .await
+    }
+
+    /// [`PinnedRequest::send_direct`], an HTTPS server's certificate checked
+    /// against `roots` rather than the web PKI's.
+    pub async fn send_direct_trusting(
+        self,
+        policy: &SsrfPolicy,
+        retry: &RetryConfig,
+        roots: &TrustRoots,
+    ) -> Result<BoundedResponse, PinnedRequestError> {
+        send_pinned(
+            policy,
+            retry,
+            self,
+            Route::Direct,
+            Tls::Checked(roots.store()),
         )
         .await
     }

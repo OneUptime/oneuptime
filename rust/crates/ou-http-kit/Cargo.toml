@@ -19,6 +19,8 @@ reqwest.workspace = true
 # The certificate check of a pinned request that keeps Node's words for a refusal:
 # the rustls and the roots of reqwest's own check.
 rustls.workspace = true
+# The roots Node trusts started with `--use-openssl-ca`: OpenSSL's store.
+rustls-native-certs.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true

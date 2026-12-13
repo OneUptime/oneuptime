@@ -32,7 +32,10 @@ use async_trait::async_trait;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
-use ou_http_kit::{parse_retry_after, AllowlistEntry, SsrfPolicy};
+use ou_http_kit::{
+    node_tls_config_with, parse_retry_after, AllowlistEntry, CertificateCheck, SsrfPolicy,
+    TrustRoots,
+};
 use ou_sandbox::{SandboxOptions, SandboxRunner};
 use parking_lot::{Mutex, RwLock};
 use rand::Rng as _;
@@ -243,6 +246,10 @@ pub struct RunnerConfig {
     /// `TMPDIR`, else `TMP`, else `TEMP`, else /tmp).
     #[serde(default = "default_temp_dir")]
     pub temp_dir: PathBuf,
+    /// The PEM file of certificates the Runner trusts besides OpenSSL's
+    /// store (`NODE_EXTRA_CA_CERTS`, as Node's Runner read it).
+    #[serde(default)]
+    pub extra_ca_certs: Option<PathBuf>,
 }
 
 fn default_runner_version() -> String {
@@ -269,6 +276,7 @@ impl fmt::Debug for RunnerConfig {
             .field("cluster_identifier", &self.cluster_identifier)
             .field("runner_version", &self.runner_version)
             .field("temp_dir", &self.temp_dir)
+            .field("extra_ca_certs", &self.extra_ca_certs)
             .finish_non_exhaustive()
     }
 }
@@ -431,7 +439,16 @@ impl RunnerConfig {
             json_logs,
             shutdown_overall_timeout_ms,
             temp_dir: node_temp_dir(env),
+            extra_ca_certs: env.get_non_empty("NODE_EXTRA_CA_CERTS").map(PathBuf::from),
         })
+    }
+
+    /// The certificates the Runner's own HTTPS clients trust: Node's
+    /// Runner's, which ran with `--use-openssl-ca` (OpenSSL's store, and
+    /// `NODE_EXTRA_CA_CERTS`'s), with the warning Node prints when that file
+    /// cannot be read through.
+    pub fn trust_roots(&self) -> (TrustRoots, Option<String>) {
+        TrustRoots::openssl_store(self.extra_ca_certs.as_deref())
     }
 
     /// The most detailed log line the Runner writes, as `LOG_LEVEL` says.
@@ -989,13 +1006,25 @@ impl RunnerIngestClient {
         runner_id: Uuid,
         runner_key: impl Into<String>,
     ) -> Result<Self, RunnerRuntimeError> {
-        Self::with_key(oneuptime_url, runner_id, runner_key.into())
+        Self::with_key(oneuptime_url, runner_id, runner_key.into(), None)
+    }
+
+    /// [`RunnerIngestClient::new`], trusting `roots` rather than the web
+    /// PKI's: the Runner's own (see [`RunnerConfig::trust_roots`]).
+    pub fn trusting(
+        oneuptime_url: &str,
+        runner_id: Uuid,
+        runner_key: impl Into<String>,
+        roots: &TrustRoots,
+    ) -> Result<Self, RunnerRuntimeError> {
+        Self::with_key(oneuptime_url, runner_id, runner_key.into(), Some(roots))
     }
 
     fn with_key(
         oneuptime_url: &str,
         runner_id: Uuid,
         runner_key: String,
+        roots: Option<&TrustRoots>,
     ) -> Result<Self, RunnerRuntimeError> {
         let parsed = Url::parse(oneuptime_url)
             .ok()
@@ -1015,7 +1044,14 @@ impl RunnerIngestClient {
                 attempt.error("refused cross-server redirect")
             }
         });
-        let http = reqwest::Client::builder()
+        // reqwest's own TLS if the Runner's could not be set up.
+        let tls =
+            roots.and_then(|roots| node_tls_config_with(CertificateCheck::Required, roots).ok());
+        let http = tls
+            .into_iter()
+            .fold(reqwest::Client::builder(), |builder, tls| {
+                builder.use_preconfigured_tls(tls)
+            })
             .redirect(redirect_policy)
             .timeout(Duration::from_secs(30))
             .build();
@@ -1322,7 +1358,10 @@ impl RunnerIngestClient {
         })
     }
 
-    /// `POST /runner-ingest/disconnect` on clean shutdown.
+    /// `POST /runner-ingest/disconnect` on clean shutdown, waiting for its
+    /// answer as long as any other request (Node's `AgentClient.disconnect`):
+    /// a sign-off nobody answers holds the Runner until its shutdown deadline
+    /// forces it out.
     pub fn disconnect(&self) -> BoxedFuture<'_, Result<(), RunnerRuntimeError>> {
         Box::pin(self.send_disconnect())
     }
@@ -1332,7 +1371,6 @@ impl RunnerIngestClient {
         let resp = self
             .http
             .post(url)
-            .timeout(Duration::from_secs(5))
             .json(&self.auth_body(json!({})))
             .send()
             .await
@@ -1387,9 +1425,48 @@ const JAVASCRIPT_STEP_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
 /// `console.log` lines and, when it returned a value, null included,
 /// "Return: " and the value (text as it is, anything else as indented JSON)
 /// as the output, cut to `MAX_BASH_OUTPUT_BYTES`; what it threw as the
-/// error, the output kept.
-#[derive(Debug, Default)]
-pub struct DefaultJsStepEvaluator;
+/// error, the output kept. Its HTTPS requests trust the certificates the
+/// Runner does, as Node's isolate's axios did.
+#[derive(Debug, Clone)]
+pub struct DefaultJsStepEvaluator {
+    trust_roots: TrustRoots,
+}
+
+impl DefaultJsStepEvaluator {
+    /// An evaluator whose scripts' HTTPS requests trust `trust_roots`.
+    pub fn new(trust_roots: TrustRoots) -> Self {
+        Self { trust_roots }
+    }
+
+    /// What a step's script runs with: its arguments, its timeout and
+    /// memory, the refusal of private addresses (a global Runner's opaque),
+    /// and the certificates its HTTPS requests trust.
+    pub fn options(
+        &self,
+        args: &Value,
+        is_global_runner: bool,
+        timeout: Duration,
+    ) -> SandboxOptions {
+        let private_network_hint = if is_global_runner {
+            GLOBAL_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT
+        } else {
+            OWN_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT
+        };
+        SandboxOptions {
+            args: args.clone(),
+            script_timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            fuel_limit: u64::MAX,
+            memory_limit_bytes: JAVASCRIPT_STEP_MEMORY_LIMIT_BYTES,
+            http_policy: SsrfPolicy {
+                opaque_errors: is_global_runner,
+                ..SsrfPolicy::default()
+            },
+            private_network_hint: private_network_hint.to_string(),
+            trust_roots: self.trust_roots.clone(),
+            ..SandboxOptions::default()
+        }
+    }
+}
 
 #[async_trait]
 impl JsStepEvaluator for DefaultJsStepEvaluator {
@@ -1400,23 +1477,7 @@ impl JsStepEvaluator for DefaultJsStepEvaluator {
         is_global_runner: bool,
         timeout: Duration,
     ) -> RunnerJobResult {
-        let private_network_hint = if is_global_runner {
-            GLOBAL_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT
-        } else {
-            OWN_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT
-        };
-        let options = SandboxOptions {
-            args: args.clone(),
-            script_timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
-            fuel_limit: u64::MAX,
-            memory_limit_bytes: JAVASCRIPT_STEP_MEMORY_LIMIT_BYTES,
-            http_policy: SsrfPolicy {
-                opaque_errors: is_global_runner,
-                ..SsrfPolicy::default()
-            },
-            private_network_hint: private_network_hint.to_string(),
-            ..SandboxOptions::default()
-        };
+        let options = self.options(args, is_global_runner, timeout);
         let result = SandboxRunner::new().run_code(script, options).await;
         let mut lines = result.log_messages;
         if result.has_return_value {
@@ -1774,6 +1835,9 @@ pub struct RunnerStepExecutor {
     /// What OneUptime last told the Runner (its grants, whether it is
     /// global), shared with the loop that hears it.
     pub standing: Arc<RunnerStanding>,
+    /// The certificates the Runner's own HTTPS clients trust (see
+    /// [`RunnerConfig::trust_roots`]).
+    pub trust_roots: TrustRoots,
 }
 
 /// The Runner's key, and the environment a Bash step is handed, are secrets:
@@ -1794,7 +1858,13 @@ impl fmt::Debug for RunnerStepExecutor {
 impl RunnerStepExecutor {
     /// Creates a production step executor from `config` and `runner_key`.
     pub fn new(config: RunnerConfig, runner_key: impl Into<String>) -> Self {
+        let (trust_roots, warning) = config.trust_roots();
+        if let Some(warning) = warning {
+            tracing::warn!("{warning}");
+        }
         Self {
+            js_evaluator: Arc::new(DefaultJsStepEvaluator::new(trust_roots.clone())),
+            trust_roots,
             standing: Arc::new(RunnerStanding::new(&config)),
             ssh_transport: Arc::new(SystemSshTransport {
                 work_dir: Some(config.temp_dir.clone()),
@@ -1802,7 +1872,6 @@ impl RunnerStepExecutor {
             }),
             config,
             runner_key: runner_key.into(),
-            js_evaluator: Arc::new(DefaultJsStepEvaluator),
             kubectl_binary: "kubectl".to_string(),
             service_account_dir: PathBuf::from(SERVICE_ACCOUNT_DIR),
             work_dir: None,
@@ -1975,6 +2044,7 @@ impl RunnerStepExecutor {
                 credential,
                 job.timeout_in_ms,
                 &self.base_environment(),
+                &self.trust_roots,
             )
             .await;
         };
@@ -2402,6 +2472,7 @@ impl RunnerStepExecutor {
             stdio_allowlist: &self.config.mcp_stdio_allowlist,
             temp_dir: &self.config.temp_dir,
             egress_allowlist: &self.mcp_egress_allowlist,
+            trust_roots: &self.trust_roots,
         };
         crate::mcp_proxy::execute(
             &job.payload,
@@ -2949,9 +3020,13 @@ impl RunnerRuntime {
     /// Constructs a ready-to-run `RunnerRuntime` from `RunnerConfig`.
     pub fn from_config(config: RunnerConfig) -> Result<Self, RunnerRuntimeError> {
         let (runner_id, runner_key) = config.validate_for_run()?;
-        let ingest_client =
-            RunnerIngestClient::new(&config.oneuptime_url, runner_id, runner_key.clone())?;
-        let executor = Arc::new(RunnerStepExecutor::new(config.clone(), runner_key));
+        let executor = Arc::new(RunnerStepExecutor::new(config.clone(), runner_key.clone()));
+        let ingest_client = RunnerIngestClient::trusting(
+            &config.oneuptime_url,
+            runner_id,
+            runner_key,
+            &executor.trust_roots,
+        )?;
         // No code-fix lane runs here (`takes_code_fixes`), so its queue is
         // none of this Runner's: KEDA is told it is empty, never to scale the
         // Runner up for fixes it does not take.

@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use bytes::Bytes;
 use ou_http_kit::{
-    certificate_name_mismatch, certificate_problem, node_tls_config, AllowlistEntry,
-    CertificateCheck, CertificateProblem, NameMismatch, PinnedDnsResolver, ProxyConfig,
+    certificate_name_mismatch, certificate_problem, node_tls_config_with, AllowlistEntry,
+    CertificateCheck, CertificateProblem, NameMismatch, PinnedDnsResolver, ProxyConfig, TrustRoots,
 };
 use parking_lot::Mutex;
 
@@ -226,6 +226,8 @@ struct Egress<'a> {
     allowlist: &'a [AllowlistEntry],
     /// The outbound proxy the Runner's environment names.
     proxies: ProxyConfig,
+    /// The certificates an HTTPS server's must chain to: the Runner's.
+    trust_roots: &'a TrustRoots,
 }
 
 impl<'a> Egress<'a> {
@@ -238,6 +240,7 @@ impl<'a> Egress<'a> {
             include_detail: !deployment_blocks_private,
             allowlist: context.egress_allowlist,
             proxies: ProxyConfig::from_map(context.base_env),
+            trust_roots: context.trust_roots,
         }
     }
 
@@ -319,10 +322,10 @@ impl<'a> Egress<'a> {
         let port = url.port_or_known_default().unwrap_or_default();
         let addresses = self.addresses(&host, port).await?;
         let is_name = host.parse::<IpAddr>().is_err() && !host.starts_with('[');
-        // A certificate is checked against the web PKI roots, a refusal
+        // A certificate is checked against the Runner's roots, a refusal
         // kept in Node's words; the TLS config is reqwest's own if that
         // config could not be made.
-        let mut builder = node_tls_config(CertificateCheck::Required)
+        let mut builder = node_tls_config_with(CertificateCheck::Required, self.trust_roots)
             .into_iter()
             .fold(
                 reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
