@@ -13,7 +13,15 @@ use crate::support::{logged, signing_key, unreachable_pool, Deaf, TestResult};
 #[derive(Debug)]
 struct Module;
 
-impl EnterpriseModule for Module {}
+impl EnterpriseModule for Module {
+    fn name(&self) -> &str {
+        "test-enterprise"
+    }
+
+    fn version(&self) -> &str {
+        "0.0.0"
+    }
+}
 
 #[test]
 fn the_checks_read_the_settings_node_reads() -> TestResult {
@@ -62,6 +70,7 @@ async fn the_resolver_listens_where_there_is_a_valkey() -> TestResult {
         unreachable_pool()?,
         None::<Arc<ValkeyCacheBackend>>,
         &signing_key(),
+        None,
     )
     .await?;
     assert_eq!(alone.signing_key(), signing_key().active_key());
@@ -74,6 +83,7 @@ async fn the_resolver_listens_where_there_is_a_valkey() -> TestResult {
         unreachable_pool()?,
         Some(Arc::new(Deaf)),
         &signing_key(),
+        None,
     )
     .await;
     let Err(refused) = deaf else {

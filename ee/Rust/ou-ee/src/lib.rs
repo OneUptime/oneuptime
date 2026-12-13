@@ -12,6 +12,9 @@
 //! strictly per-route (never a blanket `.layer(...)` intercepting core routes). The one layer
 //! ou-ee installs, on its own routes only, is the caller layer (`caller`): it refuses nothing,
 //! and gives each route the caller Node's middleware would, from the session or API key.
+//!
+//! [`server::OneUptimeEnterprise`] is the module the server takes
+//! (`ou_app::enterprise::EnterpriseModule`), which `oneuptime-ee` hands it.
 
 pub mod billing;
 pub mod caller;
@@ -19,6 +22,7 @@ pub mod governance;
 pub mod license;
 pub mod marketplace;
 pub mod scim;
+pub mod server;
 pub mod session_length;
 
 use async_trait::async_trait;

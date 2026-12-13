@@ -57,6 +57,7 @@ use crate::boot::BootStep;
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::edition::Edition;
+use crate::enterprise::EnterpriseContext;
 use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings};
@@ -119,6 +120,8 @@ pub struct Composition {
 /// one of these started does not start it again, as Node's boot is one try.
 #[derive(Debug, Clone, Default)]
 pub struct Started {
+    /// The Enterprise module's `init`, run (Node's `EnterpriseLoader.load`).
+    enterprise: OnceCell<()>,
     /// The resolver, hearing the access changes other servers announce.
     auth: OnceCell<Arc<PgAuthResolver>>,
     /// The `/realtime` socket's routes, hearing the bus; `None` without one.
@@ -137,6 +140,18 @@ impl Composition {
         let hooked = self.database.config().hooks.table_names();
         tracing::info!(tables = ?hooked, "the models' hooks are registered");
         workers::ensure_queue(&self.datastores.postgres).await?;
+        // Node's EnterpriseLoader.load: the Enterprise module readies itself
+        // once, before the session checks, the live updates, the background
+        // jobs and the routes start.
+        let module = self.edition.module();
+        let enterprise = EnterpriseContext::of_composition(self, &signing_key);
+        self.started
+            .enterprise
+            .get_or_init(|| async {
+                crate::enterprise::init(module, &enterprise).await.ok();
+            })
+            .await;
+        let session_lengths = crate::enterprise::session_lengths(module, &enterprise);
         let auth = self
             .started
             .auth
@@ -146,7 +161,7 @@ impl Composition {
                     self.datastores.postgres.clone(),
                     self.datastores.cache.clone(),
                 );
-                auth::resolver(settings, postgres, valkey, &signing_key).await
+                auth::resolver(settings, postgres, valkey, &signing_key, session_lengths).await
             })
             .await?;
         let realtime = self
@@ -456,7 +471,7 @@ pub const FEATURE_SETS: &[(FeatureSet, MountFn)] = &[
 ];
 
 /// Mounts what Node mounts for every role, then each feature set the role
-/// enables, in Node's order.
+/// enables, in Node's order, then the Enterprise module's routers.
 pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
     let mut builder = Builder::default();
     every_role(context, &mut builder);
@@ -465,6 +480,7 @@ pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
             mount(context, &mut builder);
         }
     }
+    crate::enterprise::mount(context, &mut builder);
     builder.finish()
 }
 
@@ -615,6 +631,10 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
                 context.signing_key,
                 context.datastores.postgres.clone(),
                 valkey,
+                crate::enterprise::session_lengths(
+                    context.edition.module(),
+                    &EnterpriseContext::of(context),
+                ),
             ),
             "a HOST a passkey's relying party can be named for",
         ),

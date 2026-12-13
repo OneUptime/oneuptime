@@ -18,6 +18,7 @@ ou-admin = { version = "18.7.0", path = "../ou-admin" }
 ou-analytics-api = { version = "18.7.0", path = "../ou-analytics-api" }
 ou-auth.workspace = true
 ou-base-api.workspace = true
+ou-billing.workspace = true
 ou-cache.workspace = true
 ou-codegen.workspace = true
 ou-config.workspace = true

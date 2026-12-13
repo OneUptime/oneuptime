@@ -16,6 +16,7 @@ use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, SsrfGuardedOidcHt
 use ou_auth::passkeys::CacheChallengeStore;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{build_identity_router, IdentityAppState};
+use ou_auth::session_length::SessionLengthSource;
 use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, HttpProtocol};
 use ou_cache::ValkeyCacheBackend;
 use ou_config::{AppConfig, EnvSource};
@@ -101,13 +102,16 @@ pub fn first_account_setup_token(env: &EnvSource, auth: &AuthConfig) -> Option<S
     }))
 }
 
-/// The identity routers, on `postgres` and `valkey`, signing with `signing_key`.
+/// The identity routers, on `postgres` and `valkey`, signing with
+/// `signing_key` and holding sign-ins to `session_lengths` (the Enterprise
+/// module's, where it holds some).
 pub fn router(
     config: &AppConfig,
     env: &EnvSource,
     signing_key: &TokenSigningKey,
     postgres: PgPool,
     valkey: Arc<ValkeyCacheBackend>,
+    session_lengths: Option<Arc<dyn SessionLengthSource>>,
 ) -> Result<Router, String> {
     let auth = auth_config(config, env, signing_key);
     let store = PgIdentityStore::new(postgres, &auth)
@@ -120,7 +124,7 @@ pub fn router(
         )),
         ClientIpResolver::from_env(env),
     );
-    let state = IdentityAppState::new(
+    let mut state = IdentityAppState::new(
         auth,
         Arc::new(store),
         Arc::new(CacheChallengeStore::new(valkey)),
@@ -128,5 +132,8 @@ pub fn router(
     )
     .map_err(|error| error.to_string())?
     .with_attempt_limits(attempt_limits);
+    if let Some(source) = session_lengths {
+        state = state.with_session_lengths(source);
+    }
     Ok(build_identity_router(Arc::new(state)))
 }

@@ -86,7 +86,15 @@ async fn a_server_waits_for_its_first_account_until_it_has_one() -> TestResult {
 #[derive(Debug)]
 struct EnterpriseBuild;
 
-impl ou_app::EnterpriseModule for EnterpriseBuild {}
+impl ou_app::EnterpriseModule for EnterpriseBuild {
+    fn name(&self) -> &str {
+        "test-enterprise"
+    }
+
+    fn version(&self) -> &str {
+        "0.0.0"
+    }
+}
 
 #[tokio::test]
 async fn the_frontends_are_told_the_edition_the_server_runs() -> TestResult {

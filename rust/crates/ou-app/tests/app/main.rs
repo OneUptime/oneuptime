@@ -9,6 +9,7 @@ mod compose;
 mod database;
 mod datastores;
 mod edition;
+mod enterprise;
 mod files;
 mod frontend;
 mod health;

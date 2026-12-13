@@ -8,8 +8,11 @@
 //! crate's model hooks in one [`PgHookRegistry`], run where Node's
 //! `DatabaseService` runs them (#14041).
 //!
-//! Not there yet, each for want of a Rust port: an audit log emitter (the
-//! audit log of Node's `@EnableAuditLog` models), a workflow trigger emitter
+//! The audit log emitter is the Enterprise module's audit log recorder
+//! ([`crate::enterprise`]), as only Node's Enterprise Edition records the
+//! audit log of its `@EnableAuditLog` models: the Community Edition has none.
+//!
+//! Not there yet, each for want of a Rust port: a workflow trigger emitter
 //! (the triggers of Node's `@EnableWorkflow` models), and the read replica
 //! (`DATABASE_READ_REPLICA_*`): every read goes to the primary.
 
@@ -23,6 +26,7 @@ use ou_db_pg::{
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
 
 use crate::datastores::Datastores;
+use crate::enterprise::{self, EnterpriseModule};
 use crate::keys;
 
 /// Registers every crate's model hooks into `registry`, the one the app
@@ -58,8 +62,20 @@ impl AppDatabase {
     /// model changes published on the realtime bus when there is a Valkey,
     /// and every crate's model hooks.
     pub fn new(env: &EnvSource, datastores: &Datastores) -> Result<Self, HookRegistryError> {
+        Self::with_enterprise(env, datastores, None)
+    }
+
+    /// The same, with the hooks and the audit log recorder of the
+    /// Enterprise Edition's `module`, where the server runs one
+    /// ([`crate::enterprise`]).
+    pub fn with_enterprise(
+        env: &EnvSource,
+        datastores: &Datastores,
+        module: Option<&Arc<dyn EnterpriseModule>>,
+    ) -> Result<Self, HookRegistryError> {
         let mut hooks = PgHookRegistry::new();
         register_model_hooks(&mut hooks, crate::billing_enabled(env))?;
+        enterprise::register_model_hooks(module, &mut hooks)?;
         let realtime_bus = datastores
             .cache
             .clone()
@@ -73,7 +89,7 @@ impl AppDatabase {
             previous_encryption_secret: env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
             rbac: RbacEngine::new(),
             replica_router: Arc::new(ReadReplicaRouter::new(false)),
-            audit_emitter: None,
+            audit_emitter: enterprise::audit_log_recorder(module, datastores),
             workflow_emitter: None,
             realtime_emitter,
             hooks,

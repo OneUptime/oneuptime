@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::session_length::SessionLengthSource;
 use ou_base_api::{PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_cache::{CacheBackend, CacheError, PubSubBackend};
 use ou_config::EnvSource;
@@ -37,20 +38,25 @@ pub fn auth_settings(env: &EnvSource, env_names: &[String], edition: &Edition) -
     settings
 }
 
-/// The resolver on `postgres`, signing with `signing_key`; with `valkey`
-/// (the app's Valkey), sharing Node's permission cache there and listening
-/// for the access changes other servers announce.
+/// The resolver on `postgres`, signing with `signing_key` and ending
+/// sessions by `session_lengths` (the Enterprise module's, where it holds
+/// some); with `valkey` (the app's Valkey), sharing Node's permission cache
+/// there and listening for the access changes other servers announce.
 pub async fn resolver<V>(
     settings: PgAuthSettings,
     postgres: PgPool,
     valkey: Option<Arc<V>>,
     signing_key: &TokenSigningKey,
+    session_lengths: Option<Arc<dyn SessionLengthSource>>,
 ) -> Result<Arc<PgAuthResolver>, String>
 where
     V: CacheBackend + PubSubBackend + 'static,
 {
     let key = signing_key.active_key().to_string();
-    let resolver = PgAuthResolver::with_signing_key(postgres, settings, key);
+    let mut resolver = PgAuthResolver::with_signing_key(postgres, settings, key);
+    if let Some(source) = session_lengths {
+        resolver = resolver.with_session_lengths(source);
+    }
     let Some(valkey) = valkey else {
         return Ok(Arc::new(resolver));
     };
