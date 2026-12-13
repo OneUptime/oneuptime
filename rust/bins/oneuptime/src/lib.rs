@@ -553,7 +553,15 @@ mod tests {
     #[derive(Debug)]
     struct Module;
 
-    impl EnterpriseModule for Module {}
+    impl EnterpriseModule for Module {
+        fn name(&self) -> &str {
+            "test-enterprise"
+        }
+
+        fn version(&self) -> &str {
+            "0.0.0"
+        }
+    }
 
     #[tokio::test]
     async fn the_enterprise_module_reaches_the_server() -> Result<(), Box<dyn std::error::Error>> {

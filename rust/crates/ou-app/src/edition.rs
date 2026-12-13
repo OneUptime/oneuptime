@@ -53,10 +53,10 @@ impl EditionSetting {
     }
 }
 
-/// The Enterprise Edition's module, as an Enterprise build of the server
-/// hands it to [`crate::compose`] (Node's `EnterpriseServerModule`). The
-/// Community build has none.
-pub trait EnterpriseModule: Send + Sync + std::fmt::Debug {}
+// The Enterprise Edition's module, as an Enterprise build of the server
+// hands it to `crate::compose` (Node's `EnterpriseServerModule`): what the
+// server takes from it is `crate::enterprise`'s. The Community build has none.
+pub use crate::enterprise::EnterpriseModule;
 
 /// The edition the server runs.
 #[derive(Debug, Clone)]

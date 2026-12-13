@@ -14,7 +14,15 @@ use crate::support::{config, logged, TestResult};
 #[derive(Debug)]
 struct Module;
 
-impl EnterpriseModule for Module {}
+impl EnterpriseModule for Module {
+    fn name(&self) -> &str {
+        "test-enterprise"
+    }
+
+    fn version(&self) -> &str {
+        "0.0.0"
+    }
+}
 
 fn module() -> Option<Arc<dyn EnterpriseModule>> {
     Some(Arc::new(Module))

@@ -1,0 +1,610 @@
+//! The Enterprise Edition's extension point: what the server does with the
+//! module an Enterprise build hands it, as Node's `EnterpriseLoader` does
+//! with `ee/`, and that the Community build, which hands none, is unchanged.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::http::{Method, StatusCode};
+use axum::routing::get;
+use axum::Router;
+use ou_app::database::AppDatabase;
+use ou_app::datastores::{clickhouse_client, Datastores};
+use ou_app::edition::{decide, Edition};
+use ou_app::enterprise::{
+    audit_log_recorder, init, init_within, register_model_hooks, session_lengths,
+    EnterpriseBranding, EnterpriseContext, EnterpriseError, EnterpriseModule, EnterpriseMount,
+    EnterpriseRouter, INIT_FAILED, INIT_TIMEOUT,
+};
+use ou_app::features::{mount, Composition, Context, FeatureMounts, Started};
+use ou_app::{AppFiles, BootPolicy, ServerInputs};
+use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::session_length::{SessionLengthRule, SessionLengthSource, SessionLengths};
+use ou_auth::AuthError;
+use ou_base_api::{PgAuthResolver, PgAuthSettings};
+use ou_config::{AppConfig, AppRole, ClickHouseSettings, EnvSource, FeatureSet};
+use ou_db_pg::{
+    AuditEmitter, HookRegistryError, ModelHooks, PgHookRegistry, RecordingAuditEmitter,
+};
+use ou_frontend_host::spa::{ProductBranding, ProductBrandingProvider};
+use ou_runtime::{RuntimeState, StartupGate};
+use serde_json::json;
+
+use crate::support::{
+    closed_port, get as get_answer, image, logged, request, send, signing_key, unreachable_pool,
+    Services, TestResult, LIMIT,
+};
+
+/// A model's hooks that change nothing.
+struct NoHooks;
+
+#[async_trait]
+impl ModelHooks for NoHooks {}
+
+/// How the test module's `init` goes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Init {
+    #[default]
+    Completes,
+    Fails,
+    Hangs,
+}
+
+/// A module in the Enterprise module's shape, which answers everything.
+#[derive(Debug, Default)]
+struct Module {
+    init: Init,
+    inits: AtomicUsize,
+    lengths: Arc<HeldLengths>,
+    lengths_asked: AtomicUsize,
+}
+
+impl Module {
+    fn with_init(init: Init) -> Self {
+        Self {
+            init,
+            ..Self::default()
+        }
+    }
+}
+
+fn lengths() -> SessionLengths {
+    SessionLengths {
+        standard: SessionLengthRule {
+            length_in_minutes: Some(60),
+            idle_timeout_in_minutes: Some(30),
+        },
+        sso: SessionLengthRule {
+            length_in_minutes: Some(20),
+            idle_timeout_in_minutes: None,
+        },
+    }
+}
+
+#[async_trait]
+impl EnterpriseModule for Module {
+    fn name(&self) -> &str {
+        "test-enterprise"
+    }
+
+    fn version(&self) -> &str {
+        "9.9.9"
+    }
+
+    fn register_model_hooks(&self, registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
+        registry.register("GlobalConfig", Arc::new(NoHooks))
+    }
+
+    fn audit_log_recorder(&self, _: &Datastores) -> Option<Arc<dyn AuditEmitter>> {
+        Some(Arc::new(RecordingAuditEmitter::default()))
+    }
+
+    async fn init(&self, _: &EnterpriseContext<'_>) -> Result<(), EnterpriseError> {
+        self.inits.fetch_add(1, Ordering::SeqCst);
+        match self.init {
+            Init::Completes => Ok(()),
+            Init::Fails => Err(EnterpriseError("the license could not be read".into())),
+            Init::Hangs => {
+                tokio::time::sleep(LIMIT).await;
+                Ok(())
+            }
+        }
+    }
+
+    fn routers(&self, _: &EnterpriseContext<'_>) -> Vec<EnterpriseRouter> {
+        vec![
+            EnterpriseRouter::mounted(
+                EnterpriseMount::Identity,
+                "test identity (/api/identity/ee-test and /ee-test)",
+                Router::new().route("/ee-test", get(|| async { "identity" })),
+            ),
+            EnterpriseRouter::mounted(
+                EnterpriseMount::Api,
+                "test api (/api/ee-test-api)",
+                Router::new().route("/ee-test-api", get(|| async { "api" })),
+            ),
+            EnterpriseRouter::mounted(
+                EnterpriseMount::AdminHealth,
+                "test admin health (/api/admin/health/ee-test)",
+                Router::new().route("/ee-test", get(|| async { "health" })),
+            ),
+            EnterpriseRouter::lacks(
+                EnterpriseMount::Api,
+                "test api not ported (/api/ee-later)",
+                "a PostgreSQL store",
+            ),
+        ]
+    }
+
+    async fn product_branding(&self) -> Option<ProductBranding> {
+        Some(ProductBranding {
+            product_name: Some("Acme Status".into()),
+            ..ProductBranding::default()
+        })
+    }
+
+    fn product_branding_logo(&self) -> Option<Vec<u8>> {
+        Some(b"<svg/>".to_vec())
+    }
+
+    async fn help_and_support_settings(
+        &self,
+    ) -> Result<Option<serde_json::Value>, EnterpriseError> {
+        Ok(Some(json!({"docs": {"choice": "hidden"}})))
+    }
+
+    fn session_lengths(&self, _: &EnterpriseContext<'_>) -> Option<Arc<dyn SessionLengthSource>> {
+        self.lengths_asked.fetch_add(1, Ordering::SeqCst);
+        Some(self.lengths.clone())
+    }
+}
+
+/// The test module's session lengths: [`lengths`], and how often a change
+/// was told.
+#[derive(Debug, Default)]
+struct HeldLengths {
+    forgotten: AtomicUsize,
+}
+
+#[async_trait]
+impl SessionLengthSource for HeldLengths {
+    async fn user_session_lengths(&self) -> Result<Option<SessionLengths>, AuthError> {
+        Ok(Some(lengths()))
+    }
+
+    fn forget_user_session_lengths(&self) {
+        self.forgotten.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A module that answers only its name and version: every other answer is
+/// the Community Edition's.
+#[derive(Debug)]
+struct Bare;
+
+impl EnterpriseModule for Bare {
+    fn name(&self) -> &str {
+        "bare"
+    }
+
+    fn version(&self) -> &str {
+        "0.0.1"
+    }
+}
+
+/// Datastores nothing answers at: the context is built, never used.
+fn datastores() -> TestResult<Datastores> {
+    Ok(Datastores {
+        postgres: unreachable_pool()?,
+        clickhouse: clickhouse_client(&ClickHouseSettings {
+            url: format!("http://127.0.0.1:{}", closed_port()?),
+            username: "default".into(),
+            password: String::new(),
+            database: "default".into(),
+            cluster: String::new(),
+            sharding_key: None,
+            tls: None,
+        })?,
+        cache: None,
+    })
+}
+
+/// Everything a `Context` is made of, for a role and an Enterprise module.
+struct Parts {
+    config: AppConfig,
+    env: EnvSource,
+    files: AppFiles,
+    datastores: Datastores,
+    database: AppDatabase,
+    edition: Edition,
+    auth: Arc<PgAuthResolver>,
+}
+
+fn parts(role: AppRole, module: Option<Arc<dyn EnterpriseModule>>) -> TestResult<Parts> {
+    let env = EnvSource::new();
+    let config = AppConfig::from_env(&env, Some(role), None)?;
+    let datastores = datastores()?;
+    let edition = decide(&env, module)?;
+    let database = AppDatabase::with_enterprise(&env, &datastores, edition.module())?;
+    let auth = Arc::new(PgAuthResolver::with_signing_key(
+        unreachable_pool()?,
+        PgAuthSettings::default(),
+        "test-signing-key".to_string(),
+    ));
+    Ok(Parts {
+        config,
+        env,
+        files: AppFiles {
+            root: std::env::temp_dir().join("ou-app-enterprise-no-files"),
+        },
+        datastores,
+        database,
+        edition,
+        auth,
+    })
+}
+
+impl Parts {
+    /// The feature sets' context, signing with `key`.
+    fn context<'a>(&'a self, key: &'a TokenSigningKey) -> Context<'a> {
+        Context {
+            config: &self.config,
+            env: &self.env,
+            env_names: &[],
+            files: &self.files,
+            datastores: &self.datastores,
+            signing_key: key,
+            database: &self.database,
+            edition: &self.edition,
+            auth: &self.auth,
+            workers: None,
+            realtime: None,
+        }
+    }
+
+    /// What the module is built on, signing with `key`.
+    fn enterprise<'a>(&'a self, key: &'a TokenSigningKey) -> EnterpriseContext<'a> {
+        EnterpriseContext {
+            config: &self.config,
+            env: &self.env,
+            datastores: &self.datastores,
+            signing_key: key,
+            database: &self.database,
+        }
+    }
+}
+
+/// What `role` mounts with `module`.
+fn mounted(
+    role: AppRole,
+    module: Option<Arc<dyn EnterpriseModule>>,
+) -> TestResult<(Router, FeatureMounts)> {
+    let parts = parts(role, module)?;
+    let key = signing_key();
+    Ok(mount(&parts.context(&key)))
+}
+
+fn names(mounts: &FeatureMounts) -> (Vec<&'static str>, Vec<(&'static str, &'static str)>) {
+    (
+        mounts.mounted.iter().map(|m| m.router).collect(),
+        mounts
+            .not_mounted
+            .iter()
+            .map(|n| (n.router, n.lacks))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn each_router_is_mounted_where_node_mounts_it() -> TestResult {
+    logged();
+    assert_eq!(
+        EnterpriseMount::Identity.feature_set(),
+        Some(FeatureSet::Identity)
+    );
+    assert_eq!(
+        EnterpriseMount::Api.feature_set(),
+        Some(FeatureSet::BaseApi)
+    );
+    assert_eq!(EnterpriseMount::AdminHealth.feature_set(), None);
+    let route = || Router::new().route("/x", get(|| async { "x" }));
+    for (mount, paths, elsewhere) in [
+        (
+            EnterpriseMount::Identity,
+            vec!["/api/identity/x", "/x"],
+            "/api/x",
+        ),
+        (EnterpriseMount::Api, vec!["/api/x"], "/x"),
+        (
+            EnterpriseMount::AdminHealth,
+            vec!["/api/admin/health/x"],
+            "/api/x",
+        ),
+    ] {
+        let placed = mount.place(route());
+        for path in paths {
+            let answer = send(&placed, request(Method::GET, path, &[])?).await?;
+            assert_eq!(
+                (answer.status, answer.body.as_str()),
+                (StatusCode::OK, "x"),
+                "{mount:?} {path}"
+            );
+        }
+        let answer = send(&placed, request(Method::GET, elsewhere, &[])?).await?;
+        assert_eq!(
+            answer.status,
+            StatusCode::NOT_FOUND,
+            "{mount:?} {elsewhere}"
+        );
+    }
+    let lacking = EnterpriseRouter::lacks(EnterpriseMount::Api, "r", "a store");
+    assert_eq!((lacking.mount, lacking.name), (EnterpriseMount::Api, "r"));
+    assert!(matches!(lacking.router, Err("a store")));
+    assert!(format!("{lacking:?}").contains("a store"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_role_mounts_the_module_routers_of_its_feature_sets() -> TestResult {
+    logged();
+    let module: Arc<dyn EnterpriseModule> = Arc::new(Module::default());
+    let (router, mounts) = mounted(AppRole::All, Some(Arc::clone(&module)))?;
+    let (on, off) = names(&mounts);
+    for name in [
+        "test identity (/api/identity/ee-test and /ee-test)",
+        "test api (/api/ee-test-api)",
+        "test admin health (/api/admin/health/ee-test)",
+    ] {
+        assert!(on.contains(&name), "{name} in {on:?}");
+    }
+    assert!(off.contains(&("test api not ported (/api/ee-later)", "a PostgreSQL store")));
+    for (path, said) in [
+        ("/api/identity/ee-test", "identity"),
+        ("/ee-test", "identity"),
+        ("/api/ee-test-api", "api"),
+        ("/api/admin/health/ee-test", "health"),
+    ] {
+        let answer = send(&router, request(Method::GET, path, &[])?).await?;
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (StatusCode::OK, said),
+            "{path}"
+        );
+    }
+    // The ingest role mounts neither the identity nor the API routers; the
+    // admin health router is every role's.
+    let (router, mounts) = mounted(AppRole::Ingest, Some(Arc::clone(&module)))?;
+    let (on, off) = names(&mounts);
+    assert!(on.contains(&"test admin health (/api/admin/health/ee-test)"));
+    assert!(!on
+        .iter()
+        .chain(off.iter().map(|(name, _)| name))
+        .any(|name| name.starts_with("test identity") || name.starts_with("test api")));
+    let answer = send(&router, request(Method::GET, "/api/ee-test-api", &[])?).await?;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    // A module with no routers adds nothing to what the role mounts; and
+    // without a module, nothing of a module is mounted.
+    let (_, with_bare) = mounted(AppRole::All, Some(Arc::new(Bare)))?;
+    let (_, community) = mounted(AppRole::All, None)?;
+    let (on, off) = names(&with_bare);
+    assert!(!on
+        .iter()
+        .chain(off.iter().map(|(name, _)| name))
+        .any(|name| name.starts_with("test ")));
+    assert_eq!(names(&community), (on, off));
+    Ok(())
+}
+
+#[tokio::test]
+async fn init_is_isolated_as_nodes_loader_isolates_it() -> TestResult {
+    logged();
+    assert_eq!(INIT_TIMEOUT, Duration::from_secs(30));
+    // Node's words for an init that failed, ahead of why.
+    assert_eq!(
+        INIT_FAILED,
+        "The OneUptime Enterprise module failed to initialise; continuing. Enterprise features may be degraded until the next restart: "
+    );
+    let parts = parts(AppRole::All, None)?;
+    let key = signing_key();
+    let enterprise = parts.enterprise(&key);
+    let completes = Module::with_init(Init::Completes);
+    assert_eq!(init_within(&completes, &enterprise, LIMIT).await, Ok(()));
+    let fails = Module::with_init(Init::Fails);
+    assert_eq!(
+        init_within(&fails, &enterprise, LIMIT).await,
+        Err(EnterpriseError("the license could not be read".into()))
+    );
+    let hangs = Module::with_init(Init::Hangs);
+    let timed_out = init_within(&hangs, &enterprise, Duration::from_millis(20)).await;
+    assert_eq!(
+        timed_out.map_err(|error| error.to_string()),
+        Err("init() did not finish within 20 ms".to_string())
+    );
+    // The server runs the module's init, isolated; without one, nothing.
+    let module = Arc::new(Module::default());
+    let handed: Arc<dyn EnterpriseModule> = module.clone();
+    assert_eq!(init(Some(&handed), &enterprise).await, Ok(()));
+    assert_eq!(module.inits.load(Ordering::SeqCst), 1);
+    let failing: Arc<dyn EnterpriseModule> = Arc::new(Module::with_init(Init::Fails));
+    assert!(init(Some(&failing), &enterprise).await.is_err());
+    assert_eq!(init(None, &enterprise).await, Ok(()));
+    // The bare module's init is the Community Edition's: nothing to do.
+    assert_eq!(init_within(&Bare, &enterprise, LIMIT).await, Ok(()));
+
+    // The module is built on what the feature sets are, before and as they
+    // are built.
+    let of = EnterpriseContext::of(&parts.context(&key));
+    assert_eq!(of.config.role, AppRole::All);
+    assert!(format!("{of:?}").contains("EnterpriseContext"));
+    let composition = Composition {
+        config: parts.config.clone(),
+        env: parts.env.clone(),
+        env_names: Vec::new(),
+        files: parts.files.clone(),
+        datastores: datastores()?,
+        database: parts.database.clone(),
+        edition: decide(&parts.env, None)?,
+        gate: StartupGate::new("OneUptime", "the routes"),
+        started: Started::default(),
+    };
+    let before = EnterpriseContext::of_composition(&composition, &key);
+    assert_eq!(before.config.role, AppRole::All);
+    assert!(std::ptr::eq(before.signing_key, &key));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_database_layer_takes_the_modules_hooks_and_audit_recorder() -> TestResult {
+    logged();
+    let env = EnvSource::new();
+    let datastores = datastores()?;
+    let module: Arc<dyn EnterpriseModule> = Arc::new(Module::default());
+    // The Community build registers every crate's hooks, and no recorder.
+    let community = AppDatabase::with_enterprise(&env, &datastores, None)?;
+    let community_tables = community.config().hooks.table_names();
+    assert!(!community_tables.contains(&"GlobalConfig"));
+    assert!(community.config().audit_emitter.is_none());
+    assert_eq!(
+        AppDatabase::new(&env, &datastores)?
+            .config()
+            .hooks
+            .table_names(),
+        community_tables
+    );
+    // The module's hooks are registered with them, and its recorder taken.
+    let database = AppDatabase::with_enterprise(&env, &datastores, Some(&module))?;
+    let mut expected = community_tables.clone();
+    expected.push("GlobalConfig");
+    expected.sort_unstable();
+    assert_eq!(database.config().hooks.table_names(), expected);
+    assert!(database.config().audit_emitter.is_some());
+    // A module that registers nothing changes nothing.
+    let bare: Arc<dyn EnterpriseModule> = Arc::new(Bare);
+    let with_bare = AppDatabase::with_enterprise(&env, &datastores, Some(&bare))?;
+    assert_eq!(with_bare.config().hooks.table_names(), community_tables);
+    assert!(with_bare.config().audit_emitter.is_none());
+
+    let mut registry = PgHookRegistry::new();
+    register_model_hooks(None, &mut registry)?;
+    assert!(registry.is_empty());
+    register_model_hooks(Some(&module), &mut registry)?;
+    assert_eq!(
+        register_model_hooks(Some(&module), &mut registry),
+        Err(HookRegistryError::AlreadyRegistered("GlobalConfig"))
+    );
+    assert!(audit_log_recorder(None, &datastores).is_none());
+    assert!(audit_log_recorder(Some(&module), &datastores).is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn community_code_asks_the_module_what_it_asks_nodes() -> TestResult {
+    logged();
+    let held = Arc::new(Module::default());
+    let module: Arc<dyn EnterpriseModule> = held.clone();
+    let branding = EnterpriseBranding(Arc::clone(&module));
+    assert_eq!(
+        branding
+            .current_branding()
+            .await
+            .and_then(|b| b.product_name),
+        Some("Acme Status".to_string())
+    );
+    assert!(format!("{branding:?}").starts_with("EnterpriseBranding(Module {"));
+    assert_eq!(module.product_branding_logo(), Some(b"<svg/>".to_vec()));
+    assert_eq!(
+        module.help_and_support_settings().await,
+        Ok(Some(json!({"docs": {"choice": "hidden"}})))
+    );
+
+    // The session lengths are one source, which the server hands its session
+    // checks and its identity routes alike: a change one of them tells is
+    // forgotten by both.
+    let parts = parts(AppRole::All, None)?;
+    let key = signing_key();
+    let context = parts.enterprise(&key);
+    let checks = session_lengths(Some(&module), &context).ok_or("no session lengths")?;
+    let identity = session_lengths(Some(&module), &context).ok_or("no session lengths")?;
+    assert!(Arc::ptr_eq(&checks, &identity));
+    assert_eq!(checks.user_session_lengths().await?, Some(lengths()));
+    identity.forget_user_session_lengths();
+    assert_eq!(held.lengths.forgotten.load(Ordering::SeqCst), 1);
+    assert!(session_lengths(None, &context).is_none());
+
+    // A module that answers nothing gives the Community Edition's answers.
+    let bare: Arc<dyn EnterpriseModule> = Arc::new(Bare);
+    assert_eq!(bare.version(), "0.0.1");
+    assert_eq!(
+        EnterpriseBranding(Arc::clone(&bare))
+            .current_branding()
+            .await,
+        None
+    );
+    assert_eq!(bare.product_branding_logo(), None);
+    assert!(bare.billing_provider(&context).is_none());
+    assert_eq!(bare.help_and_support_settings().await, Ok(None));
+    bare.forget_help_and_support_settings();
+    assert!(session_lengths(Some(&bare), &context).is_none());
+    assert!(module.billing_provider(&context).is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_composed_server_runs_the_modules_init_and_serves_its_routers() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    logged();
+    let files = image()?;
+    let env = services.env(&[("ENCRYPTION_SECRET", concat!("enterprise-", "test-secret"))]);
+    let config = AppConfig::from_env(&env, None, None)?;
+    let module = Arc::new(Module::default());
+    let runtime = RuntimeState::new("app", "OneUptime", "1.0.0", "abc");
+    runtime.gate().open();
+    let inputs = ServerInputs {
+        config: &config,
+        env: &env,
+        env_names: Vec::new(),
+        runtime,
+        files: AppFiles {
+            root: files.path().to_path_buf(),
+        },
+        boot_steps: Vec::new(),
+        boot_policy: BootPolicy {
+            first_retry: Duration::from_millis(10),
+            longest_retry: Duration::from_millis(20),
+        },
+        datastore_wait: Duration::from_secs(5),
+        health_interval: Duration::from_millis(50),
+        enterprise: Some(Arc::clone(&module) as Arc<dyn EnterpriseModule>),
+    };
+    let server = ou_app::compose(inputs).await?;
+    let mounts = server
+        .routes
+        .mounted_within(LIMIT)
+        .await
+        .ok_or("the routes were not mounted")?;
+    // Its init ran once, before the routes; its session lengths went to the
+    // session checks and to the identity routes.
+    assert_eq!(module.inits.load(Ordering::SeqCst), 1);
+    assert_eq!(module.lengths_asked.load(Ordering::SeqCst), 2);
+    let (on, off) = names(&mounts);
+    assert!(on.contains(&"test api (/api/ee-test-api)"));
+    assert!(off.contains(&("test api not ported (/api/ee-later)", "a PostgreSQL store")));
+    let answer = get_answer(&server.router, "/api/ee-test-api", &[]).await?;
+    assert_eq!(
+        (answer.status, answer.body.as_str()),
+        (StatusCode::OK, "api")
+    );
+    let info = get_answer(&server.router, "/api/runtime-info", &[])
+        .await?
+        .json()?;
+    assert!(info["notMounted"]
+        .as_array()
+        .ok_or("no notMounted")?
+        .iter()
+        .any(|entry| entry["router"] == "test api not ported (/api/ee-later)"));
+    Ok(())
+}

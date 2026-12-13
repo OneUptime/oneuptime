@@ -59,6 +59,7 @@ url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
 # The Community Edition's crates, from rust/crates (Apache-2.0).
+ou-app = { path = "../../rust/crates/ou-app" }
 ou-auth = { path = "../../rust/crates/ou-auth" }
 ou-base-api = { path = "../../rust/crates/ou-base-api" }
 ou-billing = { path = "../../rust/crates/ou-billing" }
