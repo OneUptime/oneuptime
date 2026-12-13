@@ -321,58 +321,69 @@ pub fn default_select_for(resource: &ResourceDescriptor) -> Value {
     )
 }
 
-/// Builds an explicit `select` object from `--fields a,b,rel.name`, validating column names
-/// and always including `_id` for database models.
+/// The select `--fields` asks for, as `generateSelectFromFields` in
+/// `packages/CLI/Utils/SelectFieldGenerator.ts` builds it: `_id`, then each field named. An
+/// analytics field is named whole; a database field by what comes before its first dot, a
+/// relation's records then read with their ID and the field after that dot, or their name.
 pub fn build_explicit_select(
     resource: &ResourceDescriptor,
     fields_csv: &str,
 ) -> Result<Value, CliError> {
-    let mut select = Map::new();
-    if resource.model_type == ResourceModelType::Database {
-        select.insert("_id".to_string(), Value::Bool(true));
+    let names: Vec<&str> = fields_csv
+        .split(',')
+        .map(ou_config::js::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    if names.is_empty() {
+        return Err(CliError::new(format!(
+            "--fields takes field names separated by commas. `oneuptime {} fields` lists them.",
+            resource.name
+        )));
     }
+    let unknown_field = |field: &str| {
+        CliError::new(format!(
+            "The {name} resource has no field \"{field}\". `oneuptime {name} fields` lists them.",
+            name = resource.name
+        ))
+    };
+    let mut select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
     let valid_cols = all_column_names(resource);
+    if resource.model_type == ResourceModelType::Analytics {
+        for name in names {
+            if !valid_cols.contains(name) {
+                return Err(unknown_field(name));
+            }
+            select.insert(name.to_string(), Value::Bool(true));
+        }
+        return Ok(Value::Object(select));
+    }
     let relations: BTreeMap<&str, &PgRelationDescriptor> = resource
         .pg_table
         .into_iter()
         .flat_map(PgTableDescriptor::relations)
         .map(|r| (r.property_name, r))
         .collect();
-    // What each relation named is read with, `_id` always among it.
-    let mut related: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
-
-    for raw in fields_csv
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let (field, nested) = match raw.split_once('.') {
-            Some((field, nested)) => (field, Some(nested)),
-            None => (raw, None),
-        };
+    for name in names {
+        // `const [field, nested] = name.split(".")`: what follows a second dot is not read.
+        let mut parts = name.split('.');
+        let field = parts.next().unwrap_or_default();
+        let nested = parts.next();
         if let Some(relation) = relations.get(field) {
             // A relation's records come with their ID and name, or with the field a dot names.
             let shown = nested.or_else(|| relation_name_column(relation));
-            related
+            let related = select
                 .entry(field)
-                .or_insert_with(|| Map::from_iter([("_id".to_string(), Value::Bool(true))]))
-                .extend(shown.map(|column| (column.to_string(), Value::Bool(true))));
-        } else if valid_cols.contains(field) || field == "_id" {
+                .or_insert_with(|| json!({ "_id": true }));
+            if let Value::Object(related) = related {
+                related.extend(shown.map(|column| (column.to_string(), Value::Bool(true))));
+            }
+        } else if valid_cols.contains(field) {
             // A dot after a column that is no relation names nothing more to read.
             select.insert(field.to_string(), Value::Bool(true));
         } else {
-            return Err(CliError::new(format!(
-                "Unknown field \"{raw}\" on resource \"{}\". Run `oneuptime {} fields`.",
-                resource.name, resource.name
-            )));
+            return Err(unknown_field(field));
         }
     }
-
-    select.extend(
-        related
-            .into_iter()
-            .map(|(field, shown)| (field.to_string(), Value::Object(shown))),
-    );
     Ok(Value::Object(select))
 }
 
@@ -934,28 +945,89 @@ mod tests {
         let widget = tableless();
         assert_eq!(default_select_for(&widget), json!({}));
         assert!(describe_fields(&widget).is_empty());
-        assert_eq!(
-            build_explicit_select(&widget, "_id")?,
-            json!({ "_id": true })
-        );
-        let err = build_explicit_select(&widget, "name")
-            .err()
-            .ok_or("a resource without columns has no name field")?;
-        assert_eq!(
-            err.message,
-            "Unknown field \"name\" on resource \"widget\". Run `oneuptime widget fields`."
-        );
+        // As `generateSelectFromFields` reads a model it cannot find: with no columns at all.
+        for field in ["_id", "name"] {
+            let err = build_explicit_select(&widget, field)
+                .err()
+                .ok_or("a resource without columns has no fields")?;
+            assert_eq!(
+                err.message,
+                format!(
+                    "The widget resource has no field \"{field}\". `oneuptime widget fields` lists them."
+                )
+            );
+        }
         Ok(())
     }
 
     #[test]
     fn analytics_explicit_select_names_only_the_chosen_columns() -> TestResult {
         let logs = resource("logs")?;
-        assert_eq!(
-            build_explicit_select(&logs, "body, time")?,
-            json!({ "body": true, "time": true })
-        );
-        assert!(build_explicit_select(&logs, "nope").is_err());
+        for (fields, select) in [
+            (
+                "body, time",
+                json!({ "_id": true, "body": true, "time": true }),
+            ),
+            ("_id", json!({ "_id": true })),
+        ] {
+            assert_eq!(build_explicit_select(&logs, fields)?, select, "{fields}");
+        }
+        // An analytics field is named whole: a dot is part of its name.
+        for field in ["nope", "attributes.x"] {
+            let err = build_explicit_select(&logs, field)
+                .err()
+                .ok_or("logs have no such field")?;
+            assert_eq!(
+                err.message,
+                format!(
+                    "The logs resource has no field \"{field}\". `oneuptime logs fields` lists them."
+                )
+            );
+        }
+        Ok(())
+    }
+
+    /// Selects `generateSelectFromFields` built for these `--fields` of an incident.
+    #[test]
+    fn explicit_selects_are_the_ones_node_builds() -> TestResult {
+        let incident = resource("incident")?;
+        let cases = [
+            (
+                "title, currentIncidentState, currentIncidentState.color.x, labels",
+                json!({
+                    "_id": true,
+                    "title": true,
+                    "currentIncidentState": { "_id": true, "name": true, "color": true },
+                    "labels": { "_id": true, "name": true }
+                }),
+            ),
+            ("_id,title.x", json!({ "_id": true, "title": true })),
+            ("title,,title", json!({ "_id": true, "title": true })),
+            (
+                "monitors.name,monitors",
+                json!({ "_id": true, "monitors": { "_id": true, "name": true } }),
+            ),
+            (
+                "createdByUser.email,createdByUser",
+                json!({ "_id": true, "createdByUser": { "_id": true, "email": true, "name": true } }),
+            ),
+        ];
+        for (fields, select) in cases {
+            assert_eq!(
+                build_explicit_select(&incident, fields)?,
+                select,
+                "{fields}"
+            );
+        }
+        for fields in ["", " , ", ",\u{a0},"] {
+            let err = build_explicit_select(&incident, fields)
+                .err()
+                .ok_or("no field is named")?;
+            assert_eq!(
+                err.message,
+                "--fields takes field names separated by commas. `oneuptime incident fields` lists them."
+            );
+        }
         Ok(())
     }
 
@@ -1023,7 +1095,7 @@ mod tests {
             .ok_or("nope is no field of an incident")?;
         assert_eq!(
             err.message,
-            "Unknown field \"nope.name\" on resource \"incident\". Run `oneuptime incident fields`."
+            "The incident resource has no field \"nope\". `oneuptime incident fields` lists them."
         );
         Ok(())
     }

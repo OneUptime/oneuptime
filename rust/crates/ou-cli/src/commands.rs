@@ -2294,7 +2294,8 @@ async fn cmd_resource_list(
         ));
     }
 
-    let (select, explicit) = match fields.as_deref() {
+    // `if (fields)`: an empty --fields asks for every field.
+    let (select, explicit) = match fields.as_deref().filter(|csv| !csv.is_empty()) {
         Some(csv) => (build_explicit_select(resource, csv)?, true),
         None => (default_select_for(resource), false),
     };
@@ -2401,7 +2402,8 @@ async fn cmd_resource_get(
         i += 1;
     }
     let record_id = id.ok_or_else(|| CliError::new("Missing required <id> argument."))?;
-    let (select, explicit) = match fields.as_deref() {
+    // `if (fields)`: an empty --fields asks for every field.
+    let (select, explicit) = match fields.as_deref().filter(|csv| !csv.is_empty()) {
         Some(csv) => (build_explicit_select(resource, csv)?, true),
         None => (default_select_for(resource), false),
     };
@@ -5267,6 +5269,57 @@ mod tests {
             assert_eq!(bodies.last().map(|body| &body["data"]), Some(&sent));
         }
         assert_eq!(node_read_error("x", &std::io::Error::other("boom")), "boom");
+        Ok(())
+    }
+
+    /// `selectFor` reads an empty --fields as none: get and list then ask for every field.
+    #[tokio::test]
+    async fn an_empty_fields_flag_asks_for_every_field() -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                "/api/incident/i1/get-item",
+                vec![Reply::ok(json!({ "_id": "i1" }))],
+            ),
+            (
+                Method::POST,
+                "/api/incident/get-list",
+                vec![Reply::ok(json!({ "data": [] }))],
+            ),
+        ])
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+        let catalog = build_resource_catalog();
+        let incident =
+            find_resource(&catalog, "incident").ok_or("the catalog has an incident resource")?;
+        for (argv, path) in [
+            (
+                vec!["incident", "get", "i1", "--fields", ""],
+                "/api/incident/i1/get-item",
+            ),
+            (
+                vec!["incident", "list", "--fields", ""],
+                "/api/incident/get-list",
+            ),
+        ] {
+            let mut full = vec!["oneuptime"];
+            full.extend(argv);
+            let out = run_cli(&args(&full), &rt).await;
+            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+            let bodies = fake.bodies(Method::POST, path).await;
+            assert_eq!(
+                bodies.first().map(|body| &body["select"]),
+                Some(&default_select_for(incident))
+            );
+        }
+        assert_fails(
+            &rt,
+            &["incident", "get", "i1", "--fields", " , "],
+            CliExitCode::GeneralError,
+            "Error: --fields takes field names separated by commas. `oneuptime incident fields` lists them.",
+        )
+        .await;
         Ok(())
     }
 
