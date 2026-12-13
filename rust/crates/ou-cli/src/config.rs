@@ -334,19 +334,109 @@ pub fn strip_trailing_slashes(url: &str) -> String {
     url.trim().trim_end_matches('/').to_string()
 }
 
-/// Validates that a URL is an `http://` or `https://` URL with a non-empty host.
+/// The instance URL `oneuptime login` saves, checked as `ConfigCommands.ts` checks it: `raw`
+/// (already trimmed) without its trailing slashes, which must start with `http://` or
+/// `https://` in any case, and whose hostname `URL.fromString` must take. The errors are
+/// Node's.
 pub fn validate_instance_url(raw: &str) -> Result<String, String> {
-    let cleaned = strip_trailing_slashes(raw);
-    let parsed = url::Url::parse(&cleaned).map_err(|_| {
-        format!("Invalid OneUptime URL: \"{raw}\". Must start with http:// or https://.")
-    })?;
-    let scheme = parsed.scheme();
-    if (scheme != "http" && scheme != "https") || parsed.host_str().is_none() {
+    let normalized = raw.trim_end_matches('/');
+    let Some(rest) = ["https://", "http://"].into_iter().find_map(|scheme| {
+        let head = normalized.get(..scheme.len())?;
+        head.eq_ignore_ascii_case(scheme)
+            .then(|| &normalized[scheme.len()..])
+    }) else {
         return Err(format!(
-            "Invalid OneUptime URL: \"{raw}\". Must start with http:// or https://."
+            "Invalid instance URL \"{raw}\". Include http:// or https:// (for example, https://oneuptime.com)."
+        ));
+    };
+    // `new Hostname(authority)`: the authority ends at the first `/`, `?` or `#`, and is
+    // checked, trimmed, unless it is empty.
+    let authority = ou_config::js::trim(rest.split(['/', '?', '#']).next().unwrap_or_default());
+    if !authority.is_empty() && !is_valid_hostname(authority) {
+        return Err(format!(
+            "Hostname {} is not in valid format.",
+            refused_value(authority)
         ));
     }
-    Ok(cleaned)
+    Ok(normalized.to_string())
+}
+
+/// `Hostname.isValid` (`Common/Types/API/Hostname.ts`) for a trimmed authority: optional
+/// user information without URL delimiters, then a bracketed IPv6 address with an optional
+/// port, a bare IPv6 address, or a host name of letters, digits, `_` and `-` in labels of up
+/// to 63 characters, with an optional port of up to five digits.
+fn is_valid_hostname(value: &str) -> bool {
+    if ou_config::js::utf16_len(value) > 512 {
+        return false;
+    }
+    let authority = match value.rsplit_once('@') {
+        Some((user_info, authority)) => {
+            // `/^[^@/?#\s[\]]*$/`
+            if user_info.chars().any(|ch| {
+                matches!(ch, '@' | '/' | '?' | '#' | '[' | ']') || ou_config::js::is_whitespace(ch)
+            }) {
+                return false;
+            }
+            authority
+        }
+        None => value,
+    };
+    if let Some(inside) = authority.strip_prefix('[') {
+        // `/^\[([0-9a-fA-F:.]+)\](?::(\d{1,5}))?$/`, else no address at all.
+        return inside.split_once(']').is_some_and(|(address, after)| {
+            !address.is_empty()
+                && address
+                    .chars()
+                    .all(|ch| ch.is_ascii_hexdigit() || ch == ':' || ch == '.')
+                && (after.is_empty() || after.strip_prefix(':').is_some_and(is_port))
+                && address.parse::<std::net::Ipv6Addr>().is_ok()
+        });
+    }
+    if authority.matches(':').count() > 1 {
+        return authority.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    let host = match authority.split_once(':') {
+        Some((host, port)) if is_port(port) => host,
+        Some(_) => return false,
+        None => authority,
+    };
+    // `HOST_REGEX`: labels of 1 to 63 characters, neither starting nor ending with `-`,
+    // and an optional trailing dot.
+    let host = host.strip_suffix('.').unwrap_or(host);
+    !host.is_empty()
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+}
+
+/// `/^\d{1,5}$/`
+fn is_port(port: &str) -> bool {
+    (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `refusedValue` (`Common/Utils/RefusedValue.ts`): the text, cut to 80 UTF-16 code units
+/// with `…` after it when longer, never between the halves of a character.
+fn refused_value(text: &str) -> String {
+    const MAX: usize = 80;
+    if ou_config::js::utf16_len(text) <= MAX {
+        return text.to_string();
+    }
+    let mut units = 0;
+    let mut cut = String::new();
+    for ch in text.chars() {
+        units += ch.len_utf16();
+        if units > MAX {
+            break;
+        }
+        cut.push(ch);
+    }
+    cut.push('…');
+    cut
 }
 
 fn non_empty_opt(raw: Option<&str>) -> Option<String> {
@@ -751,9 +841,80 @@ mod tests {
             validate_instance_url("https://oneuptime.com/")?,
             "https://oneuptime.com"
         );
-        assert!(validate_instance_url("ftp://oneuptime.com").is_err());
-        assert!(validate_instance_url("not-a-url").is_err());
 
         Ok(())
+    }
+
+    /// `oneuptime login`'s checks of the instance URL, in `ConfigCommands.ts`'s words.
+    #[test]
+    fn instance_urls_are_checked_as_node_login_checks_them() {
+        let invalid = |raw: &str| {
+            Err(format!(
+                "Invalid instance URL \"{raw}\". Include http:// or https:// (for example, https://oneuptime.com)."
+            ))
+        };
+        let bad_host = |host: &str| Err(format!("Hostname {host} is not in valid format."));
+        let long_label = "a".repeat(64);
+        let long_host = format!("https://{}", "b".repeat(90));
+        let cases: Vec<(&str, Result<String, String>)> = vec![
+            (
+                "https://oneuptime.com//",
+                Ok("https://oneuptime.com".into()),
+            ),
+            (
+                "HTTP://Example.com:8080/x/",
+                Ok("HTTP://Example.com:8080/x".into()),
+            ),
+            (
+                "https://user:pw@host.example",
+                Ok("https://user:pw@host.example".into()),
+            ),
+            ("http://[::1]:3000", Ok("http://[::1]:3000".into())),
+            ("http://[::1]", Ok("http://[::1]".into())),
+            ("http://::1", Ok("http://::1".into())),
+            (
+                "https://my_host.internal.",
+                Ok("https://my_host.internal.".into()),
+            ),
+            ("https://?q=1", Ok("https://?q=1".into())),
+            ("ftp://oneuptime.com", invalid("ftp://oneuptime.com")),
+            ("oneuptime.com", invalid("oneuptime.com")),
+            ("https:/", invalid("https:/")),
+            ("https://bad host", bad_host("bad host")),
+            ("https://-dash.example", bad_host("-dash.example")),
+            ("https://host:99999", Ok("https://host:99999".into())),
+            ("https://host:123456", bad_host("host:123456")),
+            ("https://host:", bad_host("host:")),
+            ("https://us er@host", bad_host("us er@host")),
+            ("https://@host", Ok("https://@host".into())),
+            ("https://user@", bad_host("user@")),
+            ("http://[::1", bad_host("[::1")),
+            ("http://[::1]x", bad_host("[::1]x")),
+            ("http://[zz::1]", bad_host("[zz::1]")),
+            ("http://[]", bad_host("[]")),
+            ("http://1:2:3", bad_host("1:2:3")),
+            ("https://.", bad_host(".")),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(validate_instance_url(raw), expected, "{raw}");
+        }
+        let label = format!("https://{long_label}.example");
+        assert_eq!(
+            validate_instance_url(&label),
+            bad_host(&format!("{long_label}.example"))
+        );
+        // A refused value is cut at 80 characters.
+        assert_eq!(
+            validate_instance_url(&format!("{long_host}:x")),
+            Err(format!(
+                "Hostname {}… is not in valid format.",
+                "b".repeat(80)
+            ))
+        );
+        assert_eq!(
+            refused_value("😀".repeat(41).as_str()),
+            format!("{}…", "😀".repeat(40))
+        );
+        assert!(!is_valid_hostname(&"c".repeat(513)));
     }
 }

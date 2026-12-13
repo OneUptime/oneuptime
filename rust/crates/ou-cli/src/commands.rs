@@ -74,6 +74,8 @@ pub struct CliRuntime {
     pub config: ConfigManager,
     /// Whether stdout is an interactive TTY.
     pub stdout_is_tty: bool,
+    /// Whether stderr is an interactive TTY (`process.stderr.isTTY`).
+    pub stderr_is_tty: bool,
     /// Optional piped stdin text (for `--api-key-stdin` or interactive confirmations).
     pub stdin_data: Option<String>,
     /// CLI version string (defaults to workspace package version).
@@ -92,6 +94,7 @@ impl CliRuntime {
             env,
             config,
             stdout_is_tty,
+            stderr_is_tty: false,
             stdin_data: None,
             cli_version: env!("CARGO_PKG_VERSION").to_string(),
             retry_wait_unit: Duration::from_secs(1),
@@ -639,6 +642,10 @@ async fn dispatch(
     }
 }
 
+/// `oneuptime login`, as `ConfigCommands.ts` runs it without a terminal to prompt on: the
+/// instance URL from the argument, `--url` or `ONEUPTIME_URL`; the key from standard input,
+/// the argument, `--api-key` or `ONEUPTIME_API_KEY`, the first one given, trimmed; checked
+/// against the instance unless `--skip-verify`; saved and made current.
 async fn cmd_login(
     args: LoginArgs,
     cred_flags: &CredentialFlags,
@@ -646,52 +653,63 @@ async fn cmd_login(
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let raw_url = args
-        .positional_url
-        .as_deref()
-        .or(cred_flags.url.as_deref())
-        .map(ToOwned::to_owned)
-        .or_else(|| runtime.env.get_non_empty("ONEUPTIME_URL"))
-        .unwrap_or_else(|| "https://oneuptime.com".to_string());
-    let api_url = validate_instance_url(&raw_url).map_err(CliError::new)?;
-
-    let passed_key_in_argv = args.positional_api_key.is_some() || cred_flags.api_key.is_some();
-    let api_key = if args.api_key_stdin {
-        runtime
-            .stdin_data
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .ok_or_else(|| CliError::new("No API key provided on stdin."))?
-    } else if let Some(k) = args
-        .positional_api_key
-        .as_deref()
-        .or(cred_flags.api_key.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        k.to_string()
-    } else if let Some(k) = runtime.env.get_non_empty("ONEUPTIME_API_KEY") {
-        k
-    } else {
+    // `instanceUrlArg || globalUrl || process.env["ONEUPTIME_URL"] || ""`: an empty one is
+    // none, and the one taken is trimmed.
+    let resolved_url = [
+        args.positional_url.as_deref(),
+        cred_flags.url.as_deref(),
+        runtime.env.get("ONEUPTIME_URL"),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|url| !url.is_empty())
+    .map(ou_config::js::trim)
+    .unwrap_or_default();
+    if resolved_url.is_empty() {
         return Err(CliError::new(
-            "API key is required. Pass --api-key-stdin, set ONEUPTIME_API_KEY, or pass an API key.",
+            "Instance URL is required. Pass --url <url>, set ONEUPTIME_URL, or run `oneuptime login` interactively.",
         ));
-    };
+    }
+    let api_url = validate_instance_url(resolved_url).map_err(CliError::new)?;
 
-    if passed_key_in_argv && runtime.stdout_is_tty && !display.is_structured_requested() {
-        stderr_lines.push(
-            "Warning: Passing API key on the command line may expose it in shell history. Prefer --api-key-stdin or ONEUPTIME_API_KEY."
-                .to_string(),
-        );
+    // The first key given is taken, trimmed, even when nothing is left of it.
+    let (api_key, passed_key_in_argv) = if args.api_key_stdin {
+        let stdin = runtime.stdin_data.as_deref().unwrap_or_default();
+        (ou_config::js::trim(stdin).to_string(), false)
+    } else if let Some(key) = [
+        args.positional_api_key.as_deref(),
+        cred_flags.api_key.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|key| !key.is_empty())
+    {
+        (ou_config::js::trim(key).to_string(), true)
+    } else {
+        let key = runtime.env.get("ONEUPTIME_API_KEY").unwrap_or_default();
+        (ou_config::js::trim(key).to_string(), false)
+    };
+    if api_key.is_empty() {
+        return Err(CliError::new(
+            "API key is required. Run `oneuptime login` interactively, pass --api-key-stdin, or set ONEUPTIME_API_KEY.",
+        ));
+    }
+
+    if passed_key_in_argv && !display.is_structured_requested() && runtime.stderr_is_tty {
+        stderr_lines.push(crate::color::warning(
+            "Passing an API key as a command argument can expose it in shell history or process listings. Prefer interactive `oneuptime login`, `--api-key-stdin`, or ONEUPTIME_API_KEY.",
+            display.use_color,
+        ));
     }
 
     let mut verified = false;
-    let mut project: Option<Value> = None;
+    let mut project: Option<(String, String)> = None;
     if !args.skip_verify {
         let client = ApiClient::new(&api_url, &api_key)?;
-        project = client.read_key_project().await?;
+        project = client
+            .read_key_project()
+            .await?
+            .map(|row| key_project(&row));
         verified = true;
     }
 
@@ -708,26 +726,67 @@ async fn cmd_login(
         .set_current_context(&args.context_name)
         .map_err(CliError::new)?;
 
-    let mut payload = json!({
-        "name": args.context_name,
-        "apiUrl": api_url,
-        "isCurrent": true,
-        "verified": verified,
-    });
-    if let Some(p) = project {
-        payload["project"] = p;
-    }
-
     if display.is_structured_requested() {
-        Ok((format_value(&payload, display), CliExitCode::Success))
-    } else {
-        Ok((
-            format!(
-                "Logged in to {api_url} (context \"{}\").",
-                args.context_name
-            ),
-            CliExitCode::Success,
-        ))
+        let mut payload = json!({
+            "name": args.context_name,
+            "apiUrl": api_url,
+            "isCurrent": true,
+            "verified": verified,
+        });
+        if let Some((id, name)) = &project {
+            payload["project"] = json!({ "_id": id, "name": name });
+        }
+        return Ok((format_value(&payload, display), CliExitCode::Success));
+    }
+    let mut lines = vec![crate::color::success(
+        &format!(
+            "Logged in successfully. Context \"{}\" is now active.",
+            args.context_name
+        ),
+        display.use_color,
+    )];
+    // Without a terminal to prompt on, the details follow only a project the key read.
+    if let (true, Some((id, name))) = (verified, &project) {
+        lines.push(format!("Context: {}", args.context_name));
+        lines.push(format!("Host:    {api_url}"));
+        lines.push(if name.is_empty() {
+            format!("Project: {id}")
+        } else {
+            format!("Project: {name} ({id})")
+        });
+    }
+    Ok((lines.join("\n"), CliExitCode::Success))
+}
+
+/// `readKeyProject`'s project from the first row it read: its `_id`, as text or the `value`
+/// it wraps, and `String(first.name || "")`.
+fn key_project(row: &Value) -> (String, String) {
+    let id = match row.get("_id") {
+        Some(Value::String(id)) => id.clone(),
+        other => js_string_or_empty(other.and_then(|id| id.get("value"))),
+    };
+    (id, js_string_or_empty(row.get("name")))
+}
+
+/// `String(value || "")`: nothing for a missing or falsy value, else `js_string`.
+fn js_string_or_empty(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => String::new(),
+        Some(Value::Number(number)) if number.as_f64() == Some(0.0) => String::new(),
+        Some(other) => js_string(other),
+    }
+}
+
+/// `String(value)` for a JSON value: an array's items joined with `,`, a missing one as
+/// nothing, and any object as `[object Object]`.
+fn js_string(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items.iter().map(js_string).collect::<Vec<_>>().join(","),
+        Value::Object(_) => "[object Object]".to_string(),
     }
 }
 
@@ -3143,6 +3202,7 @@ mod tests {
             ]),
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: false,
+            stderr_is_tty: false,
             stdin_data: Some("live-api-key-123456\n".into()),
             cli_version: "18.7.0".into(),
             retry_wait_unit: Duration::ZERO,
@@ -3507,6 +3567,7 @@ mod tests {
             ]),
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: true,
+            stderr_is_tty: false,
             stdin_data: Some("y\n".into()),
             cli_version: "18.6.0".into(), // intentional mismatch vs 18.7.0 server
             retry_wait_unit: Duration::ZERO,
@@ -3557,6 +3618,8 @@ mod tests {
             .contains("Not logged in"));
 
         // Login with positional argv key on TTY warns on stderr, skip-verify works
+        let mut tty_rt = rt.clone();
+        tty_rt.stderr_is_tty = true;
         let login_tty = run_cli(
             &args(&[
                 "oneuptime",
@@ -3565,18 +3628,20 @@ mod tests {
                 &base_url,
                 "--skip-verify",
             ]),
-            &rt,
+            &tty_rt,
         )
         .await;
         assert_eq!(login_tty.exit_code, CliExitCode::Success);
-        assert!(login_tty.stderr.contains("Warning: Passing API key"));
+        assert!(login_tty
+            .stderr
+            .starts_with("Passing an API key as a command argument"));
 
         // Login missing key error + empty stdin error
         let mut no_stdin_rt = rt.clone();
         no_stdin_rt.stdin_data = None;
         assert_eq!(
             run_cli(
-                &args(&["oneuptime", "login", "--api-key-stdin"]),
+                &args(&["oneuptime", "login", "--api-key-stdin", "--url", &base_url]),
                 &no_stdin_rt
             )
             .await
@@ -3584,9 +3649,12 @@ mod tests {
             CliExitCode::AuthError
         );
         assert_eq!(
-            run_cli(&args(&["oneuptime", "login"]), &no_stdin_rt)
-                .await
-                .exit_code,
+            run_cli(
+                &args(&["oneuptime", "login", "--url", &base_url]),
+                &no_stdin_rt
+            )
+            .await
+            .exit_code,
             CliExitCode::AuthError
         );
 
@@ -4250,6 +4318,7 @@ mod tests {
             ]),
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: false,
+            stderr_is_tty: false,
             stdin_data: None,
             cli_version: "18.7.0".into(),
             retry_wait_unit: Duration::ZERO,
@@ -4575,6 +4644,7 @@ mod tests {
             ]),
             config: ConfigManager::from_home(home),
             stdout_is_tty: false,
+            stderr_is_tty: false,
             stdin_data: None,
             cli_version: "18.7.0".to_string(),
             retry_wait_unit: Duration::ZERO,
@@ -4896,6 +4966,193 @@ mod tests {
         Ok(())
     }
 
+    /// `oneuptime login` without a terminal to prompt on, as `ConfigCommands.ts` runs it: its
+    /// refusals, the warning about a key on the command line (on a terminal's standard error
+    /// alone), and what it prints once the key reads its project, or cannot (422).
+    #[tokio::test]
+    async fn login_follows_the_node_login_flow() -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![(
+            Method::POST,
+            "/api/project/get-list",
+            vec![
+                Reply::ok(json!({ "data": [{ "_id": "p1", "name": "Acme" }] })),
+                Reply::ok(json!({ "data": [{ "_id": { "_type": "ObjectID", "value": "p2" } }] })),
+                Reply::status(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({ "message": "You do not have permission to read Project." }),
+                ),
+                Reply::ok(json!({ "data": [{ "_id": "p4", "name": "Acme" }] })),
+            ],
+        )])
+        .await?;
+        let dir = tempdir()?;
+        let mut rt = env_runtime(dir.path(), "")?;
+        rt.env = EnvSource::from_pairs([(
+            "HOME",
+            dir.path().to_str().ok_or("temp dir path is not UTF-8")?,
+        )]);
+        let key_required = "Authentication error: API key is required. Run `oneuptime login` interactively, pass --api-key-stdin, or set ONEUPTIME_API_KEY.\nFind the key in Project Settings → Advanced → API Keys by how it ends, and check its Expires date there. A key is shown only once: if you no longer have it, reset it there. Then run `oneuptime login` again, or set ONEUPTIME_API_KEY.";
+        let cases: &[(&[&str], CliExitCode, &str)] = &[
+            (
+                &["login", "--skip-verify"],
+                CliExitCode::GeneralError,
+                "Error: Instance URL is required. Pass --url <url>, set ONEUPTIME_URL, or run `oneuptime login` interactively.",
+            ),
+            (
+                &["login", "key1234567890", "ftp://x", "--skip-verify"],
+                CliExitCode::GeneralError,
+                "Error: Invalid instance URL \"ftp://x\". Include http:// or https:// (for example, https://oneuptime.com).",
+            ),
+            (
+                &["login", "key1234567890", "https://bad host/x", "--skip-verify"],
+                CliExitCode::GeneralError,
+                "Error: Hostname bad host is not in valid format.",
+            ),
+            // A key given is taken, even when trimming leaves nothing of it.
+            (
+                &["login", "  ", "https://oneuptime.example", "--skip-verify"],
+                CliExitCode::AuthError,
+                key_required,
+            ),
+            (
+                &["login", "--api-key-stdin", "--url", " https://oneuptime.example "],
+                CliExitCode::AuthError,
+                key_required,
+            ),
+        ];
+        for (tokens, exit_code, stderr) in cases {
+            assert_fails(&rt, tokens, *exit_code, stderr).await;
+        }
+        let blank_stdin = CliRuntime {
+            stdin_data: Some(" \n".into()),
+            ..rt.clone()
+        };
+        assert_fails(
+            &blank_stdin,
+            &[
+                "login",
+                "--api-key-stdin",
+                "--url",
+                "https://oneuptime.example",
+            ],
+            CliExitCode::AuthError,
+            key_required,
+        )
+        .await;
+        assert!(!rt.config.path().exists());
+
+        // On a terminal: the warning in yellow on standard error, the success in green, then
+        // what the key read.
+        let tty = CliRuntime {
+            stdout_is_tty: true,
+            stderr_is_tty: true,
+            env: EnvSource::from_pairs([
+                (
+                    "HOME",
+                    dir.path().to_str().ok_or("temp dir path is not UTF-8")?,
+                ),
+                ("TERM", "xterm-256color"),
+            ]),
+            ..rt.clone()
+        };
+        let url = format!("{base_url}//");
+        let out = run_cli(&args(&["oneuptime", "login", " key-1 ", &url]), &tty).await;
+        assert_eq!(
+            (out.exit_code, out.stdout.as_str(), out.stderr.as_str()),
+            (
+                CliExitCode::Success,
+                format!("\x1b[32mLogged in successfully. Context \"default\" is now active.\x1b[39m\nContext: default\nHost:    {base_url}\nProject: Acme (p1)").as_str(),
+                "\x1b[33mPassing an API key as a command argument can expose it in shell history or process listings. Prefer interactive `oneuptime login`, `--api-key-stdin`, or ONEUPTIME_API_KEY.\x1b[39m",
+            )
+        );
+        let saved = rt.config.load();
+        let context = saved.contexts.get("default").ok_or("not saved")?;
+        assert_eq!(
+            (context.api_url.as_str(), context.api_key.as_str()),
+            (base_url.as_str(), "key-1")
+        );
+
+        // In a pipe: no warning; a project without a name is its ID.
+        let out = run_cli(
+            &args(&[
+                "oneuptime",
+                "login",
+                "--api-key",
+                "key-2",
+                "--url",
+                &base_url,
+                "--context-name",
+                "two",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(
+            (out.stdout.as_str(), out.stderr.as_str()),
+            (format!("Logged in successfully. Context \"two\" is now active.\nContext: two\nHost:    {base_url}\nProject: p2").as_str(), "")
+        );
+        // A key that may not read its project still signs in, and says no more.
+        let out = run_cli(&args(&["oneuptime", "login", "key-3", &base_url]), &rt).await;
+        assert_eq!(
+            (out.stdout.as_str(), out.stderr.as_str()),
+            (
+                "Logged in successfully. Context \"default\" is now active.",
+                ""
+            )
+        );
+        // As JSON, with the project it read, and no warning even on a terminal.
+        let out = run_cli(
+            &args(&["oneuptime", "login", "key-4", &base_url, "--json"]),
+            &tty,
+        )
+        .await;
+        assert_eq!(out.stderr, "");
+        assert_eq!(
+            serde_json::from_str::<Value>(&out.stdout)?,
+            json!({
+                "name": "default",
+                "apiUrl": base_url,
+                "isCurrent": true,
+                "verified": true,
+                "project": { "_id": "p4", "name": "Acme" },
+            })
+        );
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/project/get-list")
+                .await
+                .len(),
+            4
+        );
+        Ok(())
+    }
+
+    /// `readKeyProject`'s `String(first.name || "")` and `_id` as text or the value it wraps.
+    #[test]
+    fn key_project_reads_ids_and_names_as_javascript_writes_them() {
+        let cases = [
+            (json!({ "_id": "a", "name": "Acme" }), ("a", "Acme")),
+            (json!({ "_id": { "value": "b" }, "name": 0 }), ("b", "")),
+            (json!({ "name": false }), ("", "")),
+            (
+                json!({ "_id": { "value": 7 }, "name": 12.5 }),
+                ("7", "12.5"),
+            ),
+            (json!({ "_id": null, "name": true }), ("", "true")),
+            (
+                json!({ "_id": "c", "name": [null, 0, false, "x", { "a": 1 }, [1, 2]] }),
+                ("c", ",0,false,x,[object Object],1,2"),
+            ),
+            (json!({ "_id": "d", "name": {} }), ("d", "[object Object]")),
+        ];
+        for (row, (id, name)) in cases {
+            assert_eq!(
+                key_project(&row),
+                (id.to_string(), name.to_string()),
+                "{row}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn login_takes_the_key_from_the_environment_without_a_shell_history_warning(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -4916,7 +5173,7 @@ mod tests {
         assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
         assert_eq!(
             out.stdout,
-            "Logged in to http://127.0.0.1:9 (context \"ci\")."
+            "Logged in successfully. Context \"ci\" is now active."
         );
         assert_eq!(out.stderr, "");
 

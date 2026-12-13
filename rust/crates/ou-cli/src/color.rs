@@ -5,7 +5,26 @@
 //! and whether standard output is a terminal; messages on standard error are painted at the
 //! same level.
 
+use crate::error::{chalk_foreground, GREEN, YELLOW};
 use ou_config::EnvSource;
+
+/// `printSuccess`'s line: green when output is painted.
+pub fn success(message: &str, use_color: bool) -> String {
+    paint(GREEN, message, use_color)
+}
+
+/// `printWarning`'s line: yellow when output is painted.
+pub fn warning(message: &str, use_color: bool) -> String {
+    paint(YELLOW, message, use_color)
+}
+
+fn paint(open: &str, message: &str, use_color: bool) -> String {
+    if use_color {
+        chalk_foreground(open, message)
+    } else {
+        message.to_string()
+    }
+}
 
 /// Whether a message is painted: neither `NO_COLOR` (set to anything, even nothing) nor a
 /// `--no-color` anywhere on the command line, even after `--`, turns colour off, and

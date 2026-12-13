@@ -343,9 +343,11 @@ fn parse_api_status_from_message(msg: &str) -> Option<u16> {
 }
 
 /// chalk's red, which `printError` paints the error's line in.
-const RED: &str = "\x1b[31m";
-/// chalk's yellow, which `printHint` paints the hint in.
-const YELLOW: &str = "\x1b[33m";
+pub(crate) const RED: &str = "\x1b[31m";
+/// chalk's yellow, which `printHint` and `printWarning` paint in.
+pub(crate) const YELLOW: &str = "\x1b[33m";
+/// chalk's green, which `printSuccess` paints in.
+pub(crate) const GREEN: &str = "\x1b[32m";
 /// The code that ends a foreground colour, whichever it is.
 const FOREGROUND_CLOSE: &str = "\x1b[39m";
 
@@ -353,7 +355,7 @@ const FOREGROUND_CLOSE: &str = "\x1b[39m";
 /// terminal has: an empty text stays empty; a colour already closed inside the text is opened
 /// again after its close; and the colour is closed before each line break, `\r\n` or `\n`, and
 /// opened again after it, so no terminal paints past the line's end.
-fn chalk_foreground(open: &str, text: &str) -> String {
+pub(crate) fn chalk_foreground(open: &str, text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
