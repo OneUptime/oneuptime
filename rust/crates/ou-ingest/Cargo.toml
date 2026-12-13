@@ -17,6 +17,7 @@ flate2.workspace = true
 hex.workspace = true
 hmac.workspace = true
 ou-blob.workspace = true
+ou-cache.workspace = true
 ou-db-ch.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true

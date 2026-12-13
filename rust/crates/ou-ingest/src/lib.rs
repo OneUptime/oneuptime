@@ -13,6 +13,7 @@ pub mod auth;
 pub mod compatible;
 pub mod dsym;
 pub mod monitor_ingest;
+pub mod pg_key_store;
 pub mod probe_ingest;
 pub mod secondary;
 pub mod session_replay;

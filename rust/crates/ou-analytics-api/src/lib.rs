@@ -135,8 +135,16 @@ impl From<ClickHouseError> for AnalyticsApiError {
 }
 
 impl IntoResponse for AnalyticsApiError {
+    /// A `TelemetryAPI` route's answer. What the route refuses itself is in
+    /// "message", as its `Response.sendErrorResponse` sends it. A failure,
+    /// a query that failed or ran out of time, is in "error", as the route's
+    /// `next(err)` reaches Node's error handler.
     fn into_response(self) -> Response {
-        self.into_response_in(ErrorField::Message)
+        let field = match self {
+            Self::Internal(_) | Self::Timeout(_) => ErrorField::Error,
+            _ => ErrorField::Message,
+        };
+        self.into_response_in(field)
     }
 }
 

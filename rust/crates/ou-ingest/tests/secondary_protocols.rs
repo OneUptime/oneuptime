@@ -342,6 +342,15 @@ async fn mqtt_v311_broker_tcp_and_websocket_auth_revocation_will_and_device_scop
     assert!(rows
         .iter()
         .any(|r| r["name"] == "iot_device_up" && r["value"] == 0.0));
+    // Each publish taken with the key, its will's too, is a use of the key
+    // (`TelemetryIngestionKeyLastUsed.stamp`), recorded without holding it.
+    for _ in 0..200 {
+        if store.used_keys().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(store.used_keys(), vec![server_key_id.to_string(); 2]);
 
     // 3. Per-device auth + topic isolation + mid-session revocation + max_connections rc=3
     let mut dev1 = TcpStream::connect(addr).await?;
@@ -359,6 +368,14 @@ async fn mqtt_v311_broker_tcp_and_websocket_auth_revocation_will_and_device_scop
     let mut ack1 = [0u8; 4];
     dev1.read_exact(&mut ack1).await?;
     assert_eq!(ack1[3], MQTT_CONNACK_ACCEPTED);
+    // The device's connection is recorded, without holding it.
+    for _ in 0..200 {
+        if !store.connected_devices().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(store.connected_devices(), vec![dev_cred_id.to_string()]);
 
     // Open 2nd connection to saturate max_connections=2, then 3rd gets CONNACK rc=3!
     let mut dev2 = TcpStream::connect(addr).await?;
@@ -1381,7 +1398,11 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
 #[tokio::test]
 async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResult {
     let (state, store, buf, _, oidc) = TelemetryState::in_memory();
-    store.upsert_key(TelemetryKeyPolicy::server("k-e1", "proj-e", "srv-edge"));
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "k-e1",
+        "proj-e",
+        "e0e0e0e0-0000-4000-8000-000000000001",
+    ));
     let mut browser_k = TelemetryKeyPolicy::browser("k-br-e", "proj-e", "br-edge");
     browser_k.allowed_origins = vec!["https://ok.test".to_string()];
     store.upsert_key(browser_k);
@@ -1433,7 +1454,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
             Request::builder()
                 .method(Method::POST)
                 .uri("/fluentd/v1/logs")
-                .header("x-oneuptime-token", "srv-edge")
+                .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
                 .body(Body::from(vec![0xffu8, 0xfe]))?,
         )
         .await?
@@ -1446,7 +1467,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
             Request::builder()
                 .method(Method::POST)
                 .uri("/fluentd/v1/logs")
-                .header("x-oneuptime-token", "srv-edge")
+                .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
                 .body(Body::from("{not-json"))?,
         )
         .await?
@@ -1459,7 +1480,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
             Request::builder()
                 .method(Method::POST)
                 .uri("/fluentd/v1/logs")
-                .header("x-oneuptime-token", "srv-edge")
+                .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
                 .body(Body::from("   "))?,
         )
         .await?
@@ -1472,7 +1493,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
             Request::builder()
                 .method(Method::POST)
                 .uri("/fluentd/v1/logs")
-                .header("x-oneuptime-token", "srv-edge")
+                .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
                 .body(Body::from(
                     r#"[42,{"level":"TRACE","message":123},{"level":"DEBUG","msg":"d"},{"level":"FATAL","log":"f"},{"level":"CUSTOM","body":"c"}]"#,
                 ))?,
@@ -1488,7 +1509,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
             Request::builder()
                 .method(Method::POST)
                 .uri("/fluentd/v1/logs")
-                .header("x-oneuptime-token", "srv-edge")
+                .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
                 .body(Body::from("12345"))?,
         )
         .await?
@@ -1503,7 +1524,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
             Request::builder()
                 .method(Method::POST)
                 .uri("/syslog/v1/logs")
-                .header("x-oneuptime-token", "srv-edge")
+                .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
                 .body(Body::from(
                     json!([
                         "<0>1 2026-01-01T00:00:00Z h1 app 10 ID47 [sd@1 k=\"v\"] fatal sd msg",
@@ -1663,7 +1684,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
         s.write_all(
             &MqttPacket::Connect {
                 client_id: "c-edge".to_string(),
-                username: Some("srv-edge".to_string()),
+                username: Some("e0e0e0e0-0000-4000-8000-000000000001".to_string()),
                 password: None,
                 will: None,
                 keep_alive: 60,
@@ -1701,7 +1722,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
         s.write_all(
             &MqttPacket::Connect {
                 client_id: "c-edge".to_string(),
-                username: Some("srv-edge".to_string()),
+                username: Some("e0e0e0e0-0000-4000-8000-000000000001".to_string()),
                 password: None,
                 will: None,
                 keep_alive: 60,
@@ -2232,8 +2253,11 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
             Request::builder()
                 .method(Method::POST)
                 .uri("/vercel/v1/logs")
-                .header("x-oneuptime-token", "srv-edge")
-                .header("x-vercel-signature", hmac_sha1_hex(b"srv-edge", bad_arr))
+                .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
+                .header(
+                    "x-vercel-signature",
+                    hmac_sha1_hex(b"e0e0e0e0-0000-4000-8000-000000000001", bad_arr)
+                )
                 .body(Body::from(bad_arr.as_slice()))?,
         )
         .await?
@@ -2247,8 +2271,11 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
             Request::builder()
                 .method(Method::POST)
                 .uri("/vercel/v1/logs")
-                .header("x-oneuptime-token", "srv-edge")
-                .header("x-vercel-signature", hmac_sha1_hex(b"srv-edge", ndjson_ok))
+                .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
+                .header(
+                    "x-vercel-signature",
+                    hmac_sha1_hex(b"e0e0e0e0-0000-4000-8000-000000000001", ndjson_ok)
+                )
                 .body(Body::from(ndjson_ok.as_slice()))?,
         )
         .await?
@@ -2262,8 +2289,11 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
             Request::builder()
                 .method(Method::POST)
                 .uri("/vercel/v1/logs")
-                .header("x-oneuptime-token", "srv-edge")
-                .header("x-vercel-signature", hmac_sha1_hex(b"srv-edge", ndjson_bad))
+                .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
+                .header(
+                    "x-vercel-signature",
+                    hmac_sha1_hex(b"e0e0e0e0-0000-4000-8000-000000000001", ndjson_bad)
+                )
                 .body(Body::from(ndjson_bad.as_slice()))?,
         )
         .await?

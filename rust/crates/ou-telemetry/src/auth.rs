@@ -48,6 +48,10 @@ pub const EXPIRED_INGESTION_KEY_MESSAGE: &str = "This telemetry ingestion key ex
 /// Exact per-key rate-limit message shared across HTTP and gRPC.
 pub const RATE_LIMITED_INGESTION_KEY_MESSAGE: &str =
     "Too many telemetry requests for this ingestion key. Please retry later.";
+/// What Node answers a failure nothing explains, such as a key lookup
+/// PostgreSQL did not answer (`UNEXPLAINED_ERROR_MESSAGES.server`).
+pub const UNEXPLAINED_SERVER_ERROR_MESSAGE: &str =
+    "The server ran into a problem it could not explain, so this did not finish. Try again in a moment.";
 
 /// gRPC `RESOURCE_EXHAUSTED` status code (8).
 pub const GRPC_RESOURCE_EXHAUSTED_CODE: u32 = 8;
@@ -703,6 +707,8 @@ pub enum KeyLookupOutcome {
     PaymentRequired(String),
     /// Project is blocked -> `403`.
     ProjectBlocked(String),
+    /// The keys could not be read -> `500`, its cause kept out of the answer.
+    Unavailable(String),
 }
 
 /// Async token lookup backend (Postgres + cache in production; in-memory store in tests).
@@ -710,6 +716,10 @@ pub enum KeyLookupOutcome {
 pub trait KeyLookup: Send + Sync {
     /// Resolves a secret token to a `KeyLookupOutcome`.
     async fn lookup(&self, token: &str) -> KeyLookupOutcome;
+
+    /// Records that a request with the key `ingestion_key_id` was taken
+    /// (Node's `TelemetryIngestionKeyLastUsed.stamp`); nothing by default.
+    async fn mark_used(&self, _ingestion_key_id: &str) {}
 }
 
 /// Simple in-memory `KeyLookup` implementation for tests and local wiring.
@@ -1212,10 +1222,20 @@ pub struct AuthorizedIngest {
     pub resolved_client_origin: Option<String>,
 }
 
+/// The field a refusal's words are answered in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalField {
+    /// `{ "message": ... }`: a refusal the key guard sends itself (`Response.sendErrorResponse`).
+    Message,
+    /// `{ "error": ... }`: what the key lookup throws, answered by Node's
+    /// Express error handler: a blocked or unpaid project, or a failure.
+    Error,
+}
+
 /// HTTP refusal produced by any step of the 12-step middleware.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthRefusal {
-    /// HTTP status code (`401`, `402`, `403`, `422`, `429`).
+    /// HTTP status code (`401`, `402`, `403`, `422`, `429`, `500`).
     pub status: StatusCode,
     /// Human-readable refusal message.
     pub message: String,
@@ -1223,6 +1243,8 @@ pub struct AuthRefusal {
     pub retry_after_seconds: Option<u64>,
     /// Optional structured budget/shedding refusal for protocol-specific formatting.
     pub budget_refusal: Option<BudgetRefusal>,
+    /// The field the message is answered in, when it is not a budget refusal.
+    pub field: RefusalField,
 }
 
 impl AuthRefusal {
@@ -1232,6 +1254,34 @@ impl AuthRefusal {
             message: message.into(),
             retry_after_seconds: None,
             budget_refusal: None,
+            field: RefusalField::Message,
+        }
+    }
+
+    /// What a key lookup threw, answered as Node's error handler answers it.
+    fn thrown(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            field: RefusalField::Error,
+            ..Self::simple(status, message)
+        }
+    }
+
+    /// The refusal for a lookup that did not find a usable key's answer:
+    /// `None` when it found a key.
+    fn of_lookup(outcome: KeyLookupOutcome) -> Result<TelemetryIngestionKeyPolicy, Option<Self>> {
+        match outcome {
+            KeyLookupOutcome::Found(policy) => Ok(policy),
+            KeyLookupOutcome::NotFound => Err(None),
+            KeyLookupOutcome::PaymentRequired(msg) => {
+                Err(Some(Self::thrown(StatusCode::PAYMENT_REQUIRED, msg)))
+            }
+            KeyLookupOutcome::ProjectBlocked(msg) => {
+                Err(Some(Self::thrown(StatusCode::FORBIDDEN, msg)))
+            }
+            KeyLookupOutcome::Unavailable(_) => Err(Some(Self::thrown(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                UNEXPLAINED_SERVER_ERROR_MESSAGE,
+            ))),
         }
     }
 
@@ -1245,6 +1295,7 @@ impl AuthRefusal {
             message: refusal.message.clone(),
             retry_after_seconds: refusal.retry_after_seconds,
             budget_refusal: Some(refusal),
+            field: RefusalField::Message,
         }
     }
 }
@@ -1279,7 +1330,9 @@ pub fn is_protobuf_request(headers: &HeaderMap) -> bool {
 /// - Budget/shedding refusal on OTLP/HTTP protobuf -> `Content-Type: application/x-protobuf`, raw protobuf `google.rpc.Status { code: 8, message }`.
 /// - Budget/shedding refusal on OTLP/HTTP JSON -> `{"code":8,"message":"..."}`.
 /// - Budget/shedding refusal on non-OTLP surface -> `{"error":...,"message":...,"resetsAt":...,"retryAfterSeconds"?:...}`.
-/// - All other auth/policy/RPM refusals -> `{"error": "<message>"}` (+ `Retry-After` on 429).
+/// - The key guard's own refusals -> `{"message": "<message>"}` (+ `Retry-After` on 429), as
+///   `Response.sendErrorResponse` sends them; what the key lookup throws (a blocked or unpaid
+///   project, a failure) -> `{"error": "<message>"}`, as Node's error handler answers it.
 pub fn format_refusal_response(
     refusal: &AuthRefusal,
     surface: TelemetryIngestSurface,
@@ -1343,8 +1396,12 @@ pub fn format_refusal_response(
         };
     }
 
+    let field = match refusal.field {
+        RefusalField::Message => "message",
+        RefusalField::Error => "error",
+    };
     let json = serde_json::json!({
-        "error": refusal.message,
+        field: refusal.message,
     });
     FormattedRefusalResponse {
         status: refusal.status,
@@ -1385,22 +1442,13 @@ pub async fn authorize_before_body(
         ));
     };
 
-    // Steps 2 & 3: Resolve key (unknown/revoked -> 401, billing -> 402, blocked -> 403)
-    let policy = match key_lookup.lookup(&token).await {
-        KeyLookupOutcome::Found(policy) => policy,
-        KeyLookupOutcome::NotFound => {
-            return Err(AuthRefusal::simple(
-                StatusCode::UNAUTHORIZED,
-                INVALID_INGESTION_TOKEN_MESSAGE,
-            ));
-        }
-        KeyLookupOutcome::PaymentRequired(msg) => {
-            return Err(AuthRefusal::simple(StatusCode::PAYMENT_REQUIRED, msg));
-        }
-        KeyLookupOutcome::ProjectBlocked(msg) => {
-            return Err(AuthRefusal::simple(StatusCode::FORBIDDEN, msg));
-        }
-    };
+    // Steps 2 & 3: Resolve key (unknown/revoked -> 401; what the lookup
+    // throws: billing -> 402, blocked -> 403, a failure -> 500)
+    let policy = AuthRefusal::of_lookup(key_lookup.lookup(&token).await).map_err(|refusal| {
+        refusal.unwrap_or_else(|| {
+            AuthRefusal::simple(StatusCode::UNAUTHORIZED, INVALID_INGESTION_TOKEN_MESSAGE)
+        })
+    })?;
 
     // Step 4: Disabled key -> 422
     if !policy.is_enabled {
@@ -1483,10 +1531,11 @@ pub async fn authorize_before_body(
                 retry_after_seconds,
             } => {
                 return Err(AuthRefusal {
-                    status: StatusCode::TOO_MANY_REQUESTS,
-                    message: RATE_LIMITED_INGESTION_KEY_MESSAGE.to_string(),
                     retry_after_seconds: Some(retry_after_seconds),
-                    budget_refusal: None,
+                    ..AuthRefusal::simple(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        RATE_LIMITED_INGESTION_KEY_MESSAGE,
+                    )
                 });
             }
         }
@@ -1549,13 +1598,15 @@ pub struct ValidateTokenResponse {
 
 /// Evaluates `GET /otlp/v1/validate`, returning exact `(StatusCode, ValidateTokenResponse)`
 /// and omitting `projectId` whenever the key is missing, unknown, disabled, or expired.
+/// What the key lookup throws (a blocked or unpaid project, a failure) is the
+/// error: Node's route hands it to its error handler, which answers `{ "error" }`.
 pub async fn evaluate_validate_endpoint(
     headers: &HeaderMap,
     key_lookup: &dyn KeyLookup,
     now: DateTime<Utc>,
-) -> (StatusCode, ValidateTokenResponse) {
+) -> Result<(StatusCode, ValidateTokenResponse), AuthRefusal> {
     let Some(token) = extract_ingestion_token(headers) else {
-        return (
+        return Ok((
             StatusCode::UNAUTHORIZED,
             ValidateTokenResponse {
                 token_provided: false,
@@ -1567,13 +1618,14 @@ pub async fn evaluate_validate_endpoint(
                 message: "No ingestion token provided. Send it in the x-oneuptime-token header."
                     .to_string(),
             },
-        );
+        ));
     };
 
-    let policy = match key_lookup.lookup(&token).await {
-        KeyLookupOutcome::Found(policy) => policy,
-        KeyLookupOutcome::NotFound => {
-            return (
+    let policy = match AuthRefusal::of_lookup(key_lookup.lookup(&token).await) {
+        Ok(policy) => policy,
+        Err(Some(thrown)) => return Err(thrown),
+        Err(None) => {
+            return Ok((
                 StatusCode::UNAUTHORIZED,
                 ValidateTokenResponse {
                     token_provided: true,
@@ -1584,41 +1636,13 @@ pub async fn evaluate_validate_endpoint(
                     is_expired: None,
                     message: "This ingestion token is unknown or has been revoked. Create or copy a live key from Project Settings > Telemetry & APM > Ingestion Keys, then re-deploy the agent with it.".to_string(),
                 },
-            );
-        }
-        KeyLookupOutcome::PaymentRequired(msg) => {
-            return (
-                StatusCode::PAYMENT_REQUIRED,
-                ValidateTokenResponse {
-                    token_provided: true,
-                    valid: false,
-                    project_id: None,
-                    key_type: None,
-                    is_enabled: None,
-                    is_expired: None,
-                    message: msg,
-                },
-            );
-        }
-        KeyLookupOutcome::ProjectBlocked(msg) => {
-            return (
-                StatusCode::FORBIDDEN,
-                ValidateTokenResponse {
-                    token_provided: true,
-                    valid: false,
-                    project_id: None,
-                    key_type: None,
-                    is_enabled: None,
-                    is_expired: None,
-                    message: msg,
-                },
-            );
+            ));
         }
     };
 
     let is_expired = policy.is_expired_at(now);
     if !policy.is_enabled || is_expired {
-        return (
+        return Ok((
             StatusCode::UNAUTHORIZED,
             ValidateTokenResponse {
                 token_provided: true,
@@ -1633,7 +1657,7 @@ pub async fn evaluate_validate_endpoint(
                     "This ingestion key has expired. Extend its expiry, or create a new key, in Project Settings > Telemetry & APM > Ingestion Keys.".to_string()
                 },
             },
-        );
+        ));
     }
 
     let message = match policy.key_type {
@@ -1642,7 +1666,7 @@ pub async fn evaluate_validate_endpoint(
         TelemetryIngestionKeyType::Server => "Ingestion token is valid.",
     };
 
-    (
+    Ok((
         StatusCode::OK,
         ValidateTokenResponse {
             token_provided: true,
@@ -1653,7 +1677,7 @@ pub async fn evaluate_validate_endpoint(
             is_expired: Some(false),
             message: message.to_string(),
         },
-    )
+    ))
 }
 
 // ============================================================================

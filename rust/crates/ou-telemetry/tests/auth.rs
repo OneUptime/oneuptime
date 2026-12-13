@@ -7,7 +7,7 @@ use ou_telemetry::auth::{
     encode_retry_info, evaluate_validate_endpoint, extract_ingestion_token,
     format_refusal_response, is_protobuf_request, resolve_telemetry_client_origin, BudgetLimits,
     BudgetRefusalKind, BudgetScope, BudgetSignal, InMemoryBudgetGate, InMemoryKeyStore,
-    InMemoryQueueShedder, InMemoryRpmLimiter, KeyLookupOutcome, OriginAllowList,
+    InMemoryQueueShedder, InMemoryRpmLimiter, KeyLookupOutcome, OriginAllowList, RefusalField,
     TelemetryIngestSurface, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
     TelemetryIngestionSwitch, DEFAULT_BROWSER_KEY_RPM, DEFAULT_IDENTITY_REGISTRATION_RPM,
     DEFAULT_MOBILE_KEY_RPM, DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
@@ -937,7 +937,7 @@ async fn refusal_response_formatting_otlp_protobuf_json_and_non_otlp() -> TestRe
     let m_resp = format_refusal_response(&missing, TelemetryIngestSurface::OtelLogs, &json_headers);
     assert_eq!(m_resp.status, StatusCode::UNAUTHORIZED);
     let mv: serde_json::Value = serde_json::from_slice(&m_resp.body)?;
-    assert_eq!(mv["error"], MISSING_INGESTION_TOKEN_MESSAGE);
+    assert_eq!(mv["message"], MISSING_INGESTION_TOKEN_MESSAGE);
 
     // 6. encode_google_rpc_status with RetryInfo details
     assert!(!encode_retry_info(15).is_empty());
@@ -993,7 +993,9 @@ async fn validate_endpoint_omits_project_id_when_disabled_or_expired() -> TestRe
     );
 
     // Missing token -> 401
-    let (st, body) = evaluate_validate_endpoint(&HeaderMap::new(), keys.as_ref(), now).await;
+    let (st, body) = evaluate_validate_endpoint(&HeaderMap::new(), keys.as_ref(), now)
+        .await
+        .map_err(|refusal| refusal.message)?;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     assert!(!body.token_provided);
     assert!(!body.valid);
@@ -1005,30 +1007,37 @@ async fn validate_endpoint_omits_project_id_when_disabled_or_expired() -> TestRe
         keys.as_ref(),
         now,
     )
-    .await;
+    .await
+    .map_err(|refusal| refusal.message)?;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     assert!(body.token_provided);
     assert!(!body.valid);
 
-    // Billing -> 402
-    let (st, body) = evaluate_validate_endpoint(
+    // Billing -> 402, thrown: Node's error handler answers it as `{ error }`.
+    let thrown = evaluate_validate_endpoint(
         &hmap(&[(HEADER_ONEUPTIME_TOKEN, "tok-bill")])?,
         keys.as_ref(),
         now,
     )
-    .await;
-    assert_eq!(st, StatusCode::PAYMENT_REQUIRED);
-    assert!(!body.valid);
+    .await
+    .err()
+    .ok_or("billing is thrown")?;
+    assert_eq!(thrown.status, StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(thrown.message, "Overdue");
+    assert_eq!(thrown.field, RefusalField::Error);
 
-    // Blocked -> 403
-    let (st, body) = evaluate_validate_endpoint(
+    // Blocked -> 403, thrown.
+    let thrown = evaluate_validate_endpoint(
         &hmap(&[(HEADER_ONEUPTIME_TOKEN, "tok-blk")])?,
         keys.as_ref(),
         now,
     )
-    .await;
-    assert_eq!(st, StatusCode::FORBIDDEN);
-    assert!(!body.valid);
+    .await
+    .err()
+    .ok_or("a blocked project is thrown")?;
+    assert_eq!(thrown.status, StatusCode::FORBIDDEN);
+    assert_eq!(thrown.message, "Blocked");
+    assert_eq!(thrown.field, RefusalField::Error);
 
     // Disabled -> 401 AND omits projectId!
     let (st, body) = evaluate_validate_endpoint(
@@ -1036,7 +1045,8 @@ async fn validate_endpoint_omits_project_id_when_disabled_or_expired() -> TestRe
         keys.as_ref(),
         now,
     )
-    .await;
+    .await
+    .map_err(|refusal| refusal.message)?;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     assert!(!body.valid);
     assert_eq!(body.is_enabled, Some(false));
@@ -1048,7 +1058,8 @@ async fn validate_endpoint_omits_project_id_when_disabled_or_expired() -> TestRe
         keys.as_ref(),
         now,
     )
-    .await;
+    .await
+    .map_err(|refusal| refusal.message)?;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     assert!(!body.valid);
     assert_eq!(body.is_expired, Some(true));
@@ -1060,7 +1071,8 @@ async fn validate_endpoint_omits_project_id_when_disabled_or_expired() -> TestRe
         keys.as_ref(),
         now,
     )
-    .await;
+    .await
+    .map_err(|refusal| refusal.message)?;
     assert_eq!(st, StatusCode::OK);
     assert!(body.valid);
     assert_eq!(body.project_id.as_deref(), Some("proj-ok"));
@@ -1316,7 +1328,8 @@ async fn auth_edge_cases_mobile_session_replay_resource_ai_and_budget_caps() -> 
     keys.insert_policy("tok-fut", future_key);
     let (st, val) =
         evaluate_validate_endpoint(&hmap(&[(HEADER_ONEUPTIME_TOKEN, "tok-fut")])?, &keys, now)
-            .await;
+            .await
+            .map_err(|refusal| refusal.message)?;
     assert_eq!(st, StatusCode::OK);
     assert!(val.valid);
     assert_eq!(val.is_expired, Some(false));
@@ -1402,7 +1415,8 @@ async fn validate_endpoint_names_browser_and_mobile_keys_as_node_does() -> TestR
         keys.as_ref(),
         now,
     )
-    .await;
+    .await
+    .map_err(|refusal| refusal.message)?;
     assert_eq!(st, StatusCode::OK);
     assert!(body.valid);
     assert_eq!(body.project_id.as_deref(), Some("proj-b"));
@@ -1417,7 +1431,8 @@ async fn validate_endpoint_names_browser_and_mobile_keys_as_node_does() -> TestR
         keys.as_ref(),
         now,
     )
-    .await;
+    .await
+    .map_err(|refusal| refusal.message)?;
     assert_eq!(st, StatusCode::OK);
     assert!(body.valid);
     assert_eq!(body.project_id.as_deref(), Some("proj-m"));

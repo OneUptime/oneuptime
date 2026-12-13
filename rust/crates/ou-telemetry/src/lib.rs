@@ -3,14 +3,17 @@
 //! Canonical Entity Correlation, and Exception Fingerprinting (`ou-telemetry`).
 
 pub mod auth;
+pub mod cache_generations;
 pub mod correlation;
 pub mod decompress;
 pub mod exception;
+pub mod ingestion_keys;
 pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;
 pub mod pipelines;
 pub mod service_resolution;
+pub mod ttl_cache;
 pub mod wal_writer;
 
 pub use auth::{
@@ -20,9 +23,11 @@ pub use auth::{
     AuthorizedIngest, BudgetLimits, BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal,
     FormattedRefusalResponse, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
     InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup, KeyLookupOutcome, OriginAllowList,
-    QueueShedder, RpmDecision, RpmRateLimiter, TelemetryIngestSurface, TelemetryIngestionKeyPolicy,
-    TelemetryIngestionKeyType, TelemetryIngestionSwitch, ValidateTokenResponse,
+    QueueShedder, RefusalField, RpmDecision, RpmRateLimiter, TelemetryIngestSurface,
+    TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
+    ValidateTokenResponse,
 };
+pub use cache_generations::CacheGenerations;
 pub use correlation::{
     canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
     key_for_database_endpoint, key_for_message_queue, key_for_openstack_resource,
@@ -46,6 +51,9 @@ pub use exception::{
     normalize_frame_module, parse_stack_trace, resolve_group_fingerprint, sha256_hex,
     AllVersionFingerprints, ExceptionContent, ExceptionGroupingBasis, ExceptionGroupingKey,
     OccurrenceFingerprints, ResolvedExceptionGroup, StackFrame,
+};
+pub use ingestion_keys::{
+    BillingDisabled, IngestionKeyError, KeySecrets, PayAsYouGo, PgIngestionKeys, ProjectAdmission,
 };
 pub use otlp_codec::{
     compute_is_entry_span, decode_logs_json, decode_logs_protobuf, decode_metrics_json,
@@ -99,4 +107,5 @@ pub use service_resolution::{
     RequestFiling, RumClientKind, ServiceResolution, ServiceResolutionError,
     TelemetryServiceResolver, TelemetryServiceStore, SERVICE_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE,
 };
+pub use ttl_cache::{CacheClock, ManualClock, SystemClock, TtlCache};
 pub use wal_writer::{WalBatchWriter, WalBatcherConfig, WalBatcherStats, WalWriterError};

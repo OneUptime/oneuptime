@@ -6,8 +6,8 @@
 //! - Sentry (`POST /sentry/api/{sentryProjectId}/{envelope,store}`)
 
 use crate::auth::{
-    authenticate_http, check_signal_shed_429, shed_message, shed_refusal, IngestSignal,
-    TelemetryIngestSurface, TelemetryState,
+    authenticate_http, check_signal_shed_429, shed_message, shed_refusal, stamp_key_use,
+    IngestSignal, TelemetryIngestSurface, TelemetryState,
 };
 use crate::secondary::{severity_number_from_text, LARGE_BODY_LIMIT};
 use crate::wire::{
@@ -64,11 +64,15 @@ pub fn router(state: TelemetryState) -> Router {
             post(sentry_envelope),
         )
         .route("/sentry/api/{sentryProjectId}/store", post(sentry_store))
-        .with_state(state);
+        .with_state(state.clone());
 
     Router::new()
         .nest("/telemetry", prefixed.clone())
         .merge(prefixed)
+        .layer(axum::middleware::from_fn_with_state(
+            state.key_store,
+            stamp_key_use,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -81,7 +85,7 @@ pub fn router(state: TelemetryState) -> Router {
 /// `CompatibleCredentialScheme`); each route tries the ones its clients use,
 /// in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyScheme {
+pub(crate) enum KeyScheme {
     /// `Authorization: Bearer <key>` (Prometheus, Loki clients, Grafana Alloy).
     Bearer,
     /// `Authorization: Basic base64(<user>:<key>)`: the username can be
@@ -118,7 +122,7 @@ const MAX_KEY_LENGTH: usize = 256;
 /// `CompatibleIngestCredential.apply` passes it on: a key in one of
 /// OneUptime's own headers wins, so a client that can send one is not
 /// second-guessed; else the first of `schemes` that holds a usable key.
-fn compatible_key(headers: &HeaderMap, schemes: &[KeyScheme]) -> Option<String> {
+pub(crate) fn compatible_key(headers: &HeaderMap, schemes: &[KeyScheme]) -> Option<String> {
     oneuptime_header_key(headers).or_else(|| {
         schemes
             .iter()
@@ -216,7 +220,7 @@ fn basic_key(headers: &HeaderMap) -> Option<String> {
 /// Base64 decoded as Node's `Buffer.from(text, "base64")` decodes it: the
 /// URL-safe alphabet too, up to the first `=`, skipping any other character,
 /// with or without padding; a last lone character holds no byte.
-fn decode_base64_like_node(text: &str) -> Vec<u8> {
+pub(crate) fn decode_base64_like_node(text: &str) -> Vec<u8> {
     const LENIENT: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
         &base64::alphabet::STANDARD,
         base64::engine::GeneralPurposeConfig::new()

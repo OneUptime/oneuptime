@@ -1221,6 +1221,7 @@ async fn otlp_http_and_grpc_edge_cases_json_deflate_pinned_drops_and_backpressur
             message: "test".into(),
             retry_after_seconds: None,
             budget_refusal: None,
+            field: ou_telemetry::auth::RefusalField::Message,
         };
         let (gc, _, _) = ou_telemetry::otlp_grpc::map_auth_refusal_to_grpc(&refusal);
         assert_eq!(gc, expected_grpc);
@@ -1342,9 +1343,14 @@ async fn otlp_http_decompressed_bomb_and_grpc_deflate_zstd_encodings() -> TestRe
         message: "boom".into(),
         retry_after_seconds: None,
         budget_refusal: None,
+        field: ou_telemetry::auth::RefusalField::Error,
     };
-    let (gc, _, _) = ou_telemetry::otlp_grpc::map_auth_refusal_to_grpc(&other_ref);
+    let (gc, message, _) = ou_telemetry::otlp_grpc::map_auth_refusal_to_grpc(&other_ref);
     assert_eq!(gc, GRPC_STATUS_UNAVAILABLE);
+    assert_eq!(
+        message,
+        "Telemetry ingest temporarily unavailable. Please retry."
+    );
 
     // Direct `ingest_decoded_signal` with SecurityEvents + host-only resource (no service.name)
     let auth_direct = ou_telemetry::auth::AuthorizedIngest {
@@ -1488,6 +1494,7 @@ async fn otlp_grpc_oversized_frame_percent_encoding_and_budget_rate_limit() -> T
             resets_at: chrono::Utc::now(),
             retry_after_seconds: Some(7),
         }),
+        field: ou_telemetry::auth::RefusalField::Message,
     };
     let (gc, _, retry) = ou_telemetry::otlp_grpc::map_auth_refusal_to_grpc(&rate_ref);
     assert_eq!(gc, GRPC_STATUS_RESOURCE_EXHAUSTED);

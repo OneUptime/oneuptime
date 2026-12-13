@@ -4,16 +4,17 @@
 //! Feeds, and Internal Telemetry-Writer Endpoints.
 
 use crate::auth::{
-    authenticate_http, check_signal_shed_429, read_oneuptime_token, IngestSignal, KeyType,
+    authenticate_http, bearer_as_sent, check_signal_shed_429, read_oneuptime_token, read_token_or,
+    stamp_key_use, thrown_refusal, IngestSignal, IngestionKeyError, KeyType,
     TelemetryIngestSurface, TelemetryKeyStore, TelemetryState,
 };
+use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
 use crate::dsym::{self, DsymUpload};
 use crate::wire::{
-    ct_eq_bytes, decode_body_http, decode_http_body, extract_basic_credentials,
-    extract_bearer_token, gunzip_bounded, header_str, is_gzip_magic, is_valid_uuid, json_error,
-    json_refusal, map_wire_codec_error, parse_multipart_form, sha256_hex, verify_hmac_sha1_hex,
-    verify_hmac_sha256_hex, write_ch_rows, write_rows_http, ProtoReader, ProtoWriter,
-    WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded, header_str,
+    is_gzip_magic, json_error, json_refusal, map_wire_codec_error, parse_multipart_form,
+    verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows, write_rows_http, ProtoReader,
+    ProtoWriter, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -27,6 +28,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
 use ou_db_ch::IngestBuffer;
 use ou_http_kit::CLUSTER_KEY_HEADER;
+use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, secret_digests_match};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -71,6 +73,7 @@ pub fn router(state: TelemetryState) -> Router {
 
 /// Builds the secondary telemetry router with an explicitly configured `MqttBroker`.
 pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> Router {
+    let key_store = state.key_store.clone();
     let prefixed = Router::new()
         .route("/fluentd/v1/logs", post(fluent_ingest))
         .route("/syslog/v1/logs", post(syslog_http_ingest))
@@ -126,6 +129,10 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
         .merge(prefixed)
         .merge(internal)
         .merge(ws_mqtt)
+        .layer(axum::middleware::from_fn_with_state(
+            key_store,
+            stamp_key_use,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -1303,6 +1310,13 @@ impl std::fmt::Debug for MqttBroker {
     }
 }
 
+/// Whether Node's key guard refuses `policy` over MQTT
+/// (`TelemetryIngestionKeyGuard.getRefusal`): a key that is off or expired,
+/// and a browser or mobile key, which MQTT is not a surface of.
+fn is_refused_for_mqtt(policy: &crate::auth::TelemetryKeyPolicy) -> bool {
+    !policy.enabled || policy.expired || policy.key_type != KeyType::Server
+}
+
 impl MqttBroker {
     /// Creates a new `MqttBroker` capped at `max_connections` concurrent sessions.
     pub fn new(
@@ -1323,93 +1337,118 @@ impl MqttBroker {
         self.active_connections.load(Ordering::SeqCst)
     }
 
+    /// The session a CONNECT opens, as Node's `resolveAuthContext` finds it:
+    /// a device's credential (user name the credential's id, password its
+    /// secret), else a server ingestion key (the password, or the user name
+    /// when there is none). What the key store throws is Node's: a project
+    /// that may not send, and a datastore that cannot be read.
     async fn authenticate_connect(
         &self,
         username: Option<&str>,
         password: Option<&[u8]>,
-    ) -> Option<MqttSessionAuth> {
+    ) -> Result<Option<MqttSessionAuth>, IngestionKeyError> {
         let user_text = username.map(str::trim).unwrap_or("");
         let pass_text = password
-            .and_then(|p| std::str::from_utf8(p).ok())
-            .map(str::trim)
-            .unwrap_or("");
+            .map(|p| String::from_utf8_lossy(p).trim().to_string())
+            .unwrap_or_default();
 
-        // 1. Per-device credential path: username = credentialId UUID, password = deviceSecret UUID
-        if !user_text.is_empty() && is_valid_uuid(user_text) {
-            if let Some(cred) = self.key_store.find_iot_device(user_text).await {
-                if !cred.enabled || pass_text.is_empty() || !is_valid_uuid(pass_text) {
-                    return None;
+        if is_uuid(user_text) {
+            if let Some(cred) = self.key_store.find_iot_device(user_text).await? {
+                let digest = secret_digest(&pass_text);
+                if !is_uuid(&pass_text) || !secret_digests_match(&digest, &cred.secret_digest) {
+                    return Ok(None);
                 }
-                let digest = sha256_hex(pass_text.to_ascii_lowercase().as_bytes());
-                if !ct_eq_bytes(digest.as_bytes(), cred.secret_digest.as_bytes()) {
-                    return None;
-                }
-                return Some(MqttSessionAuth::Device {
+                self.key_store.admit_project(&cred.project_id).await?;
+                let (store, credential_id) = (self.key_store.clone(), cred.credential_id.clone());
+                tokio::spawn(async move { store.mark_device_connected(&credential_id).await });
+                return Ok(Some(MqttSessionAuth::Device {
                     project_id: cred.project_id,
                     credential_id: cred.credential_id,
                     fleet_name: cred.fleet_name,
                     external_id: cred.external_id,
                     secret_digest: digest,
-                });
+                }));
             }
         }
 
-        // 2. Project-wide Server ingestion key (password or fallback username)
-        let candidate = if !pass_text.is_empty() {
-            pass_text
-        } else {
+        let candidate = if pass_text.is_empty() {
             user_text
+        } else {
+            pass_text.as_str()
         };
-        if candidate.is_empty() {
-            return None;
+        if !is_uuid(candidate) {
+            return Ok(None);
         }
-        let policy = self.key_store.find_key_by_secret(candidate).await?;
-        if !policy.enabled || policy.expired || policy.key_type != KeyType::Server {
-            return None;
+        let Some(policy) = self.key_store.find_key_by_secret(candidate).await? else {
+            return Ok(None);
+        };
+        if is_refused_for_mqtt(&policy) {
+            return Ok(None);
         }
-        Some(MqttSessionAuth::ServerKey {
+        let digest = secret_digest(candidate);
+        if !self
+            .is_current_key(&policy.project_id, &policy.id, &digest)
+            .await?
+        {
+            return Ok(None);
+        }
+        Ok(Some(MqttSessionAuth::ServerKey {
             project_id: policy.project_id,
             key_id: policy.id,
-            secret_digest: sha256_hex(candidate.as_bytes()),
-        })
+            secret_digest: digest,
+        }))
     }
 
-    /// Re-validates the open session credential before ingesting each PUBLISH.
-    async fn revalidate_session(&self, auth: &MqttSessionAuth) -> bool {
-        match auth {
+    /// Whether the key `key_id` of `project_id` can still send with the
+    /// secret whose digest is `digest` (`getCurrentIngestionKeyPolicy`).
+    async fn is_current_key(
+        &self,
+        project_id: &str,
+        key_id: &str,
+        digest: &str,
+    ) -> Result<bool, IngestionKeyError> {
+        let current = self.key_store.current_key(key_id, digest).await?;
+        Ok(current.is_some_and(|current| {
+            current.project_id.eq_ignore_ascii_case(project_id) && !is_refused_for_mqtt(&current)
+        }))
+    }
+
+    /// Whether the open session can still send, checked before each PUBLISH
+    /// as Node's `handleAuthorizePublish` checks it: the credential or key
+    /// as it now stands, then the project's admission.
+    async fn revalidate_session(&self, auth: &MqttSessionAuth) -> Result<bool, IngestionKeyError> {
+        let (project_id, live) = match auth {
             MqttSessionAuth::Device {
                 project_id,
                 credential_id,
                 secret_digest,
                 ..
             } => {
-                let Some(live) = self.key_store.find_iot_device(credential_id).await else {
-                    return false;
-                };
-                live.enabled
-                    && live.project_id.eq_ignore_ascii_case(project_id)
-                    && ct_eq_bytes(live.secret_digest.as_bytes(), secret_digest.as_bytes())
+                let live = self.key_store.find_iot_device(credential_id).await?;
+                let live = live.is_some_and(|live| {
+                    live.project_id.eq_ignore_ascii_case(project_id)
+                        && secret_digests_match(&live.secret_digest, secret_digest)
+                });
+                (project_id, live)
             }
             MqttSessionAuth::ServerKey {
                 project_id,
                 key_id,
                 secret_digest,
-            } => {
-                let Some(live) = self.key_store.find_key_by_id(key_id).await else {
-                    return false;
-                };
-                let live_digest = sha256_hex(live.secret_key.as_bytes());
-                live.enabled
-                    && !live.expired
-                    && live.key_type == KeyType::Server
-                    && live.project_id.eq_ignore_ascii_case(project_id)
-                    && ct_eq_bytes(live_digest.as_bytes(), secret_digest.as_bytes())
-            }
+            } => (
+                project_id,
+                self.is_current_key(project_id, key_id, secret_digest)
+                    .await?,
+            ),
+        };
+        if live {
+            self.key_store.admit_project(project_id).await?;
         }
+        Ok(live)
     }
 
     async fn ingest_publish(&self, auth: &MqttSessionAuth, topic: &str, payload: &[u8]) -> bool {
-        if !self.revalidate_session(auth).await {
+        if !self.revalidate_session(auth).await.unwrap_or(false) {
             return false;
         }
 
@@ -1440,8 +1479,17 @@ impl MqttBroker {
         }
 
         let rows = mqtt_payload_to_metric_rows(project_id, topic, payload);
-        if !rows.is_empty() {
-            let _ = write_ch_rows(self.ingest_buffer.as_ref(), "MetricItemV3", &rows).await;
+        if rows.is_empty() {
+            return true;
+        }
+        let taken = write_ch_rows(self.ingest_buffer.as_ref(), "MetricItemV3", &rows)
+            .await
+            .is_ok();
+        // A publish taken with a key is a use of the key, as Node stamps it
+        // (`TelemetryIngestionKeyLastUsed.stamp`), without holding the publish.
+        if let (true, MqttSessionAuth::ServerKey { key_id, .. }) = (taken, auth) {
+            let (store, key_id) = (self.key_store.clone(), key_id.clone());
+            tokio::spawn(async move { store.mark_key_used(&key_id).await });
         }
         true
     }
@@ -1490,7 +1538,7 @@ impl MqttBroker {
                     .authenticate_connect(username.as_deref(), password.as_deref())
                     .await
                 {
-                    Some(ctx) => {
+                    Ok(Some(ctx)) => {
                         *auth = Some(ctx);
                         *will = w;
                         (
@@ -1501,10 +1549,21 @@ impl MqttBroker {
                             false,
                         )
                     }
-                    None => (
+                    Ok(None)
+                    | Err(
+                        IngestionKeyError::ProjectBlocked(_)
+                        | IngestionKeyError::PaymentRequired(_),
+                    ) => (
                         Some(MqttPacket::ConnAck {
                             session_present: false,
                             return_code: MQTT_CONNACK_BAD_CREDENTIALS,
+                        }),
+                        true,
+                    ),
+                    Err(IngestionKeyError::Unavailable(_)) => (
+                        Some(MqttPacket::ConnAck {
+                            session_present: false,
+                            return_code: MQTT_CONNACK_UNAVAILABLE,
                         }),
                         true,
                     ),
@@ -1772,6 +1831,27 @@ struct FirehoseRecord {
     data: String,
 }
 
+/// Node's refusal of a delivery whose key is no live key of an AWS
+/// connection (`WRONG_STREAM_KEY_MESSAGE`).
+pub const WRONG_STREAM_KEY_MESSAGE: &str = "This is not the connection's stream key. In OneUptime, open Cloud > Connect, choose Stream metrics and logs on the connection, make a new key and run the command again.";
+/// Node's refusal of a stream whose connection is switched off
+/// (`STREAM_CONNECTION_OFF_MESSAGE`).
+pub const STREAM_CONNECTION_OFF_MESSAGE: &str = "The OneUptime cloud connection this stream belongs to is turned off. Turn it on under Cloud > Connect.";
+/// Node's answer to a delivery that failed: Firehose sends it again.
+pub const FIREHOSE_NOT_TAKEN_MESSAGE: &str =
+    "OneUptime could not take this delivery. Firehose sends it again.";
+/// Node's refusal of a push whose token holds no live key of a GCP
+/// connection (`PUBSUB_WRONG_KEY_MESSAGE`).
+pub const PUBSUB_WRONG_KEY_MESSAGE: &str = "This push's token does not hold a stream key of this OneUptime. Make a new key under Cloud > Connect and run the command again.";
+/// Node's answer to a push that failed: Pub/Sub pushes it again.
+pub const PUBSUB_NOT_TAKEN_MESSAGE: &str =
+    "OneUptime could not take this push. Pub/Sub pushes it again.";
+
+/// A Pub/Sub push refused, in Node's envelope (`sendPubSubResponse`).
+fn pubsub_answer(status: StatusCode, error: &str) -> Response {
+    (status, Json(json!({ "error": error }))).into_response()
+}
+
 fn firehose_response(
     status: StatusCode,
     request_id: &str,
@@ -1823,29 +1903,32 @@ async fn handle_firehose(
         return firehose_response(StatusCode::OK, &hdr_request_id, None);
     }
 
+    // No key is a wrong key, as Node's `parseCloudStreamKey` reads none.
     let access_key = header_str(&headers, "x-amz-firehose-access-key")
         .unwrap_or("")
         .trim();
-    if access_key.is_empty() {
+    let found = match state.key_store.find_cloud_stream("aws", access_key).await {
+        Ok(found) => found,
+        Err(_) => {
+            return firehose_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &hdr_request_id,
+                Some(FIREHOSE_NOT_TAKEN_MESSAGE),
+            )
+        }
+    };
+    let Some(conn) = found else {
         return firehose_response(
             StatusCode::UNAUTHORIZED,
             &hdr_request_id,
-            Some("Missing X-Amz-Firehose-Access-Key."),
-        );
-    }
-    let key_hash = sha256_hex(access_key.as_bytes());
-    let Some(conn) = state.key_store.find_cloud_stream("aws", &key_hash).await else {
-        return firehose_response(
-            StatusCode::UNAUTHORIZED,
-            &hdr_request_id,
-            Some("Invalid AWS Firehose stream access key."),
+            Some(WRONG_STREAM_KEY_MESSAGE),
         );
     };
     if !conn.enabled {
         return firehose_response(
             StatusCode::FORBIDDEN,
             &hdr_request_id,
-            Some("AWS Firehose stream connection is disabled."),
+            Some(STREAM_CONNECTION_OFF_MESSAGE),
         );
     }
 
@@ -2067,15 +2150,21 @@ async fn gcp_pubsub_ingest(
         Err(msg) => return json_error(StatusCode::UNAUTHORIZED, msg),
     };
 
-    let aud_hash = sha256_hex(claims.audience.trim().as_bytes());
-    let Some(conn) = state.key_store.find_cloud_stream("gcp", &aud_hash).await else {
-        return json_error(
-            StatusCode::UNAUTHORIZED,
-            "Unknown GCP Pub/Sub stream audience.",
-        );
+    let found = match state
+        .key_store
+        .find_cloud_stream("gcp", claims.audience.trim())
+        .await
+    {
+        Ok(found) => found,
+        Err(_) => {
+            return pubsub_answer(StatusCode::INTERNAL_SERVER_ERROR, PUBSUB_NOT_TAKEN_MESSAGE)
+        }
+    };
+    let Some(conn) = found else {
+        return pubsub_answer(StatusCode::UNAUTHORIZED, PUBSUB_WRONG_KEY_MESSAGE);
     };
     if !conn.enabled {
-        return json_error(StatusCode::FORBIDDEN, "GCP Pub/Sub connection is disabled.");
+        return pubsub_answer(StatusCode::FORBIDDEN, STREAM_CONNECTION_OFF_MESSAGE);
     }
     if let Some(ref expected_sa) = conn.expected_service_account {
         if !expected_sa.eq_ignore_ascii_case(claims.email.trim()) {
@@ -2398,20 +2487,43 @@ struct PyroscopeQuery {
     spy_name: Option<String>,
 }
 
+/// The key of a Pyroscope push: one of OneUptime's own headers, else the
+/// `Authorization` header's (`mapAuthorizationToIngestToken`).
 fn extract_pyroscope_token(headers: &HeaderMap) -> Option<String> {
-    if let Some(tok) = read_oneuptime_token(headers) {
-        return Some(tok);
-    }
-    if let Some(tok) = extract_bearer_token(headers) {
-        return Some(tok);
-    }
-    if let Some((user, pass)) = extract_basic_credentials(headers) {
-        let candidate = if !pass.trim().is_empty() { pass } else { user };
-        if !candidate.trim().is_empty() {
-            return Some(candidate);
+    read_oneuptime_token(headers).or_else(|| pyroscope_authorization_key(headers))
+}
+
+/// The key in `Authorization` as Node's Pyroscope route reads it
+/// (`extractIngestTokenFromAuthorizationHeader`): a Bearer token; of Basic
+/// credentials the password or the user name, the first that is a UUID,
+/// else the first that is given.
+fn pyroscope_authorization_key(headers: &HeaderMap) -> Option<String> {
+    // Node's `^(\S+)\s+(\S.*)$` on the trimmed value: a scheme, then
+    // credentials, which the trim leaves ending in other than a space.
+    let auth = header_str(headers, "authorization")?.trim();
+    let (scheme, credentials) = auth.split_once(char::is_whitespace)?;
+    let credentials = credentials.trim();
+    match scheme.to_ascii_lowercase().as_str() {
+        "bearer" => Some(credentials.to_string()),
+        "basic" => {
+            let decoded =
+                String::from_utf8_lossy(&decode_base64_like_node(credentials)).into_owned();
+            let candidates: Vec<&str> = match decoded.split_once(':') {
+                Some((user, pass)) => vec![pass, user],
+                None => vec![decoded.as_str()],
+            }
+            .into_iter()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .collect();
+            candidates
+                .iter()
+                .find(|value| is_uuid(value))
+                .or(candidates.first())
+                .map(ToString::to_string)
         }
+        _ => None,
     }
-    None
 }
 
 async fn pyroscope_ingest(
@@ -2874,9 +2986,7 @@ async fn security_events_ingest(
     if state.shedding.is_ingestion_disabled() {
         return Ok((StatusCode::OK, Json(json!({ "ingested": 0 }))).into_response());
     }
-    let token = read_oneuptime_token(&headers).or_else(|| {
-        extract_basic_credentials(&headers).map(|(u, p)| if !p.is_empty() { p } else { u })
-    });
+    let token = compatible_key(&headers, &[KeyScheme::Basic]);
     let policy = authenticate_http(
         state.key_store.as_ref(),
         &headers,
@@ -3039,7 +3149,7 @@ async fn openlineage_ingest(
     if state.shedding.is_ingestion_disabled() {
         return Ok((StatusCode::OK, Json(json!({ "accepted": 0 }))).into_response());
     }
-    let token = read_oneuptime_token(&headers).or_else(|| extract_bearer_token(&headers));
+    let token = read_token_or(&headers, extract_bearer_token(&headers));
     let policy = authenticate_http(
         state.key_store.as_ref(),
         &headers,
@@ -3092,7 +3202,7 @@ async fn dbt_artifacts_ingest(
     if state.shedding.is_ingestion_disabled() {
         return Ok((StatusCode::OK, Json(json!({ "models": 0, "results": 0 }))).into_response());
     }
-    let token = read_oneuptime_token(&headers).or_else(|| extract_bearer_token(&headers));
+    let token = read_token_or(&headers, extract_bearer_token(&headers));
     let policy = authenticate_http(
         state.key_store.as_ref(),
         &headers,
@@ -3428,10 +3538,15 @@ async fn fivetran_webhook_ingest(
         )
     };
 
-    if !is_valid_uuid(&ingestion_key_id) {
+    if !is_uuid(&ingestion_key_id) {
         return Err(refuse());
     }
-    let Some(key) = state.key_store.find_key_by_id(&ingestion_key_id).await else {
+    let found = state
+        .key_store
+        .find_key_by_id(&ingestion_key_id)
+        .await
+        .map_err(|err| thrown_refusal(&err))?;
+    let Some(key) = found else {
         return Err(refuse());
     };
     let Some(sig) = header_str(&headers, "x-fivetran-signature-256") else {
@@ -3464,11 +3579,11 @@ async fn airbyte_webhook_ingest(
         return Ok((StatusCode::OK, Json(json!({ "accepted": 0 }))).into_response());
     }
     // The URL carries the key, unless the request names one itself.
-    let token = read_oneuptime_token(&headers).unwrap_or_else(|| ingestion_key.trim().to_string());
+    let token = read_token_or(&headers, Some(ingestion_key.trim().to_string()));
     let policy = authenticate_http(
         state.key_store.as_ref(),
         &headers,
-        Some(token.as_str()),
+        token.as_deref(),
         TelemetryIngestSurface::SyncWebhooks,
     )
     .await?;
@@ -3580,7 +3695,7 @@ async fn dsyms_upload(
     if state.shedding.is_ingestion_disabled() {
         return Ok((StatusCode::OK, Json(json!({}))).into_response());
     }
-    let token = read_oneuptime_token(&headers).or_else(|| extract_bearer_token(&headers));
+    let token = read_token_or(&headers, bearer_as_sent(&headers));
     let policy = authenticate_http(
         state.key_store.as_ref(),
         &headers,

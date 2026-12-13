@@ -3,22 +3,40 @@
 //! key's session replay rules, the replay validate probe, and the answers
 //! past the key check. The words are Node's (`TelemetryIngest.ts`,
 //! `TelemetryIngestionKeyGuard.ts`, `TelemetryIngestSurface.ts` and the
-//! routes), as Node gives them.
+//! routes), as Node gives them. Each case runs on the in-memory key store
+//! and on the PostgreSQL one, its keys rows as Node writes them.
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
+use chrono::{Duration as Span, Utc};
 use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
+use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_ingest::auth::{
     InMemoryTelemetryKeyStore, IngestSignal, KeyType, MemoryIngestBuffer, TelemetryKeyPolicy,
-    TelemetryState,
+    TelemetryKeyStore, TelemetryState,
 };
+use ou_ingest::pg_key_store::PgTelemetryKeyStore;
 use ou_ingest::session_replay::{self, SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::{self, SourceMapState};
 use ou_ingest::wire::hmac_sha256_hex;
 use ou_ingest::{compatible, secondary};
+use ou_security::{
+    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
+};
+use ou_telemetry::ingestion_keys::{
+    IngestionKeyError, KeySecrets, PayAsYouGo, PgIngestionKeys, ProjectAdmission,
+    PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE, PROJECT_BLOCKED_MESSAGE,
+};
+use ou_telemetry::ttl_cache::SystemClock;
+use ou_testkit::TestPgDatabase;
+use parking_lot::Mutex;
 use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -26,12 +44,16 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// Headers a case sends.
 type Headers = &'static [(&'static str, &'static str)];
 
-const SERVER: &str = "server-key-13883";
-const BROWSER: &str = "browser-key-13883";
-const MOBILE: &str = "mobile-key-13883";
-const PINNED: &str = "pinned-key-13883";
-const DISABLED_AND_EXPIRED: &str = "dead-key-13883";
-const EXPIRED: &str = "old-key-13883";
+// Keys as Node makes them: UUIDs.
+const SERVER: &str = concat!("13883000-0000-4000-8000-", "000000000001");
+const BROWSER: &str = concat!("13883000-0000-4000-8000-", "000000000002");
+const MOBILE: &str = concat!("13883000-0000-4000-8000-", "000000000003");
+const PINNED: &str = concat!("13883000-0000-4000-8000-", "000000000004");
+const DISABLED_AND_EXPIRED: &str = concat!("13883000-0000-4000-8000-", "000000000005");
+const EXPIRED: &str = concat!("13883000-0000-4000-8000-", "000000000006");
+const VERCEL: &str = concat!("13883000-0000-4000-8000-", "000000000007");
+const FIVETRAN: &str = concat!("13883000-0000-4000-8000-", "000000000008");
+const PROJECT: &str = "13883000-1111-4111-8111-111111111111";
 const SHOP: &str = "https://shop.example";
 const SHOP_APP: &str = "com.example.shop";
 
@@ -79,53 +101,353 @@ fn request(
     req.body(body.into())
 }
 
-/// Every ingest router over one key store, with a server key, a browser
-/// key for the shop's page, a mobile key pinned to the shop's app, a pinned
-/// server key, and two dead keys.
-fn ingest() -> (TelemetryState, Arc<InMemoryTelemetryKeyStore>, axum::Router) {
-    let (state, store, _, _, _) = TelemetryState::in_memory();
-    store.upsert_key(TelemetryKeyPolicy::server("k-server", "proj-n", SERVER));
-    let mut browser = TelemetryKeyPolicy::browser("k-browser", "proj-n", BROWSER);
-    browser.allowed_origins = vec![SHOP.to_string()];
-    store.upsert_key(browser);
-    let mut mobile = TelemetryKeyPolicy::server("k-mobile", "proj-n", MOBILE);
-    mobile.key_type = KeyType::Mobile;
-    mobile.pinned_service_name = Some(SHOP_APP.to_string());
-    store.upsert_key(mobile);
-    let mut pinned = TelemetryKeyPolicy::server("k-pinned", "proj-n", PINNED);
-    pinned.pinned_service_name = Some("checkout".to_string());
-    store.upsert_key(pinned);
-    let mut dead = TelemetryKeyPolicy::server("k-dead", "proj-n", DISABLED_AND_EXPIRED);
-    dead.enabled = false;
-    dead.expired = true;
-    store.upsert_key(dead);
-    let mut old = TelemetryKeyPolicy::browser("k-old", "proj-n", EXPIRED);
-    old.expired = true;
-    store.upsert_key(old);
-
-    let blob = BlobStore::from_config(&BlobBackendConfig::Memory);
-    let replay = blob.map(|blob| {
-        SessionReplayState::new(
-            store.clone(),
-            SessionReplayChunkStorage::new(blob, Arc::new(MemoryIngestBuffer::new()), false),
-        )
-    });
-    let maps = BlobStore::from_config(&BlobBackendConfig::Memory)
-        .map(|blob| SourceMapState::new(store.clone(), blob));
-    let mut app = axum::Router::new()
-        .merge(secondary::router(state.clone()))
-        .merge(compatible::router(state.clone()));
-    if let (Ok(replay), Ok(maps)) = (replay, maps) {
-        app = app
-            .merge(session_replay::router(replay))
-            .merge(source_maps::router(maps));
-    }
-    (state, store, app)
+/// The key store a case runs on.
+#[derive(Debug, Clone, Copy)]
+enum Backend {
+    Memory,
+    Postgres,
 }
 
-#[tokio::test]
-async fn each_route_refuses_a_published_key_by_the_routes_own_name() -> TestResult {
-    let (_, _, app) = ingest();
+/// The keys of a case, kept where its backend keeps them.
+enum Keys {
+    Memory(Arc<InMemoryTelemetryKeyStore>),
+    Postgres {
+        _db: TestPgDatabase,
+        pool: PgPool,
+        billing: Arc<Billing>,
+    },
+}
+
+/// Pay-as-you-go billing that refuses the projects it is told to.
+#[derive(Debug, Default)]
+struct Billing {
+    unpaid: Mutex<HashSet<String>>,
+}
+
+#[async_trait]
+impl PayAsYouGo for Billing {
+    async fn require(&self, project_id: &str) -> Result<(), IngestionKeyError> {
+        match self.unpaid.lock().contains(project_id) {
+            true => Err(IngestionKeyError::PaymentRequired(
+                PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.into(),
+            )),
+            false => Ok(()),
+        }
+    }
+}
+
+/// The secret Node's encryption is keyed with in the PostgreSQL runs.
+fn encryption_secret() -> String {
+    concat!("node-refusals-", "fixture-", "secret").to_string()
+}
+
+impl Keys {
+    /// Adds the project `id`, blocked by a master admin or not.
+    async fn add_project(&self, id: &str, is_blocked: bool) -> TestResult {
+        match self {
+            Self::Memory(store) => {
+                if is_blocked {
+                    store.block_project(id);
+                }
+            }
+            Self::Postgres { pool, .. } => {
+                sqlx::query(
+                    r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "isBlocked") VALUES ($1::uuid, 1, 'P', $1, $2)"#,
+                )
+                .bind(id)
+                .bind(is_blocked)
+                .execute(pool)
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Has pay-as-you-go billing refuse the project `id`.
+    fn refuse_payment(&self, id: &str) {
+        match self {
+            Self::Memory(store) => store.refuse_payment(id),
+            Self::Postgres { billing, .. } => {
+                billing.unpaid.lock().insert(id.to_string());
+            }
+        }
+    }
+
+    /// Whether a request was taken with the key `id`: on PostgreSQL, whether
+    /// its row has been stamped (`lastUsedAt`).
+    async fn was_used(&self, id: &str) -> Result<bool, Box<dyn std::error::Error>> {
+        Ok(match self {
+            Self::Memory(store) => store.used_keys().iter().any(|used| used == id),
+            Self::Postgres { pool, .. } => {
+                sqlx::query_scalar(
+                    r#"SELECT "lastUsedAt" IS NOT NULL FROM "TelemetryIngestionKey" WHERE _id = $1::uuid"#,
+                )
+                .bind(id)
+                .fetch_one(pool)
+                .await?
+            }
+        })
+    }
+
+    /// Adds `key`: on PostgreSQL, a row as Node writes it (the key
+    /// encrypted, its lookup hash, an expired key's time already past).
+    async fn add(&self, key: TelemetryKeyPolicy) -> TestResult {
+        match self {
+            Self::Memory(store) => store.upsert_key(key),
+            Self::Postgres { pool, .. } => {
+                let key_type = match key.key_type {
+                    KeyType::Server => "Server",
+                    KeyType::Browser => "Browser",
+                    KeyType::Mobile => "Mobile",
+                };
+                let expires_at = key.expired.then(|| Utc::now() - Span::days(1));
+                sqlx::query(
+                    r#"INSERT INTO "TelemetryIngestionKey" ("_id", "projectId", "name", "version", "secretKey", "secretKeyHash", "keyType", "allowedOrigins", "pinnedServiceName", "isEnabled", "expiresAt") VALUES ($1::uuid, $2::uuid, 'Key', 1, $3, $4, $5, $6, $7, $8, $9)"#,
+                )
+                .bind(&key.id)
+                .bind(&key.project_id)
+                .bind(encrypt(&key.secret_key, &encryption_secret()))
+                .bind(legacy_hash_bare(&key.secret_key.to_lowercase(), &encryption_secret()))
+                .bind(key_type)
+                .bind(json!(key.allowed_origins))
+                .bind(&key.pinned_service_name)
+                .bind(key.enabled)
+                .bind(expires_at)
+                .execute(pool)
+                .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The ingest under test: its state, its keys and every ingest router. A
+/// case holds its keys to its end: on PostgreSQL they hold the case's database.
+struct Ingest {
+    state: TelemetryState,
+    keys: Keys,
+    app: axum::Router,
+}
+
+/// A key's id, made at run time: a UUID of `n`.
+fn id_of(n: u32) -> String {
+    format!("{n:08x}-1388-4000-8000-{n:012x}")
+}
+
+/// Every ingest router over one key store on `backend` (`None`: no
+/// PostgreSQL to run on), with a server key, a browser key for the shop's
+/// page, a mobile key pinned to the shop's app, a pinned server key, and two
+/// dead keys.
+async fn ingest(backend: Backend) -> Result<Option<Ingest>, Box<dyn std::error::Error>> {
+    let (state, memory, _, _, _) = TelemetryState::in_memory();
+    let (keys, store): (Keys, Arc<dyn TelemetryKeyStore>) = match backend {
+        Backend::Memory => (Keys::Memory(memory.clone()), memory),
+        Backend::Postgres => {
+            let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+                return Ok(None);
+            };
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1::uuid, 1, 'P', 'p')"#,
+            )
+            .bind(PROJECT)
+            .execute(&pool)
+            .await?;
+            let billing = Arc::new(Billing::default());
+            let admission = Arc::new(ProjectAdmission::new(
+                pool.clone(),
+                billing.clone(),
+                Arc::new(SystemClock),
+            ));
+            let ingestion_keys = Arc::new(PgIngestionKeys::new(
+                pool.clone(),
+                KeySecrets::new(encryption_secret(), None),
+                None,
+                None,
+                admission,
+                Arc::new(SystemClock),
+            ));
+            let cluster_key = Arc::new(ClusterKeyAuthorization::new(
+                None,
+                concat!("signing-", "fixture"),
+                Arc::new(WrongClusterKeyLimit::new(Arc::new(
+                    InMemoryRateLimitStore::new(),
+                ))),
+                ClientIpResolver::new(1),
+            ));
+            let store = Arc::new(PgTelemetryKeyStore::new(
+                ingestion_keys,
+                None,
+                None,
+                cluster_key,
+            ));
+            (
+                Keys::Postgres {
+                    _db: db,
+                    pool,
+                    billing,
+                },
+                store,
+            )
+        }
+    };
+    let state = TelemetryState {
+        key_store: store.clone(),
+        ..state
+    };
+    keys.add(TelemetryKeyPolicy::server(id_of(1), PROJECT, SERVER))
+        .await?;
+    let mut browser = TelemetryKeyPolicy::browser(id_of(2), PROJECT, BROWSER);
+    browser.allowed_origins = vec![SHOP.to_string()];
+    keys.add(browser).await?;
+    let mut mobile = TelemetryKeyPolicy::server(id_of(3), PROJECT, MOBILE);
+    mobile.key_type = KeyType::Mobile;
+    mobile.pinned_service_name = Some(SHOP_APP.to_string());
+    keys.add(mobile).await?;
+    let mut pinned = TelemetryKeyPolicy::server(id_of(4), PROJECT, PINNED);
+    pinned.pinned_service_name = Some("checkout".to_string());
+    keys.add(pinned).await?;
+    let mut dead = TelemetryKeyPolicy::server(id_of(5), PROJECT, DISABLED_AND_EXPIRED);
+    dead.enabled = false;
+    dead.expired = true;
+    keys.add(dead).await?;
+    let mut old = TelemetryKeyPolicy::browser(id_of(6), PROJECT, EXPIRED);
+    old.expired = true;
+    keys.add(old).await?;
+
+    let replay = SessionReplayState::new(
+        store.clone(),
+        SessionReplayChunkStorage::new(
+            BlobStore::from_config(&BlobBackendConfig::Memory)?,
+            Arc::new(MemoryIngestBuffer::new()),
+            false,
+        ),
+    );
+    let maps = SourceMapState::new(store, BlobStore::from_config(&BlobBackendConfig::Memory)?);
+    let app = axum::Router::new()
+        .merge(secondary::router(state.clone()))
+        .merge(compatible::router(state.clone()))
+        .merge(session_replay::router(replay))
+        .merge(source_maps::router(maps));
+    Ok(Some(Ingest { state, keys, app }))
+}
+
+/// Runs each case on both key stores.
+macro_rules! on_both_key_stores {
+    ($($case:ident),* $(,)?) => {
+        mod in_memory {
+            $(
+                #[tokio::test]
+                async fn $case() -> super::TestResult {
+                    super::$case(super::Backend::Memory).await
+                }
+            )*
+        }
+        mod on_postgres {
+            $(
+                #[tokio::test]
+                async fn $case() -> super::TestResult {
+                    super::$case(super::Backend::Postgres).await
+                }
+            )*
+        }
+    };
+}
+
+on_both_key_stores!(
+    each_route_refuses_a_published_key_by_the_routes_own_name,
+    a_key_is_checked_in_nodes_order_and_answered_in_its_words,
+    a_mobile_key_sends_session_replays_only_from_its_own_react_native_app,
+    replay_header_refusals_are_nodes,
+    the_replay_validate_probe_answers_as_node_does,
+    refusals_past_the_key_check_are_answered_as_nodes_error_handler_answers,
+    each_route_is_shed_for_the_signals_node_sheds_it_for,
+    routes_with_their_own_refusals_answer_in_nodes_words,
+    a_project_that_may_not_send_is_answered_as_nodes_error_handler_answers_it,
+    a_keys_use_is_recorded_once_its_request_is_taken,
+);
+
+/// A key of a blocked project, and of a project billing refuses: what the
+/// key lookup throws, answered in Node's error handler's field.
+async fn a_project_that_may_not_send_is_answered_as_nodes_error_handler_answers_it(
+    backend: Backend,
+) -> TestResult {
+    let Some(Ingest { app, keys, .. }) = ingest(backend).await? else {
+        return Ok(());
+    };
+    let (blocked, unpaid) = (id_of(21), id_of(22));
+    keys.add_project(&blocked, true).await?;
+    keys.add_project(&unpaid, false).await?;
+    keys.refuse_payment(&unpaid);
+    let (blocked_key, unpaid_key) = (id_of(31), id_of(32));
+    keys.add(TelemetryKeyPolicy::server(
+        id_of(41),
+        &blocked,
+        &blocked_key,
+    ))
+    .await?;
+    keys.add(TelemetryKeyPolicy::server(id_of(42), &unpaid, &unpaid_key))
+        .await?;
+    for (key, status, message) in [
+        (&blocked_key, StatusCode::FORBIDDEN, PROJECT_BLOCKED_MESSAGE),
+        (
+            &unpaid_key,
+            StatusCode::PAYMENT_REQUIRED,
+            PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE,
+        ),
+    ] {
+        let answer = send(
+            &app,
+            request(
+                Method::POST,
+                "/fluentd/v1/logs",
+                &[("x-oneuptime-token", key.as_str())],
+                "{}",
+            )?,
+        )
+        .await?;
+        assert_eq!(
+            (answer.status, answer.body),
+            (status, json!({ "error": message }))
+        );
+    }
+    Ok(())
+}
+
+/// A request taken with a key is a use of the key, recorded once it is
+/// answered (`TelemetryIngestionKeyLastUsed.stamp`); a key not sent is not used.
+async fn a_keys_use_is_recorded_once_its_request_is_taken(backend: Backend) -> TestResult {
+    let Some(Ingest { app, keys, .. }) = ingest(backend).await? else {
+        return Ok(());
+    };
+    let answer = send(
+        &app,
+        request(
+            Method::POST,
+            "/fluentd/v1/logs",
+            &[("x-oneuptime-token", SERVER)],
+            r#"{"message":"hello"}"#,
+        )?,
+    )
+    .await?;
+    assert!(answer.status.is_success(), "{:?}", answer.body);
+    for _ in 0..400 {
+        if keys.was_used(&id_of(1)).await? {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(keys.was_used(&id_of(1)).await?);
+    assert!(!keys.was_used(&id_of(4)).await?);
+    Ok(())
+}
+
+async fn each_route_refuses_a_published_key_by_the_routes_own_name(backend: Backend) -> TestResult {
+    let Some(Ingest {
+        app, keys: _keys, ..
+    }) = ingest(backend).await?
+    else {
+        return Ok(());
+    };
     // (method, route, Node's name for it: getIngestSurfaceReadableName).
     let routes = [
         (
@@ -260,9 +582,13 @@ async fn each_route_refuses_a_published_key_by_the_routes_own_name() -> TestResu
     Ok(())
 }
 
-#[tokio::test]
-async fn a_key_is_checked_in_nodes_order_and_answered_in_its_words() -> TestResult {
-    let (_, _, app) = ingest();
+async fn a_key_is_checked_in_nodes_order_and_answered_in_its_words(backend: Backend) -> TestResult {
+    let Some(Ingest {
+        app, keys: _keys, ..
+    }) = ingest(backend).await?
+    else {
+        return Ok(());
+    };
     let cases = [
         (
             None,
@@ -307,9 +633,15 @@ async fn a_key_is_checked_in_nodes_order_and_answered_in_its_words() -> TestResu
     Ok(())
 }
 
-#[tokio::test]
-async fn a_mobile_key_sends_session_replays_only_from_its_own_react_native_app() -> TestResult {
-    let (_, _, app) = ingest();
+async fn a_mobile_key_sends_session_replays_only_from_its_own_react_native_app(
+    backend: Backend,
+) -> TestResult {
+    let Some(Ingest {
+        app, keys: _keys, ..
+    }) = ingest(backend).await?
+    else {
+        return Ok(());
+    };
     let routes = [
         (Method::POST, "/session-replay/v1/chunk"),
         (Method::GET, "/session-replay/v1/config"),
@@ -387,9 +719,13 @@ async fn a_mobile_key_sends_session_replays_only_from_its_own_react_native_app()
     Ok(())
 }
 
-#[tokio::test]
-async fn replay_header_refusals_are_nodes() -> TestResult {
-    let (_, _, app) = ingest();
+async fn replay_header_refusals_are_nodes(backend: Backend) -> TestResult {
+    let Some(Ingest {
+        app, keys: _keys, ..
+    }) = ingest(backend).await?
+    else {
+        return Ok(());
+    };
     let cases: [(Headers, &str, &str); 3] = [
         (
             &[],
@@ -530,9 +866,13 @@ async fn replay_header_refusals_are_nodes() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn the_replay_validate_probe_answers_as_node_does() -> TestResult {
-    let (_, _, app) = ingest();
+async fn the_replay_validate_probe_answers_as_node_does(backend: Backend) -> TestResult {
+    let Some(Ingest {
+        app, keys: _keys, ..
+    }) = ingest(backend).await?
+    else {
+        return Ok(());
+    };
     let probe = |headers: Vec<(&'static str, &'static str)>| {
         let app = app.clone();
         async move {
@@ -604,7 +944,7 @@ async fn the_replay_validate_probe_answers_as_node_does() -> TestResult {
                 json!({
                     "tokenProvided": true,
                     "valid": true,
-                    "projectId": "proj-n",
+                    "projectId": PROJECT,
                     "appIdentifierProvided": app_id.is_some(),
                     "isSessionReplayEnabled": app_id.is_some(),
                     "sessionReplayDisabledDetail": null,
@@ -619,9 +959,17 @@ async fn the_replay_validate_probe_answers_as_node_does() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn refusals_past_the_key_check_are_answered_as_nodes_error_handler_answers() -> TestResult {
-    let (state, _, app) = ingest();
+async fn refusals_past_the_key_check_are_answered_as_nodes_error_handler_answers(
+    backend: Backend,
+) -> TestResult {
+    let Some(Ingest {
+        state,
+        app,
+        keys: _keys,
+    }) = ingest(backend).await?
+    else {
+        return Ok(());
+    };
     let server = [("x-oneuptime-token", SERVER)];
 
     // Node hands these to its error handler (next(err)): `{ error }`.
@@ -742,9 +1090,15 @@ async fn refusals_past_the_key_check_are_answered_as_nodes_error_handler_answers
     Ok(())
 }
 
-#[tokio::test]
-async fn each_route_is_shed_for_the_signals_node_sheds_it_for() -> TestResult {
-    let (state, _, app) = ingest();
+async fn each_route_is_shed_for_the_signals_node_sheds_it_for(backend: Backend) -> TestResult {
+    let Some(Ingest {
+        state,
+        app,
+        keys: _keys,
+    }) = ingest(backend).await?
+    else {
+        return Ok(());
+    };
     let server = [("x-oneuptime-token", SERVER)];
     let queue_full = |words: &str, seconds: u64| {
         format!("OneUptime's telemetry queue is nearly full, so it is not taking {words} for now. Retry in {seconds} seconds.")
@@ -796,9 +1150,10 @@ async fn each_route_is_shed_for_the_signals_node_sheds_it_for() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn routes_with_their_own_refusals_answer_in_nodes_words() -> TestResult {
-    let (_, store, app) = ingest();
+async fn routes_with_their_own_refusals_answer_in_nodes_words(backend: Backend) -> TestResult {
+    let Some(Ingest { keys, app, .. }) = ingest(backend).await? else {
+        return Ok(());
+    };
 
     // A key pinned to one service cannot manage a host's collector.
     let opamp = send(
@@ -820,18 +1175,15 @@ async fn routes_with_their_own_refusals_answer_in_nodes_words() -> TestResult {
     );
 
     // A Vercel delivery not signed as the drain's secret says.
-    let mut vercel_key = TelemetryKeyPolicy::server("k-vercel", "proj-n", "vercel-key-13883");
+    let mut vercel_key = TelemetryKeyPolicy::server(id_of(7), PROJECT, VERCEL);
     vercel_key.vercel_webhook_secret = Some(concat!("drain", "-signing-", "value").to_string());
-    store.upsert_key(vercel_key);
+    keys.add(vercel_key).await?;
     let vercel = send(
         &app,
         request(
             Method::POST,
             "/vercel/v1/logs",
-            &[
-                ("x-oneuptime-token", "vercel-key-13883"),
-                ("x-vercel-signature", "00"),
-            ],
+            &[("x-oneuptime-token", VERCEL), ("x-vercel-signature", "00")],
             "[]",
         )?,
     )
@@ -847,9 +1199,9 @@ async fn routes_with_their_own_refusals_answer_in_nodes_words() -> TestResult {
     // Fivetran: an unsigned delivery is refused in Node's words; a signed
     // one is then checked as every route's key is.
     let fivetran_id = "33333333-2222-4333-8444-555555555555";
-    let mut fivetran_key = TelemetryKeyPolicy::browser(fivetran_id, "proj-n", "fivetran-key-13883");
+    let mut fivetran_key = TelemetryKeyPolicy::browser(fivetran_id, PROJECT, FIVETRAN);
     fivetran_key.allowed_origins = vec![SHOP.to_string()];
-    store.upsert_key(fivetran_key);
+    keys.add(fivetran_key).await?;
     let uri = format!("/fivetran/v1/webhook/{fivetran_id}");
     let unsigned = send(&app, request(Method::POST, &uri, &[], "{}")?).await?;
     assert_eq!(
@@ -859,7 +1211,7 @@ async fn routes_with_their_own_refusals_answer_in_nodes_words() -> TestResult {
             json!({ "message": "This delivery is not signed with the ingestion key the URL names. Set the Fivetran webhook's secret to the ingestion key whose ID is in the URL." })
         )
     );
-    let signature = hmac_sha256_hex(b"fivetran-key-13883", b"{}");
+    let signature = hmac_sha256_hex(FIVETRAN.as_bytes(), b"{}");
     let signed = send(
         &app,
         request(

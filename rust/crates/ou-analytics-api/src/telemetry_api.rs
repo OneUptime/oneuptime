@@ -22,7 +22,7 @@
 use crate::base_api::{rows_to_csv, schema_table};
 use crate::caller::RequestCaller;
 use crate::scope::{
-    authorize_and_scope_query, CallerContext, OperationKind, ScopeError, TelemetryReadScope,
+    authorize_and_scope_query, CallerContext, OperationKind, TelemetryReadScope,
     TelemetryServiceFilter,
 };
 use crate::{AnalyticsApiError, AnalyticsApiState};
@@ -472,9 +472,13 @@ pub(crate) async fn authorize_guarded_read(
 ) -> Result<(String, TelemetryReadScope), AnalyticsApiError> {
     let table = schema_table(table)?;
     let caller = headers.caller_for(body, table, OperationKind::Read).await?;
-    if caller.tenant_id.is_none()
-        && !(caller.is_root || caller.is_master_admin || caller.is_anonymous())
-    {
+    // The guard asks the anonymous who they are first (`UserMiddleware.requireUserAuthentication`).
+    if caller.is_anonymous() {
+        return Err(AnalyticsApiError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.into(),
+        ));
+    }
+    if caller.tenant_id.is_none() && !(caller.is_root || caller.is_master_admin) {
         return Err(AnalyticsApiError::NotAuthorized(
             "Project ID is required to access this resource.".into(),
         ));
@@ -482,29 +486,32 @@ pub(crate) async fn authorize_guarded_read(
     let mut dummy_query = Map::new();
     let scope =
         authorize_and_scope_query(&caller, table, OperationKind::Read, &mut dummy_query, &[])
-            .map_err(|error| refused_as_nodes_guard(&caller, error))?;
+            .map_err(|_| refused_as_nodes_guard(&caller))?;
     let project_id = caller
         .tenant_id
         .ok_or(AnalyticsApiError::BadData(no_project.to_string()))?;
     Ok((project_id, scope))
 }
 
+/// The guard's refusal of the anonymous (`UserMiddleware.AUTHENTICATION_REQUIRED_MESSAGE`).
+const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+
 /// A read the caller may not make, refused in the words of Node's telemetry
 /// route guard (`UserMiddleware.requirePermission`): "You do not have
 /// permission to access this project." to a caller holding nothing on it,
 /// and the guard's refusal to one holding none of the signal's permissions.
-fn refused_as_nodes_guard(caller: &CallerContext, error: ScopeError) -> AnalyticsApiError {
-    match error {
-        ScopeError::NotAuthorized(_) if caller.permissions.is_empty() => {
-            AnalyticsApiError::NotAuthorized(
-                "You do not have permission to access this project.".into(),
-            )
+/// Once the guard knows who is asking and of which project, a read is
+/// refused for nothing but the caller's permissions.
+fn refused_as_nodes_guard(caller: &CallerContext) -> AnalyticsApiError {
+    AnalyticsApiError::NotAuthorized(
+        if caller.permissions.is_empty() {
+            "You do not have permission to access this project."
+        } else {
+            "You do not have the required permission to perform this action."
         }
-        ScopeError::NotAuthorized(_) => AnalyticsApiError::NotAuthorized(
-            "You do not have the required permission to perform this action.".into(),
-        ),
-        other => other.into(),
-    }
+        .into(),
+    )
 }
 
 /// The count `key` of the first row ClickHouse answers, 0 when there is none.
