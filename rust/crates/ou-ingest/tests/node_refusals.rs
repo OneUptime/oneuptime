@@ -743,6 +743,60 @@ async fn refusals_past_the_key_check_are_answered_as_nodes_error_handler_answers
 }
 
 #[tokio::test]
+async fn each_route_is_shed_for_the_signals_node_sheds_it_for() -> TestResult {
+    let (state, _, app) = ingest();
+    let server = [("x-oneuptime-token", SERVER)];
+    let queue_full = |words: &str, seconds: u64| {
+        format!("OneUptime's telemetry queue is nearly full, so it is not taking {words} for now. Retry in {seconds} seconds.")
+    };
+
+    // Pyroscope's routes carry profiles, the security events route security
+    // events: each is refused while its own signal is shed (`SURFACE_SIGNALS`).
+    state.shedding.set_shed(IngestSignal::Profiles, Some(9));
+    state
+        .shedding
+        .set_shed(IngestSignal::SecurityEvents, Some(11));
+    for (uri, words, seconds) in [
+        ("/pyroscope/ingest?name=svc&format=folded", "profiles", 9),
+        ("/pyroscope/push.v1.PusherService/Push", "profiles", 9),
+        ("/security-events/v1/ingest", "security events", 11),
+    ] {
+        let shed = send(&app, request(Method::POST, uri, &server, "{}")?).await?;
+        assert_eq!(shed.status, StatusCode::TOO_MANY_REQUESTS, "{uri}");
+        assert_eq!(shed.body["message"], queue_full(words, seconds), "{uri}");
+        assert_eq!(
+            shed.headers
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok()),
+            Some(seconds.to_string().as_str()),
+            "{uri}"
+        );
+    }
+    state.shedding.set_shed(IngestSignal::SecurityEvents, None);
+
+    // A Sentry envelope may carry traces, logs and profiles, a store event
+    // traces and logs: each is refused only while every one of them is shed,
+    // in the traces' words (Sentry.ts's ENVELOPE and STORE_EVENT).
+    let envelope = "/sentry/api/1/envelope";
+    let store = "/sentry/api/1/store";
+    state.shedding.set_shed(IngestSignal::Profiles, None);
+    state.shedding.set_shed(IngestSignal::Traces, Some(6));
+    let taken = send(&app, request(Method::POST, store, &server, "{}")?).await?;
+    assert_ne!(taken.status, StatusCode::TOO_MANY_REQUESTS);
+    state.shedding.set_shed(IngestSignal::Logs, Some(7));
+    let shed = send(&app, request(Method::POST, store, &server, "{}")?).await?;
+    assert_eq!(shed.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(shed.body["message"], queue_full("traces", 6));
+    let taken = send(&app, request(Method::POST, envelope, &server, "{}\n")?).await?;
+    assert_ne!(taken.status, StatusCode::TOO_MANY_REQUESTS);
+    state.shedding.set_shed(IngestSignal::Profiles, Some(8));
+    let shed = send(&app, request(Method::POST, envelope, &server, "{}\n")?).await?;
+    assert_eq!(shed.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(shed.body["message"], queue_full("traces", 6));
+    Ok(())
+}
+
+#[tokio::test]
 async fn routes_with_their_own_refusals_answer_in_nodes_words() -> TestResult {
     let (_, store, app) = ingest();
 

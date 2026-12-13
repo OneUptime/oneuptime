@@ -2041,11 +2041,13 @@ async fn sentry_envelope(
     )
     .await?;
 
-    // Refused only while every signal it may carry is shed, in the first's
-    // words, as Node's guard refuses a route that names several.
-    if let (Some(r_traces), Some(_)) = (
+    // Refused only while every signal it may carry is shed - an envelope's
+    // traces, logs and profiles - in the first's words, as Node's guard
+    // refuses a route that names several.
+    if let (Some(r_traces), Some(_), Some(_)) = (
         state.shedding.shed_retry_after(IngestSignal::Traces),
         state.shedding.shed_retry_after(IngestSignal::Logs),
+        state.shedding.shed_retry_after(IngestSignal::Profiles),
     ) {
         return Err(shed_refusal(IngestSignal::Traces, r_traces));
     }
@@ -2077,6 +2079,14 @@ async fn sentry_store(
         TelemetryIngestSurface::Sentry,
     )
     .await?;
+    // A store event is an error or a transaction, or a message: refused
+    // only while both traces and logs are shed, in the traces' words.
+    if let (Some(r_traces), Some(_)) = (
+        state.shedding.shed_retry_after(IngestSignal::Traces),
+        state.shedding.shed_retry_after(IngestSignal::Logs),
+    ) {
+        return Err(shed_refusal(IngestSignal::Traces, r_traces));
+    }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let ev: Value = serde_json::from_slice(&decoded)

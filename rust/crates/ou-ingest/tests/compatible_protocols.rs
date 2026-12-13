@@ -608,6 +608,7 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
 
     state.shedding.set_shed(IngestSignal::Traces, Some(6));
     state.shedding.set_shed(IngestSignal::Logs, Some(6));
+    state.shedding.set_shed(IngestSignal::Profiles, Some(6));
     let req = Request::builder()
         .header("origin", "https://shop.example")
         .method(Method::POST)

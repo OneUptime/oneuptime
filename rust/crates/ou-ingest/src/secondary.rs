@@ -2431,6 +2431,8 @@ async fn pyroscope_ingest(
         TelemetryIngestSurface::Pyroscope,
     )
     .await?;
+    // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
+    check_signal_shed_429(&state.shedding, IngestSignal::Profiles)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -2512,6 +2514,8 @@ async fn pyroscope_push_ingest(
         TelemetryIngestSurface::Pyroscope,
     )
     .await?;
+    // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
+    check_signal_shed_429(&state.shedding, IngestSignal::Profiles)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -2880,6 +2884,7 @@ async fn security_events_ingest(
         TelemetryIngestSurface::SecurityEvents,
     )
     .await?;
+    check_signal_shed_429(&state.shedding, IngestSignal::SecurityEvents)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let val: Value = serde_json::from_slice(&decoded).map_err(|_| {
