@@ -4,7 +4,10 @@
 use crate::auth::{
     extract_request_id, resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy,
 };
-use crate::js::{is_safe_integer, js_number, js_number_to_string, js_parse_int, js_string};
+use crate::js::{
+    is_js_whitespace, is_safe_integer, js_number, js_number_to_string, js_parse_int, js_string,
+};
+use crate::record_ownership::read_record_ownership;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -1091,6 +1094,47 @@ async fn handle_markdown_files(
     }
 }
 
+/// `CommonAPI.assertTenantScoped`'s refusal of a request that names no project.
+const PROJECT_ID_REQUIRED_MESSAGE: &str =
+    "Project ID is required. Please pass the project ID in the 'tenantid' header.";
+
+/// `RecordOwnershipRoute`'s refusal of a body that names no records in the shape it takes.
+const RECORD_OWNERSHIP_IDS_MESSAGE: &str =
+    "Name the records to ask about by their IDs: { \"ids\": [\"<record ID>\"] }.";
+
+/// The most records one ask names: a list's page is never longer (`RecordOwnership.MAX_RECORDS`).
+const RECORD_OWNERSHIP_MAX_RECORDS: usize = 200;
+
+/// The ids a record-ownership request names, as `RecordOwnership.readRequestIds` reads them: each
+/// a valid id, once, in lower case, at most [`RECORD_OWNERSHIP_MAX_RECORDS`] of them; text that is
+/// no id is left out. `None` when the body names none in the shape it takes - `{ "ids": [...] }`,
+/// each of them text.
+fn record_ownership_ids(body: &Map<String, Value>) -> Option<Vec<Uuid>> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in body.get("ids")?.as_array()? {
+        let text = id.as_str()?.trim_matches(is_js_whitespace).to_lowercase();
+        if crate::session_token::is_uuid_text(&text) && !ids.contains(&text) {
+            ids.push(text);
+        }
+    }
+    ids.truncate(RECORD_OWNERSHIP_MAX_RECORDS);
+    ids.iter().map(|id| Uuid::parse_str(id).ok()).collect()
+}
+
+/// `Response.setNoCacheHeaders`: a record-ownership answer is never kept.
+fn no_cache_headers() -> Vec<(HeaderName, HeaderValue)> {
+    vec![
+        (
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+        ),
+        (header::PRAGMA, HeaderValue::from_static("no-cache")),
+        (header::EXPIRES, HeaderValue::from_static("0")),
+    ]
+}
+
+/// `POST /<record>/record-ownership` (`RecordOwnershipRoute`): `UserMiddleware`,
+/// `requireUserAuthentication`, then the route, whose refusals reach the express error handler.
 async fn handle_record_ownership(
     state: &BaseApiState,
     table: &'static PgTableDescriptor,
@@ -1110,28 +1154,22 @@ async fn handle_record_ownership(
     if let Err(refusal) = require_user_authentication(&props) {
         return refusal_response(&refusal, req_id.as_deref());
     }
-    let Some(raw_ids) = body.get("ids").and_then(Value::as_array) else {
+    // `CommonAPI.assertTenantScoped`: the records are asked about in the request's project.
+    if props.tenant_id.is_none() {
         return error_response(
-            &DbError::BadData("Expected { \"ids\": [\"<uuid>\", ...] }.".to_string()),
+            &DbError::BadData(PROJECT_ID_REQUIRED_MESSAGE.to_string()),
+            req_id.as_deref(),
+        );
+    }
+    let Some(ids) = record_ownership_ids(&body) else {
+        return error_response(
+            &DbError::BadData(RECORD_OWNERSHIP_IDS_MESSAGE.to_string()),
             req_id.as_deref(),
         );
     };
-    let mut ids: Vec<Uuid> = Vec::with_capacity(raw_ids.len());
-    for item in raw_ids {
-        let Some(s) = item.as_str() else {
-            return error_response(
-                &DbError::BadData("Each id in 'ids' must be a UUID string.".to_string()),
-                req_id.as_deref(),
-            );
-        };
-        match validate_uuid(s) {
-            Ok(u) => ids.push(u),
-            Err(e) => return error_response(&e, req_id.as_deref()),
-        }
-    }
 
-    match state.service.record_ownership(table, &ids, &props).await {
-        Ok(map) => json_response(StatusCode::OK, json!({ "ownership": map }), Vec::new()),
+    match read_record_ownership(&state.service, table, &ids, &props).await {
+        Ok(answer) => json_response(StatusCode::OK, answer, no_cache_headers()),
         Err(e) => error_response(&e, req_id.as_deref()),
     }
 }
@@ -1621,8 +1659,8 @@ mod tests {
         .await?;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(
-            serde_json::from_slice::<Value>(&raw)?["ownership"][&inc_id]["isOwner"],
-            json!(true)
+            serde_json::from_slice::<Value>(&raw)?["records"][&inc_id],
+            json!({ "isOwnedByCaller": true, "teamIds": [] })
         );
 
         // 7. PUT /api/incident/{id} with ListChanges & POST /api/incident/{id}/update-item + 422 on MCP read-only
@@ -1895,34 +1933,92 @@ mod tests {
         .await?;
         assert_eq!(st, StatusCode::NOT_FOUND);
 
-        // Record ownership bad payloads
-        let (st, _, _) = send_req(
+        // Record ownership: a body that names no records in the shape the route takes is refused
+        // in RecordOwnershipRoute's words; text that is no id is left out of the ask.
+        for body in [
+            json!({}),
+            json!({"ids": null}),
+            json!({"ids": "not a list"}),
+            json!({"ids": [123]}),
+            json!({"ids": [fake_id, null]}),
+        ] {
+            let (st, _, raw) = send_req(
+                &app,
+                Method::POST,
+                "/incident/record-ownership",
+                &key_hdrs,
+                Some(body.clone()),
+            )
+            .await?;
+            assert_eq!(
+                (st, serde_json::from_slice::<Value>(&raw)?),
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": RECORD_OWNERSHIP_IDS_MESSAGE })
+                ),
+                "{body}"
+            );
+        }
+        let (st, hdrs, raw) = send_req(
             &app,
             Method::POST,
             "/incident/record-ownership",
             &key_hdrs,
-            Some(json!({})),
+            Some(json!({"ids": ["bad-uuid", "", fake_id.to_uppercase()]})),
         )
         .await?;
-        assert_eq!(st, StatusCode::BAD_REQUEST);
-        let (st, _, _) = send_req(
+        let incident = pg_tables()
+            .iter()
+            .find(|table| table.table_name == "Incident")
+            .ok_or("no Incident table")?;
+        let tables: Vec<Value> = ou_db_pg::tables_owned_through(incident)
+            .iter()
+            .map(ou_db_pg::TableOwnedThrough::to_json)
+            .collect();
+        assert_eq!(
+            (st, serde_json::from_slice::<Value>(&raw)?),
+            (
+                StatusCode::OK,
+                json!({ "tableName": "Incident", "tables": tables, "records": {} })
+            )
+        );
+        assert_eq!(
+            hdrs.get(header::CACHE_CONTROL),
+            Some(&HeaderValue::from_static(
+                "no-store, no-cache, must-revalidate"
+            ))
+        );
+        assert_eq!(
+            hdrs.get(header::PRAGMA),
+            Some(&HeaderValue::from_static("no-cache"))
+        );
+        assert_eq!(
+            hdrs.get(header::EXPIRES),
+            Some(&HeaderValue::from_static("0"))
+        );
+        // A person asking in no project: CommonAPI.assertTenantScoped.
+        let unscoped = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: Some("s-unscoped".into()),
+            is_master_admin: false,
+            exp: Some(chrono::Utc::now().timestamp() + 3600),
+        })?;
+        let unscoped = format!("Bearer {unscoped}");
+        let (st, _, raw) = send_req(
             &app,
             Method::POST,
             "/incident/record-ownership",
-            &key_hdrs,
-            Some(json!({"ids": [123]})),
+            &[("authorization", unscoped.as_str())],
+            Some(json!({"ids": [fake_id]})),
         )
         .await?;
-        assert_eq!(st, StatusCode::BAD_REQUEST);
-        let (st, _, _) = send_req(
-            &app,
-            Method::POST,
-            "/incident/record-ownership",
-            &key_hdrs,
-            Some(json!({"ids": ["bad-uuid"]})),
-        )
-        .await?;
-        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            (st, serde_json::from_slice::<Value>(&raw)?),
+            (
+                StatusCode::BAD_REQUEST,
+                json!({ "error": PROJECT_ID_REQUIRED_MESSAGE })
+            )
+        );
         // Asked by no one: requireUserAuthentication answers it.
         let (st, _, _) = send_req(
             &app,

@@ -659,11 +659,18 @@ async fn req_json(
     };
     let resp = app.clone().oneshot(b.body(payload)?).await?;
     let status = resp.status();
+    // Every answer is kept by nothing (`NoStoreByDefault`); a record-ownership answer says so
+    // itself, in more words (`Response.setNoCacheHeaders`).
+    let kept_by_nothing = if uri.ends_with("/record-ownership") && status == StatusCode::OK {
+        "no-store, no-cache, must-revalidate"
+    } else {
+        "no-store"
+    };
     assert_eq!(
         resp.headers()
             .get(header::CACHE_CONTROL)
             .and_then(|v| v.to_str().ok()),
-        Some("no-store")
+        Some(kept_by_nothing)
     );
     let bytes = resp.into_body().collect().await?.to_bytes();
     let val: Value = serde_json::from_slice(&bytes)?;
@@ -2247,9 +2254,15 @@ async fn record_ownership_endpoint_masks_unreadable_records(
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    let ownership = resp["ownership"].as_object().ok_or("ownership")?;
-    assert!(ownership.contains_key(id1));
-    assert!(!ownership.contains_key(id2));
+    // Only the record the key may read is answered; a key owns nothing itself, and its grant is
+    // given on no team, so no owner of it is named.
+    let records = resp["records"].as_object().ok_or("records")?;
+    assert_eq!(
+        records.get(id1),
+        Some(&json!({ "isOwnedByCaller": false, "teamIds": [] }))
+    );
+    assert!(!records.contains_key(id2));
+    assert!(!resp.to_string().contains(U1));
     Ok(())
 }
 
