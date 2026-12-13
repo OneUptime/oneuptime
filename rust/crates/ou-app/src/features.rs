@@ -18,10 +18,11 @@
 //! frontends do not.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request};
 use axum::response::Response;
 use axum::routing::{get, get_service};
 use axum::{Json, Router};
@@ -39,6 +40,7 @@ use ou_config::{AppConfig, EnvSource, FeatureSet};
 use ou_db_pg::SqlxPgExecutor;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
+use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::spa::InstallScriptHost;
 use ou_runtime::StartupGate;
 use ou_security::{
@@ -60,7 +62,7 @@ use crate::edition::Edition;
 use crate::enterprise::EnterpriseContext;
 use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
-use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings};
+use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings, PublicPages};
 use crate::{auth, http, identity, ingest, keys, probes, realtime, workers, AppFiles};
 
 /// What the feature sets are built from.
@@ -441,8 +443,12 @@ impl Builder {
 async fn answer_unrouted(frontend: Option<&FrontendHost>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     if let Some(frontend) = frontend {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|info| info.0.ip());
         if let Some(response) = frontend
-            .answer(&parts.method, &parts.uri, &parts.headers)
+            .answer(&parts.method, &parts.uri, &parts.headers, peer)
             .await
         {
             return response;
@@ -856,12 +862,24 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
     let postgres = context.datastores.postgres.clone();
     let auth = identity::auth_config(context.config, env, context.signing_key);
     let sessions = Arc::new(PgIdentityStore::new(postgres.clone(), &auth));
+    let resolver = PgFrontendResolver::new(
+        postgres.clone(),
+        Arc::clone(context.auth),
+        PgFrontendSettings {
+            billing_enabled,
+            host: context.config.host.clone(),
+        },
+    );
     let host = FrontendHost::new(
         settings,
         FrontendEnvironment::new(env, context.env_names, postgres.clone())
             .with_edition(env, context.edition),
         FirstAccount::new(postgres, billing_enabled),
         AdminPageAccess::new(sessions, context.signing_key.clone()),
+        PublicPages {
+            resolver: Arc::new(resolver),
+            client_ip: ClientIpResolver::from_env(env),
+        },
     );
     for frontend in host.missing_pages().iter().map(|missing| missing.folder()) {
         tracing::error!(frontend, "{}", PAGE_NOT_IN_IMAGE);
@@ -869,16 +887,20 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
     builder.frontend = Some(Arc::new(host));
     builder.report.mounted.push(Mounted {
         feature_set: Some(FeatureSet::Frontend),
-        router: "ou_app::frontend::FrontendHost (/accounts, /dashboard, /admin, /status-page, /public-dashboard, their env.js and files, the root PWA files, the Dashboard at the root)",
+        router: "ou_app::frontend::FrontendHost on PgFrontendResolver (/accounts, /dashboard, /admin, /status-page, /public-dashboard with each page's own data, their env.js and files, the root PWA files, the Dashboard at the root, and the public dashboards, forms and status pages on hosts of their own)",
     });
     for (router, lacks) in [
         (
-            "status pages' and public dashboards' own page data (title, theme, bootstrap), /rss, /maintenance.ics, /llms.txt",
-            "a PostgreSQL ou_frontend_host::spa::FrontendDomainResolver: only InMemoryFrontendResolver exists",
+            "status pages' RSS and maintenance calendar feeds (/rss, /maintenance.ics, and under /status-page/<id>)",
+            "a Rust port of the lists a status page shows (StatusPageAPI.getRssShownLists) and of Node's feed renderers: until then they answer 404",
         ),
         (
-            "custom domains' pages (status pages, public dashboards and forms on their own hosts)",
-            "the same FrontendDomainResolver",
+            "status pages' and public dashboards' llms.txt (/llms.txt, /status-page/<id>/llms.txt, /public-dashboard/<id>/llms.txt)",
+            "Rust ports of Node's handleLlmsTxt and handlePublicDashboardLlmsTxt: until then they answer 404",
+        ),
+        (
+            "Tailwind's runtime on a status page whose own code writes classes the compiled stylesheet lacks",
+            "a Rust port of statusPageLoadsTailwindRuntime: until then every status page links the compiled stylesheet",
         ),
     ] {
         builder.lacks(Some(FeatureSet::Frontend), router, lacks);

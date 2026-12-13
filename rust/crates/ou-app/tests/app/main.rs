@@ -18,6 +18,7 @@ mod http;
 mod identity;
 mod keys;
 mod probes;
+mod public_pages;
 mod realtime;
 mod support;
 mod workers;

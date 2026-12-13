@@ -3,47 +3,47 @@
 //! prefix its built files, its `env.js`, a 404 for a build file that is not
 //! there, and its page for every other address; at the root the
 //! Dashboard's PWA files and, for the primary host of a server without
-//! billing, the Dashboard's page.
+//! billing, the Dashboard's page; and on any other host, the page of the
+//! public dashboard, form or status page whose own host it is
+//! ([`public_pages`]).
 //!
 //! Each page is the frontend's `views/index.ejs`, rendered when the image
 //! is built (`rust/crates/ou-app/frontend/render-pages.js`) with the
-//! branding, stylesheet and entry script Node fills in, and a placeholder
-//! where Node writes the environment: each request fills it in, as Node's
-//! `renderFrontendIndexPage` does.
+//! branding, stylesheet and entry script Node fills in, and a marker where
+//! Node writes what each request names - the environment, and a status
+//! page's or public dashboard's own title, theme and the rest: each request
+//! writes them in ([`page`]), as Node's `renderFrontendIndexPage` does.
 
 pub mod admin;
 pub mod env;
 pub mod files;
+pub mod page;
+pub mod public_pages;
 
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, EXPIRES, HOST, LOCATION, PRAGMA};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
 use ou_frontend_host::ingress::is_primary_host;
-use ou_frontend_host::spa::{is_frontend_static_file_path, should_skip_dashboard_fallback_route};
-use ou_security::http_guards::StatusPageContentSecurityPolicy;
+use ou_frontend_host::spa::{
+    is_frontend_static_file_path, should_skip_dashboard_fallback_route, FrontendDomainResolver,
+};
+use ou_security::ClientIpResolver;
 use sqlx::PgPool;
 
 use self::admin::AdminPageAccess;
 use self::env::FrontendEnvironment;
+use self::page::{Page, PageVariant, Slot, FORM_DOMAIN_PAGE_FILE};
 use ou_frontend_host::spa::FRONTEND_ENVIRONMENT_CACHE_CONTROL;
 
 /// Where a rendered page has Node's environment script written into it.
 pub const ENVIRONMENT_PLACEHOLDER: &str = "/*__ONEUPTIME_FRONTEND_ENVIRONMENT__*/";
-
-/// The file a frontend's view renders to: `index.html`, with `.gtm` for
-/// the page that loads Google Tag Manager and `.noindex` for a status page
-/// search engines must not keep.
-pub fn page_file(tag_manager: bool, noindex: bool) -> String {
-    format!(
-        "index{}{}.html",
-        if tag_manager { ".gtm" } else { "" },
-        if noindex { ".noindex" } else { "" }
-    )
-}
 
 /// The Dashboard's files Node serves at the root (`DashboardRootPwaFileMap`).
 pub const ROOT_PWA_FILES: &[(&str, &str)] = &[
@@ -121,72 +121,44 @@ impl Frontend {
     }
 }
 
-/// A rendered page, and where the environment goes into it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Page {
-    html: String,
-}
-
-impl Page {
-    /// The page `html`, with [`ENVIRONMENT_PLACEHOLDER`] where the environment goes.
-    pub fn new(html: String) -> Self {
-        Self { html }
-    }
-
-    /// Reads the page at `path`, if there is one.
-    pub fn read(path: &Path) -> Option<Self> {
-        std::fs::read_to_string(path).ok().map(Self::new)
-    }
-
-    /// The page with `environment` in place of the placeholder; `None` when
-    /// the page has no place for it.
-    fn with_environment(&self, environment: &str) -> Option<String> {
-        self.html
-            .contains(ENVIRONMENT_PLACEHOLDER)
-            .then(|| self.html.replacen(ENVIRONMENT_PLACEHOLDER, environment, 1))
-    }
-}
-
 /// A frontend's files and pages.
 #[derive(Debug, Clone)]
 struct Site {
     frontend: Frontend,
     public: PathBuf,
-    /// Its pages, by [`Site::variant`].
-    pages: [Option<Page>; 4],
+    /// Its pages, by variant.
+    pages: HashMap<PageVariant, Page>,
+    /// The Accounts frontend's page for a form on its own domain.
+    form_page: Option<Page>,
 }
 
 impl Site {
     fn read(frontend: Frontend, folder: &Path) -> Self {
         let views = folder.join("views");
-        let read = |tag_manager, noindex| Page::read(&views.join(page_file(tag_manager, noindex)));
+        let pages = PageVariant::ALL
+            .iter()
+            .filter_map(|&variant| {
+                Page::read(&views.join(variant.file())).map(|page| (variant, page))
+            })
+            .collect();
+        let form_page = match frontend {
+            Frontend::Accounts => Page::read(&views.join(FORM_DOMAIN_PAGE_FILE)),
+            _ => None,
+        };
         Self {
             frontend,
             public: folder.join("public"),
-            pages: [
-                read(false, false),
-                read(true, false),
-                read(false, true),
-                read(true, true),
-            ],
+            pages,
+            form_page,
         }
     }
 
-    fn variant(tag_manager: bool, noindex: bool) -> usize {
-        usize::from(tag_manager) + 2 * usize::from(noindex)
-    }
-
-    /// The page to send: with Tag Manager when it is on, noindex when asked,
-    /// falling back to the page without either.
-    fn page(&self, tag_manager: bool, noindex: bool) -> Option<&Page> {
-        [
-            (tag_manager, noindex),
-            (false, noindex),
-            (tag_manager, false),
-            (false, false),
-        ]
-        .into_iter()
-        .find_map(|(tag_manager, noindex)| self.pages[Self::variant(tag_manager, noindex)].as_ref())
+    /// The page to send: `wanted`, or the nearest the image has
+    /// ([`PageVariant::fallbacks`]).
+    fn page(&self, wanted: PageVariant) -> Option<&Page> {
+        wanted
+            .fallbacks()
+            .find_map(|variant| self.pages.get(&variant))
     }
 }
 
@@ -249,6 +221,19 @@ impl FirstAccount {
     }
 }
 
+/// Where status pages', public dashboards' and forms' own pages are read
+/// from.
+#[derive(Debug, Clone)]
+pub struct PublicPages {
+    /// The pages' data, and which page a host of its own is (Node's
+    /// `getStatusPageData`, `getPublicDashboardData`,
+    /// `CustomDomainResolutionCache` and `FormService`).
+    pub resolver: Arc<dyn FrontendDomainResolver>,
+    /// The visitor's address, as Node's `resolveClientIp` reads it: a form
+    /// is shown only to the addresses it lets in.
+    pub client_ip: ClientIpResolver,
+}
+
 /// The frontends' files and pages, on every host Node serves them on.
 #[derive(Debug)]
 pub struct FrontendHost {
@@ -261,16 +246,19 @@ pub struct FrontendHost {
     environment: FrontendEnvironment,
     first_account: FirstAccount,
     admin: AdminPageAccess,
+    public_pages: PublicPages,
 }
 
 impl FrontendHost {
     /// The frontends under `settings.app_root`, their pages read once; the
-    /// Admin Dashboard's refused to whom `admin` refuses it.
+    /// Admin Dashboard's refused to whom `admin` refuses it; status pages',
+    /// public dashboards' and forms' own pages read from `public_pages`.
     pub fn new(
         settings: FrontendSettings,
         environment: FrontendEnvironment,
         first_account: FirstAccount,
         admin: AdminPageAccess,
+        public_pages: PublicPages,
     ) -> Self {
         let feature_sets = settings.app_root.join("FeatureSet");
         let read = |frontend: Frontend| Site::read(frontend, &feature_sets.join(frontend.folder()));
@@ -287,29 +275,35 @@ impl FrontendHost {
             environment,
             first_account,
             admin,
+            public_pages,
         }
     }
 
     /// The frontends whose pages were not found (an image built without them).
     pub fn missing_pages(&self) -> Vec<Frontend> {
         self.every_site()
-            .filter(|site| site.page(false, false).is_none())
+            .filter(|site| site.page(PageVariant::default()).is_none())
             .map(|site| site.frontend)
             .collect()
     }
 
-    /// The answer to a request, or `None` when no frontend takes it (Node's
+    /// The answer to a request from `peer` (the connection's address, where
+    /// the server keeps it), or `None` when no frontend takes it (Node's
     /// `next()`).
     pub async fn answer(
         &self,
         method: &Method,
         uri: &Uri,
         request: &HeaderMap,
+        peer: Option<IpAddr>,
     ) -> Option<Response> {
         if method != Method::GET && method != Method::HEAD {
             return None;
         }
         let path = uri.path();
+        if public_pages::is_feed_path(path) {
+            return None;
+        }
         let host = request.get(HOST).and_then(|value| value.to_str().ok());
         let primary = is_primary_host(host, &self.settings.host);
         for site in self.every_site() {
@@ -324,7 +318,10 @@ impl FrontendHost {
                 return Some(response);
             }
         }
-        if self.settings.billing_enabled || !primary {
+        if !primary {
+            return self.custom_domain_page(uri, request, peer).await;
+        }
+        if self.settings.billing_enabled {
             return None;
         }
         if let Some((_, file)) = ROOT_PWA_FILES.iter().find(|(route, _)| *route == path) {
@@ -342,6 +339,11 @@ impl FrontendHost {
     /// Every frontend's site, the Dashboard's last.
     fn every_site(&self) -> impl Iterator<Item = &Site> {
         self.sites.iter().chain(std::iter::once(&self.dashboard))
+    }
+
+    /// `frontend`'s site.
+    fn site(&self, frontend: Frontend) -> Option<&Site> {
+        self.every_site().find(|site| site.frontend == frontend)
     }
 
     async fn answer_for(
@@ -384,46 +386,44 @@ impl FrontendHost {
 
     /// A frontend's page (Node's `renderFrontendIndexPage`).
     async fn page(&self, site: &Site, uri: &Uri, request: &HeaderMap) -> Option<Response> {
-        let path = uri.path();
-        if site.frontend == Frontend::Accounts
-            && is_sign_in_page_path(path)
-            && self.first_account.is_waiting().await
-        {
-            return Some(register_first_account(uri));
-        }
-        if site.frontend == Frontend::AdminDashboard {
-            if let Some(refusal) = self.admin.refusal(request).await {
-                return Some(refusal);
+        match site.frontend {
+            Frontend::Accounts
+                if is_sign_in_page_path(uri.path()) && self.first_account.is_waiting().await =>
+            {
+                return Some(register_first_account(uri));
             }
+            Frontend::AdminDashboard => {
+                if let Some(refusal) = self.admin.refusal(request).await {
+                    return Some(refusal);
+                }
+            }
+            Frontend::StatusPage => return self.status_page(site, uri, request).await,
+            Frontend::PublicDashboard => return self.public_dashboard(site, uri, request).await,
+            _ => {}
         }
-        // Node's fallback status page: no page's own setting is known, and a
-        // preview address is never indexed (isSearchEngineIndexingAllowed).
-        let noindex = site.frontend == Frontend::StatusPage && path.contains("/status-page/");
-        let page = site.page(self.settings.tag_manager, noindex)?;
+        let page = site.page(PageVariant::new(self.settings.tag_manager, false, false))?;
+        Some(self.render(page, |_, _| {}).await)
+    }
+
+    /// `page` with the request's environment, and what `write` writes for
+    /// each of its other slots (Node's `res.render`): HTML, sent under
+    /// env.js's cache policy where it carries the environment.
+    async fn render(&self, page: &Page, mut write: impl FnMut(Slot, &mut String)) -> Response {
         let environment = self.environment.inline_script().await;
-        let (html, carries_environment) = match page.with_environment(&environment) {
-            Some(html) => (html, true),
-            None => (page.html.clone(), false),
-        };
+        let html = page.render(|slot, html| match slot {
+            Slot::Environment => html.push_str(&environment),
+            slot => write(slot, html),
+        });
         let mut response = Response::new(Body::from(html));
         let headers = response.headers_mut();
         headers.insert(
             CONTENT_TYPE,
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
-        if carries_environment {
+        if page.has(Slot::Environment) {
             set_environment_cache_headers(headers);
         }
-        if site.frontend == Frontend::StatusPage {
-            StatusPageContentSecurityPolicy::apply(path, headers);
-        }
-        if noindex {
-            headers.insert(
-                "x-robots-tag",
-                HeaderValue::from_static(NOINDEX_ROBOTS_DIRECTIVE),
-            );
-        }
-        Some(response)
+        response
     }
 }
 
