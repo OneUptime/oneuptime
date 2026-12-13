@@ -1,7 +1,8 @@
 //! The ingest's job backlog, read from a real `ou_jobs` table: what the
-//! autoscaler reads at `/metrics/queue-size`, counted as Node's
+//! autoscaler reads at `/telemetry/metrics/queue-size`, counted as Node's
 //! `Queue.getQueueBacklogSize` counts its queue.
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
@@ -10,6 +11,7 @@ use ou_ingest::probe_ingest::{self, ProbeIngestState, ProbeRecord};
 use ou_ingest::secondary;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_testkit::TestPgDatabase;
+use ou_workers::{build_metrics_router, QueueBacklogProvider, WorkerError};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,14 +82,12 @@ async fn the_backlog_is_the_ingest_jobs_still_waiting_for_a_worker() -> TestResu
     let pg: Arc<dyn JobEnqueuer> = Arc::new(enqueuer);
     let (mut telemetry, ..) = TelemetryState::in_memory();
     telemetry.job_enqueuer = pg.clone();
-    for uri in ["/metrics/queue-size", "/telemetry/metrics/queue-size"] {
-        let req = Request::builder()
-            .method(Method::GET)
-            .uri(uri)
-            .body(Body::empty())?;
-        let answer = answer_of(secondary::router(telemetry.clone()), req).await?;
-        assert_eq!(answer, json!({ "queueSize": 4 }), "{uri}");
-    }
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/telemetry/metrics/queue-size")
+        .body(Body::empty())?;
+    let answer = answer_of(secondary::router(telemetry.clone()), req).await?;
+    assert_eq!(answer, json!({ "queueSize": 4 }));
 
     let probes = ProbeIngestState::new(pg, Arc::new(MemoryIngestBuffer::new()));
     let probe_key = concat!("probe", "-key-", "backlog");
@@ -224,5 +224,51 @@ async fn every_job_the_routes_queue_is_on_a_queue_the_backlog_counts() -> TestRe
         .collect();
     listed.sort();
     assert_eq!(seen, listed);
+    Ok(())
+}
+
+/// The backlog of the queues the process takes jobs from, as the worker
+/// runtime counts it.
+#[derive(Debug)]
+struct ProcessBacklog(u64);
+
+#[async_trait]
+impl QueueBacklogProvider for ProcessBacklog {
+    async fn backlog_size(&self) -> Result<u64, WorkerError> {
+        Ok(self.0)
+    }
+}
+
+#[tokio::test]
+async fn the_root_queue_size_is_the_processs_and_telemetrys_is_under_telemetry() -> TestResult {
+    // Node mounts the App's own /metrics/queue-size at the root before any
+    // feature set (AppMetricsAPI), so telemetry's, mounted at
+    // ["/telemetry", "/"], answers under /telemetry alone. The worker
+    // runtime's metrics router serves the root path beside the ingest's.
+    let (telemetry, _keys, _buffer, jobs, _oidc) = TelemetryState::in_memory();
+    jobs.enqueue(&EnqueueJob::new("MonitorIngest", json!({})))
+        .await?;
+    let app = secondary::router(telemetry).merge(build_metrics_router(Arc::new(ProcessBacklog(7))));
+    for (uri, queue_size) in [
+        ("/metrics/queue-size", 7),
+        ("/worker/metrics/queue-size", 7),
+        ("/telemetry/metrics/queue-size", 1),
+    ] {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .body(Body::empty())?;
+        let answer = answer_of(app.clone(), req).await?;
+        assert_eq!(answer, json!({ "queueSize": queue_size }), "{uri}");
+    }
+
+    // Alone, the ingest's routers leave the root path to the process.
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/metrics/queue-size")
+        .body(Body::empty())?;
+    let (telemetry, ..) = TelemetryState::in_memory();
+    let resp = secondary::router(telemetry).oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     Ok(())
 }

@@ -1354,7 +1354,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
     let (st, _, b) = send(
         &app,
         Request::builder()
-            .uri("/metrics/queue-size")
+            .uri("/telemetry/metrics/queue-size")
             .body(Body::empty())?,
     )
     .await?;
@@ -3570,7 +3570,7 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
     let (status, _, answer) = send(
         &app,
         Request::builder()
-            .uri("/metrics/queue-size")
+            .uri("/telemetry/metrics/queue-size")
             .body(Body::empty())?,
     )
     .await?;

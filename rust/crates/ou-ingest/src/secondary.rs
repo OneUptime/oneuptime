@@ -62,6 +62,11 @@ pub const DEFAULT_MQTT_MAX_CONNECTIONS: usize = 10_000;
 
 /// Builds the Axum router mounting all secondary telemetry protocols under
 /// `["/telemetry", "/"]` and internal telemetry-writer endpoints at root.
+/// The telemetry queue's backlog is served under `/telemetry` alone: Node
+/// mounts the App's own `/metrics/queue-size` (`AppMetricsAPI`, every queue
+/// the process takes jobs from) at the root before any feature set, so
+/// telemetry's never answers there, and the worker runtime's metrics router
+/// (`ou_workers::build_metrics_router`) serves that path beside this one.
 pub fn router(state: TelemetryState) -> Router {
     let mqtt_broker = Arc::new(MqttBroker::new(
         state.key_store.clone(),
@@ -109,6 +114,8 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
             "/android-agent/v1/log-sessions",
             post(android_agent_log_sessions),
         )
+        .with_state(state.clone());
+    let telemetry_only = Router::new()
         .route("/metrics/queue-size", get(metrics_queue_size))
         .with_state(state.clone());
 
@@ -125,7 +132,7 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
         .with_state(mqtt_broker);
 
     Router::new()
-        .nest("/telemetry", prefixed.clone())
+        .nest("/telemetry", prefixed.clone().merge(telemetry_only))
         .merge(prefixed)
         .merge(internal)
         .merge(ws_mqtt)

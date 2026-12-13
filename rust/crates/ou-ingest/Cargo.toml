@@ -43,5 +43,7 @@ http-body-util.workspace = true
 ou-crypto.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+# The worker runtime's metrics router is served beside the ingest's.
+ou-workers = { version = "18.7.0", path = "../ou-workers" }
 tempfile.workspace = true
 tower.workspace = true
