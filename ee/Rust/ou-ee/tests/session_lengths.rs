@@ -353,6 +353,39 @@ fn a_read_that_stopped_before_it_landed_is_read_again() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn an_ask_waiting_on_a_read_that_stopped_is_answered_as_when_the_read_fails() -> TestResult {
+    let reads = Arc::new(FirstNeverLands::default());
+    let provider = SessionLengthProvider::new(reads.clone());
+    // A read on its way on one runtime...
+    let first = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    first.block_on(async {
+        let asking = provider.clone();
+        tokio::spawn(async move { asking.lengths().await });
+        settle().await;
+    });
+    // ...that an ask on another runtime waits on, instead of reading again.
+    let second = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let asking = provider.clone();
+    let waiting = second.spawn(async move { asking.lengths().await });
+    second.block_on(settle());
+    assert_eq!(reads.0.load(Ordering::SeqCst), 1);
+    // The read's runtime shuts down before it lands: the ask is answered as when the read
+    // fails with nothing read before.
+    drop(first);
+    let refused = second.block_on(bounded(waiting))??;
+    assert!(
+        matches!(&refused, Err(AuthError::Internal(why)) if why == SESSION_LENGTHS_UNREAD_MESSAGE),
+        "{refused:?}"
+    );
+    assert_eq!(reads.0.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_lengths_are_read_where_node_keeps_them() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
