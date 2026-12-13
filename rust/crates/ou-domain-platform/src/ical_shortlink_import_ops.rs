@@ -10,7 +10,7 @@
 
 use crate::state::{
     CachedCalendarBody, CachedHealthOutcome, CalendarFeedKind, CalendarFeedRecord,
-    PlatformDomainState, ShortLinkRecord, ToolImportProgress, ToolImportRunRecord,
+    PlatformDomainState, ShortLinkRecord, StoreResult, ToolImportProgress, ToolImportRunRecord,
     ToolImportRunStatus, ToolImportSource,
 };
 use crate::{assert_authenticated_project_member, assert_can_write, PlatformError, RequestHeaders};
@@ -688,11 +688,15 @@ async fn serve_public_ics_feed(
 
     // 4. Unkeyed SHA-256 lookup (current hash or 30-day rotated grace hash)
     let hash = hash_calendar_feed_token(token);
-    let Some((mut feed, matched_previous)) = state
+    let found = match state
         .store
         .find_calendar_feed_by_token_hash(kind, &hash)
         .await
-    else {
+    {
+        Ok(found) => found,
+        Err(err) => return err.into_response(),
+    };
+    let Some((mut feed, matched_previous)) = found else {
         return PlatformError::NotFound("Not found.".to_string()).into_response();
     };
 
@@ -785,7 +789,17 @@ async fn serve_public_ics_feed(
     }
 
     // 8. Build events inside UTC-midnight window with MAX_EVENTS = 5000 auto-shrinking
-    let (events, truncated) = build_feed_events(state, &feed, now, schedule_filter).await;
+    // A store that cannot be read fails the render, as a render that throws does.
+    let Ok((events, truncated)) = build_feed_events(state, &feed, now, schedule_filter).await
+    else {
+        return stale_or_503(
+            state,
+            &feed.id,
+            disposition,
+            method == Method::HEAD,
+            headers,
+        );
+    };
 
     let meta = ICalendarMeta {
         product_id: prod_id.to_string(),
@@ -828,7 +842,10 @@ async fn serve_public_ics_feed(
         .and_then(|v| v.to_str().ok())
         .map(|ua| ua.chars().take(120).collect());
     feed.last_render_truncated = truncated;
-    state.store.upsert_calendar_feed(feed.clone()).await;
+    // The calendar is sent whether or not its fetch could be recorded.
+    if let Err(err) = state.store.upsert_calendar_feed(feed.clone()).await {
+        tracing::warn!(%err, feed_id = %feed.id, "could not record a calendar feed's fetch");
+    }
 
     build_ics_http_response(
         &body,
@@ -846,7 +863,7 @@ async fn build_feed_events(
     feed: &CalendarFeedRecord,
     now: DateTime<Utc>,
     schedule_filter: Option<&str>,
-) -> (Vec<ICalendarEvent>, bool) {
+) -> StoreResult<(Vec<ICalendarEvent>, bool)> {
     let midnight = Utc
         .with_ymd_and_hms(
             now.date_naive().year(),
@@ -865,7 +882,7 @@ async fn build_feed_events(
         let mut items: Vec<ICalendarEvent> = state
             .store
             .list_scheduled_maintenances(&feed.project_id)
-            .await
+            .await?
             .into_iter()
             .filter(|m| m.ends_at > win_start && m.starts_at < win_end && m.ends_at > m.starts_at)
             .map(|m| ICalendarEvent {
@@ -887,7 +904,7 @@ async fn build_feed_events(
         items.sort_by_key(|e| (e.start, e.uid.clone()));
         let truncated = items.len() > CALENDAR_MAX_EVENTS;
         items.truncate(CALENDAR_MAX_EVENTS);
-        return (items, truncated);
+        return Ok((items, truncated));
     }
 
     let past_days = i64::from(feed.past_days.min(MAX_ON_CALL_PAST_DAYS));
@@ -910,7 +927,7 @@ async fn build_feed_events(
     let mut shifts = state
         .store
         .list_calendar_shifts(&feed.project_id, effective_user, effective_schedule)
-        .await;
+        .await?;
     // MaterializedShiftUtil.sortByStart: by start, then schedule, then shift.
     shifts
         .sort_by(|a, b| (a.start, &a.schedule_id, &a.uid).cmp(&(b.start, &b.schedule_id, &b.uid)));
@@ -934,7 +951,7 @@ async fn build_feed_events(
             categories: vec!["On-Call".to_string()],
         })
         .collect();
-    shrink_window_to_fit(in_window, win_start)
+    Ok(shrink_window_to_fit(in_window, win_start))
 }
 
 /// `OnCallCalendarFeedUtil.shrinkWindowToFit`: past `CALENDAR_MAX_EVENTS`,
@@ -1159,7 +1176,7 @@ async fn rotate_or_mint_feed(
     user_id: Option<&str>,
     schedule_id: Option<&str>,
     calendar_name: &str,
-) -> CalendarFeedRecord {
+) -> StoreResult<CalendarFeedRecord> {
     let now = state.config.now();
     let plaintext = mint_calendar_feed_token();
     let new_hash = hash_calendar_feed_token(&plaintext);
@@ -1169,7 +1186,7 @@ async fn rotate_or_mint_feed(
     let feed = if let Some(mut existing) = state
         .store
         .find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
-        .await
+        .await?
     {
         existing.previous_token_hash = Some(existing.token_hash.clone());
         existing.previous_token_expires_at = Some(now + Duration::days(PREVIOUS_TOKEN_GRACE_DAYS));
@@ -1208,8 +1225,8 @@ async fn rotate_or_mint_feed(
             simulate_render_delay_ms: 0,
         }
     };
-    state.store.upsert_calendar_feed(feed.clone()).await;
-    feed
+    state.store.upsert_calendar_feed(feed.clone()).await?;
+    Ok(feed)
 }
 
 async fn on_call_user_feed_current(
@@ -1225,7 +1242,7 @@ async fn on_call_user_feed_current(
             Some(&user_id),
             None,
         )
-        .await;
+        .await?;
     Ok(Json(build_feed_status_json(
         &state,
         existing.as_ref(),
@@ -1247,7 +1264,7 @@ async fn on_call_user_feed_rotate(
         None,
         "My On-Call Shifts",
     )
-    .await;
+    .await?;
     Ok(Json(build_feed_status_json(
         &state,
         Some(&feed),
@@ -1269,7 +1286,7 @@ async fn on_call_schedule_feed_current(
             None,
             Some(&schedule_id),
         )
-        .await;
+        .await?;
     Ok(Json(build_feed_status_json(
         &state,
         existing.as_ref(),
@@ -1300,7 +1317,7 @@ async fn on_call_schedule_feed_rotate(
         Some(&schedule_id),
         &format!("On-Call Schedule {schedule_id}"),
     )
-    .await;
+    .await?;
     Ok(Json(build_feed_status_json(
         &state,
         Some(&feed),
@@ -1322,7 +1339,7 @@ async fn on_call_project_feed_current(
     let existing = state
         .store
         .find_calendar_feed_by_scope(CalendarFeedKind::OnCallProject, &project_id, None, None)
-        .await;
+        .await?;
     Ok(Json(build_feed_status_json(
         &state,
         existing.as_ref(),
@@ -1356,7 +1373,7 @@ async fn on_call_project_feed_rotate(
         None,
         "Project On-Call Calendar",
     )
-    .await;
+    .await?;
     Ok(Json(build_feed_status_json(
         &state,
         Some(&feed),
@@ -1372,7 +1389,7 @@ async fn on_call_my_shifts(
     let shifts = state
         .store
         .list_calendar_shifts(&project_id, Some(&user_id), None)
-        .await;
+        .await?;
     Ok(Json(json!({
         "shifts": shifts,
         "truncated": false,
@@ -1399,7 +1416,7 @@ async fn maintenance_project_feed_current(
             None,
             None,
         )
-        .await;
+        .await?;
     Ok(Json(build_feed_status_json(
         &state,
         existing.as_ref(),
@@ -1433,7 +1450,7 @@ async fn maintenance_project_feed_rotate(
         None,
         "Project Scheduled Maintenance",
     )
-    .await;
+    .await?;
     Ok(Json(build_feed_status_json(
         &state,
         Some(&feed),
@@ -1455,7 +1472,7 @@ async fn short_link_redirect(
         return Ok((StatusCode::OK, Json(json!({ "status": "ok" }))).into_response());
     }
 
-    let Some(link) = state.store.find_short_link(&id).await else {
+    let Some(link) = state.store.find_short_link(&id).await? else {
         return Err(PlatformError::BadData(
             "This URL is invalid or expired".to_string(),
         ));
@@ -1465,7 +1482,7 @@ async fn short_link_redirect(
     if state.config.is_billing_enabled
         && (now - link.created_at) > Duration::days(SHORT_LINK_BILLING_TTL_DAYS)
     {
-        state.store.delete_short_link(&id).await;
+        state.store.delete_short_link(&id).await?;
         return Err(PlatformError::BadData(
             "This URL is invalid or expired".to_string(),
         ));
@@ -1595,7 +1612,7 @@ async fn ensure_no_active_import_run(
     state: &PlatformDomainState,
     project_id: &str,
 ) -> Result<(), PlatformError> {
-    let existing = state.store.list_tool_import_runs(project_id, 50).await;
+    let existing = state.store.list_tool_import_runs(project_id, 50).await?;
     if existing.iter().any(|r| r.status.is_active()) {
         return Err(PlatformError::BadData(
             "An import is already in progress for this project. Wait for it to finish or cancel it first.".to_string(),
@@ -1662,7 +1679,7 @@ async fn tool_import_list_runs(
     let runs = state
         .store
         .list_tool_import_runs(&project_id, TOOL_IMPORT_RUN_LIST_LIMIT)
-        .await;
+        .await?;
     let see_all = principal.is_owner_or_admin();
     let views: Vec<Value> = runs
         .iter()
@@ -1724,7 +1741,7 @@ async fn tool_import_read(
         created_at: now,
         completed_at: None,
     };
-    state.store.upsert_tool_import_run(run.clone()).await;
+    state.store.upsert_tool_import_run(run.clone()).await?;
 
     let read_result = state
         .importer_client
@@ -1751,7 +1768,7 @@ async fn tool_import_read(
             run.completed_at = Some(state.config.now());
         }
     }
-    state.store.upsert_tool_import_run(run.clone()).await;
+    state.store.upsert_tool_import_run(run.clone()).await?;
 
     Ok(Json(render_tool_import_view(&run, &user_id, true)))
 }
@@ -1810,7 +1827,7 @@ async fn tool_import_upload(
         created_at: now,
         completed_at: None,
     };
-    state.store.upsert_tool_import_run(run.clone()).await;
+    state.store.upsert_tool_import_run(run.clone()).await?;
 
     match state
         .importer_client
@@ -1833,7 +1850,7 @@ async fn tool_import_upload(
             run.completed_at = Some(state.config.now());
         }
     }
-    state.store.upsert_tool_import_run(run.clone()).await;
+    state.store.upsert_tool_import_run(run.clone()).await?;
 
     Ok(Json(render_tool_import_view(&run, &user_id, true)))
 }
@@ -1852,7 +1869,7 @@ async fn tool_import_get_run(
     let run = state
         .store
         .get_tool_import_run(&project_id, run_id.trim())
-        .await
+        .await?
         .ok_or_else(|| PlatformError::BadData("This import was not found.".to_string()))?;
 
     let is_mine = run.created_by_user_id == user_id;
@@ -1877,7 +1894,7 @@ async fn tool_import_start_run(
     let mut run = state
         .store
         .get_tool_import_run(&project_id, run_id.trim())
-        .await
+        .await?
         .ok_or_else(|| PlatformError::BadData("This import was not found.".to_string()))?;
 
     if run.created_by_user_id != user_id {
@@ -1915,7 +1932,7 @@ async fn tool_import_start_run(
         total: selected_keys.len() as u64,
         kind: None,
     });
-    state.store.upsert_tool_import_run(run.clone()).await;
+    state.store.upsert_tool_import_run(run.clone()).await?;
 
     match state
         .importer_client
@@ -1940,7 +1957,7 @@ async fn tool_import_start_run(
             run.completed_at = Some(state.config.now());
         }
     }
-    state.store.upsert_tool_import_run(run.clone()).await;
+    state.store.upsert_tool_import_run(run.clone()).await?;
 
     Ok(Json(render_tool_import_view(&run, &user_id, false)))
 }
@@ -1956,7 +1973,7 @@ async fn tool_import_cancel_run(
     let mut run = state
         .store
         .get_tool_import_run(&project_id, run_id.trim())
-        .await
+        .await?
         .ok_or_else(|| PlatformError::BadData("This import was not found.".to_string()))?;
 
     if run.created_by_user_id != user_id {
@@ -1977,7 +1994,7 @@ async fn tool_import_cancel_run(
     run.preview = None;
     run.transient_api_key = None;
     run.completed_at = Some(state.config.now());
-    state.store.upsert_tool_import_run(run.clone()).await;
+    state.store.upsert_tool_import_run(run.clone()).await?;
 
     Ok(Json(render_tool_import_view(&run, &user_id, false)))
 }

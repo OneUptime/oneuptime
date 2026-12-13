@@ -140,8 +140,21 @@ pub struct PlatformConfig {
     pub host: String,
     /// Encryption secret used for encrypting calendar feed tokens for `/current`.
     pub encryption_secret: String,
+    /// The installation's token signing key (Node's `TokenSigningKey.get()`):
+    /// the operator's `ENCRYPTION_SECRET` when it is set to something of
+    /// their own, else the installation's generated key. Every token and
+    /// proof one server signs, another checks with it: the master password's
+    /// cookie, a custom domain's readiness proof.
+    pub token_signing_key: String,
     /// Enables 3-day billing TTL on `ShortLink`.
     pub is_billing_enabled: bool,
+    /// The encryption secret before the last rotation
+    /// (`ENCRYPTION_SECRET_PREVIOUS`): a hash made under it still verifies.
+    pub previous_encryption_secret: Option<String>,
+    /// Whether this installation orders free certificates for custom
+    /// domains itself (`issuesFreeCustomDomainCertificates()`): then a
+    /// domain is linked to only once its certificate is in.
+    pub issues_free_custom_domain_certificates: bool,
     /// Kill switch (`DISABLE_ON_CALL_CALENDAR_FEED`) returning 503 + `Retry-After`.
     pub disable_on_call_calendar_feed: AtomicBool,
     /// Hard timeout ceiling for `/status/ready` (default `3500` ms).
@@ -172,7 +185,10 @@ impl Default for PlatformConfig {
             http_protocol: "https".to_string(),
             host: "oneuptime.com".to_string(),
             encryption_secret: "oneuptime-platform-dev-secret-key".to_string(),
+            token_signing_key: "oneuptime-platform-dev-secret-key".to_string(),
             is_billing_enabled: true,
+            previous_encryption_secret: None,
+            issues_free_custom_domain_certificates: false,
             disable_on_call_calendar_feed: AtomicBool::new(false),
             ready_check_timeout_ms: 3500,
             health_check_cache_ttl_ms: 5000,
@@ -435,8 +451,50 @@ pub struct SloRecord {
     pub deployments_frozen_at: Option<DateTime<Utc>>,
 }
 
-/// Stored Status Page record.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A custom domain a status page is reached at (a `StatusPageDomain` row).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageDomainRecord {
+    /// The domain (`fullDomain`), e.g. `status.acme.com`.
+    pub full_domain: String,
+    /// The token its CNAME check looks for (`cnameVerificationToken`).
+    pub cname_verification_token: String,
+    /// Whether its CNAME points here (`isCnameVerified`).
+    pub is_cname_verified: bool,
+    /// Whether OneUptime's certificate for it is in (`isSslProvisioned`).
+    pub is_ssl_provisioned: bool,
+    /// Whether it has a certificate of its own (`isCustomCertificate`).
+    pub is_custom_certificate: bool,
+}
+
+/// A secret Node keeps hashed (a `HashedString` column and its salt column).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HashedSecret {
+    /// The stored hash (`scrypt$…`, or a legacy SHA-256).
+    pub hash: String,
+    /// Its salt, for a salted hash.
+    pub salt: Option<String>,
+}
+
+/// A stored file (a `File` row).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredFile {
+    /// File UUID.
+    pub id: String,
+    /// The project it was uploaded in, if any (`projectId`).
+    pub project_id: Option<String>,
+    /// Its name (`name`).
+    pub name: String,
+    /// Its type, as its uploader gave it (`fileType`).
+    pub file_type: String,
+    /// Its bytes (`file`).
+    pub bytes: Vec<u8>,
+}
+
+/// Stored Status Page record: a `StatusPage` row with its domains, files,
+/// sign-in providers and embedded forms.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusPageRecord {
     /// Status Page UUID.
@@ -447,28 +505,39 @@ pub struct StatusPageRecord {
     pub name: String,
     /// Description / SEO summary.
     pub description: String,
-    /// Custom domain hostname (e.g., `"status.acme.com"`).
-    pub custom_domain: Option<String>,
-    /// Base URL for links.
-    pub base_url: String,
+    /// Its custom domains (`StatusPageDomain`).
+    pub domains: Vec<StatusPageDomainRecord>,
     /// Whether publicly visible.
     pub is_public: bool,
     /// Whether archived / disabled.
     pub is_archived: bool,
     /// Whether search engine indexing is enabled.
     pub is_search_engine_indexing_enabled: bool,
-    /// Optional master password (plaintext or hashed in tests).
-    pub master_password: Option<String>,
+    /// Its master password, when one is turned on and set
+    /// (`enableMasterPassword`, `masterPassword`, `masterPasswordSalt`).
+    pub master_password: Option<HashedSecret>,
     /// Whether SSO is enabled.
     pub sso_enabled: bool,
     /// Whether OIDC is enabled.
     pub oidc_enabled: bool,
-    /// CNAME verification token.
-    pub cname_verification_token: Option<String>,
-    /// Custom domain readiness proof.
-    pub custom_domain_readiness_proof: Option<String>,
-    /// ACME challenge token -> response value.
-    pub acme_challenges: BTreeMap<String, String>,
+    /// Whether it shows announcements (`showAnnouncementsOnStatusPage`).
+    pub show_announcements: bool,
+    /// Whether it shows scheduled maintenance events
+    /// (`showScheduledMaintenanceEventsOnStatusPage`).
+    pub show_scheduled_maintenance_events: bool,
+    /// Embedded form IDs attached to the status page.
+    pub embedded_form_ids: Vec<String>,
+    /// Its images (favicon, logo, dark-theme-logo, cover-image) by key.
+    pub assets: BTreeMap<String, Vec<u8>>,
+}
+
+/// What a status page shows, as the overview routes here give it. Node
+/// builds this from its monitors, incidents, episodes, events and
+/// announcements; no store reads it from Node's tables yet, so only the
+/// in-memory store holds it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageContent {
     /// Overall status label (e.g. `"Operational"`, `"Degraded"`).
     pub overall_status: String,
     /// Overall uptime percentage.
@@ -483,10 +552,40 @@ pub struct StatusPageRecord {
     pub scheduled_maintenances: Vec<Value>,
     /// Public announcements shown on the status page.
     pub announcements: Vec<Value>,
-    /// Embedded form IDs attached to the status page.
-    pub embedded_form_ids: Vec<String>,
-    /// Asset blobs (favicon, logo, dark-theme-logo, cover-image, attachments) keyed by key.
-    pub assets: BTreeMap<String, Vec<u8>>,
+}
+
+/// What files are attached to: the records the attachment routes serve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AttachmentOwner {
+    /// A `StatusPageAnnouncement` (its `StatusPageAnnouncementFile`s).
+    StatusPageAnnouncement,
+    /// A `ScheduledMaintenancePublicNote` (its `ScheduledMaintenancePublicNoteFile`s).
+    ScheduledMaintenancePublicNote,
+    /// A `ScheduledMaintenanceInternalNote` (its `ScheduledMaintenanceInternalNoteFile`s).
+    ScheduledMaintenanceInternalNote,
+}
+
+/// A record files are attached to, as the attachment routes read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentHolder {
+    /// Record UUID.
+    pub id: String,
+    /// What it is.
+    pub owner: AttachmentOwner,
+    /// Its project.
+    pub project_id: String,
+    /// Its attached files.
+    pub file_ids: Vec<String>,
+    /// An announcement's status pages (`AnnouncementStatusPage`).
+    pub status_page_ids: Vec<String>,
+    /// When an announcement starts showing (`showAnnouncementAt`).
+    pub show_at: Option<DateTime<Utc>>,
+    /// A note's scheduled maintenance event.
+    pub scheduled_maintenance_id: Option<String>,
+    /// Whether a public note is published (`isPublished`); one waiting for
+    /// approval is shown nowhere.
+    pub is_published: bool,
 }
 
 /// Status page subscriber record.
@@ -511,26 +610,8 @@ pub struct StatusPageSubscriberRecord {
     pub subscribed_resource_ids: Vec<String>,
 }
 
-/// Ordered stage of a Scheduled Maintenance state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MaintenanceStage {
-    /// Initial scheduled state (`isScheduledState`).
-    Scheduled = 1,
-    /// Custom intermediate state between Scheduled and Ongoing.
-    PreOngoingCustom = 2,
-    /// Active ongoing maintenance (`isOngoingState`).
-    Ongoing = 3,
-    /// Custom intermediate state between Ongoing and Ended.
-    PostOngoingCustom = 4,
-    /// Ended state (`isEndedState`).
-    Ended = 5,
-    /// Resolved state (`isResolvedState`).
-    Resolved = 6,
-}
-
-/// Stored Scheduled Maintenance event.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Stored Scheduled Maintenance event (a `ScheduledMaintenance` row).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduledMaintenanceRecord {
     /// Maintenance UUID.
@@ -545,36 +626,16 @@ pub struct ScheduledMaintenanceRecord {
     pub starts_at: DateTime<Utc>,
     /// End instant.
     pub ends_at: DateTime<Utc>,
-    /// Current forward-only stage.
-    pub current_stage: MaintenanceStage,
-    /// Current state display name.
+    /// Its current state's name (`currentScheduledMaintenanceState.name`).
     pub current_state_name: String,
-    /// Linked monitor IDs paused during Ongoing.
-    pub monitor_ids: Vec<String>,
-    /// Linked status page IDs.
+    /// The status pages it is on (`ScheduledMaintenanceStatusPage`).
     pub status_page_ids: Vec<String>,
-    /// State transition timeline.
-    pub timeline: Vec<MaintenanceTimelineRow>,
-    /// Public and internal note attachments (`noteId:fileId` -> bytes).
-    pub attachments: BTreeMap<String, Vec<u8>>,
-    /// Public note approval status map (`noteId` -> status).
-    pub public_note_approvals: BTreeMap<String, String>,
+    /// Whether status pages show it (`isVisibleOnStatusPage`).
+    pub is_visible_on_status_page: bool,
+    /// When status pages start showing it, if not at once (`publishOnStatusPageAt`).
+    pub publish_on_status_page_at: Option<DateTime<Utc>>,
     /// Last modified timestamp (used for `.ics` DTSTAMP).
     pub updated_at: DateTime<Utc>,
-}
-
-/// One row in a Scheduled Maintenance state timeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MaintenanceTimelineRow {
-    /// Stage entered.
-    pub stage: MaintenanceStage,
-    /// State name.
-    pub state_name: String,
-    /// When entered.
-    pub starts_at: DateTime<Utc>,
-    /// When exited (`None` for current state).
-    pub ends_at: Option<DateTime<Utc>>,
 }
 
 /// Stored Form record.
@@ -1244,69 +1305,93 @@ pub trait ImporterClient: Send + Sync + fmt::Debug {
 }
 
 /// Trait-based persistence store backing all Wave 5, Wave 6, and Phase 5.9 engines.
+/// What a store answers: its value, or why it could not give one (Node's
+/// database being unreachable answers as Node's does when it is).
+pub type StoreResult<T> = Result<T, crate::PlatformError>;
+
 #[async_trait]
 pub trait PlatformStore: Send + Sync + fmt::Debug {
     // -- SLOs ---------------------------------------------------------------
     /// Loads an SLO by project & ID.
-    async fn get_slo(&self, project_id: &str, slo_id: &str) -> Option<SloRecord>;
+    async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>>;
     /// Lists all SLOs for a project.
-    async fn list_slos(&self, project_id: &str) -> Vec<SloRecord>;
-    /// Inserts or updates an SLO.
-    async fn upsert_slo(&self, slo: SloRecord);
+    async fn list_slos(&self, project_id: &str) -> StoreResult<Vec<SloRecord>>;
     /// Lists burn rate rules for an SLO.
-    async fn list_burn_rate_rules(&self, slo_id: &str) -> Vec<SloBurnRateRuleRecord>;
+    async fn list_burn_rate_rules(&self, slo_id: &str) -> StoreResult<Vec<SloBurnRateRuleRecord>>;
     /// Adds burn rate rules to an SLO.
-    async fn add_burn_rate_rules(&self, rules: Vec<SloBurnRateRuleRecord>);
+    async fn add_burn_rate_rules(&self, rules: Vec<SloBurnRateRuleRecord>) -> StoreResult<()>;
     /// Lists error budget policy tiers for an SLO.
-    async fn list_policy_tiers(&self, slo_id: &str) -> Vec<SloErrorBudgetPolicyTierRecord>;
+    async fn list_policy_tiers(
+        &self,
+        slo_id: &str,
+    ) -> StoreResult<Vec<SloErrorBudgetPolicyTierRecord>>;
     /// Adds error budget policy tiers to an SLO.
-    async fn add_policy_tiers(&self, tiers: Vec<SloErrorBudgetPolicyTierRecord>);
+    async fn add_policy_tiers(&self, tiers: Vec<SloErrorBudgetPolicyTierRecord>)
+        -> StoreResult<()>;
 
     // -- Status Pages & Subscribers -----------------------------------------
     /// Looks up a status page by UUID or custom domain.
-    async fn find_status_page(&self, id_or_domain: &str) -> Option<StatusPageRecord>;
-    /// Upserts a status page.
-    async fn upsert_status_page(&self, page: StatusPageRecord);
+    async fn find_status_page(&self, id_or_domain: &str) -> StoreResult<Option<StatusPageRecord>>;
+    /// What a status page shows (its overview's content).
+    async fn status_page_content(&self, status_page_id: &str) -> StoreResult<StatusPageContent>;
+    /// The custom domains of a status page, whether or not the page is
+    /// still there (`StatusPageDomain` rows by `statusPageId`).
+    async fn find_status_page_domains(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageDomainRecord>>;
+    /// The answer to an ACME HTTP-01 challenge (`AcmeChallenge.challenge`
+    /// by its `token`).
+    async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>>;
     /// Looks up a subscriber by ID.
-    async fn get_subscriber(&self, subscriber_id: &str) -> Option<StatusPageSubscriberRecord>;
+    async fn get_subscriber(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberRecord>>;
     /// Lists subscribers for a status page.
-    async fn list_subscribers(&self, status_page_id: &str) -> Vec<StatusPageSubscriberRecord>;
+    async fn list_subscribers(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberRecord>>;
     /// Upserts a subscriber.
-    async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord);
+    async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) -> StoreResult<()>;
 
-    // -- Scheduled Maintenance ----------------------------------------------
+    // -- Scheduled Maintenance & Attachments ----------------------------------
     /// Looks up a scheduled maintenance event by project & ID.
     async fn get_scheduled_maintenance(
         &self,
         project_id: &str,
         id: &str,
-    ) -> Option<ScheduledMaintenanceRecord>;
+    ) -> StoreResult<Option<ScheduledMaintenanceRecord>>;
     /// Lists all scheduled maintenance events in a project.
     async fn list_scheduled_maintenances(
         &self,
         project_id: &str,
-    ) -> Vec<ScheduledMaintenanceRecord>;
-    /// Upserts a scheduled maintenance event.
-    async fn upsert_scheduled_maintenance(&self, record: ScheduledMaintenanceRecord);
-    /// Marks a batch of monitor IDs as paused or unpaused by maintenance.
-    async fn set_monitors_paused(&self, monitor_ids: &[String], paused: bool);
-    /// Returns the set of currently paused monitor IDs.
-    async fn paused_monitors(&self) -> HashSet<String>;
+    ) -> StoreResult<Vec<ScheduledMaintenanceRecord>>;
+    /// An announcement or a note, with the files attached to it.
+    async fn find_attachment_holder(
+        &self,
+        owner: AttachmentOwner,
+        id: &str,
+    ) -> StoreResult<Option<AttachmentHolder>>;
+    /// A stored file (`File` by ID).
+    async fn get_file(&self, file_id: &str) -> StoreResult<Option<StoredFile>>;
 
     // -- Forms & Follow-Ups -------------------------------------------------
     /// Looks up a form by share key.
-    async fn find_form_by_share_key(&self, share_key: &str) -> Option<FormRecord>;
+    async fn find_form_by_share_key(&self, share_key: &str) -> StoreResult<Option<FormRecord>>;
     /// Looks up a form by custom domain hostname.
-    async fn find_form_by_custom_domain(&self, domain: &str) -> Option<FormRecord>;
+    async fn find_form_by_custom_domain(&self, domain: &str) -> StoreResult<Option<FormRecord>>;
     /// Looks up a form by ID.
-    async fn get_form(&self, form_id: &str) -> Option<FormRecord>;
-    /// Upserts a form.
-    async fn upsert_form(&self, form: FormRecord);
+    async fn get_form(&self, form_id: &str) -> StoreResult<Option<FormRecord>>;
     /// Looks up a follow-up record by `(record_type, record_id)`.
-    async fn get_follow_up(&self, record_type: &str, record_id: &str)
-        -> Option<FormFollowUpRecord>;
+    async fn get_follow_up(
+        &self,
+        record_type: &str,
+        record_id: &str,
+    ) -> StoreResult<Option<FormFollowUpRecord>>;
     /// Upserts a follow-up record.
-    async fn upsert_follow_up(&self, record: FormFollowUpRecord);
+    async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()>;
 
     // -- Security Cases, Playbooks & Blocklist Feeds ------------------------
     /// Looks up a security case by project & ID.
@@ -1314,42 +1399,49 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         &self,
         project_id: &str,
         case_id: &str,
-    ) -> Option<SecurityCaseRecord>;
+    ) -> StoreResult<Option<SecurityCaseRecord>>;
     /// Lists security cases in a project.
-    async fn list_security_cases(&self, project_id: &str) -> Vec<SecurityCaseRecord>;
+    async fn list_security_cases(&self, project_id: &str) -> StoreResult<Vec<SecurityCaseRecord>>;
     /// Upserts a security case.
-    async fn upsert_security_case(&self, record: SecurityCaseRecord);
+    async fn upsert_security_case(&self, record: SecurityCaseRecord) -> StoreResult<()>;
     /// Looks up a playbook run by project & ID.
     async fn get_playbook_run(
         &self,
         project_id: &str,
         run_id: &str,
-    ) -> Option<SecurityPlaybookRunRecord>;
+    ) -> StoreResult<Option<SecurityPlaybookRunRecord>>;
     /// Atomically compares `expected_version` and `expected_status` and replaces the run.
     async fn cas_playbook_run(
         &self,
         expected_version: u64,
         expected_status: PlaybookRunStatus,
         updated: SecurityPlaybookRunRecord,
-    ) -> bool;
+    ) -> StoreResult<bool>;
     /// Inserts or overwrites a playbook run.
-    async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord);
+    async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) -> StoreResult<()>;
     /// Looks up a blocklist feed by ID (unauthenticated firewall lookup).
-    async fn get_blocklist_feed(&self, feed_id: &str) -> Option<SecurityBlocklistFeedRecord>;
+    async fn get_blocklist_feed(
+        &self,
+        feed_id: &str,
+    ) -> StoreResult<Option<SecurityBlocklistFeedRecord>>;
     /// Upserts a blocklist feed.
-    async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord);
+    async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) -> StoreResult<()>;
     /// Records a successful firewall fetch on a blocklist feed.
-    async fn record_blocklist_feed_fetch(&self, feed_id: &str, fetched_at: DateTime<Utc>);
+    async fn record_blocklist_feed_fetch(
+        &self,
+        feed_id: &str,
+        fetched_at: DateTime<Utc>,
+    ) -> StoreResult<()>;
 
     // -- Data Sources & Dashboards ------------------------------------------
     /// Looks up a data source by project & ID.
-    async fn get_data_source(&self, project_id: &str, id: &str) -> Option<DataSourceRecord>;
-    /// Upserts a data source.
-    async fn upsert_data_source(&self, record: DataSourceRecord);
+    async fn get_data_source(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> StoreResult<Option<DataSourceRecord>>;
     /// Looks up a dashboard by UUID or custom domain.
-    async fn find_dashboard(&self, id_or_domain: &str) -> Option<DashboardRecord>;
-    /// Upserts a dashboard.
-    async fn upsert_dashboard(&self, record: DashboardRecord);
+    async fn find_dashboard(&self, id_or_domain: &str) -> StoreResult<Option<DashboardRecord>>;
 
     // -- Calendar Feeds (.ics) ----------------------------------------------
     /// Looks up a calendar feed by `(kind, token_hash)` matching current or previous hash.
@@ -1358,7 +1450,7 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         &self,
         kind: CalendarFeedKind,
         token_hash: &str,
-    ) -> Option<(CalendarFeedRecord, bool)>;
+    ) -> StoreResult<Option<(CalendarFeedRecord, bool)>>;
     /// Looks up a calendar feed by scope (`kind`, `project_id`, optional `user_id` or `schedule_id`).
     async fn find_calendar_feed_by_scope(
         &self,
@@ -1366,26 +1458,22 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         project_id: &str,
         user_id: Option<&str>,
         schedule_id: Option<&str>,
-    ) -> Option<CalendarFeedRecord>;
+    ) -> StoreResult<Option<CalendarFeedRecord>>;
     /// Upserts a calendar feed.
-    async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord);
+    async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) -> StoreResult<()>;
     /// Returns materialized on-call shift events for a feed scope.
     async fn list_calendar_shifts(
         &self,
         project_id: &str,
         user_id: Option<&str>,
         schedule_id: Option<&str>,
-    ) -> Vec<CalendarShiftEvent>;
-    /// Inserts materialized shifts for tests/adapters.
-    async fn set_calendar_shifts(&self, project_id: &str, shifts: Vec<CalendarShiftEvent>);
+    ) -> StoreResult<Vec<CalendarShiftEvent>>;
 
     // -- ShortLinks ---------------------------------------------------------
     /// Looks up a short link by its 8-char `short_id`.
-    async fn find_short_link(&self, short_id: &str) -> Option<ShortLinkRecord>;
-    /// Upserts a short link.
-    async fn upsert_short_link(&self, record: ShortLinkRecord);
+    async fn find_short_link(&self, short_id: &str) -> StoreResult<Option<ShortLinkRecord>>;
     /// Deletes a short link by `short_id`.
-    async fn delete_short_link(&self, short_id: &str);
+    async fn delete_short_link(&self, short_id: &str) -> StoreResult<()>;
 
     // -- ToolImport ---------------------------------------------------------
     /// Lists latest ToolImport runs for a project (newest first, capped at `limit`).
@@ -1393,15 +1481,15 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         &self,
         project_id: &str,
         limit: usize,
-    ) -> Vec<ToolImportRunRecord>;
+    ) -> StoreResult<Vec<ToolImportRunRecord>>;
     /// Gets a ToolImport run by project & ID.
     async fn get_tool_import_run(
         &self,
         project_id: &str,
         run_id: &str,
-    ) -> Option<ToolImportRunRecord>;
+    ) -> StoreResult<Option<ToolImportRunRecord>>;
     /// Upserts a ToolImport run.
-    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord);
+    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()>;
 }
 
 // ============================================================================
@@ -1509,9 +1597,13 @@ pub struct InMemoryPlatformStore {
     burn_rate_rules: RwLock<HashMap<String, Vec<SloBurnRateRuleRecord>>>,
     policy_tiers: RwLock<HashMap<String, Vec<SloErrorBudgetPolicyTierRecord>>>,
     status_pages: RwLock<HashMap<String, StatusPageRecord>>,
+    status_page_contents: RwLock<HashMap<String, StatusPageContent>>,
+    status_page_domains: RwLock<HashMap<String, Vec<StatusPageDomainRecord>>>,
+    acme_challenges: RwLock<HashMap<String, String>>,
     subscribers: RwLock<HashMap<String, StatusPageSubscriberRecord>>,
     maintenances: RwLock<HashMap<(String, String), ScheduledMaintenanceRecord>>,
-    paused_monitor_ids: RwLock<HashSet<String>>,
+    attachment_holders: RwLock<HashMap<(AttachmentOwner, String), AttachmentHolder>>,
+    files: RwLock<HashMap<String, StoredFile>>,
     forms: RwLock<HashMap<String, FormRecord>>,
     follow_ups: RwLock<HashMap<(String, String), FormFollowUpRecord>>,
     security_cases: RwLock<HashMap<(String, String), SecurityCaseRecord>>,
@@ -1530,157 +1622,268 @@ impl InMemoryPlatformStore {
     pub fn new() -> Self {
         Self::default()
     }
-}
 
-#[async_trait]
-impl PlatformStore for InMemoryPlatformStore {
-    async fn get_slo(&self, project_id: &str, slo_id: &str) -> Option<SloRecord> {
-        self.slos
-            .read()
-            .get(&(project_id.to_string(), slo_id.to_string()))
-            .cloned()
+    /// Keeps a status page, its domains with it (as a page's `StatusPageDomain` rows).
+    pub fn seed_status_page(&self, page: StatusPageRecord) {
+        self.status_page_domains
+            .write()
+            .insert(page.id.clone(), page.domains.clone());
+        self.status_pages.write().insert(page.id.clone(), page);
     }
 
-    async fn list_slos(&self, project_id: &str) -> Vec<SloRecord> {
-        self.slos
-            .read()
-            .values()
-            .filter(|s| s.project_id == project_id)
-            .cloned()
-            .collect()
+    /// Keeps what a status page shows.
+    pub fn seed_status_page_content(&self, status_page_id: &str, content: StatusPageContent) {
+        self.status_page_contents
+            .write()
+            .insert(status_page_id.to_string(), content);
     }
 
-    async fn upsert_slo(&self, slo: SloRecord) {
+    /// Keeps an ACME challenge's answer (`AcmeChallenge`).
+    pub fn seed_acme_challenge(&self, token: &str, challenge: &str) {
+        self.acme_challenges
+            .write()
+            .insert(token.to_string(), challenge.to_string());
+    }
+
+    /// Keeps a scheduled maintenance event.
+    pub fn seed_scheduled_maintenance(&self, record: ScheduledMaintenanceRecord) {
+        self.maintenances
+            .write()
+            .insert((record.project_id.clone(), record.id.clone()), record);
+    }
+
+    /// Keeps an announcement or a note with its attached files.
+    pub fn seed_attachment_holder(&self, holder: AttachmentHolder) {
+        self.attachment_holders
+            .write()
+            .insert((holder.owner, holder.id.clone()), holder);
+    }
+
+    /// Keeps a file.
+    pub fn seed_file(&self, file: StoredFile) {
+        self.files.write().insert(file.id.clone(), file);
+    }
+
+    /// Keeps an SLO.
+    pub fn seed_slo(&self, slo: SloRecord) {
         self.slos
             .write()
             .insert((slo.project_id.clone(), slo.id.clone()), slo);
     }
 
-    async fn list_burn_rate_rules(&self, slo_id: &str) -> Vec<SloBurnRateRuleRecord> {
-        self.burn_rate_rules
+    /// Keeps a form.
+    pub fn seed_form(&self, form: FormRecord) {
+        self.forms.write().insert(form.id.clone(), form);
+    }
+
+    /// Keeps a data source.
+    pub fn seed_data_source(&self, record: DataSourceRecord) {
+        self.data_sources
+            .write()
+            .insert((record.project_id.clone(), record.id.clone()), record);
+    }
+
+    /// Keeps a dashboard.
+    pub fn seed_dashboard(&self, record: DashboardRecord) {
+        self.dashboards.write().insert(record.id.clone(), record);
+    }
+
+    /// Keeps a project's on-call shifts.
+    pub fn seed_calendar_shifts(&self, project_id: &str, shifts: Vec<CalendarShiftEvent>) {
+        self.calendar_shifts
+            .write()
+            .insert(project_id.to_string(), shifts);
+    }
+
+    /// Keeps a short link.
+    pub fn seed_short_link(&self, record: ShortLinkRecord) {
+        self.short_links
+            .write()
+            .insert(record.short_id.clone(), record);
+    }
+}
+
+#[async_trait]
+impl PlatformStore for InMemoryPlatformStore {
+    async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>> {
+        Ok(self
+            .slos
+            .read()
+            .get(&(project_id.to_string(), slo_id.to_string()))
+            .cloned())
+    }
+
+    async fn list_slos(&self, project_id: &str) -> StoreResult<Vec<SloRecord>> {
+        Ok(self
+            .slos
+            .read()
+            .values()
+            .filter(|s| s.project_id == project_id)
+            .cloned()
+            .collect())
+    }
+
+    async fn list_burn_rate_rules(&self, slo_id: &str) -> StoreResult<Vec<SloBurnRateRuleRecord>> {
+        Ok(self
+            .burn_rate_rules
             .read()
             .get(slo_id)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
-    async fn add_burn_rate_rules(&self, rules: Vec<SloBurnRateRuleRecord>) {
+    async fn add_burn_rate_rules(&self, rules: Vec<SloBurnRateRuleRecord>) -> StoreResult<()> {
         let mut guard = self.burn_rate_rules.write();
         for rule in rules {
             guard.entry(rule.slo_id.clone()).or_default().push(rule);
         }
+        Ok(())
     }
 
-    async fn list_policy_tiers(&self, slo_id: &str) -> Vec<SloErrorBudgetPolicyTierRecord> {
-        self.policy_tiers
+    async fn list_policy_tiers(
+        &self,
+        slo_id: &str,
+    ) -> StoreResult<Vec<SloErrorBudgetPolicyTierRecord>> {
+        Ok(self
+            .policy_tiers
             .read()
             .get(slo_id)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
-    async fn add_policy_tiers(&self, tiers: Vec<SloErrorBudgetPolicyTierRecord>) {
+    async fn add_policy_tiers(
+        &self,
+        tiers: Vec<SloErrorBudgetPolicyTierRecord>,
+    ) -> StoreResult<()> {
         let mut guard = self.policy_tiers.write();
         for tier in tiers {
             guard.entry(tier.slo_id.clone()).or_default().push(tier);
         }
+        Ok(())
     }
 
-    async fn find_status_page(&self, id_or_domain: &str) -> Option<StatusPageRecord> {
-        let needle = id_or_domain.trim().to_ascii_lowercase();
-        let guard = self.status_pages.read();
-        if let Some(exact) = guard.get(id_or_domain) {
-            return Some(exact.clone());
-        }
-        guard
+    async fn find_status_page(&self, id_or_domain: &str) -> StoreResult<Option<StatusPageRecord>> {
+        let needle = id_or_domain.trim();
+        Ok(self
+            .status_pages
+            .read()
             .values()
             .find(|p| {
-                p.id.eq_ignore_ascii_case(&needle)
-                    || p.custom_domain
-                        .as_deref()
-                        .is_some_and(|d| d.eq_ignore_ascii_case(&needle))
+                p.id.eq_ignore_ascii_case(needle)
+                    || p.domains
+                        .iter()
+                        .any(|d| d.full_domain.eq_ignore_ascii_case(needle))
             })
+            .cloned())
+    }
+
+    async fn status_page_content(&self, status_page_id: &str) -> StoreResult<StatusPageContent> {
+        Ok(self
+            .status_page_contents
+            .read()
+            .get(status_page_id)
             .cloned()
+            .unwrap_or_default())
     }
 
-    async fn upsert_status_page(&self, page: StatusPageRecord) {
-        self.status_pages.write().insert(page.id.clone(), page);
+    async fn find_status_page_domains(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageDomainRecord>> {
+        Ok(self
+            .status_page_domains
+            .read()
+            .get(status_page_id)
+            .cloned()
+            .unwrap_or_default())
     }
 
-    async fn get_subscriber(&self, subscriber_id: &str) -> Option<StatusPageSubscriberRecord> {
-        self.subscribers.read().get(subscriber_id).cloned()
+    async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>> {
+        Ok(self.acme_challenges.read().get(token).cloned())
     }
 
-    async fn list_subscribers(&self, status_page_id: &str) -> Vec<StatusPageSubscriberRecord> {
-        self.subscribers
+    async fn get_subscriber(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberRecord>> {
+        Ok(self.subscribers.read().get(subscriber_id).cloned())
+    }
+
+    async fn list_subscribers(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberRecord>> {
+        Ok(self
+            .subscribers
             .read()
             .values()
             .filter(|s| s.status_page_id == status_page_id)
             .cloned()
-            .collect()
+            .collect())
     }
 
-    async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) {
+    async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) -> StoreResult<()> {
         self.subscribers
             .write()
             .insert(subscriber.id.clone(), subscriber);
+        Ok(())
     }
 
     async fn get_scheduled_maintenance(
         &self,
         project_id: &str,
         id: &str,
-    ) -> Option<ScheduledMaintenanceRecord> {
-        self.maintenances
+    ) -> StoreResult<Option<ScheduledMaintenanceRecord>> {
+        Ok(self
+            .maintenances
             .read()
             .get(&(project_id.to_string(), id.to_string()))
-            .cloned()
+            .cloned())
     }
 
     async fn list_scheduled_maintenances(
         &self,
         project_id: &str,
-    ) -> Vec<ScheduledMaintenanceRecord> {
-        self.maintenances
+    ) -> StoreResult<Vec<ScheduledMaintenanceRecord>> {
+        Ok(self
+            .maintenances
             .read()
             .values()
             .filter(|m| m.project_id == project_id)
             .cloned()
-            .collect()
+            .collect())
     }
 
-    async fn upsert_scheduled_maintenance(&self, record: ScheduledMaintenanceRecord) {
-        self.maintenances
-            .write()
-            .insert((record.project_id.clone(), record.id.clone()), record);
+    async fn find_attachment_holder(
+        &self,
+        owner: AttachmentOwner,
+        id: &str,
+    ) -> StoreResult<Option<AttachmentHolder>> {
+        Ok(self
+            .attachment_holders
+            .read()
+            .get(&(owner, id.to_string()))
+            .cloned())
     }
 
-    async fn set_monitors_paused(&self, monitor_ids: &[String], paused: bool) {
-        let mut guard = self.paused_monitor_ids.write();
-        for id in monitor_ids {
-            if paused {
-                guard.insert(id.clone());
-            } else {
-                guard.remove(id);
-            }
-        }
+    async fn get_file(&self, file_id: &str) -> StoreResult<Option<StoredFile>> {
+        Ok(self.files.read().get(file_id).cloned())
     }
 
-    async fn paused_monitors(&self) -> HashSet<String> {
-        self.paused_monitor_ids.read().clone()
-    }
-
-    async fn find_form_by_share_key(&self, share_key: &str) -> Option<FormRecord> {
-        self.forms
+    async fn find_form_by_share_key(&self, share_key: &str) -> StoreResult<Option<FormRecord>> {
+        Ok(self
+            .forms
             .read()
             .values()
             .find(|f| f.share_key.eq_ignore_ascii_case(share_key))
-            .cloned()
+            .cloned())
     }
 
-    async fn find_form_by_custom_domain(&self, domain: &str) -> Option<FormRecord> {
+    async fn find_form_by_custom_domain(&self, domain: &str) -> StoreResult<Option<FormRecord>> {
         let host = domain.split(':').next().unwrap_or(domain).trim();
-        self.forms
+        Ok(self
+            .forms
             .read()
             .values()
             .find(|f| {
@@ -1688,70 +1891,72 @@ impl PlatformStore for InMemoryPlatformStore {
                     .as_deref()
                     .is_some_and(|d| d.eq_ignore_ascii_case(host))
             })
-            .cloned()
+            .cloned())
     }
 
-    async fn get_form(&self, form_id: &str) -> Option<FormRecord> {
-        self.forms.read().get(form_id).cloned()
-    }
-
-    async fn upsert_form(&self, form: FormRecord) {
-        self.forms.write().insert(form.id.clone(), form);
+    async fn get_form(&self, form_id: &str) -> StoreResult<Option<FormRecord>> {
+        Ok(self.forms.read().get(form_id).cloned())
     }
 
     async fn get_follow_up(
         &self,
         record_type: &str,
         record_id: &str,
-    ) -> Option<FormFollowUpRecord> {
-        self.follow_ups
+    ) -> StoreResult<Option<FormFollowUpRecord>> {
+        Ok(self
+            .follow_ups
             .read()
             .get(&(record_type.to_string(), record_id.to_string()))
-            .cloned()
+            .cloned())
     }
 
-    async fn upsert_follow_up(&self, record: FormFollowUpRecord) {
+    async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
         self.follow_ups.write().insert(
             (record.record_type.clone(), record.record_id.clone()),
             record,
         );
+        Ok(())
     }
 
     async fn get_security_case(
         &self,
         project_id: &str,
         case_id: &str,
-    ) -> Option<SecurityCaseRecord> {
-        self.security_cases
+    ) -> StoreResult<Option<SecurityCaseRecord>> {
+        Ok(self
+            .security_cases
             .read()
             .get(&(project_id.to_string(), case_id.to_string()))
-            .cloned()
+            .cloned())
     }
 
-    async fn list_security_cases(&self, project_id: &str) -> Vec<SecurityCaseRecord> {
-        self.security_cases
+    async fn list_security_cases(&self, project_id: &str) -> StoreResult<Vec<SecurityCaseRecord>> {
+        Ok(self
+            .security_cases
             .read()
             .values()
             .filter(|c| c.project_id == project_id)
             .cloned()
-            .collect()
+            .collect())
     }
 
-    async fn upsert_security_case(&self, record: SecurityCaseRecord) {
+    async fn upsert_security_case(&self, record: SecurityCaseRecord) -> StoreResult<()> {
         self.security_cases
             .write()
             .insert((record.project_id.clone(), record.id.clone()), record);
+        Ok(())
     }
 
     async fn get_playbook_run(
         &self,
         project_id: &str,
         run_id: &str,
-    ) -> Option<SecurityPlaybookRunRecord> {
-        self.playbook_runs
+    ) -> StoreResult<Option<SecurityPlaybookRunRecord>> {
+        Ok(self
+            .playbook_runs
             .read()
             .get(&(project_id.to_string(), run_id.to_string()))
-            .cloned()
+            .cloned())
     }
 
     async fn cas_playbook_run(
@@ -1759,63 +1964,72 @@ impl PlatformStore for InMemoryPlatformStore {
         expected_version: u64,
         expected_status: PlaybookRunStatus,
         mut updated: SecurityPlaybookRunRecord,
-    ) -> bool {
+    ) -> StoreResult<bool> {
         let mut guard = self.playbook_runs.write();
         let key = (updated.project_id.clone(), updated.id.clone());
         let Some(current) = guard.get(&key) else {
-            return false;
+            return Ok(false);
         };
         if current.version != expected_version || current.status != expected_status {
-            return false;
+            return Ok(false);
         }
         updated.version = expected_version.saturating_add(1);
         guard.insert(key, updated);
-        true
+        Ok(true)
     }
 
-    async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) {
+    async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) -> StoreResult<()> {
         self.playbook_runs
             .write()
             .insert((record.project_id.clone(), record.id.clone()), record);
+        Ok(())
     }
 
-    async fn get_blocklist_feed(&self, feed_id: &str) -> Option<SecurityBlocklistFeedRecord> {
-        self.blocklist_feeds.read().get(feed_id).cloned()
+    async fn get_blocklist_feed(
+        &self,
+        feed_id: &str,
+    ) -> StoreResult<Option<SecurityBlocklistFeedRecord>> {
+        Ok(self.blocklist_feeds.read().get(feed_id).cloned())
     }
 
-    async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) {
+    async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) -> StoreResult<()> {
         self.blocklist_feeds
             .write()
             .insert(record.id.clone(), record);
+        Ok(())
     }
 
-    async fn record_blocklist_feed_fetch(&self, feed_id: &str, fetched_at: DateTime<Utc>) {
+    async fn record_blocklist_feed_fetch(
+        &self,
+        feed_id: &str,
+        fetched_at: DateTime<Utc>,
+    ) -> StoreResult<()> {
         if let Some(feed) = self.blocklist_feeds.write().get_mut(feed_id) {
             feed.fetch_count = feed.fetch_count.saturating_add(1);
             feed.last_fetched_at = Some(fetched_at);
         }
+        Ok(())
     }
 
-    async fn get_data_source(&self, project_id: &str, id: &str) -> Option<DataSourceRecord> {
-        self.data_sources
+    async fn get_data_source(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> StoreResult<Option<DataSourceRecord>> {
+        Ok(self
+            .data_sources
             .read()
             .get(&(project_id.to_string(), id.to_string()))
-            .cloned()
+            .cloned())
     }
 
-    async fn upsert_data_source(&self, record: DataSourceRecord) {
-        self.data_sources
-            .write()
-            .insert((record.project_id.clone(), record.id.clone()), record);
-    }
-
-    async fn find_dashboard(&self, id_or_domain: &str) -> Option<DashboardRecord> {
+    async fn find_dashboard(&self, id_or_domain: &str) -> StoreResult<Option<DashboardRecord>> {
         let needle = id_or_domain.trim().to_ascii_lowercase();
         let guard = self.dashboards.read();
         if let Some(exact) = guard.get(id_or_domain) {
-            return Some(exact.clone());
+            return Ok(Some(exact.clone()));
         }
-        guard
+        Ok(guard
             .values()
             .find(|d| {
                 d.id.eq_ignore_ascii_case(&needle)
@@ -1823,28 +2037,24 @@ impl PlatformStore for InMemoryPlatformStore {
                         .as_deref()
                         .is_some_and(|dom| dom.eq_ignore_ascii_case(&needle))
             })
-            .cloned()
-    }
-
-    async fn upsert_dashboard(&self, record: DashboardRecord) {
-        self.dashboards.write().insert(record.id.clone(), record);
+            .cloned())
     }
 
     async fn find_calendar_feed_by_token_hash(
         &self,
         kind: CalendarFeedKind,
         token_hash: &str,
-    ) -> Option<(CalendarFeedRecord, bool)> {
+    ) -> StoreResult<Option<(CalendarFeedRecord, bool)>> {
         let guard = self.calendar_feeds.read();
         for feed in guard.values().filter(|f| f.kind == kind) {
             if feed.token_hash == token_hash {
-                return Some((feed.clone(), false));
+                return Ok(Some((feed.clone(), false)));
             }
             if feed.previous_token_hash.as_deref() == Some(token_hash) {
-                return Some((feed.clone(), true));
+                return Ok(Some((feed.clone(), true)));
             }
         }
-        None
+        Ok(None)
     }
 
     async fn find_calendar_feed_by_scope(
@@ -1853,8 +2063,9 @@ impl PlatformStore for InMemoryPlatformStore {
         project_id: &str,
         user_id: Option<&str>,
         schedule_id: Option<&str>,
-    ) -> Option<CalendarFeedRecord> {
-        self.calendar_feeds
+    ) -> StoreResult<Option<CalendarFeedRecord>> {
+        Ok(self
+            .calendar_feeds
             .read()
             .values()
             .find(|f| {
@@ -1863,11 +2074,12 @@ impl PlatformStore for InMemoryPlatformStore {
                     && (user_id.is_none() || f.user_id.as_deref() == user_id)
                     && (schedule_id.is_none() || f.schedule_id.as_deref() == schedule_id)
             })
-            .cloned()
+            .cloned())
     }
 
-    async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) {
+    async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) -> StoreResult<()> {
         self.calendar_feeds.write().insert(feed.id.clone(), feed);
+        Ok(())
     }
 
     async fn list_calendar_shifts(
@@ -1875,8 +2087,9 @@ impl PlatformStore for InMemoryPlatformStore {
         project_id: &str,
         user_id: Option<&str>,
         schedule_id: Option<&str>,
-    ) -> Vec<CalendarShiftEvent> {
-        self.calendar_shifts
+    ) -> StoreResult<Vec<CalendarShiftEvent>> {
+        Ok(self
+            .calendar_shifts
             .read()
             .get(project_id)
             .cloned()
@@ -1886,34 +2099,23 @@ impl PlatformStore for InMemoryPlatformStore {
                 user_id.is_none_or(|u| s.user_id == u)
                     && schedule_id.is_none_or(|sc| s.schedule_id == sc)
             })
-            .collect()
+            .collect())
     }
 
-    async fn set_calendar_shifts(&self, project_id: &str, shifts: Vec<CalendarShiftEvent>) {
-        self.calendar_shifts
-            .write()
-            .insert(project_id.to_string(), shifts);
+    async fn find_short_link(&self, short_id: &str) -> StoreResult<Option<ShortLinkRecord>> {
+        Ok(self.short_links.read().get(short_id).cloned())
     }
 
-    async fn find_short_link(&self, short_id: &str) -> Option<ShortLinkRecord> {
-        self.short_links.read().get(short_id).cloned()
-    }
-
-    async fn upsert_short_link(&self, record: ShortLinkRecord) {
-        self.short_links
-            .write()
-            .insert(record.short_id.clone(), record);
-    }
-
-    async fn delete_short_link(&self, short_id: &str) {
+    async fn delete_short_link(&self, short_id: &str) -> StoreResult<()> {
         self.short_links.write().remove(short_id);
+        Ok(())
     }
 
     async fn list_tool_import_runs(
         &self,
         project_id: &str,
         limit: usize,
-    ) -> Vec<ToolImportRunRecord> {
+    ) -> StoreResult<Vec<ToolImportRunRecord>> {
         let mut runs: Vec<ToolImportRunRecord> = self
             .tool_import_runs
             .read()
@@ -1923,24 +2125,26 @@ impl PlatformStore for InMemoryPlatformStore {
             .collect();
         runs.sort_by_key(|r| std::cmp::Reverse(r.created_at));
         runs.truncate(limit);
-        runs
+        Ok(runs)
     }
 
     async fn get_tool_import_run(
         &self,
         project_id: &str,
         run_id: &str,
-    ) -> Option<ToolImportRunRecord> {
-        self.tool_import_runs
+    ) -> StoreResult<Option<ToolImportRunRecord>> {
+        Ok(self
+            .tool_import_runs
             .read()
             .get(&(project_id.to_string(), run_id.to_string()))
-            .cloned()
+            .cloned())
     }
 
-    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) {
+    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()> {
         self.tool_import_runs
             .write()
             .insert((record.project_id.clone(), record.id.clone()), record);
+        Ok(())
     }
 }
 

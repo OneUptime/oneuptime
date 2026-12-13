@@ -21,9 +21,9 @@ use ou_domain_platform::slo::{
     ReleaseCheckOptions, ReleaseCheckVerdict, TimeInterval, TimeSliInput,
 };
 use ou_domain_platform::state::{
-    MonitorTimelineEntry, PlatformDomainState, SliType, SloBurnRateRuleRecord,
-    SloErrorBudgetPolicyTierRecord, SloEventBucket, SloMetricKind, SloMetricQueryConfig,
-    SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
+    MonitorTimelineEntry, SliType, SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord,
+    SloEventBucket, SloMetricKind, SloMetricQueryConfig, SloMultiMonitorMode, SloRecord, SloStatus,
+    SloWindowType,
 };
 use ou_domain_platform::PlatformError;
 use serde_json::{json, Map};
@@ -624,7 +624,7 @@ fn slo_calendar_month_dst_recommended_rules_hysteresis_and_deploy_gate() -> Test
 
 #[tokio::test]
 async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoints() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let now = dt(2026, 3, 15, 12, 0, 0)?;
     state.config.set_now(Some(now));
 
@@ -632,86 +632,80 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
     let req_slo_id = Uuid::new_v4().to_string();
     let mon_slo_id = Uuid::new_v4().to_string();
 
-    state
-        .store
-        .upsert_slo(SloRecord {
-            id: req_slo_id.clone(),
-            project_id: project_id.clone(),
-            name: "Checkout API Success".to_string(),
-            sli_type: SliType::RequestSuccess,
-            target_percentage: 99.0,
-            window_type: SloWindowType::Rolling,
-            window_days: Some(30),
-            timezone: Some("UTC".to_string()),
-            multi_monitor_mode: SloMultiMonitorMode::AnyDown,
-            monitor_ids: vec![],
-            monitor_names: BTreeMap::new(),
-            downtime_status_ids: vec![],
-            monitor_timelines: vec![],
-            monitor_first_measured_at: BTreeMap::new(),
-            event_buckets: vec![
-                SloEventBucket {
-                    bucket_start: now - Duration::minutes(5),
-                    good_count: 95,
-                    total_count: 100,
-                    service_version: Some("v2.0".to_string()),
-                },
-                SloEventBucket {
-                    bucket_start: now - Duration::minutes(5),
-                    good_count: 100,
-                    total_count: 100,
-                    service_version: Some("v1.0".to_string()),
-                },
-            ],
-            metric_query_config: None,
-            status: SloStatus::Healthy,
-            at_risk_threshold_percentage: 25.0,
-            active_policy_tier_id: None,
-            active_policy_tier_name: None,
-            deployments_allowed: true,
-            deployments_frozen_at: None,
-        })
-        .await;
+    store.seed_slo(SloRecord {
+        id: req_slo_id.clone(),
+        project_id: project_id.clone(),
+        name: "Checkout API Success".to_string(),
+        sli_type: SliType::RequestSuccess,
+        target_percentage: 99.0,
+        window_type: SloWindowType::Rolling,
+        window_days: Some(30),
+        timezone: Some("UTC".to_string()),
+        multi_monitor_mode: SloMultiMonitorMode::AnyDown,
+        monitor_names: BTreeMap::new(),
+        downtime_status_ids: vec![],
+        monitor_timelines: vec![],
+        monitor_first_measured_at: BTreeMap::new(),
+        event_buckets: vec![
+            SloEventBucket {
+                bucket_start: now - Duration::minutes(5),
+                good_count: 95,
+                total_count: 100,
+                service_version: Some("v2.0".to_string()),
+            },
+            SloEventBucket {
+                bucket_start: now - Duration::minutes(5),
+                good_count: 100,
+                total_count: 100,
+                service_version: Some("v1.0".to_string()),
+            },
+        ],
+        metric_query_config: None,
+        status: SloStatus::Healthy,
+        at_risk_threshold_percentage: 25.0,
+        active_policy_tier_id: None,
+        active_policy_tier_name: None,
+        deployments_allowed: true,
+        deployments_frozen_at: None,
+        monitor_ids: vec![],
+    });
 
-    state
-        .store
-        .upsert_slo(SloRecord {
-            id: mon_slo_id.clone(),
-            project_id: project_id.clone(),
-            name: "Web Frontend Uptime".to_string(),
-            sli_type: SliType::MonitorUptime,
-            target_percentage: 99.9,
-            window_type: SloWindowType::CalendarMonth,
-            window_days: None,
-            timezone: Some("America/New_York".to_string()),
-            multi_monitor_mode: SloMultiMonitorMode::AnyDown,
-            monitor_ids: vec!["mon-1".to_string()],
-            monitor_names: BTreeMap::from([("mon-1".to_string(), "Homepage".to_string())]),
-            downtime_status_ids: vec!["down".to_string()],
-            monitor_timelines: vec![MonitorTimelineEntry {
-                monitor_id: "mon-1".to_string(),
-                status_id: "up".to_string(),
-                starts_at: now - Duration::days(5),
-                ends_at: None,
-                is_monitoring_off: false,
-            }],
-            monitor_first_measured_at: BTreeMap::new(),
-            event_buckets: vec![],
-            metric_query_config: None,
-            status: SloStatus::BudgetExhausted,
-            at_risk_threshold_percentage: 25.0,
-            active_policy_tier_id: Some("tier-0".to_string()),
-            active_policy_tier_name: Some("Budget exhausted".to_string()),
-            deployments_allowed: false,
-            deployments_frozen_at: Some(now - Duration::hours(2)),
-        })
-        .await;
+    store.seed_slo(SloRecord {
+        id: mon_slo_id.clone(),
+        project_id: project_id.clone(),
+        name: "Web Frontend Uptime".to_string(),
+        sli_type: SliType::MonitorUptime,
+        target_percentage: 99.9,
+        window_type: SloWindowType::CalendarMonth,
+        window_days: None,
+        timezone: Some("America/New_York".to_string()),
+        multi_monitor_mode: SloMultiMonitorMode::AnyDown,
+        monitor_ids: vec!["mon-1".to_string()],
+        monitor_names: BTreeMap::from([("mon-1".to_string(), "Homepage".to_string())]),
+        downtime_status_ids: vec!["down".to_string()],
+        monitor_timelines: vec![MonitorTimelineEntry {
+            monitor_id: "mon-1".to_string(),
+            status_id: "up".to_string(),
+            starts_at: now - Duration::days(5),
+            ends_at: None,
+            is_monitoring_off: false,
+        }],
+        monitor_first_measured_at: BTreeMap::new(),
+        event_buckets: vec![],
+        metric_query_config: None,
+        status: SloStatus::BudgetExhausted,
+        at_risk_threshold_percentage: 25.0,
+        active_policy_tier_id: Some("tier-0".to_string()),
+        active_policy_tier_name: Some("Budget exhausted".to_string()),
+        deployments_allowed: false,
+        deployments_frozen_at: Some(now - Duration::hours(2)),
+    });
     // The store lists a project's SLOs, and none of another's.
-    assert_eq!(state.store.list_slos(&project_id).await.len(), 2);
+    assert_eq!(state.store.list_slos(&project_id).await?.len(), 2);
     assert!(state
         .store
         .list_slos(&Uuid::new_v4().to_string())
-        .await
+        .await?
         .is_empty());
 
     let router = common::router(Arc::clone(&state));
@@ -1157,7 +1151,7 @@ async fn slo_edge_cases_metric_filters_release_options_and_error_paths() -> Test
     assert_eq!(mon_no_data.verdict, ReleaseCheckVerdict::NotEnoughData);
 
     // HTTP error paths: missing SLO, bad UUID on monthly report, invalid year/months, default months, missing body IDs
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let router = common::router(Arc::clone(&state));
     let project_id = Uuid::new_v4().to_string();
     let missing_id = Uuid::new_v4().to_string();
@@ -1202,33 +1196,30 @@ async fn slo_edge_cases_metric_filters_release_options_and_error_paths() -> Test
 
     // Seed an SLO to test default ?months (12), bad ?year, bad ?months string
     let slo_id = Uuid::new_v4().to_string();
-    state
-        .store
-        .upsert_slo(SloRecord {
-            id: slo_id.clone(),
-            project_id: project_id.clone(),
-            name: "Latency".to_string(),
-            sli_type: SliType::RequestLatency,
-            target_percentage: 99.0,
-            window_type: SloWindowType::Rolling,
-            window_days: Some(30),
-            timezone: None,
-            multi_monitor_mode: SloMultiMonitorMode::AnyDown,
-            monitor_ids: vec![],
-            monitor_names: BTreeMap::new(),
-            downtime_status_ids: vec![],
-            monitor_timelines: vec![],
-            monitor_first_measured_at: BTreeMap::new(),
-            event_buckets: vec![],
-            metric_query_config: None,
-            status: SloStatus::Healthy,
-            at_risk_threshold_percentage: 25.0,
-            active_policy_tier_id: None,
-            active_policy_tier_name: None,
-            deployments_allowed: true,
-            deployments_frozen_at: None,
-        })
-        .await;
+    store.seed_slo(SloRecord {
+        id: slo_id.clone(),
+        project_id: project_id.clone(),
+        name: "Latency".to_string(),
+        sli_type: SliType::RequestLatency,
+        target_percentage: 99.0,
+        window_type: SloWindowType::Rolling,
+        window_days: Some(30),
+        timezone: None,
+        multi_monitor_mode: SloMultiMonitorMode::AnyDown,
+        monitor_names: BTreeMap::new(),
+        downtime_status_ids: vec![],
+        monitor_timelines: vec![],
+        monitor_first_measured_at: BTreeMap::new(),
+        event_buckets: vec![],
+        metric_query_config: None,
+        status: SloStatus::Healthy,
+        at_risk_threshold_percentage: 25.0,
+        active_policy_tier_id: None,
+        active_policy_tier_name: None,
+        deployments_allowed: true,
+        deployments_frozen_at: None,
+        monitor_ids: vec![],
+    });
     assert_eq!(
         send(
             &router,
@@ -1504,7 +1495,6 @@ fn report_slo(project_id: &str, timezone: Option<&str>) -> SloRecord {
         window_days: None,
         timezone: timezone.map(str::to_string),
         multi_monitor_mode: SloMultiMonitorMode::AnyDown,
-        monitor_ids: vec![],
         monitor_names: BTreeMap::new(),
         downtime_status_ids: vec![],
         monitor_timelines: vec![],
@@ -1517,6 +1507,7 @@ fn report_slo(project_id: &str, timezone: Option<&str>) -> SloRecord {
         active_policy_tier_name: None,
         deployments_allowed: true,
         deployments_frozen_at: None,
+        monitor_ids: vec![],
     }
 }
 
@@ -1527,7 +1518,7 @@ fn report_slo(project_id: &str, timezone: Option<&str>) -> SloRecord {
 /// the first.
 #[tokio::test]
 async fn a_monthly_report_reads_its_period_zone_and_months_as_node_does() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     state.config.set_now(Some(dt(2017, 12, 15, 12, 0, 0)?));
     let project_id = Uuid::new_v4().to_string();
     let auth = user_headers("slo-reader", &project_id);
@@ -1540,7 +1531,7 @@ async fn a_monthly_report_reads_its_period_zone_and_months_as_node_does() -> Tes
         padded_zone.id.clone(),
     );
     for slo in [asuncion, unknown_zone, padded_zone] {
-        state.store.upsert_slo(slo).await;
+        store.seed_slo(slo);
     }
     let router = common::router(Arc::clone(&state));
     let report =
@@ -1632,14 +1623,14 @@ async fn a_monthly_report_reads_its_period_zone_and_months_as_node_does() -> Tes
 /// name, as SloMonthlyReportMeasurement's `names.get(id) || ""` lists it.
 #[tokio::test]
 async fn a_monthly_report_lists_a_monitor_it_cannot_name_with_no_name() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let mut slo = report_slo(&project_id, None);
     slo.monitor_ids = vec!["monitor-named".to_string(), "monitor-unnamed".to_string()];
     slo.monitor_names
         .insert("monitor-named".to_string(), "Homepage".to_string());
     let slo_id = slo.id.clone();
-    state.store.upsert_slo(slo).await;
+    store.seed_slo(slo);
     let router = common::router(state);
     let report = send(
         &router,
@@ -1787,11 +1778,11 @@ fn intervals_windows_release_reasons_and_metric_terms_at_their_edges() -> TestRe
 /// find.
 #[tokio::test]
 async fn bulk_recommendations_read_their_slos_and_answer_each_as_node_does() -> TestResult {
-    let state = Arc::new(PlatformDomainState::in_memory());
+    let (state, store) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let slo = report_slo(&project_id, None);
     let slo_id = slo.id.clone();
-    state.store.upsert_slo(slo).await;
+    store.seed_slo(slo);
     let router = common::router(Arc::clone(&state));
     let auth = user_headers("slo-admin", &project_id);
     let rules = "/api/service-level-objective-burn-rate-rule/recommended-rules/bulk";

@@ -71,39 +71,42 @@ pub fn root_public_dashboard_routes() -> Router<Arc<PlatformDomainState>> {
 async fn root_llms_txt(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
-) -> Response {
+) -> Result<Response, PlatformError> {
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .map(|h| h.split(':').next().unwrap_or(h).trim())
         .unwrap_or("");
     if !host.is_empty() {
-        if let Some(page) = state.store.find_status_page(host).await {
+        if let Some(page) = state.store.find_status_page(host).await? {
             if page.is_public && !page.is_archived {
-                return status_page_llms_txt_response(&page, &headers, false);
+                return Ok(status_page_llms_txt_response(&page, &headers, false));
             }
-            return status_page_llms_not_found_response();
+            return Ok(status_page_llms_not_found_response());
         }
-        if let Some(dash) = state.store.find_dashboard(host).await {
+        if let Some(dash) = state.store.find_dashboard(host).await? {
             if dash.is_public && !dash.is_archived {
-                return llms_txt_ok_response(render_public_dashboard_llms_txt(&dash), true);
+                return Ok(llms_txt_ok_response(
+                    render_public_dashboard_llms_txt(&dash),
+                    true,
+                ));
             }
-            return public_not_found_noindex();
+            return Ok(public_not_found_noindex());
         }
     }
-    public_not_found_noindex()
+    Ok(public_not_found_noindex())
 }
 
 async fn public_dashboard_llms_by_id(
     State(state): State<Arc<PlatformDomainState>>,
     Path(dashboard_id): Path<String>,
-) -> Response {
-    match state.store.find_dashboard(&dashboard_id).await {
+) -> Result<Response, PlatformError> {
+    Ok(match state.store.find_dashboard(&dashboard_id).await? {
         Some(dash) if dash.is_public && !dash.is_archived => {
             llms_txt_ok_response(render_public_dashboard_llms_txt(&dash), true)
         }
         _ => public_not_found_noindex(),
-    }
+    })
 }
 
 // ============================================================================
@@ -244,7 +247,7 @@ async fn resolve_accessible_dashboard(
     let dash = state
         .store
         .find_dashboard(id_or_domain)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Dashboard not found".to_string()))?;
     if dash.is_archived {
         return Err(PlatformError::NotFound("Dashboard not found".to_string()));
@@ -431,7 +434,7 @@ async fn dashboard_slo_history_aggregate(
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
-    let slos = state.store.list_slos(&dash.project_id).await;
+    let slos = state.store.list_slos(&dash.project_id).await?;
     Ok(Json(json!({
         "dashboardId": dash.id,
         "sloCount": slos.len(),
@@ -488,7 +491,7 @@ async fn dashboard_master_password(
     let dash = state
         .store
         .find_dashboard(&dashboard_id)
-        .await
+        .await?
         .filter(|d| !d.is_archived)
         .ok_or_else(|| PlatformError::NotFound("Dashboard not found".to_string()))?;
     let expected = dash.master_password.as_deref().ok_or_else(|| {
@@ -523,9 +526,9 @@ async fn dashboard_header_counts(
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    let slos = state.store.list_slos(&project_id).await;
-    let maintenances = state.store.list_scheduled_maintenances(&project_id).await;
-    let security_cases = state.store.list_security_cases(&project_id).await;
+    let slos = state.store.list_slos(&project_id).await?;
+    let maintenances = state.store.list_scheduled_maintenances(&project_id).await?;
+    let security_cases = state.store.list_security_cases(&project_id).await?;
     Ok(Json(json!({
         "projectId": project_id,
         "sloCount": slos.len(),
@@ -539,8 +542,8 @@ async fn dashboard_home_overview(
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    let slos = state.store.list_slos(&project_id).await;
-    let security_cases = state.store.list_security_cases(&project_id).await;
+    let slos = state.store.list_slos(&project_id).await?;
+    let security_cases = state.store.list_security_cases(&project_id).await?;
     Ok(Json(json!({
         "projectId": project_id,
         "sloCount": slos.len(),

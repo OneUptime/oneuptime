@@ -706,7 +706,7 @@ async fn security_case_overview(
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    let cases = state.store.list_security_cases(&project_id).await;
+    let cases = state.store.list_security_cases(&project_id).await?;
     Ok(Json(json!({
         "projectId": project_id,
         "totalCases": cases.len(),
@@ -753,14 +753,14 @@ async fn security_case_declare_incident(
     let mut case = state
         .store
         .get_security_case(&project_id, &case_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     let incident_id = case
         .declared_incident_id
         .clone()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     case.declared_incident_id = Some(incident_id.clone());
-    state.store.upsert_security_case(case).await;
+    state.store.upsert_security_case(case).await?;
     Ok(Json(json!({
         "caseId": case_id,
         "incidentId": incident_id,
@@ -776,7 +776,7 @@ async fn security_case_ai_triage(
     let case = state
         .store
         .get_security_case(&project_id, &case_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     Ok(Json(json!({
         "caseId": case.id,
@@ -794,10 +794,10 @@ async fn security_case_ai_triage_start(
     let mut case = state
         .store
         .get_security_case(&project_id, &case_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     case.ai_triage_status = "Running".to_string();
-    state.store.upsert_security_case(case).await;
+    state.store.upsert_security_case(case).await?;
     Ok(Json(json!({ "caseId": case_id, "status": "Running" })))
 }
 
@@ -810,7 +810,7 @@ async fn security_case_ai_triage_evidence(
     let case = state
         .store
         .get_security_case(&project_id, &case_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     Ok(Json(json!({
         "caseId": case.id,
@@ -828,7 +828,7 @@ async fn security_case_ai_response(
     let case = state
         .store
         .get_security_case(&project_id, &case_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     Ok(Json(json!({
         "caseId": case.id,
@@ -872,10 +872,10 @@ async fn update_ai_response_status(
     let mut case = state
         .store
         .get_security_case(&project_id, case_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     case.ai_response_status = new_status.to_string();
-    state.store.upsert_security_case(case).await;
+    state.store.upsert_security_case(case).await?;
     Ok(Json(json!({ "caseId": case_id, "status": new_status })))
 }
 
@@ -907,11 +907,11 @@ async fn decide_ai_response_action(
     let mut case = state
         .store
         .get_security_case(&project_id, case_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     case.ai_response_actions
         .insert(action_id.to_string(), decision.to_string());
-    state.store.upsert_security_case(case).await;
+    state.store.upsert_security_case(case).await?;
     Ok(Json(json!({
         "caseId": case_id,
         "actionId": action_id,
@@ -945,7 +945,7 @@ async fn security_case_evidence_file(
     if !caller_reads_in_project(&headers, &project_id, "SecurityCaseEvidence")? {
         return Err(PlatformError::NotFound("Evidence not found".to_string()));
     }
-    for case in state.store.list_security_cases(&project_id).await {
+    for case in state.store.list_security_cases(&project_id).await? {
         if let Some((_file_name, bytes)) = case.evidence_files.get(&evidence_id) {
             return Ok((
                 StatusCode::OK,
@@ -985,7 +985,7 @@ async fn security_case_evidence_add_events(
     let mut case = state
         .store
         .get_security_case(&project_id, case_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
     let events = body
         .get("events")
@@ -994,7 +994,7 @@ async fn security_case_evidence_add_events(
         .unwrap_or_default();
     let added = events.len();
     case.attached_events.extend(events);
-    state.store.upsert_security_case(case).await;
+    state.store.upsert_security_case(case).await?;
     Ok(Json(json!({ "caseId": case_id, "addedCount": added })))
 }
 
@@ -1053,7 +1053,7 @@ async fn decide_playbook_run(
     let mut run = state
         .store
         .get_playbook_run(&project_id, run_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Playbook run not found.".to_string()))?;
 
     if run.status != PlaybookRunStatus::WaitingForApproval {
@@ -1155,7 +1155,7 @@ async fn decide_playbook_run(
             PlaybookRunStatus::WaitingForApproval,
             run.clone(),
         )
-        .await;
+        .await?;
     if !swapped {
         return Err(PlatformError::BadData(
             "Somebody decided on this step a moment ago. Refresh to see what they chose."
@@ -1180,7 +1180,7 @@ async fn playbook_run_approval_readout(
     let run = state
         .store
         .get_playbook_run(&project_id, &run_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Playbook run not found.".to_string()))?;
     let standing = match run.status {
         PlaybookRunStatus::WaitingForApproval => "Waiting",
@@ -1240,7 +1240,7 @@ async fn playbook_run_undo(
     let run = state
         .store
         .get_playbook_run(&project_id, &run_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Playbook run not found.".to_string()))?;
     if is_in_flight(run.status) {
         return Err(PlatformError::BadData(
@@ -1292,7 +1292,7 @@ async fn playbook_run_undo(
         if state
             .store
             .cas_playbook_run(expected_version, expected_status, current)
-            .await
+            .await?
         {
             return Ok(Json(json!({
                 "runId": run_id,
@@ -1301,7 +1301,7 @@ async fn playbook_run_undo(
                 "state": "Undone",
             })));
         }
-        read = state.store.get_playbook_run(&project_id, &run_id).await;
+        read = state.store.get_playbook_run(&project_id, &run_id).await?;
     }
     Err(PlatformError::BadData(format!(
         "{released} was released in the product, but the run changed while it was: refresh to see the run, and check the product."
@@ -1392,7 +1392,7 @@ async fn start_one_step_block(
         }],
         version: 1,
     };
-    state.store.upsert_playbook_run(run).await;
+    state.store.upsert_playbook_run(run).await?;
 
     Ok(Json(json!({
         "runId": run_id,
@@ -1614,7 +1614,11 @@ async fn handle_blocklist_feed_fetch(
         },
     };
 
-    let Some(feed) = state.store.get_blocklist_feed(feed_id.trim()).await else {
+    let found = match state.store.get_blocklist_feed(feed_id.trim()).await {
+        Ok(found) => found,
+        Err(err) => return err.into_response(),
+    };
+    let Some(feed) = found else {
         return PlatformError::NotFound(BLOCKLIST_FEED_NOT_FOUND_MESSAGE.to_string())
             .into_response();
     };
@@ -1682,8 +1686,11 @@ async fn handle_blocklist_feed_fetch(
     );
 
     let is_head = method == Method::HEAD;
+    // The feed is sent whether or not its fetch could be recorded.
     if !is_head {
-        state.store.record_blocklist_feed_fetch(&feed.id, now).await;
+        if let Err(err) = state.store.record_blocklist_feed_fetch(&feed.id, now).await {
+            tracing::warn!(%err, feed_id = %feed.id, "could not record a blocklist feed's fetch");
+        }
     }
 
     // A quoted MD5: always a header value.
@@ -1722,7 +1729,7 @@ async fn blocklist_feed_rotate_secret(
     let mut feed = state
         .store
         .get_blocklist_feed(&feed_id)
-        .await
+        .await?
         .filter(|f| f.project_id == project_id)
         .ok_or_else(|| PlatformError::NotFound("Blocklist feed not found.".to_string()))?;
 
@@ -1739,7 +1746,7 @@ async fn blocklist_feed_rotate_secret(
         None
     };
     feed.secret_hash = Some(new_hash);
-    state.store.upsert_blocklist_feed(feed).await;
+    state.store.upsert_blocklist_feed(feed).await?;
 
     Ok((
         StatusCode::OK,
@@ -1764,14 +1771,14 @@ async fn blocklist_feed_revoke_secret(
     let mut feed = state
         .store
         .get_blocklist_feed(&feed_id)
-        .await
+        .await?
         .filter(|f| f.project_id == project_id)
         .ok_or_else(|| PlatformError::NotFound("Blocklist feed not found.".to_string()))?;
 
     feed.secret_hash = None;
     feed.previous_secret_hash = None;
     feed.previous_secret_expires_at = None;
-    state.store.upsert_blocklist_feed(feed).await;
+    state.store.upsert_blocklist_feed(feed).await?;
 
     Ok(Json(json!({
         "feedId": feed_id,
@@ -1935,7 +1942,7 @@ async fn data_source_test(
     let source = state
         .store
         .get_data_source(&project_id, data_source_id)
-        .await
+        .await?
         .ok_or_else(|| PlatformError::NotFound("Data source not found.".to_string()))?;
 
     match state.data_source_executor.test_connection(&source).await {
@@ -2025,7 +2032,7 @@ async fn data_source_query(
             state
                 .store
                 .get_data_source(&project_id, id)
-                .await
+                .await?
                 .ok_or_else(|| PlatformError::NotFound("Data source not found.".to_string()))?,
         ),
     };
