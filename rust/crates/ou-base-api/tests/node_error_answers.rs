@@ -384,6 +384,59 @@ async fn a_refusal_is_answered_by_whoever_refuses_it_in_node() -> Result<(), Box
 }
 
 #[tokio::test]
+async fn a_request_in_an_api_keys_project_that_asks_across_projects_is_refused_before_its_plan(
+) -> Result<(), Box<dyn Error>> {
+    let (auth, _) = identities()?;
+    let key = Uuid::new_v4();
+    auth.add_project_api_key(
+        key,
+        PROJECT,
+        RECORD,
+        "Deploys",
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        false,
+    );
+    let key = key.to_string();
+    // The key's project is held to a plan that cannot be told, which refuses whatever reads it.
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let app = router(&exec, Arc::new(PlanUntold(auth)));
+    let count = "/api/incident/count";
+
+    // CommonAPI refuses the key's project and the header together through next(err), before it
+    // reads the plan.
+    assert_eq!(
+        answer(
+            &app,
+            Method::POST,
+            count,
+            &[("apikey", &key), ("is-multi-tenant-query", "true")],
+            Some(json!({})),
+        )
+        .await?,
+        (StatusCode::BAD_REQUEST, json!({ "error": WITH_PROJECT }))
+    );
+    // Without the header, the plan is read.
+    assert_eq!(
+        answer(
+            &app,
+            Method::POST,
+            count,
+            &[("apikey", &key)],
+            Some(json!({}))
+        )
+        .await?,
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Plan ID is invalid" })
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn what_the_database_said_is_kept_from_the_answer() -> Result<(), Box<dyn Error>> {
     let (auth, member) = identities()?;
     let exec = Arc::new(InMemoryPgExecutor::new());

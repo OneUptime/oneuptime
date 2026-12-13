@@ -10,7 +10,9 @@
 //! 4. User JWT (`user-token` cookie -> `Authorization: Bearer` -> anonymous `Public`),
 //!    project existence (`405`), blocked project (`403`), and SSO checks (`406`)
 //!
-//! Then the plan the request is held to (`CommonAPI.getDatabaseCommonInteractionProps`).
+//! Then `CommonAPI.getDatabaseCommonInteractionProps`: a request a middleware put in a project
+//! (a project API key's own) that still asks across projects with `is-multi-tenant-query` is
+//! refused (`400`), and the plan the request is held to is read.
 //!
 //! Node answers a refusal in one of two ways ([`RefusedBy`]): `UserMiddleware` and
 //! `McpDelegationAuthorization` answer their own (`Response.sendErrorResponse`, `message`);
@@ -365,6 +367,13 @@ fn is_multi_tenant_header(headers: &HeaderMap) -> bool {
     node_header(headers, HEADER_MULTI_TENANT).is_some_and(|v| !v.is_empty())
 }
 
+/// Whether the request still asks across the caller's projects once the middleware is done with
+/// it, as `CommonAPI` reads it (`MultiTenantQuery.isRequested`). `McpDelegationAuthorization`
+/// drops the header from the request it takes: an MCP client's request is for one project.
+fn asks_across_projects(headers: &HeaderMap) -> bool {
+    is_multi_tenant_header(headers) && node_header(headers, HEADER_MCP_DELEGATION).is_none()
+}
+
 /// The request's ID, when the `X-Request-Id` it came with is one OneUptime keeps (`RequestId`).
 pub(crate) fn extract_request_id(headers: &HeaderMap) -> Option<String> {
     node_header(headers, HEADER_REQUEST_ID).filter(|id| is_valid_request_id(id))
@@ -444,12 +453,21 @@ pub async fn authenticate_request(
 
 /// [`authenticate_request`], with who answers a refusal as Node answers it: the middleware
 /// (`UserMiddleware.getUserMiddleware`), then `CommonAPI.getDatabaseCommonInteractionProps`,
-/// which reads the project of a request made by no one and the plan the request is held to.
+/// which refuses a request in a project that still asks across projects, and reads the project
+/// of a request made by no one and the plan the request is held to.
 pub async fn resolve_caller(
     resolver: &dyn AuthResolver,
     input: &AuthRequestInput,
 ) -> Result<InteractionProps, AuthRefusal> {
     let mut props = identify(resolver, input, Through::CommonApi).await?;
+    // In one project, or across the caller's projects: never both (`MultiTenantQuery`). The
+    // middleware refused a project the request names; `CommonAPI` refuses one a middleware gave
+    // it (a project API key's own), before anything is read for it.
+    if props.tenant_id.is_some() && asks_across_projects(&input.headers) {
+        return Err(AuthRefusal::by_error_handler(DbError::BadData(
+            WITH_PROJECT_MESSAGE.to_string(),
+        )));
+    }
     // The plan the request is held to (`CommonAPI.getDatabaseCommonInteractionProps`): its
     // project's, for everyone in a project but OneUptime itself and a server admin, whom no plan
     // holds. One that cannot be told refuses the request; it never reads as every plan.
@@ -673,6 +691,8 @@ async fn authenticate_api_key(
             // (`if (apiKeyRow.name)`).
             let name = Some(api_key_name).filter(|name| !name.is_empty());
             let mut props = InteractionProps::for_api_key(&project_id, &api_key_id, name);
+            // The request is in the key's project. Node leaves the header on it, and `CommonAPI`
+            // refuses the two together (`resolve_caller`); the middleware alone never asks.
             props.is_multi_tenant_request = false;
             props.is_read_only_credential = is_read_only;
             props.user_global_access_permission = Some(UserGlobalAccessPermission {
@@ -2321,6 +2341,78 @@ mod tests {
         .await?;
         assert!(!empty.is_multi_tenant_request);
         assert!(empty.user_tenant_access_permission.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_an_api_key_puts_in_its_project_cannot_ask_across_projects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let with_project = Some(AuthRefusal::by_error_handler(DbError::BadData(
+            WITH_PROJECT_MESSAGE.to_string(),
+        )));
+
+        // A project API key puts the request in its own project and leaves the header on it
+        // (`ProjectMiddleware`): CommonAPI refuses the two together, whatever the header says.
+        // The middleware alone lets the request through, in the key's project.
+        for value in ["true", "false"] {
+            let key_across = request(&[
+                (HEADER_API_KEY, HeaderValue::from_static(K1)),
+                (HEADER_MULTI_TENANT, HeaderValue::from_static(value)),
+            ]);
+            assert_eq!(
+                resolve_caller(&resolver, &key_across).await.err(),
+                with_project,
+                "{value}"
+            );
+            let props = resolve_user_middleware(&resolver, &key_across)
+                .await
+                .ok()
+                .ok_or("the middleware refused the key")?;
+            assert_eq!(props.tenant_id.as_deref(), Some(P1), "{value}");
+            assert!(!props.is_multi_tenant_request, "{value}");
+        }
+        // An empty header asks nothing.
+        let empty = request(&[
+            (HEADER_API_KEY, HeaderValue::from_static(K1)),
+            (HEADER_MULTI_TENANT, HeaderValue::from_static("")),
+        ]);
+        let props = authenticate_request(&resolver, &empty).await?;
+        assert_eq!(props.tenant_id.as_deref(), Some(P1));
+
+        // The master API key puts the request in no project: it asks across projects.
+        let master_across = request(&[
+            (HEADER_API_KEY, HeaderValue::from_static(MK)),
+            (HEADER_MULTI_TENANT, HeaderValue::from_static("true")),
+        ]);
+        let props = authenticate_request(&resolver, &master_across).await?;
+        assert!(props.is_master_admin);
+        assert!(props.is_multi_tenant_request);
+        assert_eq!(props.tenant_id, None);
+
+        // An MCP client's request is for its grant's project alone: `McpDelegationAuthorization`
+        // drops the header, so the request asks nothing across projects and is let in.
+        resolver.add_mcp_token(
+            "mcp-across",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777777".into(),
+                client_id: "claude".into(),
+                client_name: "Claude Desktop".into(),
+                user_id: U1.into(),
+                project_id: P1.into(),
+                can_write: true,
+            },
+        );
+        let mcp_across = request(&[
+            (
+                HEADER_MCP_DELEGATION,
+                HeaderValue::from_static("mcp-across"),
+            ),
+            (HEADER_MULTI_TENANT, HeaderValue::from_static("true")),
+        ]);
+        let props = authenticate_request(&resolver, &mcp_across).await?;
+        assert_eq!(props.tenant_id.as_deref(), Some(P1));
+        assert!(!props.is_multi_tenant_request);
         Ok(())
     }
 

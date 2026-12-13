@@ -2027,7 +2027,7 @@ async fn base_api_auth_rejects_tenant_plus_multi_tenant_header(
 async fn auth_rejects_tenant_plus_multi_tenant_header(
     ids: &dyn Identities,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let Harness { app, .. } = harness(ids).await?;
+    let Harness { app, key, .. } = harness(ids).await?;
     let (st, _) = req_json(
         &app,
         Method::POST,
@@ -2037,6 +2037,23 @@ async fn auth_rejects_tenant_plus_multi_tenant_header(
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // A project API key puts the request in its own project: with the header as well, CommonAPI
+    // refuses it through next(err).
+    let (st, body) = req_json(
+        &app,
+        Method::POST,
+        "/api/incident/count",
+        &[("apikey", &key), ("is-multi-tenant-query", "true")],
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("A request is made in one project")),
+        "{body}"
+    );
     Ok(())
 }
 
