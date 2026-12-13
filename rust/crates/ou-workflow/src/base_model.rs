@@ -49,6 +49,7 @@ use crate::components::{
     ComponentDescriptor, ComponentRunOutcome, PRIVATE_RECORD_TABLES,
 };
 use crate::js;
+use crate::principal::RunPrincipal;
 use crate::types::WorkflowError;
 
 /// The most records a step reads or writes (`LIMIT_PER_PROJECT`).
@@ -592,12 +593,12 @@ fn by_id(id: Value) -> Map<String, Value> {
 async fn page_ids(
     store: &dyn BaseModelStore,
     table: Table,
-    project_id: &str,
+    principal: &RunPrincipal,
     query: &Map<String, Value>,
     page: Page,
 ) -> Result<Vec<Value>, StepError> {
     let found = store
-        .find_many(table.name(), project_id, query, page.end())
+        .find_many(table.name(), principal, query, page.end())
         .await
         .map_err(store_failed)?;
     Ok(found
@@ -612,9 +613,10 @@ async fn find(
     table: Table,
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
-    project_id: &str,
+    principal: &RunPrincipal,
     logs: &mut Vec<String>,
 ) -> Result<Value, StepError> {
+    let project_id = principal.project_id.as_str();
     let query = read_query(args, table, project_id)?;
     let select = read_select(args)?;
     let numbers = many.then(|| PageNumbers::read(args, logs));
@@ -626,7 +628,7 @@ async fn find(
         None => Page::FIRST,
     };
     let found = store
-        .find_many(table.name(), project_id, &query, page.end())
+        .find_many(table.name(), principal, &query, page.end())
         .await
         .map_err(store_failed)?;
     let mut models = found
@@ -644,15 +646,16 @@ async fn create_one(
     table: Table,
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
-    project_id: &str,
+    principal: &RunPrincipal,
     logs: &mut Vec<String>,
 ) -> Result<Value, StepError> {
+    let project_id = principal.project_id.as_str();
     let fields = read_record(args, "json", "JSON Object")?;
     log_unknown_columns(&fields, table, "", logs);
     let created = store
         .create_one(
             table.name(),
-            project_id,
+            principal,
             record_to_create(fields, table, project_id),
         )
         .await
@@ -664,9 +667,10 @@ async fn create_many(
     table: Table,
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
-    project_id: &str,
+    principal: &RunPrincipal,
     logs: &mut Vec<String>,
 ) -> Result<Value, StepError> {
+    let project_id = principal.project_id.as_str();
     let Some(list) = args.get("json-array").filter(|list| js::is_truthy(list)) else {
         return Err(StepError::Refused("json-array is undefined.".to_string()));
     };
@@ -687,7 +691,7 @@ async fn create_many(
         let created = store
             .create_one(
                 table.name(),
-                project_id,
+                principal,
                 record_to_create(fields, table, project_id),
             )
             .await
@@ -702,18 +706,19 @@ async fn update(
     table: Table,
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
-    project_id: &str,
+    principal: &RunPrincipal,
     logs: &mut Vec<String>,
 ) -> Result<Value, StepError> {
+    let project_id = principal.project_id.as_str();
     let data = read_record(args, "data", "Data (JSON Object)")?;
     let data = without_tenant_column(normalize_keys(data, table), table);
     let query = read_query(args, table, project_id)?;
     let updated = if many {
         let page = PageNumbers::read(args, logs).page()?;
         let mut updated = 0;
-        for id in page_ids(store, table, project_id, &query, page).await? {
+        for id in page_ids(store, table, principal, &query, page).await? {
             updated += store
-                .update_many(table.name(), project_id, &by_id(id), &data, 1)
+                .update_many(table.name(), principal, &by_id(id), &data, 1)
                 .await
                 .map_err(store_failed)?
                 .len();
@@ -721,7 +726,7 @@ async fn update(
         updated
     } else {
         store
-            .update_many(table.name(), project_id, &query, &data, 1)
+            .update_many(table.name(), principal, &query, &data, 1)
             .await
             .map_err(store_failed)?
             .len()
@@ -738,23 +743,24 @@ async fn delete(
     table: Table,
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
-    project_id: &str,
+    principal: &RunPrincipal,
     logs: &mut Vec<String>,
 ) -> Result<Value, StepError> {
+    let project_id = principal.project_id.as_str();
     let query = read_query(args, table, project_id)?;
     let deleted = if many {
         let page = PageNumbers::read(args, logs).page()?;
         let mut deleted = 0;
-        for id in page_ids(store, table, project_id, &query, page).await? {
+        for id in page_ids(store, table, principal, &query, page).await? {
             deleted += store
-                .delete_many(table.name(), project_id, &by_id(id), 1)
+                .delete_many(table.name(), principal, &by_id(id), 1)
                 .await
                 .map_err(store_failed)?;
         }
         deleted
     } else {
         store
-            .delete_many(table.name(), project_id, &query, 1)
+            .delete_many(table.name(), principal, &query, 1)
             .await
             .map_err(store_failed)?
     };
@@ -770,18 +776,18 @@ async fn run_step(
     table: Table,
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
-    project_id: &str,
+    principal: &RunPrincipal,
     logs: &mut Vec<String>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let result = match step {
-        Step::FindOne => find(false, table, args, store, project_id, logs).await,
-        Step::FindMany => find(true, table, args, store, project_id, logs).await,
-        Step::CreateOne => create_one(table, args, store, project_id, logs).await,
-        Step::CreateMany => create_many(table, args, store, project_id, logs).await,
-        Step::UpdateOne => update(false, table, args, store, project_id, logs).await,
-        Step::UpdateMany => update(true, table, args, store, project_id, logs).await,
-        Step::DeleteOne => delete(false, table, args, store, project_id, logs).await,
-        Step::DeleteMany => delete(true, table, args, store, project_id, logs).await,
+        Step::FindOne => find(false, table, args, store, principal, logs).await,
+        Step::FindMany => find(true, table, args, store, principal, logs).await,
+        Step::CreateOne => create_one(table, args, store, principal, logs).await,
+        Step::CreateMany => create_many(table, args, store, principal, logs).await,
+        Step::UpdateOne => update(false, table, args, store, principal, logs).await,
+        Step::UpdateMany => update(true, table, args, store, principal, logs).await,
+        Step::DeleteOne => delete(false, table, args, store, principal, logs).await,
+        Step::DeleteMany => delete(true, table, args, store, principal, logs).await,
     };
     match result {
         Ok(values) => Ok(ComponentRunOutcome::ok("success", values)),
@@ -880,7 +886,7 @@ async fn run_trigger(
     table: Table,
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
-    project_id: &str,
+    principal: &RunPrincipal,
     logs: &mut Vec<String>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let what_happened = if create_or_update {
@@ -937,7 +943,7 @@ async fn run_trigger(
                 .collect();
             let select = normalize_keys(select, table);
             let found = store
-                .find_many(table.name(), project_id, &by_id(json!(id)), 1)
+                .find_many(table.name(), principal, &by_id(json!(id)), 1)
                 .await?;
             let Some(record) = found.into_iter().next() else {
                 let not_found = if PRIVATE_RECORD_TABLES.contains(&table.name()) {
@@ -968,19 +974,19 @@ pub(crate) async fn run_base_model_component(
     table_name: &str,
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
-    project_id: &str,
+    principal: &RunPrincipal,
     logs: &mut Vec<String>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let table = Table::find(table_name);
     match table.and_then(|table| Action::of(component_id, table).map(|action| (table, action))) {
         Some((table, Action::Step(step))) => {
-            run_step(step, table, args, store, project_id, logs).await
+            run_step(step, table, args, store, principal, logs).await
         }
         Some((table, Action::Trigger)) => {
-            run_trigger(false, table, args, store, project_id, logs).await
+            run_trigger(false, table, args, store, principal, logs).await
         }
         Some((table, Action::CreateOrUpdateTrigger)) => {
-            run_trigger(true, table, args, store, project_id, logs).await
+            run_trigger(true, table, args, store, principal, logs).await
         }
         None => Err(WorkflowError::BadData(format!(
             "Unsupported BaseModel component action: {component_id}"
@@ -1170,6 +1176,15 @@ mod tests {
     const PROJECT: &str = "00000000-0000-0000-0000-0000000000a1";
     const OTHER_PROJECT: &str = "00000000-0000-0000-0000-0000000000b2";
 
+    /// A run of a workflow in `project`, with the default permissions.
+    fn principal(project: &str) -> RunPrincipal {
+        RunPrincipal {
+            project_id: project.to_string(),
+            workflow_id: "wf-1".to_string(),
+            ..RunPrincipal::default()
+        }
+    }
+
     fn uid(n: u32) -> String {
         format!("00000000-0000-0000-0000-{n:012}")
     }
@@ -1260,7 +1275,7 @@ mod tests {
             table,
             &object(args),
             store,
-            PROJECT,
+            &principal(PROJECT),
             &mut logs,
         )
         .await;
@@ -1278,11 +1293,11 @@ mod tests {
     /// The labels the store shows in the run's project and in the other.
     async fn rows(store: &dyn BaseModelStore) -> Result<Vec<Value>, WorkflowError> {
         let mut rows = store
-            .find_many("Label", PROJECT, &Map::new(), usize::MAX)
+            .find_many("Label", &principal(PROJECT), &Map::new(), usize::MAX)
             .await?;
         rows.extend(
             store
-                .find_many("Label", OTHER_PROJECT, &Map::new(), usize::MAX)
+                .find_many("Label", &principal(OTHER_PROJECT), &Map::new(), usize::MAX)
                 .await?,
         );
         Ok(rows)
@@ -1305,7 +1320,7 @@ mod tests {
         async fn create_one(
             &self,
             _: &str,
-            _: &str,
+            _: &RunPrincipal,
             _: Map<String, Value>,
         ) -> Result<Value, WorkflowError> {
             Err(broken())
@@ -1314,7 +1329,7 @@ mod tests {
         async fn find_many(
             &self,
             _: &str,
-            _: &str,
+            _: &RunPrincipal,
             _: &Map<String, Value>,
             _: usize,
         ) -> Result<Vec<Value>, WorkflowError> {
@@ -1324,7 +1339,7 @@ mod tests {
         async fn update_many(
             &self,
             _: &str,
-            _: &str,
+            _: &RunPrincipal,
             _: &Map<String, Value>,
             _: &Map<String, Value>,
             _: usize,
@@ -1335,7 +1350,7 @@ mod tests {
         async fn delete_many(
             &self,
             _: &str,
-            _: &str,
+            _: &RunPrincipal,
             _: &Map<String, Value>,
             _: usize,
         ) -> Result<usize, WorkflowError> {
@@ -1513,7 +1528,7 @@ mod tests {
                 table,
                 &Map::new(),
                 &store,
-                PROJECT,
+                &principal(PROJECT),
                 &mut logs,
             )
             .await;
@@ -1747,7 +1762,7 @@ mod tests {
         assert_eq!(outcome, error_port(&refusal));
         assert_eq!(logs, failed_log(&refusal));
         let incidents = store
-            .find_many("Incident", PROJECT, &Map::new(), 10)
+            .find_many("Incident", &principal(PROJECT), &Map::new(), 10)
             .await?;
         assert_eq!(
             incidents,
@@ -2765,29 +2780,37 @@ mod tests {
     {
         let store = mixed_store();
         let name_a = object(json!({ "name": "a" }));
-        let found = store.find_many("Label", PROJECT, &name_a, 10).await?;
+        let found = store
+            .find_many("Label", &principal(PROJECT), &name_a, 10)
+            .await?;
         assert_eq!(found, [label(1, "a"), label(3, "a")]);
         assert_eq!(
-            ids(&store.find_many("Label", PROJECT, &name_a, 1).await?),
+            ids(&store
+                .find_many("Label", &principal(PROJECT), &name_a, 1)
+                .await?),
             [json!(uid(1))]
         );
         let by_alias = object(json!({ "id": uid(2) }));
         assert_eq!(
-            ids(&store.find_many("Label", PROJECT, &by_alias, 10).await?),
+            ids(&store
+                .find_many("Label", &principal(PROJECT), &by_alias, 10)
+                .await?),
             [json!(uid(2))]
         );
         let nothing = object(json!({ "color": "red" }));
         assert!(store
-            .find_many("Label", PROJECT, &nothing, 10)
+            .find_many("Label", &principal(PROJECT), &nothing, 10)
             .await?
             .is_empty());
         assert_eq!(
-            ids(&store.find_many("Monitor", PROJECT, &name_a, 10).await?),
+            ids(&store
+                .find_many("Monitor", &principal(PROJECT), &name_a, 10)
+                .await?),
             [json!(uid(7))]
         );
         assert_eq!(
             ids(&store
-                .find_many("Label", OTHER_PROJECT, &Map::new(), 10)
+                .find_many("Label", &principal(OTHER_PROJECT), &Map::new(), 10)
                 .await?),
             [json!(uid(4))]
         );
@@ -2806,7 +2829,7 @@ mod tests {
         let created = store
             .create_one(
                 "Label",
-                PROJECT,
+                &principal(PROJECT),
                 object(json!({ "name": "new", "projectId": OTHER_PROJECT })),
             )
             .await?;
@@ -2819,7 +2842,7 @@ mod tests {
         let kept = store
             .create_one(
                 "Label",
-                PROJECT,
+                &principal(PROJECT),
                 object(json!({ "_id": uid(1), "isPrivate": true })),
             )
             .await?;
@@ -2831,7 +2854,11 @@ mod tests {
 
         // A private incident is refused, an open one is not.
         let refused = store
-            .create_one("Incident", PROJECT, object(json!({ "isPrivate": true })))
+            .create_one(
+                "Incident",
+                &principal(PROJECT),
+                object(json!({ "isPrivate": true })),
+            )
             .await;
         assert_eq!(
             refused.map_err(|err| err.to_string()),
@@ -2840,7 +2867,7 @@ mod tests {
         let open = store
             .create_one(
                 "Incident",
-                PROJECT,
+                &principal(PROJECT),
                 object(json!({ "_id": uid(2), "isPrivate": false })),
             )
             .await?;
@@ -2857,13 +2884,13 @@ mod tests {
         let data =
             object(json!({ "description": "new", "_id": uid(9), "projectId": OTHER_PROJECT }));
         let updated = store
-            .update_many("Label", PROJECT, &name_a, &data, 1)
+            .update_many("Label", &principal(PROJECT), &name_a, &data, 1)
             .await?;
         let mut first = label(1, "a");
         first["description"] = json!("new");
         assert_eq!(updated, [first.clone()]);
         let updated = store
-            .update_many("Label", PROJECT, &name_a, &data, 10)
+            .update_many("Label", &principal(PROJECT), &name_a, &data, 10)
             .await?;
         let mut third = label(3, "a");
         third["description"] = json!("new");
@@ -2875,7 +2902,9 @@ mod tests {
             rows(&store).await?,
             [first, label(2, "b"), third, label(6, "c"), other]
         );
-        let monitors = store.find_many("Monitor", PROJECT, &Map::new(), 10).await?;
+        let monitors = store
+            .find_many("Monitor", &principal(PROJECT), &Map::new(), 10)
+            .await?;
         assert_eq!(
             monitors,
             [json!({ "_id": uid(7), "projectId": PROJECT, "name": "a" })]
@@ -2888,17 +2917,26 @@ mod tests {
     ) -> Result<(), WorkflowError> {
         let store = mixed_store();
         let name_a = object(json!({ "name": "a" }));
-        assert_eq!(store.delete_many("Label", PROJECT, &name_a, 1).await?, 1);
         assert_eq!(
-            store.delete_many("Label", PROJECT, &Map::new(), 10).await?,
+            store
+                .delete_many("Label", &principal(PROJECT), &name_a, 1)
+                .await?,
+            1
+        );
+        assert_eq!(
+            store
+                .delete_many("Label", &principal(PROJECT), &Map::new(), 10)
+                .await?,
             3
         );
         assert!(store
-            .find_many("Label", PROJECT, &Map::new(), 10)
+            .find_many("Label", &principal(PROJECT), &Map::new(), 10)
             .await?
             .is_empty());
         assert_eq!(
-            store.delete_many("Label", PROJECT, &Map::new(), 10).await?,
+            store
+                .delete_many("Label", &principal(PROJECT), &Map::new(), 10)
+                .await?,
             0
         );
         assert!(store.is_private_record("Label", &uid(5)).await);
@@ -2906,7 +2944,7 @@ mod tests {
         assert_eq!(rows(&store).await?.len(), 1);
         assert_eq!(
             store
-                .find_many("Monitor", PROJECT, &Map::new(), 10)
+                .find_many("Monitor", &principal(PROJECT), &Map::new(), 10)
                 .await?
                 .len(),
             1

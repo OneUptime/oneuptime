@@ -9,6 +9,7 @@ use ou_workflow::engine::{
     WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE, WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE,
     WORKFLOW_TURNED_OFF_MESSAGE,
 };
+use ou_workflow::principal::RunPrincipal;
 use ou_workflow::{
     default_dns_lookup, ApprovalStore, BaseModelStore, ChildWorkflowInvoker, ComponentRegistry,
     ComponentRunContext, ExecuteWorkflowRequest, InMemoryBaseModelStore, InMemoryWorkflowQueue,
@@ -339,6 +340,7 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
     let mut logs = Vec::new();
     let policy = ou_http_kit::SsrfPolicy::default();
     let runner = ou_sandbox::SandboxRunner::new();
+    let principal = RunPrincipal::default();
     let mut ctx = ComponentRunContext {
         project_id: "project",
         workflow_id: "unknown",
@@ -352,6 +354,7 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
         dns_lookup: default_dns_lookup(),
         sandbox_http_bridge: None,
         sandbox_runner: &runner,
+        principal: &principal,
         model_store: Arc::new(InMemoryBaseModelStore::default()),
         approval_store: Arc::new(ApprovalStore::default()),
         integration_backend: Arc::new(RecordingIntegrationBackend::default()),
@@ -1480,7 +1483,7 @@ impl BaseModelStore for TimedOutDatabase {
     async fn create_one(
         &self,
         _: &str,
-        _: &str,
+        _: &RunPrincipal,
         _: Map<String, Value>,
     ) -> Result<Value, WorkflowError> {
         Ok(json!({}))
@@ -1488,7 +1491,7 @@ impl BaseModelStore for TimedOutDatabase {
     async fn find_many(
         &self,
         _: &str,
-        _: &str,
+        _: &RunPrincipal,
         _: &Map<String, Value>,
         _: usize,
     ) -> Result<Vec<Value>, WorkflowError> {
@@ -1499,7 +1502,7 @@ impl BaseModelStore for TimedOutDatabase {
     async fn update_many(
         &self,
         _: &str,
-        _: &str,
+        _: &RunPrincipal,
         _: &Map<String, Value>,
         _: &Map<String, Value>,
         _: usize,
@@ -1509,7 +1512,7 @@ impl BaseModelStore for TimedOutDatabase {
     async fn delete_many(
         &self,
         _: &str,
-        _: &str,
+        _: &RunPrincipal,
         _: &Map<String, Value>,
         _: usize,
     ) -> Result<usize, WorkflowError> {

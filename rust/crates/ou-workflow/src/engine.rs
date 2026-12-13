@@ -21,6 +21,7 @@ use crate::components::{
     BaseModelStore, ChildWorkflowInvoker, ComponentDescriptor, ComponentRegistry,
     ComponentRunContext, InMemoryBaseModelStore, IntegrationBackend, RecordingIntegrationBackend,
 };
+use crate::principal::RunPrincipal;
 use crate::redaction::{
     cap_workflow_logs_text, get_secret_values_for_redaction, get_secret_workflow_variable_values,
     redact_secrets_from_json, redact_secrets_from_string, redact_sensitive_fields, SensitiveValues,
@@ -823,6 +824,16 @@ impl WorkflowEngine {
             queue: Arc::clone(&self.queue),
         });
 
+        // Who its steps act as. What a workflow given more than the default acts with is
+        // checked against its giver when the run starts; until then it acts with nothing more.
+        let principal = RunPrincipal {
+            project_id: workflow.project_id.clone(),
+            workflow_id: workflow.id.clone(),
+            workflow_name: Some(workflow.name.clone()),
+            run_as: workflow.run_as.clone(),
+            ..RunPrincipal::default()
+        };
+
         let mut suspended = false;
 
         // Main FIFO BFS DAG loop
@@ -980,6 +991,7 @@ impl WorkflowEngine {
                     dns_lookup: Arc::clone(&self.dns_lookup),
                     sandbox_http_bridge: self.sandbox_http_bridge.clone(),
                     sandbox_runner: &self.sandbox_runner,
+                    principal: &principal,
                     model_store: Arc::clone(&self.model_store),
                     approval_store: Arc::clone(&self.approval_store),
                     integration_backend: Arc::clone(&self.integration_backend),
