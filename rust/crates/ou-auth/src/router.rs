@@ -1298,6 +1298,7 @@ async fn handle_signup(
     };
 
     if state.config.is_billing_enabled {
+        assert_fits_an_account(data, ColumnRefusal::BeforeAnswer)?;
         let after_answer = state.after_answer.clone();
         after_answer.run(async move {
             let acted = act_on_address(&state, &account).await;
@@ -1312,8 +1313,69 @@ async fn handle_signup(
             "User with this email already exists.".to_string(),
         ));
     }
+    assert_fits_an_account(data, ColumnRefusal::AtCreate)?;
     let user = create_account(&state, &account, true).await?;
     sign_up_answer(&state, &user, &headers).await
+}
+
+/// The account columns a sign-up's form may fill that hold text of a bounded
+/// length, in the account table's order, with the name Node's refusal gives
+/// each and its length (`SIGNUP_USER_COLUMNS`, `getMaxLengthFromTableColumnType`).
+const SIGN_UP_COLUMN_LENGTHS: [(&str, &str, usize); 19] = [
+    ("name", "name", 50),
+    ("email", "Email", 100),
+    ("companyName", "companyName", 100),
+    ("jobRole", "jobRole", 100),
+    ("companySize", "companySize", 100),
+    ("referral", "referral", 100),
+    ("companyPhoneNumber", "Phone Number", 30),
+    ("utmSource", "utmSource", 500),
+    ("utmMedium", "utmMedium", 500),
+    ("utmCampaign", "utmCampaign", 500),
+    ("utmTerm", "utmTerm", 500),
+    ("utmContent", "utmContent", 500),
+    ("utmId", "utmId", 500),
+    ("utmSourcePlatform", "utmSourcePlatform", 500),
+    ("utmCreativeFormat", "utmCreativeFormat", 500),
+    ("utmMarketingTactic", "utmMarketingTactic", 500),
+    ("gadSource", "Google Ads Source", 500),
+    ("gadCampaignId", "Google Ads Campaign ID", 500),
+    ("utmUrl", "utmUrl", 500),
+];
+
+/// Whose words refuse a value longer than its column.
+#[derive(Clone, Copy)]
+enum ColumnRefusal {
+    /// `EmailProvedSignUp.assertFitsAnAccount`'s, before a sign-up's
+    /// answer: the account is made only after it, alike for every address.
+    BeforeAnswer,
+    /// The create's own (`DatabaseService.checkMaxLengthOfFields`), on a
+    /// server whose sign-up makes the account at once.
+    AtCreate,
+}
+
+/// What creating the account would refuse the form for: a value longer
+/// than its column. Lengths are counted as JavaScript counts them, in
+/// UTF-16 units.
+fn assert_fits_an_account(data: &Value, refusal: ColumnRefusal) -> Result<(), AuthError> {
+    for (column, title, max_length) in SIGN_UP_COLUMN_LENGTHS {
+        let text = match &data[column] {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            typed => text_of(typed, "value").to_string(),
+        };
+        if text.encode_utf16().count() > max_length {
+            return Err(AuthError::BadData(match refusal {
+                ColumnRefusal::BeforeAnswer => format!(
+                    "{title} can be at most {max_length} characters long. Shorten it and try again."
+                ),
+                ColumnRefusal::AtCreate => {
+                    format!("{column} length cannot be more than {max_length} characters")
+                }
+            }));
+        }
+    }
+    Ok(())
 }
 
 /// What a sign-up asks for: the account's address, name and password, and

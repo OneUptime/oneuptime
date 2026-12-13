@@ -219,6 +219,112 @@ async fn a_self_hosted_server_still_signs_a_new_account_in_at_once() -> TestResu
     Ok(())
 }
 
+/// A sign-up form with `extra` filled in too.
+fn sign_up_with(email: &str, extra: Value) -> Value {
+    let mut body = sign_up(email);
+    if let (Some(data), Some(extra)) = (body["data"].as_object_mut(), extra.as_object()) {
+        data.extend(extra.clone());
+    }
+    body
+}
+
+/// What Node's `assertFitsAnAccount` gave for these forms: each value is
+/// held to its account column, counted in UTF-16 units, in the account
+/// table's order.
+async fn a_value_longer_than_its_column_is_refused_before_the_answer() -> TestResult {
+    let app = App::cloud()?;
+    let refusal = |title: &str, max: usize| {
+        let text =
+            format!("{title} can be at most {max} characters long. Shorten it and try again.");
+        (StatusCode::BAD_REQUEST, message(&text))
+    };
+    let emoji = "\u{1F600}";
+    let refused = [
+        (json!({ "name": "a".repeat(51) }), refusal("name", 50)),
+        (json!({ "name": emoji.repeat(26) }), refusal("name", 50)),
+        (
+            json!({ "name": { "_type": "Name", "value": "a".repeat(51) } }),
+            refusal("name", 50),
+        ),
+        (
+            json!({ "companyName": "c".repeat(101) }),
+            refusal("companyName", 100),
+        ),
+        (
+            json!({ "companyName": "c".repeat(101), "name": "a".repeat(51) }),
+            refusal("name", 50),
+        ),
+        (
+            json!({ "jobRole": "j".repeat(101) }),
+            refusal("jobRole", 100),
+        ),
+        (
+            json!({ "companySize": "s".repeat(101) }),
+            refusal("companySize", 100),
+        ),
+        (
+            json!({ "referral": "r".repeat(101) }),
+            refusal("referral", 100),
+        ),
+        (
+            json!({ "companyPhoneNumber": "1".repeat(31) }),
+            refusal("Phone Number", 30),
+        ),
+        (
+            json!({ "gadSource": "g".repeat(501) }),
+            refusal("Google Ads Source", 500),
+        ),
+        (json!({ "utmUrl": "u".repeat(501) }), refusal("utmUrl", 500)),
+        (
+            json!({ "utmSource": "u".repeat(501) }),
+            refusal("utmSource", 500),
+        ),
+    ];
+    // Each at its own address: an address may only sign up so often.
+    for (n, (extra, refusal)) in refused.into_iter().enumerate() {
+        let body = sign_up_with(&format!("grace{n}@example.com"), extra.clone());
+        let (status, _, answer) = app.post("/api/identity/signup", body).await?;
+        assert_eq!((status, answer), refusal, "{extra}");
+    }
+    assert!(app.outbox().await?.is_empty());
+    let fits = [
+        json!({ "name": "a".repeat(50) }),
+        json!({ "name": emoji.repeat(25) }),
+        json!({ "somethingElse": "x".repeat(501) }),
+        json!({ "companyName": 12345 }),
+        json!({ "companyName": null }),
+        json!({ "companyName": 1e101 }),
+        json!({ "companyPhoneNumber": "1".repeat(30) }),
+    ];
+    let checking = json!({ "_miscData": { "emailVerificationRequired": true } });
+    for (n, extra) in fits.into_iter().enumerate() {
+        let body = sign_up_with(&format!("ada{n}@example.com"), extra.clone());
+        let (status, _, answer) = app.post("/api/identity/signup", body).await?;
+        assert_eq!(
+            (status, answer),
+            (StatusCode::OK, checking.clone()),
+            "{extra}"
+        );
+    }
+    Ok(())
+}
+
+/// A server that makes the account at once refuses it in the create's
+/// words, and makes nothing.
+async fn a_value_longer_than_its_column_makes_no_account() -> TestResult {
+    let app = App::new()?;
+    let body = sign_up_with("ada@example.com", json!({ "name": "a".repeat(51) }));
+    let (status, _, answer) = app.post("/api/identity/signup", body).await?;
+    let refused = message("name length cannot be more than 50 characters");
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
+    assert!(app
+        .store
+        .find_user_by_email("ada@example.com")
+        .await?
+        .is_none());
+    Ok(())
+}
+
 async fn a_verification_link_works_while_it_is_live_and_for_its_account() -> TestResult {
     let app = App::cloud()?;
     let mut account = user("ada@example.com", &password())?;
@@ -386,6 +492,8 @@ ou_auth::twin_tests!(
     a_taken_address_is_told_someone_tried_to_sign_up_with_it,
     an_unclaimed_account_gets_its_link_to_finish_setting_up,
     a_self_hosted_server_still_signs_a_new_account_in_at_once,
+    a_value_longer_than_its_column_is_refused_before_the_answer,
+    a_value_longer_than_its_column_makes_no_account,
     a_verification_link_works_while_it_is_live_and_for_its_account,
     signing_in_before_verifying_mails_a_fresh_link,
     a_link_is_resent_for_no_address_alone,
