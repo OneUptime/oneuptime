@@ -12,7 +12,10 @@
 //! and the plans below. Each test here asks `PgAuthResolver` the same of the same rows. Last,
 //! the run made the writes that change someone's permissions (`TeamMemberService.refreshTokens`
 //! after memberships ended, `AccessTokenService.invalidateUserTenantAccessPermissions` after a
-//! team's permissions changed), and kept what Valkey held and what was published after each.
+//! team's permissions changed), and kept what Valkey held and what was published after each;
+//! then the writes that change access otherwise (`accessWrites`: a sign-out, an account blocked,
+//! made a master admin and deleted, a project blocked, sign-in rules, the master API key,
+//! session lengths, many sessions ended at once), and kept what each published.
 //!
 //! The tokens Node signed are kept in parts (header, payload, MAC) and joined here; the tokens
 //! the fixture only describes are built here as Node's run built them, and checked against the
@@ -34,10 +37,11 @@ use ou_base_api::session_token::{
 };
 use ou_base_api::signing_key::is_well_formed_installation_key;
 use ou_base_api::{
-    authenticate_request, AuthClock, AuthRequestInput, AuthResolver, PgAuthResolver,
-    PgAuthSettings, ResolvedApiKey, SsoCheckStatus, SubscriptionPlan, ACCESS_CHANGES_CHANNEL,
+    authenticate_request, AccessChange, AccessChangeAnnouncer, AuthClock, AuthRequestInput,
+    AuthResolver, PgAuthResolver, PgAuthSettings, ProjectAuthState, ResolvedApiKey, SsoCheckStatus,
+    SubscriptionPlan, ACCESS_CHANGES_CHANNEL,
 };
-use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, PubSubBackend};
+use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_db_pg::{DbError, InteractionProps, UserPermission, UserType};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
@@ -545,6 +549,30 @@ async fn accounts_and_projects_stand_as_node_says() -> TestResult {
         .ok_or("the server's rule")?;
     for case in list(&answers, "projects")? {
         let project_id = text(case, "projectId")?;
+        // The plan a request in the project is held to (`ProjectService.getCurrentPlan`), or
+        // Node's refusal when it cannot be told.
+        let plan = &case["currentPlan"];
+        let read = resolver.get_current_plan(project_id).await;
+        match plan.get("error") {
+            Some(error) => {
+                assert_eq!(error["kind"], json!("BadDataException"), "{project_id}");
+                let refused = read.err().ok_or("let in")?;
+                assert!(matches!(refused, DbError::BadData(_)), "{refused:?}");
+                assert_eq!(
+                    json!({ "code": refused.http_status(), "message": refused.to_string() }),
+                    json!({ "code": error["code"], "message": error["message"] }),
+                    "{project_id}"
+                );
+            }
+            None => {
+                let read = read?.ok_or("no plan read")?;
+                assert_eq!(
+                    json!({ "plan": read.plan.as_str(), "isSubscriptionUnpaid": read.is_subscription_unpaid }),
+                    plan["ok"],
+                    "{project_id}"
+                );
+            }
+        }
         let project = resolver.get_project(project_id).await?;
         let Some(project) = project else {
             // Node: the project is gone (`getRequireSsoForLogin` throws, and the middleware
@@ -565,12 +593,10 @@ async fn accounts_and_projects_stand_as_node_says() -> TestResult {
             .as_bool()
             .ok_or("the project's rule")?;
         assert_eq!(project.requires_sso, requires || server_requires_sso);
-        // Node reads a plan only when one is at stake, and refuses then; this resolver reads
-        // it with the project, and takes a plan it cannot read as Free (see `project_state`).
-        let plan = &case["currentPlan"];
+        // A plan that cannot be told is none: no one held to it gets past the check above.
         let expected = match plan.get("ok") {
             Some(ok) => (ok["plan"].clone(), ok["isSubscriptionUnpaid"].clone()),
-            None => (json!("Free"), json!(false)),
+            None => (Value::Null, json!(false)),
         };
         assert_eq!(
             (
@@ -2348,5 +2374,367 @@ async fn when_a_store_fails_kept_permissions_are_dropped_or_the_failure_is_answe
         .await
         .is_err());
     alone.forget_permissions_in_projects(&[(ALICE, ACME)]).await;
+    Ok(())
+}
+
+const CAROL: &str = "a0000000-0000-4000-8000-000000000005";
+
+/// What Node's run made of a write that changes access (`accessWrites`).
+fn access_write<'a>(answers: &'a Value, name: &str) -> Result<&'a Value, Box<dyn Error>> {
+    list(answers, "accessWrites")?
+        .iter()
+        .find(|write| write["name"] == json!(name))
+        .ok_or_else(|| format!("Node made no write {name}").into())
+}
+
+/// The sessions Node's run ended together, `count` of them: 501 ids, then the first again.
+fn many_sessions(count: usize) -> Vec<String> {
+    (1..=501)
+        .cycle()
+        .take(count)
+        .map(|n| format!("61000000-0000-4000-8000-{n:012x}"))
+        .collect()
+}
+
+/// What the Rust write that does what Node's `write` did announces: each change its hook or
+/// route hands to `PgAuthResolver::announce`, in order.
+fn announced_by(write: &str) -> Result<Vec<AccessChange>, Box<dyn Error>> {
+    let sessions_ended =
+        |user: Option<&str>, sessions: Option<Vec<String>>| AccessChange::SessionsEnded {
+            user_id: user.map(str::to_string),
+            session_ids: sessions,
+        };
+    let account = |user: &str| AccessChange::AccountChanged {
+        user_id: user.to_string(),
+    };
+    let sign_in_rules = |project: Option<&str>| AccessChange::SignInRulesChanged {
+        project_id: project.map(str::to_string),
+    };
+    Ok(match write {
+        "A session is signed out" => vec![sessions_ended(None, Some(vec![session_id(1)]))],
+        "An account is blocked" => vec![
+            sessions_ended(None, Some(vec![session_id(6)])),
+            sessions_ended(Some(ERIN), None),
+            account(ERIN),
+        ],
+        "An account is made a master admin" => vec![account(CAROL)],
+        "An account is deleted" => vec![account(ERIN), sessions_ended(Some(ERIN), None)],
+        "A project is blocked" => vec![AccessChange::ProjectBlockChanged {
+            project_id: FREE_PROJECT.to_string(),
+        }],
+        "A project stops asking for SSO" | "A project's SSO provider is turned off" => {
+            vec![sign_in_rules(Some(SSO_PROJECT))]
+        }
+        "A server provider is turned off" | "The server asks for SSO" => {
+            vec![sign_in_rules(None)]
+        }
+        "The master API key is turned off" => vec![AccessChange::MasterApiKeyChanged],
+        "A master API key is made" => vec![
+            AccessChange::MasterApiKeyChanged,
+            AccessChange::MasterApiKeyChanged,
+        ],
+        "The session lengths change" => vec![AccessChange::SessionLengthsChanged],
+        "501 sessions of one person end" => {
+            vec![sessions_ended(Some(ALICE), Some(many_sessions(501)))]
+        }
+        "1000 sessions end" => vec![sessions_ended(None, Some(many_sessions(1000)))],
+        "What a project uses changes" => vec![AccessChange::ProjectUsageChanged {
+            project_id: ACME.to_string(),
+        }],
+        other => return Err(format!("no Rust write is known for {other}").into()),
+    })
+}
+
+/// The next message `heard` carries from `origin`, its origin written as Node's run writes its
+/// own; what other servers announce meanwhile on the shared channel is passed over.
+async fn next_from(
+    heard: &mut mpsc::Receiver<String>,
+    origin: &str,
+) -> Result<String, Box<dyn Error>> {
+    let from = format!(r#"{{"origin":"{origin}","#);
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), heard.recv())
+            .await?
+            .ok_or("the subscription ended")?;
+        if message.starts_with(&from) {
+            return Ok(message.replace(origin, "{{origin}}"));
+        }
+    }
+}
+
+/// The messages the writes that change access publish on Valkey, as Node's writes published
+/// them for the same rows (`accessWrites`): sign-outs and every other revocation, accounts
+/// blocked, made master admins or deleted, projects blocked, sign-in rules, the master API key,
+/// session lengths and project usage; many sessions in messages of 500.
+#[tokio::test]
+async fn access_changes_announced_here_are_nodes_messages_on_valkey() -> TestResult {
+    let answers = answers()?;
+    let url = ou_testkit::or_skip!(ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)?);
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let mut heard = valkey.subscribe(ACCESS_CHANGES_CHANNEL).await?;
+    let resolver = PgAuthResolver::with_signing_key(
+        PgPool::connect_lazy("postgres://nobody@localhost:1/none")?,
+        settings(),
+        SECRET.to_string(),
+    )
+    .with_announcements(valkey.clone());
+    let announcer: &dyn AccessChangeAnnouncer = &resolver;
+
+    // Which server this is: the one whose message names a person no other server names.
+    let marker = || Uuid::new_v4().to_string();
+    let first = marker();
+    announcer
+        .announce(AccessChange::PermissionsChanged {
+            user_id: Some(first.clone()),
+            project_id: None,
+        })
+        .await;
+    let origin = loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), heard.recv())
+            .await?
+            .ok_or("the subscription ended")?;
+        if message.contains(&first) {
+            let envelope: Value = serde_json::from_str(&message)?;
+            break text(&envelope, "origin")?.to_string();
+        }
+    };
+    Uuid::parse_str(&origin)?;
+
+    let writes = list(&answers, "accessWrites")?;
+    assert_eq!(writes.len(), 15);
+    for write in writes {
+        let name = text(write, "name")?;
+        assert_eq!(write["result"], json!({ "ok": null }), "{name}");
+        for change in announced_by(name)? {
+            announcer.announce(change).await;
+        }
+        let node = node_published(access_write(&answers, name)?)?;
+        let mut rust = Vec::new();
+        for _ in 0..node.len() {
+            rust.push(next_from(&mut heard, &origin).await?);
+        }
+        assert_eq!(rust, node, "{name}");
+    }
+    // Nothing more was sent: the next message is the next change.
+    let last = marker();
+    announcer
+        .announce(AccessChange::PermissionsChanged {
+            user_id: None,
+            project_id: Some(last.clone()),
+        })
+        .await;
+    assert!(
+        next_from(&mut heard, &origin).await?.contains(&last),
+        "a message past Node's"
+    );
+    Ok(())
+}
+
+/// A channel that takes a message and never answers.
+struct Unanswering;
+
+#[async_trait]
+impl PubSubBackend for Unanswering {
+    async fn publish(&self, _channel: &str, _payload: String) -> Result<(), CacheError> {
+        std::future::pending().await
+    }
+
+    async fn subscribe(&self, _channel: &str) -> Result<mpsc::Receiver<String>, CacheError> {
+        Err(CacheError::Backend("only published to".to_string()))
+    }
+}
+
+/// Waits, ten seconds at most, for `$heard` to hold, and answers whether it did.
+macro_rules! once_heard {
+    ($heard:expr) => {{
+        let mut held = false;
+        for _ in 0..500 {
+            if $heard {
+                held = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        held
+    }};
+}
+
+/// A change a write here announces holds on this server at once (`RealtimeAccessChanges.apply`
+/// before `publish`), and on every other server once it hears it; a Valkey that does not answer
+/// holds the write a second at most, and the change still holds here.
+#[tokio::test]
+async fn a_change_announced_here_holds_here_at_once_and_on_every_server_that_hears_it() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let valkey = Arc::new(LocalCacheBackend::new(100));
+    let here = resolver_on(&pool, FixedClock::at(NOW_MS)).with_announcements(valkey.clone());
+    let there = Arc::new(resolver_on(&pool, FixedClock::at(NOW_MS)));
+    let listening = there.listen_for_access_changes(valkey.as_ref()).await?;
+
+    // Alice signs out: her session is refused here at once, and there once it hears.
+    let alice = session_for(ALICE, &session_id(1), false);
+    here.resolve_user_session(&alice).await?;
+    there.resolve_user_session(&alice).await?;
+    run(
+        &pool,
+        r#"UPDATE "UserSession" SET "isRevoked" = true WHERE "_id" = '60000000-0000-4000-8000-000000000001'"#,
+    )
+    .await?;
+    here.announce(AccessChange::SessionsEnded {
+        user_id: None,
+        session_ids: Some(vec![session_id(1)]),
+    })
+    .await;
+    assert!(here.resolve_user_session(&alice).await.is_err());
+    assert!(once_heard!(there
+        .resolve_user_session(&alice)
+        .await
+        .is_err()));
+
+    // A master admin blocks Free.
+    let blocked = |project: Option<ProjectAuthState>| project.is_some_and(|p| p.is_blocked);
+    assert!(!blocked(here.get_project(FREE_PROJECT).await?));
+    assert!(!blocked(there.get_project(FREE_PROJECT).await?));
+    run(
+        &pool,
+        r#"UPDATE "Project" SET "isBlocked" = true WHERE "_id" = 'b0000000-0000-4000-8000-000000000005'"#,
+    )
+    .await?;
+    assert!(!blocked(there.get_project(FREE_PROJECT).await?), "kept");
+    here.announce(AccessChange::ProjectBlockChanged {
+        project_id: FREE_PROJECT.to_string(),
+    })
+    .await;
+    assert!(blocked(here.get_project(FREE_PROJECT).await?));
+    assert!(once_heard!(blocked(there.get_project(FREE_PROJECT).await?)));
+
+    // The master API key is turned off, and Valkey does not answer: the write goes on within a
+    // second, and the key is refused here.
+    let stuck =
+        resolver_on(&pool, FixedClock::at(NOW_MS)).with_announcements(Arc::new(Unanswering));
+    assert!(master_key_user(&stuck).await?.is_some());
+    run(
+        &pool,
+        r#"UPDATE "GlobalConfig" SET "isMasterApiKeyEnabled" = false"#,
+    )
+    .await?;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        stuck.announce(AccessChange::MasterApiKeyChanged),
+    )
+    .await?;
+    assert!(master_key_user(&stuck).await?.is_none());
+    listening.abort();
+    Ok(())
+}
+
+const NO_PLAN_PROJECT: &str = "b0000000-0000-4000-8000-000000000004";
+const UNKNOWN_PLAN_PROJECT: &str = "b0000000-0000-4000-8000-000000000007";
+
+/// A request in `project`, signed in with `token` or with nothing.
+fn request_in(project: &str, token: Option<&str>) -> Result<AuthRequestInput, Box<dyn Error>> {
+    let mut input = AuthRequestInput::default();
+    input
+        .headers
+        .insert("projectid", HeaderValue::from_str(project)?);
+    if let Some(token) = token {
+        input.headers.insert(
+            http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {token}"))?,
+        );
+    }
+    Ok(input)
+}
+
+/// What Node's `getCurrentPlan` refused for `project`.
+fn plan_refusal(answers: &Value, project: &str) -> Result<String, Box<dyn Error>> {
+    let case = list(answers, "projects")?
+        .iter()
+        .find(|case| case["projectId"] == json!(project))
+        .ok_or("no such project")?;
+    Ok(text(&case["currentPlan"]["error"], "message")?.to_string())
+}
+
+/// A request held to its project's plan (billing on, in a project, neither OneUptime itself nor
+/// a server admin) is refused as Node's `CommonAPI` refuses it when the plan cannot be told
+/// (`CallerPlan.withPlan`): a project with no plan yet, or on a plan this server does not
+/// define, whoever asks. A server admin is held to no plan, nor is a request in no project, nor
+/// anyone where billing is off. A refusal is never kept: once the project has a plan, the next
+/// request is let in; a plan read is kept, as Node keeps it.
+#[tokio::test]
+async fn a_request_held_to_a_plan_that_cannot_be_told_is_refused_as_node_refuses_it() -> TestResult
+{
+    let answers = answers()?;
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let resolver = resolver_on(&pool, FixedClock::at(NOW_MS));
+    let alice = session_for(ALICE, &session_id(1), false);
+    let refused = |answer: Result<InteractionProps, DbError>| match answer {
+        Err(DbError::BadData(message)) => Ok(message),
+        other => Err(format!("not refused as Node refuses it: {other:?}")),
+    };
+
+    for project in [NO_PLAN_PROJECT, UNKNOWN_PLAN_PROJECT] {
+        let node = plan_refusal(&answers, project)?;
+        for token in [Some(alice.as_str()), None] {
+            let answer = authenticate_request(&resolver, &request_in(project, token)?).await;
+            assert_eq!(refused(answer)?, node, "{project} {token:?}");
+        }
+    }
+
+    // A server admin is held to no plan; a project on one is let in with it; and a request in
+    // no project is held to none.
+    let admin = session_for(ADMIN, &session_id(4), true);
+    let props =
+        authenticate_request(&resolver, &request_in(NO_PLAN_PROJECT, Some(&admin))?).await?;
+    assert!(props.is_master_admin && props.current_plan.is_none());
+    let props = authenticate_request(&resolver, &request_in(ACME, Some(&alice))?).await?;
+    assert_eq!(props.current_plan, Some(ou_db_pg::PlanType::Growth));
+    let mut nowhere = AuthRequestInput::default();
+    nowhere.headers.insert(
+        http::header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {alice}"))?,
+    );
+    assert!(authenticate_request(&resolver, &nowhere)
+        .await?
+        .tenant_id
+        .is_none());
+
+    // The project chooses a plan: let in at once. Its plan is kept from then on.
+    run(
+        &pool,
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'plan_free_monthly' WHERE "_id" = 'b0000000-0000-4000-8000-000000000004'"#,
+    )
+    .await?;
+    let props =
+        authenticate_request(&resolver, &request_in(NO_PLAN_PROJECT, Some(&alice))?).await?;
+    assert_eq!(props.current_plan, Some(ou_db_pg::PlanType::Free));
+    run(
+        &pool,
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = NULL WHERE "_id" = 'b0000000-0000-4000-8000-000000000004'"#,
+    )
+    .await?;
+    assert!(
+        authenticate_request(&resolver, &request_in(NO_PLAN_PROJECT, Some(&alice))?)
+            .await
+            .is_ok(),
+        "kept"
+    );
+
+    // Billing off: no plan is read, and none refuses.
+    let billing_off = PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings {
+            billing_enabled: false,
+            ..settings()
+        },
+        SECRET.to_string(),
+    )
+    .with_clock(FixedClock::at(NOW_MS));
+    let props = authenticate_request(
+        &billing_off,
+        &request_in(UNKNOWN_PLAN_PROJECT, Some(&alice))?,
+    )
+    .await?;
+    assert!(props.current_plan.is_none());
     Ok(())
 }

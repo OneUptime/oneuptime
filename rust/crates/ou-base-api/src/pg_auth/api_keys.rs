@@ -7,7 +7,6 @@
 //! (`ProjectMiddleware.isMasterApiKey`) and the master admin it acts as.
 
 use super::permissions::teamless;
-use super::standing::ProjectAccess;
 use super::PgAuthResolver;
 use crate::auth::ResolvedApiKey;
 use crate::signing_key::{database_error, INSTANCE_TOKEN_SIGNING_KEY_ROW_ID as ZERO_ID};
@@ -41,9 +40,6 @@ const MARKED_FOR_MS: i64 = 10 * 60_000;
 const MASTER_API_KEY_TTL_MS: i64 = 60_000;
 /// `LIMIT_MAX`.
 const LIMIT_MAX: i64 = 10_000;
-
-/// `ProjectBillingRefusals.noPlanYet`.
-const NO_PLAN_YET_MESSAGE: &str = "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.";
 
 /// A key found (`CachedApiKey`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,7 +294,10 @@ impl PgAuthResolver {
         let permissions = if access.as_ref().is_some_and(|access| access.is_blocked) {
             UserTenantAccessPermission::default()
         } else {
-            self.refuse_if_plan_lacks_api_keys(&found.project_id, access.as_ref())?;
+            if self.settings.billing_enabled {
+                let plan = self.current_plan(&found.project_id).await?;
+                self.refuse_if_plan_lacks_api_keys(plan.plan)?;
+            }
             let permissions = self.api_key_permission(&found).await?;
             self.mark_used(&found.id).await;
             permissions
@@ -312,24 +311,8 @@ impl PgAuthResolver {
         })
     }
 
-    /// `PlanCutoffCredentialAccess.getRefusal` for an API key, when billing is on.
-    fn refuse_if_plan_lacks_api_keys(
-        &self,
-        project_id: &str,
-        access: Option<&ProjectAccess>,
-    ) -> Result<(), DbError> {
-        if !self.settings.billing_enabled {
-            return Ok(());
-        }
-        let access = access.ok_or_else(|| {
-            DbError::BadData(format!("Project {project_id} is not on this server any more, so nothing was changed or charged."))
-        })?;
-        if access.plan_id.as_deref().unwrap_or_default().is_empty() {
-            return Err(DbError::BadData(NO_PLAN_YET_MESSAGE.to_string()));
-        }
-        let plan = self
-            .plan_of(access)
-            .ok_or_else(|| DbError::BadData("Plan ID is invalid".to_string()))?;
+    /// `PlanCutoffCredentialAccess.getRefusal` for an API key of a project on `plan`.
+    fn refuse_if_plan_lacks_api_keys(&self, plan: PlanType) -> Result<(), DbError> {
         match self.api_key_plan {
             Some(required) if !plan.satisfies(required) => {
                 Err(DbError::PaymentRequired(api_keys_stopped_message(required)))

@@ -134,12 +134,22 @@ pub struct ProjectAuthState {
     pub project_id: String,
     /// Whether the project has been blocked by instance admins (`403 Forbidden`).
     pub is_blocked: bool,
-    /// Active subscription plan tier.
+    /// Active subscription plan tier; `None` where billing is off, or where the plan cannot be
+    /// told, which [`AuthResolver::get_current_plan`] refuses whoever is held to it for.
     pub current_plan: Option<PlanType>,
     /// Whether the project's subscription is unpaid (`402`).
     pub is_subscription_unpaid: bool,
     /// Whether the project requires SSO sign-in (`406` unless satisfied).
     pub requires_sso: bool,
+}
+
+/// The plan a project is on, as `ProjectService.getCurrentPlan` reads it (`CurrentPlan`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProjectPlan {
+    /// The plan.
+    pub plan: PlanType,
+    /// Whether its subscription, or its metered one, is unpaid.
+    pub is_subscription_unpaid: bool,
 }
 
 /// Outcome of checking SSO satisfaction for `(user_id, project_id)`.
@@ -170,6 +180,15 @@ pub trait AuthResolver: Send + Sync {
     async fn is_user_blocked(&self, user_id: &str) -> Result<bool, DbError>;
     /// Fetches project existence, blocked state, billing plan, and SSO requirement (`None` -> `405`).
     async fn get_project(&self, project_id: &str) -> Result<Option<ProjectAuthState>, DbError>;
+    /// `CallerPlan.withPlan`, which `CommonAPI` asks of every request held to its project's plan
+    /// (in a project, neither OneUptime itself nor a server admin): the plan of `project_id`, as
+    /// `ProjectService.getCurrentPlan` reads it, which the request is held to; or what Node
+    /// answers every such request with when it cannot be told: the project is gone, has no plan
+    /// yet, or is on a plan this server does not define. `None` where billing holds no one to a
+    /// plan: the request keeps what [`Self::get_project`] gave.
+    async fn get_current_plan(&self, _project_id: &str) -> Result<Option<ProjectPlan>, DbError> {
+        Ok(None)
+    }
     /// Checks whether the request satisfies `project_id`'s SSO requirement.
     async fn check_project_sso(
         &self,
@@ -376,6 +395,17 @@ pub async fn authenticate_request(
     let is_enterprise = resolver.is_enterprise_edition().await;
 
     let mut props = authenticate(resolver, input).await?;
+    // The plan the request is held to (`CommonAPI.getDatabaseCommonInteractionProps`): its
+    // project's, for everyone in a project but OneUptime itself and a server admin, whom no plan
+    // holds. One that cannot be told refuses the request; it never reads as every plan.
+    if !props.is_root && !props.is_master_admin {
+        if let Some(project_id) = props.tenant_id.clone() {
+            if let Some(plan) = resolver.get_current_plan(&project_id).await? {
+                props.current_plan = Some(plan.plan);
+                props.is_subscription_unpaid = plan.is_subscription_unpaid;
+            }
+        }
+    }
     props.is_enterprise_edition = is_enterprise;
     props.request_id = request_id;
     Ok(props)

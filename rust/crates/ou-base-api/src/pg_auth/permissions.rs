@@ -12,7 +12,7 @@
 //! team's `TeamPermission` rows (`customRoleId`, `teamCustomRoleId`, by `CustomRoleSync`), which
 //! are what is read.
 
-use super::PgAuthResolver;
+use super::{AccessChange, PgAuthResolver};
 use crate::session_token::{is_js_whitespace, js_truthy, object_id_text};
 use crate::signing_key::database_error;
 use ou_cache::{CacheBackend, CacheError};
@@ -532,8 +532,11 @@ impl PgAuthResolver {
             .lock()
             .delete(&format!("{user_id}:{project_id}"));
         let Err(error) = self.rebuild_permissions(user_id, project_id).await else {
-            self.announce_permissions_changed(Some(user_id), Some(project_id))
-                .await;
+            self.announce(AccessChange::PermissionsChanged {
+                user_id: Some(user_id.to_string()),
+                project_id: Some(project_id.to_string()),
+            })
+            .await;
             return Ok(());
         };
         tracing::error!(%error, user_id, project_id, "A person's permissions could not be built again; what is kept of them is dropped instead.");
@@ -572,8 +575,11 @@ impl PgAuthResolver {
             .await;
             global.and(tenant).map_err(cache_error)?;
         }
-        self.announce_permissions_changed(Some(user_id), Some(project_id))
-            .await;
+        self.announce(AccessChange::PermissionsChanged {
+            user_id: Some(user_id.to_string()),
+            project_id: Some(project_id.to_string()),
+        })
+        .await;
         Ok(())
     }
 
@@ -612,8 +618,11 @@ impl PgAuthResolver {
             .await;
         }
         for project_id in projects {
-            self.announce_permissions_changed(None, Some(project_id))
-                .await;
+            self.announce(AccessChange::PermissionsChanged {
+                user_id: None,
+                project_id: Some(project_id.to_string()),
+            })
+            .await;
         }
     }
 
