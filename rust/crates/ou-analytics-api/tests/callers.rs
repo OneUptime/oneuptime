@@ -1,5 +1,6 @@
 //! Routes served with the shipped caller resolver: a caller is who its
-//! credentials say, never who its headers claim to be.
+//! credentials say, never who its headers claim to be, and reads what its
+//! grants reach in Postgres.
 
 mod common;
 
@@ -7,38 +8,68 @@ use axum::http::{Method, StatusCode};
 use axum::Router;
 use common::{ndjson, send_json, MockClickHouse, TEST_TENANT_ID};
 use ou_analytics_api::caller::AuthenticatedCallers;
-use ou_analytics_api::scope::NO_RESOURCE_ID;
+use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
-use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    PermissionScope, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const USER: &str = "22222222-2222-2222-2222-222222222222";
 
+/// A second project the user can be a member of.
+const OTHER_PROJECT: &str = "33333333-3333-3333-3333-333333333333";
+
 fn resolver() -> Arc<InMemoryAuthResolver> {
     let resolver = InMemoryAuthResolver::new(concat!("analytics", "-callers-", "signing"));
-    resolver.add_project(ProjectAuthState {
-        project_id: TEST_TENANT_ID.to_string(),
-        is_blocked: false,
-        current_plan: None,
-        is_subscription_unpaid: false,
-        requires_sso: false,
-    });
+    for project_id in [TEST_TENANT_ID, OTHER_PROJECT] {
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+    }
     Arc::new(resolver)
+}
+
+/// A pool that never connects: for callers whose grants name nothing to look
+/// up, and lookups that fail - soon, not after retrying for half a minute.
+fn no_database() -> Result<PgPool, sqlx::Error> {
+    PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_lazy("postgres://127.0.0.1:1/none")
 }
 
 fn router_with(
     mock: &MockClickHouse,
     resolver: Arc<InMemoryAuthResolver>,
 ) -> Result<Router, Box<dyn std::error::Error>> {
+    router_over(mock, resolver, no_database()?)
+}
+
+/// The routes, looking up what grants reach in `pool`.
+fn router_over(
+    mock: &MockClickHouse,
+    resolver: Arc<InMemoryAuthResolver>,
+    pool: PgPool,
+) -> Result<Router, Box<dyn std::error::Error>> {
     let client = ClickHouseClient::new(ClickHouseConfig::new(mock.url.clone()))?;
-    let callers = Arc::new(AuthenticatedCallers::new(resolver));
+    let callers = Arc::new(AuthenticatedCallers::new(
+        resolver,
+        Arc::new(PgResourceScopeStore::new(pool)),
+    ));
     Ok(analytics_router(Arc::new(AnalyticsApiState::new(
         client, callers,
     ))))
@@ -67,14 +98,25 @@ fn member_session(
     resolver: &InMemoryAuthResolver,
     rows: Vec<UserPermission>,
 ) -> Result<String, Box<dyn std::error::Error>> {
+    member_of(resolver, vec![(TEST_TENANT_ID, rows)])
+}
+
+/// A member of each of `projects`, holding its rows there, and their bearer
+/// header.
+fn member_of(
+    resolver: &InMemoryAuthResolver,
+    projects: Vec<(&str, Vec<UserPermission>)>,
+) -> Result<String, Box<dyn std::error::Error>> {
     resolver.set_user_global_permissions(
         USER,
         UserGlobalAccessPermission {
-            project_ids: vec![TEST_TENANT_ID.to_string()],
+            project_ids: projects.iter().map(|(p, _)| p.to_string()).collect(),
             ..UserGlobalAccessPermission::default()
         },
     );
-    resolver.set_user_tenant_permissions(USER, TEST_TENANT_ID, access(rows), Vec::new());
+    for (project, rows) in projects {
+        resolver.set_user_tenant_permissions(USER, project, access(rows), Vec::new());
+    }
     let token = resolver.sign_user_jwt(&UserSessionClaims {
         user_id: USER.to_string(),
         session_id: None,
@@ -204,16 +246,127 @@ async fn an_unknown_api_key_is_refused_as_node_refuses_it() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn a_grant_limited_to_labels_reaches_nothing_yet() -> TestResult {
+fn labelled_grant(permission: &str, label_ids: &[&str]) -> UserPermission {
+    grant(permission, label_ids)
+}
+
+fn owned_grant(permission: &str, team_id: &str) -> UserPermission {
+    UserPermission {
+        scope: Some(PermissionScope::Owned),
+        team_id: Some(team_id.to_string()),
+        ..grant(permission, &[])
+    }
+}
+
+fn label_block(permission: &str, label_ids: &[&str]) -> UserPermission {
+    UserPermission {
+        is_block_permission: true,
+        ..grant(permission, label_ids)
+    }
+}
+
+const LABEL_1: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+const LABEL_2: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+/// A label since deleted, still on a service.
+const DELETED_LABEL: &str = "aaaaaaaa-0000-4000-8000-000000000003";
+const TEAM_1: &str = "bbbbbbbb-0000-4000-8000-000000000001";
+const TEAM_2: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+/// Services of the test project: carrying the first label, the second, none,
+/// and the first while deleted.
+const SERVICE_1: &str = "cccccccc-0000-4000-8000-000000000001";
+const SERVICE_2: &str = "cccccccc-0000-4000-8000-000000000002";
+const SERVICE_3: &str = "cccccccc-0000-4000-8000-000000000003";
+const DELETED_SERVICE: &str = "cccccccc-0000-4000-8000-000000000004";
+/// A host of the test project carrying the first label.
+const HOST_1: &str = "dddddddd-0000-4000-8000-000000000001";
+/// A service of another project carrying the first label.
+const FOREIGN_SERVICE: &str = "eeeeeeee-0000-4000-8000-000000000001";
+
+/// A database of the test's own, holding the resources the tests' grants
+/// name: written as Node's services write them, with the foreign keys to rows
+/// the tests do not need left unchecked.
+async fn seeded_database(
+) -> Result<Option<(ou_testkit::TestPgDatabase, PgPool)>, Box<dyn std::error::Error>> {
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(None);
+    };
+    let project = TEST_TENANT_ID;
+    let other = OTHER_PROJECT;
+    let statements = [
+        format!(
+            r#"INSERT INTO "Label" (_id, version, "projectId", name, slug, color, "deletedAt") VALUES
+               ('{LABEL_1}', 1, '{project}', 'l1', 'l1', '#000000', NULL),
+               ('{LABEL_2}', 1, '{project}', 'l2', 'l2', '#000000', NULL),
+               ('{DELETED_LABEL}', 1, '{project}', 'l3', 'l3', '#000000', now())"#
+        ),
+        format!(
+            r#"INSERT INTO "Service" (_id, version, "projectId", name, slug, "deletedAt") VALUES
+               ('{SERVICE_1}', 1, '{project}', 's1', 's1', NULL),
+               ('{SERVICE_2}', 1, '{project}', 's2', 's2', NULL),
+               ('{SERVICE_3}', 1, '{project}', 's3', 's3', NULL),
+               ('{DELETED_SERVICE}', 1, '{project}', 's4', 's4', now()),
+               ('{FOREIGN_SERVICE}', 1, '{other}', 's9', 's9', NULL)"#
+        ),
+        format!(
+            r#"INSERT INTO "ServiceLabel" ("serviceId", "labelId") VALUES
+               ('{SERVICE_1}', '{LABEL_1}'), ('{SERVICE_2}', '{LABEL_2}'),
+               ('{SERVICE_3}', '{DELETED_LABEL}'),
+               ('{DELETED_SERVICE}', '{LABEL_1}'), ('{FOREIGN_SERVICE}', '{LABEL_1}')"#
+        ),
+        format!(
+            r#"INSERT INTO "Host" (_id, version, "projectId", name, slug, "hostIdentifier") VALUES
+               ('{HOST_1}', 1, '{project}', 'h1', 'h1', 'h1')"#
+        ),
+        format!(
+            r#"INSERT INTO "HostLabel" ("hostId", "labelId") VALUES ('{HOST_1}', '{LABEL_1}')"#
+        ),
+        format!(
+            r#"INSERT INTO "ServiceOwnerUser" (version, "projectId", "userId", "serviceId", "deletedAt") VALUES
+               (1, '{project}', '{USER}', '{SERVICE_1}', NULL),
+               (1, '{project}', '{USER}', '{SERVICE_3}', now()),
+               (1, '{other}', '{USER}', '{FOREIGN_SERVICE}', NULL)"#
+        ),
+        format!(
+            r#"INSERT INTO "ServiceOwnerTeam" (version, "projectId", "teamId", "serviceId") VALUES
+               (1, '{project}', '{TEAM_1}', '{SERVICE_2}'),
+               (1, '{project}', '{TEAM_2}', '{SERVICE_3}')"#
+        ),
+        // A company AI tool restricted to admins, one everyone reads, a
+        // provider's account, and a deleted connection, which Node still reads.
+        format!(
+            r#"INSERT INTO "LlmObservabilityConnection" (version, "projectId", name, provider, secrets, "conversationReaders", "serviceId", "deletedAt") VALUES
+               (1, '{project}', 'claude', 'claude-enterprise', '', 'admins', '{SERVICE_1}', NULL),
+               (1, '{project}', 'copilot', 'microsoft-365-copilot', '', 'everyone', '{SERVICE_2}', NULL),
+               (1, '{project}', 'openai', 'openai', '', 'admins', '{SERVICE_3}', NULL),
+               (1, '{project}', 'old', 'claude-enterprise', '', 'admins', '{DELETED_SERVICE}', now()),
+               (1, '{project}', 'unbound', 'claude-enterprise', '', 'admins', NULL, NULL)"#
+        ),
+    ];
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await?;
+    for statement in &statements {
+        sqlx::query(statement).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(Some((db, pool)))
+}
+
+/// What a member holding `rows` sends ClickHouse when they list `table`.
+async fn sent_for(
+    pool: &PgPool,
+    table: &str,
+    rows: Vec<UserPermission>,
+) -> Result<String, Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|_| (200, ndjson(&[json!({"_id": "row-1"})]))).await?;
     let resolver = resolver();
-    let bearer = member_session(&resolver, vec![grant("ProjectMember", &["label-1"])])?;
-    let router = router_with(&mock, resolver)?;
+    let bearer = member_session(&resolver, rows)?;
+    let router = router_over(&mock, resolver, pool.clone())?;
     let (status, body) = send_json(
         &router,
         Method::POST,
-        &format!("{}/get-list", path_of("LogItemV3")?),
+        &format!("{}/get-list", path_of(table)?),
         &[
             ("authorization", bearer.as_str()),
             ("tenantid", TEST_TENANT_ID),
@@ -221,48 +374,239 @@ async fn a_grant_limited_to_labels_reaches_nothing_yet() -> TestResult {
         Some(json!({"query": {}})),
     )
     .await?;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(mock.request_count(), 0);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(mock.last_request().ok_or("the read reached ClickHouse")?)
+}
+
+#[tokio::test]
+async fn a_grant_limited_to_labels_reads_the_resources_carrying_them() -> TestResult {
+    let Some((_db, pool)) = seeded_database().await? else {
+        return Ok(());
+    };
+    let sent = sent_for(
+        &pool,
+        "LogItemV3",
+        vec![labelled_grant(
+            "ReadTelemetryServiceLog",
+            &[LABEL_1, DELETED_LABEL],
+        )],
+    )
+    .await?;
+    // Every kind of resource that can own telemetry, in this project, alive,
+    // carrying a label that is still there.
+    for read in [SERVICE_1, HOST_1] {
+        assert!(sent.contains(read), "{read}: {sent}");
+    }
+    for unread in [SERVICE_2, SERVICE_3, DELETED_SERVICE, FOREIGN_SERVICE] {
+        assert!(!sent.contains(unread), "{unread}: {sent}");
+    }
     Ok(())
 }
 
 #[tokio::test]
-async fn a_member_reads_no_span_while_restricted_ai_services_are_unknown() -> TestResult {
-    let mock = MockClickHouse::start(|_| (200, ndjson(&[json!({"_id": "span-1"})]))).await?;
+async fn an_owned_grant_reads_what_the_caller_and_its_team_own() -> TestResult {
+    let Some((_db, pool)) = seeded_database().await? else {
+        return Ok(());
+    };
+    let sent = sent_for(
+        &pool,
+        "LogItemV3",
+        vec![owned_grant("ReadTelemetryServiceLog", TEAM_1)],
+    )
+    .await?;
+    // The user's service, its team's, and the project's own telemetry.
+    for read in [SERVICE_1, SERVICE_2] {
+        assert!(sent.contains(read), "{read}: {sent}");
+    }
+    let ids = sent.matches(TEST_TENANT_ID).count();
+    assert!(ids >= 2, "the project's own telemetry is read: {sent}");
+    for unread in [SERVICE_3, FOREIGN_SERVICE] {
+        assert!(!sent.contains(unread), "{unread}: {sent}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_block_limited_to_labels_takes_its_resources_away() -> TestResult {
+    let Some((_db, pool)) = seeded_database().await? else {
+        return Ok(());
+    };
+    let sent = sent_for(
+        &pool,
+        "LogItemV3",
+        vec![
+            grant("ProjectMember", &[]),
+            label_block("ReadTelemetryServiceLog", &[LABEL_2]),
+        ],
+    )
+    .await?;
+    assert!(sent.contains(SERVICE_2), "{sent}");
+    for other in [SERVICE_1, SERVICE_3, HOST_1] {
+        assert!(!sent.contains(other), "{other}: {sent}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn company_ai_tool_conversations_are_read_by_owners_and_admins_only() -> TestResult {
+    let Some((_db, pool)) = seeded_database().await? else {
+        return Ok(());
+    };
+    let sent = sent_for(&pool, "SpanItemV3", vec![grant("ProjectMember", &[])]).await?;
+    for restricted in [SERVICE_1, DELETED_SERVICE] {
+        assert!(sent.contains(restricted), "{restricted}: {sent}");
+    }
+    for open in [SERVICE_2, SERVICE_3] {
+        assert!(!sent.contains(open), "{open}: {sent}");
+    }
+
+    for admin in ["ProjectOwner", "ProjectAdmin"] {
+        let sent = sent_for(&pool, "SpanItemV3", vec![grant(admin, &[])]).await?;
+        for service in [SERVICE_1, DELETED_SERVICE] {
+            assert!(!sent.contains(service), "{admin}: {sent}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_table_is_read_with_the_permissions_nodes_model_lists() -> TestResult {
+    let mock = MockClickHouse::start(|_| (200, ndjson(&[json!({"_id": "row-1"})]))).await?;
     let resolver = resolver();
-    let spans = format!("{}/get-list", path_of("SpanItemV3")?);
-
-    let member = member_session(&resolver, vec![grant("ProjectMember", &[])])?;
     let router = router_with(&mock, Arc::clone(&resolver))?;
-    let (status, body) = send_json(
-        &router,
-        Method::POST,
-        &spans,
-        &[
-            ("authorization", member.as_str()),
-            ("tenantid", TEST_TENANT_ID),
-        ],
-        Some(json!({"query": {}})),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let sent = mock.last_request().ok_or("the read reached ClickHouse")?;
-    assert!(sent.contains(NO_RESOURCE_ID), "{sent}");
+    let logs = format!("{}/get-list", path_of("LogItemV3")?);
+    for (permission, expected) in [
+        ("TelemetryViewer", StatusCode::OK),
+        ("ReadTelemetryServiceLog", StatusCode::OK),
+        ("ReadAllOperationalResources", StatusCode::OK),
+        ("ReadLog", StatusCode::UNPROCESSABLE_ENTITY),
+        ("ReadProjectLog", StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let bearer = member_session(&resolver, vec![grant(permission, &[])])?;
+        let (status, body) = send_json(
+            &router,
+            Method::POST,
+            &logs,
+            &[
+                ("authorization", bearer.as_str()),
+                ("tenantid", TEST_TENANT_ID),
+            ],
+            Some(json!({"query": {}})),
+        )
+        .await?;
+        assert_eq!(status, expected, "{permission}: {body}");
+    }
+    Ok(())
+}
 
-    let owner = member_session(&resolver, vec![grant("ProjectOwner", &[])])?;
+#[tokio::test]
+async fn the_body_names_the_project_when_nothing_else_does() -> TestResult {
+    let mock = MockClickHouse::start(|_| (200, ndjson(&[json!({"_id": "row-1"})]))).await?;
+    let resolver = resolver();
+    let bearer = member_of(
+        &resolver,
+        vec![
+            (TEST_TENANT_ID, vec![grant("ProjectMember", &[])]),
+            (OTHER_PROJECT, vec![grant("ProjectMember", &[])]),
+        ],
+    )?;
+    let router = router_with(&mock, resolver)?;
+    let logs = format!("{}/get-list", path_of("LogItemV3")?);
+
     let (status, body) = send_json(
         &router,
         Method::POST,
-        &spans,
+        &logs,
+        &[("authorization", bearer.as_str())],
+        Some(json!({"query": {}, "projectId": TEST_TENANT_ID})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sent = mock.last_request().ok_or("the read reached ClickHouse")?;
+    assert!(sent.contains(TEST_TENANT_ID), "{sent}");
+
+    // A header names the project before the body does.
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        &logs,
         &[
-            ("authorization", owner.as_str()),
-            ("tenantid", TEST_TENANT_ID),
+            ("authorization", bearer.as_str()),
+            ("tenantid", OTHER_PROJECT),
+        ],
+        Some(json!({"query": {}, "projectId": TEST_TENANT_ID})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sent = mock.last_request().ok_or("the read reached ClickHouse")?;
+    assert!(sent.contains(OTHER_PROJECT), "{sent}");
+    assert!(!sent.contains(TEST_TENANT_ID), "{sent}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_read_across_projects_reads_the_projects_that_let_it() -> TestResult {
+    let mock = MockClickHouse::start(|_| (200, ndjson(&[json!({"_id": "row-1"})]))).await?;
+    let resolver = resolver();
+    let bearer = member_of(
+        &resolver,
+        vec![
+            (TEST_TENANT_ID, vec![grant("TelemetryViewer", &[])]),
+            (OTHER_PROJECT, vec![grant("ReadIncident", &[])]),
+        ],
+    )?;
+    let router = router_with(&mock, resolver)?;
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        &format!("{}/get-list", path_of("LogItemV3")?),
+        &[
+            ("authorization", bearer.as_str()),
+            ("is-multi-tenant-query", "true"),
         ],
         Some(json!({"query": {}})),
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let sent = mock.last_request().ok_or("the read reached ClickHouse")?;
-    assert!(!sent.contains(NO_RESOURCE_ID), "{sent}");
+    assert!(sent.contains(TEST_TENANT_ID), "{sent}");
+    assert!(!sent.contains(OTHER_PROJECT), "{sent}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lookup_that_failed_is_the_servers_fault() -> TestResult {
+    let mock = MockClickHouse::start(|_| (200, ndjson(&[json!({"_id": "row-1"})]))).await?;
+    let resolver = resolver();
+    let router = router_with(&mock, Arc::clone(&resolver))?;
+    // Each lookup, against a database that is not there: the resources a
+    // label is on, those the caller owns, and the restricted AI services.
+    for (table, rows) in [
+        (
+            "LogItemV3",
+            vec![labelled_grant("ReadTelemetryServiceLog", &[LABEL_1])],
+        ),
+        (
+            "LogItemV3",
+            vec![owned_grant("ReadTelemetryServiceLog", TEAM_1)],
+        ),
+        ("SpanItemV3", vec![grant("ProjectMember", &[])]),
+    ] {
+        let bearer = member_session(&resolver, rows)?;
+        let (status, body) = send_json(
+            &router,
+            Method::POST,
+            &format!("{}/get-list", path_of(table)?),
+            &[
+                ("authorization", bearer.as_str()),
+                ("tenantid", TEST_TENANT_ID),
+            ],
+            Some(json!({"query": {}})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert!(!body.contains("127.0.0.1"), "{body}");
+    }
+    assert_eq!(mock.request_count(), 0);
     Ok(())
 }

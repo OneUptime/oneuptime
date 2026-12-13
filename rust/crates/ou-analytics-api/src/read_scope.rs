@@ -1,0 +1,580 @@
+//! Whose rows of an analytics table a caller may read or change, worked out
+//! as Node's analytics permission checks work it out
+//! (`ModelPermission.getReadScope` and `addTenantScopeToQuery`): from the
+//! caller's permission rows in each project, and from Postgres for what those
+//! rows name - the resources a grant's or a block's labels are on, the
+//! resources the caller or an Owned grant's team owns, and the company AI tool
+//! services whose conversations only owners and admins read
+//! (`LlmConversationPrivacy`).
+//!
+//! A grant over the whole project reads every resource, so a caller holding
+//! one looks nothing up; only a caller narrowed to labels or to what it owns,
+//! or blocked from some labels, does.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::{
+    HeldPermissions, OwnerTableEntry, OwnerTableRegistry, PermissionScope, UserPermission,
+};
+use ou_schema_ir::ChTableDescriptor;
+use sqlx::PgPool;
+
+use crate::scope::{
+    granting_table_permissions, may_operate_on_table, owned_through_for_table,
+    required_table_permissions, table_wildcard, CallerContext, OperationKind, OwnedThroughSpec,
+    TelemetryReadScope,
+};
+use crate::AnalyticsApiError;
+
+/// Who may always read a company AI tool's conversations
+/// (`LLM_CONVERSATION_ADMIN_PERMISSIONS`).
+pub const LLM_CONVERSATION_ADMIN_PERMISSIONS: [&str; 2] = ["ProjectOwner", "ProjectAdmin"];
+
+/// The providers whose connections import a company's people's chats
+/// (`LlmConnectionKind.CompanyTool` in Node's `LlmConnectionCatalog`).
+pub const COMPANY_TOOL_PROVIDERS: [&str; 2] = ["claude-enterprise", "microsoft-365-copilot"];
+
+/// A connection whose conversations everyone who reads spans may read
+/// (`LlmConversationReaders.Everyone`).
+pub const CONVERSATIONS_READ_BY_EVERYONE: &str = "everyone";
+
+/// How long a project's restricted AI services are kept (`CACHE_TTL_MS`).
+const AI_SERVICES_TTL: Duration = Duration::from_secs(30);
+
+/// How many projects' restricted AI services are kept (`MAX_CACHED_PROJECTS`).
+const AI_SERVICES_CACHED_PROJECTS: u64 = 10_000;
+
+/// One `LlmObservabilityConnection` row that names a service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiConnection {
+    /// The service its conversations are kept under.
+    pub service_id: String,
+    /// Its provider (`claude-enterprise`, `openai`, ...).
+    pub provider: String,
+    /// Who reads its conversations (`admins` or `everyone`).
+    pub conversation_readers: String,
+}
+
+/// What Postgres says about the resources a caller's rows name.
+#[async_trait]
+pub trait ResourceScopeStore: Send + Sync {
+    /// The resources of `owner`'s kind in `project_id` that `user_id`, or one
+    /// of `team_ids`, owns (the kind's `*OwnerUser` and `*OwnerTeam` rows).
+    async fn owned_ids(
+        &self,
+        owner: &OwnerTableEntry,
+        project_id: &str,
+        user_id: Option<&str>,
+        team_ids: &[String],
+    ) -> Result<Vec<String>, String>;
+
+    /// The resources of `kind` in `project_id` that carry one of `label_ids`.
+    async fn labelled_ids(
+        &self,
+        kind: &OwnerTableEntry,
+        project_id: &str,
+        label_ids: &[String],
+    ) -> Result<Vec<String>, String>;
+
+    /// The project's `LlmObservabilityConnection` rows that name a service.
+    async fn ai_connections(&self, project_id: &str) -> Result<Vec<AiConnection>, String>;
+}
+
+/// [`ResourceScopeStore`] over the Postgres database Node's services read.
+#[derive(Debug, Clone)]
+pub struct PgResourceScopeStore {
+    pool: PgPool,
+}
+
+impl PgResourceScopeStore {
+    /// Reads through `pool`.
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl ResourceScopeStore for PgResourceScopeStore {
+    async fn owned_ids(
+        &self,
+        owner: &OwnerTableEntry,
+        project_id: &str,
+        user_id: Option<&str>,
+        team_ids: &[String],
+    ) -> Result<Vec<String>, String> {
+        let sql = format!(
+            r#"SELECT "{fk}"::text FROM "{users}" WHERE "projectId" = $1::uuid AND "userId" = $2::uuid AND "deletedAt" IS NULL
+               UNION ALL
+               SELECT "{fk}"::text FROM "{teams}" WHERE "projectId" = $1::uuid AND "teamId" = ANY($3::uuid[]) AND "deletedAt" IS NULL"#,
+            fk = owner.fk_column,
+            users = owner.owner_user_table,
+            teams = owner.owner_team_table,
+        );
+        sqlx::query_scalar::<_, String>(&sql)
+            .bind(project_id)
+            .bind(user_id)
+            .bind(team_ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// A kind's labels are kept in `<Kind>Label`, whose rows name the
+    /// resource by the column its owner tables name it by. A deleted label
+    /// is on nothing, as a filter through the relation reads it
+    /// (`QueryHelper.anyOfEntitiesInManyToMany`).
+    async fn labelled_ids(
+        &self,
+        kind: &OwnerTableEntry,
+        project_id: &str,
+        label_ids: &[String],
+    ) -> Result<Vec<String>, String> {
+        let sql = format!(
+            r#"SELECT r."_id"::text FROM "{table}" r
+               WHERE r."projectId" = $1::uuid AND r."deletedAt" IS NULL
+                 AND r."_id" IN (
+                   SELECT j."{fk}" FROM "{table}Label" j WHERE j."labelId" IN (
+                     SELECT l."_id" FROM "Label" l WHERE l."_id" = ANY($2::uuid[]) AND l."deletedAt" IS NULL))"#,
+            table = kind.table_name,
+            fk = kind.fk_column,
+        );
+        sqlx::query_scalar::<_, String>(&sql)
+            .bind(project_id)
+            .bind(label_ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn ai_connections(&self, project_id: &str) -> Result<Vec<AiConnection>, String> {
+        // Node's own statement: every row, deleted or not, that names a service.
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            r#"SELECT "serviceId"::text, "provider", "conversationReaders" FROM "LlmObservabilityConnection" WHERE "projectId" = $1::uuid AND "serviceId" IS NOT NULL"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(service_id, provider, conversation_readers)| AiConnection {
+                    service_id,
+                    provider,
+                    conversation_readers,
+                },
+            )
+            .collect())
+    }
+}
+
+/// The services of `connections` whose conversations only owners and admins
+/// read: a company tool's, unless it lets everyone read them - lowercased,
+/// each once, sorted (`LlmConversationPrivacy.getRestrictedServiceIdsOfRows`).
+pub fn restricted_ai_services(connections: &[AiConnection]) -> Vec<String> {
+    connections
+        .iter()
+        .filter(|row| {
+            !row.service_id.is_empty()
+                && COMPANY_TOOL_PROVIDERS.contains(&row.provider.as_str())
+                && row.conversation_readers != CONVERSATIONS_READ_BY_EVERYONE
+        })
+        .map(|row| row.service_id.to_lowercase())
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect()
+}
+
+/// What a caller's rows say about one operation, before anything is looked
+/// up (`ModelPermission.getReadGrants`).
+#[derive(Debug, Default)]
+struct ReadGrants {
+    /// Labels a block on one of the operation's permissions is limited to.
+    blocked_label_ids: Vec<String>,
+    /// Whether a granting row reaches the whole project.
+    is_project_wide: bool,
+    /// Whether a granting row is limited to what the caller owns.
+    has_owned_grant: bool,
+    /// The teams of those Owned rows.
+    owned_team_ids: Vec<String>,
+    /// The labels of the granting rows not limited to what the caller owns.
+    granted_label_ids: Vec<String>,
+}
+
+/// The distinct labels of `rows`, sorted.
+fn labels_of<'a>(rows: impl Iterator<Item = &'a UserPermission>) -> Vec<String> {
+    rows.flat_map(|row| row.label_ids.iter().cloned())
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect()
+}
+
+impl ReadGrants {
+    /// What `held`'s rows grant and block of `op` on `table`.
+    fn of(held: &HeldPermissions, table: &ChTableDescriptor, op: OperationKind) -> Self {
+        let list = required_table_permissions(table, op);
+        // A block with labels on the wildcard takes away what the wildcard
+        // grants, while none of the table's own permissions reaches the whole
+        // project (`HeldPermissionsUtil.getLabelBlockingPermissions`).
+        let mut blocking = list.clone();
+        if let Some(wildcard) = table_wildcard(table, op) {
+            if !list.is_empty()
+                && !list.iter().any(|p| p == wildcard)
+                && held.allowed.contains(wildcard)
+                && !held.blocked.contains(wildcard)
+                && !list.iter().any(|p| held.allowed_project_wide.contains(p))
+            {
+                blocking.push(wildcard.to_string());
+            }
+        }
+        let granting = granting_table_permissions(table, op, &permissions_of(held).1);
+        let blocks = held
+            .rows
+            .iter()
+            .filter(|row| row.is_block_row() && blocking.contains(&row.permission));
+        let grants: Vec<&UserPermission> = held
+            .rows
+            .iter()
+            .filter(|row| !row.is_block_row() && granting.contains(&row.permission))
+            .collect();
+        let owned: Vec<&UserPermission> = grants
+            .iter()
+            .copied()
+            .filter(|row| row.scope == Some(PermissionScope::Owned))
+            .collect();
+        let mut owned_team_ids: Vec<String> = Vec::new();
+        for team in owned.iter().filter_map(|row| row.team_id.as_deref()) {
+            if !owned_team_ids.iter().any(|t| t.eq_ignore_ascii_case(team)) {
+                owned_team_ids.push(team.to_string());
+            }
+        }
+        Self {
+            blocked_label_ids: labels_of(blocks),
+            is_project_wide: grants.iter().any(|row| row.is_project_wide()),
+            has_owned_grant: !owned.is_empty(),
+            owned_team_ids,
+            granted_label_ids: labels_of(
+                grants
+                    .iter()
+                    .copied()
+                    .filter(|row| row.scope != Some(PermissionScope::Owned)),
+            ),
+        }
+    }
+}
+
+/// The kinds of resource a table's rows can name: its parent model alone, or
+/// every kind that can own telemetry (`ModelPermission.getOwnerTypesOfRead`).
+fn resource_kinds(owned: &OwnedThroughSpec) -> Vec<&'static OwnerTableEntry> {
+    OwnerTableRegistry::ALL
+        .iter()
+        .filter(|entry| {
+            if owned.only_parent_models {
+                entry.table_name == owned.parent_model
+            } else {
+                entry.can_own_telemetry
+            }
+        })
+        .collect()
+}
+
+/// One project's rows, held as the checks weigh them.
+fn held_of(rows: &[UserPermission]) -> HeldPermissions {
+    HeldPermissions::from_rows(rows, &[])
+}
+
+/// The permissions `held` grants and blocks table-wide.
+fn permissions_of(held: &HeldPermissions) -> (BTreeSet<String>, BTreeSet<String>) {
+    (
+        held.allowed.iter().cloned().collect(),
+        held.blocked.iter().cloned().collect(),
+    )
+}
+
+/// Works out read scopes, looking up what the caller's rows name through a
+/// [`ResourceScopeStore`].
+pub struct ReadScopes {
+    store: Arc<dyn ResourceScopeStore>,
+    ai_services: LocalCacheBackend,
+}
+
+impl fmt::Debug for ReadScopes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadScopes").finish_non_exhaustive()
+    }
+}
+
+impl ReadScopes {
+    /// Looks resources up in `store`.
+    pub fn new(store: Arc<dyn ResourceScopeStore>) -> Self {
+        Self {
+            store,
+            ai_services: LocalCacheBackend::new(AI_SERVICES_CACHED_PROJECTS),
+        }
+    }
+
+    /// `caller`, with what it may reach of `table` for `op` filled in: the
+    /// projects of a request across projects that let it, and the resources
+    /// of each it may read (and change, for a write).
+    ///
+    /// A caller the table's own check refuses is left as it is, for that
+    /// check to refuse ([`crate::scope::authorize_and_scope_query`]): nothing
+    /// is looked up for it, as Node looks nothing up before the check.
+    pub async fn scope_to_table(
+        &self,
+        mut caller: CallerContext,
+        table: &ChTableDescriptor,
+        op: OperationKind,
+    ) -> Result<CallerContext, AnalyticsApiError> {
+        if caller.is_root || caller.is_master_admin {
+            return Ok(caller);
+        }
+        if caller.is_multi_tenant_query {
+            if op.is_write() {
+                // Refused as a write across projects.
+                return Ok(caller);
+            }
+            return self.scope_across_projects(caller, table).await;
+        }
+        let Some(project) = caller.tenant_id.clone() else {
+            return Ok(caller);
+        };
+        let held = held_of(
+            caller
+                .permission_rows
+                .get(&project)
+                .map_or(&[][..], Vec::as_slice),
+        );
+        let (permissions, blocked) = permissions_of(&held);
+        let mut ops = vec![OperationKind::Read];
+        if op.is_write() {
+            ops.push(op);
+        }
+        if !ops
+            .iter()
+            .all(|&kind| may_operate_on_table(&permissions, &blocked, table, kind))
+        {
+            return Ok(caller);
+        }
+        let Some(owned) = owned_through_for_table(table.table_name) else {
+            return Ok(caller);
+        };
+        let user = caller.user_id.clone();
+        let read = self
+            .scope_in(
+                &project,
+                user.as_deref(),
+                &held,
+                table,
+                owned,
+                OperationKind::Read,
+            )
+            .await?;
+        let mut blocked_ids: BTreeSet<String> = read.blocked_ids.iter().cloned().collect();
+        if op.is_write() {
+            let write = self
+                .scope_in(&project, user.as_deref(), &held, table, owned, op)
+                .await?;
+            blocked_ids.extend(write.blocked_ids);
+            caller.writable_resource_ids = write.readable_ids;
+        }
+        caller.readable_resource_ids = read.readable_ids;
+        caller.blocked_resource_ids = blocked_ids.into_iter().collect();
+        Ok(caller)
+    }
+
+    /// A read across projects: each project read on its own, as Node reads it
+    /// (`ModelPermission.addTenantScopeToQuery`). A project whose rows may not
+    /// read the table is left out; the rest are read within their own scopes.
+    ///
+    /// Node joins the projects' queries with OR. The analytics queries here
+    /// join nothing with OR, so the projects' resources are read as one list:
+    /// a resource ID belongs to one project, so that list reads what the OR
+    /// would - unless some projects are read whole and others are narrowed,
+    /// when the narrowed list leaves the projects read whole out.
+    async fn scope_across_projects(
+        &self,
+        mut caller: CallerContext,
+        table: &ChTableDescriptor,
+    ) -> Result<CallerContext, AnalyticsApiError> {
+        let owned = owned_through_for_table(table.table_name);
+        let user = caller.user_id.clone();
+        let mut kept: Vec<String> = Vec::new();
+        let mut permissions: BTreeSet<String> = BTreeSet::new();
+        let mut readable: Option<BTreeSet<String>> = None;
+        let mut blocked_ids: BTreeSet<String> = BTreeSet::new();
+        for project in &caller.allowed_project_ids {
+            let held = held_of(
+                caller
+                    .permission_rows
+                    .get(project)
+                    .map_or(&[][..], Vec::as_slice),
+            );
+            let (allowed, blocked) = permissions_of(&held);
+            if !may_operate_on_table(&allowed, &blocked, table, OperationKind::Read) {
+                continue;
+            }
+            kept.push(project.clone());
+            permissions.extend(allowed);
+            let Some(owned) = owned else {
+                continue;
+            };
+            let scope = self
+                .scope_in(
+                    project,
+                    user.as_deref(),
+                    &held,
+                    table,
+                    owned,
+                    OperationKind::Read,
+                )
+                .await?;
+            blocked_ids.extend(scope.blocked_ids);
+            if let Some(ids) = scope.readable_ids {
+                readable.get_or_insert_with(BTreeSet::new).extend(ids);
+            }
+        }
+        caller.allowed_project_ids = kept;
+        caller.permissions = permissions;
+        // Each project kept was weighed against its own blocks.
+        caller.blocked_permissions = BTreeSet::new();
+        caller.readable_resource_ids = readable.map(|ids| ids.into_iter().collect());
+        caller.blocked_resource_ids = blocked_ids.into_iter().collect();
+        Ok(caller)
+    }
+
+    /// What `held`'s rows in `project` may reach of `table` for `op`
+    /// (`ModelPermission.getReadScope`). The table's own check let them in,
+    /// so one of them grants `op`.
+    async fn scope_in(
+        &self,
+        project: &str,
+        user: Option<&str>,
+        held: &HeldPermissions,
+        table: &ChTableDescriptor,
+        owned: &OwnedThroughSpec,
+        op: OperationKind,
+    ) -> Result<TelemetryReadScope, AnalyticsApiError> {
+        let grants = ReadGrants::of(held, table, op);
+        let kinds = resource_kinds(owned);
+
+        let blocked = if grants.blocked_label_ids.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.labelled(project, &kinds, &grants.blocked_label_ids)
+                .await?
+        };
+        let scope = if grants.is_project_wide {
+            TelemetryReadScope {
+                readable_ids: None,
+                blocked_ids: blocked.into_iter().collect(),
+            }
+        } else {
+            let mut readable: BTreeSet<String> = BTreeSet::new();
+            if grants.has_owned_grant {
+                for kind in &kinds {
+                    readable.extend(
+                        self.store
+                            .owned_ids(kind, project, user, &grants.owned_team_ids)
+                            .await
+                            .map_err(AnalyticsApiError::Internal)?,
+                    );
+                }
+                // Telemetry no resource owns carries the project's ID; it
+                // belongs to the project, which an Owned grant reaches.
+                if owned.include_project_scope {
+                    readable.insert(project.to_string());
+                }
+            }
+            if !grants.granted_label_ids.is_empty() {
+                readable.extend(
+                    self.labelled(project, &kinds, &grants.granted_label_ids)
+                        .await?,
+                );
+            }
+            TelemetryReadScope {
+                readable_ids: Some(
+                    readable
+                        .into_iter()
+                        .filter(|id| !blocked.contains(id))
+                        .collect(),
+                ),
+                blocked_ids: blocked.into_iter().collect(),
+            }
+        };
+
+        // What a company's people wrote to its AI tools is read by owners and
+        // admins only (`LlmConversationPrivacy.restrictScope`).
+        if owned.llm_privacy && !may_read_ai_conversations(held) {
+            return Ok(scope.with_blocked_services(&self.restricted_ai_services(project).await?));
+        }
+        Ok(scope)
+    }
+
+    /// The resources of `kinds` in `project` that carry one of `label_ids`.
+    async fn labelled(
+        &self,
+        project: &str,
+        kinds: &[&'static OwnerTableEntry],
+        label_ids: &[String],
+    ) -> Result<BTreeSet<String>, AnalyticsApiError> {
+        let mut ids = BTreeSet::new();
+        for kind in kinds {
+            ids.extend(
+                self.store
+                    .labelled_ids(kind, project, label_ids)
+                    .await
+                    .map_err(AnalyticsApiError::Internal)?,
+            );
+        }
+        Ok(ids)
+    }
+
+    /// The project's services whose conversations only owners and admins
+    /// read, kept for 30 seconds (`LlmConversationPrivacy
+    /// .getRestrictedServiceIds`).
+    async fn restricted_ai_services(
+        &self,
+        project: &str,
+    ) -> Result<Vec<String>, AnalyticsApiError> {
+        let key = project.to_lowercase();
+        if let Some(kept) = self
+            .ai_services
+            .get(&key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
+        {
+            return Ok(kept);
+        }
+        let restricted = restricted_ai_services(
+            &self
+                .store
+                .ai_connections(project)
+                .await
+                .map_err(AnalyticsApiError::Internal)?,
+        );
+        // A cache that failed to keep it looks it up again next time.
+        let text = serde_json::Value::from(restricted.clone()).to_string();
+        let _ = self.ai_services.set(&key, text, AI_SERVICES_TTL).await;
+        Ok(restricted)
+    }
+}
+
+/// Whether `held` may read every company AI tool's conversations: it holds
+/// `ProjectOwner` or `ProjectAdmin`, and no block with no labels on either
+/// (`LlmConversationPrivacy.mayReadRestricted`).
+fn may_read_ai_conversations(held: &HeldPermissions) -> bool {
+    !LLM_CONVERSATION_ADMIN_PERMISSIONS
+        .iter()
+        .any(|p| held.blocked.contains(*p))
+        && LLM_CONVERSATION_ADMIN_PERMISSIONS
+            .iter()
+            .any(|p| held.allowed.contains(*p))
+}

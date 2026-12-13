@@ -1,0 +1,516 @@
+{
+ "_comment": "ModelPermission.getReadScope's answers for the rows of tests/read_scopes.rs, from Node with its lookups stubbed: a resource is named 'kind|filter|project' (P, P2: projects; U: the user; L1, L2: labels; T1, T2: teams).",
+ "companyToolProviders": [
+  "claude-enterprise",
+  "microsoft-365-copilot"
+ ],
+ "restrictedOfRows": [
+  "svc-a",
+  "svc-b"
+ ],
+ "scopes": {
+  "all-scope-labels": {
+   "blocked": [],
+   "readable": [
+    "cephcluster|labels=L1|P",
+    "cloudresource|labels=L1|P",
+    "databaseserver|labels=L1|P",
+    "dockerhost|labels=L1|P",
+    "dockerswarmcluster|labels=L1|P",
+    "host|labels=L1|P",
+    "iotfleet|labels=L1|P",
+    "kubernetescluster|labels=L1|P",
+    "monitor|labels=L1|P",
+    "networkdevice|labels=L1|P",
+    "openstackcloud|labels=L1|P",
+    "podmanhost|labels=L1|P",
+    "proxmoxcluster|labels=L1|P",
+    "rumapplication|labels=L1|P",
+    "serverlessfunction|labels=L1|P",
+    "service|labels=L1|P",
+    "storagearray|labels=L1|P",
+    "vmwarevcenter|labels=L1|P",
+    "xcpngpool|labels=L1|P"
+   ]
+  },
+  "labels": {
+   "blocked": [],
+   "readable": [
+    "cephcluster|labels=L1+L2|P",
+    "cloudresource|labels=L1+L2|P",
+    "databaseserver|labels=L1+L2|P",
+    "dockerhost|labels=L1+L2|P",
+    "dockerswarmcluster|labels=L1+L2|P",
+    "host|labels=L1+L2|P",
+    "iotfleet|labels=L1+L2|P",
+    "kubernetescluster|labels=L1+L2|P",
+    "monitor|labels=L1+L2|P",
+    "networkdevice|labels=L1+L2|P",
+    "openstackcloud|labels=L1+L2|P",
+    "podmanhost|labels=L1+L2|P",
+    "proxmoxcluster|labels=L1+L2|P",
+    "rumapplication|labels=L1+L2|P",
+    "serverlessfunction|labels=L1+L2|P",
+    "service|labels=L1+L2|P",
+    "storagearray|labels=L1+L2|P",
+    "vmwarevcenter|labels=L1+L2|P",
+    "xcpngpool|labels=L1+L2|P"
+   ]
+  },
+  "labels-less-block": {
+   "blocked": [
+    "cephcluster|labels=L2|P",
+    "cloudresource|labels=L2|P",
+    "databaseserver|labels=L2|P",
+    "dockerhost|labels=L2|P",
+    "dockerswarmcluster|labels=L2|P",
+    "host|labels=L2|P",
+    "iotfleet|labels=L2|P",
+    "kubernetescluster|labels=L2|P",
+    "monitor|labels=L2|P",
+    "networkdevice|labels=L2|P",
+    "openstackcloud|labels=L2|P",
+    "podmanhost|labels=L2|P",
+    "proxmoxcluster|labels=L2|P",
+    "rumapplication|labels=L2|P",
+    "serverlessfunction|labels=L2|P",
+    "service|labels=L2|P",
+    "storagearray|labels=L2|P",
+    "vmwarevcenter|labels=L2|P",
+    "xcpngpool|labels=L2|P"
+   ],
+   "readable": [
+    "cephcluster|labels=L1|P",
+    "cloudresource|labels=L1|P",
+    "databaseserver|labels=L1|P",
+    "dockerhost|labels=L1|P",
+    "dockerswarmcluster|labels=L1|P",
+    "host|labels=L1|P",
+    "iotfleet|labels=L1|P",
+    "kubernetescluster|labels=L1|P",
+    "monitor|labels=L1|P",
+    "networkdevice|labels=L1|P",
+    "openstackcloud|labels=L1|P",
+    "podmanhost|labels=L1|P",
+    "proxmoxcluster|labels=L1|P",
+    "rumapplication|labels=L1|P",
+    "serverlessfunction|labels=L1|P",
+    "service|labels=L1|P",
+    "storagearray|labels=L1|P",
+    "vmwarevcenter|labels=L1|P",
+    "xcpngpool|labels=L1|P"
+   ]
+  },
+  "labels-scope": {
+   "blocked": [],
+   "readable": [
+    "cephcluster|labels=L1|P",
+    "cloudresource|labels=L1|P",
+    "databaseserver|labels=L1|P",
+    "dockerhost|labels=L1|P",
+    "dockerswarmcluster|labels=L1|P",
+    "host|labels=L1|P",
+    "iotfleet|labels=L1|P",
+    "kubernetescluster|labels=L1|P",
+    "monitor|labels=L1|P",
+    "networkdevice|labels=L1|P",
+    "openstackcloud|labels=L1|P",
+    "podmanhost|labels=L1|P",
+    "proxmoxcluster|labels=L1|P",
+    "rumapplication|labels=L1|P",
+    "serverlessfunction|labels=L1|P",
+    "service|labels=L1|P",
+    "storagearray|labels=L1|P",
+    "vmwarevcenter|labels=L1|P",
+    "xcpngpool|labels=L1|P"
+   ]
+  },
+  "log-create-labels": {
+   "blocked": [],
+   "readable": [
+    "cephcluster|labels=L1|P",
+    "cloudresource|labels=L1|P",
+    "databaseserver|labels=L1|P",
+    "dockerhost|labels=L1|P",
+    "dockerswarmcluster|labels=L1|P",
+    "host|labels=L1|P",
+    "iotfleet|labels=L1|P",
+    "kubernetescluster|labels=L1|P",
+    "monitor|labels=L1|P",
+    "networkdevice|labels=L1|P",
+    "openstackcloud|labels=L1|P",
+    "podmanhost|labels=L1|P",
+    "proxmoxcluster|labels=L1|P",
+    "rumapplication|labels=L1|P",
+    "serverlessfunction|labels=L1|P",
+    "service|labels=L1|P",
+    "storagearray|labels=L1|P",
+    "vmwarevcenter|labels=L1|P",
+    "xcpngpool|labels=L1|P"
+   ]
+  },
+  "log-create-owned-block": {
+   "blocked": [
+    "cephcluster|labels=L2|P",
+    "cloudresource|labels=L2|P",
+    "databaseserver|labels=L2|P",
+    "dockerhost|labels=L2|P",
+    "dockerswarmcluster|labels=L2|P",
+    "host|labels=L2|P",
+    "iotfleet|labels=L2|P",
+    "kubernetescluster|labels=L2|P",
+    "monitor|labels=L2|P",
+    "networkdevice|labels=L2|P",
+    "openstackcloud|labels=L2|P",
+    "podmanhost|labels=L2|P",
+    "proxmoxcluster|labels=L2|P",
+    "rumapplication|labels=L2|P",
+    "serverlessfunction|labels=L2|P",
+    "service|labels=L2|P",
+    "storagearray|labels=L2|P",
+    "vmwarevcenter|labels=L2|P",
+    "xcpngpool|labels=L2|P"
+   ],
+   "readable": [
+    "P",
+    "cephclusterowneruser|user=U|P",
+    "cloudresourceowneruser|user=U|P",
+    "databaseserverowneruser|user=U|P",
+    "dockerhostowneruser|user=U|P",
+    "dockerswarmclusterowneruser|user=U|P",
+    "hostowneruser|user=U|P",
+    "iotfleetowneruser|user=U|P",
+    "kubernetesclusterowneruser|user=U|P",
+    "monitorowneruser|user=U|P",
+    "networkdeviceowneruser|user=U|P",
+    "openstackcloudowneruser|user=U|P",
+    "podmanhostowneruser|user=U|P",
+    "proxmoxclusterowneruser|user=U|P",
+    "rumapplicationowneruser|user=U|P",
+    "serverlessfunctionowneruser|user=U|P",
+    "serviceowneruser|user=U|P",
+    "storagearrayowneruser|user=U|P",
+    "vmwarevcenterowneruser|user=U|P",
+    "xcpngpoolowneruser|user=U|P"
+   ]
+  },
+  "log-delete-member": {
+   "blocked": [],
+   "readable": null
+  },
+  "log-update-labels": {
+   "blocked": [],
+   "readable": null
+  },
+  "member": {
+   "blocked": [],
+   "readable": null
+  },
+  "member-label-block": {
+   "blocked": [
+    "cephcluster|labels=L2|P",
+    "cloudresource|labels=L2|P",
+    "databaseserver|labels=L2|P",
+    "dockerhost|labels=L2|P",
+    "dockerswarmcluster|labels=L2|P",
+    "host|labels=L2|P",
+    "iotfleet|labels=L2|P",
+    "kubernetescluster|labels=L2|P",
+    "monitor|labels=L2|P",
+    "networkdevice|labels=L2|P",
+    "openstackcloud|labels=L2|P",
+    "podmanhost|labels=L2|P",
+    "proxmoxcluster|labels=L2|P",
+    "rumapplication|labels=L2|P",
+    "serverlessfunction|labels=L2|P",
+    "service|labels=L2|P",
+    "storagearray|labels=L2|P",
+    "vmwarevcenter|labels=L2|P",
+    "xcpngpool|labels=L2|P"
+   ],
+   "readable": null
+  },
+  "member-wildcard-label-block": {
+   "blocked": [],
+   "readable": null
+  },
+  "monitor-log-labels": {
+   "blocked": [],
+   "readable": [
+    "monitor|labels=L1|P"
+   ]
+  },
+  "monitor-log-member-block": {
+   "blocked": [
+    "monitor|labels=L2|P"
+   ],
+   "readable": null
+  },
+  "monitor-log-owned": {
+   "blocked": [],
+   "readable": [
+    "monitorownerteam|teams=T1|P",
+    "monitorowneruser|user=U|P"
+   ]
+  },
+  "owned-and-labels": {
+   "blocked": [],
+   "readable": [
+    "P",
+    "cephclusterowneruser|user=U|P",
+    "cephcluster|labels=L1|P",
+    "cloudresourceowneruser|user=U|P",
+    "cloudresource|labels=L1|P",
+    "databaseserverowneruser|user=U|P",
+    "databaseserver|labels=L1|P",
+    "dockerhostowneruser|user=U|P",
+    "dockerhost|labels=L1|P",
+    "dockerswarmclusterowneruser|user=U|P",
+    "dockerswarmcluster|labels=L1|P",
+    "hostowneruser|user=U|P",
+    "host|labels=L1|P",
+    "iotfleetowneruser|user=U|P",
+    "iotfleet|labels=L1|P",
+    "kubernetesclusterowneruser|user=U|P",
+    "kubernetescluster|labels=L1|P",
+    "monitorowneruser|user=U|P",
+    "monitor|labels=L1|P",
+    "networkdeviceowneruser|user=U|P",
+    "networkdevice|labels=L1|P",
+    "openstackcloudowneruser|user=U|P",
+    "openstackcloud|labels=L1|P",
+    "podmanhostowneruser|user=U|P",
+    "podmanhost|labels=L1|P",
+    "proxmoxclusterowneruser|user=U|P",
+    "proxmoxcluster|labels=L1|P",
+    "rumapplicationowneruser|user=U|P",
+    "rumapplication|labels=L1|P",
+    "serverlessfunctionowneruser|user=U|P",
+    "serverlessfunction|labels=L1|P",
+    "serviceowneruser|user=U|P",
+    "service|labels=L1|P",
+    "storagearrayowneruser|user=U|P",
+    "storagearray|labels=L1|P",
+    "vmwarevcenterowneruser|user=U|P",
+    "vmwarevcenter|labels=L1|P",
+    "xcpngpoolowneruser|user=U|P",
+    "xcpngpool|labels=L1|P"
+   ]
+  },
+  "owned-team": {
+   "blocked": [],
+   "readable": [
+    "P",
+    "cephclusterownerteam|teams=T1|P",
+    "cephclusterowneruser|user=U|P",
+    "cloudresourceownerteam|teams=T1|P",
+    "cloudresourceowneruser|user=U|P",
+    "databaseserverownerteam|teams=T1|P",
+    "databaseserverowneruser|user=U|P",
+    "dockerhostownerteam|teams=T1|P",
+    "dockerhostowneruser|user=U|P",
+    "dockerswarmclusterownerteam|teams=T1|P",
+    "dockerswarmclusterowneruser|user=U|P",
+    "hostownerteam|teams=T1|P",
+    "hostowneruser|user=U|P",
+    "iotfleetownerteam|teams=T1|P",
+    "iotfleetowneruser|user=U|P",
+    "kubernetesclusterownerteam|teams=T1|P",
+    "kubernetesclusterowneruser|user=U|P",
+    "monitorownerteam|teams=T1|P",
+    "monitorowneruser|user=U|P",
+    "networkdeviceownerteam|teams=T1|P",
+    "networkdeviceowneruser|user=U|P",
+    "openstackcloudownerteam|teams=T1|P",
+    "openstackcloudowneruser|user=U|P",
+    "podmanhostownerteam|teams=T1|P",
+    "podmanhostowneruser|user=U|P",
+    "proxmoxclusterownerteam|teams=T1|P",
+    "proxmoxclusterowneruser|user=U|P",
+    "rumapplicationownerteam|teams=T1|P",
+    "rumapplicationowneruser|user=U|P",
+    "serverlessfunctionownerteam|teams=T1|P",
+    "serverlessfunctionowneruser|user=U|P",
+    "serviceownerteam|teams=T1|P",
+    "serviceowneruser|user=U|P",
+    "storagearrayownerteam|teams=T1|P",
+    "storagearrayowneruser|user=U|P",
+    "vmwarevcenterownerteam|teams=T1|P",
+    "vmwarevcenterowneruser|user=U|P",
+    "xcpngpoolownerteam|teams=T1|P",
+    "xcpngpoolowneruser|user=U|P"
+   ]
+  },
+  "owned-two-teams": {
+   "blocked": [],
+   "readable": [
+    "P",
+    "cephclusterownerteam|teams=T1+T2|P",
+    "cephclusterowneruser|user=U|P",
+    "cloudresourceownerteam|teams=T1+T2|P",
+    "cloudresourceowneruser|user=U|P",
+    "databaseserverownerteam|teams=T1+T2|P",
+    "databaseserverowneruser|user=U|P",
+    "dockerhostownerteam|teams=T1+T2|P",
+    "dockerhostowneruser|user=U|P",
+    "dockerswarmclusterownerteam|teams=T1+T2|P",
+    "dockerswarmclusterowneruser|user=U|P",
+    "hostownerteam|teams=T1+T2|P",
+    "hostowneruser|user=U|P",
+    "iotfleetownerteam|teams=T1+T2|P",
+    "iotfleetowneruser|user=U|P",
+    "kubernetesclusterownerteam|teams=T1+T2|P",
+    "kubernetesclusterowneruser|user=U|P",
+    "monitorownerteam|teams=T1+T2|P",
+    "monitorowneruser|user=U|P",
+    "networkdeviceownerteam|teams=T1+T2|P",
+    "networkdeviceowneruser|user=U|P",
+    "openstackcloudownerteam|teams=T1+T2|P",
+    "openstackcloudowneruser|user=U|P",
+    "podmanhostownerteam|teams=T1+T2|P",
+    "podmanhostowneruser|user=U|P",
+    "proxmoxclusterownerteam|teams=T1+T2|P",
+    "proxmoxclusterowneruser|user=U|P",
+    "rumapplicationownerteam|teams=T1+T2|P",
+    "rumapplicationowneruser|user=U|P",
+    "serverlessfunctionownerteam|teams=T1+T2|P",
+    "serverlessfunctionowneruser|user=U|P",
+    "serviceownerteam|teams=T1+T2|P",
+    "serviceowneruser|user=U|P",
+    "storagearrayownerteam|teams=T1+T2|P",
+    "storagearrayowneruser|user=U|P",
+    "vmwarevcenterownerteam|teams=T1+T2|P",
+    "vmwarevcenterowneruser|user=U|P",
+    "xcpngpoolownerteam|teams=T1+T2|P",
+    "xcpngpoolowneruser|user=U|P"
+   ]
+  },
+  "owner-owned": {
+   "blocked": [],
+   "readable": null
+  },
+  "span-admin": {
+   "blocked": [],
+   "readable": null
+  },
+  "span-labels": {
+   "blocked": [
+    "ai-svc-1111"
+   ],
+   "readable": [
+    "cephcluster|labels=L1|P",
+    "cloudresource|labels=L1|P",
+    "databaseserver|labels=L1|P",
+    "dockerhost|labels=L1|P",
+    "dockerswarmcluster|labels=L1|P",
+    "host|labels=L1|P",
+    "iotfleet|labels=L1|P",
+    "kubernetescluster|labels=L1|P",
+    "monitor|labels=L1|P",
+    "networkdevice|labels=L1|P",
+    "openstackcloud|labels=L1|P",
+    "podmanhost|labels=L1|P",
+    "proxmoxcluster|labels=L1|P",
+    "rumapplication|labels=L1|P",
+    "serverlessfunction|labels=L1|P",
+    "service|labels=L1|P",
+    "storagearray|labels=L1|P",
+    "vmwarevcenter|labels=L1|P",
+    "xcpngpool|labels=L1|P"
+   ]
+  },
+  "span-member": {
+   "blocked": [
+    "ai-svc-1111"
+   ],
+   "readable": null
+  },
+  "span-owner-with-labels": {
+   "blocked": [],
+   "readable": [
+    "cephcluster|labels=L1|P",
+    "cloudresource|labels=L1|P",
+    "databaseserver|labels=L1|P",
+    "dockerhost|labels=L1|P",
+    "dockerswarmcluster|labels=L1|P",
+    "host|labels=L1|P",
+    "iotfleet|labels=L1|P",
+    "kubernetescluster|labels=L1|P",
+    "monitor|labels=L1|P",
+    "networkdevice|labels=L1|P",
+    "openstackcloud|labels=L1|P",
+    "podmanhost|labels=L1|P",
+    "proxmoxcluster|labels=L1|P",
+    "rumapplication|labels=L1|P",
+    "serverlessfunction|labels=L1|P",
+    "service|labels=L1|P",
+    "storagearray|labels=L1|P",
+    "vmwarevcenter|labels=L1|P",
+    "xcpngpool|labels=L1|P"
+   ]
+  },
+  "table-block": {
+   "error": "You are not authorized to read Log because Read Logs is in the \"Night Shift\" team's permission block list."
+  },
+  "unrelated": {
+   "blocked": [],
+   "readable": []
+  },
+  "wildcard": {
+   "blocked": [],
+   "readable": null
+  },
+  "wildcard-blocked": {
+   "blocked": [],
+   "readable": []
+  },
+  "wildcard-labels": {
+   "blocked": [],
+   "readable": [
+    "cephcluster|labels=L1|P",
+    "cloudresource|labels=L1|P",
+    "databaseserver|labels=L1|P",
+    "dockerhost|labels=L1|P",
+    "dockerswarmcluster|labels=L1|P",
+    "host|labels=L1|P",
+    "iotfleet|labels=L1|P",
+    "kubernetescluster|labels=L1|P",
+    "monitor|labels=L1|P",
+    "networkdevice|labels=L1|P",
+    "openstackcloud|labels=L1|P",
+    "podmanhost|labels=L1|P",
+    "proxmoxcluster|labels=L1|P",
+    "rumapplication|labels=L1|P",
+    "serverlessfunction|labels=L1|P",
+    "service|labels=L1|P",
+    "storagearray|labels=L1|P",
+    "vmwarevcenter|labels=L1|P",
+    "xcpngpool|labels=L1|P"
+   ]
+  },
+  "wildcard-wildcard-label-block": {
+   "blocked": [
+    "cephcluster|labels=L2|P",
+    "cloudresource|labels=L2|P",
+    "databaseserver|labels=L2|P",
+    "dockerhost|labels=L2|P",
+    "dockerswarmcluster|labels=L2|P",
+    "host|labels=L2|P",
+    "iotfleet|labels=L2|P",
+    "kubernetescluster|labels=L2|P",
+    "monitor|labels=L2|P",
+    "networkdevice|labels=L2|P",
+    "openstackcloud|labels=L2|P",
+    "podmanhost|labels=L2|P",
+    "proxmoxcluster|labels=L2|P",
+    "rumapplication|labels=L2|P",
+    "serverlessfunction|labels=L2|P",
+    "service|labels=L2|P",
+    "storagearray|labels=L2|P",
+    "vmwarevcenter|labels=L2|P",
+    "xcpngpool|labels=L2|P"
+   ],
+   "readable": null
+  }
+ }
+}
