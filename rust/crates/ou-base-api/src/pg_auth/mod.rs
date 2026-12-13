@@ -8,9 +8,11 @@
 //!
 //! What another server changes reaches this one as Node's servers hear it: the access changes
 //! on `oneuptime:realtime:access-changes` (`listen_for_access_changes`). What a write here
-//! changes reaches every server, Node's too, the same way (`with_announcements`, and
-//! `refresh_permissions_in_project` for the writes that change what someone may do).
+//! changes reaches every server, Node's too, the same way: the write announces it
+//! ([`PgAuthResolver::announce`], with `with_announcements`), or has the permissions it
+//! changes built again (`refresh_permissions_in_project`, `forget_permissions_in_projects`).
 
+mod access;
 mod api_keys;
 mod cache;
 mod permissions;
@@ -18,8 +20,8 @@ mod sso;
 mod standing;
 
 use crate::auth::{
-    AuthResolver, McpDelegationClaims, ProjectAuthState, ResolvedApiKey, SsoCheckStatus,
-    UserSessionClaims,
+    AuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan, ResolvedApiKey,
+    SsoCheckStatus, UserSessionClaims,
 };
 use crate::signing_key::token_signing_key;
 use async_trait::async_trait;
@@ -38,9 +40,15 @@ use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
 pub use api_keys::SubscriptionPlan;
+pub use ou_db_pg::{AccessChange, AccessChangeAnnouncer};
 
 /// The channel every server announces access changes on (`RealtimeAccessChanges.CHANNEL`).
 pub const ACCESS_CHANGES_CHANNEL: &str = "oneuptime:realtime:access-changes";
+
+/// How long a write waits for Valkey to take each of its access changes. Node's writes never
+/// wait (`RealtimeAccessChanges.publish` sends and goes on): a Valkey that does not answer
+/// holds a write here no longer than this.
+const ANNOUNCE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What `McpDelegationAuthorization` answers for a delegation token it cannot use.
 const INVALID_DELEGATION_MESSAGE: &str = "The MCP delegation token is invalid or has expired.";
@@ -271,7 +279,7 @@ impl PgAuthResolver {
         if envelope.get("origin").and_then(Value::as_str) == Some(self.origin.as_str()) {
             return false;
         }
-        let Some(change) = AccessChange::of(envelope.get("change")) else {
+        let Some(change) = access::change_of(envelope.get("change")) else {
             tracing::warn!("An access change of an unknown shape is ignored.");
             return false;
         };
@@ -279,21 +287,29 @@ impl PgAuthResolver {
         true
     }
 
-    /// `RealtimeAccessChanges.announce` of a `PermissionsChanged`: applied here at once, then
-    /// published for every other server. A publish that fails is logged and no more: the write
-    /// that made the change does not depend on the channel, and the other servers catch up as
-    /// what they keep runs out.
-    async fn announce_permissions_changed(&self, user_id: Option<&str>, project_id: Option<&str>) {
-        self.apply(AccessChange::PermissionsChanged {
-            user_id: user_id.map(str::to_string),
-            project_id: project_id.map(str::to_string),
-        });
-        let Some(announcer) = &self.announcer else {
-            return;
-        };
-        let message = permissions_changed_message(&self.origin, user_id, project_id);
-        if let Err(error) = announcer.publish(ACCESS_CHANGES_CHANNEL, message).await {
-            tracing::error!(%error, "An access change could not be sent to the other servers; they read it again as what they keep runs out.");
+    /// `RealtimeAccessChanges.announce`: what a write that changes access does once it is done.
+    /// The change applies here at once, then goes to every other server, Node's too, on
+    /// `oneuptime:realtime:access-changes`, as Node's message (`{ origin, change }`); a
+    /// `SessionsEnded` that names more than 500 sessions goes in several. It never fails the
+    /// write: a message Valkey does not take, or not within a second, is logged, and the other
+    /// servers catch up as what they keep runs out. Without [`Self::with_announcements`], it
+    /// applies here only.
+    pub async fn announce(&self, change: AccessChange) {
+        for part in access::split(change) {
+            let message = access::message(&part, &self.origin);
+            self.apply(part);
+            let Some(announcer) = &self.announcer else {
+                continue;
+            };
+            let sent = tokio::time::timeout(
+                ANNOUNCE_WAIT,
+                announcer.publish(ACCESS_CHANGES_CHANNEL, message),
+            )
+            .await
+            .unwrap_or_else(|_| Err(CacheError::Backend("Valkey did not answer".to_string())));
+            if let Err(error) = sent {
+                tracing::error!(%error, "An access change could not be sent to the other servers; they read it again as what they keep runs out.");
+            }
         }
     }
 
@@ -323,111 +339,16 @@ impl PgAuthResolver {
             AccessChange::SessionLengthsChanged => {}
             // What it changes is the live updates' (Node's listener), and the plan read with
             // the project, which is read again within a minute.
-            AccessChange::ProjectUsageChanged => {}
+            AccessChange::ProjectUsageChanged { .. } => {}
             AccessChange::MasterApiKeyChanged => self.master_key.clear(),
         }
     }
 }
 
-/// What Node's `RealtimeAccessChanges.publish` sends for a `PermissionsChanged`:
-/// `JSON.stringify({ origin, change: { kind, userId, projectId } })`, an id that names nothing
-/// left out.
-fn permissions_changed_message(
-    origin: &str,
-    user_id: Option<&str>,
-    project_id: Option<&str>,
-) -> String {
-    let mut change = String::from(r#"{"kind":"PermissionsChanged""#);
-    for (name, id) in [("userId", user_id), ("projectId", project_id)] {
-        if let Some(id) = id {
-            change.push_str(&format!(r#","{name}":{}"#, Value::from(id)));
-        }
-    }
-    format!(
-        r#"{{"origin":{},"change":{change}}}}}"#,
-        Value::from(origin)
-    )
-}
-
-/// An access change of a shape Node knows (`RealtimeAccessChanges.validate`): each kind
-/// holds to what it names, and to nothing else.
-#[derive(Debug, PartialEq, Eq)]
-enum AccessChange {
-    PermissionsChanged {
-        user_id: Option<String>,
-        project_id: Option<String>,
-    },
-    AccountChanged {
-        user_id: String,
-    },
-    SessionsEnded {
-        user_id: Option<String>,
-        session_ids: Option<Vec<String>>,
-    },
-    SignInRulesChanged {
-        project_id: Option<String>,
-    },
-    ProjectBlockChanged {
-        project_id: String,
-    },
-    SessionLengthsChanged,
-    ProjectUsageChanged,
-    MasterApiKeyChanged,
-}
-
-impl AccessChange {
-    /// `validate`: the change `value` is, or `None` when it is none Node knows.
-    fn of(value: Option<&Value>) -> Option<Self> {
-        let change = value?.as_object()?;
-        let id_text = |value: &Value| {
-            value
-                .as_str()
-                .filter(|id| crate::session_token::is_uuid_text(id))
-                .map(str::to_string)
-        };
-        // An id that may be left out (JSON has no `undefined`, so only a name left out is):
-        // `Some(None)` when it is, `None` when what is there is no id.
-        let optional_id = |name: &str| match change.get(name) {
-            None => Some(None),
-            Some(value) => id_text(value).map(Some),
-        };
-        let required_id = |name: &str| change.get(name).and_then(id_text);
-        match change.get("kind")?.as_str()? {
-            "PermissionsChanged" => {
-                let (user_id, project_id) = (optional_id("userId")?, optional_id("projectId")?);
-                (user_id.is_some() || project_id.is_some()).then_some(Self::PermissionsChanged {
-                    user_id,
-                    project_id,
-                })
-            }
-            "AccountChanged" => Some(Self::AccountChanged {
-                user_id: required_id("userId")?,
-            }),
-            "SessionsEnded" => {
-                let user_id = optional_id("userId")?;
-                let session_ids = match change.get("sessionIds") {
-                    None => None,
-                    Some(Value::Array(ids)) => {
-                        Some(ids.iter().map(id_text).collect::<Option<Vec<String>>>()?)
-                    }
-                    Some(_) => return None,
-                };
-                (user_id.is_some() || session_ids.is_some()).then_some(Self::SessionsEnded {
-                    user_id,
-                    session_ids,
-                })
-            }
-            "SignInRulesChanged" => Some(Self::SignInRulesChanged {
-                project_id: optional_id("projectId")?,
-            }),
-            "ProjectBlockChanged" => Some(Self::ProjectBlockChanged {
-                project_id: required_id("projectId")?,
-            }),
-            "SessionLengthsChanged" => Some(Self::SessionLengthsChanged),
-            "ProjectUsageChanged" => required_id("projectId").map(|_| Self::ProjectUsageChanged),
-            "MasterApiKeyChanged" => Some(Self::MasterApiKeyChanged),
-            _ => None,
-        }
+#[async_trait]
+impl AccessChangeAnnouncer for PgAuthResolver {
+    async fn announce(&self, change: AccessChange) {
+        PgAuthResolver::announce(self, change).await;
     }
 }
 
@@ -470,6 +391,13 @@ impl AuthResolver for PgAuthResolver {
 
     async fn get_project(&self, project_id: &str) -> Result<Option<ProjectAuthState>, DbError> {
         self.project_state(project_id).await
+    }
+
+    async fn get_current_plan(&self, project_id: &str) -> Result<Option<ProjectPlan>, DbError> {
+        if !self.settings.billing_enabled {
+            return Ok(None);
+        }
+        Ok(Some(self.current_plan(project_id).await?))
     }
 
     async fn check_project_sso(
@@ -599,12 +527,11 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Map};
+    use serde_json::Map;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    /// The change as Node's `validate` gives it back (a `ProjectUsageChanged` without the
-    /// project, which nothing here reads).
+    /// The change as Node's `validate` gives it back.
     fn as_node(change: &AccessChange) -> Value {
         let mut out = Map::new();
         let mut put = |name: &str, value: Option<Value>| {
@@ -642,7 +569,10 @@ mod tests {
                 "ProjectBlockChanged"
             }
             AccessChange::SessionLengthsChanged => "SessionLengthsChanged",
-            AccessChange::ProjectUsageChanged => "ProjectUsageChanged",
+            AccessChange::ProjectUsageChanged { project_id } => {
+                put("projectId", Some(Value::from(project_id.as_str())));
+                "ProjectUsageChanged"
+            }
             AccessChange::MasterApiKeyChanged => "MasterApiKeyChanged",
         };
         out.insert("kind".to_string(), Value::from(kind));
@@ -661,14 +591,11 @@ mod tests {
         assert!(cases.len() > 40);
         for case in cases {
             let message = case["message"].as_str().ok_or("no message")?;
-            let mut node = case["node"].clone();
-            if node["kind"] == json!("ProjectUsageChanged") {
-                node = json!({ "kind": "ProjectUsageChanged" });
-            }
+            let node = case["node"].clone();
             let rust = serde_json::from_str::<Value>(message)
                 .ok()
                 .filter(|envelope| envelope.is_object() || envelope.is_array())
-                .and_then(|envelope| AccessChange::of(envelope.get("change")));
+                .and_then(|envelope| access::change_of(envelope.get("change")));
             assert_eq!(
                 rust.as_ref().map_or(Value::Null, as_node),
                 node,

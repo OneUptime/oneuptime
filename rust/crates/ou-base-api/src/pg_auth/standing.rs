@@ -5,7 +5,7 @@
 //! `UserMiddleware.readRequestSession` reads it.
 
 use super::PgAuthResolver;
-use crate::auth::{ProjectAuthState, UserSessionClaims};
+use crate::auth::{ProjectAuthState, ProjectPlan, UserSessionClaims};
 use crate::session_length::session_end_reached_by;
 use crate::session_token::{decode_session_token, SessionToken};
 use crate::signing_key::database_error;
@@ -63,6 +63,9 @@ type ProjectRow = (
     Option<String>,
 );
 
+/// `ProjectBillingRefusals.noPlanYet`.
+const NO_PLAN_YET_MESSAGE: &str = "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.";
+
 fn invalid_token() -> DbError {
     DbError::NotAuthenticated(INVALID_TOKEN_MESSAGE.to_string())
 }
@@ -81,6 +84,12 @@ fn lengths_unread(error: AuthError) -> DbError {
         AuthError::Internal(message) => DbError::Database(message),
         AuthError::ServiceUnavailable(message) => DbError::ServiceUnavailable(message),
     }
+}
+
+/// Whether a project's subscription, or its metered one, is unpaid (`getCurrentPlan`).
+fn is_unpaid(access: &ProjectAccess) -> bool {
+    !is_subscription_active(access.subscription_status.as_deref())
+        || !is_subscription_active(access.metered_subscription_status.as_deref())
 }
 
 /// `SubscriptionStatusUtil.isSubscriptionActive`: no status, or one Stripe still collects on.
@@ -302,12 +311,10 @@ impl PgAuthResolver {
             return Ok(None);
         };
         let requires_sso = access.require_sso_for_login || self.global_require_sso().await?;
+        // A plan that cannot be read is no plan here (`None`, unknown): a request held to it is
+        // refused before it gets anywhere (`check_project_plan`), and no one else is held to it.
         let (current_plan, is_subscription_unpaid) = if self.settings.billing_enabled {
-            (
-                Some(self.plan_of(&access).unwrap_or(PlanType::Free)),
-                !is_subscription_active(access.subscription_status.as_deref())
-                    || !is_subscription_active(access.metered_subscription_status.as_deref()),
-            )
+            (self.plan_of(&access), is_unpaid(&access))
         } else {
             (None, false)
         };
@@ -318,6 +325,36 @@ impl PgAuthResolver {
             is_subscription_unpaid,
             requires_sso,
         }))
+    }
+
+    /// `ProjectService.getCurrentPlan`, billing on: the plan `project_id` is on, or what Node
+    /// refuses with when it cannot tell. A plan read is kept with the project, a minute; a
+    /// refusal never is (Node reads such a project again every time it is asked), so a project
+    /// whose plan cannot be told is read again before it is refused.
+    pub(super) async fn current_plan(&self, project_id: &str) -> Result<ProjectPlan, DbError> {
+        let kept = self.project_access(project_id).await?;
+        if let Some(plan) = kept.as_ref().and_then(|access| self.project_plan(access)) {
+            return Ok(plan);
+        }
+        self.projects.forget(&project_id.to_lowercase());
+        let access = self.project_access(project_id).await?.ok_or_else(|| {
+            DbError::BadData(format!(
+                "Project {project_id} is not on this server any more, so nothing was changed or charged."
+            ))
+        })?;
+        if access.plan_id.as_deref().unwrap_or_default().is_empty() {
+            return Err(DbError::BadData(NO_PLAN_YET_MESSAGE.to_string()));
+        }
+        self.project_plan(&access)
+            .ok_or_else(|| DbError::BadData("Plan ID is invalid".to_string()))
+    }
+
+    /// The plan of a project read, when it is on one the environment defines.
+    fn project_plan(&self, access: &ProjectAccess) -> Option<ProjectPlan> {
+        Some(ProjectPlan {
+            plan: self.plan_of(access)?,
+            is_subscription_unpaid: is_unpaid(access),
+        })
     }
 
     /// `SubscriptionPlan.getPlanType` of the project's plan, if it has one the environment
