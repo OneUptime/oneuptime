@@ -62,23 +62,110 @@ impl HashAlgorithm {
     }
 }
 
-/// Computes a raw digest of `data` using `algorithm`.
-pub fn compute_hash_bytes(algorithm: HashAlgorithm, data: &[u8]) -> Vec<u8> {
-    match algorithm {
-        HashAlgorithm::Sha256 => Sha256::digest(data).to_vec(),
-        HashAlgorithm::Sha384 => Sha384::digest(data).to_vec(),
-        HashAlgorithm::Sha512 => Sha512::digest(data).to_vec(),
-        HashAlgorithm::Sha1 => Sha1::digest(data).to_vec(),
-        HashAlgorithm::Md5 => Md5::digest(data).to_vec(),
+/// A hash or HMAC in progress: every chunk goes in as it comes, so a run
+/// that hashes in parts holds none of them, and the digest is the one the
+/// chunks make one after another.
+#[derive(Clone)]
+pub enum Hasher {
+    /// A hash.
+    Sha256(Sha256),
+    /// A hash.
+    Sha384(Sha384),
+    /// A hash.
+    Sha512(Sha512),
+    /// A hash.
+    Sha1(Sha1),
+    /// A hash.
+    Md5(Md5),
+    /// An HMAC.
+    HmacSha256(Hmac<Sha256>),
+    /// An HMAC.
+    HmacSha384(Hmac<Sha384>),
+    /// An HMAC.
+    HmacSha512(Hmac<Sha512>),
+    /// An HMAC.
+    HmacSha1(Hmac<Sha1>),
+    /// An HMAC.
+    HmacMd5(Hmac<Md5>),
+}
+
+impl Debug for Hasher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hasher")
     }
 }
 
-macro_rules! run_hmac {
-    ($alg:ty, $key:expr, $data:expr) => {{
-        let mut mac = Hmac::<$alg>::new_from_slice($key).map_err(hmac_key_refused)?;
-        mac.update($data);
-        Ok(mac.finalize().into_bytes().to_vec())
-    }};
+impl Hasher {
+    /// A hash of nothing yet.
+    pub fn hash(algorithm: HashAlgorithm) -> Self {
+        match algorithm {
+            HashAlgorithm::Sha256 => Self::Sha256(Sha256::new()),
+            HashAlgorithm::Sha384 => Self::Sha384(Sha384::new()),
+            HashAlgorithm::Sha512 => Self::Sha512(Sha512::new()),
+            HashAlgorithm::Sha1 => Self::Sha1(Sha1::new()),
+            HashAlgorithm::Md5 => Self::Md5(Md5::new()),
+        }
+    }
+
+    /// An HMAC of nothing yet, keyed with `key`.
+    pub fn hmac(algorithm: HashAlgorithm, key: &[u8]) -> Result<Self, SandboxError> {
+        Ok(match algorithm {
+            HashAlgorithm::Sha256 => {
+                Self::HmacSha256(Hmac::new_from_slice(key).map_err(hmac_key_refused)?)
+            }
+            HashAlgorithm::Sha384 => {
+                Self::HmacSha384(Hmac::new_from_slice(key).map_err(hmac_key_refused)?)
+            }
+            HashAlgorithm::Sha512 => {
+                Self::HmacSha512(Hmac::new_from_slice(key).map_err(hmac_key_refused)?)
+            }
+            HashAlgorithm::Sha1 => {
+                Self::HmacSha1(Hmac::new_from_slice(key).map_err(hmac_key_refused)?)
+            }
+            HashAlgorithm::Md5 => {
+                Self::HmacMd5(Hmac::new_from_slice(key).map_err(hmac_key_refused)?)
+            }
+        })
+    }
+
+    /// Takes the next chunk.
+    pub fn update(&mut self, data: &[u8]) {
+        match self {
+            Self::Sha256(hash) => Digest::update(hash, data),
+            Self::Sha384(hash) => Digest::update(hash, data),
+            Self::Sha512(hash) => Digest::update(hash, data),
+            Self::Sha1(hash) => Digest::update(hash, data),
+            Self::Md5(hash) => Digest::update(hash, data),
+            Self::HmacSha256(mac) => Mac::update(mac, data),
+            Self::HmacSha384(mac) => Mac::update(mac, data),
+            Self::HmacSha512(mac) => Mac::update(mac, data),
+            Self::HmacSha1(mac) => Mac::update(mac, data),
+            Self::HmacMd5(mac) => Mac::update(mac, data),
+        }
+    }
+
+    /// The digest of every chunk taken.
+    pub fn finish(self) -> Vec<u8> {
+        match self {
+            Self::Sha256(hash) => hash.finalize().to_vec(),
+            Self::Sha384(hash) => hash.finalize().to_vec(),
+            Self::Sha512(hash) => hash.finalize().to_vec(),
+            Self::Sha1(hash) => hash.finalize().to_vec(),
+            Self::Md5(hash) => hash.finalize().to_vec(),
+            Self::HmacSha256(mac) => mac.finalize().into_bytes().to_vec(),
+            Self::HmacSha384(mac) => mac.finalize().into_bytes().to_vec(),
+            Self::HmacSha512(mac) => mac.finalize().into_bytes().to_vec(),
+            Self::HmacSha1(mac) => mac.finalize().into_bytes().to_vec(),
+            Self::HmacMd5(mac) => mac.finalize().into_bytes().to_vec(),
+        }
+    }
+}
+
+/// Computes a raw digest of `data` using `algorithm`.
+pub fn compute_hash_bytes(algorithm: HashAlgorithm, data: &[u8]) -> Vec<u8> {
+    let mut hasher = Hasher::hash(algorithm);
+    hasher.update(data);
+    hasher.finish()
 }
 
 /// The error for a key HMAC refuses. HMAC takes keys of any length, so the
@@ -93,13 +180,9 @@ pub fn compute_hmac_bytes(
     key: &[u8],
     data: &[u8],
 ) -> Result<Vec<u8>, SandboxError> {
-    match algorithm {
-        HashAlgorithm::Sha256 => run_hmac!(Sha256, key, data),
-        HashAlgorithm::Sha384 => run_hmac!(Sha384, key, data),
-        HashAlgorithm::Sha512 => run_hmac!(Sha512, key, data),
-        HashAlgorithm::Sha1 => run_hmac!(Sha1, key, data),
-        HashAlgorithm::Md5 => run_hmac!(Md5, key, data),
-    }
+    let mut hasher = Hasher::hmac(algorithm, key)?;
+    hasher.update(data);
+    Ok(hasher.finish())
 }
 
 /// Generates `size` CSPRNG bytes, enforcing `size <= MAX_RANDOM_BYTES`.

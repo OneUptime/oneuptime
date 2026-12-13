@@ -168,9 +168,9 @@ async fn hashes_answer_as_vmrunners_shim_does() {
     assert_eq!(
         result.return_value,
         json!([
-            // Only the last update is hashed.
-            "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d",
-            "L7OYmM9rXK294jd9FNvHMxyq8IJdWRBtCQ3ut4Wqo4k=",
+            // Every update is hashed, in turn: "ab" (#13960).
+            "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603",
+            "dHW7EZ/pt0zAr1AUpJ2AqyO9Gsgph+dpbNwkIohlRDY=",
             sha256_a,
             sha256_a,
             32,
@@ -243,6 +243,52 @@ async fn random_bytes_are_hex_whatever_the_encoding_asked() {
             refused,
             refused,
             refused
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_hash_takes_every_chunk_it_is_given_as_vmrunners_host_does() {
+    // Each answer is what Node's own crypto gave for the same chunks, fed
+    // in turn, as VMRunner's host now feeds them (#13960).
+    let result = run(
+        "const t = (f) => { try { return f(); } catch (e) { return 'E: ' + e.name + ': ' + e.message; } };
+         const big = 'x'.repeat(6 * 1024 * 1024);
+         const twice = crypto.createHash('sha256').update('a');
+         const first = twice.digest('hex');
+         twice.update('b');
+         return [
+             // A pair of surrogates split across two chunks: each half alone.
+             t(() => crypto.createHash('sha256').update('\\uD83D').update('\\uDE00').digest('hex')),
+             t(() => crypto.createHash('sha256').update('a').update(12).update('b').digest('hex')),
+             t(() => crypto.createHash('sha256').update(12).update('x'.repeat(11 * 1024 * 1024)).digest('hex')),
+             t(() => crypto.createHash('sha256').update(big).update(big).digest('hex')),
+             t(() => crypto.createHmac('sha256', 'k').update(big).update(big).digest('hex')),
+             t(() => crypto.createHash('xyz').update(12).digest('hex')),
+             t(() => crypto.createHmac('sha256', 5).update(12).digest('hex')),
+             first,
+             twice.digest('hex'),
+         ];",
+    )
+    .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    let too_big = |kind: &str| {
+        format!("E: Error: crypto.{kind} input exceeds maximum allowed size (10485760 characters).")
+    };
+    assert_eq!(
+        result.return_value,
+        json!([
+            "52793f8dc1d85e409f8c88be99d8b31d58f676246340150f406289e04a11151e",
+            "E: TypeError: The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (12)",
+            // The size is checked before anything else, a refused chunk too.
+            too_big("createHash"),
+            too_big("createHash"),
+            too_big("createHmac"),
+            // Then the algorithm and the key, then a refused chunk.
+            "E: Error: Digest method not supported",
+            "E: TypeError: The \"key\" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received type number (5)",
+            "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+            "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603",
         ])
     );
 }

@@ -284,11 +284,11 @@ impl TimerManager {
     }
 
     /// Registers a timer firing after `delay`, failing as VMRunner does when
-    /// `max_timers - 1` are already active: VMRunner counts the run's own
-    /// deadline among them, so a script never holds more than 99 of 100.
+    /// `max_timers` are already active: the script's own timers, never the
+    /// run's deadline, which VMRunner once counted among them (#13960).
     pub fn register(&self, delay: Duration) -> Result<u64, SandboxError> {
         let mut map = self.active.lock();
-        if map.len() + 1 >= self.max_timers {
+        if map.len() >= self.max_timers {
             return Err(SandboxError::RuntimeError(format!(
                 "Exceeded maximum concurrent timers ({}) in script execution.",
                 self.max_timers

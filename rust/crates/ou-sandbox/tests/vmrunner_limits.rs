@@ -35,7 +35,7 @@ async fn an_error_message_is_cut_at_ten_thousand_utf16_units() {
 }
 
 #[tokio::test]
-async fn a_run_holds_ninety_nine_timers() {
+async fn a_run_holds_a_hundred_timers() {
     // A timer past the cap is dropped without a word.
     let dropped =
         run("for (let i = 0; i < 105; i++) { setTimeout(() => {}, 1000); } return 'ok';").await;
@@ -51,17 +51,19 @@ async fn a_run_holds_ninety_nine_timers() {
     assert_eq!(refused.return_value, json!([0, "Error", TOO_MANY_TIMERS]));
 
     let uncaught = run(
-        "for (let i = 0; i < 99; i++) { setTimeout(() => {}, 10); } await sleep(100); return 1;",
+        "for (let i = 0; i < 100; i++) { setTimeout(() => {}, 10); } await sleep(100); return 1;",
     )
     .await;
     assert_eq!(uncaught.script_error.as_deref(), Some(TOO_MANY_TIMERS));
 
+    // The hundredth is the script's: the run's own deadline is not counted
+    // among them, as VMRunner once counted it (#13960).
     let under = run(
-        "const fired = []; for (let i = 0; i < 98; i++) { setTimeout(() => fired.push(i), 10); }
+        "const fired = []; for (let i = 0; i < 99; i++) { setTimeout(() => fired.push(i), 10); }
          await sleep(50); return fired.length;",
     )
     .await;
-    assert_eq!(under.return_value, json!(98), "{under:?}");
+    assert_eq!(under.return_value, json!(99), "{under:?}");
 }
 
 #[tokio::test]

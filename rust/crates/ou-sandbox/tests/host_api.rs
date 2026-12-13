@@ -67,10 +67,10 @@ fn the_memory_tracker_refuses_what_does_not_fit() {
 }
 
 #[tokio::test]
-async fn a_hash_holds_only_what_it_was_last_given() {
-    // VMRunner's shim keeps the data of the last `update`; the hasher here
-    // kept every chunk, charged to the run and never let go, so hashing in a
-    // loop ran out of memory holding nothing.
+async fn a_hash_takes_every_chunk_and_holds_none() {
+    // VMRunner's host hashes every chunk `update` was given, in turn
+    // (#13960). Each goes into the hasher as it comes, so hashing in a loop
+    // holds none of them, here eight times the memory the run may use.
     let result = SandboxRunner::new()
         .run_code(
             "const hash = crypto.createHash('sha256');
@@ -81,34 +81,35 @@ async fn a_hash_holds_only_what_it_was_last_given() {
              }
              return hash.digest('hex');",
             SandboxOptions {
-                // The chunk, the hash's copy of it and an HMAC's.
+                // The chunk, and the copies of it each call is given.
                 memory_limit_bytes: 2 * 1024 * 1024,
                 ..SandboxOptions::default()
             },
         )
         .await;
     assert_eq!(result.script_error, None, "{result:?}");
-    let chunk = "x".repeat(400_000);
+    let all = "x".repeat(400_000 * 20);
     assert_eq!(
         result.return_value,
         json!(hex::encode(compute_hash_bytes(
             HashAlgorithm::Sha256,
-            chunk.as_bytes()
+            all.as_bytes()
         )))
     );
 }
 
 #[test]
 fn the_timer_manager_counts_its_active_timers() -> Result<(), SandboxError> {
-    // VMRunner's own deadline is one of its 3: a run holds 2.
+    // A run holds all 3: the run's own deadline is none of them (#13960).
     let timers = TimerManager::new(3);
     let first = timers.register(Duration::from_millis(5))?;
     timers.register(Duration::from_millis(5))?;
-    assert_eq!(timers.active_count(), 2);
+    timers.register(Duration::from_millis(5))?;
+    assert_eq!(timers.active_count(), 3);
     assert!(timers.register(Duration::from_millis(5)).is_err());
     timers.finish(first);
-    assert_eq!(timers.active_count(), 1);
-    assert_eq!(timers.cancel_all(), 1);
+    assert_eq!(timers.active_count(), 2);
+    assert_eq!(timers.cancel_all(), 2);
     assert_eq!(timers.active_count(), 0);
     Ok(())
 }
